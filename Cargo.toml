@@ -5,7 +5,7 @@ members = ["crates/nurbs", "crates/mesh", "crates/brep", "crates/solver", "crate
 [workspace.package]
 edition = "2021"
 rust-version = "1.87"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 # free and open source: the GNU General Public License, version 3 or (at your option) any
 # later version (LICENSE)
 license = "GPL-3.0-or-later"

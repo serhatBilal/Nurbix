@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -1868,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix-3dm"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "miniz_oxide 0.8.9",
  "nurbix-brep",
@@ -1878,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix-brep"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "nurbix-mesh",
  "nurbix-nurbs",
@@ -1889,11 +1889,11 @@ dependencies = [
 
 [[package]]
 name = "nurbix-dwg"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 
 [[package]]
 name = "nurbix-fea"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "nurbix-mesh",
  "nurbix-nurbs",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix-iges"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "nurbix-brep",
  "nurbix-mesh",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix-jt"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "lzma-rs",
  "miniz_oxide 0.8.9",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix-mesh"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.8.9",
@@ -1935,11 +1935,11 @@ dependencies = [
 
 [[package]]
 name = "nurbix-nurbs"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 
 [[package]]
 name = "nurbix-py"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "image",
  "nurbix-brep",
@@ -1953,14 +1953,14 @@ dependencies = [
 
 [[package]]
 name = "nurbix-solver"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "nurbix-step"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "nurbix-brep",
  "nurbix-mesh",
@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix-web"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "nurbix-brep",
  "nurbix-mesh",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "nurbix-xt"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "nurbix-brep",
  "nurbix-mesh",

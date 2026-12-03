@@ -6,6 +6,24 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+
+### Changed
+
+## 0.1.0-beta.1 (2026-12-03)
+
+The first public release of Nurbix: a parametric 3D CAD program on its own exact NURBS
+kernel, free software under the GNU GPL, version 3 or later. It is a beta: please report
+what breaks (Help ▸ Report a problem…, or an issue on GitHub).
+
+Highlights: exact solids (booleans, fillets and chamfers along tangent chains, shells, holes,
+threads), constrained sketches, assemblies with mates and motion studies, technical drawings
+with sections and GD&T, sheet metal, moulds, freeform surfaces; static, modal, buckling,
+thermal and contact FEA; 2.5D and 3-axis CAM with stock simulation and G-code for GRBL,
+LinuxCNC, Mach3, Fanuc and Haas; STEP (with PMI), IGES, Parasolid XT, JT, Rhino 3dm, DWG/DXF,
+STL, OBJ and 3MF; a command line, a Python module and an MCP server for AI assistants. The
+interface is in English and Turkish.
+
+### Added
 - Command line: `nurbix convert <input> <output>` (STEP, IGES, STL, OBJ, 3MF, `.nbx` in;
   those and glTF out; a STEP from AP242 keeps its PMI and saved views) and `nurbix info <file>`.
 - glTF (`.glb`) export, from the File menu and the command line.
@@ -61,7 +79,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   that finds the fewest control points within a tolerance).
 - STEP: edges given only by a parameter curve on a surface (PCURVE), or whose 3D curve cannot
   be read, get their 3D curve from the surface.
-- IGES: files of the compressed form, parametric spline surfaces (114), whole surfaces that
+- IGES: files of the compressed form, parametric spline surfaces, whole surfaces that
   close on themselves, and sewing across T-junctions (an edge running along two edges of its
   neighbours); Knit sews those too.
 - Python module `nurbix` (crates/py): primitives, profiles, booleans, fillets, chamfers,
@@ -210,56 +228,56 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Imported parts: faces that meet along edges that are one in space but not in the file (a long edge on one side, two on the other) are no longer left with cracks between them: a face's side with another face's rim point on it is split there, kept when it leaves the faces less open (KR600 parts 0–3: 78 open edges each → 0). Import repair also keeps once a face the file gives twice (the same boundary and the same region; the copy kept the one that lets the solid close), applied only when the solid then closes. Probe crates/step/examples/twin_probe.
 - What is shown and written out is mended where faces meet: rim points of different faces a hair apart (within 1e-5 of the part's size, a fiftieth of the chords' sag) are made one, and a face's side with another face's rim point on it is split there, kept when fewer edges stay open (counted by exact points). The checks that judge shells, booleans and repairs keep the faces as they mesh alone (healing there had steered the shell to fewer exact faces: FTC-11 45 % → 20.6 %, now 45 % again). Every shell of the comparison set now closes at 1e-7 of its size: Ventilator 1 mm (52.1 % exact, was 1e-6) and 0.5 mm (83.3 %, was 1e-5), CTC-01, CTC-02, FTC-11. Imported corpus: 167 parts close as tessellated (was 166). nurbix_brep::tessellate_part_healed; probe crates/step/examples/shell_gaps.
 - Turkish interface: the last untranslated texts translated (stock simulation, CAM and blend statuses, field prefixes such as depth, wall, twist), new bodies named in the interface's language (Kutu 1, Silindir 1), and a test that fails when a text handed to the interface has no Turkish.
-- Interface: dark and light themes with accent colours and interface scale (Settings), vector icon set, ribbon with grouped commands that folds to icons on narrow windows, recent files, eye toggle in the tree (117-119)
-- Viewport: view cube whose faces, edges and corners turn the view smoothly, and a floating view bar for fit, shading, edges, grid, projection, section and measuring (120)
-- Model tree with body icons and failure colours; foldable property sections; feature names and a few missed statuses and titles in Turkish (121)
-- Tool windows open in one place, the viewport's top left, clear of the panels; boolean bodies and history entries named in the interface language (122)
-- Responsive layout: the side panels fold away on narrow windows (properties under 1100 px, tree under 820) and slide back with ribbon toggles or a drag (123)
-- Welcome card on an empty model with quick starts and recent files; files dropped on the window are opened or imported; the program starts empty instead of on a sample scene (124)
-- MCP: extrude and revolve 2D profiles, holes, patterns, copy, rename, interference check, undo, scaling, and tool annotations for clients (125)
-- Python: holes, linear and circular patterns, overlap and interference checks, profiles on the three planes, and type hints (nurbix.pyi) for editors (126)
-- Distribution/licensing/protection report (an internal report); release binaries strip their symbols, and the distribution build adds LTO and path remapping (127)
-- Free early access: Nurbix is proprietary freeware under a new end user licence (LICENSE), ships its third-party notices, tells of newer releases once a day (can be turned off), and is labelled Beta (128-131)
-- Application icon: window and taskbar icon, Windows executable icon, macOS app bundle, Linux desktop entry, logo on the welcome card and in About (134)
-- Windows: no console window opens behind the program; commands typed in a terminal still print there (135)
-- Session log and crash reports: a failure writes a report and says where it is, and the next start offers it; the log records the version, system and graphics adapter (136)
-- Graphics: the program picks the best graphics adapter and falls back to software drawing where there is no usable card; a graphics failure is explained instead of ending silently (137)
-- Linux builds run on Ubuntu 22.04, Debian 12 and later, also as an AppImage; one macOS build for Apple Silicon and Intel; every package has a SHA-256 file (138, 139)
-- Help menu: the user guide inside the program (searchable, offline), keyboard shortcuts, a ready problem report, update check; symbols that showed as empty boxes (the menu arrow ▸ and others) now draw (140)
-- Seven sample projects come with the program, opened from the welcome card or File > Open sample (141)
-- Windows installer: Start menu entry, .nbx opened by Nurbix, optional STEP/IGES/STL association, uninstaller, no administrator rights needed; the portable zip stays (142)
-- Release process: checklist (docs/RELEASING.md), version and changelog script, release text from the changelog, pre-releases, optional VirusTotal scan (143)
-- Quality pass script (scripts/qa.sh); file dialog titles and file type names in the interface language (145, partly)
-- Web site, ready to publish once the domain and hosting exist: home, download and privacy pages in English and Turkish (150)
-- User guide for new users in English and Turkish, inside the program and on the web site (152)
-- Tutorials in English and Turkish on the web site; site pictures from the program; the welcome card no longer covers G-code being viewed; G-code spelled one way in Turkish (153, 154)
-- Roadmap page on the web site; launch materials: video scripts, announcement texts, launch and after-launch checklists (155, 156, 157 partly)
-- Exact mirror: a mirror copy of a solid is an exact solid (it used to be a mesh), also in MCP (mirror) and Python (Part.mirrored) (133)
-- MCP: sections, mass, technical drawings, CAM G-code, mesh repair and smoothing, scan deviation, reliefs, Minkowski sums and roofs for AI assistants (125b)
-- Python: constrained sketches with the program's solver, sweeps, lofts, pipes, coils and roofs, mesh tools, technical drawings and CAM G-code (126b)
+- Interface: dark and light themes with accent colours and interface scale (Settings), vector icon set, ribbon with grouped commands that folds to icons on narrow windows, recent files, eye toggle in the tree
+- Viewport: view cube whose faces, edges and corners turn the view smoothly, and a floating view bar for fit, shading, edges, grid, projection, section and measuring
+- Model tree with body icons and failure colours; foldable property sections; feature names and a few missed statuses and titles in Turkish
+- Tool windows open in one place, the viewport's top left, clear of the panels; boolean bodies and history entries named in the interface language
+- Responsive layout: the side panels fold away on narrow windows (properties under 1100 px, tree under 820) and slide back with ribbon toggles or a drag
+- Welcome card on an empty model with quick starts and recent files; files dropped on the window are opened or imported; the program starts empty instead of on a sample scene
+- MCP: extrude and revolve 2D profiles, holes, patterns, copy, rename, interference check, undo, scaling, and tool annotations for clients
+- Python: holes, linear and circular patterns, overlap and interference checks, profiles on the three planes, and type hints (nurbix.pyi) for editors
+- Release binaries strip their symbols, and the distribution build adds LTO and path remapping
+- Ships its third-party notices, tells of newer releases once a day (can be turned off), and is labelled Beta
+- Application icon: window and taskbar icon, Windows executable icon, macOS app bundle, Linux desktop entry, logo on the welcome card and in About
+- Windows: no console window opens behind the program; commands typed in a terminal still print there
+- Session log and crash reports: a failure writes a report and says where it is, and the next start offers it; the log records the version, system and graphics adapter
+- Graphics: the program picks the best graphics adapter and falls back to software drawing where there is no usable card; a graphics failure is explained instead of ending silently
+- Linux builds run on Ubuntu 22.04, Debian 12 and later, also as an AppImage; one macOS build for Apple Silicon and Intel; every package has a SHA-256 file
+- Help menu: the user guide inside the program (searchable, offline), keyboard shortcuts, a ready problem report, update check; symbols that showed as empty boxes (the menu arrow ▸ and others) now draw
+- Seven sample projects come with the program, opened from the welcome card or File > Open sample
+- Windows installer: Start menu entry, .nbx opened by Nurbix, optional STEP/IGES/STL association, uninstaller, no administrator rights needed; the portable zip stays
+- Release process: checklist (docs/RELEASING.md), version and changelog script, release text from the changelog, pre-releases, optional VirusTotal scan
+- Quality pass script (scripts/qa.sh); file dialog titles and file type names in the interface language
+- Web site, ready to publish once the domain and hosting exist: home, download and privacy pages in English and Turkish
+- User guide for new users in English and Turkish, inside the program and on the web site
+- Tutorials in English and Turkish on the web site; site pictures from the program; the welcome card no longer covers G-code being viewed; G-code spelled one way in Turkish
+- Roadmap page on the web site
+- Exact mirror: a mirror copy of a solid is an exact solid (it used to be a mesh), also in MCP (mirror) and Python (Part.mirrored)
+- MCP: sections, mass, technical drawings, CAM G-code, mesh repair and smoothing, scan deviation, reliefs, Minkowski sums and roofs for AI assistants
+- Python: constrained sketches with the program's solver, sweeps, lofts, pipes, coils and roofs, mesh tools, technical drawings and CAM G-code
 - Web site redesigned: dark-first look with self-hosted Inter, NURBS line art hero, tabbed workflow, feature bento, AI/Python terminal, theme switch and mobile menu
-- Twisted lofts and other ruled faces between skew lines are tessellated to the deflection (were two triangles a face); boolean robustness measure (158)
+- Twisted lofts and other ruled faces between skew lines are tessellated to the deflection (were two triangles a face); boolean robustness measure
 - Exact booleans: a tube cut in several places keeps its bands; intersection splines checked between their points against both surfaces (no hooks off the face); synthetic free-form set 72 % -> 92 % exact (159, in progress)
 - Exact booleans: two curves of one face pair crossing inside the faces get a vertex (equal cylinders at right angles, pipe tees); tangent and grazing test set (160, in progress)
 - Exact booleans: a curved face touching a wall along a line (a cylinder against a wall) is clipped exactly
 - Exact booleans: an intersection line passing across a small hole is clipped there (near-tangent drills in NIST test parts)
 - Booleans no longer hand on parts that do not close (a wider tolerance tried, else an error); merging edges no longer opens a part (joins all or nowhere, arcs at most half a turn) (161, in progress)
-- Exact booleans: edges leaving a vertex tangent to each other told apart further along; cut ends on edges the surfaces only touch along (161)
-- Fillets and chamfers of straight or round edges between faces ending on planes edit the B-Rep directly first (no boolean): exact, faster (161)
-- A face round a pole whose ring turns back on itself (a ball cut by a twisted face) is tessellated closed: its seam to the pole is laid where it crosses nothing (161)
-- Free-form fillets: the rolling ball at an edge's end is checked along the faces' normals (B-spline faces taken on by their tangent planes past their border); fillet measure (162)
-- Fillets between free-form faces built on the faces themselves (rolling ball, skinned round, faces cut along the contact curves): 42 of 56 free-form edges exact, was 2 (162)
+- Exact booleans: edges leaving a vertex tangent to each other told apart further along; cut ends on edges the surfaces only touch along
+- Fillets and chamfers of straight or round edges between faces ending on planes edit the B-Rep directly first (no boolean): exact, faster
+- A face round a pole whose ring turns back on itself (a ball cut by a twisted face) is tessellated closed: its seam to the pole is laid where it crosses nothing
+- Free-form fillets: the rolling ball at an edge's end is checked along the faces' normals (B-spline faces taken on by their tangent planes past their border); fillet measure
+- Fillets between free-form faces built on the faces themselves (rolling ball, skinned round, faces cut along the contact curves): 42 of 56 free-form edges exact, was 2
 - Direct free-form fillets checked by the side the round lies on (not a triangle volume, too coarse for small rounds): 48 of 56 free-form edges rounded (162 done)
-- Rounding several edges at once: two rounds meet at a corner in a mitre (no lip), smooth seams are left out when every edge is picked, chains are rounded once, flat B-spline faces count as planes; pyramid apexes and frustums round (163)
+- Rounding several edges at once: two rounds meet at a corner in a mitre (no lip), smooth seams are left out when every edge is picked, chains are rounded once, flat B-spline faces count as planes; pyramid apexes and frustums round
 - Edges rounded one at a time meet earlier rounds in mitres (no lip at the corners) (163 done)
-- Measure of references to edges surviving edits (165)
-- References to edges of sketched extrusions hold when the sketch gains lines (166)
-- Large-assembly measures: frame bench in the app and CPU timings (167)
-- Large assemblies: 10 000 bodies draw in under 33 ms a frame, picking and refresh fast, files read in the background (168)
-- Booleans: cuts across a curved face border reach it (161)
-- Booleans: curves of the other solid lying on a face, run along an edge or kept on both sides, stay exact (161)
-- Booleans: cuts leaving a face's edge tangent to it stay exact (161)
-- Exact booleans: short curves between a corner and an edge found, rounds touching an edge along a stretch, and bands with a notched rim tessellated closed at every fineness (161)
+- Measure of references to edges surviving edits
+- References to edges of sketched extrusions hold when the sketch gains lines
+- Large-assembly measures: frame bench in the app and CPU timings
+- Large assemblies: 10 000 bodies draw in under 33 ms a frame, picking and refresh fast, files read in the background
+- Booleans: cuts across a curved face border reach it
+- Booleans: curves of the other solid lying on a face, run along an edge or kept on both sides, stay exact
+- Booleans: cuts leaving a face's edge tangent to it stay exact
+- Exact booleans: short curves between a corner and an edge found, rounds touching an edge along a stretch, and bands with a notched rim tessellated closed at every fineness
 - Open source: Nurbix is now free software under the GNU GPL, version 3 or later (LICENSE, package licence fields, About, welcome card and `nurbix --version` notices, site, guides). CONTRIBUTING.md with a contributor licence agreement (draft), `scripts/public_export.sh` for a history-free public repository with secret and e-mail checks.
 - Rounds along arcs and curved edges are built on the faces themselves first: past an arc's ends the ball rolls on round its circle (a hole breaking out of a rim rounds directly), and an edge rounded alone where it runs on smoothly into the next edge stops square to it with a flat cap. Random operation chains: 42 of 50 clean (was 37).
 - Licences and safety notes for the open release: the copyright and licence notices of the projects some code follows or adapts (cadrs, SolidCraft, csgrs, openNURBS, FerroJT) in licenses/adapted and THIRD-PARTY-NOTICES.txt; the FEA window and every G-code export say their results must be checked before they are relied on; the privacy page names GitHub as the update check's server; the program's icons and the site's pictures are now in the repository (a clean checkout builds).
@@ -286,9 +304,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - A STEP file ending inside an enumeration (`.T`) crashed the reader; damaged STEP and IGES
   files are now tested to be refused or read, never to crash.
 
-## 0.1.0 — 2026-11-07
+## Development milestone (2026-11-07, not released)
 
-The first version: NURBS kernel; exact B-Rep with booleans, fillets and chamfers (tangent
+The first internal version: NURBS kernel; exact B-Rep with booleans, fillets and chamfers (tangent
 chains, variable radius, corner blends), shells; constrained 2D sketches with extrude,
 revolve, loft, sweep, pipe and helix; surfaces from curves (skin, Coons, Gordon), G0–G2 blend
 and match; assemblies with face, axis, angle and slider mates and a bill of materials;
