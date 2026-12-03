@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/serhatBilal/Nurbix/releases"><img src="https://img.shields.io/github/v/release/serhatBilal/Nurbix?include_prereleases&label=download" alt="Download"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/written%20in-Rust-orange" alt="Rust">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux">
@@ -86,7 +87,7 @@ cargo run --release -p nurbix -- info model.step       # 格式、单位、实�
 cargo run --release -p nurbix -- mcp                   # 供 AI 助手使用的 MCP 服务器
 ```
 
-Windows、macOS 和 Linux 的安装包将发布在 [Releases](https://github.com/serhatBilal/Nurbix/releases) 页面。
+Windows、macOS 和 Linux 的安装包见 [Releases](https://github.com/serhatBilal/Nurbix/releases) 页面。
 
 ### Python
 `crates/py` 构建 Python 模块 `nurbix`：`cd crates/py && maturin develop --release`。

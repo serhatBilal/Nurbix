@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/serhatBilal/Nurbix/releases"><img src="https://img.shields.io/github/v/release/serhatBilal/Nurbix?include_prereleases&label=download" alt="Download"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/written%20in-Rust-orange" alt="Rust">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux">
@@ -86,7 +87,7 @@ cargo run --release -p nurbix -- info model.step       # formato, unità, corpi,
 cargo run --release -p nurbix -- mcp                   # server MCP per assistenti IA
 ```
 
-I download pronti per Windows, macOS e Linux saranno pubblicati nella pagina [Releases](https://github.com/serhatBilal/Nurbix/releases).
+I download pronti per Windows, macOS e Linux sono nella pagina [Releases](https://github.com/serhatBilal/Nurbix/releases).
 
 ### Python
 `crates/py` compila il modulo Python `nurbix`: `cd crates/py && maturin develop --release`.

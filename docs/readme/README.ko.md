@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/serhatBilal/Nurbix/releases"><img src="https://img.shields.io/github/v/release/serhatBilal/Nurbix?include_prereleases&label=download" alt="Download"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/written%20in-Rust-orange" alt="Rust">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux">
@@ -86,7 +87,7 @@ cargo run --release -p nurbix -- info model.step       # 형식, 단위, 바디,
 cargo run --release -p nurbix -- mcp                   # AI 어시스턴트용 MCP 서버
 ```
 
-Windows, macOS, Linux용 설치 파일은 [Releases](https://github.com/serhatBilal/Nurbix/releases) 페이지에 게시될 예정입니다.
+Windows, macOS, Linux용 설치 파일은 [Releases](https://github.com/serhatBilal/Nurbix/releases) 페이지에 있습니다.
 
 ### Python
 `crates/py`는 Python 모듈 `nurbix`를 빌드합니다: `cd crates/py && maturin develop --release`.

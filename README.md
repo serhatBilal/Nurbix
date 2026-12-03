@@ -15,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/serhatBilal/Nurbix/releases"><img src="https://img.shields.io/github/v/release/serhatBilal/Nurbix?include_prereleases&label=download" alt="Download"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="Licence: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/written%20in-Rust-orange" alt="Written in Rust">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux">
@@ -89,7 +90,7 @@ cargo run --release -p nurbix -- mcp                   # MCP server for AI assis
 cargo test --workspace --release
 ```
 
-Ready-made downloads for Windows, macOS and Linux will be published on the [Releases](https://github.com/serhatBilal/Nurbix/releases) page.
+**Download:** ready-made builds for Windows (installer or portable zip), macOS (universal) and Linux (AppImage or archive) are on the [Releases](https://github.com/serhatBilal/Nurbix/releases) page.
 
 ### Python
 `crates/py` builds the module `nurbix` ([PyO3](https://pyo3.rs)): `cd crates/py && maturin develop --release`.
