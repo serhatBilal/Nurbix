@@ -1,0 +1,2348 @@
+//! Rounding a tangent chain: the edges that run on smoothly from a picked one, all with one size.
+//!
+//! A chain that is the outline of a plane whose walls keep one angle to it all along (the top or
+//! foot outline of an extruded shape, the rim or floor of a pocket) is rounded by editing the
+//! B-Rep: both faces are trimmed to exact contact lines and circles and the fillet takes the
+//! chain's place as cylinders along its lines and tori around its arcs (planes and cones for a
+//! bevel), meeting the walls tangentially without any intersection. Where an end of the chain
+//! does not allow that, one section swept along the whole chain cuts it with a single boolean.
+//! A chain between curved faces (the rim of a keyway milled into a shaft: its sides and the
+//! intersection curves of its round ends) is rounded in one piece too, by one family of rolling
+//! balls edited into the B-Rep; failing all of these, edge after edge.
+
+use super::{
+    clip_half_space, diag_of, faces_of, fillet_edge, planar_section, rim_result_is_sound,
+    third_face_normal, Cutter, EdgeRef, FilletError,
+};
+use crate::boolean::boolean;
+use crate::geom::{Curve, Frame, Surface};
+use crate::loft::co;
+use crate::profile::Seg2;
+use crate::topo::{CoEdge, Edge, Face, Loop, Part};
+use nurbix_mesh::csg::BoolOp;
+use nurbix_nurbs::Vec3;
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+/// The edges that run on smoothly from `edge` (indices into [`Part::edges`], in order along the
+/// chain): at an end, the one edge that leaves it in the direction the chain arrives (within two
+/// degrees) between faces turned as those of the edge before it there. Edges between faces that
+/// meet smoothly (the pieces of one split face) are passed over; followed both ways, a closed
+/// chain ends where it began.
+pub fn tangent_chain(part: &Part, edge: usize) -> Vec<usize> {
+    chain_of(part, edge, false)
+}
+
+/// The edges [`fillet_chain`] rounds together from `edge`: its [`tangent_chain`], run on across
+/// small kinks (up to twelve degrees) where the chain could not end — its last edge would only
+/// graze the next face (the face's normal within about eleven degrees of square to the travel).
+/// There the next edge shares one face with the last one, the other faces turn alike, and the
+/// corner's third edge parts those two.
+pub fn fillet_chain_edges(part: &Part, edge: usize) -> Vec<usize> {
+    chain_of(part, edge, true)
+}
+
+/// [`tangent_chain`], or with `kinks` [`fillet_chain_edges`].
+fn chain_of(part: &Part, edge: usize, kinks: bool) -> Vec<usize> {
+    let edges = part.edges();
+    if edge >= edges.len() {
+        return Vec::new();
+    }
+    let tol = 1e-6 * diag_of(part);
+    // the faces and end tangents of an edge, found when first asked for (only the edges at the
+    // chain's vertices are)
+    let uses_of: Vec<std::cell::OnceCell<Vec<usize>>> =
+        (0..edges.len()).map(|_| Default::default()).collect();
+    let uses = |i: usize| -> Vec<usize> {
+        uses_of[i]
+            .get_or_init(|| {
+                faces_of(part, &edges[i])
+                    .into_iter()
+                    .map(|(f, _)| f)
+                    .collect()
+            })
+            .clone()
+    };
+    // a polyline (from intersecting curved faces) turns at its ends by up to half a step
+    // between samples: where its faces cross, the exact direction is that of their crossing
+    let tangents_of: Vec<std::cell::OnceCell<(Vec3, Vec3)>> =
+        (0..edges.len()).map(|_| Default::default()).collect();
+    let tangents = |i: usize| -> (Vec3, Vec3) {
+        *tangents_of[i].get_or_init(|| {
+            let e = &edges[i];
+            let (t0, t1) = e.end_tangents();
+            if !matches!(e.curve, Curve::Polyline(_)) {
+                return (t0, t1);
+            }
+            let exact = |p: Vec3, approx: Vec3| match uses(i).as_slice() {
+                [a, b] if a != b => {
+                    let t = outward_at(part, *a, p).cross(outward_at(part, *b, p));
+                    let l = t.length();
+                    if l > 0.05 {
+                        t * (approx.dot(t).signum() / l)
+                    } else {
+                        approx
+                    }
+                }
+                _ => approx,
+            };
+            (exact(e.start, t0), exact(e.end, t1))
+        })
+    };
+    let closed = |i: usize| (edges[i].start - edges[i].end).length() < tol;
+    let smooth = 2f64.to_radians().cos();
+    // the outward normals of an edge's two faces at its end `v`
+    let normals = |i: usize, v: Vec3| match uses(i).as_slice() {
+        [a, b] if a != b => Some([outward_at(part, *a, v), outward_at(part, *b, v)]),
+        _ => None,
+    };
+    let alike = |a: [Vec3; 2], b: [Vec3; 2]| {
+        (a[0].dot(b[0]) > smooth && a[1].dot(b[1]) > smooth)
+            || (a[0].dot(b[1]) > smooth && a[1].dot(b[0]) > smooth)
+    };
+    // from edge `i` out of its end (or its start): the next edge and whether it is left by its end
+    let step = |i: usize, at_end: bool| -> Option<(usize, bool)> {
+        let e = &edges[i];
+        let (v, d) = if at_end {
+            (e.end, tangents(i).1)
+        } else {
+            (e.start, -tangents(i).0)
+        };
+        let here = normals(i, v)?;
+        let mut found = None;
+        for (j, f) in edges.iter().enumerate() {
+            if j == i || closed(j) {
+                continue;
+            }
+            let (leaving, out_at_end) = if (f.start - v).length() < tol {
+                (tangents(j).0, true)
+            } else if (f.end - v).length() < tol {
+                (-tangents(j).1, false)
+            } else {
+                continue;
+            };
+            if leaving.dot(d) < smooth {
+                continue;
+            }
+            let Some(there) = normals(j, v) else {
+                continue;
+            };
+            if there[0].dot(there[1]) > smooth || !alike(here, there) {
+                continue;
+            }
+            if found.is_some() {
+                // two ways on: no single chain
+                return None;
+            }
+            found = Some((j, out_at_end));
+        }
+        if found.is_some() || !kinks {
+            return found;
+        }
+        // across a small kink into a face the chain's end would only graze
+        let kink = 12f64.to_radians().cos();
+        let at_v: Vec<(usize, Vec3, bool)> = (0..edges.len())
+            .filter(|&j| j != i)
+            .filter_map(|j| {
+                let f = &edges[j];
+                if (f.start - v).length() < tol {
+                    Some((j, tangents(j).0, true))
+                } else if (f.end - v).length() < tol {
+                    Some((j, -tangents(j).1, false))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let [(j, leaving, out_at_end), (corner, _, _)] = match at_v.as_slice() {
+            [a, b] if a.1.dot(d) >= b.1.dot(d) => [*a, *b],
+            [a, b] => [*b, *a],
+            _ => return None,
+        };
+        if closed(j) || leaving.dot(d) < kink {
+            return None;
+        }
+        let (ui, uj, uc) = (uses(i), uses(j), uses(corner));
+        let shared: Vec<usize> = ui.iter().filter(|f| uj.contains(f)).copied().collect();
+        let [a] = shared.as_slice() else {
+            return None;
+        };
+        let b = *ui.iter().find(|&&f| f != *a)?;
+        let c = *uj.iter().find(|&&f| f != *a)?;
+        let (nb, nc) = (outward_at(part, b, v), outward_at(part, c, v));
+        (b != c
+            && uc.contains(&b)
+            && uc.contains(&c)
+            && nb.dot(nc) >= kink
+            && nc.dot(d).abs() < 0.2)
+            .then_some((j, out_at_end))
+    };
+    // a closed edge is a chain of its own, and an edge between smoothly meeting faces none
+    let flat = |n: Option<[Vec3; 2]>| n.is_none_or(|n| n[0].dot(n[1]) > smooth);
+    if closed(edge) || flat(normals(edge, edges[edge].start)) {
+        return vec![edge];
+    }
+    let mut ahead = Vec::new();
+    let (mut i, mut at_end) = (edge, true);
+    while let Some((j, out)) = step(i, at_end) {
+        if j == edge || ahead.contains(&j) {
+            // round: the chain closes on itself
+            return std::iter::once(edge).chain(ahead).collect();
+        }
+        ahead.push(j);
+        (i, at_end) = (j, out);
+    }
+    let mut behind = Vec::new();
+    let (mut i, mut at_end) = (edge, false);
+    while let Some((j, out)) = step(i, at_end) {
+        if j == edge || behind.contains(&j) || ahead.contains(&j) {
+            break;
+        }
+        behind.push(j);
+        (i, at_end) = (j, out);
+    }
+    behind.reverse();
+    behind
+        .into_iter()
+        .chain(std::iter::once(edge))
+        .chain(ahead)
+        .collect()
+}
+
+/// `part` with every planar face along `chain` merged with the faces of the same plane it shares
+/// edges with (a boolean leaves the tops of two united blocks as two faces), so that the faces
+/// along a chain are whole.
+fn merged_planes(part: &Part, chain: &[Arc<Edge>]) -> Part {
+    let tol = 1e-7 * diag_of(part).max(1.0);
+    let plane_of = |f: &Face| match &f.surface {
+        Surface::Plane(fr) => Some((fr.z * if f.same_sense { 1.0 } else { -1.0 }, fr.o)),
+        _ => None,
+    };
+    let has = |f: &Face, e: &Arc<Edge>| {
+        f.loops
+            .iter()
+            .any(|l| l.coedges.iter().any(|c| Arc::ptr_eq(&c.edge, e)))
+    };
+    let mut out = part.clone();
+    let mut refused: Vec<(usize, usize)> = Vec::new();
+    'merge: loop {
+        for a in 0..out.faces.len() {
+            let Some((na, oa)) = plane_of(&out.faces[a]) else {
+                continue;
+            };
+            if !chain.iter().any(|e| has(&out.faces[a], e)) {
+                continue;
+            }
+            for b in 0..out.faces.len() {
+                if a == b || refused.contains(&(a, b)) {
+                    continue;
+                }
+                let Some((nb, ob)) = plane_of(&out.faces[b]) else {
+                    continue;
+                };
+                if na.dot(nb) < 1.0 - 1e-12 || na.dot(ob - oa).abs() > tol {
+                    continue;
+                }
+                let shared: Vec<Arc<Edge>> = out.faces[b]
+                    .loops
+                    .iter()
+                    .flat_map(|l| l.coedges.iter())
+                    .filter(|c| has(&out.faces[a], &c.edge))
+                    .map(|c| c.edge.clone())
+                    .collect();
+                if shared.is_empty() {
+                    continue;
+                }
+                match joined(&out.faces[a], &out.faces[b], &shared, na, tol) {
+                    Some(face) => {
+                        out.faces[a] = face;
+                        out.faces.remove(b);
+                        refused.clear();
+                        continue 'merge;
+                    }
+                    None => refused.push((a, b)),
+                }
+            }
+        }
+        break;
+    }
+    out
+}
+
+/// One face of the plane of `a` covering `a` and `b`, which meet along the edges `shared`
+/// (outward normal `n`): their other coedges chained into loops, the outer one first.
+fn joined(a: &Face, b: &Face, shared: &[Arc<Edge>], n: Vec3, tol: f64) -> Option<Face> {
+    let mut rest: Vec<CoEdge> = a
+        .loops
+        .iter()
+        .chain(&b.loops)
+        .flat_map(|l| l.coedges.iter())
+        .filter(|c| !shared.iter().any(|e| Arc::ptr_eq(e, &c.edge)))
+        .cloned()
+        .collect();
+    let head = |c: &CoEdge| if c.forward { c.edge.start } else { c.edge.end };
+    let tail = |c: &CoEdge| if c.forward { c.edge.end } else { c.edge.start };
+    let mut loops: Vec<(f64, Loop)> = Vec::new();
+    while let Some(first) = rest.pop() {
+        let mut coedges = vec![first];
+        loop {
+            let end = tail(coedges.last().expect("one"));
+            if (end - head(&coedges[0])).length() < tol {
+                break;
+            }
+            let next: Vec<usize> = (0..rest.len())
+                .filter(|&i| (head(&rest[i]) - end).length() < tol)
+                .collect();
+            let [i] = next.as_slice() else {
+                return None;
+            };
+            coedges.push(rest.remove(*i));
+        }
+        // signed area about the normal: positive for the outer boundary
+        let pts: Vec<Vec3> = coedges
+            .iter()
+            .flat_map(|c| {
+                let mut p = c
+                    .edge
+                    .polyline(1e-3 * (c.edge.end - c.edge.start).length().max(tol));
+                if !c.forward {
+                    p.reverse();
+                }
+                p
+            })
+            .collect();
+        let mut area = Vec3::ZERO;
+        for w in pts.windows(2) {
+            area += w[0].cross(w[1]);
+        }
+        loops.push((area.dot(n) * 0.5, Loop { coedges }));
+    }
+    if loops.iter().filter(|(s, _)| *s > 0.0).count() != 1 {
+        return None;
+    }
+    loops.sort_by(|x, y| y.0.total_cmp(&x.0));
+    Some(Face {
+        surface: a.surface.clone(),
+        same_sense: a.same_sense,
+        loops: loops.into_iter().map(|(_, l)| l).collect(),
+    })
+}
+
+/// A point halfway along `e` and the direction of `e` there.
+fn edge_middle(e: &Edge, defl: f64) -> (Vec3, Vec3) {
+    let pts = e.polyline(defl);
+    let total: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let mut left = 0.5 * total;
+    for w in pts.windows(2) {
+        let l = (w[1] - w[0]).length();
+        if left <= l && l > 0.0 {
+            let d = (w[1] - w[0]) / l;
+            let p = w[0] + d * left;
+            // the curve itself, not the chord
+            let q = e.curve.point(e.curve.inverse(p));
+            return (if (q - p).length() < 10.0 * defl { q } else { p }, d);
+        }
+        left -= l;
+    }
+    (
+        pts[0],
+        (e.end - e.start) / (e.end - e.start).length().max(1e-300),
+    )
+}
+
+/// The edge of `part` that passes through `p` running along `d`: an edge of a chain after its
+/// neighbours were rounded (they trim its ends, not its middle).
+fn edge_through(part: &Part, p: Vec3, d: Vec3) -> Option<usize> {
+    let diag = part
+        .bounds()
+        .map_or(1.0, |(lo, hi)| (hi - lo).length().max(1e-9));
+    let defl = 1e-4 * diag;
+    let mut best: Option<(f64, usize)> = None;
+    for (i, e) in part.edges().iter().enumerate() {
+        let pts = e.polyline(defl);
+        for w in pts.windows(2) {
+            let seg = w[1] - w[0];
+            let l2 = seg.dot(seg);
+            if l2 <= 0.0 {
+                continue;
+            }
+            let u = ((p - w[0]).dot(seg) / l2).clamp(0.0, 1.0);
+            let dist = (w[0] + seg * u - p).length();
+            let along = seg.dot(d).abs() / l2.sqrt();
+            if dist < 3.0 * defl && along > 0.99 && best.is_none_or(|b| dist < b.0) {
+                best = Some((dist, i));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// The chain's edges in order of travel: whether each runs start → end that way, and whether the
+/// chain closes on itself. A lone edge runs its own way.
+fn travel(edges: &[Arc<Edge>], chain: &[usize], tol: f64) -> Option<(Vec<bool>, bool)> {
+    let near = |a: Vec3, b: Vec3| (a - b).length() < tol;
+    let first = &edges[chain[0]];
+    let Some(&next) = chain.get(1) else {
+        return Some((vec![true], near(first.start, first.end)));
+    };
+    let second = &edges[next];
+    let mut forward = vec![near(first.end, second.start) || near(first.end, second.end)];
+    let mut at = if forward[0] { first.end } else { first.start };
+    for &i in &chain[1..] {
+        let e = &edges[i];
+        let fw = if near(e.start, at) {
+            true
+        } else if near(e.end, at) {
+            false
+        } else {
+            return None;
+        };
+        at = if fw { e.end } else { e.start };
+        forward.push(fw);
+    }
+    let start = if forward[0] { first.start } else { first.end };
+    Some((forward, near(at, start)))
+}
+
+/// Outward unit normal of face `fi` at its point `p`.
+fn outward_at(part: &Part, fi: usize, p: Vec3) -> Vec3 {
+    let f = &part.faces[fi];
+    let (u, v) = f.surface.inverse(p, None);
+    let n = f.surface.normal(u, v);
+    n * (if f.same_sense { 1.0 } else { -1.0 } / n.length())
+}
+
+fn unit(v: Vec3) -> Vec3 {
+    v / v.length()
+}
+
+/// A chain in one plane whose two faces keep one section all along.
+struct PlaneChain {
+    /// The edges in travel order, and whether each runs start → end that way.
+    edges: Vec<Arc<Edge>>,
+    forward: Vec<bool>,
+    closed: bool,
+    normal: Vec3,
+    /// Per edge its two faces, in the roles the first edge's faces have, with their coedge
+    /// senses.
+    roles: Vec<[(usize, bool); 2]>,
+    /// The faces' outward normals and the directions into them away from the chain, in section
+    /// axes: left of the travel, and the normal.
+    n: [[f64; 2]; 2],
+    u: [[f64; 2]; 2],
+    convex: bool,
+}
+
+impl PlaneChain {
+    /// Start and end of edge `k` and the unit tangents there, in the direction of travel.
+    fn ends(&self, k: usize) -> (Vec3, Vec3, Vec3, Vec3) {
+        let e = &self.edges[k];
+        let (ts, te) = e.end_tangents();
+        if self.forward[k] {
+            (e.start, e.end, ts, te)
+        } else {
+            (e.end, e.start, -te, -ts)
+        }
+    }
+
+    /// The vector with section coordinates `v` where the travel runs along `t`.
+    fn at(&self, t: Vec3, v: [f64; 2]) -> Vec3 {
+        self.normal.cross(t) * v[0] + self.normal * v[1]
+    }
+
+    /// Unit tangent of travel at the point `p` of edge `k`.
+    fn tangent_at(&self, k: usize, p: Vec3) -> Vec3 {
+        let (s, _, ts, _) = self.ends(k);
+        match &self.edges[k].curve {
+            Curve::Circle { frame, .. } => {
+                let r = p - frame.o;
+                let sense = (s - frame.o).cross(ts).dot(self.normal).signum();
+                unit(self.normal.cross(r - self.normal * r.dot(self.normal)) * sense)
+            }
+            _ => ts,
+        }
+    }
+
+    /// For an arc edge `k`: its centre, radius, sense of travel about the normal and the radial
+    /// direction halfway along it.
+    fn arc(&self, k: usize) -> Option<(Vec3, f64, f64, Vec3)> {
+        let Curve::Circle { frame, radius } = &self.edges[k].curve else {
+            return None;
+        };
+        let (s, e, ts, _) = self.ends(k);
+        let n = self.normal;
+        let sense = (s - frame.o).cross(ts).dot(n).signum();
+        let (r0, r1) = (unit(s - frame.o), unit(e - frame.o));
+        let mut span = (r0.cross(r1).dot(n) * sense).atan2(r0.dot(r1));
+        if span <= 0.0 {
+            span += TAU;
+        }
+        let mid = r0 * (0.5 * span).cos() + n.cross(r0) * (sense * (0.5 * span).sin());
+        Some((frame.o, *radius, sense, mid))
+    }
+}
+
+/// The chain as one of [`PlaneChain`]'s kind: lines and arcs in one plane (or a straight run),
+/// each between two faces whose normals, seen from the travel, are those at its start.
+fn plane_chain(part: &Part, chain: &[usize]) -> Option<PlaneChain> {
+    let diag = diag_of(part);
+    let tol = 1e-6 * diag;
+    let all = part.edges();
+    let (forward, closed) = travel(&all, chain, tol)?;
+    let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+    let two_faces = |e: &Arc<Edge>| match faces_of(part, e).as_slice() {
+        [(f1, fw1), (f2, fw2)] if f1 != f2 => Some([(*f1, *fw1), (*f2, *fw2)]),
+        _ => None,
+    };
+    let first = two_faces(&edges[0])?;
+    // the plane of the chain: the axis of its arcs, or for a straight run a planar face's normal
+    let mut normal = None;
+    for e in &edges {
+        match &e.curve {
+            Curve::Circle { frame, .. } => match normal {
+                None => normal = Some(frame.z),
+                Some(n) if n.cross(frame.z).length() > 1e-9 => return None,
+                _ => {}
+            },
+            Curve::Line { .. } => {}
+            _ => return None,
+        }
+    }
+    let normal = match normal {
+        Some(n) => n,
+        None => first
+            .iter()
+            .find_map(|&(f, _)| match &part.faces[f].surface {
+                Surface::Plane(fr) => Some(fr.z),
+                _ => None,
+            })?,
+    };
+    let mut pc = PlaneChain {
+        edges,
+        forward,
+        closed,
+        normal: unit(normal),
+        roles: Vec::new(),
+        n: [[0.0; 2]; 2],
+        u: [[0.0; 2]; 2],
+        convex: true,
+    };
+    let normal = pc.normal;
+    let (s0, _, t0, _) = pc.ends(0);
+    let in_plane = |p: Vec3| (p - s0).dot(normal).abs() < tol;
+    for e in &pc.edges {
+        let flat = match &e.curve {
+            Curve::Line { dir, .. } => dir.dot(normal).abs() < 1e-9 * dir.length(),
+            Curve::Circle { frame, .. } => in_plane(frame.o),
+            _ => false,
+        };
+        if !flat || !in_plane(e.start) || !in_plane(e.end) {
+            return None;
+        }
+    }
+    // the section at the start
+    let own = if pc.forward[0] { t0 } else { -t0 };
+    let [(f1, fw1), (f2, fw2)] = first;
+    let (n1, n2) = (outward_at(part, f1, s0), outward_at(part, f2, s0));
+    let (e1, e2) = (if fw1 { own } else { -own }, if fw2 { own } else { -own });
+    pc.convex = n1.cross(n2).dot(e1) > 0.0;
+    let (u1, u2) = (unit(n1.cross(e1)), unit(n2.cross(e2)));
+    let phi = u1.dot(u2).clamp(-1.0, 1.0).acos();
+    if !(0.02..=PI - 0.02).contains(&phi) {
+        return None;
+    }
+    let local = |v: Vec3, t: Vec3| [v.dot(normal.cross(t)), v.dot(normal)];
+    pc.n = [local(n1, t0), local(n2, t0)];
+    pc.u = [local(u1, t0), local(u2, t0)];
+    // every edge keeps that section; its faces take the roles by their normals
+    for k in 0..pc.edges.len() {
+        let uses = two_faces(&pc.edges[k])?;
+        let samples = pc.edges[k].polyline(1e-3 * diag);
+        let step = (samples.len() / 4).max(1);
+        let mut role: Option<[(usize, bool); 2]> = None;
+        for p in samples.iter().step_by(step).chain(samples.last()) {
+            let t = pc.tangent_at(k, *p);
+            let is = |f: usize, w: [f64; 2]| {
+                let n = local(outward_at(part, f, *p), t);
+                (n[0] - w[0]).hypot(n[1] - w[1]) < 1e-6
+            };
+            let r = if is(uses[0].0, pc.n[0]) && is(uses[1].0, pc.n[1]) {
+                uses
+            } else if is(uses[1].0, pc.n[0]) && is(uses[0].0, pc.n[1]) {
+                [uses[1], uses[0]]
+            } else {
+                return None;
+            };
+            if role.is_some_and(|q| q != r) {
+                return None;
+            }
+            role = Some(r);
+        }
+        pc.roles.push(role?);
+    }
+    Some(pc)
+}
+
+/// Edges of the part with an end at `v`.
+fn edges_at(part: &Part, v: Vec3, tol: f64) -> Vec<Arc<Edge>> {
+    let mut out: Vec<Arc<Edge>> = Vec::new();
+    for e in part.edges() {
+        if (e.start - v).length() < tol || (e.end - v).length() < tol {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// The straight edge `e`, which has an end at `v`, ending at its point `to` there instead:
+/// `None` when it is not straight, `to` is not on it or no piece would be left.
+fn trimmed(e: &Arc<Edge>, v: Vec3, to: Vec3, tol: f64) -> Option<Arc<Edge>> {
+    if !matches!(e.curve, Curve::Line { .. }) {
+        return None;
+    }
+    let at_start = (e.start - v).length() < tol;
+    let far = if at_start { e.end } else { e.start };
+    let d = unit(far - v);
+    let along = (to - v).dot(d);
+    if (to - v - d * along).length() > 10.0 * tol
+        || along <= tol
+        || along >= (far - v).length() - tol
+    {
+        return None;
+    }
+    let (s, t) = if at_start { (to, e.end) } else { (e.start, to) };
+    Some(Arc::new(Edge::new(e.curve.clone(), s, t, e.same_sense())))
+}
+
+/// Least distance between two point sets.
+fn gap(a: &[Vec3], b: &[Vec3]) -> f64 {
+    let mut best = f64::MAX;
+    for p in a {
+        for q in b {
+            best = best.min((*p - *q).length());
+        }
+    }
+    best
+}
+
+/// Round (or bevel) a [`PlaneChain`] by editing the B-Rep, see the module docs. The chain's
+/// inner vertices may only carry seams between the faces on one side, straight along the
+/// section; an open chain must end on planes (square to it where it ends in an arc) whose
+/// edges with the chain's faces are straight. The fillet must fit inside both faces. `None`
+/// otherwise, or when the result is not a closed solid.
+fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Option<Part> {
+    let diag = diag_of(part);
+    let tol = 1e-7 * diag.max(1.0);
+    let m = pc.edges.len();
+    // the vertices of the chain with the travel there (an open chain has one more)
+    let count = if pc.closed { m } else { m + 1 };
+    let vert: Vec<(Vec3, Vec3)> = (0..count)
+        .map(|j| {
+            if j < m {
+                let (s, _, ts, _) = pc.ends(j);
+                (s, ts)
+            } else {
+                let (_, e, _, te) = pc.ends(m - 1);
+                (e, te)
+            }
+        })
+        .collect();
+    // the edges must meet tangentially for the pieces of the fillet to
+    for j in 1..if pc.closed { m + 1 } else { m } {
+        let (_, _, _, te) = pc.ends(j - 1);
+        if te.dot(vert[j % count].1) < 1.0 - 1e-9 {
+            return None;
+        }
+    }
+    // the section: contact points on both faces, and the ball centre
+    let [u0, u1] = pc.u;
+    let phi = (u0[0] * u1[0] + u0[1] * u1[1]).clamp(-1.0, 1.0).acos();
+    let reach = if chamfer {
+        size
+    } else {
+        size / (phi / 2.0).tan()
+    };
+    let p = [
+        [u0[0] * reach, u0[1] * reach],
+        [u1[0] * reach, u1[1] * reach],
+    ];
+    let bis = [u0[0] + u1[0], u0[1] + u1[1]];
+    let lb = bis[0].hypot(bis[1]);
+    let cd = size / (phi / 2.0).sin();
+    let c = [bis[0] / lb * cd, bis[1] / lb * cd];
+    // the square sections at the vertices
+    let sec: Vec<[Vec3; 3]> = vert
+        .iter()
+        .map(|&(v, t)| [v + pc.at(t, p[0]), v + pc.at(t, p[1]), v + pc.at(t, c)])
+        .collect();
+
+    // the other edges at every vertex, by the side whose faces they part (or close)
+    let chain_faces: Vec<usize> = pc.roles.iter().flat_map(|r| [r[0].0, r[1].0]).collect();
+    let mut others: Vec<Vec<(Arc<Edge>, usize)>> = Vec::with_capacity(count);
+    let mut third: Vec<Option<usize>> = vec![None; count];
+    for (j, &(v, _)) in vert.iter().enumerate() {
+        let open_end = !pc.closed && (j == 0 || j == m);
+        let (prev, next) = if pc.closed {
+            ((j + m - 1) % m, j)
+        } else {
+            (j.max(1) - 1, j.min(m - 1))
+        };
+        let mut here = Vec::new();
+        let mut sides = [false, false];
+        for e in edges_at(part, v, tol) {
+            if Arc::ptr_eq(&e, &pc.edges[prev]) || Arc::ptr_eq(&e, &pc.edges[next]) {
+                continue;
+            }
+            let uses: Vec<usize> = faces_of(part, &e).iter().map(|u| u.0).collect();
+            if uses.len() != 2 {
+                return None;
+            }
+            let role = (0..2).find(|&i| {
+                if open_end {
+                    uses.contains(&pc.roles[prev][i].0)
+                } else {
+                    let (a, b) = (pc.roles[prev][i].0, pc.roles[next][i].0);
+                    a != b && uses.contains(&a) && uses.contains(&b)
+                }
+            })?;
+            if sides[role] {
+                return None;
+            }
+            sides[role] = true;
+            if open_end {
+                let other = *uses.iter().find(|&&f| f != pc.roles[prev][role].0)?;
+                if chain_faces.contains(&other) || third[j].is_some_and(|x| x != other) {
+                    return None;
+                }
+                third[j] = Some(other);
+            }
+            here.push((e, role));
+        }
+        if open_end && sides != [true, true] {
+            return None;
+        }
+        others.push(here);
+    }
+    // the boundary points: the sections, at an open end on its face (along a straight piece)
+    let mut pts = sec.clone();
+    let mut slant: Vec<Option<Vec3>> = vec![None; count];
+    for (j, end) in third.iter().enumerate() {
+        let Some(f) = *end else {
+            continue;
+        };
+        let Surface::Plane(fr) = &part.faces[f].surface else {
+            return None;
+        };
+        let (v, t) = vert[j];
+        let nt = fr.z.dot(t);
+        if nt.abs() > 1.0 - 1e-9 {
+            continue;
+        }
+        let k = if j == 0 { 0 } else { m - 1 };
+        if pc.arc(k).is_some() || nt.abs() < 0.2 {
+            return None;
+        }
+        for q in &mut pts[j] {
+            *q = *q - t * (fr.z.dot(*q - v) / nt);
+        }
+        slant[j] = Some(fr.z);
+    }
+    // every piece keeps a length
+    for k in 0..m {
+        let (_, _, ts, _) = pc.ends(k);
+        let (a, b) = (&pts[k], &pts[(k + 1) % count]);
+        if pc.arc(k).is_none() && (0..2).any(|i| (b[i] - a[i]).dot(ts) < 1e-6 * diag) {
+            return None;
+        }
+    }
+    // shortened seams and end edges
+    let mut cuts: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
+    for (j, here) in others.iter().enumerate() {
+        for (e, role) in here {
+            let new = trimmed(e, vert[j].0, pts[j][*role], tol)?;
+            cuts.push((e.clone(), new));
+        }
+    }
+
+    // the contact curves on both faces, along the travel
+    let mut contact: [Vec<Arc<Edge>>; 2] = [Vec::new(), Vec::new()];
+    for k in 0..m {
+        for (i, side) in contact.iter_mut().enumerate() {
+            let (a, b) = (pts[k][i], pts[(k + 1) % count][i]);
+            let e = match pc.arc(k) {
+                None => Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true),
+                Some((centre, radius, sense, _)) => {
+                    let o = centre + pc.normal * p[i][1];
+                    let rho = radius - sense * p[i][0];
+                    if rho < 1e-6 * diag {
+                        return None;
+                    }
+                    let frame = Frame::new(o, pc.normal * sense, a - o);
+                    Edge::new(Curve::Circle { frame, radius: rho }, a, b, true)
+                }
+            };
+            side.push(Arc::new(e));
+        }
+    }
+    // the sections where the pieces meet and the ends close, from face 0 to face 1
+    let mut junction: Vec<Arc<Edge>> = Vec::with_capacity(count);
+    for j in 0..count {
+        let [a, b, centre] = pts[j];
+        let e = if chamfer {
+            Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true)
+        } else if let Some(n) = slant[j] {
+            // a slanted end cuts the fillet's cylinder in an ellipse
+            let t = vert[j].1;
+            let along = unit(t - n * n.dot(t));
+            let z = unit((a - centre).cross(b - centre));
+            let frame = Frame::new(centre, z, along);
+            let ellipse = Curve::Ellipse {
+                frame,
+                a: size / n.dot(t).abs(),
+                b: size,
+            };
+            Edge::new(ellipse, a, b, true)
+        } else {
+            let z = unit((a - centre).cross(b - centre));
+            let frame = Frame::new(centre, z, a - centre);
+            Edge::new(
+                Curve::Circle {
+                    frame,
+                    radius: size,
+                },
+                a,
+                b,
+                true,
+            )
+        };
+        junction.push(Arc::new(e));
+    }
+
+    // the faces in role 0 must all run along the travel, or all against it
+    let along = pc.roles[0][0].1 == pc.forward[0];
+    if (0..m).any(|k| (pc.roles[k][0].1 == pc.forward[k]) != along) {
+        return None;
+    }
+    // the fillet must fit inside both faces: their other edges stay clear of it
+    let fine = 1e-3 * reach.min(diag);
+    let chain_pts: Vec<Vec3> = pc.edges.iter().flat_map(|e| e.polyline(fine)).collect();
+    let mut faces_seen = chain_faces.clone();
+    faces_seen.sort_unstable();
+    faces_seen.dedup();
+    for &f in &faces_seen {
+        for l in &part.faces[f].loops {
+            for ce in &l.coedges {
+                let e = &ce.edge;
+                if pc.edges.iter().any(|x| Arc::ptr_eq(x, e))
+                    || cuts.iter().any(|(x, _)| Arc::ptr_eq(x, e))
+                {
+                    continue;
+                }
+                if gap(&e.polyline(fine), &chain_pts) < 1.05 * reach {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let mut out = part.clone();
+    // 1. the shortened seams and end edges wherever they occur
+    for f in &mut out.faces {
+        for l in &mut f.loops {
+            for ce in &mut l.coedges {
+                if let Some((_, new)) = cuts.iter().find(|(old, _)| Arc::ptr_eq(old, &ce.edge)) {
+                    ce.edge = new.clone();
+                }
+            }
+        }
+    }
+    // 2. both faces of every edge switch to their contact curves
+    for k in 0..m {
+        for (i, side) in contact.iter().enumerate() {
+            for l in &mut out.faces[pc.roles[k][i].0].loops {
+                for ce in &mut l.coedges {
+                    if Arc::ptr_eq(&ce.edge, &pc.edges[k]) {
+                        *ce = co(&side[k], ce.forward == pc.forward[k]);
+                    }
+                }
+            }
+        }
+    }
+    // 3. an end face loses its corner to the end section, used against the fillet's sense
+    for (j, end) in third.iter().enumerate() {
+        let Some(f) = *end else {
+            continue;
+        };
+        let want = if j == 0 { !along } else { along };
+        let (p0, p1) = (pts[j][0], pts[j][1]);
+        let mut done = false;
+        for l in &mut out.faces[f].loops {
+            let n = l.coedges.len();
+            for i in 0..n {
+                let a = &l.coedges[i];
+                let tail = if a.forward { a.edge.end } else { a.edge.start };
+                let b = &l.coedges[(i + 1) % n];
+                let head = if b.forward { b.edge.start } else { b.edge.end };
+                let forward = (tail - p0).length() < tol && (head - p1).length() < tol;
+                let backward = (tail - p1).length() < tol && (head - p0).length() < tol;
+                if forward || backward {
+                    if forward != want {
+                        return None;
+                    }
+                    l.coedges.insert(i + 1, co(&junction[j], forward));
+                    done = true;
+                    break;
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        if !done {
+            return None;
+        }
+    }
+    // 4. the fillet: one face per edge between its contact curves and end sections
+    for k in 0..m {
+        let (_, _, ts, _) = pc.ends(k);
+        let surface = match pc.arc(k) {
+            Some((centre, _, _, mid)) => {
+                crate::sweep::revolved(&junction[k].curve, centre, pc.normal, mid)
+            }
+            None if chamfer => {
+                let [a, b, _] = sec[k];
+                Surface::Plane(Frame::new(a, ts.cross(b - a), ts))
+            }
+            None => Surface::Cylinder {
+                frame: Frame::new(sec[k][2], ts, pc.normal.cross(ts)),
+                radius: size,
+            },
+        };
+        // outward at the middle of the start section: away from the material
+        let [a, b, centre] = sec[k];
+        let (mid, out_dir) = if chamfer {
+            let mid = (a + b) * 0.5;
+            let corner = vert[k].0;
+            (
+                mid,
+                if pc.convex {
+                    corner - mid
+                } else {
+                    mid - corner
+                },
+            )
+        } else {
+            let mid = centre + unit(unit(a - centre) + unit(b - centre)) * size;
+            (
+                mid,
+                if pc.convex {
+                    mid - centre
+                } else {
+                    centre - mid
+                },
+            )
+        };
+        let (u, v) = surface.inverse(mid, None);
+        let same_sense = surface.normal(u, v).dot(out_dir) > 0.0;
+        let (q0, q1) = (&contact[0][k], &contact[1][k]);
+        let (j0, j1) = (&junction[k], &junction[(k + 1) % count]);
+        let coedges = if along {
+            vec![co(q0, false), co(j0, true), co(q1, true), co(j1, false)]
+        } else {
+            vec![co(q0, true), co(j1, true), co(q1, false), co(j0, false)]
+        };
+        out.faces.push(Face {
+            surface,
+            same_sense,
+            loops: vec![Loop { coedges }],
+        });
+    }
+    rim_result_is_sound(&out).then_some(out)
+}
+
+/// [`chain_direct`] for the edge `edge` alone: a line or an arc between its two faces, ending on
+/// planes.
+pub(super) fn edge_direct(part: &Part, edge: usize, size: f64, chamfer: bool) -> Option<Part> {
+    if edge >= part.edges().len() || !(size > 0.0 && size.is_finite()) {
+        return None;
+    }
+    chain_direct(part, &plane_chain(part, &[edge])?, size, chamfer)
+}
+
+/// The cutter for a [`PlaneChain`]: its section swept along the whole chain, so that the
+/// pieces (cylinders along lines, tori around arcs) meet exactly where the edges do. Open ends
+/// overhang (removed material) or stay flush (added), as for a single edge.
+fn chain_cutter(
+    part: &Part,
+    pc: &PlaneChain,
+    size: f64,
+    chamfer: bool,
+    leg_factor: f64,
+) -> Result<Option<Cutter>, FilletError> {
+    let diag = diag_of(part);
+    let m = pc.edges.len();
+    let lift = |v: [f64; 2]| Vec3::new(v[0], v[1], 0.0);
+    let pm = 0.1 * leg_factor * size;
+    let profile = planar_section(
+        [lift(pc.n[0]), lift(pc.n[1])],
+        [lift(pc.u[0]), lift(pc.u[1])],
+        pc.convex,
+        size,
+        chamfer,
+        pm,
+        &|v: Vec3| [v.x, v.y],
+    )?;
+    // the path in the chain's plane
+    let (s0, _, t0, _) = pc.ends(0);
+    let plane = Frame::new(s0, pc.normal, t0);
+    let flat = |p: Vec3| [(p - s0).dot(plane.x), (p - s0).dot(plane.y)];
+    let mut path: Vec<Seg2> = (0..m)
+        .map(|k| {
+            let (s, e, _, _) = pc.ends(k);
+            match pc.arc(k) {
+                Some((centre, r, sense, _)) => {
+                    let c = flat(centre);
+                    let ang = |p: Vec3| {
+                        let q = flat(p);
+                        (q[1] - c[1]).atan2(q[0] - c[0])
+                    };
+                    let (a0, ae) = (ang(s), ang(e));
+                    let a1 = if sense > 0.0 {
+                        a0 + (ae - a0).rem_euclid(TAU)
+                    } else {
+                        a0 - (a0 - ae).rem_euclid(TAU)
+                    };
+                    Seg2::Arc {
+                        center: c,
+                        r,
+                        a0,
+                        a1,
+                    }
+                }
+                None => Seg2::Line {
+                    a: flat(s),
+                    b: flat(e),
+                },
+            }
+        })
+        .collect();
+    let margin = if pc.convex && !pc.closed { pm } else { 0.0 };
+    if margin > 0.0 {
+        for (k, back) in [(0, true), (m - 1, false)] {
+            path[k] = match path[k] {
+                Seg2::Line { a, b } => {
+                    let l = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-300);
+                    let d = [(b[0] - a[0]) / l * margin, (b[1] - a[1]) / l * margin];
+                    if back {
+                        Seg2::Line {
+                            a: [a[0] - d[0], a[1] - d[1]],
+                            b,
+                        }
+                    } else {
+                        Seg2::Line {
+                            a,
+                            b: [b[0] + d[0], b[1] + d[1]],
+                        }
+                    }
+                }
+                Seg2::Arc { center, r, a0, a1 } => {
+                    let da = (a1 - a0).signum() * margin / r;
+                    if back {
+                        Seg2::Arc {
+                            center,
+                            r,
+                            a0: a0 - da,
+                            a1,
+                        }
+                    } else {
+                        Seg2::Arc {
+                            center,
+                            r,
+                            a0,
+                            a1: a1 + da,
+                        }
+                    }
+                }
+            };
+        }
+    }
+    let Ok(mut cutter) = crate::sweep::sweep(&path, &profile, &plane) else {
+        return Ok(None);
+    };
+    if margin > 0.0 {
+        // ends on faces that are not square to the chain: as for a single edge
+        let (s, _, ts, _) = pc.ends(0);
+        let (_, e, _, te) = pc.ends(m - 1);
+        let faces = |k: usize| [pc.roles[k][0].0, pc.roles[k][1].0];
+        for (v, outward, faces) in [(s, -ts, faces(0)), (e, te, faces(m - 1))] {
+            if let Some(n3) = third_face_normal(part, v, faces) {
+                if n3.dot(outward).abs() < 1.0 - 1e-6 && n3.dot(outward) > 1e-6 {
+                    cutter = clip_half_space(&cutter, v, n3, margin, diag)?;
+                } else if n3.dot(outward) < -1e-6 {
+                    cutter = clip_half_space(&cutter, v, n3 * -1.0, 0.0, diag)?;
+                }
+            }
+        }
+    }
+    Ok(Some(Cutter {
+        part: cutter,
+        add: !pc.convex,
+    }))
+}
+
+/// Round or bevel `edge` (index into [`Part::edges`]) together with every edge that runs on
+/// smoothly from it ([`tangent_chain`]), all with the same size; see the module docs.
+///
+/// A chain that cannot be made at this size but can at a smaller one is refused as too
+/// large ([`FilletError::BadSize`]), whatever stopped it (a ball that does not fit a narrow
+/// tongue or a tight arc fails in many ways).
+pub fn fillet_chain(
+    part: &Part,
+    edge: usize,
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    match fillet_chain_at(part, edge, size, chamfer) {
+        Err(e) if !matches!(e, FilletError::BadSize) => {
+            let smaller = [0.5, 0.2]
+                .iter()
+                .any(|k| fillet_chain_at(part, edge, size * k, chamfer).is_ok());
+            Err(if smaller { FilletError::BadSize } else { e })
+        }
+        other => other,
+    }
+}
+
+/// [`fillet_chain`] at this size alone.
+fn fillet_chain_at(
+    part: &Part,
+    edge: usize,
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    if size <= 0.0 || !size.is_finite() {
+        return Err(FilletError::BadSize);
+    }
+    // circles written as NURBS made circles again (edge indices stay)
+    let circled = crate::circles::exact_circles(part);
+    let part = circled.as_ref().unwrap_or(part);
+    let chain = tangent_chain(part, edge);
+    // run on across small kinks (where the chain could not end): one family of rolling balls
+    // along it all, crossing each kink at the ball on the seam between the two faces there
+    // (on the walls' bisector: off the exact mitre by the ball's size times an eighth of the
+    // kink's square)
+    let kinked = fillet_chain_edges(part, edge);
+    if kinked.len() > chain.len() && !chamfer {
+        if let Some(out) = rolled(part, &kinked, size) {
+            return Ok(out);
+        }
+    }
+    if chain.len() < 2 {
+        return fillet_edge(part, edge, size, chamfer);
+    }
+    // whole faces along the chain (its edges stay the same objects)
+    let picked: Vec<Arc<Edge>> = {
+        let edges = part.edges();
+        chain.iter().map(|&i| edges[i].clone()).collect()
+    };
+    let healed = merged_planes(part, &picked);
+    let found: Option<Vec<usize>> = {
+        let edges = healed.edges();
+        picked
+            .iter()
+            .map(|e| edges.iter().position(|h| Arc::ptr_eq(h, e)))
+            .collect()
+    };
+    let (part, chain) = match found {
+        Some(chain) => (&healed, chain),
+        None => (part, chain),
+    };
+    let named = |mut out: Part| {
+        out.name = part.name.clone();
+        out.color = part.color;
+        out
+    };
+    let mut last = None;
+    let planar = plane_chain(part, &chain);
+    if let Some(pc) = &planar {
+        if let Some(out) = chain_direct(part, pc, size, chamfer) {
+            return Ok(named(out));
+        }
+    }
+    // between curved faces, or where the direct edit cannot be made: one family of rolling balls
+    // along the whole chain, edited into the B-Rep — exact, so before a cutter (whose boolean
+    // rebuilds every face of the part from its mesh)
+    if !chamfer {
+        let all = part.edges();
+        if let Some((forward, closed)) = travel(&all, &chain, 1e-6 * diag_of(part)) {
+            let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+            if let Some(out) = super::free::chain_free_fillet(part, &edges, &forward, closed, size)
+            {
+                if rim_result_is_sound(&out) {
+                    return Ok(named(out));
+                }
+            }
+        }
+    }
+    if let Some(pc) = &planar {
+        let started = std::time::Instant::now();
+        for factor in [1.0, 0.4, 2.0, 0.15, 3.5] {
+            // a failing boolean on a heavy part is slow: do not multiply the wait
+            if started.elapsed().as_secs_f64() > 2.5 {
+                break;
+            }
+            let Some(cutter) = chain_cutter(part, pc, size, chamfer, factor)? else {
+                break;
+            };
+            let op = if cutter.add {
+                BoolOp::Union
+            } else {
+                BoolOp::Subtract
+            };
+            match boolean(part, &cutter.part, op) {
+                Ok(out) if rim_result_is_sound(&out) => return Ok(named(out)),
+                Ok(_) => last = Some(FilletError::Degenerate),
+                Err(e) => last = Some(FilletError::Boolean(e)),
+            }
+        }
+    }
+    // edge after edge, each found again by its middle (its neighbours trim only its ends)
+    let diag = diag_of(part);
+    let edges = part.edges();
+    let marks: Vec<(Vec3, Vec3)> = chain
+        .iter()
+        .map(|&i| edge_middle(&edges[i], 1e-4 * diag))
+        .collect();
+    let mut cur = part.clone();
+    for (p, d) in marks {
+        let found = edge_through(&cur, p, d).ok_or(FilletError::NoSuchEdge);
+        match found.and_then(|i| super::fillet_chain_link(&cur, i, size, chamfer)) {
+            Ok(next) => cur = next,
+            Err(e) => return Err(last.unwrap_or(e)),
+        }
+    }
+    if rim_result_is_sound(&cur) {
+        Ok(cur)
+    } else {
+        Err(last.unwrap_or(FilletError::Degenerate))
+    }
+}
+
+/// `chain` (in order) rounded by one family of rolling balls, its planar faces merged first;
+/// `None` where that cannot be made or is not a sound solid.
+fn rolled(part: &Part, chain: &[usize], size: f64) -> Option<Part> {
+    let picked: Vec<Arc<Edge>> = {
+        let edges = part.edges();
+        chain.iter().map(|&i| edges[i].clone()).collect()
+    };
+    let healed = merged_planes(part, &picked);
+    let all = healed.edges();
+    let chain: Vec<usize> = picked
+        .iter()
+        .map(|e| all.iter().position(|h| Arc::ptr_eq(h, e)))
+        .collect::<Option<_>>()?;
+    let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&healed))?;
+    let mut out = super::free::chain_free_fillet(&healed, &picked, &forward, closed, size)?;
+    out.name = part.name.clone();
+    out.color = part.color;
+    rim_result_is_sound(&out).then_some(out)
+}
+
+/// [`fillet_chain`] for an edge given by reference.
+pub fn fillet_ref_chain(
+    part: &Part,
+    edge: &EdgeRef,
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    let index = edge.resolve(part).ok_or(FilletError::NoSuchEdge)?;
+    fillet_chain(part, index, size, chamfer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::box_part;
+    use crate::profile::{extrude, Loop2, Profile, Seg2};
+    use crate::tess::tessellate_part;
+    use crate::xform::Xform;
+
+    /// Spandrel area of a unit quarter round, and how far its centroid lies from the edge.
+    const K: f64 = 1.0 - PI / 4.0;
+    const XBAR: f64 = (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+
+    fn edge_where(p: &Part, f: impl Fn(Vec3) -> bool) -> usize {
+        p.edges()
+            .iter()
+            .position(|e| f(e.start) && f(e.end))
+            .expect("edge")
+    }
+
+    /// Volume, closedness and failed faces of a finely tessellated part.
+    fn solid(p: &Part) -> (f64, bool, usize) {
+        let (mut m, rep) = tessellate_part(p, &super::super::tests::fine(p));
+        let vol = m.signed_volume();
+        m.weld(1e-6);
+        (vol, m.is_watertight(), rep.failed_faces)
+    }
+
+    /// The part with the chain of `edge` rounded, and the volume that adds.
+    fn rounded(p: &Part, edge: usize, size: f64, chamfer: bool) -> (Part, f64) {
+        let out = fillet_chain(p, edge, size, chamfer).unwrap();
+        let (v0, _, _) = solid(p);
+        let (v1, closed, failed) = solid(&out);
+        assert_eq!(failed, 0);
+        assert!(closed, "closed solid");
+        (out, v1 - v0)
+    }
+
+    fn count(p: &Part, f: impl Fn(&Surface) -> bool) -> usize {
+        p.faces.iter().filter(|x| f(&x.surface)).count()
+    }
+
+    /// Index in `q` (`p` moved by `x`) of edge `i` of `p`.
+    fn moved(p: &Part, q: &Part, i: usize, x: &Xform) -> usize {
+        let e = &p.edges()[i];
+        let (a, b) = (x.point(e.start), x.point(e.end));
+        q.edges()
+            .iter()
+            .position(|e| (e.start - a).length() < 1e-6 && (e.end - b).length() < 1e-6)
+            .expect("moved edge")
+    }
+
+    /// A shaft (radius 20 along z, 60 long) with a keyway: a slot with round ends 8 wide and
+    /// 30 long (with `run_out` it runs out over the shaft's end instead), milled 6 deep from
+    /// the side; with `key` a key that size stands on the shaft instead.
+    fn keyway(key: bool, run_out: bool) -> Part {
+        use crate::primitives::cylinder_part_in;
+        let (r, half) = (4.0, 15.0);
+        let stadium = Profile {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: [-r, -half],
+                        b: [-r, half],
+                    },
+                    Seg2::Arc {
+                        center: [0.0, half],
+                        r,
+                        a0: PI,
+                        a1: 0.0,
+                    },
+                    Seg2::Line {
+                        a: [r, half],
+                        b: [r, -half],
+                    },
+                    Seg2::Arc {
+                        center: [0.0, -half],
+                        r,
+                        a0: 0.0,
+                        a1: -PI,
+                    },
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let plane = Frame::new(
+            Vec3::new(14.0, 0.0, if run_out { 55.0 } else { 30.0 }),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let shaft = cylinder_part_in(Frame::world(), 20.0, 60.0);
+        let tool = extrude(&stadium, &plane, if key { 10.0 } else { 20.0 }).unwrap();
+        let op = if key { BoolOp::Union } else { BoolOp::Subtract };
+        boolean(&shaft, &tool, op).unwrap()
+    }
+
+    /// The edge where the keyway meets the shaft at its straight side y = 4 (the boolean puts
+    /// its ends on the shaft's triangles, a few hundredths inside).
+    fn rim_edge(p: &Part) -> usize {
+        edge_where(p, |q| {
+            (q.y - 4.0).abs() < 1e-9 && (q.x.hypot(q.y) - 20.0).abs() < 0.1
+        })
+    }
+
+    /// The largest angle (degrees) between the two faces along the edges of the faces from
+    /// `first` on, sampled along them: zero where they meet tangentially. Edges on the plane
+    /// `z = end` (where an open chain's strips stop on a face across them) are left out.
+    fn largest_kink(p: &Part, first: usize, end: f64) -> f64 {
+        let mut worst: f64 = 0.0;
+        for fi in first..p.faces.len() {
+            for l in &p.faces[fi].loops {
+                for ce in &l.coedges {
+                    let uses = faces_of(p, &ce.edge);
+                    let [(a, _), (b, _)] = uses.as_slice() else {
+                        panic!("edge not between two faces");
+                    };
+                    let pts = ce.edge.polyline(1e-3);
+                    if pts.iter().all(|q| (q.z - end).abs() < 1e-6) {
+                        continue;
+                    }
+                    for q in &pts[1..pts.len() - 1] {
+                        let d = outward_at(p, *a, *q).dot(outward_at(p, *b, *q));
+                        worst = worst.max(d.clamp(-1.0, 1.0).acos().to_degrees());
+                    }
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn an_edge_runs_on_into_the_crease_of_two_rounds_and_ends_against_two_bevels() {
+        // a 20 mm cube whose two bottom edges at the corner x = y = 20 are rounded (r 4) and
+        // whose two top edges there are bevelled (3): the upright edge between them starts
+        // where the two rounds meet in a crease that fades out on the bottom (both faces give
+        // way there to rounds tangent to them), and ends in a vertex of four edges against
+        // the two bevels
+        let cube = box_part(20.0, 20.0, 20.0);
+        let on = |x: Option<f64>, y: Option<f64>, z: Option<f64>| {
+            move |p: Vec3| {
+                x.is_none_or(|x| (p.x - x).abs() < 1e-9)
+                    && y.is_none_or(|y| (p.y - y).abs() < 1e-9)
+                    && z.is_none_or(|z| (p.z - z).abs() < 1e-9)
+            }
+        };
+        let mut part = cube;
+        for (x, y, z, size, chamfer) in [
+            (None, Some(20.0), Some(0.0), 4.0, false),
+            (Some(20.0), None, Some(0.0), 4.0, false),
+            (None, Some(20.0), Some(20.0), 3.0, true),
+            (Some(20.0), None, Some(20.0), 3.0, true),
+        ] {
+            let i = edge_where(&part, on(x, y, z));
+            part = fillet_edge(&part, i, size, chamfer).unwrap();
+        }
+        let (v0, closed, failed) = solid(&part);
+        assert!(closed && failed == 0);
+        let upright = part
+            .edges()
+            .iter()
+            .position(|e| {
+                on(Some(20.0), Some(20.0), None)(e.start)
+                    && on(Some(20.0), Some(20.0), None)(e.end)
+                    && (e.start - e.end).length() > 1.0
+            })
+            .expect("the upright edge");
+        // the two rounds meet in a mitre: their crease lies in the plane x = y (in one piece
+        // or more, as the exact boolean cuts it)
+        let chain = tangent_chain(&part, upright);
+        let edges = part.edges();
+        assert!(
+            chain.len() >= 2 && chain.contains(&upright),
+            "the upright edge and the crease below it"
+        );
+        for &k in &chain {
+            let e = &edges[k];
+            let (ta, tb) = e.range();
+            for i in 0..=4 {
+                let p = e.curve.point(ta + (tb - ta) * i as f64 / 4.0);
+                assert!(
+                    (p.x - p.y).abs() < 1e-6,
+                    "chain edge {k} off the mitre plane at {p:?}"
+                );
+            }
+        }
+        for r in [0.5, 1.0] {
+            let out = fillet_chain(&part, upright, r, false).unwrap();
+            let (v, closed, failed) = solid(&out);
+            assert!(closed && failed == 0, "r {r}");
+            // a strip along each edge of the chain
+            assert_eq!(out.faces.len(), part.faces.len() + chain.len(), "r {r}");
+            // the upright edge is 13 long between the rounds and the bevels: a quarter round
+            // off it, and a little more along the crease and less at the bevelled end
+            let line = (1.0 - PI / 4.0) * r * r * 13.0;
+            assert!(
+                v < v0 && v0 - v > 0.7 * line && v0 - v < 1.6 * line,
+                "r {r}: {}",
+                v0 - v
+            );
+        }
+    }
+
+    #[test]
+    fn a_keyway_rim_is_rounded_in_one_piece() {
+        // the rim runs line - curve - line - curve over the shaft: its curves come from the
+        // intersection (polylines), found to run on by the crossing of their faces
+        for (key, run_out, links, dv) in [
+            // removed: about 1.35 mm² of section (the walls meet the shaft at 78.5°) along the
+            // straight sides, less on the ends, more on the curved shaft: measured 134.2
+            (false, false, 4, -134.2),
+            // added in the 101.5° corner where a key stands on the shaft: measured 46.1
+            (true, false, 4, 46.1),
+            // running out over the shaft's end: one end, two shorter sides, open
+            (false, true, 3, -84.2),
+        ] {
+            let part = keyway(key, run_out);
+            let edge = rim_edge(&part);
+            let chain = tangent_chain(&part, edge);
+            assert_eq!(chain.len(), links, "{chain:?}");
+            let (out, added) = rounded(&part, edge, 2.0, false);
+            assert!(
+                (added - dv).abs() < 0.05 * dv.abs(),
+                "key {key} run out {run_out}: volume {added:+.2}, expected {dv:+.1}"
+            );
+            // one strip of the ball surface per edge of the chain, tangent to the shaft, to the
+            // walls and to each other
+            assert_eq!(out.faces.len(), part.faces.len() + links);
+            let kink = largest_kink(&out, part.faces.len(), 60.0);
+            eprintln!(
+                "keyway (key {key}, run out {run_out}): {links} strips, volume {added:+.2}, largest kink {kink:.4}°"
+            );
+            assert!(kink < 1.0, "kink of {kink:.3}° along the fillet");
+        }
+    }
+
+    fn turn() -> Xform {
+        Xform::rotation_about(Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14f64.sqrt()), 0.7)
+    }
+
+    /// 20 x 20 x 10 box with its vertical edge at x = 20, y = 0 rounded (R 3), and the edge
+    /// along the front of its top: the top outline runs line - arc - line from there.
+    fn rounded_box() -> (Part, usize) {
+        let b = box_part(20.0, 20.0, 10.0);
+        let vertical = edge_where(&b, |p| (p.x - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9);
+        let r = crate::fillet::fillet_edge(&b, vertical, 3.0, false).unwrap();
+        let top = edge_where(&r, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9);
+        (r, top)
+    }
+
+    #[test]
+    fn a_line_arc_line_chain_is_found_and_rounded_together() {
+        let (part, top) = rounded_box();
+        let chain = tangent_chain(&part, top);
+        assert_eq!(chain.len(), 3, "{chain:?}");
+        let edges = part.edges();
+        let arcs = chain
+            .iter()
+            .filter(|&&i| matches!(edges[i].curve, Curve::Circle { .. }))
+            .count();
+        assert_eq!(arcs, 1);
+        // the same chain from its middle
+        let mut again = tangent_chain(&part, chain[1]);
+        again.sort_unstable();
+        let mut sorted = chain.clone();
+        sorted.sort_unstable();
+        assert_eq!(again, sorted);
+        // removed: the spandrel along both lines and around the quarter arc (Pappus)
+        let want = -K * (2.0 * 17.0 + (3.0 - XBAR) * PI / 2.0);
+        let (out, change) = rounded(&part, top, 1.0, false);
+        assert!((change - want).abs() < 0.02, "{change} vs {want}");
+        // two cylinders and a torus take the three edges' places, nothing else is added
+        assert_eq!(out.faces.len(), part.faces.len() + 3);
+        assert_eq!(count(&out, |s| matches!(s, Surface::Torus { .. })), 1);
+        // the same on a turned copy, and as a bevel (a cone around the arc)
+        let x = turn();
+        let turned = part.transformed(&x);
+        let (out, change) = rounded(&turned, moved(&part, &turned, top, &x), 1.0, false);
+        assert!((change - want).abs() < 0.02, "{change} vs {want}");
+        assert_eq!(out.faces.len(), part.faces.len() + 3);
+        let (out, change) = rounded(&part, top, 1.0, true);
+        let want = -0.5 * (34.0 + (3.0 - 1.0 / 3.0) * PI / 2.0);
+        assert!((change - want).abs() < 0.02, "{change} vs {want}");
+        assert_eq!(count(&out, |s| matches!(s, Surface::Cone { .. })), 1);
+        // the swept cutter (the way for ends the B-Rep edit cannot close) cuts the same
+        let pc = plane_chain(&part, &chain).unwrap();
+        let cutter = chain_cutter(&part, &pc, 1.0, false, 1.0).unwrap().unwrap();
+        assert!(!cutter.add);
+        let cut = boolean(&part, &cutter.part, BoolOp::Subtract).unwrap();
+        let (v0, _, _) = solid(&part);
+        let (v1, closed, _) = solid(&cut);
+        assert!(closed);
+        let want = -K * (2.0 * 17.0 + (3.0 - XBAR) * PI / 2.0);
+        assert!((v1 - v0 - want).abs() < 0.03, "{} vs {want}", v1 - v0);
+    }
+
+    #[test]
+    fn a_sharp_corner_ends_a_chain() {
+        let b = box_part(4.0, 4.0, 4.0);
+        let e = edge_where(&b, |p| p.y.abs() < 1e-9 && (p.z - 4.0).abs() < 1e-9);
+        assert_eq!(tangent_chain(&b, e), vec![e]);
+        // a single edge is rounded as such
+        let out = fillet_chain(&b, e, 1.0, false).unwrap();
+        assert_eq!(out.faces.len(), 7);
+    }
+
+    #[test]
+    fn outlines_of_a_boss_and_a_pocket_round_exactly() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let ex = Vec3::new(1.0, 0.0, 0.0);
+        // 20 x 12 rounded rectangle (corner radius 3): 40 of straight sides, four quarter arcs
+        let rr = Profile::rounded_rectangle(20.0, 12.0, 3.0);
+        let plate = box_part(30.0, 24.0, 4.0);
+        let boss = extrude(&rr, &Frame::new(Vec3::new(5.0, 6.0, 4.0), up, ex), 6.0).unwrap();
+        let bossy = crate::boolean(&plate, &boss, BoolOp::Union).unwrap();
+        let block = box_part(30.0, 24.0, 8.0);
+        let cut = extrude(&rr, &Frame::new(Vec3::new(5.0, 6.0, 3.0), up, ex), 6.0).unwrap();
+        let pocket = crate::boolean(&block, &cut, BoolOp::Subtract).unwrap();
+        // an edge on the front side of the outline at height z
+        let front = |z: f64| {
+            move |p: Vec3| {
+                (p.z - z).abs() < 1e-9 && (p.y - 6.0).abs() < 1e-9 && p.x > 7.0 && p.x < 23.0
+            }
+        };
+        let around = |inside: bool| 40.0 + 2.0 * PI * (3.0 + if inside { -XBAR } else { XBAR });
+        let cases = [
+            (&bossy, 4.0, K * around(false)),
+            (&bossy, 10.0, -K * around(true)),
+            (&pocket, 8.0, -K * around(false)),
+            (&pocket, 3.0, K * around(true)),
+        ];
+        for (part, z, want) in cases {
+            let e = edge_where(part, front(z));
+            assert_eq!(tangent_chain(part, e).len(), 8);
+            let (out, change) = rounded(part, e, 1.0, false);
+            assert!((change - want).abs() < 0.02, "z {z}: {change} vs {want}");
+            assert_eq!(out.faces.len(), part.faces.len() + 8, "z {z}");
+            assert_eq!(count(&out, |s| matches!(s, Surface::Torus { .. })), 4);
+        }
+        let top = edge_where(&bossy, front(10.0));
+        let (_, change) = rounded(&bossy, top, 1.0, true);
+        let want = -0.5 * (40.0 + 2.0 * PI * (3.0 - 1.0 / 3.0));
+        assert!((change - want).abs() < 0.02, "{change} vs {want}");
+        // a radius over half the corner radius: the tori are spindle tori (only their outer
+        // part is used)
+        let (out, change) = rounded(&bossy, top, 2.0, false);
+        let want = -K * 4.0 * (40.0 + 2.0 * PI * (3.0 - 2.0 * XBAR));
+        assert!((change - want).abs() < 0.05, "{change} vs {want}");
+        assert_eq!(count(&out, |s| matches!(s, Surface::Torus { .. })), 4);
+        // turned out of the axes the result is the same
+        let x = turn();
+        let turned = bossy.transformed(&x);
+        let (out, change) = rounded(&turned, moved(&bossy, &turned, top, &x), 1.0, false);
+        assert!((change + K * around(true)).abs() < 0.02, "{change}");
+        assert_eq!(out.faces.len(), bossy.faces.len() + 8);
+    }
+
+    #[test]
+    fn the_top_loop_of_a_slot_is_one_closed_chain() {
+        // a slot boss (half circles of radius 3, 10 between their centres) on a plate, turned
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let slot = extrude(
+            &Profile::slot(16.0, 6.0),
+            &Frame::new(Vec3::new(5.0, 6.0, 4.0), up, Vec3::new(1.0, 0.0, 0.0)),
+            6.0,
+        )
+        .unwrap();
+        let part = crate::boolean(&box_part(30.0, 24.0, 4.0), &slot, BoolOp::Union).unwrap();
+        let x = turn();
+        let turned = part.transformed(&x);
+        for (z, want) in [
+            (10.0, -K * (20.0 + 2.0 * PI * (3.0 - XBAR))),
+            (4.0, K * (20.0 + 2.0 * PI * (3.0 + XBAR))),
+        ] {
+            let e = edge_where(&part, |p| {
+                (p.z - z).abs() < 1e-9 && (p.y - 6.0).abs() < 1e-9
+            });
+            let e = moved(&part, &turned, e, &x);
+            let chain = tangent_chain(&turned, e);
+            assert_eq!(chain.len(), 4, "{chain:?}");
+            let (out, change) = rounded(&turned, e, 1.0, false);
+            assert!((change - want).abs() < 0.02, "z {z}: {change} vs {want}");
+            // one torus around each half circle
+            assert_eq!(out.faces.len(), turned.faces.len() + 4);
+            assert_eq!(count(&out, |s| matches!(s, Surface::Torus { .. })), 2);
+        }
+    }
+
+    #[test]
+    fn a_chain_ending_on_a_slanted_face_closes_in_an_ellipse() {
+        // the box of `rounded_box` with its left side slanted: (0,0) (20,0) (20,20) (5,20)
+        let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [5.0, 20.0]];
+        let quad = Profile {
+            outer: Loop2 {
+                segs: (0..4)
+                    .map(|i| Seg2::Line {
+                        a: corners[i],
+                        b: corners[(i + 1) % 4],
+                    })
+                    .collect(),
+            },
+            holes: vec![],
+        };
+        let wedge = extrude(&quad, &Frame::world(), 10.0).unwrap();
+        let v = edge_where(&wedge, |p| (p.x - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9);
+        let part = crate::fillet::fillet_edge(&wedge, v, 3.0, false).unwrap();
+        let top = edge_where(&part, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9);
+        // the slanted plane x = y / 4 starts the front fillet a little later on its far side
+        let want = -K * (17.0 - XBAR / 4.0 + 17.0 + (3.0 - XBAR) * PI / 2.0);
+        let (out, change) = rounded(&part, top, 1.0, false);
+        assert!((change - want).abs() < 0.02, "{change} vs {want}");
+        assert_eq!(out.faces.len(), part.faces.len() + 3);
+        assert!(out
+            .edges()
+            .iter()
+            .any(|e| matches!(e.curve, Curve::Ellipse { .. })));
+    }
+
+    #[test]
+    fn an_edge_running_into_a_cusp_rounds_down_to_a_point_short_of_it() {
+        // a block whose top face ends in a cusp at (2, 0): its far side, a quarter circle,
+        // leaves the front edge tangentially there. The front top edge rounds as one strip from
+        // the full quarter round at the end plane x = 0 down to nothing where the ball would
+        // begin to spill over the circle; from there the edge stays sharp into the cusp
+        let profile = Profile {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: [0.0, 0.0],
+                        b: [2.0, 0.0],
+                    },
+                    Seg2::Arc {
+                        center: [2.0, 1.0],
+                        r: 1.0,
+                        a0: -PI / 2.0,
+                        a1: -PI,
+                    },
+                    Seg2::Line {
+                        a: [1.0, 1.0],
+                        b: [0.0, 1.0],
+                    },
+                    Seg2::Line {
+                        a: [0.0, 1.0],
+                        b: [0.0, 0.0],
+                    },
+                ],
+            },
+            holes: vec![],
+        };
+        let block = extrude(&profile, &Frame::world(), 1.0).unwrap();
+        let top = edge_where(&block, |p| p.y.abs() < 1e-9 && (p.z - 1.0).abs() < 1e-9);
+        let size = 0.2;
+        let (out, change) = rounded(&block, top, size, false);
+        assert_eq!(out.faces.len(), block.faces.len() + 1);
+        // less than the full round all along, more than its first fifth
+        let full = K * size * size * 2.0;
+        assert!(change < -0.2 * full && change > -full, "{change} vs {full}");
+        let strip = out.faces.last().unwrap();
+        let cusp = Vec3::new(2.0, 0.0, 1.0);
+        let rest = out
+            .edges()
+            .into_iter()
+            .find(|e| {
+                matches!(e.curve, Curve::Line { .. })
+                    && (e.start - cusp).length().min((e.end - cusp).length()) < 1e-9
+                    && (e.start.y.abs() + e.end.y.abs()) < 1e-9
+                    && ((e.start.z - 1.0).abs() + (e.end.z - 1.0).abs()) < 1e-9
+            })
+            .expect("sharp rest of the edge");
+        let point = if (rest.start - cusp).length() < 1e-9 {
+            rest.end
+        } else {
+            rest.start
+        };
+        assert!(point.x > 0.5 && point.x < 1.9, "{point:?}");
+        assert!(strip.loops[0].coedges.iter().any(
+            |c| (c.edge.start - point).length() < 1e-9 || (c.edge.end - point).length() < 1e-9
+        ));
+        // tangent to its two faces all along, down to the point (its end arc lies in the end
+        // plane, across it)
+        let normal = |f: &Face, p: Vec3| {
+            let (u, v) = f.surface.inverse(p, None);
+            f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 }
+        };
+        for c in &strip.loops[0].coedges {
+            let beside = out
+                .faces
+                .iter()
+                .find(|f| {
+                    !std::ptr::eq(*f, strip)
+                        && f.loops
+                            .iter()
+                            .any(|l| l.coedges.iter().any(|d| Arc::ptr_eq(&d.edge, &c.edge)))
+                })
+                .expect("face beside the strip");
+            let pts = c.edge.polyline(1e-3);
+            if pts.iter().all(|p| p.x.abs() < 1e-9) {
+                continue;
+            }
+            for p in &pts[1..pts.len() - 1] {
+                let a = normal(strip, *p)
+                    .dot(normal(beside, *p))
+                    .clamp(-1.0, 1.0)
+                    .acos();
+                assert!(a < 1f64.to_radians(), "{:.2}° at {p:?}", a.to_degrees());
+            }
+        }
+    }
+
+    #[test]
+    fn a_sharp_rest_runs_on_past_a_vertex_that_only_splits_the_edge() {
+        // the cusp block again, its front top edge split in two at x = 1.9 (both faces run along
+        // the two pieces): the ball spills over the circle along all of the short piece, so the
+        // rest takes it whole and stops short on the long one, where the unsplit edge stops
+        let profile = Profile {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: [0.0, 0.0],
+                        b: [2.0, 0.0],
+                    },
+                    Seg2::Arc {
+                        center: [2.0, 1.0],
+                        r: 1.0,
+                        a0: -PI / 2.0,
+                        a1: -PI,
+                    },
+                    Seg2::Line {
+                        a: [1.0, 1.0],
+                        b: [0.0, 1.0],
+                    },
+                    Seg2::Line {
+                        a: [0.0, 1.0],
+                        b: [0.0, 0.0],
+                    },
+                ],
+            },
+            holes: vec![],
+        };
+        let block = extrude(&profile, &Frame::world(), 1.0).unwrap();
+        let front = |p: Vec3| p.y.abs() < 1e-9 && (p.z - 1.0).abs() < 1e-9;
+        let top = edge_where(&block, front);
+        let old = block.edges()[top].clone();
+        let at = Vec3::new(1.9, 0.0, 1.0);
+        let piece =
+            |a: Vec3, b: Vec3| Arc::new(Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true));
+        let (near, far) = (piece(old.start, at), piece(at, old.end));
+        let mut split = block.clone();
+        for f in &mut split.faces {
+            for l in &mut f.loops {
+                if let Some(k) = l.coedges.iter().position(|c| Arc::ptr_eq(&c.edge, &old)) {
+                    let co = |edge: &Arc<Edge>, forward: bool| CoEdge {
+                        edge: edge.clone(),
+                        forward,
+                    };
+                    let pieces = if l.coedges[k].forward {
+                        vec![co(&near, true), co(&far, true)]
+                    } else {
+                        vec![co(&far, false), co(&near, false)]
+                    };
+                    l.coedges.splice(k..k + 1, pieces);
+                }
+            }
+        }
+        let size = 0.2;
+        let (whole, change) = rounded(&block, top, size, false);
+        let first = edge_where(&split, |p| front(p) && p.x < 1.9 + 1e-9);
+        let (out, split_change) = rounded(&split, first, size, false);
+        assert_eq!(out.faces.len(), whole.faces.len());
+        assert!(
+            (split_change - change).abs() < 1e-5 * change.abs(),
+            "{split_change} vs {change}"
+        );
+        // where the sharp rest begins: short of the split, as on the whole edge
+        let stop = |p: &Part| {
+            p.edges()
+                .iter()
+                .filter(|e| front(e.start) && front(e.end))
+                .map(|e| e.start.x.min(e.end.x))
+                .fold(f64::MAX, f64::min)
+        };
+        assert!(stop(&out) < 1.8, "{}", stop(&out));
+        assert!((stop(&out) - stop(&whole)).abs() < 1e-9);
+        // and the short piece is left as it was
+        assert!(out.edges().iter().any(|e| Arc::ptr_eq(e, &far)));
+    }
+
+    #[test]
+    fn a_seam_between_faces_of_one_cylinder_is_crossed_where_the_ball_shrinks() {
+        // a block whose front is a cylinder (radius 5 about (0, 5)) running into a cusp at its
+        // angle -30 degrees, where an arc of radius 1 inside it turns back; with `split` the
+        // cylinder is two faces, the seam 0.85 short of the cusp, where the ball already
+        // shrinks towards it: the strip goes on across the seam as along the whole face
+        let profile = |split: bool| {
+            let (a0, a1) = (-PI / 2.0, -PI / 6.0);
+            let at = a1 - 0.85 / 5.0;
+            let mut segs = if split {
+                vec![
+                    Seg2::Arc {
+                        center: [0.0, 5.0],
+                        r: 5.0,
+                        a0,
+                        a1: at,
+                    },
+                    Seg2::Arc {
+                        center: [0.0, 5.0],
+                        r: 5.0,
+                        a0: at,
+                        a1,
+                    },
+                ]
+            } else {
+                vec![Seg2::Arc {
+                    center: [0.0, 5.0],
+                    r: 5.0,
+                    a0,
+                    a1,
+                }]
+            };
+            // the cusp: inside the cylinder, tangent to it there, turning back
+            let c = [5.0 * a1.cos() - a1.cos(), 5.0 + 5.0 * a1.sin() - a1.sin()];
+            let end = [
+                c[0] + (-2.0 * PI / 3.0).cos(),
+                c[1] + (-2.0 * PI / 3.0).sin(),
+            ];
+            segs.extend([
+                Seg2::Arc {
+                    center: c,
+                    r: 1.0,
+                    a0: a1,
+                    a1: -2.0 * PI / 3.0,
+                },
+                Seg2::Line {
+                    a: end,
+                    b: [0.0, end[1]],
+                },
+                Seg2::Line {
+                    a: [0.0, end[1]],
+                    b: [0.0, 0.0],
+                },
+            ]);
+            Profile {
+                outer: Loop2 { segs },
+                holes: vec![],
+            }
+        };
+        let rim = |p: &Part| {
+            p.edges()
+                .iter()
+                .position(|e| {
+                    matches!(e.curve, Curve::Circle { radius, .. } if (radius - 5.0).abs() < 1e-9)
+                        && (e.start.z - 1.0).abs() < 1e-9
+                        && e.start.x.min(e.end.x) < 1e-9
+                })
+                .expect("rim")
+        };
+        let size = 0.2;
+        let whole = extrude(&profile(false), &Frame::world(), 1.0).unwrap();
+        let (round, change) = rounded(&whole, rim(&whole), size, false);
+        let split = extrude(&profile(true), &Frame::world(), 1.0).unwrap();
+        assert_eq!(split.faces.len(), whole.faces.len() + 1);
+        let (out, split_change) = rounded(&split, rim(&split), size, false);
+        // a strip along each edge, and the same round
+        assert_eq!(round.faces.len(), whole.faces.len() + 1);
+        assert_eq!(out.faces.len(), split.faces.len() + 2);
+        assert!(
+            (split_change - change).abs() < 1e-2 * change.abs(),
+            "{split_change} vs {change}"
+        );
+    }
+
+    #[test]
+    fn a_lone_straight_edge_is_edited_directly() {
+        // where the cutter's boolean cannot rebuild the result, a box edge between planes
+        // ending in box corners is rounded (or bevelled) by editing the B-Rep
+        let b = box_part(20.0, 10.0, 6.0);
+        let e = edge_where(&b, |p| p.y.abs() < 1e-9 && (p.z - 6.0).abs() < 1e-9);
+        let (v0, _, _) = solid(&b);
+        for (chamfer, want) in [(false, -K * 20.0), (true, -0.5 * 20.0)] {
+            let out = edge_direct(&b, e, 1.0, chamfer).expect("edited");
+            let (v1, closed, failed) = solid(&out);
+            assert!(closed && failed == 0, "chamfer {chamfer}");
+            assert!((v1 - v0 - want).abs() < 0.02, "{} vs {want}", v1 - v0);
+            assert_eq!(out.faces.len(), 7);
+            let round = count(&out, |s| matches!(s, Surface::Cylinder { .. }));
+            assert_eq!(round, usize::from(!chamfer), "chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_rolled_chain_ends_where_a_slanted_plane_cuts_its_round() {
+        // the chain of `a_chain_ending_on_a_slanted_face_closes_in_an_ellipse`, rolled: its
+        // front edge runs straight between planes into the slanted side x = y / s, which cuts
+        // the round where it crosses it (the front fillet starts later on its far side), the
+        // end arc lying in that plane
+        let fine = |p: &Part| {
+            let mut t = super::super::tests::fine(p);
+            t.deflection *= 0.1;
+            t
+        };
+        let volume = |p: &Part| {
+            let (mut m, rep) = tessellate_part(p, &fine(p));
+            assert_eq!(rep.failed_faces, 0);
+            let v = m.signed_volume();
+            m.weld(1e-6);
+            assert!(m.is_watertight(), "closed solid");
+            v
+        };
+        for s in [4.0, 2.0] {
+            let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [20.0 / s, 20.0]];
+            let quad = Profile {
+                outer: Loop2 {
+                    segs: (0..4)
+                        .map(|i| Seg2::Line {
+                            a: corners[i],
+                            b: corners[(i + 1) % 4],
+                        })
+                        .collect(),
+                },
+                holes: vec![],
+            };
+            let wedge = extrude(&quad, &Frame::world(), 10.0).unwrap();
+            let v = edge_where(&wedge, |p| (p.x - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9);
+            let part = crate::fillet::fillet_edge(&wedge, v, 3.0, false).unwrap();
+            let top = edge_where(&part, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9);
+            let chain = tangent_chain(&part, top);
+            let all = part.edges();
+            let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&part)).unwrap();
+            let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+            let out = super::super::free::chain_free_fillet(&part, &edges, &forward, closed, 1.0)
+                .expect("rolled");
+            let want = -K * (17.0 - XBAR / s + 17.0 + (3.0 - XBAR) * PI / 2.0);
+            let change = volume(&out) - volume(&part);
+            assert!((change - want).abs() < 0.01, "s {s}: {change} vs {want}");
+            assert_eq!(out.faces.len(), part.faces.len() + 3);
+            // the slanted side keeps all its edges in its plane
+            let n = unit(Vec3::new(s, -1.0, 0.0));
+            let side = out
+                .faces
+                .iter()
+                .find(|f| matches!(&f.surface, Surface::Plane(fr) if fr.z.cross(n).length() < 1e-9))
+                .expect("slanted side");
+            for ce in side.loops.iter().flat_map(|l| &l.coedges) {
+                for p in ce.edge.polyline(1e-3) {
+                    assert!(p.dot(n).abs() < 1e-9, "s {s}: {p:?} off the plane");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rolled_strip_along_a_line_is_meshed_across_its_curve() {
+        // the chain of `rounded_box` rolled instead of edited exactly: the NURBS strips along
+        // its lines are straight but for their fit's noise, which once left a single cell along
+        // them and no lattice at all (chords across the round); meshed like the cylinders they
+        // are, the volume removed matches the exact one
+        let (part, top) = rounded_box();
+        let chain = tangent_chain(&part, top);
+        let all = part.edges();
+        let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&part)).unwrap();
+        let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+        let out = super::super::free::chain_free_fillet(&part, &edges, &forward, closed, 1.0)
+            .expect("rolled");
+        let (v0, _, _) = solid(&part);
+        let (v1, closed, failed) = solid(&out);
+        assert!(closed && failed == 0);
+        let want = -K * (2.0 * 17.0 + (3.0 - XBAR) * PI / 2.0);
+        assert!((v1 - v0 - want).abs() < 0.02, "{} vs {want}", v1 - v0);
+    }
+
+    #[test]
+    fn a_rolled_round_ends_where_a_curved_face_cuts_it() {
+        // a 20 x 20 x 10 block notched at its corner (20, 0) by a hollow of radius 5: its front
+        // top edge, straight between planes, runs from the left side into the hollow, which cuts
+        // the round where it crosses it (deeper in from the front, a little farther on)
+        let segs = vec![
+            Seg2::Line {
+                a: [0.0, 0.0],
+                b: [15.0, 0.0],
+            },
+            Seg2::Arc {
+                center: [20.0, 0.0],
+                r: 5.0,
+                a0: PI,
+                a1: PI / 2.0,
+            },
+            Seg2::Line {
+                a: [20.0, 5.0],
+                b: [20.0, 20.0],
+            },
+            Seg2::Line {
+                a: [20.0, 20.0],
+                b: [0.0, 20.0],
+            },
+            Seg2::Line {
+                a: [0.0, 20.0],
+                b: [0.0, 0.0],
+            },
+        ];
+        let profile = Profile {
+            outer: Loop2 { segs },
+            holes: vec![],
+        };
+        let part = extrude(&profile, &Frame::world(), 10.0).unwrap();
+        let top = edge_where(&part, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9);
+        assert_eq!(tangent_chain(&part, top), vec![top]);
+        let edge = part.edges()[top].clone();
+        let along = edge.start.x < edge.end.x;
+        let out = super::super::free::chain_free_fillet(&part, &[edge], &[along], false, 1.0)
+            .expect("rolled");
+        // removed: the spandrel's points (y in from the front, w down from the top) each run
+        // from the left side to the hollow
+        let n = 2000;
+        let h = 1.0 / n as f64;
+        let mut want = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                let (y, w) = ((i as f64 + 0.5) * h, (j as f64 + 0.5) * h);
+                if (y - 1.0).powi(2) + (w - 1.0).powi(2) > 1.0 {
+                    want -= (20.0 - (25.0 - y * y).sqrt()) * h * h;
+                }
+            }
+        }
+        let fine = |p: &Part| {
+            let mut t = super::super::tests::fine(p);
+            t.deflection *= 0.1;
+            t
+        };
+        let volume = |p: &Part| {
+            let (mut m, rep) = tessellate_part(p, &fine(p));
+            assert_eq!(rep.failed_faces, 0);
+            let v = m.signed_volume();
+            m.weld(1e-6);
+            assert!(m.is_watertight(), "closed solid");
+            v
+        };
+        let change = volume(&out) - volume(&part);
+        assert!((change - want).abs() < 0.01, "{change} vs {want}");
+        assert_eq!(out.faces.len(), part.faces.len() + 1);
+        // the hollow keeps all its edges on its cylinder
+        let hollow = out
+            .faces
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Cylinder { .. }))
+            .expect("hollow");
+        for ce in hollow.loops.iter().flat_map(|l| &l.coedges) {
+            for p in ce.edge.polyline(1e-3) {
+                let r = (p.x - 20.0).hypot(p.y);
+                assert!((r - 5.0).abs() < 1e-9, "{p:?} off the cylinder");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rolled_arc_ends_where_a_slanted_plane_cuts_its_round() {
+        // a block 10 high whose top outline runs along its front (y = 0), round a quarter arc
+        // (radius 10 about (20, 10)) and into a side slanted at 45 degrees (x + y = 40): the
+        // arc meets that plane across the travel, and each point of the round's section runs
+        // on round the cylinder (deeper ones farther) until the plane cuts it
+        let segs = vec![
+            Seg2::Line {
+                a: [0.0, 0.0],
+                b: [20.0, 0.0],
+            },
+            Seg2::Arc {
+                center: [20.0, 10.0],
+                r: 10.0,
+                a0: -PI / 2.0,
+                a1: 0.0,
+            },
+            Seg2::Line {
+                a: [30.0, 10.0],
+                b: [20.0, 20.0],
+            },
+            Seg2::Line {
+                a: [20.0, 20.0],
+                b: [0.0, 20.0],
+            },
+            Seg2::Line {
+                a: [0.0, 20.0],
+                b: [0.0, 0.0],
+            },
+        ];
+        let profile = Profile {
+            outer: Loop2 { segs },
+            holes: vec![],
+        };
+        let part = extrude(&profile, &Frame::world(), 10.0).unwrap();
+        let top = edge_where(&part, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9);
+        let chain = tangent_chain(&part, top);
+        assert_eq!(chain.len(), 2, "{chain:?}");
+        let fine = |p: &Part| {
+            let mut t = super::super::tests::fine(p);
+            t.deflection *= 0.1;
+            t
+        };
+        let volume = |p: &Part| {
+            let (mut m, rep) = tessellate_part(p, &fine(p));
+            assert_eq!(rep.failed_faces, 0);
+            let v = m.signed_volume();
+            m.weld(1e-6);
+            assert!(m.is_watertight(), "closed solid");
+            v
+        };
+        let (out, _) = rounded(&part, top, 1.0, false);
+        assert_eq!(out.faces.len(), part.faces.len() + 2);
+        let change = volume(&out) - volume(&part);
+        // removed: the spandrel along the front, and round the axis from the arc's start to
+        // the plane (radius rho, w down from the top)
+        let n = 2000;
+        let h = 1.0 / n as f64;
+        let mut want = -K * 20.0;
+        for i in 0..n {
+            for j in 0..n {
+                let (rho, w) = (9.0 + (i as f64 + 0.5) * h, (j as f64 + 0.5) * h);
+                if (rho - 9.0).hypot(w - 1.0) > 1.0 {
+                    let end = (10.0 / (rho * 2f64.sqrt())).asin() - PI / 4.0;
+                    want -= (end + PI / 2.0) * rho * h * h;
+                }
+            }
+        }
+        assert!((change - want).abs() < 0.01, "{change} vs {want}");
+        // the slanted side keeps all its edges in its plane
+        let side = out
+            .faces
+            .iter()
+            .find(|f| {
+                matches!(&f.surface, Surface::Plane(fr) if (fr.z.x.abs() - fr.z.y.abs()).abs() < 1e-9 && fr.z.x.abs() > 0.5)
+            })
+            .expect("slanted side");
+        for ce in side.loops.iter().flat_map(|l| &l.coedges) {
+            for p in ce.edge.polyline(1e-3) {
+                assert!((p.x + p.y - 40.0).abs() < 1e-9, "{p:?} off the plane");
+            }
+        }
+    }
+
+    /// The outline (0, 0) - (20, 0) - kinked by `deg` degrees - 20 on - square to that 20 up -
+    /// back to the y axis: its first two sides meet at a small kink, square to their far ends.
+    fn kinked_outline(deg: f64) -> Profile {
+        let a = deg.to_radians();
+        let p1 = [20.0, 0.0];
+        let p2 = [p1[0] + 20.0 * a.cos(), p1[1] + 20.0 * a.sin()];
+        let p3 = [p2[0] - 20.0 * a.sin(), p2[1] + 20.0 * a.cos()];
+        let corners = [[0.0, 0.0], p1, p2, p3, [0.0, p3[1]]];
+        Profile {
+            outer: Loop2 {
+                segs: (0..5)
+                    .map(|i| Seg2::Line {
+                        a: corners[i],
+                        b: corners[(i + 1) % 5],
+                    })
+                    .collect(),
+            },
+            holes: vec![],
+        }
+    }
+
+    #[test]
+    fn a_chain_runs_on_across_a_small_kink_its_end_would_graze() {
+        // the top edges along the front of a block whose front turns by 5 degrees half way:
+        // the tangent chain stops at the kink, where its end would only graze the next face;
+        // the fillet runs on across it (the two cylinders meet at the walls' bisector)
+        let block = extrude(&kinked_outline(5.0), &Frame::world(), 10.0).unwrap();
+        let front = edge_where(&block, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9);
+        assert_eq!(tangent_chain(&block, front), vec![front]);
+        assert_eq!(fillet_chain_edges(&block, front).len(), 2);
+        let fine = |p: &Part| {
+            let mut t = super::super::tests::fine(p);
+            t.deflection *= 0.1;
+            t
+        };
+        let volume = |p: &Part| {
+            let (mut m, rep) = tessellate_part(p, &fine(p));
+            assert_eq!(rep.failed_faces, 0);
+            let v = m.signed_volume();
+            m.weld(1e-6);
+            assert!(m.is_watertight(), "closed solid");
+            v
+        };
+        let out = fillet_chain(&block, front, 1.0, false).unwrap();
+        assert_eq!(out.faces.len(), block.faces.len() + 2);
+        // removed: the spandrel along both edges, each cut at the mitre (shorter on the inside
+        // of the turn by its centroid's offset times the half kink's tangent)
+        let want = -K * (40.0 - 2.0 * XBAR * 2.5f64.to_radians().tan());
+        let change = volume(&out) - volume(&block);
+        assert!((change - want).abs() < 0.01, "{change} vs {want}");
+        // a pocket of that outline: its floor edges round inwards, adding about as much
+        let pocket = crate::boolean(
+            &box_part(60.0, 40.0, 10.0)
+                .transformed(&Xform::translation(Vec3::new(-10.0, -10.0, 0.0))),
+            &extrude(
+                &kinked_outline(5.0),
+                &Frame::new(
+                    Vec3::new(0.0, 0.0, 5.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                ),
+                10.0,
+            )
+            .unwrap(),
+            BoolOp::Subtract,
+        )
+        .unwrap();
+        let floor = edge_where(&pocket, |p| {
+            p.y.abs() < 1e-6 && (p.z - 5.0).abs() < 1e-6 && p.x > -1.0 && p.x < 21.0
+        });
+        assert_eq!(fillet_chain_edges(&pocket, floor).len(), 2);
+        let out = fillet_chain(&pocket, floor, 1.0, false).unwrap();
+        assert_eq!(out.faces.len(), pocket.faces.len() + 2);
+        let change = volume(&out) - volume(&pocket);
+        assert!((change - K * 40.0).abs() < 0.02, "{change} vs {}", K * 40.0);
+    }
+
+    #[test]
+    fn a_dimple_parted_by_a_seam_from_rim_to_rim_is_rounded_in_one_piece() {
+        // a ball of radius 5 turned on its side, sunk to its centre into a plate: the dimple is
+        // two faces of one sphere parted by its equator, a seam running from the rim down
+        // through the bottom and up to the rim again (a polyline, as the boolean rebuilds it);
+        // the chain crosses it at both of its ends, where it is shortened twice
+        let plate = box_part(40.0, 40.0, 10.0);
+        let ball = crate::primitives::sphere_part(5.0)
+            .transformed(&Xform::rotation_about(Vec3::new(0.0, 1.0, 0.0), PI / 2.0))
+            .transformed(&Xform::translation(Vec3::new(20.0, 20.0, 10.0)));
+        let part = crate::boolean(&plate, &ball, BoolOp::Subtract).unwrap();
+        let on_rim = |p: Vec3| {
+            (p.z - 10.0).abs() < 1e-6 && ((p.x - 20.0).hypot(p.y - 20.0) - 5.0).abs() < 0.05
+        };
+        let rim = part
+            .edges()
+            .iter()
+            .position(|e| {
+                on_rim(e.start)
+                    && on_rim(e.end)
+                    && faces_of(&part, e)
+                        .iter()
+                        .any(|f| matches!(part.faces[f.0].surface, Surface::Plane(_)))
+            })
+            .expect("rim");
+        assert_eq!(tangent_chain(&part, rim).len(), 2);
+        let (out, change) = rounded(&part, rim, 1.0, false);
+        assert_eq!(out.faces.len(), part.faces.len() + 2);
+        // removed, round the axis: the section (radius rho, height h from the plate) between
+        // the plate, the sphere and the ball, whose contacts lie on the rays from its centre up
+        // and towards the sphere's centre
+        let c = [(6.0f64 * 6.0 - 1.0).sqrt(), -1.0];
+        let to_sphere = (c[0] / 6.0 * 5.0 - c[0]).atan2(c[1] / 6.0 * 5.0 - c[1]);
+        let n = 2000;
+        let (r0, r1) = (4.5, c[0]);
+        let (dr, dh) = ((r1 - r0) / n as f64, 1.0 / n as f64);
+        let mut want = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                let (rho, h) = (r0 + (i as f64 + 0.5) * dr, -(j as f64 + 0.5) * dh);
+                let (x, y) = (rho - c[0], h - c[1]);
+                let turn = x.atan2(y);
+                if rho.hypot(h) >= 5.0 && x.hypot(y) >= 1.0 && turn <= 0.0 && turn >= to_sphere {
+                    want -= 2.0 * PI * rho * dr * dh;
+                }
+            }
+        }
+        assert!((change - want).abs() < 0.03, "{change} vs {want}");
+    }
+
+    #[test]
+    fn faces_split_along_a_chain_are_merged_first() {
+        // L block from two united boxes (its top stays two faces), the inner vertical edge
+        // filled (R 3, its top cap a third face): the top outline turns about an arc whose
+        // centre lies outside the material
+        let l = crate::boolean(
+            &box_part(20.0, 8.0, 10.0),
+            &box_part(8.0, 20.0, 10.0),
+            BoolOp::Union,
+        )
+        .unwrap();
+        let inner = edge_where(&l, |p| (p.x - 8.0).abs() < 1e-9 && (p.y - 8.0).abs() < 1e-9);
+        let part = crate::fillet::fillet_edge(&l, inner, 3.0, false).unwrap();
+        let e = edge_where(&part, |p| {
+            (p.y - 8.0).abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9 && p.x > 10.0
+        });
+        // the seams between the pieces of the top are no part of the chain
+        let chain = tangent_chain(&part, e);
+        assert_eq!(chain.len(), 3, "{chain:?}");
+        let want = -K * (9.0 + 9.0 + (3.0 + XBAR) * PI / 2.0);
+        let (out, change) = rounded(&part, e, 1.0, false);
+        assert!((change - want).abs() < 0.02, "{change} vs {want}");
+        assert_eq!(count(&out, |s| matches!(s, Surface::Torus { .. })), 1);
+    }
+}

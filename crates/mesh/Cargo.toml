@@ -1,0 +1,19 @@
+[package]
+name = "nurbix-mesh"
+description = "Triangle meshes, tessellation and STL/OBJ/3MF I/O for Nurbix"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nurbix-nurbs = { path = "../nurbs" }
+# 3MF packages are ZIP archives
+miniz_oxide = "0.8"
+crc32fast = "1"
+# finishing paths are computed in parallel
+rayon = "1"
+# exact orientation predicates and constrained triangulation for corefinement
+robust = "1"
+spade = "2"

@@ -1,0 +1,209 @@
+name: release
+# A `v*` tag builds Nurbix for Linux, Windows and macOS and publishes a release with the
+# builds; run by hand (workflow_dispatch) it only builds them, as artifacts of the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux is built in an Ubuntu 22.04 container (glibc 2.35): the binary then runs on
+          # Ubuntu 22.04 and later, Debian 12, Linux Mint 21, Fedora 36 and later. Built on a
+          # newer system it would ask for that system's glibc and not start on older ones.
+          # (To try it locally: `docker run -it -v $PWD:/src ubuntu:22.04`, then the steps below.)
+          - os: ubuntu-latest
+            container: ubuntu:22.04
+            name: linux-x86_64
+            exe: nurbix
+          - os: windows-latest
+            name: windows-x86_64
+            exe: nurbix.exe
+          # one universal binary for Apple Silicon and Intel Macs
+          - os: macos-latest
+            name: macos-universal
+            exe: nurbix
+    runs-on: ${{ matrix.os }}
+    # (empty for Windows and macOS: their jobs run on the runner itself)
+    container: ${{ matrix.container }}
+    steps:
+      - if: matrix.container
+        name: build tools in the container
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config file \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libgtk-3-dev
+      - uses: actions/checkout@v4
+      - if: matrix.container
+        # (the checkout belongs to another user inside the container; git would refuse it and
+        # the build would not know its commit)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+          # (macOS builds for both processors; the targets are ignored elsewhere)
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # harden the distributed binary: fat LTO and a single codegen unit (smaller, module
+      # boundaries gone), and remap the build paths so no machine's directory tree ends up in
+      # the panic strings (the paths are taken in the shell: in a container they differ from
+      # the runner's)
+      - name: build
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          # (the macOS the bundle's Info.plist asks for)
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=nurbix --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # both processors, joined into one universal binary where the other steps expect it
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo build --release --locked -p nurbix --target "$t"
+            done
+            mkdir -p target/release
+            lipo -create -output target/release/nurbix \
+              target/aarch64-apple-darwin/release/nurbix target/x86_64-apple-darwin/release/nurbix
+            lipo -info target/release/nurbix
+          else
+            cargo build --release --locked -p nurbix
+          fi
+      - name: package
+        shell: bash
+        run: |
+          dir=nurbix-${{ matrix.name }}
+          mkdir -p "$dir/docs" out
+          cp "target/release/${{ matrix.exe }}" "$dir/"
+          cp README.md CHANGELOG.md LICENSE THIRD-PARTY-NOTICES.txt "$dir/"
+          cp docs/KULLANIM.md "$dir/docs/"
+          cp -r docs/guide "$dir/docs/"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # (macOS's bundle versions take numbers only: 0.1.0 for 0.1.0-beta.1)
+          numeric=${version%%-*}
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # an application bundle, so Finder and the Dock show the icon
+            app="$dir/Nurbix.app/Contents"
+            mkdir -p "$app/MacOS" "$app/Resources"
+            mv "$dir/${{ matrix.exe }}" "$app/MacOS/nurbix"
+            cp assets/icons/nurbix.icns "$app/Resources/nurbix.icns"
+            cat > "$app/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Nurbix</string>
+            <key>CFBundleDisplayName</key><string>Nurbix</string>
+            <key>CFBundleIdentifier</key><string>io.github.serhatbilal.nurbix</string>
+            <key>CFBundleExecutable</key><string>nurbix</string>
+            <key>CFBundleIconFile</key><string>nurbix</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$numeric</string>
+            <key>CFBundleVersion</key><string>$numeric</string>
+            <key>CFBundleGetInfoString</key><string>Nurbix $version</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            # the icon and a desktop entry (copy to ~/.local/share/applications and icons)
+            cp assets/icons/nurbix-256.png "$dir/nurbix.png"
+            cp assets/nurbix.desktop "$dir/"
+          fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "out/$dir.zip" "$dir" > /dev/null
+          else
+            tar czf "out/$dir.tar.gz" "$dir"
+          fi
+      - if: runner.os == 'Linux'
+        name: AppImage
+        shell: bash
+        run: |
+          # one file that runs on most distributions: chmod +x and start it
+          tool=appimagetool-x86_64.AppImage
+          curl -fsSL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/$tool
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum -c -
+          chmod +x "$tool"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          appdir=Nurbix.AppDir
+          mkdir -p "$appdir/usr/bin"
+          cp target/release/nurbix "$appdir/usr/bin/"
+          cp assets/nurbix.desktop "$appdir/"
+          cp assets/icons/nurbix-256.png "$appdir/nurbix.png"
+          ln -s usr/bin/nurbix "$appdir/AppRun"
+          # (no FUSE in a container: the tool runs from its own extracted copy)
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "./$tool" --no-appstream "$appdir" "out/Nurbix-$version-x86_64.AppImage"
+      - if: runner.os == 'Windows'
+        name: installer
+        shell: pwsh
+        run: |
+          # an installer beside the portable zip: Start menu entry, .nbx opened by Nurbix,
+          # uninstaller (installer/windows/nurbix.iss, Inno Setup 6)
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $numeric = $version -replace '-.*', ''
+          & $iscc "/DAppVersion=$version" "/DAppVersionNumeric=$numeric" "/DSourceDir=$PWD\target\release" "/DOutputDir=$PWD\out" installer\windows\nurbix.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: checksums
+        shell: bash
+        run: |
+          cd out
+          for f in *; do
+            if command -v sha256sum > /dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi > "$f.sha256"
+          done
+          cat -- *.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nurbix-${{ matrix.name }}
+          path: out/*
+  # Optional: when the repository has a VT_API_KEY secret (a VirusTotal account's key), every
+  # package is sent to VirusTotal and the links to its reports are printed, to see before
+  # publishing whether an antivirus flags the unsigned programs. Without the secret, skipped.
+  virustotal:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+    steps:
+      - if: env.VT_API_KEY != ''
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - if: env.VT_API_KEY != ''
+        name: send to VirusTotal
+        shell: bash
+        run: |
+          for f in dist/*; do
+            case "$f" in *.sha256) continue ;; esac
+            # large files go through an upload address of their own
+            url=https://www.virustotal.com/api/v3/files
+            if [ "$(stat -c %s "$f")" -gt 32000000 ]; then
+              url=$(curl -fsS -H "x-apikey: $VT_API_KEY" https://www.virustotal.com/api/v3/files/upload_url | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"])')
+            fi
+            curl -fsS -H "x-apikey: $VT_API_KEY" -F "file=@$f" "$url" > /dev/null
+            echo "$(basename "$f"): https://www.virustotal.com/gui/file/$(sha256sum "$f" | cut -d' ' -f1)"
+          done
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # the release's text is the tag's section of CHANGELOG.md (scripts/release.py)
+      - run: python3 scripts/release.py notes "${GITHUB_REF_NAME#v}" > notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body_path: notes.md
+          # a version with a pre-release part (0.1.0-beta.1) is published as a pre-release
+          prerelease: ${{ contains(github.ref_name, '-') }}

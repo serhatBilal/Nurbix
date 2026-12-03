@@ -1,0 +1,1703 @@
+//! Curves in which two surfaces meet, traced on the surfaces themselves (no triangles).
+//!
+//! Start points are found where one surface, sampled on a grid of its parameters, passes
+//! from one side of the other to the other side; each is put on both surfaces by Newton
+//! steps. From a start point the curve is marched both ways: a step along the direction
+//! both surfaces share there (the cross product of their normals), then Newton steps back
+//! onto both surfaces at that distance along. The step shortens where the curve turns and
+//! lengthens where it runs straight, so the points lie within a chord tolerance of the
+//! curve. A branch ends where it leaves one of the two parameter ranges (its last point on
+//! that boundary), where it comes back to its start (a closed curve), or where the surfaces
+//! touch (their normals in line: no direction to follow).
+//!
+//! The traced points are then given a curve: the exact line, circle or ellipse where a
+//! plane cuts an analytic surface in one, else a cubic B-spline through the points, with as
+//! few control points as keep it within the tolerance.
+
+use crate::geom::{unwrap_near, Curve, Frame, Surface};
+use crate::topo::{Face, Part};
+use nurbix_nurbs::fit::{
+    approximate_curve_within, interpolate_curve, interpolate_curve_ends, interpolate_curve_local,
+};
+use nurbix_nurbs::Vec3;
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+/// A surface within a range of its parameters: `[u0, u1, v0, v1]`.
+#[derive(Clone, Copy)]
+pub struct Patch<'a> {
+    pub surface: &'a Surface,
+    pub range: [f64; 4],
+}
+
+/// A curve in which two surfaces meet.
+#[derive(Clone, Debug)]
+pub struct SsiCurve {
+    /// The curve: an exact line, circle or ellipse where it is one, else a B-spline within
+    /// the tolerance of the true curve.
+    pub curve: Curve,
+    /// Points of the true curve in order (within the chord tolerance of each other's
+    /// chords), each on both surfaces.
+    pub points: Vec<Vec3>,
+    /// The stretch of `curve` the points cover: the parameters of the first and of the last
+    /// (rising; a whole turn on for a closed circle or ellipse).
+    pub range: (f64, f64),
+    /// The parameters of each point on the first and on the second surface.
+    pub uv_a: Vec<(f64, f64)>,
+    pub uv_b: Vec<(f64, f64)>,
+    /// Whether it comes back to its start.
+    pub closed: bool,
+    /// Whether an end is where the surfaces touch (their normals in line), with no way
+    /// found on from there.
+    pub singular: bool,
+}
+
+fn unit(v: Vec3) -> Vec3 {
+    v * (1.0 / v.length().max(1e-300))
+}
+
+/// The solution of the `n × n` system `a x = b` (rows of `a`), or `None` when singular.
+fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
+    for col in 0..N {
+        let pivot = (col..N).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[pivot][col].abs() < 1e-300 {
+            return None;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        let (top, below) = a.split_at_mut(col + 1);
+        let pivot_row = &top[col];
+        for (off, row) in below.iter_mut().enumerate() {
+            let f = row[col] / pivot_row[col];
+            for (x, p) in row.iter_mut().zip(pivot_row).skip(col) {
+                *x -= f * p;
+            }
+            b[col + 1 + off] -= f * b[col];
+        }
+    }
+    let mut x = [0.0; N];
+    for row in (0..N).rev() {
+        let s: f64 = (row + 1..N).map(|k| a[row][k] * x[k]).sum();
+        x[row] = (b[row] - s) / a[row][row];
+    }
+    x.iter().all(|v| v.is_finite()).then_some(x)
+}
+
+/// A point of the curve: its place and its parameters on both surfaces.
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    p: Vec3,
+    a: (f64, f64),
+    b: (f64, f64),
+}
+
+struct Tracer<'a> {
+    a: Patch<'a>,
+    b: Patch<'a>,
+    /// How near both surfaces a point must lie.
+    fine: f64,
+    /// How far the chords of the traced points may stray from the curve.
+    chord: f64,
+    size: f64,
+}
+
+/// A parameter brought into its range when the surface is periodic that way (the range's
+/// start to a period on).
+fn into_range(x: f64, lo: f64, period: Option<f64>) -> f64 {
+    match period {
+        Some(p) => lo + (x - lo).rem_euclid(p),
+        None => x,
+    }
+}
+
+impl Tracer<'_> {
+    /// Whether the parameters lie within the patch's range, with a slack of `slack` times
+    /// its sides. A direction that is periodic and covered whole has no ends.
+    fn within(patch: &Patch, (u, v): (f64, f64), slack: f64) -> bool {
+        let [u0, u1, v0, v1] = patch.range;
+        let whole = |per: Option<f64>, lo: f64, hi: f64| per.is_some_and(|p| hi - lo >= p - 1e-9);
+        let (su, sv) = (slack * (u1 - u0), slack * (v1 - v0));
+        (whole(patch.surface.period_u(), u0, u1) || (u >= u0 - su && u <= u1 + su))
+            && (whole(patch.surface.period_v(), v0, v1) || (v >= v0 - sv && v <= v1 + sv))
+    }
+
+    /// The parameters as the patch has them: a periodic direction counted from the range's
+    /// start.
+    fn wrapped(patch: &Patch, (u, v): (f64, f64)) -> (f64, f64) {
+        let [u0, _, v0, _] = patch.range;
+        (
+            into_range(u, u0, patch.surface.period_u()),
+            into_range(v, v0, patch.surface.period_v()),
+        )
+    }
+
+    /// Newton onto both surfaces from near them: the smallest change of the four parameters
+    /// that brings the two points together.
+    fn onto_both(&self, mut a: (f64, f64), mut b: (f64, f64)) -> Option<Hit> {
+        for _ in 0..40 {
+            let da = self.a.surface.derivs2(a.0, a.1);
+            let db = self.b.surface.derivs2(b.0, b.1);
+            let f = da[0] - db[0];
+            if f.length() <= self.fine {
+                return Some(Hit {
+                    p: (da[0] + db[0]) * 0.5,
+                    a,
+                    b,
+                });
+            }
+            // J = [Au Av −Bs −Bt]; the step is −Jᵀ (J Jᵀ)⁻¹ F
+            let cols = [da[1], da[2], db[1] * -1.0, db[2] * -1.0];
+            let mut jjt = [[0.0; 3]; 3];
+            let comp = |v: Vec3, k: usize| [v.x, v.y, v.z][k];
+            for (r, row) in jjt.iter_mut().enumerate() {
+                for (c, e) in row.iter_mut().enumerate() {
+                    *e = cols.iter().map(|col| comp(*col, r) * comp(*col, c)).sum();
+                }
+                row[r] += 1e-14 * (1.0 + row[r]);
+            }
+            let y = solve(jjt, [-f.x, -f.y, -f.z])?;
+            let yv = Vec3::new(y[0], y[1], y[2]);
+            let d: Vec<f64> = cols.iter().map(|col| col.dot(yv)).collect();
+            a = (a.0 + d[0], a.1 + d[1]);
+            b = (b.0 + d[2], b.1 + d[3]);
+            if ![a.0, a.1, b.0, b.1].iter().all(|x| x.is_finite()) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The direction both surfaces share at a point of the curve, and how firmly they cross
+    /// there (the sine of the angle between their normals).
+    fn tangent(&self, h: &Hit) -> (Vec3, f64) {
+        let t = self
+            .a
+            .surface
+            .normal(h.a.0, h.a.1)
+            .cross(self.b.surface.normal(h.b.0, h.b.1));
+        (unit(t), t.length())
+    }
+
+    /// The point of the curve the distance `step` along `dir` from `from`: Newton on the two
+    /// surfaces meeting and the point lying that far along.
+    fn step(&self, from: &Hit, dir: Vec3, step: f64) -> Option<Hit> {
+        let target = from.p + dir * step;
+        // first guess: each surface's parameters moved along its tangent plane
+        let guess = |s: &Surface, (u, v): (f64, f64)| {
+            let d = s.derivs2(u, v);
+            let (e, f, g) = (d[1].dot(d[1]), d[1].dot(d[2]), d[2].dot(d[2]));
+            let (r1, r2) = (d[1].dot(dir * step), d[2].dot(dir * step));
+            let det = e * g - f * f;
+            if det.abs() < 1e-300 {
+                return (u, v);
+            }
+            (u + (g * r1 - f * r2) / det, v + (e * r2 - f * r1) / det)
+        };
+        let (mut a, mut b) = (guess(self.a.surface, from.a), guess(self.b.surface, from.b));
+        for _ in 0..30 {
+            let da = self.a.surface.derivs2(a.0, a.1);
+            let db = self.b.surface.derivs2(b.0, b.1);
+            let f = da[0] - db[0];
+            let along = (da[0] - target).dot(dir);
+            if f.length() <= self.fine && along.abs() <= self.fine {
+                return Some(Hit {
+                    p: (da[0] + db[0]) * 0.5,
+                    a,
+                    b,
+                });
+            }
+            let m = [
+                [da[1].x, da[2].x, -db[1].x, -db[2].x],
+                [da[1].y, da[2].y, -db[1].y, -db[2].y],
+                [da[1].z, da[2].z, -db[1].z, -db[2].z],
+                [da[1].dot(dir), da[2].dot(dir), 0.0, 0.0],
+            ];
+            let d = solve(m, [-f.x, -f.y, -f.z, -along])?;
+            a = (a.0 + d[0], a.1 + d[1]);
+            b = (b.0 + d[2], b.1 + d[3]);
+            if ![a.0, a.1, b.0, b.1].iter().all(|x| x.is_finite()) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// March from `start` along `sign` times the shared direction. Gives the points after
+    /// the start, and how it ended.
+    fn march(&self, start: &Hit, sign: f64) -> (Vec<Hit>, End) {
+        let mut out: Vec<Hit> = Vec::new();
+        let mut at = *start;
+        let (mut dir, firm) = self.tangent(&at);
+        if firm < 1e-7 {
+            return (out, End::Touch);
+        }
+        dir = dir * sign;
+        let (h_max, h_min) = (self.size / 24.0, self.size * 1e-7);
+        let h0 = self.size / 200.0;
+        let mut h = h0;
+        let mut jumps = 0;
+        for _ in 0..200_000 {
+            let (next, jumped) = match self.step(&at, dir, h) {
+                Some(next) => (next, false),
+                None => {
+                    h *= 0.5;
+                    if h >= h_min {
+                        continue;
+                    }
+                    // no way on by small steps: the surfaces touch just ahead. The curve
+                    // may go on beyond (two curves crossing there): a longer step straight
+                    // over, taken when it lands on a curve that runs the same way.
+                    let over = [0.5, 1.0, 2.0, 4.0].into_iter().find_map(|k| {
+                        let hit = self.step(&at, dir, k * h0)?;
+                        let (t, firm) = self.tangent(&hit);
+                        (firm > 1e-6 && t.dot(dir).abs() > 0.95).then_some(hit)
+                    });
+                    match over {
+                        Some(hit) if jumps < 8 => {
+                            jumps += 1;
+                            h = 0.25 * h0;
+                            (hit, true)
+                        }
+                        _ => return (out, End::Touch),
+                    }
+                }
+            };
+            let (t, firm) = self.tangent(&next);
+            let t = if t.dot(dir) >= 0.0 { t } else { t * -1.0 };
+            // the chord's distance from the curve is about h × turn / 8
+            let turn = t.cross(dir).length().asin().abs();
+            if !jumped && (turn > 0.25 || h * turn / 8.0 > self.chord) && h > h_min * 4.0 {
+                h *= 0.5;
+                continue;
+            }
+            // out of a range: the last point is on that boundary
+            let inside =
+                |hit: &Hit| Self::within(&self.a, hit.a, 0.0) && Self::within(&self.b, hit.b, 0.0);
+            if !inside(&next) {
+                let (mut lo, mut hi) = (0.0, h);
+                let mut edge = None;
+                for _ in 0..50 {
+                    let mid = 0.5 * (lo + hi);
+                    match self.step(&at, dir, mid) {
+                        Some(m) if inside(&m) => {
+                            lo = mid;
+                            edge = Some(m);
+                        }
+                        _ => hi = mid,
+                    }
+                    if hi - lo < self.fine {
+                        break;
+                    }
+                }
+                if let Some(e) = edge {
+                    if (e.p - at.p).length() > self.fine {
+                        out.push(e);
+                    }
+                }
+                return (out, End::Boundary);
+            }
+            // the start lies on this step: back where it began, closed
+            if !out.is_empty() {
+                let d = next.p - at.p;
+                let along = (start.p - at.p).dot(d) / d.dot(d).max(1e-300);
+                let off = (start.p - (at.p + d * along)).length();
+                if along > 0.0 && along <= 1.0 && off <= 4.0 * self.chord + 1e-9 * self.size {
+                    return (out, End::Closed);
+                }
+            }
+            out.push(next);
+            if firm < 1e-7 {
+                return (out, End::Touch);
+            }
+            at = next;
+            dir = t;
+            if turn < 0.08 && h * turn / 8.0 < 0.25 * self.chord {
+                h = (h * 1.6).min(h_max);
+            }
+        }
+        (out, End::Boundary)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum End {
+    Boundary,
+    Closed,
+    Touch,
+}
+
+/// The distance from `q` to the polyline `pts`.
+fn distance_to(pts: &[Vec3], q: Vec3) -> f64 {
+    pts.windows(2)
+        .map(|w| {
+            let d = w[1] - w[0];
+            let t = ((q - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+            (q - (w[0] + d * t)).length()
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+/// The exact line, circle or ellipse through the traced points, when the surfaces meet in
+/// one: two planes, a plane with a sphere or a cylinder, a plane square to the axis of a
+/// cone or a torus, a plane through the axis of a torus.
+fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
+    let (plane, other) = match (a, b) {
+        (Surface::Plane(f), o) | (o, Surface::Plane(f)) => (f, o),
+        _ => return None,
+    };
+    let n = unit(plane.z);
+    let fits = |c: &Curve| {
+        pts.iter()
+            .all(|p| (c.point(c.inverse(*p)) - *p).length() <= tol)
+    };
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    let made = match other {
+        Surface::Plane(g) => {
+            let d = n.cross(unit(g.z));
+            (d.length() > 1e-9).then(|| {
+                let d = unit(d);
+                Curve::Line {
+                    o: first,
+                    dir: if (last - first).dot(d) >= 0.0 {
+                        d
+                    } else {
+                        d * -1.0
+                    },
+                }
+            })?
+        }
+        Surface::Sphere { frame, radius } => {
+            let h = (frame.o - plane.o).dot(n);
+            let r2 = radius * radius - h * h;
+            if r2 <= 0.0 {
+                return None;
+            }
+            let c = frame.o - n * h;
+            // the way the points run round the plane's normal
+            let turn = (first - c).cross(pts[1] - c).dot(n);
+            let z = if turn >= 0.0 { n } else { n * -1.0 };
+            Curve::Circle {
+                frame: Frame::new(c, z, first - c),
+                radius: r2.sqrt(),
+            }
+        }
+        Surface::Cylinder { frame, radius } => {
+            let axis = unit(frame.z);
+            let cos = n.dot(axis);
+            if cos.abs() < 1e-9 {
+                // along the axis: a line of the cylinder
+                Curve::Line {
+                    o: first,
+                    dir: if (last - first).dot(axis) >= 0.0 {
+                        axis
+                    } else {
+                        axis * -1.0
+                    },
+                }
+            } else {
+                // where the axis meets the plane; square to the axis a circle, else an
+                // ellipse whose long axis lies down the slope
+                let c = frame.o + axis * ((plane.o - frame.o).dot(n) / cos);
+                let turn = (first - c).cross(pts[1] - c).dot(n);
+                let z = if turn >= 0.0 { n } else { n * -1.0 };
+                let down = axis - n * cos;
+                if down.length() < 1e-9 {
+                    Curve::Circle {
+                        frame: Frame::new(c, z, first - c),
+                        radius: *radius,
+                    }
+                } else {
+                    Curve::Ellipse {
+                        frame: Frame::new(c, z, down),
+                        a: radius / cos.abs(),
+                        b: *radius,
+                    }
+                }
+            }
+        }
+        Surface::Cone { frame, .. } => {
+            // square to the axis: a circle about it
+            let axis = unit(frame.z);
+            let cos = n.dot(axis);
+            if n.cross(axis).length() > 1e-9 {
+                return None;
+            }
+            let c = frame.o + axis * ((plane.o - frame.o).dot(n) / cos);
+            let radius = (first - c).length();
+            if radius < tol {
+                return None;
+            }
+            let turn = (first - c).cross(pts[1] - c).dot(n);
+            Curve::Circle {
+                frame: Frame::new(c, if turn >= 0.0 { n } else { n * -1.0 }, first - c),
+                radius,
+            }
+        }
+        Surface::Torus {
+            frame,
+            major,
+            minor,
+        } => {
+            let axis = unit(frame.z);
+            let (c, radius) = if n.cross(axis).length() <= 1e-9 {
+                // square to the axis at the height h: the circles R ± √(r² − h²), of which
+                // the one the points lie on
+                let h = (plane.o - frame.o).dot(axis);
+                let w2 = minor * minor - h * h;
+                if w2 <= 0.0 {
+                    return None;
+                }
+                let c = frame.o + axis * h;
+                let at = (first - c).length();
+                let radius = [major - w2.sqrt(), major + w2.sqrt()]
+                    .into_iter()
+                    .min_by(|x, y| (x - at).abs().total_cmp(&(y - at).abs()))?;
+                (c, radius)
+            } else if n.dot(axis).abs() <= 1e-9 && (frame.o - plane.o).dot(n).abs() <= tol {
+                // through the axis: the tube's circle on the points' side
+                let out = unit(n.cross(axis));
+                let side = if (first - frame.o).dot(out) >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                (frame.o + out * (major * side), *minor)
+            } else {
+                return None;
+            };
+            if radius < tol {
+                return None;
+            }
+            let turn = (first - c).cross(pts[1] - c).dot(n);
+            Curve::Circle {
+                frame: Frame::new(c, if turn >= 0.0 { n } else { n * -1.0 }, first - c),
+                radius,
+            }
+        }
+        _ => return None,
+    };
+    fits(&made).then_some(made)
+}
+
+/// A tracer for the patches `a` and `b`, with the chord tolerance `tol`.
+fn tracer<'a>(a: Patch<'a>, b: Patch<'a>, tol: f64) -> Tracer<'a> {
+    let corners = |p: &Patch| {
+        let [u0, u1, v0, v1] = p.range;
+        [
+            (u0, v0),
+            (u1, v0),
+            (u0, v1),
+            (u1, v1),
+            (0.5 * (u0 + u1), 0.5 * (v0 + v1)),
+        ]
+        .map(|(u, v)| p.surface.point(u, v))
+    };
+    let pts: Vec<Vec3> = corners(&a).into_iter().chain(corners(&b)).collect();
+    let size = pts
+        .iter()
+        .flat_map(|p| pts.iter().map(move |q| (*p - *q).length()))
+        .fold(0.0, f64::max)
+        .max(1e-9);
+    Tracer {
+        a,
+        b,
+        fine: (tol * 1e-6).max(1e-12 * size),
+        chord: tol,
+        size,
+    }
+}
+
+/// A traced branch: its points in order, whether it comes back to its start (the last
+/// point then the first again), whether it ends where the surfaces touch.
+type Branch = (Vec<Hit>, bool, bool);
+
+impl Tracer<'_> {
+    /// Every branch of the curves in which the patches meet, the patches sampled `grid`
+    /// times each way for start points.
+    fn trace(&self, grid: usize) -> Vec<Branch> {
+        let tr = self;
+        let (tol, size) = (self.chord, self.size);
+        // start points: where one patch's grid passes through the other surface
+        let mut seeds: Vec<Hit> = Vec::new();
+        let n = grid.max(4);
+        for (own, other, swapped) in [(&tr.a, &tr.b, false), (&tr.b, &tr.a, true)] {
+            let [u0, u1, v0, v1] = own.range;
+            let at = |i: usize, j: usize| {
+                (
+                    u0 + (u1 - u0) * i as f64 / n as f64,
+                    v0 + (v1 - v0) * j as f64 / n as f64,
+                )
+            };
+            // each grid point: its side of the other surface, and its foot there
+            let mut side: Vec<Option<(f64, (f64, f64))>> = Vec::with_capacity((n + 1) * (n + 1));
+            for i in 0..=n {
+                let mut hint = None;
+                for j in 0..=n {
+                    let (u, v) = at(i, j);
+                    let p = own.surface.point(u, v);
+                    let foot = other.surface.inverse(p, hint);
+                    hint = Some(foot);
+                    let foot = Tracer::wrapped(other, foot);
+                    let q = other.surface.point(foot.0, foot.1);
+                    let d = (p - q).dot(other.surface.normal(foot.0, foot.1));
+                    // (a foot far outside the other patch says nothing of its side)
+                    side.push(Tracer::within(other, foot, 0.5).then_some((d, foot)));
+                }
+            }
+            let get = |i: usize, j: usize| side[i * (n + 1) + j];
+            for i in 0..=n {
+                for j in 0..=n {
+                    for (i2, j2) in [(i + 1, j), (i, j + 1)] {
+                        if i2 > n || j2 > n {
+                            continue;
+                        }
+                        let (Some((d0, f0)), Some((d1, _))) = (get(i, j), get(i2, j2)) else {
+                            continue;
+                        };
+                        if (d0 > 0.0) == (d1 > 0.0) {
+                            continue;
+                        }
+                        let t = d0 / (d0 - d1);
+                        let ((ua, va), (ub, vb)) = (at(i, j), at(i2, j2));
+                        let on_own = (ua + (ub - ua) * t, va + (vb - va) * t);
+                        let put = |own_uv: (f64, f64), other_uv: (f64, f64)| {
+                            let hit = if swapped {
+                                tr.onto_both(other_uv, own_uv)
+                            } else {
+                                tr.onto_both(own_uv, other_uv)
+                            };
+                            hit.map(|mut h| {
+                                h.a = Tracer::wrapped(&tr.a, h.a);
+                                h.b = Tracer::wrapped(&tr.b, h.b);
+                                h
+                            })
+                            .filter(|h| {
+                                Tracer::within(&tr.a, h.a, 1e-9) && Tracer::within(&tr.b, h.b, 1e-9)
+                            })
+                        };
+                        // (else from the crossing's own foot on the other surface: from the grid
+                        // point's, the two may meet half way and slide along the curve, out of
+                        // a short stretch of it within both patches)
+                        let hit = put(on_own, f0).or_else(|| {
+                            let p = own.surface.point(on_own.0, on_own.1);
+                            put(
+                                on_own,
+                                Tracer::wrapped(other, other.surface.inverse(p, Some(f0))),
+                            )
+                        });
+                        if let Some(h) = hit {
+                            seeds.push(h);
+                        }
+                    }
+                }
+            }
+        }
+        let mut curves: Vec<Branch> = Vec::new();
+        let mut lines: Vec<Vec<Vec3>> = Vec::new();
+        for seed in seeds {
+            // on a curve traced already
+            if lines
+                .iter()
+                .any(|l| distance_to(l, seed.p) <= 8.0 * tol + 1e-9 * size)
+            {
+                continue;
+            }
+            let (ahead, end) = tr.march(&seed, 1.0);
+            let mut hits: Vec<Hit> = Vec::new();
+            let mut singular = end == End::Touch;
+            let closed = end == End::Closed;
+            if !closed {
+                let (behind, end) = tr.march(&seed, -1.0);
+                singular |= end == End::Touch;
+                hits.extend(behind.into_iter().rev());
+            }
+            hits.push(seed);
+            hits.extend(ahead);
+            if closed {
+                // the last point is less than a step short of the start: the start ends the
+                // curve (in place of a last point that all but reached it)
+                let n = hits.len();
+                if n > 2
+                    && (hits[n - 1].p - hits[0].p).length()
+                        < 0.1 * (hits[n - 1].p - hits[n - 2].p).length()
+                {
+                    hits.pop();
+                }
+                hits.push(hits[0]);
+            }
+            if hits.len() < 2 {
+                continue;
+            }
+            // a curve traced already, again (from a start just past where that one left the
+            // patch, within the patch's range but not its face): all but a sliver of it on
+            // that curve
+            let on_earlier = |p: Vec3| {
+                lines
+                    .iter()
+                    .any(|l| distance_to(l, p) <= 8.0 * tol + 1e-9 * size)
+            };
+            let on: Vec<bool> = hits.iter().map(|h| on_earlier(h.p)).collect();
+            let (mut length, mut off) = (0.0, 0.0);
+            for w in 0..hits.len() - 1 {
+                let d = (hits[w + 1].p - hits[w].p).length();
+                length += d;
+                if !(on[w] && on[w + 1]) {
+                    off += d;
+                }
+            }
+            if off <= 0.05 * length {
+                continue;
+            }
+            lines.push(hits.iter().map(|h| h.p).collect());
+            curves.push((hits, closed, singular));
+        }
+        curves
+    }
+
+    /// The curve of a run of traced points.
+    fn finish(&self, hits: &[Hit], closed: bool, singular: bool) -> Option<SsiCurve> {
+        let (tr, tol, size) = (self, self.chord, self.size);
+        if hits.len() < 2 {
+            return None;
+        }
+        let points: Vec<Vec3> = hits.iter().map(|h| h.p).collect();
+        let length: f64 = points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        if length <= 4.0 * tol {
+            return None;
+        }
+        let (curve, range) = curve_through(&points, closed, tr.a.surface, tr.b.surface, tol, size);
+        // parameters run on along the curve (no jump at a seam)
+        let unwrap = |patch: &Patch, list: Vec<(f64, f64)>| -> Vec<(f64, f64)> {
+            let mut out: Vec<(f64, f64)> = Vec::with_capacity(list.len());
+            for (u, v) in list {
+                let near = |x: f64, prev: Option<f64>, per: Option<f64>| match (prev, per) {
+                    (Some(p), Some(per)) => unwrap_near(x, p, per),
+                    _ => x,
+                };
+                let prev = out.last().copied();
+                out.push((
+                    near(u, prev.map(|p| p.0), patch.surface.period_u()),
+                    near(v, prev.map(|p| p.1), patch.surface.period_v()),
+                ));
+            }
+            out
+        };
+        Some(SsiCurve {
+            curve,
+            range,
+            uv_a: unwrap(&tr.a, hits.iter().map(|h| h.a).collect()),
+            uv_b: unwrap(&tr.b, hits.iter().map(|h| h.b).collect()),
+            points,
+            closed,
+            singular,
+        })
+    }
+}
+
+/// The curve through points traced in order along the meeting of the surfaces `a` and `b`
+/// (the exact line, circle or ellipse where they meet in one, else a cubic B-spline within
+/// `tol` of the points), and the stretch of it the points cover (rising).
+pub(crate) fn curve_through(
+    points: &[Vec3],
+    closed: bool,
+    a: &Surface,
+    b: &Surface,
+    tol: f64,
+    size: f64,
+) -> (Curve, (f64, f64)) {
+    let spline = |pts: &[Vec3]| {
+        let fit = if pts.len() > 8 {
+            approximate_curve_within(pts, 3, tol).ok()
+        } else {
+            None
+        };
+        fit.or_else(|| interpolate_curve(pts, 3.min(pts.len() - 1)).ok())
+            .map(|c| Curve::Nurbs(Arc::new(c)))
+    };
+    let curve = match conic(points, a, b, tol.max(1e-9 * size)) {
+        Some(c) => Some(c),
+        None => {
+            // A spline passes within `tol` of the points, but between them nothing holds it:
+            // where the tracer strode out (the curve running straight) it may swing away from
+            // the surfaces (a hook at an end, off the face). So it is checked between its
+            // points against the surfaces themselves, and where it strays a point of the true
+            // curve is put there and the spline fitted again.
+            let mut pts = points.to_vec();
+            // the curve's direction at an end: the one both surfaces share there
+            let along = |q: Vec3, toward: Vec3| -> Option<Vec3> {
+                let (u, v) = a.inverse(q, None);
+                let (s, t) = b.inverse(q, None);
+                let d = a.normal(u, v).cross(b.normal(s, t));
+                (d.length() > 1e-6).then(|| unit(d) * d.dot(toward).signum())
+            };
+            let ended = |pts: &[Vec3]| -> Option<Curve> {
+                let n = pts.len();
+                let len: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+                let t0 = along(pts[0], pts[1] - pts[0])?;
+                let t1 = along(pts[n - 1], pts[n - 1] - pts[n - 2])?;
+                interpolate_curve_ends(pts, 3, &[t0 * len], &[t1 * len])
+                    .ok()
+                    .map(|c| Curve::Nurbs(Arc::new(c)))
+            };
+            let local = |pts: &[Vec3]| {
+                interpolate_curve_local(pts)
+                    .ok()
+                    .map(|c| Curve::Nurbs(Arc::new(c)))
+            };
+            let ways: [&Fit; 3] = [&spline, &ended, &local];
+            let mut fitted = None;
+            'ways: for way in ways {
+                let mut tried = way(&pts);
+                for _ in 0..4 {
+                    let Some(c) = &tried else { break };
+                    let (extra, strays) = stray_points(c, &pts, a, b, tol, size);
+                    if !strays {
+                        fitted = tried;
+                        break 'ways;
+                    }
+                    if extra.is_empty() {
+                        // nothing to put where it strays: the next way
+                        break;
+                    }
+                    for (i, q) in extra.into_iter().rev() {
+                        pts.insert(i + 1, q);
+                    }
+                    tried = way(&pts);
+                }
+                // (the last way's best when none comes clean)
+                if fitted.is_none() || tried.is_some() {
+                    fitted = tried.or(fitted);
+                }
+            }
+            fitted
+        }
+    }
+    .unwrap_or_else(|| Curve::Polyline(Arc::new(points.to_vec())));
+    // the stretch of the curve the points cover: its parameters rise along them
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let range = match &curve {
+        Curve::Nurbs(c) => c.domain(),
+        Curve::Polyline(p) => (0.0, (p.len() - 1) as f64),
+        Curve::Line { .. } => (curve.inverse(first), curve.inverse(last)),
+        Curve::Circle { .. } | Curve::Ellipse { .. } => {
+            let t0 = curve.inverse(first);
+            if closed {
+                (t0, t0 + TAU)
+            } else {
+                // (by way of the middle point: an arc may be more than half a turn)
+                let mid = (curve.inverse(points[points.len() / 2]) - t0).rem_euclid(TAU);
+                let end = (curve.inverse(last) - t0).rem_euclid(TAU);
+                (t0, t0 + if end < mid { end + TAU } else { end })
+            }
+        }
+    };
+    (curve, range)
+}
+
+/// A way of fitting a curve through points.
+type Fit<'a> = dyn Fn(&[Vec3]) -> Option<Curve> + 'a;
+
+/// Where the spline `c` through `pts` strays from the surfaces `a` and `b` between two of its
+/// points by more than a few times `tol`: the index of the first of the two and a point of
+/// the true curve there (the stray point brought onto both surfaces), at most one an interval;
+/// and whether it strays anywhere at all (also where no point of the true curve is found to
+/// put there: a hook past an end, off the face).
+fn stray_points(
+    c: &Curve,
+    pts: &[Vec3],
+    a: &Surface,
+    b: &Surface,
+    tol: f64,
+    size: f64,
+) -> (Vec<(usize, Vec3)>, bool) {
+    let limit = (4.0 * tol).max(1e-9 * size);
+    let off = |q: Vec3| {
+        let (u, v) = a.inverse(q, None);
+        let (s, t) = b.inverse(q, None);
+        (a.point(u, v) - q)
+            .length()
+            .max((b.point(s, t) - q).length())
+    };
+    let Curve::Nurbs(n) = c else {
+        return (Vec::new(), false);
+    };
+    let (d0, d1) = n.domain();
+    let ts: Vec<f64> = pts.iter().map(|q| c.inverse(*q).clamp(d0, d1)).collect();
+    let mut out = Vec::new();
+    let mut strays = false;
+    for i in 0..pts.len() - 1 {
+        let (t0, t1) = (ts[i], ts[i + 1]);
+        if t1 <= t0 {
+            continue;
+        }
+        // (close to the points too: a hook at a clamped end is short)
+        let worst = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
+            .iter()
+            .map(|f| {
+                let q = c.point(t0 + (t1 - t0) * f);
+                (off(q), q)
+            })
+            .max_by(|x, y| x.0.total_cmp(&y.0));
+        if let Some((_, q)) = worst.filter(|w| w.0 > limit) {
+            strays = true;
+            if let Some(on) = onto_both(q, a, b, tol) {
+                // only a point that lies between its neighbours along their chord (a point
+                // behind one of them would fold the curve back on itself)
+                let chord = pts[i + 1] - pts[i];
+                let along = (on - pts[i]).dot(chord) / chord.dot(chord).max(1e-300);
+                if (0.05..=0.95).contains(&along) {
+                    out.push((i, on));
+                }
+            }
+        }
+    }
+    (out, strays)
+}
+
+/// The point of the meeting of the surfaces `a` and `b` near `q`: projected onto each in turn
+/// until the two projections agree within a tenth of `tol` (where the surfaces cross, this
+/// closes in on their curve); `None` if it does not settle.
+fn onto_both(q: Vec3, a: &Surface, b: &Surface, tol: f64) -> Option<Vec3> {
+    let mut q = q;
+    for _ in 0..60 {
+        let (u, v) = a.inverse(q, None);
+        let qa = a.point(u, v);
+        let (s, t) = b.inverse(qa, None);
+        let qb = b.point(s, t);
+        if (qa - qb).length() <= 0.1 * tol {
+            return Some((qa + qb) * 0.5);
+        }
+        q = (qa + qb) * 0.5;
+    }
+    None
+}
+
+/// The curves in which the patches `a` and `b` meet, their points within `tol` of the true
+/// curves' chords. `grid` is how finely the patches are sampled for start points (a curve
+/// smaller than a cell of both grids can be missed, and so is one along which the surfaces
+/// touch without crossing).
+pub fn intersect(a: Patch, b: Patch, tol: f64, grid: usize) -> Vec<SsiCurve> {
+    let tr = tracer(a, b, tol);
+    tr.trace(grid)
+        .into_iter()
+        .filter_map(|(hits, closed, singular)| tr.finish(&hits, closed, singular))
+        .collect()
+}
+
+/// The parameter range a face covers on its surface: the box of its outline laid out in
+/// the surface's parameters as for tessellation (with the pole of a cap of a sphere or
+/// the apex of a cone its outline goes round; a periodic direction the outline goes right
+/// round is covered whole).
+pub fn face_range(face: &Face) -> [f64; 4] {
+    let s = &face.surface;
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    let mut prev: Option<(f64, f64)> = None;
+    let mut space = [Vec3::new(f64::MAX, f64::MAX, f64::MAX); 2];
+    space[1] = space[0] * -1.0;
+    for l in &face.loops {
+        for ce in &l.coedges {
+            let (ta, tb) = ce.edge.range();
+            for k in 0..=24 {
+                let t = if ce.forward {
+                    ta + (tb - ta) * k as f64 / 24.0
+                } else {
+                    tb + (ta - tb) * k as f64 / 24.0
+                };
+                let p = ce.edge.curve.point(t);
+                space = [
+                    Vec3::new(
+                        space[0].x.min(p.x),
+                        space[0].y.min(p.y),
+                        space[0].z.min(p.z),
+                    ),
+                    Vec3::new(
+                        space[1].x.max(p.x),
+                        space[1].y.max(p.y),
+                        space[1].z.max(p.z),
+                    ),
+                ];
+                let (mut u, mut v) = s.inverse(p, prev);
+                if let (Some(p), Some(per)) = (prev, s.period_u()) {
+                    u = unwrap_near(u, p.0, per);
+                }
+                if let (Some(p), Some(per)) = (prev, s.period_v()) {
+                    v = unwrap_near(v, p.1, per);
+                }
+                prev = Some((u, v));
+                lo = [lo[0].min(u), lo[1].min(v)];
+                hi = [hi[0].max(u), hi[1].max(v)];
+            }
+        }
+    }
+    let size = (space[1] - space[0]).length();
+    // (laid out finely: the box of a coarse outline falls short of a curved boundary by the
+    // sagitta of its chords, and a curve traced in it stops short of the boundary - a cut
+    // across a cylinder's rim ended 2.5e-4 of the size inside the circle)
+    if let Some(outline) = crate::tess::face_outline(face, (1e-5 * size).max(1e-9)) {
+        let all = || outline.iter().flatten();
+        if all().next().is_some() {
+            lo = all().fold([f64::MAX; 2], |m, q| [m[0].min(q[0]), m[1].min(q[1])]);
+            hi = all().fold([f64::MIN; 2], |m, q| [m[0].max(q[0]), m[1].max(q[1])]);
+        }
+    }
+    let whole = |per: Option<f64>, lo: f64, hi: f64| match per {
+        Some(p) if hi - lo >= p - 1e-6 => (lo, lo + p),
+        _ => (lo, hi),
+    };
+    let (u, v) = (
+        whole(s.period_u(), lo[0], hi[0]),
+        whole(s.period_v(), lo[1], hi[1]),
+    );
+    [u.0, u.1, v.0, v.1]
+}
+
+/// The curves in which two faces meet: those of their surfaces, cut to what lies within
+/// both faces' outlines (an end on an outline is found to a hundredth of `tol`). A stretch
+/// that enters and leaves a face between two traced points is missed.
+pub fn intersect_faces(a: &Face, b: &Face, tol: f64) -> Vec<SsiCurve> {
+    let tr = tracer(
+        Patch {
+            surface: &a.surface,
+            range: face_range(a),
+        },
+        Patch {
+            surface: &b.surface,
+            range: face_range(b),
+        },
+        tol,
+    );
+    let outlines = [
+        crate::tess::face_outline(a, tol.max(1e-6 * tr.size)),
+        crate::tess::face_outline(b, tol.max(1e-6 * tr.size)),
+    ];
+    let inside = |h: &Hit| {
+        [a, b].iter().zip(&outlines).all(|(f, o)| match o {
+            Some(o) => crate::tess::outline_contains(f, o, h.p),
+            None => true,
+        })
+    };
+    // the last point within both faces from `from` (within) towards `to` (without)
+    let edge = |from: &Hit, to: &Hit| -> Hit {
+        let d = to.p - from.p;
+        let (len, dir) = (d.length(), unit(d));
+        let (mut lo, mut hi, mut best) = (0.0, len, *from);
+        while hi - lo > 0.01 * tol {
+            let mid = 0.5 * (lo + hi);
+            match tr.step(from, dir, mid) {
+                Some(m) if inside(&m) => {
+                    lo = mid;
+                    best = m;
+                }
+                _ => hi = mid,
+            }
+        }
+        best
+    };
+    // whether the chord between two traced points crosses a face's boundary in its
+    // parameters: the tracer strides out where the curve runs straight, past a small hole
+    // the curve crosses (no point of it inside the hole)
+    let crosses = |h0: &Hit, h1: &Hit| -> bool {
+        [(a, 0usize), (b, 1)]
+            .iter()
+            .zip(&outlines)
+            .any(|((f, k), o)| {
+                let Some(o) = o else { return false };
+                let (p0, mut p1) = if *k == 0 { (h0.a, h1.a) } else { (h0.b, h1.b) };
+                let (pu, pv) = (f.surface.period_u(), f.surface.period_v());
+                if let Some(t) = pu {
+                    p1.0 = unwrap_near(p1.0, p0.0, t);
+                }
+                if let Some(t) = pv {
+                    p1.1 = unwrap_near(p1.1, p0.1, t);
+                }
+                let shifts = |period: Option<f64>| match period {
+                    Some(t) => vec![0.0, -t, t, -2.0 * t, 2.0 * t],
+                    None => vec![0.0],
+                };
+                shifts(pu).iter().any(|du| {
+                    shifts(pv).iter().any(|dv| {
+                        let (x0, x1) = ([p0.0 + du, p0.1 + dv], [p1.0 + du, p1.1 + dv]);
+                        o.iter().any(|poly| {
+                            (0..poly.len()).any(|i| {
+                                segments_cross(x0, x1, poly[i], poly[(i + 1) % poly.len()])
+                            })
+                        })
+                    })
+                })
+            })
+    };
+    // more points of the curve where its chord crosses a boundary, until the crossing lies
+    // between two of them a little apart
+    fn densify(
+        tr: &Tracer,
+        h0: &Hit,
+        h1: &Hit,
+        depth: usize,
+        crosses: &dyn Fn(&Hit, &Hit) -> bool,
+        out: &mut Vec<Hit>,
+    ) {
+        let d = h1.p - h0.p;
+        let len = d.length();
+        if depth >= 14 || len <= 4.0 * tr.chord || !crosses(h0, h1) {
+            return;
+        }
+        let Some(m) = tr.step(h0, unit(d), 0.5 * len) else {
+            return;
+        };
+        densify(tr, h0, &m, depth + 1, crosses, out);
+        out.push(m);
+        densify(tr, &m, h1, depth + 1, crosses, out);
+    }
+    let mut out = Vec::new();
+    for (hits, closed, singular) in tr.trace(32) {
+        let mut hits = {
+            let mut dense = Vec::with_capacity(hits.len());
+            dense.push(hits[0]);
+            for w in hits.windows(2) {
+                densify(&tr, &w[0], &w[1], 0, &crosses, &mut dense);
+                dense.push(w[1]);
+            }
+            dense
+        };
+        let mut within: Vec<bool> = hits.iter().map(&inside).collect();
+        if within.iter().all(|w| *w) {
+            out.extend(tr.finish(&hits, closed, singular));
+            continue;
+        }
+        if closed {
+            // begun at a point outside, a run within does not straddle the start
+            let k = within.iter().position(|w| !*w).unwrap_or(0);
+            hits.pop();
+            hits.rotate_left(k);
+            hits.push(hits[0]);
+            within.pop();
+            within.rotate_left(k);
+            within.push(within[0]);
+        }
+        let n = hits.len();
+        let mut i = 0;
+        while i < n {
+            if !within[i] {
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while j + 1 < n && within[j + 1] {
+                j += 1;
+            }
+            let mut run: Vec<Hit> = Vec::with_capacity(j - i + 3);
+            if i > 0 {
+                run.push(edge(&hits[i], &hits[i - 1]));
+            }
+            run.extend_from_slice(&hits[i..=j]);
+            if j + 1 < n {
+                run.push(edge(&hits[j], &hits[j + 1]));
+            }
+            run.dedup_by(|x, y| (x.p - y.p).length() <= 0.01 * tol);
+            let ends = !closed && (i == 0 || j + 1 == n);
+            out.extend(tr.finish(&run, false, singular && ends));
+            i = j + 1;
+        }
+    }
+    out
+}
+
+/// Whether the segments a0-a1 and b0-b1 of the plane cross (touching at an end counts).
+fn segments_cross(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> bool {
+    let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    let (d1, d2) = (cross(b0, b1, a0), cross(b0, b1, a1));
+    let (d3, d4) = (cross(a0, a1, b0), cross(a0, a1, b1));
+    (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
+}
+
+/// A curve in which a face of one part meets a face of another.
+#[derive(Clone, Debug)]
+pub struct PartCurve {
+    /// The faces' indices in the first and in the second part.
+    pub faces: (usize, usize),
+    pub curve: SsiCurve,
+}
+
+/// The curves in which the faces of two parts meet: [`intersect_faces`] of every pair of
+/// faces whose boxes come within `tol` of each other.
+pub fn intersect_parts(a: &Part, b: &Part, tol: f64) -> Vec<PartCurve> {
+    // a face's box: of its outline's points and of points over its parameter range
+    let bounds = |f: &Face| -> [Vec3; 2] {
+        let [u0, u1, v0, v1] = face_range(f);
+        let mut lo = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
+        let mut hi = lo * -1.0;
+        let mut add = |p: Vec3| {
+            lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        };
+        for i in 0..=8 {
+            for j in 0..=8 {
+                add(f.surface.point(
+                    u0 + (u1 - u0) * i as f64 / 8.0,
+                    v0 + (v1 - v0) * j as f64 / 8.0,
+                ));
+            }
+        }
+        // (a curved face bulges past its samples by a little)
+        let pad = (hi - lo).length() * 0.02 + tol;
+        let pad = Vec3::new(pad, pad, pad);
+        [lo - pad, hi + pad]
+    };
+    let (ba, bb): (Vec<_>, Vec<_>) = (
+        a.faces.iter().map(bounds).collect(),
+        b.faces.iter().map(bounds).collect(),
+    );
+    let mut out = Vec::new();
+    for (i, fa) in a.faces.iter().enumerate() {
+        for (j, fb) in b.faces.iter().enumerate() {
+            let ([la, ha], [lb, hb]) = (ba[i], bb[j]);
+            let apart = la.x > hb.x
+                || lb.x > ha.x
+                || la.y > hb.y
+                || lb.y > ha.y
+                || la.z > hb.z
+                || lb.z > ha.z;
+            if apart {
+                continue;
+            }
+            out.extend(
+                intersect_faces(fa, fb, tol)
+                    .into_iter()
+                    .map(|curve| PartCurve {
+                        faces: (i, j),
+                        curve,
+                    }),
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{PI, TAU};
+
+    fn world(o: Vec3, z: Vec3, x: Vec3) -> Frame {
+        Frame::new(o, z, x)
+    }
+
+    const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+    const Y: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+    const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
+    /// Every point lies on both surfaces, and the chords stay within the tolerance.
+    fn check(c: &SsiCurve, a: &Surface, b: &Surface, tol: f64) {
+        for ((p, ua), ub) in c.points.iter().zip(&c.uv_a).zip(&c.uv_b) {
+            assert!((a.point(ua.0, ua.1) - *p).length() < 1e-6 * tol.max(1e-3));
+            assert!((b.point(ub.0, ub.1) - *p).length() < 1e-6 * tol.max(1e-3));
+        }
+        // the curve given: between its points too, on both surfaces within the tolerance
+        let on = |s: &Surface, p: Vec3| {
+            let (u, v) = s.inverse(p, None);
+            (s.point(u, v) - p).length()
+        };
+        for w in c.points.windows(2) {
+            let m = (w[0] + w[1]) * 0.5;
+            let q = c.curve.point(c.curve.inverse(m));
+            assert!(
+                on(a, q) <= 2.0 * tol && on(b, q) <= 2.0 * tol,
+                "{} {}",
+                on(a, q),
+                on(b, q)
+            );
+            assert!(
+                (q - m).length() <= 2.0 * tol,
+                "a chord strays {}",
+                (q - m).length()
+            );
+        }
+    }
+
+    #[test]
+    fn two_cylinders_of_different_radii_meet_in_two_closed_curves() {
+        let big = Surface::Cylinder {
+            frame: world(Vec3::ZERO, Z, X),
+            radius: 1.0,
+        };
+        let small = Surface::Cylinder {
+            frame: world(Vec3::ZERO, X, Y),
+            radius: 0.6,
+        };
+        let tol = 1e-4;
+        let curves = intersect(
+            Patch {
+                surface: &big,
+                range: [0.0, TAU, -2.0, 2.0],
+            },
+            Patch {
+                surface: &small,
+                range: [0.0, TAU, -2.0, 2.0],
+            },
+            tol,
+            32,
+        );
+        assert_eq!(
+            curves.len(),
+            2,
+            "{:?}",
+            curves.iter().map(|c| c.points.len()).collect::<Vec<_>>()
+        );
+        for c in &curves {
+            assert!(c.closed && !c.singular);
+            assert!((c.points[0] - c.points[c.points.len() - 1]).length() < 1e-12);
+            check(c, &big, &small, tol);
+            // on both cylinders by their equations
+            for p in &c.points {
+                assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-7 && (p.y.hypot(p.z) - 0.6).abs() < 1e-7);
+            }
+            assert!(matches!(c.curve, Curve::Nurbs(_)));
+        }
+        // one on each side of the big cylinder
+        let side = |c: &SsiCurve| c.points.iter().map(|p| p.x).sum::<f64>().signum();
+        assert_eq!(side(&curves[0]) * side(&curves[1]), -1.0);
+        // its length: 4 ∫ sqrt(...) by the points against a fine quadrature of the curve
+        // x = sqrt(1 − 0.36 cos²t), y = 0.6 cos t, z = 0.6 sin t
+        let exact: f64 = {
+            let n = 200_000;
+            let p = |t: f64| {
+                let (y, z) = (0.6 * t.cos(), 0.6 * t.sin());
+                Vec3::new((1.0 - y * y).sqrt(), y, z)
+            };
+            (0..n)
+                .map(|k| {
+                    (p(TAU * (k + 1) as f64 / n as f64) - p(TAU * k as f64 / n as f64)).length()
+                })
+                .sum()
+        };
+        let got: f64 = curves[0]
+            .points
+            .windows(2)
+            .map(|w| (w[1] - w[0]).length())
+            .sum();
+        assert!((got - exact).abs() < 2e-3 * exact, "{got} {exact}");
+    }
+
+    #[test]
+    fn planes_cut_analytic_surfaces_in_exact_curves() {
+        let tol = 1e-5;
+        // two planes: a line, ending on the ranges
+        let (p1, p2) = (
+            Surface::Plane(world(Vec3::ZERO, Z, X)),
+            Surface::Plane(world(Vec3::new(0.0, 1.0, 0.0), Y, X)),
+        );
+        let box4 = [-5.0, 5.0, -5.0, 5.0];
+        let c = intersect(
+            Patch {
+                surface: &p1,
+                range: box4,
+            },
+            Patch {
+                surface: &p2,
+                range: box4,
+            },
+            tol,
+            16,
+        );
+        assert_eq!(c.len(), 1);
+        assert!(matches!(c[0].curve, Curve::Line { .. }) && !c[0].closed);
+        let (a, b) = (c[0].points[0], c[0].points[c[0].points.len() - 1]);
+        assert!(((b - a).length() - 10.0).abs() < 1e-6 && a.y == 1.0 && a.z.abs() < 1e-9);
+        // a plane through a sphere: a circle of its radius
+        let ball = Surface::Sphere {
+            frame: world(Vec3::ZERO, Z, X),
+            radius: 2.0,
+        };
+        let cut = Surface::Plane(world(Vec3::new(0.0, 0.0, 1.2), Z, X));
+        let c = intersect(
+            Patch {
+                surface: &ball,
+                range: [0.0, TAU, -PI / 2.0, PI / 2.0],
+            },
+            Patch {
+                surface: &cut,
+                range: box4,
+            },
+            tol,
+            24,
+        );
+        assert_eq!(c.len(), 1);
+        let Curve::Circle { radius, frame } = &c[0].curve else {
+            panic!("{:?}", c[0].curve)
+        };
+        assert!((radius - 1.6).abs() < 1e-9 && (frame.o.z - 1.2).abs() < 1e-9 && c[0].closed);
+        check(&c[0], &ball, &cut, tol);
+        // a plane slanted through a cylinder: an ellipse; square to it: a circle
+        let tube = Surface::Cylinder {
+            frame: world(Vec3::ZERO, Z, X),
+            radius: 1.0,
+        };
+        let slant = Surface::Plane(world(Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0), Y));
+        let c = intersect(
+            Patch {
+                surface: &tube,
+                range: [0.0, TAU, -3.0, 3.0],
+            },
+            Patch {
+                surface: &slant,
+                range: box4,
+            },
+            tol,
+            24,
+        );
+        assert_eq!(c.len(), 1);
+        let Curve::Ellipse { a, b, .. } = &c[0].curve else {
+            panic!("{:?}", c[0].curve)
+        };
+        assert!((a - 2f64.sqrt()).abs() < 1e-9 && (b - 1.0).abs() < 1e-9 && c[0].closed);
+        check(&c[0], &tube, &slant, tol);
+        // half the tube only: an open arc from boundary to boundary
+        let c = intersect(
+            Patch {
+                surface: &tube,
+                range: [0.0, PI, -3.0, 3.0],
+            },
+            Patch {
+                surface: &cut,
+                range: box4,
+            },
+            tol,
+            24,
+        );
+        assert_eq!(c.len(), 1);
+        assert!(!c[0].closed && matches!(c[0].curve, Curve::Circle { .. }));
+        let (a, b) = (c[0].points[0], c[0].points[c[0].points.len() - 1]);
+        assert!(a.y.abs() < 1e-6 && b.y.abs() < 1e-6 && (a - b).length() > 1.99);
+        // surfaces that do not meet
+        let far = Surface::Plane(world(Vec3::new(0.0, 0.0, 9.0), Z, X));
+        assert!(intersect(
+            Patch {
+                surface: &ball,
+                range: [0.0, TAU, -PI / 2.0, PI / 2.0]
+            },
+            Patch {
+                surface: &far,
+                range: box4
+            },
+            tol,
+            24,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn a_free_form_surface_meets_a_sphere_and_a_plane() {
+        // a saddle z = 0.04 (x² − y²) over [0, 10]², as a B-spline surface
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let (x, y) = (5.0 * i as f64, 5.0 * j as f64);
+                let zx = if i == 1 { 0.0 } else { 0.04 * x * x };
+                let zy = if j == 1 { 0.0 } else { 0.04 * y * y };
+                pts.push(Vec3::new(x, y, zx - zy));
+            }
+        }
+        let k = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let s = nurbix_nurbs::NurbsSurface::new(2, 2, k.clone(), k, 3, 3, &pts, &[1.0; 9]).unwrap();
+        let saddle = Surface::nurbs(s);
+        let tol = 1e-4;
+        // a sphere sitting in it: one closed curve, every point on both
+        let ball = Surface::Sphere {
+            frame: world(Vec3::new(5.0, 5.0, 1.0), Z, X),
+            radius: 3.0,
+        };
+        let c = intersect(
+            Patch {
+                surface: &saddle,
+                range: [0.0, 1.0, 0.0, 1.0],
+            },
+            Patch {
+                surface: &ball,
+                range: [0.0, TAU, -PI / 2.0, PI / 2.0],
+            },
+            tol,
+            32,
+        );
+        assert_eq!(c.len(), 1);
+        assert!(c[0].closed);
+        check(&c[0], &saddle, &ball, tol);
+        for p in &c[0].points {
+            assert!((p.z - 0.04 * (p.x * p.x - p.y * p.y)).abs() < 1e-7);
+            assert!(((*p - Vec3::new(5.0, 5.0, 1.0)).length() - 3.0).abs() < 1e-7);
+        }
+        // few control points carry it
+        let Curve::Nurbs(n) = &c[0].curve else {
+            panic!()
+        };
+        assert!(n.control_points().len() < c[0].points.len());
+        // a level plane: the hyperbola x² − y² = 25, from boundary to boundary
+        let level = Surface::Plane(world(Vec3::new(0.0, 0.0, 1.0), Z, X));
+        let c = intersect(
+            Patch {
+                surface: &saddle,
+                range: [0.0, 1.0, 0.0, 1.0],
+            },
+            Patch {
+                surface: &level,
+                range: [-20.0, 20.0, -20.0, 20.0],
+            },
+            tol,
+            32,
+        );
+        assert_eq!(c.len(), 1);
+        assert!(!c[0].closed);
+        for p in &c[0].points {
+            assert!((p.x * p.x - p.y * p.y - 25.0).abs() < 1e-6 && (p.z - 1.0).abs() < 1e-9);
+        }
+        let ends = [c[0].points[0], c[0].points[c[0].points.len() - 1]];
+        assert!(
+            ends.iter().any(|p| p.y.abs() < 1e-6) && ends.iter().any(|p| (p.x - 10.0).abs() < 1e-6)
+        );
+    }
+
+    #[test]
+    fn equal_cylinders_meet_in_two_ellipses_that_cross() {
+        // two cylinders of one radius square to each other meet in two ellipses that cross
+        // at (0, ±1, 0), where the cylinders touch
+        let c1 = Surface::Cylinder {
+            frame: world(Vec3::ZERO, Z, X),
+            radius: 1.0,
+        };
+        let c2 = Surface::Cylinder {
+            frame: world(Vec3::ZERO, X, Y),
+            radius: 1.0,
+        };
+        let tol = 1e-4;
+        let range = [0.0, TAU, -3.0, 3.0];
+        let curves = intersect(
+            Patch {
+                surface: &c1,
+                range,
+            },
+            Patch {
+                surface: &c2,
+                range,
+            },
+            tol,
+            32,
+        );
+        // each ellipse is traced whole, straight over the two points where they cross
+        assert_eq!(curves.len(), 2);
+        let mut total = 0.0;
+        for c in &curves {
+            assert!(c.closed);
+            let side = (c.points[0].z * c.points[0].x).signum();
+            for p in &c.points {
+                assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-7 && (p.y.hypot(p.z) - 1.0).abs() < 1e-7);
+                assert!((p.z - side * p.x).abs() < 1e-5, "{p:?}");
+            }
+            total += c
+                .points
+                .windows(2)
+                .map(|w| (w[1] - w[0]).length())
+                .sum::<f64>();
+        }
+        assert!(
+            curves[0].points[0].z
+                * curves[0].points[0].x
+                * curves[1].points[0].z
+                * curves[1].points[0].x
+                < 0.0
+        );
+        // two ellipses of half axes √2 and 1
+        let exact: f64 = {
+            let n = 100_000;
+            let p = |t: f64| Vec3::new(2f64.sqrt() * t.cos(), t.sin(), 0.0);
+            2.0 * (0..n)
+                .map(|k| {
+                    (p(TAU * (k + 1) as f64 / n as f64) - p(TAU * k as f64 / n as f64)).length()
+                })
+                .sum::<f64>()
+        };
+        assert!((total - exact).abs() < 2e-3, "{total} {exact}");
+        // surfaces that touch without crossing give no curve: a ball resting on a plane
+        let ball = Surface::Sphere {
+            frame: world(Vec3::new(0.0, 0.0, 1.0), Z, X),
+            radius: 1.0,
+        };
+        let floor = Surface::Plane(world(Vec3::ZERO, Z, X));
+        assert!(intersect(
+            Patch {
+                surface: &ball,
+                range: [0.0, TAU, -PI / 2.0, PI / 2.0]
+            },
+            Patch {
+                surface: &floor,
+                range: [-3.0, 3.0, -3.0, 3.0]
+            },
+            tol,
+            24,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn a_torus_is_cut_by_a_cylinder_through_its_tube() {
+        let tol = 1e-4;
+        // a torus cut by a cylinder through its tube: two closed curves
+        let ring = Surface::Torus {
+            frame: world(Vec3::ZERO, Z, X),
+            major: 3.0,
+            minor: 1.0,
+        };
+        let drill = Surface::Cylinder {
+            frame: world(Vec3::new(3.0, 0.0, 0.0), Z, X),
+            radius: 0.5,
+        };
+        let curves = intersect(
+            Patch {
+                surface: &ring,
+                range: [0.0, TAU, 0.0, TAU],
+            },
+            Patch {
+                surface: &drill,
+                range: [0.0, TAU, -2.0, 2.0],
+            },
+            tol,
+            32,
+        );
+        assert_eq!(curves.len(), 2);
+        for c in &curves {
+            assert!(c.closed);
+            check(c, &ring, &drill, tol);
+        }
+        assert!(curves[0].points[0].z * curves[1].points[0].z < 0.0);
+    }
+
+    #[test]
+    fn faces_of_two_parts_meet_within_their_outlines() {
+        use crate::primitives::{box_part, cylinder_part_in};
+        let tol = 1e-4;
+        let cube = box_part(10.0, 10.0, 10.0);
+        let (lo, hi) = (Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0));
+        let mid = (lo + hi) * 0.5;
+        // a cylinder right through the middle, standing out above and below: a circle in
+        // the top and in the bottom face
+        let pin = cylinder_part_in(
+            world(Vec3::new(mid.x, mid.y, lo.z - 2.0), Z, X),
+            3.0,
+            hi.z - lo.z + 4.0,
+        );
+        let curves = intersect_parts(&cube, &pin, tol);
+        assert_eq!(
+            curves.len(),
+            2,
+            "{:?}",
+            curves.iter().map(|c| c.faces).collect::<Vec<_>>()
+        );
+        for c in &curves {
+            let Curve::Circle { radius, .. } = &c.curve.curve else {
+                panic!("{:?}", c.curve.curve)
+            };
+            assert!((radius - 3.0).abs() < 1e-9 && c.curve.closed);
+            assert!((c.curve.range.1 - c.curve.range.0 - TAU).abs() < 1e-12);
+        }
+        // moved over an edge of the cube: an arc in the top face ending on the edge, and
+        // two lines down the side where the cylinder comes out of it
+        let pin = cylinder_part_in(
+            world(Vec3::new(hi.x, mid.y, lo.z - 2.0), Z, X),
+            3.0,
+            hi.z - lo.z + 4.0,
+        );
+        let curves = intersect_parts(&cube, &pin, tol);
+        let arcs: Vec<_> = curves
+            .iter()
+            .filter(|c| matches!(c.curve.curve, Curve::Circle { .. }))
+            .collect();
+        let lines: Vec<_> = curves
+            .iter()
+            .filter(|c| matches!(c.curve.curve, Curve::Line { .. }))
+            .collect();
+        assert_eq!((arcs.len(), lines.len(), curves.len()), (2, 2, 4));
+        for c in &arcs {
+            // half the circle, its ends on the cube's edge
+            let (t0, t1) = c.curve.range;
+            assert!((t1 - t0 - PI).abs() < 1e-3, "{}", t1 - t0);
+            let pts = &c.curve.points;
+            for end in [pts[0], pts[pts.len() - 1]] {
+                assert!((end.x - hi.x).abs() < 1e-5 && ((end.y - mid.y).abs() - 3.0).abs() < 1e-5);
+            }
+            assert!(pts.iter().all(|p| p.x <= hi.x + 1e-9));
+            // the range gives the same ends on the curve
+            assert!((c.curve.curve.point(t0) - pts[0]).length() < 1e-6);
+            assert!((c.curve.curve.point(t1) - pts[pts.len() - 1]).length() < 1e-6);
+        }
+        for c in &lines {
+            let pts = &c.curve.points;
+            let len = (pts[pts.len() - 1] - pts[0]).length();
+            assert!((len - (hi.z - lo.z)).abs() < 1e-3, "{len}");
+            assert!(pts.iter().all(|p| (p.x - hi.x).abs() < 1e-7));
+            let (t0, t1) = c.curve.range;
+            assert!((t1 - t0 - len).abs() < 1e-9);
+        }
+        // parts apart: nothing
+        let far = cylinder_part_in(world(Vec3::new(40.0, 0.0, 0.0), Z, X), 3.0, 5.0);
+        assert!(intersect_parts(&cube, &far, tol).is_empty());
+    }
+
+    #[test]
+    fn faces_that_hold_a_pole_or_an_apex_are_cut_whole() {
+        use crate::primitives::{box_part, cone_part, sphere_part, torus_part};
+        use crate::xform::Xform;
+        let tol = 1e-4;
+        let moved = |p: Part, x: f64, y: f64, z: f64| {
+            p.transformed(&Xform::translation(Vec3::new(x, y, z)))
+        };
+        // a ball in the tube of a ring: its two halves each meet the ring in two arcs, which
+        // join end to end on the ball's equator into two closed curves
+        let ring = torus_part(22.0, 9.0);
+        let ball = moved(sphere_part(14.0), 22.0, 0.0, 2.0);
+        let curves = intersect_parts(&ring, &ball, tol);
+        assert_eq!(curves.len(), 4);
+        let ends: Vec<Vec3> = curves
+            .iter()
+            .flat_map(|c| [c.curve.points[0], c.curve.points[c.curve.points.len() - 1]])
+            .collect();
+        for (i, e) in ends.iter().enumerate() {
+            let mates = ends
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| *j != i && (**o - *e).length() < 1e-3)
+                .count();
+            assert_eq!(mates, 1, "an arc's end stands alone: {e:?}");
+            assert!((e.z - 2.0).abs() < 1e-3);
+        }
+        for c in &curves {
+            for p in &c.curve.points {
+                assert!(((*p - Vec3::new(22.0, 0.0, 2.0)).length() - 14.0).abs() < 1e-6);
+                let ring_dist = ((p.x.hypot(p.y) - 22.0).powi(2) + p.z * p.z).sqrt();
+                assert!((ring_dist - 9.0).abs() < 1e-6);
+            }
+        }
+        // a cube's top through a cone below its apex and through a ball's upper half: a
+        // circle each, round the apex and round the pole
+        let cube = moved(box_part(100.0, 100.0, 10.0), -50.0, -50.0, 0.0);
+        let cone = cone_part(20.0, 40.0);
+        let on_top: Vec<_> = intersect_parts(&cube, &cone, tol)
+            .into_iter()
+            .filter(|c| c.curve.points.iter().all(|p| (p.z - 10.0).abs() < 1e-6))
+            .collect();
+        assert_eq!(on_top.len(), 1);
+        assert!(on_top[0].curve.closed);
+        for p in &on_top[0].curve.points {
+            assert!((p.x.hypot(p.y) - 15.0).abs() < 1e-6, "{p:?}");
+        }
+        let ball = moved(sphere_part(14.0), 0.0, 0.0, 2.0);
+        let on_top: Vec<_> = intersect_parts(&cube, &ball, tol)
+            .into_iter()
+            .filter(|c| c.curve.points.iter().all(|p| (p.z - 10.0).abs() < 1e-6))
+            .collect();
+        assert_eq!(on_top.len(), 1);
+        let Curve::Circle { radius, .. } = &on_top[0].curve.curve else {
+            panic!("{:?}", on_top[0].curve.curve)
+        };
+        assert!((radius - (14.0f64 * 14.0 - 64.0).sqrt()).abs() < 1e-9);
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "nurbix-web"
+description = "Nurbix's kernel for the browser: a WebAssembly module with a plain C interface"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nurbix-nurbs = { path = "../nurbs" }
+nurbix-mesh = { path = "../mesh" }
+nurbix-brep = { path = "../brep" }
+nurbix-step = { path = "../step" }

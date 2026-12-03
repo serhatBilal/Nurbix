@@ -1,0 +1,526 @@
+//! The command line: `nurbix convert` and `nurbix info` read and write files without opening a
+//! window, through the same code as the File menu ([`crate::files`]).
+
+use crate::files::{self, PALETTE};
+use crate::model::{refresh_cache, Body, BuiltCache, Pmi};
+use nurbix_mesh::threemf;
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+
+const HELP: &str = "\
+Nurbix, a NURBS CAD
+
+usage:
+  nurbix [file]                    open the window, optionally with a file
+  nurbix convert <input> <output>  convert a file to another format, without a window
+  nurbix convert <input> <output.pdf> --3d
+                                   a 3D PDF: the model to turn and zoom in a PDF reader
+  nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
+  nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
+                                   assistants (claude mcp add nurbix -- nurbix mcp)
+  nurbix --version | --help
+
+input:  .step .stp .igs .iges .x_t .x_b (Parasolid) .jt (JT 9/10) .FCStd (FreeCAD) .brep .brp .3dm (Rhino)
+        (OCCT) .stl .obj .3mf .nbx
+output: .step .stp .igs .iges .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf,
+        a 3D PDF (.pdf with --3d)
+window options: --open <file>  --screenshot <png>  --demo <name>  --lang <en|tr>";
+
+/// The formats `convert` writes.
+const OUTPUTS: [&str; 12] = [
+    "step", "stp", "igs", "iges", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf",
+];
+
+/// The version with the commit it is built from, e.g. `0.1.0 (1a2b3c4d5)`.
+pub fn version() -> String {
+    format!("{} ({})", env!("CARGO_PKG_VERSION"), env!("NURBIX_COMMIT"))
+}
+
+/// Whether `first` (the first argument) names a command rather than something for the window
+/// (a file to open, an option).
+pub fn is_command(first: &str) -> bool {
+    matches!(
+        first,
+        "-h" | "--help" | "help" | "-V" | "--version" | "convert" | "info" | "mcp"
+    )
+}
+
+/// Runs a command; `None` when the arguments are for the window.
+pub fn run(args: &[String]) -> Option<i32> {
+    let (first, rest) = args.split_first()?;
+    if !is_command(first) {
+        return None;
+    }
+    let result = match first.as_str() {
+        "-h" | "--help" | "help" => Ok(HELP.to_string()),
+        "-V" | "--version" => Ok(format!(
+            "nurbix {}\nCopyright (C) 2025-2026 Serhat Bilal\nLicence GPLv3+: GNU GPL version 3 or later \
+             <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change \
+             and redistribute it. There is NO WARRANTY, to the extent permitted by law.",
+            version()
+        )),
+        "convert" => convert(rest),
+        "info" => info(rest),
+        "mcp" => {
+            let stdin = std::io::stdin();
+            return Some(match crate::mcp::serve(stdin.lock(), std::io::stdout()) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("nurbix mcp: {e}");
+                    1
+                }
+            });
+        }
+        _ => return None,
+    };
+    Some(match result {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("nurbix: {e}");
+            1
+        }
+    })
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// The bodies of a file, built, with their PMI and what the reader said of the file.
+struct Loaded {
+    bodies: Vec<Body>,
+    cache: BuiltCache,
+    pmi: Pmi,
+    /// A project's settings (the defaults for other files).
+    settings: crate::doc::Settings,
+    facts: Vec<(&'static str, String)>,
+}
+
+impl Loaded {
+    /// Bodies with no solid (a failed construction chain, an empty file part).
+    fn failed(&self) -> usize {
+        self.bodies
+            .iter()
+            .filter(|b| {
+                self.cache
+                    .get(b.id)
+                    .is_none_or(|c| c.error.is_some() || c.mesh.triangles.is_empty())
+            })
+            .count()
+    }
+}
+
+fn load(path: &Path) -> Result<Loaded, String> {
+    let (bodies, pmi, settings, facts) = if extension(path) == "nbx" {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (bodies, settings) = crate::doc::load_project(&text, 1)?;
+        (
+            bodies,
+            Pmi::default(),
+            settings,
+            vec![("format", "Nurbix project".into())],
+        )
+    } else {
+        if !path.exists() {
+            return Err(format!("{}: no such file", path.display()));
+        }
+        let imported = files::import_file(path)?;
+        let mut pmi = Pmi::default();
+        let bodies = imported
+            .bodies
+            .into_iter()
+            .enumerate()
+            .map(|(i, nb)| {
+                let id = i as u64 + 1;
+                if let Some(p) = nb.pmi {
+                    pmi.insert(id, p);
+                }
+                Body {
+                    id,
+                    name: nb.name,
+                    geom: nb.geom,
+                    xf: nb.xf,
+                    rot: [0.0; 3],
+                    pos: [0.0; 3],
+                    color: nb.color.unwrap_or(PALETTE[(id as usize) % PALETTE.len()]),
+                    density: 1.0,
+                    mates: Vec::new(),
+                    visible: true,
+                    rev: 0,
+                    tail: Default::default(),
+                }
+            })
+            .collect();
+        (bodies, pmi, Default::default(), imported.facts)
+    };
+    let mut cache = BuiltCache::default();
+    refresh_cache(&bodies, &mut cache);
+    Ok(Loaded {
+        bodies,
+        cache,
+        pmi,
+        settings,
+        facts,
+    })
+}
+
+fn convert(args: &[String]) -> Result<String, String> {
+    let (three_d, args) = match args {
+        [a, b, flag] if flag == "--3d" => (true, [a.clone(), b.clone()]),
+        [a, b] => (false, [a.clone(), b.clone()]),
+        _ => return Err("usage: nurbix convert <input> <output> [--3d]".into()),
+    };
+    let [input, output] = &args;
+    let (input, output) = (Path::new(input), Path::new(output));
+    let ext = extension(output);
+    if three_d && ext != "pdf" {
+        return Err("--3d writes a .pdf".into());
+    }
+    if !OUTPUTS.contains(&ext.as_str()) {
+        return Err(format!(
+            "cannot write '.{ext}' files (output: .{})",
+            OUTPUTS.join(" .")
+        ));
+    }
+    let loaded = load(input)?;
+    const NOTHING: &str = "nothing to write: no body of the input could be built";
+    let stem = output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "model".into());
+    let (bytes, done) = match ext.as_str() {
+        "pdf" if three_d => {
+            let settings = nurbix_mesh::render::Settings {
+                samples: 16,
+                ..Default::default()
+            };
+            let (bytes, n) =
+                files::pdf3d_file(&loaded.bodies, &loaded.cache, None, &settings, &stem)
+                    .ok_or(NOTHING)?;
+            (
+                bytes,
+                format!("3D PDF of {n} bodies written to {}", output.display()),
+            )
+        }
+        "step" | "stp" | "igs" | "iges" => {
+            let iges = ext.starts_with('i');
+            let file = files::cad_file(&loaded.bodies, &loaded.cache, &loaded.pmi, &stem, iges)
+                .ok_or(NOTHING)?;
+            let done = file.written(output);
+            (file.text.into_bytes(), done)
+        }
+        "stl" | "obj" => {
+            let (bytes, tris) =
+                files::mesh_file(&loaded.bodies, &loaded.cache, ext == "obj").ok_or(NOTHING)?;
+            (
+                bytes,
+                format!("Exported {tris} triangles to {}", output.display()),
+            )
+        }
+        "glb" => {
+            let (bytes, n) = files::glb_file(&loaded.bodies, &loaded.cache).ok_or(NOTHING)?;
+            (
+                bytes,
+                format!("Exported {n} bodies to {}", output.display()),
+            )
+        }
+        "pdf" | "svg" | "dxf" => {
+            use crate::app::drawing::{drawing_file_of, DrawingFormat};
+            let setup = &loaded.settings.drawing;
+            let format = DrawingFormat::of_path(output);
+            let bytes = drawing_file_of(&loaded.bodies, &loaded.cache, setup, &stem, format)
+                .ok_or(NOTHING)?;
+            (bytes, format!("Drawing written to {}", output.display()))
+        }
+        "3mf" => {
+            let objects = files::export_objects(&loaded.bodies, &loaded.cache);
+            if objects.is_empty() {
+                return Err(NOTHING.into());
+            }
+            let done = format!("Exported {} bodies to {}", objects.len(), output.display());
+            (threemf::write_3mf(&objects), done)
+        }
+        _ => {
+            let done = format!(
+                "Saved {} bodies to {}",
+                loaded.bodies.len(),
+                output.display()
+            );
+            (
+                crate::doc::save_project(&loaded.bodies, &loaded.settings).into_bytes(),
+                done,
+            )
+        }
+    };
+    std::fs::write(output, bytes).map_err(|e| format!("{}: {e}", output.display()))?;
+    Ok(match loaded.failed() {
+        0 => done,
+        n => format!("{done} ({n} bodies could not be built and were left out)"),
+    })
+}
+
+/// A length or volume with up to three decimals, trailing zeros dropped.
+fn num(x: f64) -> String {
+    let s = format!("{x:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.into()
+    }
+}
+
+fn info(args: &[String]) -> Result<String, String> {
+    let [file] = args else {
+        return Err("usage: nurbix info <file>".into());
+    };
+    let path = Path::new(file);
+    let loaded = load(path)?;
+    let mut rows: Vec<(&str, String)> = vec![("file", path.display().to_string())];
+    rows.extend(loaded.facts.iter().map(|(k, v)| (*k, v.clone())));
+
+    let (mut brep, mut meshes, mut tris, mut closed) = (0, 0, 0, 0);
+    let mut open: Vec<&str> = Vec::new();
+    let mut parts: HashSet<*const nurbix_brep::Part> = HashSet::new();
+    let mut faces = 0;
+    let mut volume = 0.0;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for b in &loaded.bodies {
+        let Some(built) = loaded.cache.get(b.id) else {
+            continue;
+        };
+        if built.mesh.triangles.is_empty() {
+            continue;
+        }
+        match &built.part {
+            Some(p) => {
+                brep += 1;
+                if parts.insert(Arc::as_ptr(p)) {
+                    faces += p.faces.len();
+                }
+            }
+            None => meshes += 1,
+        }
+        tris += built.mesh.triangles.len();
+        let wx = b.world_xform();
+        volume += built.volume * wx.s.powi(3);
+        let (a, c) = built.bounds;
+        for corner in 0..8 {
+            let q = nurbix_nurbs::Vec3::new(
+                if corner & 1 == 0 { a.x } else { c.x },
+                if corner & 2 == 0 { a.y } else { c.y },
+                if corner & 4 == 0 { a.z } else { c.z },
+            );
+            let w = wx.point(q);
+            for (k, v) in [w.x, w.y, w.z].into_iter().enumerate() {
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+        let mut m = (*built.mesh).clone();
+        let diag = (c - a).length().max(1e-9);
+        m.weld(diag * 1e-6); // as `closure_sweep` judges it
+        if m.is_watertight() {
+            closed += 1;
+        } else {
+            open.push(&b.name);
+        }
+    }
+    let built = brep + meshes;
+    rows.push((
+        "bodies",
+        format!("{} ({brep} B-Rep, {meshes} mesh)", loaded.bodies.len()),
+    ));
+    if !parts.is_empty() {
+        rows.push(("parts", format!("{} with {faces} faces", parts.len())));
+    }
+    rows.push(("triangles", tris.to_string()));
+    if built > 0 {
+        rows.push((
+            "size",
+            format!(
+                "{} × {} × {} mm",
+                num(hi[0] - lo[0]),
+                num(hi[1] - lo[1]),
+                num(hi[2] - lo[2])
+            ),
+        ));
+        rows.push(("volume", format!("{} mm³", num(volume))));
+        let names = match open.len() {
+            0 => String::new(),
+            1..=3 => format!(" (open: {})", open.join(", ")),
+            n => format!(" (open: {} and {} more)", open[..3].join(", "), n - 3),
+        };
+        rows.push(("closed", format!("{closed} of {built} bodies{names}")));
+    }
+    let failed = loaded.failed();
+    if failed > 0 {
+        rows.push(("failed", format!("{failed} bodies could not be built")));
+    }
+    let width = rows
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(0);
+    Ok(rows
+        .iter()
+        .map(|(k, v)| format!("{k:width$}  {v}"))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn commands_are_told_from_what_the_window_opens() {
+        for c in ["convert", "info", "mcp", "--help", "-V"] {
+            assert!(super::is_command(c), "{c}");
+        }
+        for w in ["model.step", "--demo", "--open", "C:\\parts\\a.nbx", ""] {
+            assert!(!super::is_command(w), "{w}");
+        }
+    }
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nurbix-cli-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn block_step(dir: &Path) -> std::path::PathBuf {
+        let path = dir.join("block.step");
+        let part = nurbix_brep::primitives::box_part(10.0, 20.0, 30.0);
+        std::fs::write(&path, nurbix_step::write_step(&[part], "block")).unwrap();
+        path
+    }
+
+    #[test]
+    fn files_and_window_options_are_left_to_the_window() {
+        assert_eq!(run(&args(&[])), None);
+        assert_eq!(run(&args(&["model.step"])), None);
+        assert_eq!(run(&args(&["--demo", "fillet"])), None);
+        assert_eq!(
+            run(&args(&["--open", "a.step", "--screenshot", "a.png"])),
+            None
+        );
+        assert_eq!(run(&args(&["--version"])), Some(0));
+        assert_eq!(run(&args(&["convert", "only-one.step"])), Some(1));
+    }
+
+    #[test]
+    fn a_3d_pdf_holds_the_model_as_u3d() {
+        let dir = scratch("pdf3d");
+        let step = block_step(&dir);
+        let out = dir.join("block.pdf");
+        let (s, o) = (step.to_str().unwrap(), out.to_str().unwrap());
+        let done = convert(&args(&[s, o, "--3d"])).unwrap();
+        assert!(done.starts_with("3D PDF of 1 bodies"), "{done}");
+        let pdf = std::fs::read(&out).unwrap();
+        assert!(pdf.starts_with(b"%PDF-1.7"));
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /3D /Rect") && text.contains("/Subtype /U3D"));
+        assert!(text.contains("/Title (block)"));
+        // --3d writes PDF only; a plain .pdf stays a drawing
+        assert!(convert(&args(&[s, dir.join("b.step").to_str().unwrap(), "--3d"])).is_err());
+        convert(&args(&[s, o])).unwrap();
+        assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF-1.4"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_step_part_converts_to_every_format_and_reads_back_whole() {
+        let dir = scratch("convert");
+        let step = block_step(&dir);
+        for ext in OUTPUTS {
+            let out = dir.join(format!("out.{ext}"));
+            let done = convert(&args(&[step.to_str().unwrap(), out.to_str().unwrap()])).unwrap();
+            assert!(done.contains(out.to_str().unwrap()), "{done}");
+            if ext == "glb" {
+                let glb = std::fs::read(&out).unwrap();
+                assert_eq!(&glb[0..4], b"glTF");
+                assert!(String::from_utf8_lossy(&glb).contains("\"scenes\":[{\"nodes\":[0]}]"));
+                continue;
+            }
+            // a drawing: its sizes written on it
+            if matches!(ext, "pdf" | "svg" | "dxf") {
+                let bytes = std::fs::read(&out).unwrap();
+                let head: &[u8] = match ext {
+                    "pdf" => b"%PDF-1.4",
+                    "svg" => b"<svg",
+                    _ => b"0\nSECTION",
+                };
+                assert!(bytes.starts_with(head), "{ext}");
+                if ext != "pdf" {
+                    let text = String::from_utf8(bytes).unwrap();
+                    assert!(text.contains("30") && text.contains("20"), "{ext}");
+                }
+                continue;
+            }
+            let back = load(&out).unwrap();
+            assert_eq!(back.bodies.len(), 1, "{ext}");
+            assert_eq!(back.failed(), 0, "{ext}");
+            let built = back.cache.get(back.bodies[0].id).unwrap();
+            assert!(
+                (built.volume - 6000.0).abs() < 1e-6 * 6000.0,
+                "{ext}: {}",
+                built.volume
+            );
+            // the B-Rep formats keep the six faces, the mesh formats a closed mesh
+            match ext {
+                "step" | "stp" | "igs" | "iges" | "nbx" => {
+                    assert_eq!(built.part.as_ref().map(|p| p.faces.len()), Some(6), "{ext}")
+                }
+                _ => assert!(built.part.is_none(), "{ext}"),
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn info_tells_the_format_bodies_faces_size_and_volume() {
+        let dir = scratch("info");
+        let step = block_step(&dir);
+        let text = info(&args(&[step.to_str().unwrap()])).unwrap();
+        for want in [
+            "STEP (",
+            "1 (1 B-Rep, 0 mesh)",
+            "1 with 6 faces",
+            "10 × 20 × 30 mm",
+            "6000 mm³",
+            "1 of 1 bodies",
+        ] {
+            assert!(text.contains(want), "{want:?} missing from\n{text}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bad_requests_are_refused_with_a_reason() {
+        let e = convert(&args(&["in.step", "out.xyz"])).unwrap_err();
+        assert!(e.contains("cannot write '.xyz'"), "{e}");
+        let e = convert(&args(&["/no/such/file.step", "out.stl"])).unwrap_err();
+        assert!(e.contains("no such file"), "{e}");
+        assert!(info(&args(&[])).unwrap_err().starts_with("usage"));
+    }
+
+    #[test]
+    fn lengths_print_without_trailing_zeros() {
+        assert_eq!(num(30.0), "30");
+        assert_eq!(num(25.4), "25.4");
+        assert_eq!(num(0.12345), "0.123");
+        assert_eq!(num(-0.0001), "0");
+    }
+}

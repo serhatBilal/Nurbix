@@ -1,0 +1,66 @@
+//! Triangle meshes, NURBS tessellation and STL/OBJ/3MF I/O, glTF output.
+#![forbid(unsafe_code)]
+
+pub mod arcfit;
+pub mod cam;
+pub mod corefine;
+pub mod csg;
+pub mod cut2d;
+pub mod decimate;
+pub mod deviation;
+pub mod drawing;
+pub mod drill;
+pub mod finish;
+pub mod gcode;
+pub mod gltf;
+pub mod heal;
+pub mod io;
+pub mod lod;
+pub mod mesh;
+pub mod minkowski;
+pub mod offset2d;
+pub mod pdf3d;
+pub mod points;
+pub mod post;
+pub mod relief;
+pub mod render;
+pub mod repair;
+pub mod shapes;
+pub mod skeleton;
+pub mod stock;
+pub mod tessellate;
+pub mod threemf;
+pub mod timing;
+pub mod u3d;
+pub mod vcarve;
+mod xml;
+mod zip;
+pub use zip::read_zip;
+
+pub use mesh::TriMesh;
+
+#[derive(Debug)]
+pub enum Error {
+    Parse(String),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Parse(m) => write!(f, "parse error: {m}"),
+            Error::Io(e) => write!(f, "io error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nurbix
+GenericName=CAD
+Comment=NURBS CAD: modelling, drawings, CAM and FEA
+Comment[tr]=NURBS CAD: modelleme, teknik resim, CAM ve FEA
+Exec=nurbix %f
+Icon=nurbix
+Terminal=false
+Categories=Graphics;Engineering;3DGraphics;
+MimeType=model/step;model/iges;model/stl;model/obj;model/3mf;
+StartupWMClass=nurbix

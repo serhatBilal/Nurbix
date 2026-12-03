@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nurbix in the browser</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 16px; background: #1e2024; color: #ddd; }
+  canvas { background: #2a2d33; display: block; margin-top: 8px; max-width: 100%; }
+  .ok { color: #8fd18f; } .bad { color: #f08080; }
+</style>
+</head>
+<body>
+<h1>Nurbix kernel (WebAssembly)</h1>
+<p id="status">loading…</p>
+<p>STEP file: <input type="file" id="file" accept=".step,.stp"></p>
+<canvas id="view" width="640" height="420"></canvas>
+<script>
+// Nurbix's kernel as a WebAssembly module with a plain C interface: serve this page beside
+// nurbix_web.wasm (cargo build --release -p nurbix-web --target wasm32-unknown-unknown), or
+// define window.NURBIX_WASM_BASE64 before this script to embed it.
+// An embedded module is compiled at once (before the page has loaded) where the browser
+// allows it; otherwise, and for a served file, it is compiled in the background.
+function start(k) {
+  const status = document.getElementById("status");
+  const v = k.nurbix_version();
+  const vol = k.nurbix_selftest();
+  const want = 24000 - Math.PI * 64 * 20;
+  const good = Math.abs(vol - want) < 2e-3 * want;
+  status.innerHTML = `version ${Math.floor(v / 10000)}.${Math.floor(v / 100) % 100}.${v % 100}; ` +
+    `self test (bored block): volume <b>${vol.toFixed(3)}</b> ` +
+    `<span class="${good ? "ok" : "bad"}">${good ? "OK" : "WRONG"}</span>`;
+
+  function mesh(text) {
+    const enc = new TextEncoder().encode(text);
+    const p = k.nurbix_alloc(enc.length);
+    new Uint8Array(k.memory.buffer, p, enc.length).set(enc);
+    const out = k.nurbix_step_mesh(p, enc.length);
+    k.nurbix_free(p, enc.length);
+    if (out === 0) return null;
+    const len = k.nurbix_last_len();
+    const buf = new Uint8Array(k.memory.buffer, out, len).slice();
+    k.nurbix_free(out, len);
+    const dv = new DataView(buf.buffer);
+    const n = dv.getUint32(0, true);
+    const f = new Float32Array(buf.buffer, 4, n * 9);
+    return { n, f };
+  }
+
+  function draw(m) {
+    const c = document.getElementById("view"), g = c.getContext("2d");
+    g.clearRect(0, 0, c.width, c.height);
+    // an isometric look, the light from the upper left
+    const ax = [Math.cos(-0.6), Math.sin(-0.6)];
+    const P = (x, y, z) => {
+      const u = x * Math.cos(0.785) - y * Math.sin(0.785);
+      const w = x * Math.sin(0.785) + y * Math.cos(0.785);
+      return [u, z * Math.cos(0.6) - w * Math.sin(0.6), z * Math.sin(0.6) + w * Math.cos(0.6)];
+    };
+    const tris = [];
+    let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+    for (let t = 0; t < m.n; t++) {
+      const q = [0, 1, 2].map(i => P(m.f[t * 9 + i * 3], m.f[t * 9 + i * 3 + 1], m.f[t * 9 + i * 3 + 2]));
+      for (const p of q) { lo = [Math.min(lo[0], p[0]), Math.min(lo[1], p[1])]; hi = [Math.max(hi[0], p[0]), Math.max(hi[1], p[1])]; }
+      const e1 = [q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]];
+      const e2 = [q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]];
+      const nz = e1[0] * e2[1] - e1[1] * e2[0];
+      const nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2];
+      const l = Math.hypot(nx, ny, nz) || 1;
+      tris.push({ q, depth: (q[0][2] + q[1][2] + q[2][2]) / 3, shade: Math.abs(0.3 * nx - 0.5 * ny + 0.8 * nz) / l });
+    }
+    tris.sort((a, b) => a.depth - b.depth);
+    const s = 0.9 * Math.min(c.width / (hi[0] - lo[0]), c.height / (hi[1] - lo[1]));
+    const X = p => (p[0] - (lo[0] + hi[0]) / 2) * s + c.width / 2;
+    const Y = p => c.height / 2 - (p[1] - (lo[1] + hi[1]) / 2) * s;
+    for (const t of tris) {
+      const k = Math.round(70 + 170 * t.shade);
+      g.fillStyle = `rgb(${k},${Math.round(k * 0.8)},${Math.round(k * 0.6)})`;
+      g.beginPath(); g.moveTo(X(t.q[0]), Y(t.q[0])); g.lineTo(X(t.q[1]), Y(t.q[1])); g.lineTo(X(t.q[2]), Y(t.q[2])); g.closePath(); g.fill();
+    }
+    status.innerHTML += `<br>meshed: ${m.n} triangles`;
+  }
+
+  document.getElementById("file").addEventListener("change", async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const m = mesh(await file.text());
+    if (m) draw(m); else status.innerHTML += `<br><span class="bad">${file.name}: not read</span>`;
+  });
+  if (window.NURBIX_SAMPLE_STEP) {
+    const m = mesh(window.NURBIX_SAMPLE_STEP);
+    if (m) draw(m);
+  }
+}
+
+const failed = e => { document.getElementById("status").innerHTML = `<span class="bad">${e}</span>`; };
+let started = false;
+if (window.NURBIX_WASM_BASE64) {
+  const bytes = Uint8Array.from(atob(window.NURBIX_WASM_BASE64), c => c.charCodeAt(0));
+  try {
+    start(new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports);
+    started = true;
+  } catch (e) {
+    WebAssembly.instantiate(bytes, {}).then(r => start(r.instance.exports)).catch(failed);
+    started = true;
+  }
+}
+if (!started) {
+  fetch("nurbix_web.wasm")
+    .then(r => r.arrayBuffer())
+    .then(b => WebAssembly.instantiate(b, {}))
+    .then(r => start(r.instance.exports))
+    .catch(failed);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+{
+  "name": "Stairs",
+  "description": "Six steps 250 deep and 180 high as one STL body (standard library only); says how big the model it got was.",
+  "script": "main.py"
+}

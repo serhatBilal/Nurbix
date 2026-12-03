@@ -1,0 +1,138 @@
+// A release build on Windows is a window program: no console opens behind it. Its commands
+// (convert, info, mcp, --help) reach the terminal they are run from through `console::attach`.
+// A debug build keeps the console, for its messages.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+#[cfg(test)]
+mod assembly_measure;
+mod autosave;
+mod bench;
+mod camera;
+mod cli;
+mod console;
+mod crash;
+mod doc;
+mod dxfin;
+mod expr;
+mod fastener;
+mod files;
+mod gpu;
+mod hole;
+mod i18n;
+mod links;
+mod mcp;
+mod mcp_more;
+mod model;
+#[cfg(test)]
+mod naming_measure;
+mod params;
+mod pattern;
+mod plugins;
+mod prefs;
+mod revisions;
+mod sectionio;
+mod sketch;
+mod sketcher;
+mod text;
+mod thread;
+mod ui;
+mod update;
+
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().is_some_and(|a| cli::is_command(a)) {
+        console::attach();
+    }
+    // (a command keeps the default panic message; the window gets the log and crash reports)
+    if !all.first().is_some_and(|a| cli::is_command(a)) {
+        crash::init(true);
+    }
+    if let Some(code) = cli::run(&all) {
+        std::process::exit(code);
+    }
+    let mut args = all.into_iter();
+    let mut screenshot = None;
+    let mut open = None;
+    let mut demo = None;
+    let mut language = None;
+    let mut size = [1360.0f32, 860.0];
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--lang" => language = args.next(),
+            "--screenshot" => screenshot = args.next().map(std::path::PathBuf::from),
+            "--demo" => demo = args.next(),
+            // a theme for this run only ("light" or "dark")
+            "--theme" => {
+                if let Some(t) = args.next() {
+                    std::env::set_var("NURBIX_THEME", t);
+                }
+            }
+            // the window's size, "1024x700"
+            "--size" => {
+                if let Some((w, h)) = args.next().as_deref().and_then(|s| s.split_once('x')) {
+                    if let (Ok(w), Ok(h)) = (w.parse(), h.parse()) {
+                        size = [w, h];
+                    }
+                }
+            }
+            "--open" => open = args.next().map(std::path::PathBuf::from),
+            other if !other.starts_with("--") => open = Some(std::path::PathBuf::from(other)),
+            _ => {}
+        }
+    }
+    i18n::set_lang(i18n::startup_lang(language.as_deref()));
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        depth_buffer: 32,
+        multisampling: gpu::SAMPLES as u16,
+        viewport: {
+            let v = egui::ViewportBuilder::default().with_app_id("nurbix");
+            match ui::brand::window_icon() {
+                Some(icon) => v.with_icon(icon),
+                None => v,
+            }
+        }
+        .with_title("Nurbix")
+        .with_inner_size(size)
+        .with_min_inner_size([800.0, 500.0]),
+        ..Default::default()
+    };
+    let mut options = options;
+    // frames timed for NURBIX_BENCH come as fast as they can, not at the screen's rate
+    if std::env::var("NURBIX_BENCH").is_ok() {
+        options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    }
+    // our own choice of graphics adapter: a software one when there is no usable card
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.native_adapter_selector = Some(std::sync::Arc::new(gpu::choose_adapter));
+        // the features for drawing many meshes with few calls, when the adapter has them
+        let base = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut d = base(adapter);
+            d.required_features |= gpu::indirect_features(adapter);
+            d
+        });
+    }
+    let result = eframe::run_native(
+        "Nurbix",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::NurbixApp::new(cc, screenshot, open, demo)))),
+    );
+    if let Err(e) = &result {
+        // without this the program would end without a word (on Windows it has no console)
+        log::error!("the window could not be opened: {e}");
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Nurbix")
+            .set_description(i18n::tf!(
+                "Nurbix could not start its graphics: {}\n\nUpdating the graphics driver usually helps. On a virtual machine or over remote desktop, start Nurbix with the environment variable NURBIX_SOFTWARE_GPU=1.",
+                e.to_string()
+            ))
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    result
+}

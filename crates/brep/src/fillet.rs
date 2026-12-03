@@ -1,0 +1,3886 @@
+//! Fillets and chamfers on straight edges between two planar faces.
+//!
+//! The rounded (or bevelled) corner region next to the edge is built as a prism and applied
+//! with a boolean: subtracted from the solid at convex edges, added at concave ones.
+
+use crate::boolean::{boolean, BoolError};
+use crate::geom::{Curve, Frame, Surface};
+use crate::hull::hull_part;
+use crate::profile::{extrude, revolve, Loop2, Profile, ProfileAxis, Seg2};
+use crate::topo::{Edge, Part};
+use nurbix_mesh::csg::BoolOp;
+use nurbix_nurbs::Vec3;
+use std::sync::Arc;
+
+mod chain;
+mod direct_free;
+mod free;
+
+pub use chain::{fillet_chain, fillet_chain_edges, fillet_ref_chain, tangent_chain};
+
+#[derive(Debug, PartialEq)]
+pub enum FilletError {
+    /// No such edge in the part.
+    NoSuchEdge,
+    /// Only straight edges are supported.
+    NotStraight,
+    /// The edge must be shared by exactly two planar faces.
+    NotBetweenPlanes,
+    /// The faces are (almost) coplanar or fold onto each other.
+    Degenerate,
+    /// The size is not positive or does not fit.
+    BadSize,
+    /// The vertex is not a corner of three planar faces whose edges are all convex or all concave.
+    NotACorner,
+    Boolean(BoolError),
+}
+
+impl std::fmt::Display for FilletError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FilletError::NoSuchEdge => write!(f, "edge not found"),
+            FilletError::NotStraight => write!(
+                f,
+                "only straight edges and complete circular rims between planes, cylinders, cones or spheres can be rounded"
+            ),
+            FilletError::NotBetweenPlanes => {
+                write!(f, "the edge must lie between two planar faces")
+            }
+            FilletError::Degenerate => write!(f, "the two faces are coplanar or degenerate here"),
+            FilletError::BadSize => write!(f, "size must be positive and fit the edges"),
+            FilletError::NotACorner => {
+                write!(
+                    f,
+                    "the vertex must be a corner of three planar faces whose edges are all convex or all concave (mixed corners are rounded edge by edge)"
+                )
+            }
+            FilletError::Boolean(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for FilletError {}
+
+/// The prism to combine with the solid, and how: `add == false` ⇒ subtract it (convex edge),
+/// `add == true` ⇒ unite it (concave edge).
+pub struct Cutter {
+    pub part: Part,
+    pub add: bool,
+}
+
+/// Faces `(index, coedge runs forward)` that use `edge`.
+fn faces_of(part: &Part, edge: &Arc<Edge>) -> Vec<(usize, bool)> {
+    let mut out = Vec::new();
+    for (fi, f) in part.faces.iter().enumerate() {
+        for l in &f.loops {
+            for ce in &l.coedges {
+                if Arc::ptr_eq(&ce.edge, edge) {
+                    out.push((fi, ce.forward));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The meridian view of a circular edge between two faces of revolution: both faces as lines
+/// in (r - R, z) coordinates relative to the edge point, and whether the edge is convex.
+struct CircularSection {
+    radial: Vec3,
+    axis: Vec3,
+    curves: [Curve2; 2],
+    convex: bool,
+}
+
+fn circular_section(
+    part: &Part,
+    edge: &Arc<Edge>,
+    cf: &Frame,
+    radius: f64,
+    faces: [usize; 2],
+) -> Result<CircularSection, FilletError> {
+    let axis = cf.z;
+    let tol = 1e-7 * diag_of(part);
+    let p0 = edge.start;
+    let radial = (p0 - cf.o) / radius;
+    // meridian coordinates relative to the edge point: (r - R, z)
+    let meridian = |p: Vec3| {
+        let d = p - cf.o;
+        let z = d.dot(axis);
+        let r = (d - axis * z).length();
+        [r - radius, z]
+    };
+    let on_axis = |q: Vec3| (q - cf.o).cross(axis).length() < tol.max(1e-9);
+    let mut curves = Vec::new();
+    let mut inward = Vec::new();
+    for fi in faces {
+        let face = &part.faces[fi];
+        let sign = if face.same_sense { 1.0 } else { -1.0 };
+        let eligible = match &face.surface {
+            Surface::Plane(fr) => fr.z.cross(axis).length() < 1e-9,
+            Surface::Cylinder { frame, .. } | Surface::Cone { frame, .. } => {
+                frame.z.cross(axis).length() < 1e-9 && on_axis(frame.o)
+            }
+            Surface::Sphere { frame, .. } => on_axis(frame.o),
+            _ => false,
+        };
+        if !eligible {
+            return Err(FilletError::NotBetweenPlanes);
+        }
+        // outward normal at the edge point, in meridian coordinates
+        let (u, v) = face.surface.inverse(p0, None);
+        let n3 = face.surface.normal(u, v) * sign;
+        curves.push(match &face.surface {
+            // a sphere's meridian is a circle about its centre on the axis
+            Surface::Sphere { frame, radius: rs } => {
+                let centre = [-radius, (frame.o - cf.o).dot(axis)];
+                let to_edge = [-centre[0], -centre[1]];
+                let n2 = [n3.dot(radial), n3.dot(axis)];
+                let q = if n2[0] * to_edge[0] + n2[1] * to_edge[1] >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                Curve2::Circle {
+                    o: centre,
+                    r: *rs,
+                    q,
+                }
+            }
+            _ => Curve2::Line {
+                n: [n3.dot(radial), n3.dot(axis)],
+            },
+        });
+        // direction along the face away from the edge: towards its farthest boundary point
+        let mut best = ([0.0, 0.0], 0.0);
+        for l in &face.loops {
+            for q in l.polyline(radius * 1e-2) {
+                let m = meridian(q);
+                let dist = m[0] * m[0] + m[1] * m[1];
+                if dist > best.1 {
+                    best = (m, dist);
+                }
+            }
+        }
+        if best.1.sqrt() < 1e-6 * radius {
+            // a face bounded by the rim alone (a disk: every boundary point is the rim's): into
+            // the face from the edge, which the face keeps on its left seen from outside
+            let forward = face
+                .loops
+                .iter()
+                .flat_map(|l| &l.coedges)
+                .find(|c| Arc::ptr_eq(&c.edge, edge))
+                .is_none_or(|c| c.forward);
+            let (t0, _) = edge.end_tangents();
+            let d = n3.cross(if forward { t0 } else { t0 * -1.0 });
+            best.0 = [d.dot(radial), d.dot(axis)];
+        }
+        inward.push(best.0);
+    }
+    // convex when the other face lies behind this face's plane
+    let n1 = match curves[0] {
+        Curve2::Line { n } => n,
+        // outward normal at the edge point (the origin) of a meridian circle
+        Curve2::Circle { o, q, .. } => {
+            let l = o[0].hypot(o[1]).max(1e-12);
+            [-q * o[0] / l, -q * o[1] / l]
+        }
+    };
+    let convex = n1[0] * inward[1][0] + n1[1] * inward[1][1] < 0.0;
+    Ok(CircularSection {
+        radial,
+        axis,
+        curves: [curves[0], curves[1]],
+        convex,
+    })
+}
+
+/// The arcs that together make up the full circle through `edge` (those accepted by `belongs`)
+/// (STEP files usually split a circle into two half arcs). `None` unless they close up.
+fn rim_edges(
+    part: &Part,
+    edge: &Arc<Edge>,
+    belongs: &dyn Fn(&Arc<Edge>) -> bool,
+) -> Option<Vec<Arc<Edge>>> {
+    let Curve::Circle { frame: cf, radius } = &edge.curve else {
+        return None;
+    };
+    let tol = 1e-7 * diag_of(part) + 1e-9 * radius;
+    let mut rim = Vec::new();
+    for e in part.edges() {
+        let Curve::Circle { frame, radius: r } = &e.curve else {
+            continue;
+        };
+        let d = frame.o - cf.o;
+        let coaxial = frame.z.cross(cf.z).length() < 1e-9
+            && d.cross(cf.z).length() < tol
+            && d.dot(cf.z).abs() < tol
+            && (r - radius).abs() < tol;
+        if !coaxial {
+            continue;
+        }
+        if belongs(&e) {
+            rim.push(e);
+        }
+    }
+    // together they must cover the whole circle
+    let mut sweep = 0.0;
+    for e in &rim {
+        let pts = e.polyline(radius * 1e-2);
+        let closed = (e.start - e.end).length() < 1e-9 * radius.max(1.0);
+        if closed {
+            sweep += std::f64::consts::TAU;
+            continue;
+        }
+        let ang = |p: Vec3| {
+            let d = p - cf.o;
+            d.dot(cf.y).atan2(d.dot(cf.x))
+        };
+        for w in pts.windows(2) {
+            let mut da = ang(w[1]) - ang(w[0]);
+            while da > std::f64::consts::PI {
+                da -= std::f64::consts::TAU;
+            }
+            while da < -std::f64::consts::PI {
+                da += std::f64::consts::TAU;
+            }
+            sweep += da.abs();
+        }
+    }
+    ((sweep - std::f64::consts::TAU).abs() < 1e-3 * std::f64::consts::TAU).then_some(rim)
+}
+
+/// Whether two faces lie on the same analytic surface (a hole wall split into two half
+/// cylinders, say).
+pub(crate) fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
+    let line_dist = |p: Vec3, o: Vec3, d: Vec3| (p - o).cross(d).length();
+    match (a, b) {
+        (Surface::Plane(fa), Surface::Plane(fb)) => {
+            fa.z.cross(fb.z).length() < 1e-9 && (fb.o - fa.o).dot(fa.z).abs() < tol
+        }
+        (
+            Surface::Cylinder {
+                frame: fa,
+                radius: ra,
+            },
+            Surface::Cylinder {
+                frame: fb,
+                radius: rb,
+            },
+        ) => {
+            fa.z.cross(fb.z).length() < 1e-9
+                && line_dist(fb.o, fa.o, fa.z) < tol
+                && (ra - rb).abs() < tol
+        }
+        (
+            Surface::Cone {
+                frame: fa,
+                radius: ra,
+                semi_angle: sa,
+            },
+            Surface::Cone {
+                frame: fb,
+                radius: rb,
+                semi_angle: sb,
+            },
+        ) => {
+            fa.z.cross(fb.z).length() < 1e-9
+                && line_dist(fb.o, fa.o, fa.z) < tol
+                && (sa - sb).abs() < 1e-9
+                && ((fb.o - fa.o).dot(fa.z) * sa.tan() + ra - rb).abs() < tol
+        }
+        (
+            Surface::Sphere {
+                frame: fa,
+                radius: ra,
+            },
+            Surface::Sphere {
+                frame: fb,
+                radius: rb,
+            },
+        ) => (fa.o - fb.o).length() < tol && (ra - rb).abs() < tol,
+        _ => false,
+    }
+}
+
+/// Order `arcs` (each traversed start → end, or reversed) into one closed chain of coedges.
+fn chain_ring(arcs: &[Arc<Edge>]) -> Option<Vec<crate::topo::CoEdge>> {
+    use crate::topo::CoEdge;
+    let tol = 1e-7
+        * arcs
+            .iter()
+            .map(|a| (a.end - a.start).length())
+            .fold(1.0, f64::max);
+    let mut used = vec![false; arcs.len()];
+    let mut out = vec![CoEdge {
+        edge: arcs[0].clone(),
+        forward: true,
+    }];
+    used[0] = true;
+    let mut cur = arcs[0].end;
+    let first = arcs[0].start;
+    while out.len() < arcs.len() {
+        let next = (0..arcs.len()).find_map(|i| {
+            if used[i] {
+                return None;
+            }
+            if (arcs[i].start - cur).length() < tol {
+                Some((i, true))
+            } else if (arcs[i].end - cur).length() < tol {
+                Some((i, false))
+            } else {
+                None
+            }
+        })?;
+        used[next.0] = true;
+        cur = if next.1 {
+            arcs[next.0].end
+        } else {
+            arcs[next.0].start
+        };
+        out.push(CoEdge {
+            edge: arcs[next.0].clone(),
+            forward: next.1,
+        });
+    }
+    ((cur - first).length() < tol).then_some(out)
+}
+
+/// Round a circular edge between two faces of revolution (plane / cylinder / cone / sphere about
+/// the circle's axis) by editing the B-Rep directly instead of cutting with a boolean: the two
+/// faces are trimmed back to the tangent circles and a toroidal face joins them. Exact, fast and
+/// immune to boolean degeneracies. The circle may be split into several arcs. `None` means the
+/// situation is outside what this handles (the caller then falls back to the boolean cutter).
+/// The points of `e` (its polyline at `defl`) with every stretch cut no longer than `step`,
+/// each marked whether it is one of the polyline's own: a straight edge comes nearest to
+/// something between its corners.
+fn dense_points(e: &Edge, defl: f64, step: f64) -> Vec<(Vec3, bool)> {
+    let pts = e.polyline(defl);
+    let mut out = Vec::with_capacity(pts.len());
+    for w in pts.windows(2) {
+        let n = ((w[1] - w[0]).length() / step).ceil().max(1.0) as usize;
+        out.extend((0..n).map(|i| (w[0] + (w[1] - w[0]) * (i as f64 / n as f64), i == 0)));
+    }
+    out.extend(pts.last().map(|&p| (p, true)));
+    out
+}
+
+fn direct_circular_fillet(part: &Part, edge_index: usize, size: f64) -> Option<Part> {
+    use crate::topo::{CoEdge, Face, Loop};
+    use std::collections::HashMap;
+    let edges = part.edges();
+    let edge = edges.get(edge_index)?;
+    let Curve::Circle { frame: cf, radius } = &edge.curve else {
+        return None;
+    };
+    let radius = *radius;
+    let uses = faces_of(part, edge);
+    let tol_s = 1e-7 * diag_of(part) + 1e-9 * radius;
+    let fa = uses.first()?.0;
+    let fb = uses.iter().find(|(f, _)| *f != fa)?.0;
+    if uses.len() != 2 {
+        return None;
+    }
+    let faces = [fa, fb];
+    // which side of the rim a face is on: the same surface as the first or the second face
+    let side_of = |fi: usize| -> Option<usize> {
+        let surf = &part.faces[fi].surface;
+        let a = same_surface(surf, &part.faces[fa].surface, tol_s);
+        let b = same_surface(surf, &part.faces[fb].surface, tol_s);
+        match (a, b) {
+            (true, false) => Some(0),
+            (false, true) => Some(1),
+            _ => None,
+        }
+    };
+    let belongs = |e: &Arc<Edge>| {
+        let u = faces_of(part, e);
+        u.len() == 2
+            && match (side_of(u[0].0), side_of(u[1].0)) {
+                (Some(x), Some(y)) => x != y,
+                _ => false,
+            }
+    };
+    let Some(rim) = rim_edges(part, edge, &belongs) else {
+        return partial_arc_fillet(part, edge_index, size);
+    };
+    // every face along the rim, by side
+    let mut groups: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for e in &rim {
+        for (f, _) in faces_of(part, e) {
+            let k = side_of(f)?;
+            if !groups[k].contains(&f) {
+                groups[k].push(f);
+            }
+        }
+    }
+    let sec = circular_section(part, edge, cf, radius, faces).ok()?;
+    let sgn = if sec.convex { 1.0 } else { -1.0 };
+    let (c, p1, p2) = fillet_feet(&sec.curves[0], &sec.curves[1], sgn, size).ok()?;
+    let axis = sec.axis;
+    let o = cf.o;
+    // meridian (x, y) relative to the edge point → radius and height about the circle plane
+    let rz = |m: [f64; 2]| (radius + m[0], m[1]);
+    let (r1, z1) = rz(p1);
+    let (r2, z2) = rz(p2);
+    let (rc, zc) = rz(c);
+    if r1 < 1e-6 * radius || r2 < 1e-6 * radius || rc < 1e-6 * radius {
+        return None;
+    }
+    let is_rim = |e: &Arc<Edge>| rim.iter().any(|r| Arc::ptr_eq(r, e));
+    // the tangent points must stay on the faces: closer to the edge than any other boundary
+    let meridian = |q: Vec3| {
+        let d = q - o;
+        let z = d.dot(axis);
+        [(d - axis * z).length() - radius, z]
+    };
+    for (k, fi) in groups
+        .iter()
+        .enumerate()
+        .flat_map(|(k, g)| g.iter().map(move |fi| (k, fi)))
+    {
+        let foot = if k == 0 { p1 } else { p2 };
+        let reach = foot[0].hypot(foot[1]);
+        for l in &part.faces[*fi].loops {
+            for ce in &l.coedges {
+                if is_rim(&ce.edge) {
+                    continue;
+                }
+                // (the boundary's own points kept a little farther off than the tangent point;
+                // between them, where a straight edge comes nearest, it must not be crossed —
+                // but for seams leaving the rim, which follow the trimmed boundary)
+                let seam = rim.iter().any(|r| {
+                    [r.start, r.end].iter().any(|v| {
+                        (ce.edge.start - *v).length() < tol_s || (ce.edge.end - *v).length() < tol_s
+                    })
+                });
+                let step = if seam { f64::INFINITY } else { 0.25 * reach };
+                for (q, own) in dense_points(&ce.edge, radius * 1e-2, step) {
+                    let m = meridian(q);
+                    if matches!(sec.curves[k], Curve2::Circle { .. }) {
+                        // a curved meridian: any other boundary point nearer than the tangent
+                        // point means the fillet would run off the face
+                        let near = if own { 1.2 } else { 1.0 } * reach;
+                        if m[0].hypot(m[1]) < near && m[0].hypot(m[1]) > 1e-9 * radius {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let along = (m[0] * foot[0] + m[1] * foot[1]) / reach;
+                    let off_line = (m[0] * foot[1] - m[1] * foot[0]).abs() / reach;
+                    let near = if own { 1.05 } else { 1.0 } * reach;
+                    if off_line < 1e-6 * (radius + reach) && along > 1e-9 * radius && along < near {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    // a point on the old circle moves radially to radius `r` and height `z`
+    let moved = |p: Vec3, r: f64, z: f64| o + axis * z + (p - o) * (r / radius);
+    let sides = [(r1, z1), (r2, z2)];
+    // new arcs, one per old arc and side
+    let mut new_arcs: [HashMap<*const Edge, Arc<Edge>>; 2] = [HashMap::new(), HashMap::new()];
+    for e in &rim {
+        let Curve::Circle { frame, .. } = &e.curve else {
+            return None;
+        };
+        for (k, &(r, z)) in sides.iter().enumerate() {
+            let fr = Frame {
+                o: frame.o + axis * z,
+                ..*frame
+            };
+            new_arcs[k].insert(
+                Arc::as_ptr(e),
+                Arc::new(Edge::new(
+                    Curve::Circle {
+                        frame: fr,
+                        radius: r,
+                    },
+                    moved(e.start, r, z),
+                    moved(e.end, r, z),
+                    e.same_sense(),
+                )),
+            );
+        }
+    }
+    // other edges (seams) that end on the old circle follow the trimmed boundary
+    let tol = 1e-7 * diag_of(part);
+    let on_rim = |p: Vec3| {
+        rim.iter()
+            .any(|e| (e.start - p).length() < tol || (e.end - p).length() < tol)
+    };
+    let mut seams: Vec<HashMap<*const Edge, Arc<Edge>>> = vec![HashMap::new(), HashMap::new()];
+    for (k, fi) in groups
+        .iter()
+        .enumerate()
+        .flat_map(|(k, g)| g.iter().map(move |fi| (k, fi)))
+    {
+        let (r, z) = sides[k];
+        for l in &part.faces[*fi].loops {
+            for ce in &l.coedges {
+                if is_rim(&ce.edge) {
+                    continue;
+                }
+                let (s0, e0) = (ce.edge.start, ce.edge.end);
+                let (at_start, at_end) = (on_rim(s0), on_rim(e0));
+                if !at_start && !at_end {
+                    continue;
+                }
+                let Curve::Line { .. } = ce.edge.curve else {
+                    return None;
+                };
+                // a seam may only belong to faces of this side
+                let foreign = part.faces.iter().enumerate().any(|(i, f)| {
+                    !groups[k].contains(&i)
+                        && f.loops
+                            .iter()
+                            .any(|l| l.coedges.iter().any(|c| Arc::ptr_eq(&c.edge, &ce.edge)))
+                });
+                if foreign {
+                    return None;
+                }
+                if seams[k].contains_key(&Arc::as_ptr(&ce.edge)) {
+                    continue;
+                }
+                let a = if at_start { moved(s0, r, z) } else { s0 };
+                let b = if at_end { moved(e0, r, z) } else { e0 };
+                seams[k].insert(
+                    Arc::as_ptr(&ce.edge),
+                    Arc::new(Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true)),
+                );
+            }
+        }
+    }
+    // the torus: tube centre (rc, zc), minor radius `size`
+    let tf = Frame::new(o + axis * zc, axis, sec.radial);
+    let ring = |k: usize| -> Option<Loop> {
+        let arcs: Vec<Arc<Edge>> = rim
+            .iter()
+            .filter_map(|e| new_arcs[k].get(&Arc::as_ptr(e)).cloned())
+            .collect();
+        let mut coedges = chain_ring(&arcs)?;
+        // the side face keeps running each arc its old way; the torus face, sharing it, runs
+        // it the other way (so it lies left of its loops seen from outside, as faces do)
+        let side = groups[k]
+            .iter()
+            .flat_map(|fi| part.faces[*fi].loops.iter())
+            .flat_map(|l| l.coedges.iter())
+            .find_map(|ce| {
+                new_arcs[k]
+                    .get(&Arc::as_ptr(&ce.edge))
+                    .map(|a| (a.clone(), ce.forward))
+            });
+        if let Some((arc, forward)) = side {
+            if coedges
+                .iter()
+                .any(|c| Arc::ptr_eq(&c.edge, &arc) && c.forward == forward)
+            {
+                coedges.reverse();
+                for c in &mut coedges {
+                    c.forward = !c.forward;
+                }
+            }
+        }
+        Some(Loop { coedges })
+    };
+    let torus_face = Face {
+        surface: Surface::Torus {
+            frame: tf,
+            major: rc,
+            minor: size,
+        },
+        // the toroidal face's own normal points away from the tube axis
+        same_sense: sec.convex,
+        loops: vec![ring(0)?, ring(1)?],
+    };
+    let mut out_faces: Vec<Face> = Vec::with_capacity(part.faces.len() + 1);
+    for (fi, f) in part.faces.iter().enumerate() {
+        let Some(k) = groups.iter().position(|g| g.contains(&fi)) else {
+            out_faces.push(f.clone());
+            continue;
+        };
+        out_faces.push(Face {
+            surface: f.surface.clone(),
+            same_sense: f.same_sense,
+            loops: f
+                .loops
+                .iter()
+                .map(|l| Loop {
+                    coedges: l
+                        .coedges
+                        .iter()
+                        .map(|ce| {
+                            let key = Arc::as_ptr(&ce.edge);
+                            let edge = new_arcs[k]
+                                .get(&key)
+                                .or_else(|| seams[k].get(&key))
+                                .cloned()
+                                .unwrap_or_else(|| ce.edge.clone());
+                            CoEdge {
+                                edge,
+                                forward: ce.forward,
+                            }
+                        })
+                        .collect(),
+                })
+                .collect(),
+        });
+    }
+    out_faces.push(torus_face);
+    let mut face_colors = part.face_colors.clone();
+    if !face_colors.is_empty() {
+        face_colors.push(None);
+    }
+    Some(Part {
+        name: part.name.clone(),
+        faces: out_faces,
+        color: part.color,
+        face_colors,
+        names: Vec::new(),
+    })
+}
+
+/// Round a circular arc edge (not a full ring) between two faces of revolution whose ends meet
+/// planes that contain the axis (half pipes, sectors): the torus patch is bounded by the two
+/// trimmed arcs and two fillet-profile arcs lying in the end planes, which lose the corner.
+fn partial_arc_fillet(part: &Part, edge_index: usize, size: f64) -> Option<Part> {
+    use crate::topo::{CoEdge, Face, Loop};
+    let edges = part.edges();
+    let edge = edges.get(edge_index)?;
+    let Curve::Circle { frame: cf, radius } = &edge.curve else {
+        return None;
+    };
+    let radius = *radius;
+    if (edge.start - edge.end).length() < 1e-9 * radius {
+        return None;
+    }
+    let uses = faces_of(part, edge);
+    if uses.len() != 2 {
+        return None;
+    }
+    let faces = [uses[0].0, uses[1].0];
+    if faces[0] == faces[1] {
+        return None;
+    }
+    let sec = circular_section(part, edge, cf, radius, faces).ok()?;
+    let sgn = if sec.convex { 1.0 } else { -1.0 };
+    let (c, p1, p2) = fillet_feet(&sec.curves[0], &sec.curves[1], sgn, size).ok()?;
+    let (axis, o) = (sec.axis, cf.o);
+    let rz = |m: [f64; 2]| (radius + m[0], m[1]);
+    let sides = [rz(p1), rz(p2)];
+    let (rc, zc) = rz(c);
+    if sides.iter().any(|s| s.0 < 1e-6 * radius) || rc < 1e-6 * radius {
+        return None;
+    }
+    let moved = |p: Vec3, r: f64, z: f64| o + axis * z + (p - o) * (r / radius);
+    let tol = 1e-7 * diag_of(part);
+    // the end planes: one extra face at each arc end, a plane through the axis
+    let mut end_faces = [0usize; 2];
+    for (n, pt) in [edge.start, edge.end].into_iter().enumerate() {
+        let mut found = None;
+        for (fi, f) in part.faces.iter().enumerate() {
+            if faces.contains(&fi) {
+                continue;
+            }
+            let touches = f.loops.iter().any(|l| {
+                l.coedges
+                    .iter()
+                    .any(|c| (c.edge.start - pt).length() < tol || (c.edge.end - pt).length() < tol)
+            });
+            if !touches {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(fi);
+        }
+        let fi = found?;
+        let Surface::Plane(fr) = &part.faces[fi].surface else {
+            return None;
+        };
+        if fr.z.dot(axis).abs() > 1e-9 || fr.z.dot(o - fr.o).abs() > tol.max(1e-9) {
+            return None;
+        }
+        end_faces[n] = fi;
+    }
+    let at_end = |p: Vec3| -> Option<usize> {
+        [edge.start, edge.end]
+            .iter()
+            .position(|e| (*e - p).length() < tol)
+    };
+    // trimmed arcs
+    let new_arc = |r: f64, z: f64| {
+        Arc::new(Edge::new(
+            Curve::Circle {
+                frame: Frame {
+                    o: cf.o + axis * z,
+                    ..*cf
+                },
+                radius: r,
+            },
+            moved(edge.start, r, z),
+            moved(edge.end, r, z),
+            edge.same_sense(),
+        ))
+    };
+    let arcs = [
+        new_arc(sides[0].0, sides[0].1),
+        new_arc(sides[1].0, sides[1].1),
+    ];
+    // straight edges leaving the arc ends follow the trimmed boundary
+    let mut seams: std::collections::HashMap<*const Edge, Arc<Edge>> = Default::default();
+    for (k, &fi) in faces.iter().enumerate() {
+        let (r, z) = sides[k];
+        for l in &part.faces[fi].loops {
+            for ce in &l.coedges {
+                if Arc::ptr_eq(&ce.edge, edge) {
+                    continue;
+                }
+                let (s0, e0) = (ce.edge.start, ce.edge.end);
+                let (a_s, a_e) = (at_end(s0).is_some(), at_end(e0).is_some());
+                if !a_s && !a_e {
+                    continue;
+                }
+                let Curve::Line { .. } = ce.edge.curve else {
+                    return None;
+                };
+                let a = if a_s { moved(s0, r, z) } else { s0 };
+                let b = if a_e { moved(e0, r, z) } else { e0 };
+                seams.entry(Arc::as_ptr(&ce.edge)).or_insert_with(|| {
+                    Arc::new(Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true))
+                });
+            }
+        }
+    }
+    // profile arcs in the end planes
+    let mut profile: Vec<Arc<Edge>> = Vec::new();
+    for (n, pt) in [edge.start, edge.end].into_iter().enumerate() {
+        let Surface::Plane(fr) = &part.faces[end_faces[n]].surface else {
+            return None;
+        };
+        let (x0, x1) = (
+            moved(pt, sides[0].0, sides[0].1),
+            moved(pt, sides[1].0, sides[1].1),
+        );
+        let ce = moved(pt, rc, zc);
+        let sgn_n = if (x0 - ce).cross(x1 - ce).dot(fr.z) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        profile.push(Arc::new(Edge::new(
+            Curve::Circle {
+                frame: Frame::new(ce, fr.z * sgn_n, x0 - ce),
+                radius: size,
+            },
+            x0,
+            x1,
+            true,
+        )));
+    }
+    let build = |flip: bool| -> Option<Part> {
+        let mut out_faces: Vec<Face> = Vec::with_capacity(part.faces.len() + 1);
+        for (fi, f) in part.faces.iter().enumerate() {
+            let k = faces.iter().position(|g| *g == fi);
+            let ens: Vec<usize> = (0..2).filter(|&n| end_faces[n] == fi).collect();
+            let mut loops = Vec::new();
+            for l in &f.loops {
+                let mut cos: Vec<CoEdge> = Vec::new();
+                for ce in &l.coedges {
+                    let key = Arc::as_ptr(&ce.edge);
+                    let edge2 = if let Some(k) = k {
+                        if Arc::ptr_eq(&ce.edge, edge) {
+                            arcs[k].clone()
+                        } else {
+                            seams.get(&key).cloned().unwrap_or_else(|| ce.edge.clone())
+                        }
+                    } else {
+                        seams.get(&key).cloned().unwrap_or_else(|| ce.edge.clone())
+                    };
+                    cos.push(CoEdge {
+                        edge: edge2,
+                        forward: ce.forward,
+                    });
+                }
+                if !ens.is_empty() {
+                    // insert the profile arcs where the loop passes the old corners
+                    let m = l.coedges.len();
+                    let mut with: Vec<CoEdge> = Vec::with_capacity(m + 2);
+                    for (i, cur) in cos.iter().enumerate().take(m) {
+                        with.push(cur.clone());
+                        let old = &l.coedges[i];
+                        let old_end = if old.forward {
+                            old.edge.end
+                        } else {
+                            old.edge.start
+                        };
+                        for &n in &ens {
+                            let pt = [edge.start, edge.end][n];
+                            if (old_end - pt).length() < tol {
+                                let new_end = if cur.forward {
+                                    cur.edge.end
+                                } else {
+                                    cur.edge.start
+                                };
+                                let to_first = (new_end - profile[n].start).length()
+                                    < (new_end - profile[n].end).length();
+                                with.push(CoEdge {
+                                    edge: profile[n].clone(),
+                                    forward: to_first,
+                                });
+                            }
+                        }
+                    }
+                    cos = with;
+                }
+                loops.push(Loop { coedges: cos });
+            }
+            out_faces.push(Face {
+                surface: f.surface.clone(),
+                same_sense: f.same_sense,
+                loops,
+            });
+        }
+        let mut ring = vec![
+            CoEdge {
+                edge: arcs[0].clone(),
+                forward: true,
+            },
+            CoEdge {
+                edge: profile[1].clone(),
+                forward: true,
+            },
+            CoEdge {
+                edge: arcs[1].clone(),
+                forward: false,
+            },
+            CoEdge {
+                edge: profile[0].clone(),
+                forward: false,
+            },
+        ];
+        if flip {
+            ring.reverse();
+            for c in &mut ring {
+                c.forward = !c.forward;
+            }
+        }
+        out_faces.push(Face {
+            surface: Surface::Torus {
+                frame: Frame::new(o + axis * zc, axis, sec.radial),
+                major: rc,
+                minor: size,
+            },
+            same_sense: sec.convex,
+            loops: vec![Loop { coedges: ring }],
+        });
+        let mut face_colors = part.face_colors.clone();
+        if !face_colors.is_empty() {
+            face_colors.push(None);
+        }
+        Some(Part {
+            name: part.name.clone(),
+            faces: out_faces,
+            color: part.color,
+            face_colors,
+            names: Vec::new(),
+        })
+    };
+    // the loop direction of the torus patch follows from the outcome: keep the one that closes
+    let (m0, _) = crate::tess::tessellate_part(part, &crate::tess::TessParams::for_part(part));
+    let v0 = m0.signed_volume();
+    for flip in [false, true] {
+        let cand = build(flip)?;
+        let (mut m, rep) =
+            crate::tess::tessellate_part(&cand, &crate::tess::TessParams::for_part(&cand));
+        let v = m.signed_volume();
+        m.weld(1e-6 * diag_of(part));
+        let right_way = if sec.convex { v < v0 } else { v > v0 };
+        if rep.failed_faces == 0
+            && m.is_watertight()
+            && right_way
+            && (v - v0).abs() < 0.2 * v0.abs()
+        {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Cutter for a full circular edge between two faces of revolution about the circle's axis
+/// (plane, cylinder, cone): the meridian section of the fillet revolved about the axis.
+fn general_circular_cutter(
+    part: &Part,
+    edge: &Arc<Edge>,
+    cf: &Frame,
+    radius: f64,
+    faces: [usize; 2],
+    size: f64,
+    chamfer: bool,
+) -> Result<Cutter, FilletError> {
+    if chamfer {
+        return Err(FilletError::NotBetweenPlanes);
+    }
+    let sec = circular_section(part, edge, cf, radius, faces)?;
+    // spherical neighbours are handled by the direct B-Rep edit only: a revolved cutter that
+    // is nearly coincident with the sphere defeats the boolean
+    if sec
+        .curves
+        .iter()
+        .any(|c| matches!(c, Curve2::Circle { .. }))
+    {
+        return Err(FilletError::NotBetweenPlanes);
+    }
+    let (radial, axis, convex) = (sec.radial, sec.axis, sec.convex);
+    let sgn = if convex { 1.0 } else { -1.0 };
+    let profile = curved_profile(&sec.curves[0], &sec.curves[1], sgn, size, 0.1 * size)?;
+    // meridian coordinates → (r, z): shift by the circle radius
+    let profile = profile.translated([radius, 0.0]);
+    // a revolved profile must stay off the axis
+    let min_r = profile
+        .outer
+        .segs
+        .iter()
+        .flat_map(|sg| match *sg {
+            Seg2::Line { a, b } => vec![a[0], b[0]],
+            Seg2::Arc { center, r, a0, a1 } => (0..=24)
+                .map(|k| center[0] + r * (a0 + (a1 - a0) * k as f64 / 24.0).cos())
+                .collect(),
+        })
+        .fold(f64::MAX, f64::min);
+    if min_r <= 1e-6 * radius {
+        return Err(FilletError::BadSize);
+    }
+    let pf = Frame {
+        o: cf.o,
+        x: radial,
+        y: axis,
+        z: radial.cross(axis),
+    };
+    let cutter = revolve(&profile, &pf, ProfileAxis::Y, std::f64::consts::TAU)
+        .map_err(|_| FilletError::Degenerate)?;
+    Ok(Cutter {
+        part: cutter,
+        add: !convex,
+    })
+}
+
+/// Cutter for a full circular edge between a plane and a coaxial cylinder (the rim of a boss,
+/// hole or cup): the 2D corner profile revolved about the common axis.
+fn circular_cutter(
+    part: &Part,
+    edge: &Arc<Edge>,
+    cf: &Frame,
+    radius: f64,
+    size: f64,
+    chamfer: bool,
+) -> Result<Cutter, FilletError> {
+    if (edge.start - edge.end).length() > 1e-9 * radius.max(1.0) {
+        return Err(FilletError::NotStraight); // partial arcs are not supported
+    }
+    let uses = faces_of(part, edge);
+    let [(f1, _), (f2, _)] = uses.as_slice() else {
+        return Err(FilletError::NotBetweenPlanes);
+    };
+    let axis = cf.z;
+    let (mut plane, mut cyl) = (None, None);
+    for fi in [*f1, *f2] {
+        let face = &part.faces[fi];
+        match &face.surface {
+            Surface::Plane(fr) if fr.z.cross(axis).length() < 1e-9 => plane = Some((fi, fr, face)),
+            Surface::Cylinder { frame, radius: r }
+                if (r - radius).abs() < 1e-9 * radius.max(1.0)
+                    && frame.z.cross(axis).length() < 1e-9
+                    && (cf.o - frame.o).cross(axis).length() < 1e-9 * radius.max(1.0) =>
+            {
+                cyl = Some((fi, face))
+            }
+            _ => {}
+        }
+    }
+    let (Some((_, pfr, pface)), Some((_, cface))) = (plane, cyl) else {
+        return general_circular_cutter(part, edge, cf, radius, [*f1, *f2], size, chamfer);
+    };
+    // everything is expressed with y = outward plane normal, x = radial reference
+    let np = pfr.z * if pface.same_sense { 1.0 } else { -1.0 };
+    let radial = (edge.start - cf.o) / radius;
+    let q = if cface.same_sense { 1.0 } else { -1.0 }; // outward normal = q · radial
+                                                       // which side of the plane does the cylinder face extend to?
+    let height = cface
+        .loops
+        .iter()
+        .flat_map(|l| l.polyline(radius * 1e-2))
+        .map(|p| (p - cf.o).dot(np))
+        .fold(0.0_f64, |m, h| if h.abs() > m.abs() { h } else { m });
+    if height.abs() < 1e-9 * radius.max(1.0) {
+        return Err(FilletError::Degenerate);
+    }
+    let convex = height < 0.0;
+    let t = size;
+    let pf = Frame {
+        o: cf.o,
+        x: radial,
+        y: np,
+        z: radial.cross(np),
+    };
+    // (radial offset into the empty/material side, height) → (r, z)
+    let sign = if convex { -q } else { q };
+    let to_rz = |rho: f64, z: f64| [radius + sign * rho, z];
+    let mut segs: Vec<Seg2> = Vec::new();
+    let min_r;
+    if convex {
+        // overhang into the air keeps the cutter off the original faces
+        let m = 0.1 * size;
+        let pts = [
+            to_rz(-m, m),
+            to_rz(t, m),
+            to_rz(t, 0.0),
+            to_rz(0.0, -t),
+            to_rz(-m, -t),
+        ];
+        min_r = pts.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+        segs.push(Seg2::Line {
+            a: pts[0],
+            b: pts[1],
+        });
+        segs.push(Seg2::Line {
+            a: pts[1],
+            b: pts[2],
+        });
+        if chamfer {
+            segs.push(Seg2::Line {
+                a: pts[2],
+                b: pts[3],
+            });
+        } else {
+            let c = to_rz(t, -t);
+            let ang = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+            segs.push(arc_between(c, t, ang(pts[2]), ang(pts[3])));
+        }
+        segs.push(Seg2::Line {
+            a: pts[3],
+            b: pts[4],
+        });
+        segs.push(Seg2::Line {
+            a: pts[4],
+            b: pts[0],
+        });
+    } else {
+        let pts = [to_rz(0.0, 0.0), to_rz(t, 0.0), to_rz(0.0, t)];
+        min_r = pts.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+        segs.push(Seg2::Line {
+            a: pts[0],
+            b: pts[1],
+        });
+        if chamfer {
+            segs.push(Seg2::Line {
+                a: pts[1],
+                b: pts[2],
+            });
+        } else {
+            let c = to_rz(t, t);
+            let ang = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+            segs.push(arc_between(c, t, ang(pts[1]), ang(pts[2])));
+        }
+        segs.push(Seg2::Line {
+            a: pts[2],
+            b: pts[0],
+        });
+    }
+    if min_r <= 1e-6 * radius {
+        return Err(FilletError::BadSize);
+    }
+    let profile = Profile {
+        outer: Loop2 { segs },
+        holes: vec![],
+    };
+    let cutter = revolve(&profile, &pf, ProfileAxis::Y, std::f64::consts::TAU)
+        .map_err(|_| FilletError::Degenerate)?;
+    Ok(Cutter {
+        part: cutter,
+        add: !convex,
+    })
+}
+
+/// Shorter arc around `c` from angle `a0` to angle `a1`.
+fn arc_between(c: [f64; 2], r: f64, a0: f64, a1: f64) -> Seg2 {
+    use std::f64::consts::{PI, TAU};
+    let mut delta = a1 - a0;
+    while delta > PI {
+        delta -= TAU;
+    }
+    while delta < -PI {
+        delta += TAU;
+    }
+    Seg2::Arc {
+        center: c,
+        r,
+        a0,
+        a1: a0 + delta,
+    }
+}
+
+pub fn edge_cutter(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    chamfer: bool,
+) -> Result<Cutter, FilletError> {
+    edge_cutter_var(part, edge_index, size, None, chamfer)
+}
+
+/// Like [`edge_cutter`] with a size that varies linearly from `size` at the edge start to
+/// `size_end` at its end (straight edges only).
+pub fn edge_cutter_var(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    size_end: Option<f64>,
+    chamfer: bool,
+) -> Result<Cutter, FilletError> {
+    edge_cutter_opts(part, edge_index, size, size_end, chamfer, 1.0)
+}
+
+/// Section of the cutter for a fillet (radius `size`) or chamfer (leg `size`) of an edge between
+/// two planes, around the edge point: `n` are the faces' outward normals there, `u` the directions
+/// into each face away from the edge, `to2` maps a vector from the edge point to section
+/// coordinates. The legs are pushed off the faces by `pm`, away from the material for a removed
+/// (convex) section and into it for an added one: coplanar contact is fragile for faces that are
+/// not axis aligned.
+fn planar_section(
+    n: [Vec3; 2],
+    u: [Vec3; 2],
+    convex: bool,
+    size: f64,
+    chamfer: bool,
+    pm: f64,
+    to2: &dyn Fn(Vec3) -> [f64; 2],
+) -> Result<Profile, FilletError> {
+    let [n1, n2] = n;
+    let [u1, u2] = u;
+    let phi = u1.dot(u2).clamp(-1.0, 1.0).acos();
+    let t = if chamfer {
+        size
+    } else {
+        size / (phi / 2.0).tan()
+    };
+    let (p1, p2) = (to2(u1 * t), to2(u2 * t));
+    let sgn = if convex { 1.0 } else { -1.0 };
+    let (v1, v2) = (to2(n1), to2(n2));
+    let (l1, l2) = (to2(u1), to2(u2));
+    let off1 = [sgn * pm * v1[0], sgn * pm * v1[1]];
+    let off2 = [sgn * pm * v2[0], sgn * pm * v2[1]];
+    // intersection of the two shifted leg lines: a·l1 - b·l2 = off2 - off1
+    let rhs = [off2[0] - off1[0], off2[1] - off1[1]];
+    let det = l1[0] * (-l2[1]) - (-l2[0]) * l1[1];
+    if det.abs() < 1e-9 {
+        return Err(FilletError::Degenerate);
+    }
+    let a = (rhs[0] * (-l2[1]) - (-l2[0]) * rhs[1]) / det;
+    let corner = [off1[0] + a * l1[0], off1[1] + a * l1[1]];
+    let b1 = [p1[0] + off1[0], p1[1] + off1[1]];
+    let b2 = [p2[0] + off2[0], p2[1] + off2[1]];
+    let mut segs = vec![Seg2::Line { a: corner, b: b1 }, Seg2::Line { a: b1, b: p1 }];
+    if chamfer {
+        segs.push(Seg2::Line { a: p1, b: p2 });
+    } else {
+        let bis = (u1 + u2) / (u1 + u2).length();
+        let c = to2(bis * (size / (phi / 2.0).sin()));
+        let ang = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+        let a1 = ang(p1);
+        let mut delta = ang(p2) - a1;
+        while delta > std::f64::consts::PI {
+            delta -= std::f64::consts::TAU;
+        }
+        while delta < -std::f64::consts::PI {
+            delta += std::f64::consts::TAU;
+        }
+        segs.push(Seg2::Arc {
+            center: c,
+            r: size,
+            a0: a1,
+            a1: a1 + delta,
+        });
+    }
+    segs.push(Seg2::Line { a: p2, b: b2 });
+    segs.push(Seg2::Line { a: b2, b: corner });
+    Ok(Profile {
+        outer: Loop2 { segs },
+        holes: vec![],
+    })
+}
+
+/// [`edge_cutter_var`] with the clearance of the cutter from the faces (and its overhang at
+/// the ends) scaled by `leg_factor`; a different clearance can avoid a degenerate boolean.
+fn edge_cutter_opts(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    size_end: Option<f64>,
+    chamfer: bool,
+    leg_factor: f64,
+) -> Result<Cutter, FilletError> {
+    if size <= 0.0 || !size.is_finite() || size_end.is_some_and(|e| e <= 0.0 || !e.is_finite()) {
+        return Err(FilletError::BadSize);
+    }
+    let edges = part.edges();
+    let edge = edges.get(edge_index).ok_or(FilletError::NoSuchEdge)?;
+    if let Curve::Circle { frame, radius } = &edge.curve {
+        if size_end.is_some() {
+            return Err(FilletError::NotStraight);
+        }
+        return match circular_cutter(part, edge, frame, *radius, size, chamfer) {
+            // a partial arc: roll the ball along it instead
+            Err(FilletError::NotStraight) if !chamfer => {
+                free::free_cutter(part, edge, size, leg_factor)
+            }
+            other => other,
+        };
+    }
+    if !matches!(edge.curve, Curve::Line { .. }) {
+        if size_end.is_some() || chamfer {
+            return Err(FilletError::NotStraight);
+        }
+        return free::free_cutter(part, edge, size, leg_factor);
+    }
+    let uses = faces_of(part, edge);
+    let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
+        return Err(FilletError::NotBetweenPlanes);
+    };
+    if f1 == f2 {
+        return Err(FilletError::NotBetweenPlanes);
+    }
+    let span = edge.end - edge.start;
+    let len = span.length();
+    if len < 1e-9 {
+        return Err(FilletError::Degenerate);
+    }
+    let d = span / len;
+    let (Some((n1, c1)), Some((n2, c2))) = (
+        face_at_edge(part, *f1, edge.start, d),
+        face_at_edge(part, *f2, edge.start, d),
+    ) else {
+        // a face the planar/parallel-cylinder machinery cannot describe: roll the ball on the
+        // true surfaces
+        if size_end.is_some() || chamfer {
+            return Err(FilletError::NotBetweenPlanes);
+        }
+        return free::free_cutter(part, edge, size, leg_factor);
+    };
+    let (e1, e2) = (if *fw1 { d } else { -d }, if *fw2 { d } else { -d });
+    let convex = n1.cross(n2).dot(e1) > 0.0;
+    // directions into each face, away from the edge
+    let unit = |v: Vec3| v / v.length();
+    let (u1, u2) = (unit(n1.cross(e1)), unit(n2.cross(e2)));
+    let cos_phi = u1.dot(u2).clamp(-1.0, 1.0);
+    let phi = cos_phi.acos();
+    if !(0.02..=std::f64::consts::PI - 0.02).contains(&phi) {
+        return Err(FilletError::Degenerate);
+    }
+    let start = edge.start;
+    let big = size.max(size_end.unwrap_or(size));
+
+    // Removed (convex) prisms overhang the ends slightly; added (concave) prisms stay flush.
+    let margin = if convex { 0.1 * leg_factor * big } else { 0.0 };
+    // At an end closed by a third face that is not square to the edge (a bevel or a round
+    // made before), the prism is ended on that face's plane below; it must reach that plane
+    // over its whole section, or the corner keeps a step where the two cuts should meet in a
+    // mitre: it runs on past the end until it does
+    let reach = 1.5 * big * (1.0 + 0.1 * leg_factor) * (1.0 + 1.0 / (0.5 * phi).tan());
+    let run_on = |v: Vec3, outward: Vec3| -> f64 {
+        if !convex || size_end.is_some() {
+            return margin;
+        }
+        match third_face_normal(part, v, [*f1, *f2]) {
+            Some(n3) if n3.dot(d).abs() < 1.0 - 1e-6 && n3.dot(outward) > 1e-6 => {
+                let side = (n3 - d * n3.dot(d)).length();
+                (margin + reach * side / n3.dot(outward)).clamp(margin, 20.0 * big)
+            }
+            _ => margin,
+        }
+    };
+    let (run0, run1) = (run_on(edge.start, d * -1.0), run_on(edge.end, d));
+    let frame = Frame::new(start - d * run0, d, u1);
+    let local = |p: Vec3| {
+        let l = frame.local(p);
+        [l.x, l.y]
+    };
+    let dir2 = |v: Vec3| [v.dot(frame.x), v.dot(frame.y)];
+    // The 2D section of the cutter for a fillet / chamfer of the given size, in `frame`
+    let profile_for = |size: f64| -> Result<Profile, FilletError> {
+        if c1.is_some() || c2.is_some() {
+            if chamfer {
+                return Err(FilletError::NotBetweenPlanes);
+            }
+            let curve = |n: Vec3, c: Option<(Vec3, f64, f64)>| match c {
+                None => Curve2::Line { n: dir2(n) },
+                Some((o, r, q)) => Curve2::Circle { o: local(o), r, q },
+            };
+            return curved_profile(
+                &curve(n1, c1),
+                &curve(n2, c2),
+                if convex { 1.0 } else { -1.0 },
+                size,
+                0.1 * leg_factor * size,
+            );
+        }
+        planar_section(
+            [n1, n2],
+            [u1, u2],
+            convex,
+            size,
+            chamfer,
+            0.1 * leg_factor * size,
+            &dir2,
+        )
+    };
+    let mut cutter = match size_end {
+        None => extrude(&profile_for(size)?, &frame, len + run0 + run1)
+            .map_err(|_| FilletError::Degenerate)?,
+        Some(end) => {
+            // size at the overhanging ends: the linear ramp extended by the margin
+            let at = |s: f64| (size + (end - size) * s / len).max(1e-6 * size);
+            let far = Frame {
+                o: frame.o + d * (len + 2.0 * margin),
+                ..frame
+            };
+            crate::loft::loft(
+                &profile_for(at(-margin))?,
+                &frame,
+                &profile_for(at(len + margin))?,
+                &far,
+            )
+            .map_err(|_| FilletError::Degenerate)?
+        }
+    };
+    if convex {
+        // at a vertex whose third face is not square to the edge, the overhang would bite into
+        // that face: end the prism on that face's plane (pushed out by the margin) instead
+        for (v, outward) in [(edge.start, d * -1.0), (edge.end, d)] {
+            if let Some(n3) = third_face_normal(part, v, [*f1, *f2]) {
+                // only a face that closes the edge end (its outward normal points past the
+                // end) limits the prism; one that continues alongside must not clip it
+                if n3.dot(d).abs() < 1.0 - 1e-6 && n3.dot(outward) > 1e-6 {
+                    cutter = clip_half_space(&cutter, v, n3, margin, diag_of(part))?;
+                } else if n3.dot(outward) < -1e-6 {
+                    // the edge rises out of that face (a mixed vertex: the face meets the
+                    // other two faces in concave edges): the overhang would dig into it, so
+                    // end the prism flush on its plane
+                    cutter = clip_half_space(&cutter, v, n3 * -1.0, 0.0, diag_of(part))?;
+                }
+            }
+        }
+    }
+    Ok(Cutter {
+        part: cutter,
+        add: !convex,
+    })
+}
+
+/// Axis point, radius and `q` (+1 material inside the cylinder, -1 outside).
+type CylinderInfo = (Vec3, f64, f64);
+
+/// Outward normal of face `fi` at the edge point `s`, and for a cylinder parallel to the edge
+/// direction `d` its (axis point, radius, ±1 = material inside / outside the cylinder).
+fn face_at_edge(part: &Part, fi: usize, s: Vec3, d: Vec3) -> Option<(Vec3, Option<CylinderInfo>)> {
+    let face = &part.faces[fi];
+    match &face.surface {
+        Surface::Plane(fr) => Some((fr.z * if face.same_sense { 1.0 } else { -1.0 }, None)),
+        Surface::Cylinder { frame, radius } if frame.z.cross(d).length() < 1e-9 => {
+            let rel = s - frame.o;
+            let radial = rel - frame.z * rel.dot(frame.z);
+            if (radial.length() - radius).abs() > 1e-6 * radius.max(1.0) {
+                return None;
+            }
+            let q = if face.same_sense { 1.0 } else { -1.0 };
+            Some((radial * (q / radial.length()), Some((frame.o, *radius, q))))
+        }
+        _ => None,
+    }
+}
+
+/// A face seen in the section plane of the edge: a line through the origin or a circle.
+#[derive(Clone, Copy)]
+enum Curve2 {
+    /// Line through the origin with outward normal `n`.
+    Line { n: [f64; 2] },
+    /// Circle; `q = +1` when the material is inside.
+    Circle { o: [f64; 2], r: f64, q: f64 },
+}
+
+/// Points at signed offset `off` from the curve towards its outward side.
+fn offset_curve(c: Curve2, off: f64) -> Curve2Off {
+    match c {
+        Curve2::Line { n } => Curve2Off::Line { n, c: off },
+        Curve2::Circle { o, r, q } => Curve2Off::Circle {
+            o,
+            r: (r + q * off).abs(),
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Curve2Off {
+    /// `n·p = c`
+    Line {
+        n: [f64; 2],
+        c: f64,
+    },
+    Circle {
+        o: [f64; 2],
+        r: f64,
+    },
+}
+
+fn dot2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// Intersections of two offset curves.
+fn intersect2(a: Curve2Off, b: Curve2Off) -> Vec<[f64; 2]> {
+    use Curve2Off::{Circle, Line};
+    let line_circle = |n: [f64; 2], c: f64, o: [f64; 2], r: f64| {
+        // foot of the circle centre on the line, then ± along the line
+        let dist = dot2(n, o) - c;
+        let h2 = r * r - dist * dist;
+        if h2 < 0.0 {
+            return Vec::new();
+        }
+        let foot = [o[0] - n[0] * dist, o[1] - n[1] * dist];
+        let t = [-n[1], n[0]];
+        let h = h2.sqrt();
+        vec![
+            [foot[0] + t[0] * h, foot[1] + t[1] * h],
+            [foot[0] - t[0] * h, foot[1] - t[1] * h],
+        ]
+    };
+    match (a, b) {
+        (Line { n: n1, c: c1 }, Line { n: n2, c: c2 }) => {
+            let det = n1[0] * n2[1] - n1[1] * n2[0];
+            if det.abs() < 1e-12 {
+                return Vec::new();
+            }
+            vec![[
+                (c1 * n2[1] - c2 * n1[1]) / det,
+                (n1[0] * c2 - n2[0] * c1) / det,
+            ]]
+        }
+        (Line { n, c }, Circle { o, r }) | (Circle { o, r }, Line { n, c }) => {
+            line_circle(n, c, o, r)
+        }
+        (Circle { o: o1, r: r1 }, Circle { o: o2, r: r2 }) => {
+            let dv = [o2[0] - o1[0], o2[1] - o1[1]];
+            let dd = dot2(dv, dv).sqrt();
+            if dd < 1e-12 || dd > r1 + r2 || dd < (r1 - r2).abs() {
+                return Vec::new();
+            }
+            let x = (dd * dd + r1 * r1 - r2 * r2) / (2.0 * dd);
+            let h = (r1 * r1 - x * x).max(0.0).sqrt();
+            let u = [dv[0] / dd, dv[1] / dd];
+            let m = [o1[0] + u[0] * x, o1[1] + u[1] * x];
+            vec![
+                [m[0] - u[1] * h, m[1] + u[0] * h],
+                [m[0] + u[1] * h, m[1] - u[0] * h],
+            ]
+        }
+    }
+}
+
+fn nearest_to_origin(pts: Vec<[f64; 2]>) -> Option<[f64; 2]> {
+    pts.into_iter()
+        .min_by(|a, b| dot2(*a, *a).total_cmp(&dot2(*b, *b)))
+}
+
+/// Segment of curve `c` (shifted outwards by `shift`) between two points on it.
+fn leg(c: Curve2, shift: f64, a: [f64; 2], b: [f64; 2]) -> Seg2 {
+    match c {
+        Curve2::Line { .. } => Seg2::Line { a, b },
+        Curve2::Circle { o, r, q } => {
+            let rr = (r + q * shift).abs();
+            let ang = |p: [f64; 2]| (p[1] - o[1]).atan2(p[0] - o[0]);
+            let (a0, a1) = (ang(a), ang(b));
+            let mut delta = a1 - a0;
+            while delta > std::f64::consts::PI {
+                delta -= std::f64::consts::TAU;
+            }
+            while delta < -std::f64::consts::PI {
+                delta += std::f64::consts::TAU;
+            }
+            Seg2::Arc {
+                center: o,
+                r: rr,
+                a0,
+                a1: a0 + delta,
+            }
+        }
+    }
+}
+
+/// Fillet centre and the two tangent points in the section plane.
+type FilletFeet = ([f64; 2], [f64; 2], [f64; 2]);
+
+/// Fillet centre and the two tangent points for a fillet of radius `size` between curves `a` and
+/// `b` (`sgn = +1`: centre inside the material, `-1`: outside).
+fn fillet_feet(a: &Curve2, b: &Curve2, sgn: f64, size: f64) -> Result<FilletFeet, FilletError> {
+    let centre = nearest_to_origin(intersect2(
+        offset_curve(*a, -sgn * size),
+        offset_curve(*b, -sgn * size),
+    ))
+    .ok_or(FilletError::Degenerate)?;
+    let foot = |c: &Curve2| match *c {
+        Curve2::Line { n } => {
+            let d = dot2(n, centre);
+            [centre[0] - n[0] * d, centre[1] - n[1] * d]
+        }
+        Curve2::Circle { o, r, .. } => {
+            let v = [centre[0] - o[0], centre[1] - o[1]];
+            let l = dot2(v, v).sqrt();
+            [o[0] + v[0] * r / l, o[1] + v[1] * r / l]
+        }
+    };
+    Ok((centre, foot(a), foot(b)))
+}
+
+/// Cutter section for a fillet between two faces that are lines or circles in the section
+/// plane (`sgn = +1` convex: material removed; `-1` concave: material added).
+fn curved_profile(
+    a: &Curve2,
+    b: &Curve2,
+    sgn: f64,
+    size: f64,
+    pm: f64,
+) -> Result<Profile, FilletError> {
+    let (centre, p1, p2) = fillet_feet(a, b, sgn, size)?;
+    // legs pushed off the faces by `pm` (outwards when removing, inwards when adding)
+    let corner = nearest_to_origin(intersect2(
+        offset_curve(*a, sgn * pm),
+        offset_curve(*b, sgn * pm),
+    ))
+    .ok_or(FilletError::Degenerate)?;
+    let push = |c: &Curve2, p: [f64; 2]| match *c {
+        Curve2::Line { n } => [p[0] + sgn * pm * n[0], p[1] + sgn * pm * n[1]],
+        Curve2::Circle { o, r, q } => {
+            let v = [p[0] - o[0], p[1] - o[1]];
+            let l = dot2(v, v).sqrt();
+            let rr = (r + q * sgn * pm).abs();
+            [o[0] + v[0] * rr / l, o[1] + v[1] * rr / l]
+        }
+    };
+    let (b1, b2) = (push(a, p1), push(b, p2));
+    let ang = |p: [f64; 2]| (p[1] - centre[1]).atan2(p[0] - centre[0]);
+    let a1 = ang(p1);
+    let mut delta = ang(p2) - a1;
+    while delta > std::f64::consts::PI {
+        delta -= std::f64::consts::TAU;
+    }
+    while delta < -std::f64::consts::PI {
+        delta += std::f64::consts::TAU;
+    }
+    let segs = vec![
+        leg(*a, sgn * pm, corner, b1),
+        Seg2::Line { a: b1, b: p1 },
+        Seg2::Arc {
+            center: centre,
+            r: size,
+            a0: a1,
+            a1: a1 + delta,
+        },
+        Seg2::Line { a: p2, b: b2 },
+        leg(*b, sgn * pm, b2, corner),
+    ];
+    Ok(Profile {
+        outer: Loop2 { segs },
+        holes: vec![],
+    })
+}
+
+fn diag_of(part: &Part) -> f64 {
+    part.bounds()
+        .map_or(1.0, |(lo, hi)| (hi - lo).length().max(1e-9))
+}
+
+/// Outward normal of the one planar face (besides `skip`) that has a corner at `v`.
+fn third_face_normal(part: &Part, v: Vec3, skip: [usize; 2]) -> Option<Vec3> {
+    let tol = 1e-7 * diag_of(part);
+    let mut found: Option<Vec3> = None;
+    for (fi, f) in part.faces.iter().enumerate() {
+        if skip.contains(&fi) {
+            continue;
+        }
+        let touches = f.loops.iter().any(|l| {
+            l.coedges
+                .iter()
+                .any(|c| (c.edge.start - v).length() < tol || (c.edge.end - v).length() < tol)
+        });
+        if !touches {
+            continue;
+        }
+        let Surface::Plane(fr) = &f.surface else {
+            return None;
+        };
+        let n = fr.z * if f.same_sense { 1.0 } else { -1.0 };
+        if found.is_some() {
+            return None; // more than three faces meet here: leave the end square
+        }
+        found = Some(n);
+    }
+    found
+}
+
+/// Keep the part of `solid` with `n·(p - v) <= offset` (a large box on that side).
+fn clip_half_space(
+    solid: &Part,
+    v: Vec3,
+    n: Vec3,
+    offset: f64,
+    diag: f64,
+) -> Result<Part, FilletError> {
+    use crate::primitives::box_part;
+    use crate::xform::Xform;
+    // just big enough to hold the solid on its side of the plane: the boolean meshes both at a
+    // deflection set by their joint size, and a slab sized by the whole part left a cutter's
+    // narrow faces (its legs) too coarse to close (NIST CTC-05: 'operand A is not a closed solid')
+    let reach = solid.bounds().map_or(diag, |(lo, hi)| {
+        (0..8)
+            .map(|k| {
+                let c = Vec3::new(
+                    if k & 1 == 0 { lo.x } else { hi.x },
+                    if k & 2 == 0 { lo.y } else { hi.y },
+                    if k & 4 == 0 { lo.z } else { hi.z },
+                );
+                (c - v).length()
+            })
+            .fold(0.0, f64::max)
+    });
+    let big = 2.5 * (reach + offset.abs());
+    let frame = Frame::new(v + n * offset, n, Vec3::new(0.0, 0.0, 1.0));
+    let slab = box_part(big, big, big).transformed(&Xform::translation(Vec3::new(
+        -big / 2.0,
+        -big / 2.0,
+        -big,
+    )));
+    let slab = slab.transformed(&Xform::from_frames(&Frame::world(), &frame));
+    boolean(solid, &slab, BoolOp::Intersect).map_err(FilletError::Boolean)
+}
+
+/// A reference to an edge that survives upstream edits. On a part whose faces are named (see
+/// [`crate::naming`]) the edge is the one between the two faces it was between — whatever
+/// sizes those have now. Otherwise, or when those faces are gone, it is found by its index
+/// and a geometric signature (midpoint and direction of a straight edge): when the index no
+/// longer points at the same edge the closest parallel edge is used instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeRef {
+    pub index: usize,
+    pub sig: Option<([f64; 3], [f64; 3])>,
+    /// The names (hashed) of the two faces the edge lies between, and which of the edges
+    /// between them it is.
+    pub faces: Option<([u64; 2], u32)>,
+}
+
+impl EdgeRef {
+    /// Reference by index only (no recovery when the model changes).
+    pub fn index(index: usize) -> EdgeRef {
+        EdgeRef {
+            index,
+            sig: None,
+            faces: None,
+        }
+    }
+
+    pub fn of(part: &Part, index: usize) -> EdgeRef {
+        let sig = part.edges().get(index).and_then(|e| edge_sig(e));
+        EdgeRef {
+            index,
+            sig,
+            faces: crate::naming::edge_name(part, index),
+        }
+    }
+
+    /// Index of the referenced edge in `part`, if it can still be found.
+    pub fn resolve(&self, part: &Part) -> Option<usize> {
+        // by where it comes from: between the two faces it was between
+        if let Some(([a, b], nth)) = self.faces {
+            let between = crate::naming::edges_between(part, a, b);
+            if let Some(i) = between.get(nth as usize).or(between.first()) {
+                // taken only if it still runs the way the edge ran (a straight edge along
+                // the same line direction, a ring about the same axis): faces named by an
+                // order that has changed under them (a sketch drawn again) put other faces
+                // under the names, and the edge between them runs elsewhere — then the
+                // reference is found by its shape below, never silently on that one
+                let agrees = match (self.sig, part.edges().get(*i).and_then(|e| edge_sig(e))) {
+                    (Some((_, d0)), Some((_, d))) => {
+                        let len = |d: [f64; 3]| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                        let (l0, l1) = (len(d0), len(d));
+                        let align = (d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2]) / (l0 * l1);
+                        (l0 - l1).abs() < 0.5 && align.abs() > 0.999
+                    }
+                    // a curved edge, or one made without its shape: by its faces alone
+                    _ => true,
+                };
+                if agrees {
+                    return Some(*i);
+                }
+            }
+        }
+        let edges = part.edges();
+        let Some((mid0, dir0)) = self.sig else {
+            return (self.index < edges.len()).then_some(self.index);
+        };
+        let diag = part
+            .bounds()
+            .map_or(1.0, |(lo, hi)| (hi - lo).length().max(1e-9));
+        let score = |e: &Edge| {
+            let (mid, dir) = edge_sig(e)?;
+            let len = |d: [f64; 3]| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let (l0, l1) = (len(dir0), len(dir));
+            let align = (dir[0] * dir0[0] + dir[1] * dir0[1] + dir[2] * dir0[2]) / (l0 * l1);
+            ((l0 - l1).abs() < 0.5 && align.abs() > 0.999).then(|| {
+                ((mid[0] - mid0[0]).powi(2)
+                    + (mid[1] - mid0[1]).powi(2)
+                    + (mid[2] - mid0[2]).powi(2))
+                .sqrt()
+            })
+        };
+        if let Some(d) = edges.get(self.index).and_then(|e| score(e)) {
+            if d <= 1e-6 * diag {
+                return Some(self.index);
+            }
+        }
+        edges
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| score(e).map(|d| (i, d)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+}
+
+fn edge_sig(e: &Edge) -> Option<([f64; 3], [f64; 3])> {
+    if let Curve::Circle { frame, .. } = &e.curve {
+        // a full ring is identified by a point on it and its axis
+        // direction of length 2 marks a ring (lines carry a unit direction)
+        let (p, a) = (e.start, frame.z * 2.0);
+        return Some(([p.x, p.y, p.z], [a.x, a.y, a.z]));
+    }
+    if !matches!(e.curve, Curve::Line { .. }) {
+        return None;
+    }
+    let d = e.end - e.start;
+    let l = d.length();
+    if l < 1e-12 {
+        return None;
+    }
+    let (m, d) = ((e.start + e.end) * 0.5, d * (1.0 / l));
+    Some(([m.x, m.y, m.z], [d.x, d.y, d.z]))
+}
+
+/// Round a corner where three planar faces meet at `vertex` (any angles; all three edges convex
+/// or all concave): the three
+/// edges get a fillet of radius `size` and the corner a spherical blend.
+///
+/// The rolling ball touches all three faces; its centre `c` lies on the axis of every edge
+/// fillet. The blend is cut first (the corner wedge up to the planes through `c` normal to the
+/// edges, minus the ball), then the three edge prisms, which overlap the removed corner so that
+/// no coplanar contact arises.
+pub fn fillet_corner(part: &Part, vertex: Vec3, size: f64) -> Result<Part, FilletError> {
+    use crate::primitives::sphere_part;
+    use crate::xform::Xform;
+    if size <= 0.0 || !size.is_finite() {
+        return Err(FilletError::BadSize);
+    }
+    let diag = part
+        .bounds()
+        .map_or(1.0, |(lo, hi)| (hi - lo).length().max(1e-9));
+    let tol = 1e-7 * diag;
+    let edges = part.edges();
+    let mut incident: Vec<(usize, Vec3, f64)> = Vec::new();
+    for (i, e) in edges.iter().enumerate() {
+        if !matches!(e.curve, Curve::Line { .. }) {
+            continue;
+        }
+        let other = if (e.start - vertex).length() < tol {
+            e.end
+        } else if (e.end - vertex).length() < tol {
+            e.start
+        } else {
+            continue;
+        };
+        let d = other - vertex;
+        incident.push((i, d * (1.0 / d.length()), d.length()));
+    }
+    if incident.len() != 3 {
+        return Err(FilletError::NotACorner);
+    }
+    // the three planar faces around the vertex and their outward normals
+    let mut face_ids: Vec<usize> = Vec::new();
+    for (i, _, _) in &incident {
+        for (f, _) in faces_of(part, &edges[*i]) {
+            if !face_ids.contains(&f) {
+                face_ids.push(f);
+            }
+        }
+    }
+    if face_ids.len() != 3 {
+        return Err(FilletError::NotACorner);
+    }
+    let mut normals = Vec::new();
+    for f in &face_ids {
+        match &part.faces[*f].surface {
+            Surface::Plane(fr) => {
+                normals.push(fr.z * if part.faces[*f].same_sense { 1.0 } else { -1.0 })
+            }
+            _ => return Err(FilletError::NotACorner),
+        }
+    }
+    // ball centre: distance `size` inside every face plane, (c - V)·n_i = -size
+    let det3 = |a: Vec3, b: Vec3, c: Vec3| a.dot(b.cross(c));
+    let det = det3(normals[0], normals[1], normals[2]);
+    if det.abs() < 1e-9 {
+        return Err(FilletError::NotACorner);
+    }
+    // solve N x = (-s, -s, -s) with the reciprocal basis of the normals
+    let reciprocal = [
+        normals[1].cross(normals[2]) * (1.0 / det),
+        normals[2].cross(normals[0]) * (1.0 / det),
+        normals[0].cross(normals[1]) * (1.0 / det),
+    ];
+    // all three edges convex (removed prisms) or all concave (added prisms)
+    let mut prisms = Vec::new();
+    let mut adds = Vec::new();
+    for (i, _, _) in &incident {
+        let cutter = edge_cutter(part, *i, size, false)?;
+        adds.push(cutter.add);
+        prisms.push(cutter.part);
+    }
+    if adds.iter().any(|a| *a != adds[0]) {
+        // mixed convex / concave corner: no single ball blends it. Round the convex edges
+        // first; each leaves a rounded foot where it meets the concave faces, and the concave
+        // edges together with those new foot arcs form one tangent chain around the vertex,
+        // which is then rounded edge by edge with the same radius (a cylinder along the
+        // lines, a torus around the arcs), so the blend closes without gaps or fins.
+        let refs: Vec<(EdgeRef, bool)> = incident
+            .iter()
+            .zip(&adds)
+            .map(|((i, _, _), add)| (EdgeRef::of(part, *i), *add))
+            .collect();
+        let mut cur = part.clone();
+        for (r, _) in refs.iter().filter(|(_, add)| !add) {
+            let i = r.resolve(&cur).ok_or(FilletError::NotACorner)?;
+            cur = fillet_edge(&cur, i, size, false)?;
+        }
+        // the foot arcs first (they join the concave lines tangentially), then the lines
+        let near = 2.0 * size + tol;
+        let at_vertex = |p: Vec3| (p - vertex).length() < near;
+        for _ in 0..4 {
+            let arc = cur.edges().iter().enumerate().find_map(|(i, e)| {
+                (!matches!(e.curve, Curve::Line { .. })
+                    && at_vertex(e.start)
+                    && at_vertex(e.end)
+                    && matches!(edge_cutter(&cur, i, size, false), Ok(c) if c.add))
+                .then_some(i)
+            });
+            let Some(i) = arc else { break };
+            cur = fillet_edge(&cur, i, size, false)?;
+        }
+        for (r, _) in refs.iter().filter(|(_, add)| *add) {
+            let i = r.resolve(&cur).ok_or(FilletError::NotACorner)?;
+            cur = fillet_edge(&cur, i, size, false)?;
+        }
+        return Ok(cur);
+    }
+    let concave = adds[0];
+    // the rolling ball lies inside the material for a convex corner, in the empty wedge for a
+    // concave one
+    let toward = if concave { size } else { -size };
+    let c = vertex + (reciprocal[0] + reciprocal[1] + reciprocal[2]) * toward;
+    // edges must be long enough to hold the blend
+    for (_, d, len) in &incident {
+        if *len < (c - vertex).dot(*d) + 1.2 * size {
+            return Err(FilletError::BadSize);
+        }
+    }
+    // corner wedge cutter: pushed off the faces by a margin (away from the material for a
+    // removed corner, into it for an added one), inwards up to the planes through c
+    let m = 0.1 * size;
+    let mut corners: Vec<Vec3> = Vec::new();
+    // half-spaces n·p <= off, plus d·(p - c) <= 0 for each edge direction d
+    let planes: Vec<(Vec3, f64)> = normals
+        .iter()
+        .map(|n| {
+            if concave {
+                (*n * -1.0, -n.dot(vertex) + m)
+            } else {
+                (*n, n.dot(vertex) + m)
+            }
+        })
+        .chain(incident.iter().map(|(_, d, _)| (*d, d.dot(c))))
+        .collect();
+    for i in 0..6 {
+        for j in i + 1..6 {
+            for k in j + 1..6 {
+                let (a, b, cc) = (planes[i], planes[j], planes[k]);
+                let det = det3(a.0, b.0, cc.0);
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let p = (b.0.cross(cc.0) * a.1 + cc.0.cross(a.0) * b.1 + a.0.cross(b.0) * cc.1)
+                    * (1.0 / det);
+                if planes.iter().all(|(n, o)| n.dot(p) <= o + 1e-9 * diag) {
+                    corners.push(p);
+                }
+            }
+        }
+    }
+    let wedge = hull_part(&corners, "corner wedge").ok_or(FilletError::Degenerate)?;
+    let op = if concave {
+        BoolOp::Union
+    } else {
+        BoolOp::Subtract
+    };
+    // Exactly tangent contacts (ball against cylinders and faces) are fragile for solids that
+    // are not axis aligned, so retry with the ball a hair larger or smaller.
+    let mut last = FilletError::Degenerate;
+    for factor in [1.004, 1.0, 0.996, 1.012, 0.988] {
+        // turn the ball so its poles and seam do not sit on the tangent points / cut planes
+        let spin = Xform::rotation_about(Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt()), 0.37);
+        let ball = sphere_part(size * factor)
+            .transformed(&spin)
+            .transformed(&Xform::translation(c));
+        let attempt = (|| -> Result<Part, BoolError> {
+            let corner = boolean(&wedge, &ball, BoolOp::Subtract)?;
+            let mut out = boolean(part, &corner, op)?;
+            for prism in &prisms {
+                out = boolean(&out, prism, op)?;
+            }
+            Ok(out)
+        })();
+        match attempt {
+            Ok(out) => return Ok(out),
+            Err(e) => last = FilletError::Boolean(e),
+        }
+    }
+    Err(last)
+}
+
+/// A straight edge at a vertex: its index, unit direction away from the vertex and length.
+type Incident = (usize, Vec3, f64);
+
+/// The corner of `part` at `vertex` where the straight edges `incident` (index, unit direction
+/// away from the vertex, length) meet three planar faces, all convex, prepared for a ball of
+/// radius `size`: the ball's centre and the wedge to cut there (the corner up to the planes
+/// through the centre square to the edges, pushed off the faces by a margin). The ball itself
+/// is taken out of the wedge by the caller.
+fn convex_corner_wedge(
+    part: &Part,
+    vertex: Vec3,
+    incident: &[(usize, Vec3, f64)],
+    size: f64,
+) -> Result<(Vec3, Part), FilletError> {
+    let diag = diag_of(part);
+    let edges = part.edges();
+    let mut face_ids: Vec<usize> = Vec::new();
+    for (i, _, _) in incident {
+        for (f, _) in faces_of(part, &edges[*i]) {
+            if !face_ids.contains(&f) {
+                face_ids.push(f);
+            }
+        }
+    }
+    if incident.len() != 3 || face_ids.len() != 3 {
+        return Err(FilletError::NotACorner);
+    }
+    let mut normals = Vec::new();
+    for f in &face_ids {
+        match &part.faces[*f].surface {
+            Surface::Plane(fr) => {
+                normals.push(fr.z * if part.faces[*f].same_sense { 1.0 } else { -1.0 })
+            }
+            _ => return Err(FilletError::NotACorner),
+        }
+    }
+    let det3 = |a: Vec3, b: Vec3, c: Vec3| a.dot(b.cross(c));
+    let det = det3(normals[0], normals[1], normals[2]);
+    if det.abs() < 1e-9 {
+        return Err(FilletError::NotACorner);
+    }
+    let reciprocal = (normals[1].cross(normals[2])
+        + normals[2].cross(normals[0])
+        + normals[0].cross(normals[1]))
+        * (1.0 / det);
+    // the ball centre lies `size` inside every face
+    let c = vertex - reciprocal * size;
+    for (_, d, len) in incident {
+        if *len < (c - vertex).dot(*d) + 1.2 * size {
+            return Err(FilletError::BadSize);
+        }
+    }
+    let m = 0.1 * size;
+    let planes: Vec<(Vec3, f64)> = normals
+        .iter()
+        .map(|n| (*n, n.dot(vertex) + m))
+        .chain(incident.iter().map(|(_, d, _)| (*d, d.dot(c))))
+        .collect();
+    let mut corners: Vec<Vec3> = Vec::new();
+    for i in 0..6 {
+        for j in i + 1..6 {
+            for k in j + 1..6 {
+                let (a, b, cc) = (planes[i], planes[j], planes[k]);
+                let det = det3(a.0, b.0, cc.0);
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let p = (b.0.cross(cc.0) * a.1 + cc.0.cross(a.0) * b.1 + a.0.cross(b.0) * cc.1)
+                    * (1.0 / det);
+                if planes.iter().all(|(n, o)| n.dot(p) <= o + 1e-9 * diag) {
+                    corners.push(p);
+                }
+            }
+        }
+    }
+    let wedge = hull_part(&corners, "corner wedge").ok_or(FilletError::Degenerate)?;
+    Ok((c, wedge))
+}
+
+/// Round the edges `edges` of `part` (indices into [`Part::edges`]) with radius `size` as one
+/// feature. Where three of them meet at a corner of three planes, all convex, the corner is the
+/// rolling ball's sphere (as [`fillet_corner`] makes it), not rounds crossing each other: the
+/// corners and their edges are cut with cutters made on `part` as it is (a box with every edge
+/// rounded is the inner box grown by a ball). The other edges are then rounded one after
+/// another, each with the edges running on smoothly from it ([`crate::fillet_ref_chain`]).
+pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    use crate::primitives::sphere_part;
+    use crate::xform::Xform;
+    if size <= 0.0 || !size.is_finite() {
+        return Err(FilletError::BadSize);
+    }
+    // flat B-spline faces made planes (edge indices stay): corners and rounds know planes
+    let planed = crate::circles::exact_planes(part);
+    let part = planed.as_ref().unwrap_or(part);
+    let all = part.edges();
+    let mut picked: Vec<usize> = edges.to_vec();
+    picked.sort_unstable();
+    picked.dedup();
+    if picked.iter().any(|&i| i >= all.len()) {
+        return Err(FilletError::NoSuchEdge);
+    }
+    // edges along which the faces run on smoothly (a slot's sides into its round ends, a
+    // round's own borders) have nothing to round: left out, so that picking every edge works
+    let smooth = |i: usize| {
+        let e = &all[i];
+        let faces = faces_of(part, e);
+        let [(f1, _), (f2, _)] = faces.as_slice() else {
+            return false;
+        };
+        let (ta, tb) = e.range();
+        let m = e.curve.point(0.5 * (ta + tb));
+        let normal = |f: usize| {
+            let face = &part.faces[f];
+            let (u, v) = face.surface.inverse(m, None);
+            face.surface.normal(u, v) * if face.same_sense { 1.0 } else { -1.0 }
+        };
+        normal(*f1).dot(normal(*f2)) > 1.0 - 1e-6
+    };
+    picked.retain(|&i| !smooth(i));
+    if picked.is_empty() {
+        return Ok(part.clone());
+    }
+    let tol = 1e-7 * diag_of(part);
+    // the corners where three picked straight edges meet, and nothing else does
+    let mut corners: Vec<(Vec3, Vec<Incident>)> = Vec::new();
+    for &i in &picked {
+        let e = &all[i];
+        if !matches!(e.curve, Curve::Line { .. }) {
+            continue;
+        }
+        for v in [e.start, e.end] {
+            if corners.iter().any(|(w, _)| (*w - v).length() < tol) {
+                continue;
+            }
+            let incident: Vec<(usize, Vec3, f64)> = all
+                .iter()
+                .enumerate()
+                .filter_map(|(k, f)| {
+                    let other = if (f.start - v).length() < tol {
+                        f.end
+                    } else if (f.end - v).length() < tol {
+                        f.start
+                    } else {
+                        return None;
+                    };
+                    let d = other - v;
+                    Some((k, d * (1.0 / d.length()), d.length()))
+                })
+                .collect();
+            let straight_picked = incident
+                .iter()
+                .all(|(k, _, _)| picked.contains(k) && matches!(all[*k].curve, Curve::Line { .. }));
+            if incident.len() == 3 && straight_picked {
+                corners.push((v, incident));
+            }
+        }
+    }
+    // the corner wedges and the cutters of the edges at them, all from `part`
+    let mut wedges = Vec::new();
+    let mut at_corners: Vec<usize> = Vec::new();
+    for (v, incident) in &corners {
+        let Ok((c, wedge)) = convex_corner_wedge(part, *v, incident, size) else {
+            continue;
+        };
+        let cutters: Result<Vec<Cutter>, FilletError> = incident
+            .iter()
+            .map(|(k, _, _)| edge_cutter(part, *k, size, false))
+            .collect();
+        match cutters {
+            Ok(cs) if cs.iter().all(|c| !c.add) => {
+                wedges.push((c, wedge));
+                for (k, _, _) in incident {
+                    if !at_corners.contains(k) {
+                        at_corners.push(*k);
+                    }
+                }
+            }
+            _ => continue,
+        }
+    }
+    // (each with whether it runs on smoothly into other edges in the part as given: rounds
+    // made before it leave arcs tangent to its ends, which are no chain of its own - two
+    // rounds of a face's edges meet at a corner in a mitre)
+    // (each with its tangent chain in the part as given: a chain is rounded whole once)
+    let rest: Vec<(EdgeRef, Vec<usize>, usize)> = picked
+        .iter()
+        .filter(|i| !at_corners.contains(i))
+        .map(|&i| (EdgeRef::of(part, i), chain::tangent_chain(part, i), i))
+        .collect();
+    // Edges that are no chains are cut with cutters made on the part as given, so that each
+    // reaches its edge's full length: two rounds meeting at a corner (its third edge left
+    // sharp) then meet in a mitre, the union of what each takes. Made one after another, the
+    // second edge would stop where the first round begins and leave a lip over it. Convex
+    // edges first, then concave ones; the one after another way below where this fails.
+    let lone: Vec<usize> = picked
+        .iter()
+        .copied()
+        .filter(|i| !at_corners.contains(i) && chain::tangent_chain(part, *i).len() < 2)
+        .collect();
+    let together = |from: &Part| -> Option<Part> {
+        if lone.len() < 2 {
+            return None;
+        }
+        let cutters: Vec<Cutter> = lone
+            .iter()
+            .map(|&i| edge_cutter_opts(part, i, size, None, false, 1.0).ok())
+            .collect::<Option<_>>()?;
+        let mut cur = from.clone();
+        for add in [false, true] {
+            for c in cutters.iter().filter(|c| c.add == add) {
+                let op = if add { BoolOp::Union } else { BoolOp::Subtract };
+                cur = boolean(&cur, &c.part, op).ok()?;
+            }
+        }
+        // (closed as the program draws it: where two rounds meet at a corner whose third edge
+        // stays sharp, their mitre ends in a point at the corner, which the coarse triangles
+        // of a boolean's operand fold over; the exact boolean takes the part as drawn)
+        rim_result_is_sound(&cur).then_some(cur)
+    };
+    let mut out = part.clone();
+    if !wedges.is_empty() {
+        let prisms: Vec<Part> = at_corners
+            .iter()
+            .map(|&k| edge_cutter(part, k, size, false).map(|c| c.part))
+            .collect::<Result<_, _>>()?;
+        // tangent contacts (ball against the rounds and faces) are fragile: retry with the
+        // ball a hair larger or smaller, turned so its poles and seam miss the cut planes
+        let mut last = FilletError::Degenerate;
+        let mut done = None;
+        for factor in [1.004, 1.0, 0.996, 1.012, 0.988] {
+            let spin =
+                Xform::rotation_about(Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt()), 0.37);
+            let attempt = (|| -> Result<Part, BoolError> {
+                let mut cur = part.clone();
+                for (c, wedge) in &wedges {
+                    let ball = sphere_part(size * factor)
+                        .transformed(&spin)
+                        .transformed(&Xform::translation(*c));
+                    let corner = boolean(wedge, &ball, BoolOp::Subtract)?;
+                    cur = boolean(&cur, &corner, BoolOp::Subtract)?;
+                }
+                for prism in &prisms {
+                    cur = boolean(&cur, prism, BoolOp::Subtract)?;
+                }
+                Ok(cur)
+            })();
+            match attempt {
+                Ok(p) if cut_result_is_sound(&p) => {
+                    done = Some(p);
+                    break;
+                }
+                Ok(_) => last = FilletError::Degenerate,
+                Err(e) => last = FilletError::Boolean(e),
+            }
+        }
+        out = done.ok_or(last)?;
+        out.name = part.name.clone();
+        out.color = part.color;
+    }
+    let rest: Vec<(EdgeRef, Vec<usize>, usize)> = match together(&out) {
+        Some(p) => {
+            out = p;
+            out.name = part.name.clone();
+            out.color = part.color;
+            rest.into_iter()
+                .filter(|(_, chain, _)| chain.len() > 1)
+                .collect()
+        }
+        None => rest,
+    };
+    let mut rounded: Vec<usize> = Vec::new();
+    for (k, (r, chain, orig)) in rest.iter().enumerate() {
+        // an edge of a chain rounded already
+        if rounded.contains(orig) {
+            continue;
+        }
+        let chained = chain.len() > 1;
+        rounded.extend(chain.iter().copied());
+        // an edge a chain took with it is gone: nothing left to do for it
+        let Some(i) = r.resolve(&out) else {
+            if k > 0 && r.sig.is_some() {
+                continue;
+            }
+            return Err(FilletError::NoSuchEdge);
+        };
+        out = if chained {
+            crate::fillet::chain::fillet_chain(&out, i, size, false)?
+        } else {
+            fillet_edge(&out, i, size, false)?
+        };
+    }
+    Ok(out)
+}
+
+/// Resolve `edge` in `part` and round or bevel it.
+pub fn fillet_ref(
+    part: &Part,
+    edge: &EdgeRef,
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    let index = edge.resolve(part).ok_or(FilletError::NoSuchEdge)?;
+    fillet_edge(part, index, size, chamfer)
+}
+
+/// [`fillet_ref`] with an optional end size (variable radius).
+pub fn fillet_ref_var(
+    part: &Part,
+    edge: &EdgeRef,
+    size: f64,
+    size_end: Option<f64>,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    let index = edge.resolve(part).ok_or(FilletError::NoSuchEdge)?;
+    match size_end {
+        Some(end) => fillet_edge_var(part, index, size, end, chamfer),
+        None => fillet_edge(part, index, size, chamfer),
+    }
+}
+
+/// Fillet whose radius (chamfer distance) runs linearly from `size` at the edge start to
+/// `size_end` at its end.
+pub fn fillet_edge_var(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    size_end: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    fillet_with_retries(part, edge_index, size, Some(size_end), chamfer, false)
+}
+
+/// Whether an edited part tessellates into a closed solid (checked before it replaces the
+/// operand).
+fn rim_result_is_sound(part: &Part) -> bool {
+    let (mut m, rep) = crate::tess::tessellate_part(part, &crate::tess::TessParams::for_part(part));
+    m.weld(1e-5);
+    rep.failed_faces == 0 && m.is_watertight() && m.signed_volume() > 0.0
+}
+
+/// Whether a cutter boolean's result closes up: tessellated coarse, as booleans see their
+/// operands (whether the faces meet does not hang on refining inside them).
+fn cut_result_is_sound(part: &Part) -> bool {
+    let params = crate::tess::TessParams {
+        refine: false,
+        ..crate::tess::TessParams::for_part(part)
+    };
+    let (mut m, rep) = crate::tess::tessellate_part(part, &params);
+    m.weld(1e-5);
+    rep.failed_faces == 0 && m.is_watertight() && m.signed_volume() > 0.0
+}
+
+/// Run the cutter boolean, retrying with other clearances when the first attempt degenerates
+/// (boundary that cannot be rebuilt, operand not closed, tessellation trouble). With `points`,
+/// an edge alone in its tangent chain may close in a point at an end (see
+/// [`free::pointed_edge_fillet`]); an edge of a chain rounded edge after edge must not (the
+/// ball would shrink to nothing at every vertex of the chain).
+fn fillet_with_retries(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    size_end: Option<f64>,
+    chamfer: bool,
+    points: bool,
+) -> Result<Part, FilletError> {
+    // circles written as NURBS made circles again: the exact rim edits know them
+    let circled = crate::circles::exact_circles(part);
+    let part = circled.as_ref().unwrap_or(part);
+    // circular rims are edited exactly, without a boolean
+    if size_end.is_none() && !chamfer {
+        if let Some(done) = direct_circular_fillet(part, edge_index, size) {
+            return Ok(done);
+        }
+        if let Some(done) = free::closed_rim_fillet(part, edge_index, size) {
+            if rim_result_is_sound(&done) {
+                return Ok(done);
+            }
+        }
+        if let Some(done) = free::open_edge_fillet(part, edge_index, size) {
+            if rim_result_is_sound(&done) {
+                return Ok(done);
+            }
+        }
+        if points {
+            let alone = || chain::tangent_chain(part, edge_index).len() == 1;
+            if let Some(done) = free::pointed_edge_fillet(part, edge_index, size, &alone) {
+                if rim_result_is_sound(&done) {
+                    return Ok(done);
+                }
+            }
+        }
+    }
+    // a ball too big for the faces: the cutter would carve past them
+    if size_end.is_none() && !chamfer && !free::ball_fits(part, edge_index, size) {
+        return Err(FilletError::BadSize);
+    }
+    let mut last = FilletError::Degenerate;
+    let started = std::time::Instant::now();
+    // the cutter only touches the faces, and that tangent contact can leave the boolean's
+    // result open by a sliver (on planes and cylinders too: 43 edges of NIST CTC-02): results
+    // are checked before they are taken. Against curved faces other than cylinders (a cone, a
+    // free-form face) other clearances hardly ever mend them (once in 45 edges of the
+    // Ventilator) but each costs a boolean of the whole part: there they are tried once
+    let fragile = part
+        .edges()
+        .get(edge_index)
+        .map(|e| faces_of(part, e))
+        .is_some_and(|fs| {
+            fs.iter().any(|(f, _)| {
+                !matches!(
+                    part.faces[*f].surface,
+                    Surface::Plane(_) | Surface::Cylinder { .. }
+                )
+            })
+        });
+    // a line (or an arc) between faces that keep one section along it, ending on planes: the
+    // B-Rep edited directly, first - no boolean, so no tangent contact for one to trip on
+    if size_end.is_none() && std::env::var_os("NURBIX_DIRECT_LAST").is_none() {
+        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer) {
+            return Ok(done);
+        }
+    }
+    // between faces other than planes and cylinders: the round built on the faces themselves
+    // first (no boolean, whose cut the round's tangent contact makes fragile)
+    // and along an arc or a curve between any faces: the cutter's run-on past the edge's
+    // ends leaves a curved face slowly, which the boolean finds no lying edge for
+    let curved = part
+        .edges()
+        .get(edge_index)
+        .is_some_and(|e| !matches!(e.curve, Curve::Line { .. }));
+    if (fragile || curved) && size_end.is_none() && !chamfer {
+        // (an edge rounded alone closes its round at smooth ends; a chain's link runs on)
+        if let Some(done) = direct_free::free_direct(part, edge_index, size, points) {
+            return Ok(done);
+        }
+    }
+    let factors: &[f64] = if fragile {
+        &[1.0]
+    } else {
+        &[1.0, 0.4, 2.0, 0.15, 3.5]
+    };
+    for &factor in factors {
+        // a failing boolean on a heavy part is slow: do not multiply the wait
+        if started.elapsed().as_secs_f64() > 2.5 {
+            break;
+        }
+        let cutter = edge_cutter_opts(part, edge_index, size, size_end, chamfer, factor)?;
+        let op = if cutter.add {
+            BoolOp::Union
+        } else {
+            BoolOp::Subtract
+        };
+        match boolean(part, &cutter.part, op) {
+            // closed as the next boolean will see it, and as it is shown: a cutter whose legs
+            // pass close to a face (a small hole in a large part) can leave faces lying on each
+            // other that only the finer mesh shows (a messy cut on the corpus; and cuts where
+            // two faces of the part met in a fin of the coarse mesh, NIST FTC-09 and CTC-05)
+            Ok(mut out) if cut_result_is_sound(&out) && rim_result_is_sound(&out) => {
+                // where the edge ends on an earlier round, carried on to meet it in a mitre
+                if size_end.is_none() {
+                    for (prism, add) in direct_free::mitre_prisms(part, edge_index, size) {
+                        let op = if add { BoolOp::Union } else { BoolOp::Subtract };
+                        if let Ok(next) = boolean(&out, &prism, op) {
+                            if rim_result_is_sound(&next) {
+                                out = next;
+                            }
+                        }
+                    }
+                }
+                out.name = part.name.clone();
+                out.color = part.color;
+                return Ok(out);
+            }
+            Ok(_) => last = FilletError::Degenerate,
+            Err(e) => last = FilletError::Boolean(e),
+        }
+    }
+    // a line (or an arc) between faces that keep one section along it, ending on planes: the
+    // B-Rep edited directly where the boolean could not rebuild the result (the round meets the
+    // faces tangentially, which can leave its mesh open by a sliver)
+    if size_end.is_none() {
+        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer) {
+            return Ok(done);
+        }
+    }
+    Err(last)
+}
+
+/// Round or bevel `edge_index` of `part` (index into [`Part::edges`]).
+pub fn fillet_edge(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    fillet_with_retries(part, edge_index, size, None, chamfer, true)
+}
+
+/// [`fillet_edge`] for an edge of a tangent chain rounded edge after edge: its ends stay
+/// flush with the next edge's.
+pub(crate) fn fillet_chain_link(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    fillet_with_retries(part, edge_index, size, None, chamfer, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::box_part;
+    use crate::tess::{tessellate_part, TessParams};
+    use crate::xform::Xform;
+    use std::f64::consts::PI;
+
+    /// Fine tessellation: volume differences of a few percent of a fillet need a tight mesh.
+    pub(super) fn fine(p: &Part) -> TessParams {
+        TessParams {
+            deflection: TessParams::for_part(p).deflection * 0.05,
+            max_angle: 0.03,
+            refine: true,
+        }
+    }
+
+    fn volume(p: &Part) -> f64 {
+        let (mut m, rep) = tessellate_part(p, &super::tests::fine(p));
+        assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+        let v = m.signed_volume();
+        m.weld(1e-6);
+        assert!(m.is_watertight());
+        v
+    }
+
+    /// Index of the straight edge whose end points are (approximately) `a` and `b`.
+    fn find_edge(p: &Part, a: Vec3, b: Vec3) -> usize {
+        p.edges()
+            .iter()
+            .position(|e| {
+                let near = |x: Vec3, y: Vec3| (x - y).length() < 1e-6;
+                (near(e.start, a) && near(e.end, b)) || (near(e.start, b) && near(e.end, a))
+            })
+            .expect("edge present")
+    }
+
+    #[test]
+    fn convex_fillet_and_chamfer_remove_the_exact_corner_volume() {
+        let b = box_part(10.0, 10.0, 10.0);
+        let e = find_edge(&b, Vec3::new(0.0, 0.0, 10.0), Vec3::new(10.0, 0.0, 10.0));
+        let r = 2.0;
+        let rounded = fillet_edge(&b, e, r, false).unwrap();
+        let exact = 1000.0 - (1.0 - PI / 4.0) * r * r * 10.0;
+        assert!(
+            (volume(&rounded) - exact).abs() / exact < 3e-3,
+            "{} vs {exact}",
+            volume(&rounded)
+        );
+        assert!(rounded
+            .faces
+            .iter()
+            .any(|f| matches!(f.surface, Surface::Cylinder { .. })));
+        assert_eq!(rounded.faces.len(), 7);
+        let bevelled = fillet_edge(&b, e, r, true).unwrap();
+        assert!((volume(&bevelled) - 980.0).abs() < 1e-6);
+        assert_eq!(bevelled.faces.len(), 7);
+    }
+
+    #[test]
+    fn concave_edges_gain_material_and_bad_requests_fail() {
+        // L-shaped solid: a slab and a wall along y
+        let slab = box_part(10.0, 10.0, 5.0);
+        let wall = box_part(5.0, 10.0, 10.0);
+        let l = crate::boolean(&slab, &wall, BoolOp::Union).unwrap();
+        let inner = find_edge(&l, Vec3::new(5.0, 0.0, 5.0), Vec3::new(5.0, 10.0, 5.0));
+        let before = volume(&l);
+        let filled = fillet_edge(&l, inner, 1.5, false).unwrap();
+        let gain = (1.0 - PI / 4.0) * 1.5 * 1.5 * 10.0;
+        assert!(
+            (volume(&filled) - before - gain).abs() < 0.1,
+            "{} → {}",
+            before,
+            volume(&filled)
+        );
+        // cylinders have no straight planar-planar edges, indices past the end do not exist
+        let b = box_part(2.0, 2.0, 2.0);
+        assert_eq!(
+            fillet_edge(&b, 99, 0.2, false).unwrap_err(),
+            FilletError::NoSuchEdge
+        );
+        assert_eq!(
+            fillet_edge(&b, 0, -1.0, false).unwrap_err(),
+            FilletError::BadSize
+        );
+        let moved = b.transformed(&Xform::translation(Vec3::new(1.0, 2.0, 3.0)));
+        assert!(fillet_edge(&moved, 0, 0.3, false).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod chained {
+    use super::*;
+    use crate::primitives::{box_part, cylinder_part, cylinder_part_in};
+    use crate::tess::{tessellate_part, TessParams};
+    use std::f64::consts::PI;
+
+    fn edge_where(p: &Part, f: impl Fn(Vec3) -> bool) -> usize {
+        p.edges()
+            .iter()
+            .position(|e| f(e.start) && f(e.end))
+            .expect("edge")
+    }
+
+    #[test]
+    fn the_rolling_ball_cutter_rounds_a_straight_box_edge() {
+        let b = box_part(10.0, 10.0, 10.0);
+        let edges = b.edges();
+        let e = edges
+            .iter()
+            .position(|e| {
+                (e.start.z - 10.0).abs() < 1e-9
+                    && (e.end.z - 10.0).abs() < 1e-9
+                    && e.start.y.abs() < 1e-9
+                    && e.end.y.abs() < 1e-9
+            })
+            .unwrap();
+        let c = free::free_cutter(&b, &edges[e], 1.0, 1.0).unwrap();
+        let out = boolean(&b, &c.part, BoolOp::Subtract).unwrap();
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        m.weld(1e-6);
+        assert_eq!(rep.failed_faces, 0);
+        assert!(m.is_watertight());
+        // quarter-round spandrel: (1 - pi/4) r^2 over the 10-long edge
+        let want = 10.0 * (1.0 - std::f64::consts::PI / 4.0);
+        assert!((1000.0 - m.signed_volume() - want).abs() < 0.03 * want);
+    }
+
+    #[test]
+    fn a_cutter_ends_past_every_point_of_its_end_sections() {
+        // a foot on a curved face lies off the plane of its section: the overhanging end is
+        // flattened past it, never back onto the station
+        let (from, t) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let station = vec![
+            vec![Vec3::new(-0.1, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)],
+            vec![Vec3::new(0.05, -1.0, 0.0)],
+        ];
+        // a point 0.1 behind the station falls back onto it on the plane 0.1 out; lifted, the
+        // plane lies 0.1 past it
+        let first = free::end_section(&station, from, t, -0.1, false);
+        assert!(first.iter().flatten().all(|p| (p.x + 0.1).abs() < 1e-12));
+        let first = free::end_section(&station, from, t, -0.1, true);
+        assert!(first.iter().flatten().all(|p| (p.x + 0.2).abs() < 1e-12));
+        let last = free::end_section(&station, from, t, 0.1, true);
+        assert!(last.iter().flatten().all(|p| (p.x - 0.15).abs() < 1e-12));
+        // a section in its plane is only slid, lifted or not
+        let flat = vec![vec![Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)]];
+        let end = free::end_section(&flat, from, t, -0.1, true);
+        assert!(end.iter().flatten().all(|p| (p.x + 0.1).abs() < 1e-12));
+    }
+
+    #[test]
+    fn a_half_pipe_rim_is_rounded_directly_between_its_end_planes() {
+        use crate::profile::{extrude, Loop2, Profile, Seg2};
+        let profile = Profile {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Arc {
+                        center: [0.0, 0.0],
+                        r: 5.0,
+                        a0: 0.0,
+                        a1: PI,
+                    },
+                    Seg2::Line {
+                        a: [-5.0, 0.0],
+                        b: [5.0, 0.0],
+                    },
+                ],
+            },
+            holes: vec![],
+        };
+        let d = extrude(&profile, &Frame::world(), 10.0).unwrap();
+        let edges = d.edges();
+        let rim = edges
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Circle { .. })
+                    && (e.start.z - 10.0).abs() < 1e-9
+                    && (e.end.z - 10.0).abs() < 1e-9
+            })
+            .unwrap();
+        let out = fillet_edge(&d, rim, 1.0, false).unwrap();
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        let (m0, _) = tessellate_part(&d, &super::tests::fine(&d));
+        let removed = m0.signed_volume() - m.signed_volume();
+        m.weld(1e-6);
+        assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+        assert!(m.is_watertight());
+        let x = (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+        let want = PI * (5.0 - x) * (1.0 - PI / 4.0);
+        assert!((removed - want).abs() < 0.03 * want, "{removed} vs {want}");
+    }
+
+    #[test]
+    fn a_concave_half_ring_rim_is_filled_directly() {
+        use crate::profile::{extrude, Loop2, Profile, Seg2};
+        let profile = Profile {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Arc {
+                        center: [0.0, 0.0],
+                        r: 8.0,
+                        a0: 0.0,
+                        a1: PI,
+                    },
+                    Seg2::Line {
+                        a: [-8.0, 0.0],
+                        b: [-5.0, 0.0],
+                    },
+                    Seg2::Arc {
+                        center: [0.0, 0.0],
+                        r: 5.0,
+                        a0: PI,
+                        a1: 0.0,
+                    },
+                    Seg2::Line {
+                        a: [5.0, 0.0],
+                        b: [8.0, 0.0],
+                    },
+                ],
+            },
+            holes: vec![],
+        };
+        let d = extrude(&profile, &Frame::world(), 10.0).unwrap();
+        let edges = d.edges();
+        let rim = edges
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Circle { radius, .. } if (radius - 5.0).abs() < 1e-9)
+                    && (e.start.z - 10.0).abs() < 1e-9
+                    && (e.end.z - 10.0).abs() < 1e-9
+            })
+            .unwrap();
+        let out = fillet_edge(&d, rim, 1.0, false).unwrap();
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        let (m0, _) = tessellate_part(&d, &super::tests::fine(&d));
+        let removed = m0.signed_volume() - m.signed_volume();
+        m.weld(1e-6);
+        assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+        assert!(m.is_watertight());
+        assert!(removed > 0.0 && removed < 20.0, "{removed}");
+    }
+
+    #[test]
+    fn an_elliptical_hole_rim_is_rounded() {
+        use crate::boolean::boolean;
+        use crate::primitives::cylinder_part_in;
+        use nurbix_mesh::csg::BoolOp;
+        let b = box_part(40.0, 40.0, 20.0);
+        let t: f64 = 0.5;
+        let axis = Vec3::new(t.sin(), 0.0, t.cos());
+        let origin = Vec3::new(20.0 - 12.0 * t.sin(), 20.0, 20.0 - 12.0 * t.cos());
+        let tool = cylinder_part_in(
+            Frame::new(origin, axis, Vec3::new(0.0, 1.0, 0.0)),
+            4.0,
+            40.0,
+        );
+        let d = boolean(&b, &tool, BoolOp::Subtract).unwrap();
+        let rim = d
+            .edges()
+            .iter()
+            .position(|e| {
+                !matches!(e.curve, Curve::Line { .. })
+                    && (e.start.z - 20.0).abs() < 1e-6
+                    && (e.end.z - 20.0).abs() < 1e-6
+            })
+            .expect("rim");
+        let out = fillet_edge(&d, rim, 0.8, false).unwrap();
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        let (m0, _) = tessellate_part(&d, &super::tests::fine(&d));
+        let removed = m0.signed_volume() - m.signed_volume();
+        m.weld(1e-5);
+        assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+        assert!(m.is_watertight());
+        assert!(removed > 0.5 && removed < 30.0, "{removed}");
+    }
+
+    #[test]
+    fn a_curved_edge_of_a_twisted_sweep_is_rounded() {
+        use crate::profile::{Loop2, Profile, Seg2};
+        use crate::sweep::sweep_local_twisted;
+        let c = [[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]];
+        let profile = Profile {
+            outer: Loop2 {
+                segs: (0..4)
+                    .map(|i| Seg2::Line {
+                        a: c[i],
+                        b: c[(i + 1) % 4],
+                    })
+                    .collect(),
+            },
+            holes: vec![],
+        };
+        let path = [Seg2::Line {
+            a: [0.0, 0.0],
+            b: [20.0, 0.0],
+        }];
+        let body = sweep_local_twisted(&path, &profile, 0.6, 0.8).unwrap();
+        let edges = body.edges();
+        let rim = edges
+            .iter()
+            .position(|e| {
+                !matches!(e.curve, Curve::Line { .. }) && (e.end - e.start).length() > 10.0
+            })
+            .expect("a curved edge");
+        let direct = free::open_edge_fillet(&body, rim, 0.4).expect("direct edit");
+        assert!(rim_result_is_sound(&direct));
+        let out = fillet_edge(&body, rim, 0.4, false).expect("fillet");
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        let (m0, _) = tessellate_part(&body, &super::tests::fine(&body));
+        let removed = m0.signed_volume() - m.signed_volume();
+        m.weld(1e-4);
+        assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+        assert!(m.is_watertight());
+        assert!(removed > 0.0 && removed < 10.0, "{removed}");
+    }
+
+    #[test]
+    fn successive_edge_operations_stay_closed_solids() {
+        let b = box_part(40.0, 30.0, 20.0);
+        let e1 = edge_where(&b, |v| v.y.abs() < 1e-6 && (v.z - 20.0).abs() < 1e-6);
+        let p1 = fillet_edge(&b, e1, 4.0, false).unwrap();
+        let e2 = edge_where(&p1, |v| {
+            (v.x - 40.0).abs() < 1e-6 && (v.z - 20.0).abs() < 1e-6
+        });
+        let p2 = fillet_edge(&p1, e2, 4.0, false).unwrap();
+        let e3 = edge_where(&p2, |v| v.x.abs() < 1e-6 && v.y.abs() < 1e-6);
+        let p3 = fillet_edge(&p2, e3, 3.0, true).unwrap();
+        for p in [&p1, &p2, &p3] {
+            let (mut m, rep) = tessellate_part(p, &TessParams::for_part(p));
+            assert_eq!(rep.failed_faces, 0);
+            m.weld(1e-6);
+            assert!(m.is_watertight());
+        }
+        // each operation only ever removes material
+        let vol = |p: &Part| {
+            tessellate_part(p, &TessParams::for_part(p))
+                .0
+                .signed_volume()
+        };
+        assert!(vol(&p1) < 24000.0 && vol(&p2) < vol(&p1) && vol(&p3) < vol(&p2));
+    }
+
+    #[test]
+    fn edge_refs_follow_their_edge_through_edits() {
+        let small = box_part(10.0, 10.0, 10.0);
+        let top = small
+            .edges()
+            .iter()
+            .position(|e| {
+                (e.start - Vec3::new(0.0, 0.0, 10.0)).length() < 1e-9
+                    && (e.end - Vec3::new(10.0, 0.0, 10.0)).length() < 1e-9
+            })
+            .unwrap();
+        let r = EdgeRef::of(&small, top);
+        assert_eq!(r.resolve(&small), Some(top));
+        // a stale index is corrected by the signature, even after the box grows
+        let big = box_part(14.0, 10.0, 12.0);
+        let stale = EdgeRef {
+            index: (top + 3) % 12,
+            ..r
+        };
+        let found = stale.resolve(&big).unwrap();
+        let e = &big.edges()[found];
+        assert!((e.start.z - 12.0).abs() < 1e-9 && (e.end.z - 12.0).abs() < 1e-9);
+        assert!((e.start.y).abs() < 1e-9 && (e.end.y).abs() < 1e-9);
+        // and the fillet still lands on that edge
+        let rounded = fillet_ref(&big, &stale, 1.0, false).unwrap();
+        let removed = big_volume(&big) - big_volume(&rounded);
+        assert!(
+            (removed - (1.0 - std::f64::consts::PI / 4.0) * 14.0).abs() < 0.1,
+            "{removed}"
+        );
+        assert_eq!(EdgeRef::index(99).resolve(&big), None);
+    }
+
+    fn big_volume(p: &Part) -> f64 {
+        use crate::tess::tessellate_part;
+        tessellate_part(p, &super::tests::fine(p)).0.signed_volume()
+    }
+
+    fn circle_edge_at(p: &Part, z: f64) -> usize {
+        p.edges()
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Circle { .. })
+                    && (e.start.z - z).abs() < 1e-9
+                    && (e.end - e.start).length() < 1e-9
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_rim_round_that_runs_off_its_face_between_corners_is_not_edited_directly() {
+        use crate::profile::{extrude, Profile};
+        // a hexagonal plate (corners at 10, flats at 8.66) with a hole of radius 7.5: rounded
+        // with 1.3, the round would touch the top out at 8.8, past the flats though short of
+        // the corners. The direct edit judged the face by its corners alone and trimmed it by
+        // a circle crossing its edges; the round is left to the cutter instead
+        let plate = Profile::polygon(6, 10.0).with_circular_hole([0.0, 0.0], 7.5);
+        let part = extrude(&plate, &Frame::world(), 3.0).unwrap();
+        let rim = part
+            .edges()
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Circle { radius, .. } if (radius - 7.5).abs() < 1e-9)
+                    && (e.start.z - 3.0).abs() < 1e-9
+            })
+            .expect("rim");
+        let round = |size: f64| {
+            let out = fillet_edge(&part, rim, size, false).unwrap();
+            let (mut m, rep) = tessellate_part(&out, &TessParams::for_part(&out));
+            assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+            m.weld(1e-6);
+            assert!(m.is_watertight(), "r {size}: open");
+            out
+        };
+        // within the flats: one torus face, edited directly
+        let inside = round(1.0);
+        assert_eq!(inside.faces.len(), part.faces.len() + 1);
+        assert!(inside
+            .faces
+            .iter()
+            .any(|f| matches!(f.surface, Surface::Torus { .. })));
+        // past them: closed all the same
+        round(1.3);
+    }
+
+    #[test]
+    fn the_ceiling_rim_of_a_blind_bore_gains_its_round() {
+        use crate::xform::Xform;
+        use std::f64::consts::PI;
+        // a block with a blind bore (radius 5) from below, its ceiling a disc bounded by the
+        // rim alone: every boundary point of the disc is on the rim, so which way the disc runs
+        // from it cannot be read from the boundary (it was read from rounding noise and the
+        // round was built on the far side of the corner, adding 125 of material, not 6.4)
+        let block = box_part(20.0, 20.0, 8.0)
+            .transformed(&Xform::translation(Vec3::new(-10.0, -10.0, 0.0)));
+        let bore =
+            cylinder_part(5.0, 5.0).transformed(&Xform::translation(Vec3::new(0.0, 0.0, -1.0)));
+        let part = boolean(&block, &bore, BoolOp::Subtract).unwrap();
+        let rim = circle_edge_at(&part, 4.0);
+        let before = big_volume(&part);
+        for r in [1.0, 0.5] {
+            let out = fillet_edge(&part, rim, r, false).unwrap();
+            assert!(out
+                .faces
+                .iter()
+                .any(|f| matches!(f.surface, Surface::Torus { major, .. } if (major - (5.0 - r)).abs() < 1e-9)));
+            // the corner left by a quarter disc of radius r, turned about the axis (Pappus)
+            let spandrel = (1.0 - PI / 4.0) * r * r;
+            let reach = r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+            let want = 2.0 * PI * (5.0 - reach) * spandrel;
+            let gained = big_volume(&out) - before;
+            assert!(
+                (gained - want).abs() < 0.01 * want,
+                "r {r}: {gained} vs {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rim_bounding_a_disc_alone_is_judged_by_the_disc_itself() {
+        use crate::xform::Xform;
+        // the side of the rim the disc runs to is not read from the disc's boundary (the rim
+        // itself, every point of which is the edge's own to rounding): in either order of the
+        // two faces, the ceiling rim of a blind bore is concave and the top rim of a cylinder
+        // convex
+        let block = box_part(20.0, 20.0, 8.0)
+            .transformed(&Xform::translation(Vec3::new(-10.0, -10.0, 0.0)));
+        let bore =
+            cylinder_part(5.0, 5.0).transformed(&Xform::translation(Vec3::new(0.0, 0.0, -1.0)));
+        let blind = boolean(&block, &bore, BoolOp::Subtract).unwrap();
+        let post = cylinder_part(3.0, 6.0);
+        for (part, z, convex) in [(&blind, 4.0, false), (&post, 6.0, true)] {
+            let edges = part.edges();
+            let edge = &edges[circle_edge_at(part, z)];
+            let Curve::Circle { frame, radius } = &edge.curve else {
+                panic!("rim");
+            };
+            let uses = faces_of(part, edge);
+            let (a, b) = (uses[0].0, uses[1].0);
+            for faces in [[a, b], [b, a]] {
+                let sec = circular_section(part, edge, frame, *radius, faces).unwrap();
+                assert_eq!(sec.convex, convex, "z {z}, faces {faces:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rounding_and_chamfering_the_rim_of_a_cylinder() {
+        use std::f64::consts::PI;
+        let (r, h, t) = (3.0, 5.0, 0.5);
+        let cyl = cylinder_part(r, h);
+        let v0 = big_volume(&cyl);
+        let top = circle_edge_at(&cyl, h);
+        let rounded = fillet_edge(&cyl, top, t, false).unwrap();
+        let removed = v0 - big_volume(&rounded);
+        // 2π ∫∫ r dA over the square minus a quarter disc
+        let want = 2.0
+            * PI
+            * ((r - t / 2.0) * t * t - (r - (t - 4.0 * t / (3.0 * PI))) * PI * t * t / 4.0);
+        assert!((removed - want).abs() < 0.12, "{removed} vs {want}");
+        let bevel = fillet_edge(&cyl, top, t, true).unwrap();
+        let removed = v0 - big_volume(&bevel);
+        let want = 2.0 * PI * (r - t / 3.0) * t * t / 2.0;
+        assert!((removed - want).abs() < 0.12, "{removed} vs {want}");
+        // the bottom rim works too (plane normal points the other way)
+        let bottom = fillet_edge(&cyl, circle_edge_at(&cyl, 0.0), t, false).unwrap();
+        assert!((big_volume(&bottom) - big_volume(&rounded)).abs() < 0.15);
+    }
+
+    #[test]
+    fn rounding_the_mouth_and_the_floor_corner_of_a_cup() {
+        use crate::profile::{revolve, Loop2, Profile, ProfileAxis, Seg2};
+        use std::f64::consts::{PI, TAU};
+        // cup: outer radius 3, height 5, bore radius 2 down to a floor 1 thick
+        let pts = [
+            [0.0, 0.0],
+            [3.0, 0.0],
+            [3.0, 5.0],
+            [2.0, 5.0],
+            [2.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let segs = (0..6)
+            .map(|i| Seg2::Line {
+                a: pts[i],
+                b: pts[(i + 1) % 6],
+            })
+            .collect();
+        let profile = Profile {
+            outer: Loop2 { segs },
+            holes: vec![],
+        };
+        let cup = revolve(&profile, &Frame::world(), ProfileAxis::Y, TAU).unwrap();
+        let v0 = big_volume(&cup);
+        let t = 0.4;
+        let ring = |radius: f64, z: f64| {
+            cup.edges()
+                .iter()
+                .position(|e| {
+                    matches!(e.curve, Curve::Circle { .. })
+                        && ((e.start.x.hypot(e.start.z)) - radius).abs() < 1e-9
+                        && (e.start.y - z).abs() < 1e-9
+                })
+                .unwrap()
+        };
+        let corner = |mean_r: f64, quarter_r: f64| {
+            2.0 * PI * (mean_r * t * t - quarter_r * PI * t * t / 4.0)
+        };
+        // convex mouth: material lies outside the bore, r = 2 + ρ
+        let mouth = fillet_edge(&cup, ring(2.0, 5.0), t, false).unwrap();
+        let removed = v0 - big_volume(&mouth);
+        let want = corner(2.0 + t / 2.0, 2.0 + t - 4.0 * t / (3.0 * PI));
+        assert!((removed - want).abs() < 0.1, "mouth: {removed} vs {want}");
+        // concave floor corner: fillet material sits inside the bore, r = 2 − ρ
+        let floor = fillet_edge(&cup, ring(2.0, 1.0), t, false).unwrap();
+        let added = big_volume(&floor) - v0;
+        let want = corner(2.0 - t / 2.0, 2.0 - (t - 4.0 * t / (3.0 * PI)));
+        assert!((added - want).abs() < 0.1, "floor: {added} vs {want}");
+    }
+
+    #[test]
+    fn hole_rims_from_a_boolean_are_exact_circles_that_can_be_rounded() {
+        use std::f64::consts::PI;
+        let plate = box_part(20.0, 20.0, 4.0);
+        let bore = cylinder_part_in(
+            Frame::new(
+                Vec3::new(10.0, 10.0, -1.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+            2.0,
+            6.0,
+        );
+        let holed = crate::boolean::boolean(&plate, &bore, BoolOp::Subtract).unwrap();
+        let rings: Vec<_> = holed
+            .edges()
+            .into_iter()
+            .filter(|e| matches!(e.curve, Curve::Circle { .. }))
+            .collect();
+        assert_eq!(rings.len(), 2, "top and bottom rim become exact circles");
+        for e in &rings {
+            let Curve::Circle { frame, radius } = &e.curve else {
+                unreachable!()
+            };
+            assert!((radius - 2.0).abs() < 1e-9);
+            assert!((frame.o.x - 10.0).abs() < 1e-9 && (frame.o.y - 10.0).abs() < 1e-9);
+        }
+        let v0 = big_volume(&holed);
+        let t = 0.4;
+        let mouth = holed
+            .edges()
+            .iter()
+            .position(|e| matches!(e.curve, Curve::Circle { .. }) && (e.start.z - 4.0).abs() < 1e-6)
+            .unwrap();
+        let rounded = fillet_edge(&holed, mouth, t, false).unwrap();
+        let removed = v0 - big_volume(&rounded);
+        // material is outside the bore: r = 2 + ρ
+        let want = 2.0
+            * PI
+            * ((2.0 + t / 2.0) * t * t - (2.0 + (t - 4.0 * t / (3.0 * PI))) * PI * t * t / 4.0);
+        assert!((removed - want).abs() < 0.1, "{removed} vs {want}");
+    }
+
+    #[test]
+    fn rounding_a_box_corner_blends_three_edges_with_a_sphere() {
+        use std::f64::consts::PI;
+        let (l, r) = (10.0, 2.0);
+        let cube = box_part(l, l, l);
+        let corner = Vec3::new(l, l, l);
+        let before = big_volume(&cube);
+        let rounded = fillet_corner(&cube, corner, r).unwrap();
+        let removed = before - big_volume(&rounded);
+        let want = 3.0 * (1.0 - PI / 4.0) * r * r * (l - r) + r * r * r * (1.0 - PI / 6.0);
+        assert!((removed - want).abs() / want < 0.03, "{removed} vs {want}");
+        assert!(rounded
+            .faces
+            .iter()
+            .any(|f| matches!(f.surface, Surface::Sphere { .. })));
+        // closed solid, no tessellation failures
+        let (mut m, rep) = tessellate_part(&rounded, &super::tests::fine(&rounded));
+        assert_eq!(rep.failed_faces, 0);
+        // booleans merge vertices up to 5e-7 of the diagonal, so weld at that scale; a few
+        // hairline cracks remain where three faces meet at the sphere seam
+        m.weld(1e-4);
+        let mut uses: std::collections::HashMap<(u32, u32), i32> = Default::default();
+        for t in &m.triangles {
+            for k in 0..3 {
+                *uses.entry((t[k], t[(k + 1) % 3])).or_default() += 1;
+            }
+        }
+        let open = uses
+            .iter()
+            .filter(|(&(a, b), &c)| c != 1 || uses.get(&(b, a)) != Some(&1))
+            .count();
+        assert!(
+            open * 500 < uses.len(),
+            "{open} open of {} edges",
+            uses.len()
+        );
+        // a vertex of the rounded solid is no longer a three-edge corner
+        assert!(matches!(
+            fillet_corner(&cube, Vec3::new(3.0, 3.0, 3.0), r),
+            Err(FilletError::NotACorner)
+        ));
+        assert!(matches!(
+            fillet_corner(&cube, corner, 20.0),
+            Err(FilletError::BadSize)
+        ));
+    }
+
+    #[test]
+    fn rotated_boxes_round_like_axis_aligned_ones() {
+        use std::f64::consts::PI;
+        let (l, r) = (10.0, 2.0);
+        let spin =
+            crate::Xform::rotation_about(Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt()), 0.7)
+                .then(&crate::Xform::translation(Vec3::new(3.0, -2.0, 5.0)));
+        let cube = box_part(l, l, l).transformed(&spin);
+        let before = big_volume(&cube);
+        // one edge
+        let edge = cube
+            .edges()
+            .iter()
+            .position(|e| {
+                (e.start - spin.point(Vec3::new(0.0, l, l))).length() < 1e-9
+                    && (e.end - spin.point(Vec3::new(l, l, l))).length() < 1e-9
+            })
+            .unwrap();
+        let rounded = fillet_edge(&cube, edge, r, false).unwrap();
+        let want = (1.0 - PI / 4.0) * r * r * l;
+        assert!((before - big_volume(&rounded) - want).abs() < 0.1);
+        // one corner
+        let corner = fillet_corner(&cube, spin.point(Vec3::new(l, l, l)), r).unwrap();
+        let want = 3.0 * (1.0 - PI / 4.0) * r * r * (l - r) + r * r * r * (1.0 - PI / 6.0);
+        let removed = before - big_volume(&corner);
+        assert!((removed - want).abs() / want < 0.03, "{removed} vs {want}");
+    }
+
+    #[test]
+    fn concave_fillets_work_on_rotated_solids() {
+        use std::f64::consts::PI;
+        let slab = box_part(10.0, 10.0, 5.0);
+        let wall = box_part(5.0, 10.0, 10.0);
+        let l = crate::boolean(&slab, &wall, BoolOp::Union).unwrap();
+        let spin =
+            crate::Xform::rotation_about(Vec3::new(2.0, -1.0, 1.0) * (1.0 / 6.0_f64.sqrt()), 0.9)
+                .then(&crate::Xform::translation(Vec3::new(-4.0, 1.0, 2.0)));
+        let l = l.transformed(&spin);
+        let (a, b) = (
+            spin.point(Vec3::new(5.0, 0.0, 5.0)),
+            spin.point(Vec3::new(5.0, 10.0, 5.0)),
+        );
+        let inner = l
+            .edges()
+            .iter()
+            .position(|e| {
+                ((e.start - a).length() < 1e-9 && (e.end - b).length() < 1e-9)
+                    || ((e.start - b).length() < 1e-9 && (e.end - a).length() < 1e-9)
+            })
+            .unwrap();
+        let before = big_volume(&l);
+        let filled = fillet_edge(&l, inner, 1.5, false).unwrap();
+        let gain = (1.0 - PI / 4.0) * 1.5 * 1.5 * 10.0;
+        assert!((big_volume(&filled) - before - gain).abs() < 0.15);
+    }
+
+    #[test]
+    fn successive_fillets_on_a_rotated_box_stay_closed() {
+        let spin =
+            crate::Xform::rotation_about(Vec3::new(1.0, 1.0, 0.0) * (1.0 / 2.0_f64.sqrt()), 0.6);
+        let cube = box_part(10.0, 10.0, 10.0).transformed(&spin);
+        let find = |p: &Part, a: Vec3, b: Vec3| {
+            p.edges().iter().position(|e| {
+                ((e.start - spin.point(a)).length() < 1e-6
+                    && (e.end - spin.point(b)).length() < 1e-6)
+                    || ((e.start - spin.point(b)).length() < 1e-6
+                        && (e.end - spin.point(a)).length() < 1e-6)
+            })
+        };
+        let top_back = (Vec3::new(0.0, 0.0, 10.0), Vec3::new(10.0, 0.0, 10.0));
+        let first = fillet_edge(
+            &cube,
+            find(&cube, top_back.0, top_back.1).unwrap(),
+            1.0,
+            false,
+        )
+        .unwrap();
+        // the far, parallel edge is still a plain straight edge between two planes
+        let top_front = (Vec3::new(0.0, 10.0, 10.0), Vec3::new(10.0, 10.0, 10.0));
+        let second = fillet_edge(
+            &first,
+            find(&first, top_front.0, top_front.1).unwrap(),
+            1.0,
+            false,
+        )
+        .unwrap();
+        let (mut m, rep) = tessellate_part(&second, &super::tests::fine(&second));
+        assert_eq!(rep.failed_faces, 0);
+        m.weld(1e-4);
+        assert!(m.is_watertight());
+    }
+
+    #[test]
+    fn every_edge_of_an_oblique_prism_can_be_rounded_cleanly() {
+        let prism = extrude(&Profile::polygon(3, 10.0), &Frame::world(), 20.0).unwrap();
+        for i in 0..prism.edges().len() {
+            let out =
+                fillet_edge(&prism, i, 2.0, false).unwrap_or_else(|e| panic!("edge {i}: {e}"));
+            let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+            assert_eq!(rep.failed_faces, 0, "edge {i}");
+            m.weld(1e-4);
+            assert!(m.is_watertight(), "edge {i} not watertight");
+        }
+    }
+
+    #[test]
+    fn corner_blends_work_on_non_right_angled_corners() {
+        // equilateral triangular prism: the top corners have faces at 90°, 90° and 60°
+        let prism = extrude(&Profile::polygon(3, 10.0), &Frame::world(), 20.0).unwrap();
+        let mut top: Vec<Vec3> = Vec::new();
+        for e in prism.edges() {
+            for p in [e.start, e.end] {
+                if (p.z - 20.0).abs() < 1e-9 && !top.iter().any(|q| (*q - p).length() < 1e-9) {
+                    top.push(p);
+                }
+            }
+        }
+        assert_eq!(top.len(), 3);
+        let before = big_volume(&prism);
+        let removed: Vec<f64> = top
+            .iter()
+            .map(|v| {
+                let out = fillet_corner(&prism, *v, 2.0).unwrap();
+                assert!(out
+                    .faces
+                    .iter()
+                    .any(|f| matches!(f.surface, Surface::Sphere { .. })));
+                let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+                assert_eq!(rep.failed_faces, 0);
+                m.weld(1e-4);
+                let mut uses: std::collections::HashMap<(u32, u32), i32> = Default::default();
+                for t in &m.triangles {
+                    for k in 0..3 {
+                        *uses.entry((t[k], t[(k + 1) % 3])).or_default() += 1;
+                    }
+                }
+                let open = uses
+                    .iter()
+                    .filter(|(&(a, b), &c)| c != 1 || uses.get(&(b, a)) != Some(&1))
+                    .count();
+                assert!(open * 500 < uses.len(), "{open} open of {}", uses.len());
+                before - big_volume(&out)
+            })
+            .collect();
+        // the three corners are equivalent by symmetry
+        for w in &removed {
+            assert!((w - removed[0]).abs() < 0.03 * removed[0], "{removed:?}");
+        }
+        assert!(removed[0] > 50.0 && removed[0] < 90.0, "{removed:?}");
+    }
+
+    #[test]
+    fn concave_corner_blends_fill_the_inside_of_a_cavity() {
+        use std::f64::consts::PI;
+        let outer = box_part(30.0, 30.0, 30.0);
+        let pocket_tool = box_part(10.0, 10.0, 12.0)
+            .transformed(&crate::Xform::translation(Vec3::new(10.0, 10.0, 22.0)));
+        let pocket = crate::boolean(&outer, &pocket_tool, BoolOp::Subtract).unwrap();
+        // pocket 10 × 10 in plan, 8 deep: the floor corner at (10, 10, 22) has edges 10, 10 and 8
+        let r = 2.0;
+        let corner = Vec3::new(10.0, 10.0, 22.0);
+        let before = big_volume(&pocket);
+        let filled = fillet_corner(&pocket, corner, r).unwrap();
+        let strip = (1.0 - PI / 4.0) * r * r;
+        let want = strip * (8.0 + 8.0 + 6.0) + r * r * r * (1.0 - PI / 6.0);
+        let gained = big_volume(&filled) - before;
+        assert!((gained - want).abs() / want < 0.05, "{gained} vs {want}");
+        assert!(filled
+            .faces
+            .iter()
+            .any(|f| matches!(f.surface, Surface::Sphere { .. })));
+    }
+
+    #[test]
+    fn variable_radius_fillet_removes_the_integrated_volume() {
+        use std::f64::consts::PI;
+        let cube = box_part(10.0, 10.0, 10.0);
+        let edge = cube
+            .edges()
+            .iter()
+            .position(|e| {
+                (e.start - Vec3::new(0.0, 0.0, 10.0)).length() < 1e-9
+                    && (e.end - Vec3::new(10.0, 0.0, 10.0)).length() < 1e-9
+            })
+            .unwrap();
+        let before = big_volume(&cube);
+        let (r1, r2) = (1.0, 3.0);
+        let out = fillet_edge_var(&cube, edge, r1, r2, false).unwrap();
+        // ∫ (1 - π/4) r(s)² ds for r linear from r1 to r2 over L = 10
+        let want = (1.0 - PI / 4.0) * 10.0 * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0;
+        let removed = before - big_volume(&out);
+        assert!((removed - want).abs() / want < 0.03, "{removed} vs {want}");
+        // closed and consistent
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        assert_eq!(rep.failed_faces, 0);
+        m.weld(1e-4);
+        assert!(m.is_watertight());
+        // reversing the ramp removes the same volume
+        let back = fillet_edge_var(&cube, edge, r2, r1, false).unwrap();
+        assert!((before - big_volume(&back) - removed).abs() < 0.05 * removed);
+        assert!(matches!(
+            fillet_edge_var(&cube, edge, 1.0, -1.0, false),
+            Err(FilletError::BadSize)
+        ));
+    }
+
+    /// Area of the region between a line, a circle meeting it at 90° (material outside the
+    /// circle) and the fillet arc of radius `r` — computed independently of the kernel.
+    fn notch_corner_area(big_r: f64, r: f64) -> f64 {
+        // circle centre (-big_r, 0) mirrored to (big_r, 0) is equivalent; use centre (R, 0), edge at O
+        let o = [big_r, 0.0];
+        let cx = big_r - ((big_r + r).powi(2) - r * r).sqrt();
+        let c = [cx, r];
+        let p1 = [cx, 0.0];
+        let k = big_r / (big_r + r);
+        let p2 = [o[0] + (c[0] - o[0]) * k, o[1] + (c[1] - o[1]) * k];
+        let mut poly: Vec<[f64; 2]> = vec![[0.0, 0.0], p1];
+        // fillet arc from p1 to p2 around c (short way)
+        let a0 = (p1[1] - c[1]).atan2(p1[0] - c[0]);
+        let mut da = (p2[1] - c[1]).atan2(p2[0] - c[0]) - a0;
+        while da > std::f64::consts::PI {
+            da -= std::f64::consts::TAU;
+        }
+        while da < -std::f64::consts::PI {
+            da += std::f64::consts::TAU;
+        }
+        for i in 1..=2000 {
+            let t = a0 + da * i as f64 / 2000.0;
+            poly.push([c[0] + r * t.cos(), c[1] + r * t.sin()]);
+        }
+        // circle arc from p2 back to O
+        let b0 = (p2[1] - o[1]).atan2(p2[0] - o[0]);
+        let mut db = (0.0 - o[1]).atan2(0.0 - o[0]) - b0;
+        while db > std::f64::consts::PI {
+            db -= std::f64::consts::TAU;
+        }
+        while db < -std::f64::consts::PI {
+            db += std::f64::consts::TAU;
+        }
+        for i in 1..=2000 {
+            let t = b0 + db * i as f64 / 2000.0;
+            poly.push([o[0] + big_r * t.cos(), o[1] + big_r * t.sin()]);
+        }
+        let mut a = 0.0;
+        for i in 0..poly.len() {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            a += p[0] * q[1] - q[0] * p[1];
+        }
+        a.abs() * 0.5
+    }
+
+    #[test]
+    fn fillet_between_a_plane_and_a_parallel_cylinder() {
+        // plate 40 × 20 × 5 with a round notch (R = 4) cut into its y = 0 side at x = 20
+        let plate = box_part(40.0, 20.0, 5.0);
+        let tool = cylinder_part_in(
+            Frame::new(
+                Vec3::new(20.0, 0.0, -1.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+            4.0,
+            7.0,
+        );
+        let notched = crate::boolean(&plate, &tool, BoolOp::Subtract).unwrap();
+        let edge = notched
+            .edges()
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Line { .. })
+                    && (e.start.x - 24.0).abs() < 1e-6
+                    && (e.end.x - 24.0).abs() < 1e-6
+                    && e.start.y.abs() < 1e-6
+                    && (e.start.z - e.end.z).abs() > 1.0
+            })
+            .expect("vertical notch edge");
+        let r = 1.0;
+        let before = big_volume(&notched);
+        let out = fillet_edge(&notched, edge, r, false).unwrap();
+        let removed = before - big_volume(&out);
+        let want = notch_corner_area(4.0, r) * 5.0;
+        assert!((removed - want).abs() / want < 0.05, "{removed} vs {want}");
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        assert_eq!(rep.failed_faces, 0);
+        m.weld(1e-4);
+        assert!(m.is_watertight());
+    }
+
+    #[test]
+    fn concave_fillet_where_a_rod_meets_a_wall() {
+        // plate 40 × 20 × 5 with a round rod (R = 4) fused to its y = 0 side at x = 20
+        let plate = box_part(40.0, 20.0, 5.0);
+        let rod = cylinder_part_in(
+            Frame::new(
+                Vec3::new(20.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+            4.0,
+            5.0,
+        );
+        let fused = crate::boolean(&plate, &rod, BoolOp::Union).unwrap();
+        let edge = fused
+            .edges()
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Line { .. })
+                    && (e.start.x - 24.0).abs() < 1e-6
+                    && (e.end.x - 24.0).abs() < 1e-6
+                    && e.start.y.abs() < 1e-6
+                    && (e.start.z - e.end.z).abs() > 1.0
+            })
+            .expect("junction edge");
+        let r = 1.0;
+        let before = big_volume(&fused);
+        let out = fillet_edge(&fused, edge, r, false).unwrap();
+        let gained = big_volume(&out) - before;
+        let want = notch_corner_area(4.0, r) * 5.0;
+        assert!((gained - want).abs() / want < 0.08, "{gained} vs {want}");
+    }
+
+    /// Volume removed by rounding the convex corner between two meridian lines, by Pappus:
+    /// `2π · r̄ · A` over the corner region, computed independently of the kernel. `edge` is the
+    /// corner point (r, z); `t1`, `t2` unit directions along the lines away from it.
+    fn pappus_line_corner(edge: [f64; 2], t1: [f64; 2], t2: [f64; 2], r: f64) -> f64 {
+        // inward bisector and the fillet centre at distance r from both lines
+        let cosphi = t1[0] * t2[0] + t1[1] * t2[1];
+        let phi = cosphi.acos();
+        let b = [t1[0] + t2[0], t1[1] + t2[1]];
+        let bl = b[0].hypot(b[1]);
+        let c = [
+            edge[0] + b[0] / bl * r / (phi / 2.0).sin(),
+            edge[1] + b[1] / bl * r / (phi / 2.0).sin(),
+        ];
+        let tl = r / (phi / 2.0).tan();
+        let p1 = [edge[0] + t1[0] * tl, edge[1] + t1[1] * tl];
+        let p2 = [edge[0] + t2[0] * tl, edge[1] + t2[1] * tl];
+        let a1 = (p1[1] - c[1]).atan2(p1[0] - c[0]);
+        let mut da = (p2[1] - c[1]).atan2(p2[0] - c[0]) - a1;
+        while da > std::f64::consts::PI {
+            da -= std::f64::consts::TAU;
+        }
+        while da < -std::f64::consts::PI {
+            da += std::f64::consts::TAU;
+        }
+        let mut poly = vec![edge, p1];
+        for i in 1..=4000 {
+            let t = a1 + da * i as f64 / 4000.0;
+            poly.push([c[0] + r * t.cos(), c[1] + r * t.sin()]);
+        }
+        // polygon area and first moment about the axis (x = 0)
+        let (mut area, mut mx) = (0.0, 0.0);
+        for i in 0..poly.len() {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            let cr = p[0] * q[1] - q[0] * p[1];
+            area += cr;
+            mx += cr * (p[0] + q[0]);
+        }
+        let (area, mx) = (area / 2.0, mx / 6.0);
+        std::f64::consts::TAU * mx.abs() * (area / area.abs())
+    }
+
+    #[test]
+    fn rims_between_a_cylinder_and_a_cone_can_be_rounded() {
+        use crate::profile::{revolve, Loop2, Profile, ProfileAxis, Seg2};
+        use std::f64::consts::TAU;
+        // bullet: cylinder r = 3 up to y = 4, cone to r = 1 at y = 6, flat top
+        let pts = [[0.0, 0.0], [3.0, 0.0], [3.0, 4.0], [1.0, 6.0], [0.0, 6.0]];
+        let segs = (0..5)
+            .map(|i| Seg2::Line {
+                a: pts[i],
+                b: pts[(i + 1) % 5],
+            })
+            .collect();
+        let bullet = revolve(
+            &Profile {
+                outer: Loop2 { segs },
+                holes: vec![],
+            },
+            &Frame::world(),
+            ProfileAxis::Y,
+            TAU,
+        )
+        .unwrap();
+        let ring = |radius: f64, y: f64| {
+            bullet
+                .edges()
+                .iter()
+                .position(|e| {
+                    matches!(e.curve, Curve::Circle { .. })
+                        && (e.start.x.hypot(e.start.z) - radius).abs() < 1e-9
+                        && (e.start.y - y).abs() < 1e-9
+                })
+                .unwrap()
+        };
+        let before = big_volume(&bullet);
+        let r = 0.6;
+        // cylinder / cone shoulder at (3, 4): lines go down (-y) and along the cone (-1, 1)/√2
+        let shoulder = fillet_edge(&bullet, ring(3.0, 4.0), r, false).unwrap();
+        let want = pappus_line_corner(
+            [3.0, 4.0],
+            [0.0, -1.0],
+            [
+                -std::f64::consts::FRAC_1_SQRT_2,
+                std::f64::consts::FRAC_1_SQRT_2,
+            ],
+            r,
+        );
+        let removed = before - big_volume(&shoulder);
+        assert!((removed - want).abs() / want < 0.06, "{removed} vs {want}");
+        // cone / flat top at (1, 6)
+        let tip = fillet_edge(&bullet, ring(1.0, 6.0), r, false).unwrap();
+        let want = pappus_line_corner(
+            [1.0, 6.0],
+            [-1.0, 0.0],
+            [
+                std::f64::consts::FRAC_1_SQRT_2,
+                -std::f64::consts::FRAC_1_SQRT_2,
+            ],
+            r,
+        );
+        let removed = before - big_volume(&tip);
+        // an obtuse corner removes very little: compare in absolute terms
+        assert!((removed - want).abs() < 0.01, "{removed} vs {want}");
+    }
+
+    #[test]
+    fn corner_blend_boundary_is_clean_not_fragmented() {
+        // the ball slightly larger than the fillets crosses them instead of touching them
+        // tangentially: exactly three long arcs separate the sphere from the three cylinders
+        let cube = box_part(10.0, 10.0, 10.0);
+        let out = fillet_corner(&cube, Vec3::new(10.0, 10.0, 10.0), 2.0).unwrap();
+        let sphere_faces = out
+            .faces
+            .iter()
+            .filter(|f| matches!(f.surface, Surface::Sphere { .. }))
+            .count();
+        assert_eq!(sphere_faces, 1);
+        let on_sphere: Vec<_> = out
+            .edges()
+            .into_iter()
+            .filter(|e| {
+                out.faces.iter().any(|f| {
+                    matches!(f.surface, Surface::Sphere { .. })
+                        && f.loops
+                            .iter()
+                            .any(|l| l.coedges.iter().any(|c| Arc::ptr_eq(&c.edge, e)))
+                })
+            })
+            .collect();
+        assert_eq!(on_sphere.len(), 3, "sphere patch bounded by three arcs");
+        // (each about a quarter of a circle of the ball's radius: not a stub; as exact
+        // circles they take few points)
+        for e in &on_sphere {
+            let pts = e.polyline(0.01);
+            let length: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+            assert!(length > 2.0, "arc is not a stub: {length}");
+        }
+    }
+
+    #[test]
+    fn bore_mouths_round_for_several_plate_and_radius_combinations() {
+        // regression: the revolved cutter's seam used to coincide with the bore's seam
+        for (w, h, r, t) in [
+            (40.0, 10.0, 8.0, 2.0),
+            (40.0, 10.0, 8.0, 1.0),
+            (40.0, 10.0, 8.0, 3.0),
+            (20.0, 4.0, 2.0, 0.4),
+            (30.0, 6.0, 5.0, 1.5),
+        ] {
+            let plate = box_part(w, w, h);
+            let bore = cylinder_part_in(
+                Frame::new(
+                    Vec3::new(w / 2.0, w / 2.0, -2.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                ),
+                r,
+                h + 4.0,
+            );
+            let holed = crate::boolean::boolean(&plate, &bore, BoolOp::Subtract).unwrap();
+            let mouth = holed
+                .edges()
+                .iter()
+                .position(|e| {
+                    matches!(e.curve, Curve::Circle { .. }) && (e.start.z - h).abs() < 1e-6
+                })
+                .unwrap();
+            let out = fillet_edge(&holed, mouth, t, false)
+                .unwrap_or_else(|e| panic!("plate {w}×{h}, bore r {r}, fillet {t}: {e}"));
+            let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+            assert_eq!(rep.failed_faces, 0);
+            m.weld(1e-4);
+            assert!(m.is_watertight());
+        }
+    }
+
+    #[test]
+    fn circular_rims_are_edited_exactly_with_one_torus_face() {
+        let cyl = cylinder_part(3.0, 5.0);
+        let top = cyl
+            .edges()
+            .iter()
+            .position(|e| matches!(e.curve, Curve::Circle { .. }) && (e.start.z - 5.0).abs() < 1e-9)
+            .unwrap();
+        let out = fillet_edge(&cyl, top, 0.5, false).unwrap();
+        assert_eq!(out.faces.len(), cyl.faces.len() + 1);
+        let torus: Vec<_> = out
+            .faces
+            .iter()
+            .filter_map(|f| match f.surface {
+                Surface::Torus { major, minor, .. } => Some((major, minor)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(torus.len(), 1);
+        assert!((torus[0].0 - 2.5).abs() < 1e-9 && (torus[0].1 - 0.5).abs() < 1e-9);
+        // the other circles are untouched exact circles at the tangent heights
+        let rings = out
+            .edges()
+            .iter()
+            .filter(|e| matches!(e.curve, Curve::Circle { .. }))
+            .count();
+        assert_eq!(rings, 3, "bottom rim plus the two tangent circles");
+        // a fillet bigger than the lid is refused instead of corrupting the solid
+        assert!(fillet_edge(&cyl, top, 4.0, false).is_err());
+    }
+
+    #[test]
+    fn the_rim_of_a_cut_sphere_is_rounded_by_direct_editing() {
+        use crate::primitives::sphere_part;
+        // sphere of radius 5 cut by the plane z = 3: a flat face (r = 4) on a round body
+        let ball = sphere_part(5.0);
+        let slab = box_part(20.0, 20.0, 20.0)
+            .transformed(&crate::Xform::translation(Vec3::new(-10.0, -10.0, -17.0)));
+        let cut = crate::boolean(&ball, &slab, BoolOp::Intersect).unwrap();
+        let rim = cut
+            .edges()
+            .iter()
+            .position(|e| matches!(e.curve, Curve::Circle { .. }) && (e.start.z - 3.0).abs() < 1e-6)
+            .expect("rim circle");
+        let open_edges = |p: &Part| {
+            let (mut m, rep) = tessellate_part(p, &super::tests::fine(p));
+            assert_eq!(rep.failed_faces, 0);
+            // (a weld of 1e-4 merged the fine cells round the sphere's pole into folds)
+            m.weld(1e-6);
+            let mut uses: std::collections::HashMap<(u32, u32), i32> = Default::default();
+            for t in &m.triangles {
+                for k in 0..3 {
+                    *uses.entry((t[k], t[(k + 1) % 3])).or_default() += 1;
+                }
+            }
+            uses.iter()
+                .filter(|(&(a, b), &c)| c != 1 || uses.get(&(b, a)) != Some(&1))
+                .count()
+        };
+        let before = big_volume(&cut);
+        let r = 0.4;
+        let out = fillet_edge(&cut, rim, r, false).unwrap();
+        assert_eq!(
+            out.faces.len(),
+            cut.faces.len() + 1,
+            "one new toroidal face"
+        );
+        let removed = before - big_volume(&out);
+        // local approximation: two lines meeting at the rim (r = 4, z = 3); the sphere's
+        // tangent heads down and outwards
+        let want = pappus_line_corner([4.0, 3.0], [-1.0, 0.0], [0.6, -0.8], r);
+        assert!((removed - want).abs() / want < 0.2, "{removed} vs {want}");
+        // both close up
+        assert_eq!(open_edges(&cut), 0);
+        assert_eq!(open_edges(&out), 0);
+    }
+
+    /// Replace the circle edge `e` by two half arcs (as many STEP exporters write them).
+    fn split_circle(part: &Part, e: &Arc<Edge>) -> Part {
+        use crate::topo::{CoEdge, Face, Loop};
+        let Curve::Circle { frame, .. } = &e.curve else {
+            panic!("not a circle")
+        };
+        let mid = frame.o * 2.0 - e.start;
+        let a1 = Arc::new(Edge::new(e.curve.clone(), e.start, mid, true));
+        let a2 = Arc::new(Edge::new(e.curve.clone(), mid, e.start, true));
+        let faces = part
+            .faces
+            .iter()
+            .map(|f| Face {
+                surface: f.surface.clone(),
+                same_sense: f.same_sense,
+                loops: f
+                    .loops
+                    .iter()
+                    .map(|l| Loop {
+                        coedges: l
+                            .coedges
+                            .iter()
+                            .flat_map(|ce| {
+                                if Arc::ptr_eq(&ce.edge, e) {
+                                    let (x, y) = (a1.clone(), a2.clone());
+                                    if ce.forward {
+                                        vec![
+                                            CoEdge {
+                                                edge: x,
+                                                forward: true,
+                                            },
+                                            CoEdge {
+                                                edge: y,
+                                                forward: true,
+                                            },
+                                        ]
+                                    } else {
+                                        vec![
+                                            CoEdge {
+                                                edge: y,
+                                                forward: false,
+                                            },
+                                            CoEdge {
+                                                edge: x,
+                                                forward: false,
+                                            },
+                                        ]
+                                    }
+                                } else {
+                                    vec![ce.clone()]
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Part {
+            faces,
+            ..part.clone()
+        }
+    }
+
+    #[test]
+    fn rims_split_into_half_arcs_are_rounded_like_whole_circles() {
+        let cyl = cylinder_part(3.0, 5.0);
+        let top = cyl
+            .edges()
+            .into_iter()
+            .find(|e| matches!(e.curve, Curve::Circle { .. }) && (e.start.z - 5.0).abs() < 1e-9)
+            .unwrap();
+        let split = split_circle(&cyl, &top);
+        assert_eq!(split.edges().len(), cyl.edges().len() + 1);
+        let arc = split
+            .edges()
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Circle { .. })
+                    && (e.start.z - 5.0).abs() < 1e-9
+                    && (e.start - e.end).length() > 1.0
+            })
+            .unwrap();
+        let out = fillet_edge(&split, arc, 0.5, false).unwrap();
+        assert_eq!(out.faces.len(), cyl.faces.len() + 1, "one toroidal face");
+        // identical to rounding the unsplit circle
+        let whole = fillet_edge(
+            &cyl,
+            cyl.edges()
+                .iter()
+                .position(|e| Arc::ptr_eq(e, &top))
+                .unwrap(),
+            0.5,
+            false,
+        )
+        .unwrap();
+        let (va, vb) = (big_volume(&out), big_volume(&whole));
+        assert!((va - vb).abs() < 1e-3 * vb, "{va} vs {vb}");
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        assert_eq!(rep.failed_faces, 0);
+        m.weld(1e-6);
+        assert!(m.is_watertight());
+    }
+
+    #[test]
+    fn toroidal_fillet_takes_the_short_way_round_the_tube() {
+        // concave rim: the fillet arc runs from the tube's inner side (v = π) down to v = -π/2;
+        // the face must be the quarter of the torus, not the other three quarters
+        let pin = cylinder_part(5.0, 20.0);
+        let head = cylinder_part(8.0, 4.0)
+            .transformed(&crate::Xform::translation(Vec3::new(0.0, 0.0, -4.0)));
+        let both = crate::boolean(&head, &pin, BoolOp::Union).unwrap();
+        let rim = both
+            .edges()
+            .iter()
+            .position(|e| {
+                matches!(e.curve, Curve::Circle { .. })
+                    && (e.start.z).abs() < 1e-6
+                    && ((e.start.x.hypot(e.start.y)) - 5.0).abs() < 1e-6
+            })
+            .expect("pin / head junction");
+        let before = big_volume(&both);
+        let out = fillet_edge(&both, rim, 0.8, false).unwrap();
+        let gained = big_volume(&out) - before;
+        // added ring: (1 - π/4)·r² · 2π·(5 + r·(1 - 4/(3(4-π)))…) ≈ area × centroid radius
+        let area = (1.0 - std::f64::consts::PI / 4.0) * 0.64;
+        assert!(
+            gained > 0.0 && gained < area * std::f64::consts::TAU * 6.0,
+            "{gained}"
+        );
+        assert!(gained > area * std::f64::consts::TAU * 5.0, "{gained}");
+        let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
+        assert_eq!(rep.failed_faces, 0);
+        m.weld(1e-5);
+        assert!(m.is_watertight());
+    }
+
+    #[test]
+    fn mixed_convex_and_concave_corner_is_rounded_edge_by_edge() {
+        use crate::xform::Xform;
+        use nurbix_mesh::csg::BoolOp;
+        let base = box_part(10.0, 10.0, 4.0);
+        let tower =
+            box_part(4.0, 4.0, 4.0).transformed(&Xform::translation(Vec3::new(2.0, 2.0, 4.0)));
+        let l = crate::boolean(&base, &tower, BoolOp::Union).unwrap();
+        let v = Vec3::new(6.0, 2.0, 4.0);
+        let out = fillet_corner(&l, v, 0.5).expect("mixed corner");
+        let (mut m, rep) = tessellate_part(&out, &TessParams::for_part(&out));
+        let vol = m.signed_volume();
+        m.weld(1e-6);
+        assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+        assert!(m.is_watertight());
+        assert!((vol - 464.0).abs() < 1.0, "{vol}");
+    }
+
+    /// Volume and closedness of a part tessellated finely.
+    fn solid_volume(p: &Part) -> (f64, bool, usize) {
+        let (mut m, rep) = tessellate_part(p, &super::tests::fine(p));
+        let vol = m.signed_volume();
+        m.weld(1e-6);
+        (vol, m.is_watertight(), rep.failed_faces)
+    }
+
+    #[test]
+    fn a_tower_foot_corner_is_rounded_as_one_tangent_chain() {
+        // 20 x 20 x 8 slab with an 8 x 8 x 8 tower on it; the corner at the foot of the
+        // tower has one convex (the tower's vertical edge) and two concave edges
+        let slab = box_part(20.0, 20.0, 8.0);
+        let tower = box_part(8.0, 8.0, 8.0)
+            .transformed(&crate::xform::Xform::translation(Vec3::new(4.0, 4.0, 8.0)));
+        let l = crate::boolean(&slab, &tower, BoolOp::Union).unwrap();
+        let r = 1.5;
+        let out = fillet_corner(&l, Vec3::new(12.0, 4.0, 8.0), r).expect("mixed corner");
+        // removed on the vertical edge, added on the two foot lines and on the quarter torus
+        // around the rounded edge (Pappus: the section's centroid lies 1.8345 r' out)
+        let k = 1.0 - PI / 4.0;
+        let section = k * r * r;
+        let torus = section * 1.8345 / 1.5 * r * (PI / 2.0);
+        let want = 3712.0 - section * 8.0 + 2.0 * section * 6.5 + torus;
+        let (vol, closed, failed) = solid_volume(&out);
+        assert_eq!(failed, 0);
+        assert!(closed, "closed solid");
+        assert!((vol - want).abs() < 0.3, "{vol} vs {want}");
+    }
+}

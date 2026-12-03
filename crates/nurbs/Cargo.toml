@@ -1,0 +1,10 @@
+[package]
+name = "nurbix-nurbs"
+description = "NURBS kernel following Piegl & Tiller, The NURBS Book"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

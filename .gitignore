@@ -1,0 +1,8 @@
+/target
+# stray pictures in the root (screenshots); the icons and the site's pictures are kept
+/*.png
+# local assistant state
+/.claude/
+
+# the built web site (python3 site/build.py)
+site/dist/

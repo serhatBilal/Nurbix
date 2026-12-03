@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/nurbs", "crates/mesh", "crates/brep", "crates/solver", "crates/step", "crates/iges", "crates/fea", "crates/app", "crates/py", "crates/web", "crates/xt", "crates/jt", "crates/dwg", "crates/threedm"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.87"
+version = "0.1.0"
+# free and open source: the GNU General Public License, version 3 or (at your option) any
+# later version (LICENSE)
+license = "GPL-3.0-or-later"
+publish = false
+
+# Release binaries drop their symbol table: the internal function names (the whole
+# `nurbix_brep::...` map) go, and the binary shrinks. Cheap, so it is on everywhere.
+# The distribution build (release.yml) adds LTO, one codegen unit and path remapping on top;
+# those slow the build, so they stay out of the day-to-day `cargo build --release`.
+[profile.release]
+strip = "symbols"

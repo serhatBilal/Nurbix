@@ -1,0 +1,15 @@
+[package]
+name = "nurbix-iges"
+description = "IGES 5.3 reader/writer for Nurbix"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nurbix-nurbs = { path = "../nurbs" }
+nurbix-brep = { path = "../brep" }
+
+[dev-dependencies]
+nurbix-mesh = { path = "../mesh" }

@@ -1,0 +1,692 @@
+//! Repairs for bodies read from files.
+//!
+//! [`orient_faces`]: a face's sense (whether its outward side is its surface's normal side) is
+//! checked against its own boundary: seen from outside, a face lies to the left of each of its
+//! edges as its loops run. Where most of a face's edges say otherwise its sense is turned. A
+//! file that gives one face of a ball joint the wrong sense leaves the triangles of that face
+//! turned against its neighbours' (the mesh does not close); turned back, it closes.
+//!
+//! [`orient_consistently`]: two faces meeting at an edge run it opposite ways when they face
+//! alike. From each face not yet reached out over shared edges, a face running an edge the same
+//! way as its neighbour is turned whole (its sense and its loops); the solid is turned inside
+//! out at the end if its volume came out negative.
+//!
+//! Where a face's loops do not tell its sense (a half ball bounded by its equator alone), the
+//! faces along the edges its triangles leave open are tried turned, one at a time, and a turn
+//! is kept when fewer edges stay open.
+//!
+//! [`repair_orientation`] runs these on a body whose triangles do not close and keeps the
+//! result only when they then do. On the STEP corpus (185 solids) it closes 10 of the 28 that
+//! stay open. The other 18 are open because the tessellator itself leaves gaps between faces,
+//! not because the file has errors.
+
+use crate::tess::{face_outline, outline_contains};
+use crate::topo::Part;
+
+/// `part` with the faces whose sense disagrees with their loops turned, and how many.
+pub fn orient_faces(part: &Part) -> (Part, usize) {
+    let mut out = part.clone();
+    let mut turned = 0;
+    for f in &mut out.faces {
+        if let Some(false) = sense_agrees(f) {
+            f.same_sense = !f.same_sense;
+            turned += 1;
+        }
+    }
+    (out, turned)
+}
+
+/// Whether `part`'s tessellation closes up.
+fn closes(part: &Part) -> bool {
+    let (mut m, rep) = crate::tess::tessellate_part(part, &crate::tess::TessParams::for_part(part));
+    let diag = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+    m.weld(1e-6 * diag);
+    rep.failed_faces == 0 && m.is_watertight()
+}
+
+/// A body read from a file whose triangles do not close up, with the faces it gives twice kept
+/// once ([`drop_twin_faces`]) and its faces' senses repaired ([`orient_faces`], then
+/// [`orient_consistently`]) when that makes them close, and how many faces were dropped or
+/// turned; `None` when it closed already or the repair does not help.
+pub fn repair_orientation(part: &Part) -> Option<(Part, usize)> {
+    if closes(part) {
+        return None;
+    }
+    // faces the file gives twice kept once (which copy: the files give the copies opposite
+    // senses, one of them right, so each choice is tried, at most 64), the senses then
+    // repaired on what is left
+    let pairs = twin_pairs(part);
+    if !pairs.is_empty() {
+        let k = pairs.len().min(6);
+        for choice in 0..(1usize << k) {
+            let gone: Vec<usize> = pairs
+                .iter()
+                .enumerate()
+                .map(|(b, &(i, j))| if b < k && choice >> b & 1 == 1 { i } else { j })
+                .collect();
+            let single = without(part, &gone);
+            if closes(&single) {
+                return Some((single, gone.len()));
+            }
+        }
+        let single = without(part, &pairs.iter().map(|p| p.1).collect::<Vec<_>>());
+        return repair_orientation(&single).map(|(p, n)| (p, n + pairs.len()));
+    }
+    // faces whose outward side changed (a face turned twice, or the whole body turned back
+    // after its faces were, is not counted)
+    let turned = |b: &Part| {
+        part.faces
+            .iter()
+            .zip(&b.faces)
+            .filter(|(x, y)| x.same_sense != y.same_sense)
+            .count()
+    };
+    // the loops' verdict can be wrong for a face whose loops do not tell (and turn a sound one),
+    // so the steps are tried from where each leaves off, the first that closes kept: the
+    // loops, the shared edges and the open edges; the shared edges and the open edges; the
+    // open edges alone
+    let starts = [
+        orient_consistently(&orient_faces(part).0).0,
+        orient_consistently(part).0,
+        part.clone(),
+    ];
+    for mut b in starts {
+        if !closes(&b) && turn_open_faces(&mut b) > 0 {
+            outward(&mut b);
+        }
+        let n = turned(&b);
+        if n > 0 && closes(&b) {
+            return Some((b, n));
+        }
+    }
+    None
+}
+
+/// The boundary of face `f` as points along its loops, each with the way its loop runs there.
+fn rim_samples(f: &crate::topo::Face, defl: f64) -> Vec<(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)> {
+    let mut out = Vec::new();
+    for l in &f.loops {
+        for c in &l.coedges {
+            let mut pts = c.edge.polyline(defl);
+            if !c.forward {
+                pts.reverse();
+            }
+            for w in pts.windows(2) {
+                let d = w[1] - w[0];
+                let len = d.length();
+                if len > 0.0 {
+                    out.push(((w[0] + w[1]) * 0.5, d * (1.0 / len)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether faces `fa` and `fb` (boundaries sampled as `a` and `b`) lie on one another: each
+/// one's boundary within `tol` of the other's, and the same surface between (a point of `fa`'s
+/// surface amid its boundary on `fb`'s). Two faces sharing a boundary as the sides of a lens
+/// are different surfaces there. Which way the copies face is not asked: the files that give a
+/// face twice give the copies' senses and loops at odds with each other, and the senses are
+/// set right afterwards from the neighbours.
+fn twins(
+    fa: &crate::topo::Face,
+    fb: &crate::topo::Face,
+    a: &[(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)],
+    b: &[(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)],
+    tol: f64,
+) -> bool {
+    let near = |x: &[(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)],
+                y: &[(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)]| {
+        x.iter()
+            .all(|(p, _)| y.iter().any(|(q, _)| (*q - *p).length() <= tol))
+    };
+    if a.is_empty() || b.is_empty() || !near(a, b) || !near(b, a) {
+        return false;
+    }
+    // the same region, not only the same surface (the halves of a ball share their rim and
+    // their sphere): points inside `fa` on `fb`'s triangles
+    let p = crate::tess::TessParams {
+        deflection: tol,
+        max_angle: 0.3,
+        refine: false,
+    };
+    let (Some(ma), Some(mb)) = (
+        crate::tess::tessellate_face(fa, &p),
+        crate::tess::tessellate_face(fb, &p),
+    ) else {
+        return false;
+    };
+    let step = (ma.triangles.len() / 8).max(1);
+    (0..ma.triangles.len()).step_by(step).all(|t| {
+        let [x, y, z] = ma.triangle_vertices(t);
+        let c = (x + y + z) * (1.0 / 3.0);
+        (0..mb.triangles.len()).any(|u| {
+            let [a, b, d] = mb.triangle_vertices(u);
+            point_triangle_distance(c, a, b, d) <= tol
+        })
+    })
+}
+
+/// The distance from `p` to the triangle `a b c`.
+fn point_triangle_distance(
+    p: nurbix_nurbs::Vec3,
+    a: nurbix_nurbs::Vec3,
+    b: nurbix_nurbs::Vec3,
+    c: nurbix_nurbs::Vec3,
+) -> f64 {
+    let n = (b - a).cross(c - a);
+    let nl = n.length();
+    let seg = |p: nurbix_nurbs::Vec3, a: nurbix_nurbs::Vec3, b: nurbix_nurbs::Vec3| {
+        let d = b - a;
+        let t = ((p - a).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+        (p - (a + d * t)).length()
+    };
+    if nl > 0.0 {
+        let n = n * (1.0 / nl);
+        let q = p - n * (p - a).dot(n);
+        let inside = [(a, b), (b, c), (c, a)]
+            .iter()
+            .all(|(u, v)| (*v - *u).cross(q - *u).dot(n) >= 0.0);
+        if inside {
+            return (p - q).length();
+        }
+    }
+    seg(p, a, b).min(seg(p, b, c)).min(seg(p, c, a))
+}
+
+/// `part` with each face the file gives twice (lying on another the same way: the same
+/// boundary in space, run the same way round) kept once, and how many were dropped. A solid
+/// whose skin is doubled there does not close: each edge of the doubled face is run the same
+/// way by both copies.
+pub fn drop_twin_faces(part: &Part) -> (Part, usize) {
+    let pairs = twin_pairs(part);
+    let gone: Vec<usize> = pairs.iter().map(|p| p.1).collect();
+    (without(part, &gone), gone.len())
+}
+
+/// `part` without the faces `gone`.
+fn without(part: &Part, gone: &[usize]) -> Part {
+    let mut out = part.clone();
+    out.faces = part
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !gone.contains(i))
+        .map(|(_, f)| f.clone())
+        .collect();
+    out
+}
+
+/// The pairs of faces lying on one another (see [`drop_twin_faces`]), the first of each the
+/// earlier.
+fn twin_pairs(part: &Part) -> Vec<(usize, usize)> {
+    let diag = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+    // the boundary sampled finely enough that a rim's chords stray less than the tolerance
+    let (defl, tol) = (1e-5 * diag, 1e-4 * diag);
+    let boxes: Vec<Option<(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)>> = part
+        .faces
+        .iter()
+        .map(|f| {
+            let pts: Vec<nurbix_nurbs::Vec3> = f
+                .loops
+                .iter()
+                .flat_map(|l| &l.coedges)
+                .flat_map(|c| [c.edge.start, c.edge.end])
+                .collect();
+            let first = *pts.first()?;
+            Some(pts.iter().fold((first, first), |(lo, hi), p| {
+                (
+                    nurbix_nurbs::Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+                    nurbix_nurbs::Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+                )
+            }))
+        })
+        .collect();
+    let mut rims: std::collections::HashMap<usize, Vec<(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)>> =
+        std::collections::HashMap::new();
+    let mut dropped = vec![false; part.faces.len()];
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..part.faces.len() {
+        if dropped[i] {
+            continue;
+        }
+        let Some((lo, hi)) = boxes[i] else { continue };
+        for j in i + 1..part.faces.len() {
+            if dropped[j] {
+                continue;
+            }
+            let Some((lo2, hi2)) = boxes[j] else { continue };
+            if (lo - lo2).length() > tol || (hi - hi2).length() > tol {
+                continue;
+            }
+            let a = rims
+                .entry(i)
+                .or_insert_with(|| rim_samples(&part.faces[i], defl))
+                .clone();
+            let b = rims
+                .entry(j)
+                .or_insert_with(|| rim_samples(&part.faces[j], defl))
+                .clone();
+            if twins(&part.faces[i], &part.faces[j], &a, &b, tol) {
+                dropped[j] = true;
+                pairs.push((i, j));
+            }
+        }
+    }
+    pairs
+}
+
+/// `part` with its faces turned to agree with each other across their shared edges (and the
+/// whole outward), and how many were turned.
+pub fn orient_consistently(part: &Part) -> (Part, usize) {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
+    let n = part.faces.len();
+    // per edge its uses: face, way
+    let mut uses: HashMap<*const crate::topo::Edge, Vec<(usize, bool)>> = HashMap::new();
+    for (fi, f) in part.faces.iter().enumerate() {
+        for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+            uses.entry(Arc::as_ptr(&ce.edge))
+                .or_default()
+                .push((fi, ce.forward));
+        }
+    }
+    let mut flip: Vec<Option<bool>> = vec![None; n];
+    let mut turned = 0;
+    for start in 0..n {
+        if flip[start].is_some() {
+            continue;
+        }
+        flip[start] = Some(false);
+        let mut queue = VecDeque::from([start]);
+        while let Some(fi) = queue.pop_front() {
+            let mine = flip[fi].unwrap_or(false);
+            for ce in part.faces[fi].loops.iter().flat_map(|l| &l.coedges) {
+                let list = &uses[&Arc::as_ptr(&ce.edge)];
+                if list.len() != 2 || list[0].0 == list[1].0 {
+                    continue;
+                }
+                let (other, way) = if list[0].0 == fi { list[1] } else { list[0] };
+                // the ways once each face is turned as decided
+                let my_way = ce.forward != mine;
+                let want = !my_way;
+                let theirs = match flip[other] {
+                    Some(_) => continue,
+                    None => way != want,
+                };
+                flip[other] = Some(theirs);
+                queue.push_back(other);
+            }
+        }
+    }
+    let mut out = part.clone();
+    for (f, fl) in out.faces.iter_mut().zip(&flip) {
+        if fl.unwrap_or(false) {
+            turn(f, true);
+            turned += 1;
+        }
+    }
+    if outward(&mut out) {
+        turned = n - turned;
+    }
+    (out, turned)
+}
+
+/// Turn a solid of negative volume whole (its faces' senses and loops); whether it was.
+fn outward(part: &mut Part) -> bool {
+    let (m, _) = crate::tess::tessellate_part(part, &crate::tess::TessParams::for_part(part));
+    if m.signed_volume() >= 0.0 {
+        return false;
+    }
+    for f in &mut part.faces {
+        turn(f, true);
+    }
+    true
+}
+
+/// The directed edges of the faces' triangles (welded together) that have no reverse, in all
+/// and by face.
+fn open_edges(meshes: &[nurbix_mesh::TriMesh], tol: f64) -> (usize, Vec<usize>) {
+    use std::collections::HashMap;
+    let mut all = nurbix_mesh::TriMesh::default();
+    let mut tags = Vec::new();
+    for (i, m) in meshes.iter().enumerate() {
+        let base = all.vertices.len() as u32;
+        all.vertices.extend_from_slice(&m.vertices);
+        for t in &m.triangles {
+            all.triangles.push([t[0] + base, t[1] + base, t[2] + base]);
+            tags.push(i);
+        }
+    }
+    let map = weld_map(&all.vertices, tol);
+    let mut dir: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut owner = Vec::new();
+    for (ti, t) in all.triangles.iter().enumerate() {
+        let t = [map[t[0] as usize], map[t[1] as usize], map[t[2] as usize]];
+        for k in 0..3 {
+            let e = (t[k], t[(k + 1) % 3]);
+            if e.0 != e.1 {
+                *dir.entry(e).or_default() += 1;
+                owner.push((e, tags[ti]));
+            }
+        }
+    }
+    let mut by_face = vec![0; meshes.len()];
+    let mut total = 0;
+    for (e, f) in owner {
+        let back = dir.get(&(e.1, e.0)).copied().unwrap_or(0);
+        if back != dir[&e] {
+            by_face[f] += 1;
+            total += 1;
+        }
+    }
+    (total, by_face)
+}
+
+/// Turn a face: its sense, and with `whole` its loops too.
+fn turn(f: &mut crate::topo::Face, whole: bool) {
+    f.same_sense = !f.same_sense;
+    if whole {
+        for l in &mut f.loops {
+            l.coedges.reverse();
+            for c in &mut l.coedges {
+                c.forward = !c.forward;
+            }
+        }
+    }
+}
+
+/// For each point the index of the first point within `tol` of it.
+fn weld_map(points: &[nurbix_nurbs::Vec3], tol: f64) -> Vec<u32> {
+    use std::collections::HashMap;
+    let cell = |v: nurbix_nurbs::Vec3| {
+        (
+            (v.x / tol).floor() as i64,
+            (v.y / tol).floor() as i64,
+            (v.z / tol).floor() as i64,
+        )
+    };
+    let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+    let mut map = Vec::with_capacity(points.len());
+    for (i, &v) in points.iter().enumerate() {
+        let c = cell(v);
+        let mut found = None;
+        'look: for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(list) = grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)) {
+                        if let Some(&j) = list
+                            .iter()
+                            .find(|&&j| (points[j as usize] - v).length() <= tol)
+                        {
+                            found = Some(j);
+                            break 'look;
+                        }
+                    }
+                }
+            }
+        }
+        map.push(found.unwrap_or_else(|| {
+            grid.entry(c).or_default().push(i as u32);
+            i as u32
+        }));
+    }
+    map
+}
+
+/// Faces next to edges the triangles leave open, turned one at a time where that leaves fewer
+/// open edges (for faces whose loops do not tell their sense, such as a half ball bounded by
+/// its equator alone); how many were turned.
+fn turn_open_faces(part: &mut Part) -> usize {
+    let p = crate::tess::TessParams::for_part(part);
+    let diag = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+    let tol = 1e-6 * diag;
+    let Some(mut meshes) = part
+        .faces
+        .iter()
+        .map(|f| crate::tess::tessellate_face(f, &p))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return 0;
+    };
+    let (mut open, mut by_face) = open_edges(&meshes, tol);
+    let mut turned = 0;
+    let mut tries = 0;
+    while open > 0 && tries < 32 {
+        let mut order: Vec<usize> = (0..meshes.len()).filter(|i| by_face[*i] > 0).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(by_face[*i]));
+        let mut better = false;
+        'faces: for i in order.into_iter().take(8) {
+            // its sense alone, or the face turned whole (sense and loops)
+            for whole in [false, true] {
+                tries += 1;
+                let before = part.faces[i].clone();
+                turn(&mut part.faces[i], whole);
+                let Some(m) = crate::tess::tessellate_face(&part.faces[i], &p) else {
+                    part.faces[i] = before;
+                    continue;
+                };
+                let old = std::mem::replace(&mut meshes[i], m);
+                let (o, b) = open_edges(&meshes, tol);
+                if o < open {
+                    (open, by_face) = (o, b);
+                    turned += 1;
+                    better = true;
+                    break 'faces;
+                }
+                meshes[i] = old;
+                part.faces[i] = before;
+            }
+        }
+        if !better {
+            break;
+        }
+    }
+    turned
+}
+
+/// Whether the face's sense agrees with its loops (`None`: they do not tell).
+fn sense_agrees(f: &crate::topo::Face) -> Option<bool> {
+    let pts: Vec<_> = f.loops.iter().flat_map(|l| l.polyline(1.0)).collect();
+    let (lo, hi) = pts.iter().fold(
+        (
+            nurbix_nurbs::Vec3::new(f64::MAX, f64::MAX, f64::MAX),
+            nurbix_nurbs::Vec3::new(f64::MIN, f64::MIN, f64::MIN),
+        ),
+        |(a, b), p| {
+            (
+                nurbix_nurbs::Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)),
+                nurbix_nurbs::Vec3::new(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z)),
+            )
+        },
+    );
+    let size = (hi - lo).length();
+    if size.is_nan() || size <= 0.0 {
+        return None;
+    }
+    let outline = face_outline(f, 1e-3 * size)?;
+    let (mut yes, mut no) = (0, 0);
+    let coedges: Vec<_> = f.loops.iter().flat_map(|l| &l.coedges).collect();
+    let step = (coedges.len() / 8).max(1);
+    for ce in coedges.iter().step_by(step) {
+        let e = &ce.edge;
+        if (e.end - e.start).length() < 1e-9 * size
+            && !matches!(e.curve, crate::geom::Curve::Circle { .. })
+        {
+            continue;
+        }
+        let (ta, tb) = e.range();
+        for s in [0.3, 0.6] {
+            let t = ta + (tb - ta) * s;
+            let p = e.curve.point(t);
+            let along = e.curve.tangent(t) * if (tb >= ta) == ce.forward { 1.0 } else { -1.0 };
+            let (u, v) = f.surface.inverse(p, None);
+            let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+            let left = n.cross(along);
+            if left.length() < 1e-12 {
+                continue;
+            }
+            let left = left * (1.0 / left.length());
+            let eps = 2e-3 * size;
+            let onto = |q: nurbix_nurbs::Vec3| {
+                let (u, v) = f.surface.inverse(q, Some((u, v)));
+                f.surface.point(u, v)
+            };
+            let (l, r) = (onto(p + left * eps), onto(p - left * eps));
+            match (
+                outline_contains(f, &outline, l),
+                outline_contains(f, &outline, r),
+            ) {
+                (true, false) => yes += 1,
+                (false, true) => no += 1,
+                _ => {}
+            }
+        }
+    }
+    if yes + no < 2 {
+        return mesh_agrees(f, size);
+    }
+    Some(no <= yes)
+}
+
+/// The same from the face's own triangles (turned by its sense): a boundary edge of them runs
+/// the way the face's loop does there when the two agree.
+fn mesh_agrees(f: &crate::topo::Face, size: f64) -> Option<bool> {
+    use std::collections::HashSet;
+    let params = crate::tess::TessParams {
+        deflection: 1e-3 * size,
+        max_angle: 0.3,
+        refine: false,
+    };
+    let m = crate::tess::tessellate_face(f, &params)?;
+    let mut w = m.clone();
+    w.weld(1e-9 * size);
+    let dir: HashSet<(u32, u32)> = w
+        .triangles
+        .iter()
+        .flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
+        .collect();
+    let boundary: Vec<(u32, u32)> = dir
+        .iter()
+        .copied()
+        .filter(|(a, b)| !dir.contains(&(*b, *a)))
+        .collect();
+    let (mut yes, mut no) = (0, 0);
+    for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+        let e = &ce.edge;
+        let (ta, tb) = e.range();
+        let t = ta + (tb - ta) * 0.5;
+        let p = e.curve.point(t);
+        let along = e.curve.tangent(t) * if (tb >= ta) == ce.forward { 1.0 } else { -1.0 };
+        // the boundary edge of the triangles nearest the coedge's middle
+        let near = boundary.iter().min_by(|x, y| {
+            let d = |(a, b): &(u32, u32)| {
+                let (pa, pb) = (w.vertices[*a as usize], w.vertices[*b as usize]);
+                let d = pb - pa;
+                let s = ((p - pa).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+                (pa + d * s - p).length()
+            };
+            d(x).total_cmp(&d(y))
+        });
+        if let Some((a, b)) = near {
+            let d = w.vertices[*b as usize] - w.vertices[*a as usize];
+            if d.dot(along) > 0.0 {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+    }
+    (yes + no > 0).then_some(no <= yes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::{box_part, cylinder_part, sphere_part};
+
+    #[test]
+    fn a_face_given_twice_is_kept_once() {
+        // a box whose top the file gives twice, the copy's sense and loops turned the other
+        // way (as files that do it give them)
+        let mut b = box_part(4.0, 3.0, 2.0);
+        assert!(closes(&b));
+        let top = (0..b.faces.len())
+            .find(|&i| {
+                let f = &b.faces[i];
+                let (lo, hi) = rim_samples(f, 0.1)
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(l, h), (p, _)| {
+                        (l.min(p.z), h.max(p.z))
+                    });
+                lo > 1.999 && hi < 2.001
+            })
+            .unwrap();
+        let mut copy = b.faces[top].clone();
+        copy.same_sense = !copy.same_sense;
+        for l in &mut copy.loops {
+            l.coedges.reverse();
+            for c in &mut l.coedges {
+                c.forward = !c.forward;
+            }
+        }
+        b.faces.push(copy);
+        assert!(!closes(&b));
+        assert_eq!(twin_pairs(&b), vec![(top, b.faces.len() - 1)]);
+        let (fixed, n) = repair_orientation(&b).unwrap();
+        assert_eq!((fixed.faces.len(), n), (6, 1));
+        assert!(closes(&fixed));
+        // the sides of a lens share a rim but are other surfaces: no twins
+        let ball = sphere_part(2.0);
+        assert!(twin_pairs(&ball).is_empty());
+    }
+
+    fn turned(mut p: Part, faces: &[usize], whole: bool) -> Part {
+        for &i in faces {
+            let f = &mut p.faces[i];
+            f.same_sense = !f.same_sense;
+            if whole {
+                for l in &mut f.loops {
+                    l.coedges.reverse();
+                    for c in &mut l.coedges {
+                        c.forward = !c.forward;
+                    }
+                }
+            }
+        }
+        p
+    }
+
+    fn volume(p: &Part) -> f64 {
+        crate::tess::tessellate_part(p, &crate::tess::TessParams::for_part(p))
+            .0
+            .signed_volume()
+    }
+
+    #[test]
+    fn faces_given_the_wrong_sense_or_turned_whole_are_turned_back() {
+        // the sense alone wrong (what a file gets wrong), and a face turned whole (its loops too)
+        for (good, bad, whole) in [
+            (box_part(10.0, 20.0, 30.0), vec![2], false),
+            (box_part(10.0, 20.0, 30.0), vec![0, 3, 5], false),
+            (cylinder_part(5.0, 12.0), vec![0], false),
+            (box_part(10.0, 20.0, 30.0), vec![1, 4], true),
+            (cylinder_part(5.0, 12.0), vec![2], true),
+            (sphere_part(4.0), vec![0], true),
+        ] {
+            assert!(closes(&good));
+            assert!(
+                repair_orientation(&good).is_none(),
+                "a closed body is left alone"
+            );
+            let wrong = turned(good.clone(), &bad, whole);
+            assert!(!closes(&wrong), "{bad:?}");
+            let (fixed, n) = repair_orientation(&wrong).expect("repaired");
+            assert_eq!(n, bad.len(), "{bad:?}");
+            assert!(closes(&fixed));
+            let (a, b) = (volume(&fixed), volume(&good));
+            assert!((a - b).abs() < 1e-6 * b.abs(), "{a} vs {b}");
+        }
+    }
+}

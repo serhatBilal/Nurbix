@@ -1,0 +1,181 @@
+//! NURBS surfaces (The NURBS Book, Chapters 3–4).
+
+use crate::basis::{basis_funs, ders_basis_funs, find_span};
+use crate::math::{binomial, Vec3, Vec4};
+use crate::Error;
+
+/// Tensor-product rational B-spline surface. Control net is row-major:
+/// `ctrl[i * nv + j]` with `i` along `u` and `j` along `v`.
+#[derive(Clone, Debug)]
+pub struct NurbsSurface {
+    degree_u: usize,
+    degree_v: usize,
+    knots_u: Vec<f64>,
+    knots_v: Vec<f64>,
+    nu: usize,
+    nv: usize,
+    ctrl: Vec<Vec4>,
+}
+
+impl NurbsSurface {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        degree_u: usize,
+        degree_v: usize,
+        knots_u: Vec<f64>,
+        knots_v: Vec<f64>,
+        nu: usize,
+        nv: usize,
+        points: &[Vec3],
+        weights: &[f64],
+    ) -> Result<Self, Error> {
+        if degree_u == 0 || degree_v == 0 {
+            return Err(Error::Invalid("degree must be >= 1"));
+        }
+        if points.len() != nu * nv || weights.len() != points.len() {
+            return Err(Error::Invalid("control net size mismatch"));
+        }
+        if nu <= degree_u || nv <= degree_v {
+            return Err(Error::Invalid("too few control points for degree"));
+        }
+        if knots_u.len() != nu + degree_u + 1 || knots_v.len() != nv + degree_v + 1 {
+            return Err(Error::Invalid("knot vector length mismatch"));
+        }
+        if knots_u
+            .windows(2)
+            .chain(knots_v.windows(2))
+            .any(|w| w[0] > w[1])
+        {
+            return Err(Error::Invalid("knot vector must be non-decreasing"));
+        }
+        if weights.iter().any(|&w| w <= 0.0) {
+            return Err(Error::Invalid("weights must be positive"));
+        }
+        let ctrl = points
+            .iter()
+            .zip(weights)
+            .map(|(&p, &w)| Vec4::from_point(p, w))
+            .collect();
+        Ok(Self {
+            degree_u,
+            degree_v,
+            knots_u,
+            knots_v,
+            nu,
+            nv,
+            ctrl,
+        })
+    }
+
+    /// Build from a homogeneous control net (row-major, `ctrl[i * nv + j]`).
+    pub fn from_homogeneous(
+        degree: (usize, usize),
+        knots: (Vec<f64>, Vec<f64>),
+        size: (usize, usize),
+        ctrl: Vec<Vec4>,
+    ) -> Result<Self, Error> {
+        let pts: Vec<Vec3> = ctrl.iter().map(|c| c.project()).collect();
+        let w: Vec<f64> = ctrl.iter().map(|c| c.w).collect();
+        Self::new(
+            degree.0, degree.1, knots.0, knots.1, size.0, size.1, &pts, &w,
+        )
+    }
+
+    pub fn knots_u(&self) -> &[f64] {
+        &self.knots_u
+    }
+    pub fn knots_v(&self) -> &[f64] {
+        &self.knots_v
+    }
+    /// Number of control points along (u, v).
+    pub fn net_size(&self) -> (usize, usize) {
+        (self.nu, self.nv)
+    }
+
+    pub fn degrees(&self) -> (usize, usize) {
+        (self.degree_u, self.degree_v)
+    }
+    pub fn control_points(&self) -> &[Vec4] {
+        &self.ctrl
+    }
+
+    pub fn domain_u(&self) -> (f64, f64) {
+        (self.knots_u[self.degree_u], self.knots_u[self.nu])
+    }
+    pub fn domain_v(&self) -> (f64, f64) {
+        (self.knots_v[self.degree_v], self.knots_v[self.nv])
+    }
+
+    /// A4.3 — point on the surface.
+    pub fn point_at(&self, u: f64, v: f64) -> Vec3 {
+        let (p, q) = (self.degree_u, self.degree_v);
+        let uspan = find_span(self.nu - 1, p, u, &self.knots_u);
+        let vspan = find_span(self.nv - 1, q, v, &self.knots_v);
+        let nu_b = basis_funs(uspan, u, p, &self.knots_u);
+        let nv_b = basis_funs(vspan, v, q, &self.knots_v);
+        let mut sw = Vec4::ZERO;
+        for (l, &nvl) in nv_b.iter().enumerate() {
+            let mut temp = Vec4::ZERO;
+            for (k, &nuk) in nu_b.iter().enumerate() {
+                temp += self.ctrl[(uspan - p + k) * self.nv + (vspan - q + l)] * nuk;
+            }
+            sw += temp * nvl;
+        }
+        sw.project()
+    }
+
+    /// A3.6 / A4.4 — point and partial derivatives up to total order `d`.
+    /// `result[k][l]` is ∂^(k+l)S / ∂u^k ∂v^l (zero when `k + l > d`).
+    pub fn derivs_at(&self, u: f64, v: f64, d: usize) -> Vec<Vec<Vec3>> {
+        let (p, q) = (self.degree_u, self.degree_v);
+        let (du, dv) = (d.min(p), d.min(q));
+        let uspan = find_span(self.nu - 1, p, u, &self.knots_u);
+        let vspan = find_span(self.nv - 1, q, v, &self.knots_v);
+        let nu_d = ders_basis_funs(uspan, u, p, du, &self.knots_u);
+        let nv_d = ders_basis_funs(vspan, v, q, dv, &self.knots_v);
+
+        let mut aw = vec![vec![Vec4::ZERO; d + 1]; d + 1];
+        for k in 0..=du {
+            let mut temp = vec![Vec4::ZERO; q + 1];
+            for (s, t) in temp.iter_mut().enumerate() {
+                for r in 0..=p {
+                    *t += self.ctrl[(uspan - p + r) * self.nv + (vspan - q + s)] * nu_d[k][r];
+                }
+            }
+            for l in 0..=(d - k).min(dv) {
+                for (s, t) in temp.iter().enumerate() {
+                    aw[k][l] += *t * nv_d[l][s];
+                }
+            }
+        }
+
+        let w00 = aw[0][0].w;
+        let mut skl = vec![vec![Vec3::ZERO; d + 1]; d + 1];
+        for k in 0..=d {
+            for l in 0..=(d - k) {
+                let mut val = aw[k][l].xyz();
+                for j in 1..=l {
+                    val = val - skl[k][l - j] * (binomial(l, j) * aw[0][j].w);
+                }
+                for i in 1..=k {
+                    val = val - skl[k - i][l] * (binomial(k, i) * aw[i][0].w);
+                    let mut v2 = Vec3::ZERO;
+                    for j in 1..=l {
+                        v2 += skl[k - i][l - j] * (binomial(l, j) * aw[i][j].w);
+                    }
+                    val = val - v2 * binomial(k, i);
+                }
+                skl[k][l] = val / w00;
+            }
+        }
+        skl
+    }
+
+    /// Unit surface normal `Su × Sv` at `(u, v)`; `None` at degenerate points (poles).
+    pub fn normal_at(&self, u: f64, v: f64) -> Option<Vec3> {
+        let d = self.derivs_at(u, v, 1);
+        let n = d[1][0].cross(d[0][1]);
+        let len = n.length();
+        (len > 1e-14).then(|| n / len)
+    }
+}

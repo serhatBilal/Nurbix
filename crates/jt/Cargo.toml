@@ -1,0 +1,19 @@
+[package]
+name = "nurbix-jt"
+description = "JT (JT File Format 9.x) tessellation reader for Nurbix"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nurbix-nurbs = { path = "../nurbs" }
+nurbix-mesh = { path = "../mesh" }
+nurbix-brep = { path = "../brep" }
+# the exact B-Rep of a part, when the file carries it, is Parasolid XT
+nurbix-xt = { path = "../xt" }
+# the LSG segment of a JT 9 file is zlib-compressed
+miniz_oxide = "0.8"
+# JT 10 segments are xz-compressed
+lzma-rs = "0.3"

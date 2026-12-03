@@ -1,0 +1,1679 @@
+//! Analytic and NURBS curves/surfaces with a uniform parametric interface.
+//!
+//! Parameterisations follow ISO 10303-42 so STEP entities map directly:
+//! * Plane      `P = o + u·x + v·y`
+//! * Cylinder   `P = o + r(cos u·x + sin u·y) + v·z`
+//! * Cone       `P = o + (r + v·tan a)(cos u·x + sin u·y) + v·z`
+//! * Sphere     `P = c + R(cos v(cos u·x + sin u·y) + sin v·z)`, v ∈ [-π/2, π/2]
+//! * Torus      `P = c + (R + r cos v)(cos u·x + sin u·y) + r sin v·z`
+
+use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3};
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+/// Right-handed orthonormal frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub o: Vec3,
+    pub x: Vec3,
+    pub y: Vec3,
+    pub z: Vec3,
+}
+
+fn unit(v: Vec3) -> Vec3 {
+    let l = v.length();
+    if l > 0.0 {
+        v / l
+    } else {
+        v
+    }
+}
+
+impl Frame {
+    /// Build from origin, axis (z) and a reference direction (x hint).
+    pub fn new(o: Vec3, axis: Vec3, ref_dir: Vec3) -> Frame {
+        let z = unit(axis);
+        let mut x = ref_dir - z * ref_dir.dot(z);
+        if x.length() < 1e-12 {
+            let helper = if z.x.abs() < 0.9 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            };
+            x = helper - z * helper.dot(z);
+        }
+        let x = unit(x);
+        Frame {
+            o,
+            x,
+            y: z.cross(x),
+            z,
+        }
+    }
+
+    pub fn world() -> Frame {
+        Frame::new(
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+    }
+
+    /// Coordinates of `p` in this frame.
+    pub fn local(&self, p: Vec3) -> Vec3 {
+        let d = p - self.o;
+        Vec3::new(d.dot(self.x), d.dot(self.y), d.dot(self.z))
+    }
+
+    pub fn at(&self, x: f64, y: f64, z: f64) -> Vec3 {
+        self.o + self.x * x + self.y * y + self.z * z
+    }
+}
+
+/// Rotate `p` about the axis through `o` with unit direction `d` by `a` radians (Rodrigues).
+pub fn rotate_about(p: Vec3, o: Vec3, d: Vec3, a: f64) -> Vec3 {
+    o + rotate_dir(p - o, d, a)
+}
+
+pub fn rotate_dir(v: Vec3, d: Vec3, a: f64) -> Vec3 {
+    let (s, c) = a.sin_cos();
+    v * c + d.cross(v) * s + d * (d.dot(v) * (1.0 - c))
+}
+
+/// Shift `a` by multiples of `period` so it is as close as possible to `hint`.
+pub fn unwrap_near(a: f64, hint: f64, period: f64) -> f64 {
+    a + ((hint - a) / period).round() * period
+}
+
+/// A NURBS surface plus the closure of its parameter domain. A patch that closes on itself
+/// (e.g. a B-spline cylinder) behaves like a periodic surface: parameters are unwrapped
+/// along boundaries and wrapped back into the domain for evaluation.
+#[derive(Clone)]
+pub struct NurbsPatch {
+    surf: Arc<NurbsSurface>,
+    closed_u: bool,
+    closed_v: bool,
+    /// Distance at which a closest point found from a hint is trusted without a global search.
+    near: f64,
+    /// The points of the coarse grid that seeds a global closest-point search, evaluated the
+    /// first time one is needed (and shared with the clones: they are of the same surface).
+    grid: Arc<std::sync::OnceLock<Vec<Vec3>>>,
+}
+
+// the grid is a cache, no part of the surface: it stays out (fingerprints of parts read this)
+impl std::fmt::Debug for NurbsPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NurbsPatch")
+            .field("surf", &self.surf)
+            .field("closed_u", &self.closed_u)
+            .field("closed_v", &self.closed_v)
+            .field("near", &self.near)
+            .finish()
+    }
+}
+
+impl NurbsPatch {
+    /// The underlying NURBS surface.
+    pub fn inner(&self) -> &NurbsSurface {
+        &self.surf
+    }
+
+    pub fn new(surf: Arc<NurbsSurface>) -> Self {
+        let ((u0, u1), (v0, v1)) = (surf.domain_u(), surf.domain_v());
+        let scale = {
+            let (a, b) = (surf.point_at(u0, v0), surf.point_at(u1, v1));
+            (b - a).length().max(1.0)
+        };
+        // refitted (offset) surfaces close only to the fit accuracy
+        let tol = 5e-5 * scale;
+        let n = 9;
+        let closed_u = (0..=n).all(|i| {
+            let v = v0 + (v1 - v0) * i as f64 / n as f64;
+            surf.point_at(u0, v).distance(surf.point_at(u1, v)) < tol
+        });
+        let closed_v = (0..=n).all(|i| {
+            let u = u0 + (u1 - u0) * i as f64 / n as f64;
+            surf.point_at(u, v0).distance(surf.point_at(u, v1)) < tol
+        });
+        // collapsed boundaries (all points equal) are poles, not closure; the whole boundary
+        // must collapse (on a torus the corners meet although no side is a pole)
+        let collapsed = |p: &dyn Fn(f64) -> Vec3| {
+            let a = p(0.0);
+            (1..=n).all(|i| p(i as f64 / n as f64).distance(a) < tol)
+        };
+        let closed_u = closed_u && !collapsed(&|t| surf.point_at(u0, v0 + (v1 - v0) * t));
+        let closed_v = closed_v && !collapsed(&|t| surf.point_at(u0 + (u1 - u0) * t, v0));
+        let (mut lo, mut hi) = (
+            Vec3::new(f64::MAX, f64::MAX, f64::MAX),
+            Vec3::new(f64::MIN, f64::MIN, f64::MIN),
+        );
+        for c in surf.control_points() {
+            let q = c.project();
+            lo = Vec3::new(lo.x.min(q.x), lo.y.min(q.y), lo.z.min(q.z));
+            hi = Vec3::new(hi.x.max(q.x), hi.y.max(q.y), hi.z.max(q.z));
+        }
+        let near = 1e-6 * (hi - lo).length().max(1e-9);
+        Self {
+            surf,
+            closed_u,
+            closed_v,
+            near,
+            grid: Default::default(),
+        }
+    }
+
+    pub fn closed(&self) -> (bool, bool) {
+        (self.closed_u, self.closed_v)
+    }
+
+    pub fn wrap(&self, u: f64, v: f64) -> (f64, f64) {
+        let wrap1 = |x: f64, (lo, hi): (f64, f64), closed: bool| {
+            if closed && (x < lo || x > hi) {
+                lo + (x - lo).rem_euclid(hi - lo)
+            } else {
+                x
+            }
+        };
+        (
+            wrap1(u, self.surf.domain_u(), self.closed_u),
+            wrap1(v, self.surf.domain_v(), self.closed_v),
+        )
+    }
+}
+
+impl std::ops::Deref for NurbsPatch {
+    type Target = NurbsSurface;
+    fn deref(&self) -> &NurbsSurface {
+        &self.surf
+    }
+}
+
+/// A surface given by triangles, for a face whose shape no exact surface carries (the strip
+/// that closes a cavity where it would be thinner than the grid it was found on). The face's
+/// border runs along the triangles' outer edges and its tessellation is the triangles
+/// themselves. Parameters: `u` = twice the triangle's index plus the weight of its second
+/// corner, `v` = the weight of its third (point and inverse agree; the parameters jump between
+/// triangles).
+#[derive(Debug)]
+pub struct MeshSurface {
+    pub points: Vec<Vec3>,
+    /// Corner indices, turning counterclockwise seen from the side the normal points to.
+    pub tris: Vec<[u32; 3]>,
+}
+
+impl MeshSurface {
+    fn corners(&self, k: usize) -> [Vec3; 3] {
+        self.tris[k].map(|i| self.points[i as usize])
+    }
+
+    fn triangle(&self, u: f64) -> usize {
+        ((u * 0.5).floor().max(0.0) as usize).min(self.tris.len().saturating_sub(1))
+    }
+
+    pub fn point(&self, u: f64, v: f64) -> Vec3 {
+        let k = self.triangle(u);
+        let b1 = (u - 2.0 * k as f64).clamp(0.0, 1.0);
+        let b2 = v.clamp(0.0, 1.0 - b1);
+        let [a, b, c] = self.corners(k);
+        a + (b - a) * b1 + (c - a) * b2
+    }
+
+    pub fn normal(&self, u: f64) -> Vec3 {
+        let [a, b, c] = self.corners(self.triangle(u));
+        unit((b - a).cross(c - a))
+    }
+
+    /// Parameters of the point of the triangles nearest to `p`.
+    pub fn inverse(&self, p: Vec3) -> (f64, f64) {
+        let mut best = (f64::MAX, 0.0, 0.0);
+        for k in 0..self.tris.len() {
+            let [a, b, c] = self.corners(k);
+            let (b1, b2) = closest_weights(a, b, c, p);
+            let q = a + (b - a) * b1 + (c - a) * b2;
+            let d = (q - p).length();
+            if d < best.0 {
+                best = (d, 2.0 * k as f64 + b1, b2);
+            }
+        }
+        (best.1, best.2)
+    }
+}
+
+/// Weights of corners `b` and `c` of the point of triangle `abc` closest to `p`.
+fn closest_weights(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (f64, f64) {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return (1.0, 0.0);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return (d1 / (d1 - d3), 0.0);
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return (0.0, 1.0);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return (0.0, d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (1.0 - w, w);
+    }
+    let den = 1.0 / (va + vb + vc);
+    (vb * den, vc * den)
+}
+
+#[derive(Clone, Debug)]
+pub enum Surface {
+    Plane(Frame),
+    Cylinder {
+        frame: Frame,
+        radius: f64,
+    },
+    Cone {
+        frame: Frame,
+        radius: f64,
+        semi_angle: f64,
+    },
+    Sphere {
+        frame: Frame,
+        radius: f64,
+    },
+    Torus {
+        frame: Frame,
+        major: f64,
+        minor: f64,
+    },
+    Nurbs(NurbsPatch),
+    /// Triangles standing in where no exact surface fits (see [`MeshSurface`]).
+    Mesh(Arc<MeshSurface>),
+    /// `P(u, v) = rotate(C(v), axis, u)` — `u` is the rotation angle, `v` the curve parameter.
+    Revolution {
+        curve: Arc<Curve>,
+        origin: Vec3,
+        axis: Vec3,
+    },
+    /// `P(u, v) = rotate(C(v), axis, u) + axis · pitch · u / 2π` — a screw motion of the curve:
+    /// `u` is the rotation angle (not periodic), `pitch` the advance along `axis` per turn.
+    Screw {
+        curve: Arc<Curve>,
+        origin: Vec3,
+        axis: Vec3,
+        pitch: f64,
+    },
+    /// `P(u, v) = C(u) + v·dir` with unit `dir`.
+    Extrusion {
+        curve: Arc<Curve>,
+        dir: Vec3,
+    },
+    /// The parallel surface of `base` at signed distance `d` along its unit normal:
+    /// `P(u, v) = B(u, v) + d·N(u, v)` (exact, same parameters as `base`).
+    Offset {
+        base: Arc<Surface>,
+        d: f64,
+    },
+}
+
+impl Surface {
+    pub fn nurbs(s: NurbsSurface) -> Surface {
+        Surface::Nurbs(NurbsPatch::new(Arc::new(s)))
+    }
+
+    pub fn period_u(&self) -> Option<f64> {
+        match self {
+            Surface::Plane(_) | Surface::Screw { .. } => None,
+            Surface::Offset { base, .. } => base.period_u(),
+            Surface::Nurbs(n) => {
+                let (a, b) = n.domain_u();
+                n.closed().0.then_some(b - a)
+            }
+            Surface::Extrusion { curve, .. } => curve.period().or(closed_span(curve).map(|s| s.1)),
+            Surface::Mesh(_) => None,
+            _ => Some(TAU),
+        }
+    }
+
+    pub fn period_v(&self) -> Option<f64> {
+        match self {
+            Surface::Torus { .. } => Some(TAU),
+            Surface::Offset { base, .. } => base.period_v(),
+            Surface::Nurbs(n) => {
+                let (a, b) = n.domain_v();
+                n.closed().1.then_some(b - a)
+            }
+            Surface::Revolution { curve, .. } | Surface::Screw { curve, .. } => curve.period(),
+            _ => None,
+        }
+    }
+
+    pub fn point(&self, u: f64, v: f64) -> Vec3 {
+        let (c, s) = (u.cos(), u.sin());
+        match self {
+            Surface::Plane(f) => f.at(u, v, 0.0),
+            Surface::Cylinder { frame, radius } => frame.at(radius * c, radius * s, v),
+            Surface::Cone {
+                frame,
+                radius,
+                semi_angle,
+            } => {
+                let rho = radius + v * semi_angle.tan();
+                frame.at(rho * c, rho * s, v)
+            }
+            Surface::Sphere { frame, radius } => {
+                frame.at(radius * v.cos() * c, radius * v.cos() * s, radius * v.sin())
+            }
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let rho = major + minor * v.cos();
+                frame.at(rho * c, rho * s, minor * v.sin())
+            }
+            Surface::Nurbs(n) => {
+                let (u, v) = n.wrap(u, v);
+                n.point_at(u, v)
+            }
+            Surface::Revolution {
+                curve,
+                origin,
+                axis,
+            } => rotate_about(curve.point(v), *origin, *axis, u),
+            Surface::Screw {
+                curve,
+                origin,
+                axis,
+                pitch,
+            } => rotate_about(curve.point(v), *origin, *axis, u) + *axis * (pitch * u / TAU),
+            Surface::Extrusion { curve, dir } => curve.point(wrap_along(curve, u)) + *dir * v,
+            Surface::Offset { base, d } => base.point(u, v) + base.normal(u, v) * *d,
+            Surface::Mesh(m) => m.point(u, v),
+        }
+    }
+
+    /// Unit surface normal `Su × Sv` (limit value at poles / apex).
+    pub fn normal(&self, u: f64, v: f64) -> Vec3 {
+        let (c, s) = (u.cos(), u.sin());
+        let radial = |f: &Frame| f.x * c + f.y * s;
+        match self {
+            Surface::Plane(f) => f.z,
+            Surface::Cylinder { frame, .. } => radial(frame),
+            Surface::Cone {
+                frame,
+                radius,
+                semi_angle,
+            } => {
+                let n = unit(radial(frame) - frame.z * semi_angle.tan());
+                // past the apex the radius is negative and Su × Sv turns round
+                if past_axis(radius + v * semi_angle.tan(), radius.abs() + v.abs()) {
+                    -n
+                } else {
+                    n
+                }
+            }
+            Surface::Sphere { frame, .. } => radial(frame) * v.cos() + frame.z * v.sin(),
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let n = radial(frame) * v.cos() + frame.z * v.sin();
+                // the part of a spindle torus across the axis faces the other way
+                if past_axis(major + minor * v.cos(), major + minor) {
+                    -n
+                } else {
+                    n
+                }
+            }
+            Surface::Revolution {
+                curve,
+                origin,
+                axis,
+            } => {
+                let c = curve.point(v);
+                let radial = c - *origin - *axis * (c - *origin).dot(*axis);
+                let su = axis.cross(rotate_dir(radial, *axis, u));
+                let sv = rotate_dir(curve.tangent(v), *axis, u);
+                unit(su.cross(sv))
+            }
+            Surface::Screw {
+                curve,
+                origin,
+                axis,
+                pitch,
+            } => {
+                let c = curve.point(v);
+                let radial = c - *origin - *axis * (c - *origin).dot(*axis);
+                let su = axis.cross(rotate_dir(radial, *axis, u)) + *axis * (pitch / TAU);
+                let sv = rotate_dir(curve.tangent(v), *axis, u);
+                unit(su.cross(sv))
+            }
+            Surface::Extrusion { curve, dir } => {
+                unit(curve.tangent(wrap_along(curve, u)).cross(*dir))
+            }
+            Surface::Offset { base, .. } => base.normal(u, v),
+            Surface::Mesh(m) => m.normal(u),
+            Surface::Nurbs(n) => n
+                .normal_at(n.wrap(u, v).0, n.wrap(u, v).1)
+                .unwrap_or_else(|| {
+                    let ((u0, u1), (v0, v1)) = (n.domain_u(), n.domain_v());
+                    let (eu, ev) = ((u1 - u0) * 1e-4, (v1 - v0) * 1e-4);
+                    let nu = if u - u0 < u1 - u { u + eu } else { u - eu };
+                    let nv = if v - v0 < v1 - v { v + ev } else { v - ev };
+                    n.normal_at(nu, nv).unwrap_or(Vec3::new(0.0, 0.0, 1.0))
+                }),
+        }
+    }
+
+    /// The point and its derivatives up to second order at `(u, v)`:
+    /// `[P, Su, Sv, Suu, Suv, Svv]` (exact for analytic and B-spline surfaces, central
+    /// differences for offsets and triangles).
+    pub fn derivs2(&self, u: f64, v: f64) -> [Vec3; 6] {
+        let (c, s) = (u.cos(), u.sin());
+        let z = Vec3::ZERO;
+        match self {
+            Surface::Plane(f) => [f.at(u, v, 0.0), f.x, f.y, z, z, z],
+            Surface::Cylinder { frame, radius } => {
+                let (rad, tan) = (frame.x * c + frame.y * s, frame.y * c - frame.x * s);
+                [
+                    self.point(u, v),
+                    tan * *radius,
+                    frame.z,
+                    rad * -*radius,
+                    z,
+                    z,
+                ]
+            }
+            Surface::Cone {
+                frame,
+                radius,
+                semi_angle,
+            } => {
+                let (rad, tan) = (frame.x * c + frame.y * s, frame.y * c - frame.x * s);
+                let k = semi_angle.tan();
+                let rho = radius + v * k;
+                [
+                    self.point(u, v),
+                    tan * rho,
+                    rad * k + frame.z,
+                    rad * -rho,
+                    tan * k,
+                    z,
+                ]
+            }
+            Surface::Sphere { frame, radius } => {
+                let (rad, tan) = (frame.x * c + frame.y * s, frame.y * c - frame.x * s);
+                let (cv, sv) = (v.cos(), v.sin());
+                let r = *radius;
+                [
+                    self.point(u, v),
+                    tan * (r * cv),
+                    (rad * -sv + frame.z * cv) * r,
+                    rad * (-r * cv),
+                    tan * (-r * sv),
+                    (rad * cv + frame.z * sv) * -r,
+                ]
+            }
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let (rad, tan) = (frame.x * c + frame.y * s, frame.y * c - frame.x * s);
+                let (cv, sv) = (v.cos(), v.sin());
+                let rho = major + minor * cv;
+                [
+                    self.point(u, v),
+                    tan * rho,
+                    (rad * -sv + frame.z * cv) * *minor,
+                    rad * -rho,
+                    tan * (-minor * sv),
+                    (rad * cv + frame.z * sv) * -*minor,
+                ]
+            }
+            Surface::Nurbs(n) => {
+                let (u, v) = n.wrap(u, v);
+                let d = n.derivs_at(u, v, 2);
+                [d[0][0], d[1][0], d[0][1], d[2][0], d[1][1], d[0][2]]
+            }
+            Surface::Revolution {
+                curve,
+                origin,
+                axis,
+            } => {
+                let p = self.point(u, v);
+                let su = axis.cross(p - *origin);
+                let sv = rotate_dir(curve.tangent(v), *axis, u);
+                let svv = rotate_dir(curve.second_derivative(v), *axis, u);
+                [p, su, sv, axis.cross(su), axis.cross(sv), svv]
+            }
+            Surface::Screw {
+                curve,
+                origin,
+                axis,
+                pitch,
+            } => {
+                let p = self.point(u, v);
+                let turned = p - *axis * (pitch * u / TAU);
+                let r = axis.cross(turned - *origin);
+                let sv = rotate_dir(curve.tangent(v), *axis, u);
+                let svv = rotate_dir(curve.second_derivative(v), *axis, u);
+                [
+                    p,
+                    r + *axis * (pitch / TAU),
+                    sv,
+                    axis.cross(r),
+                    axis.cross(sv),
+                    svv,
+                ]
+            }
+            Surface::Extrusion { curve, dir } => [
+                self.point(u, v),
+                curve.tangent(wrap_along(curve, u)),
+                *dir,
+                curve.second_derivative(wrap_along(curve, u)),
+                z,
+                z,
+            ],
+            Surface::Offset { .. } | Surface::Mesh(_) => {
+                // central differences, with a step a small fraction of the local scale
+                let h = 1e-4;
+                let p = |a: f64, b: f64| self.point(a, b);
+                let p0 = p(u, v);
+                let (pu1, pu0) = (p(u + h, v), p(u - h, v));
+                let (pv1, pv0) = (p(u, v + h), p(u, v - h));
+                let inv = 1.0 / (2.0 * h);
+                [
+                    p0,
+                    (pu1 - pu0) * inv,
+                    (pv1 - pv0) * inv,
+                    (pu1 + pu0 - p0 * 2.0) * (1.0 / (h * h)),
+                    (p(u + h, v + h) - p(u + h, v - h) - p(u - h, v + h) + p(u - h, v - h))
+                        * (1.0 / (4.0 * h * h)),
+                    (pv1 + pv0 - p0 * 2.0) * (1.0 / (h * h)),
+                ]
+            }
+        }
+    }
+
+    /// Normal curvature in the tangent direction `d` (projected onto the tangent plane),
+    /// signed against [`Surface::normal`]: positive where the surface bends towards the normal.
+    pub fn normal_curvature(&self, u: f64, v: f64, d: Vec3) -> f64 {
+        let [_, su, sv, suu, suv, svv] = self.derivs2(u, v);
+        let n = self.normal(u, v);
+        let d = d - n * d.dot(n);
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        if det.abs() < 1e-300 || d.length() < 1e-300 {
+            return 0.0;
+        }
+        // d = a Su + b Sv
+        let (du, dv) = (d.dot(su), d.dot(sv));
+        let a = (g * du - f * dv) / det;
+        let b = (e * dv - f * du) / det;
+        let second = a * a * n.dot(suu) + 2.0 * a * b * n.dot(suv) + b * b * n.dot(svv);
+        let first = a * a * e + 2.0 * a * b * f + b * b * g;
+        if first <= 0.0 {
+            0.0
+        } else {
+            second / first
+        }
+    }
+
+    /// [`Surface::inverse`] on the surface extended a little beyond its parameter domain
+    /// (B-spline patches continue their end spans); offset faces reach past the face they come
+    /// from, and their parameters must keep following the surface there.
+    pub fn inverse_extended(&self, p: Vec3, hint: Option<(f64, f64)>) -> (f64, f64) {
+        self.inverse_extended_at(p, hint, 0.0)
+    }
+
+    /// [`Surface::inverse_extended`] for a point expected `dist` away from the surface (on an
+    /// offset of it): from a hint, a local search that lands that far away is trusted.
+    fn inverse_extended_at(&self, p: Vec3, hint: Option<(f64, f64)>, dist: f64) -> (f64, f64) {
+        match self {
+            Surface::Nurbs(n) => {
+                let (mut u, mut v) = nurbs_surface_inverse_in(n, p, hint, 0.2, dist);
+                if let Some((hu, hv)) = hint {
+                    if let Some(pu) = self.period_u() {
+                        u = unwrap_near(u, hu, pu);
+                    }
+                    if let Some(pv) = self.period_v() {
+                        v = unwrap_near(v, hv, pv);
+                    }
+                }
+                (u, v)
+            }
+            Surface::Offset { base, d } => base.inverse_extended_at(p, hint, d.abs()),
+            // a B-spline generator continues its end spans too
+            Surface::Extrusion { curve, dir } => match &**curve {
+                Curve::Nurbs(c) => {
+                    let seeds = nurbs_curve_seeds(c);
+                    let on = |q: Vec3| nurbs_curve_inverse_in(c, q, &seeds, 0.2);
+                    let mut u = on(p);
+                    for _ in 0..4 {
+                        u = on(p - *dir * (p - curve.point(u)).dot(*dir));
+                    }
+                    (u, (p - curve.point(u)).dot(*dir))
+                }
+                _ => self.inverse(p, hint),
+            },
+            _ => self.inverse(p, hint),
+        }
+    }
+
+    /// Parameters of the point on the surface closest to `p`.
+    /// `hint` is the previous (u, v) along a boundary; periodic parameters are
+    /// unwrapped to be continuous with it, and `u` at a pole keeps the hint's `u`.
+    pub fn inverse(&self, p: Vec3, hint: Option<(f64, f64)>) -> (f64, f64) {
+        let polar = |f: &Frame, rho_tiny: f64| {
+            let l = f.local(p);
+            if l.x.hypot(l.y) < rho_tiny {
+                hint.map_or(0.0, |h| h.0)
+            } else {
+                l.y.atan2(l.x)
+            }
+        };
+        let (mut u, mut v) = match self {
+            Surface::Plane(f) => {
+                let l = f.local(p);
+                (l.x, l.y)
+            }
+            Surface::Cylinder { frame, .. } => (polar(frame, 1e-12), frame.local(p).z),
+            Surface::Cone {
+                frame,
+                radius,
+                semi_angle,
+            } => {
+                // in the half plane through the axis and `p` the double cone is two half lines
+                // from the apex: the generator here, and the one half a turn round (past the
+                // apex, where the radius turns negative) mirrored; the foot is on the nearer.
+                // (The height alone, as before, is that only on the surface: off it a flat
+                // cone's foot went far astray.)
+                let l = frame.local(p);
+                let (rho, z) = (l.x.hypot(l.y), l.z);
+                let u = polar(frame, 1e-12);
+                let (tan, cos2) = (semi_angle.tan(), semi_angle.cos().powi(2));
+                let apex = -radius / tan;
+                let past = |v: f64| past_axis(radius + v * tan, radius.abs() + v.abs());
+                // on this generator, radius + v·tan; on the mirrored one, -(radius + v·tan)
+                let near = ((rho - radius) * tan + z) * cos2;
+                let far = (z - (rho + radius) * tan) * cos2;
+                let off = |v: f64, sign: f64| (sign * (radius + v * tan) - rho).hypot(v - z);
+                let near = if past(near) { apex } else { near };
+                let far = if past(far) { far } else { apex };
+                if past(far) && off(far, -1.0) < off(near, 1.0) {
+                    (u + std::f64::consts::PI, far)
+                } else {
+                    (u, near)
+                }
+            }
+            Surface::Sphere { frame, .. } => {
+                let l = frame.local(p);
+                (
+                    polar(frame, 1e-9 * l.length().max(1.0)),
+                    l.z.atan2(l.x.hypot(l.y)),
+                )
+            }
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let l = frame.local(p);
+                let rho = l.x.hypot(l.y);
+                let ring = (polar(frame, 1e-12), l.z.atan2(rho - major));
+                // a spindle torus (tube wider than its spine circle) also passes across the
+                // axis: there a point lies on the tube about the spine point opposite it
+                let across = (ring.0 + std::f64::consts::PI, l.z.atan2(-(rho + major)));
+                let off = |q: (f64, f64)| (self.point(q.0, q.1) - p).length();
+                if minor <= major {
+                    ring
+                } else {
+                    let (a, b) = (off(ring), off(across));
+                    let tie = (a - b).abs() <= 1e-9 * minor.max(1.0);
+                    // where both fit (at the apexes) the one nearer the boundary so far wins
+                    let near_hint = |q: (f64, f64)| {
+                        hint.map_or(0.0, |(hu, hv)| {
+                            let d = |x: f64, y: f64| {
+                                ((x - y + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0).abs()
+                            };
+                            d(q.0, hu) + d(q.1, hv)
+                        })
+                    };
+                    if (tie && near_hint(across) < near_hint(ring)) || (!tie && b < a) {
+                        across
+                    } else {
+                        ring
+                    }
+                }
+            }
+            Surface::Nurbs(n) => nurbs_surface_inverse(n, p, hint),
+            Surface::Mesh(m) => return m.inverse(p),
+            // the normal line of the base through `p` meets the offset at the same parameters
+            Surface::Offset { base, d } => return base.inverse_extended_at(p, hint, d.abs()),
+            Surface::Revolution {
+                curve,
+                origin,
+                axis,
+            } => {
+                let radial = |q: Vec3| (q - *origin) - *axis * (q - *origin).dot(*axis);
+                // alternate between "rotate p back onto the generating curve" and "project it
+                // onto the curve" until both parameters settle (one pass is only exact when the
+                // curve already passes close to p)
+                let ep = radial(p);
+                // start in the curve's own half plane: `p` turned back by its angle from the
+                // curve's farthest point off the axis (projected as it is, a point far round a
+                // ball lands on the pole, where the angle tells nothing)
+                let turn_of = |e0: Vec3| axis.dot(e0.cross(ep)).atan2(e0.dot(ep));
+                let curve = Projector::new(curve);
+                let far = {
+                    let pts: Vec<Vec3> = if curve.seeds.is_empty() {
+                        [0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0]
+                            .iter()
+                            .map(|t| curve.point(*t))
+                            .collect()
+                    } else {
+                        curve.seeds.iter().map(|s| s.1).collect()
+                    };
+                    pts.into_iter()
+                        .map(radial)
+                        .max_by(|a, b| a.length().total_cmp(&b.length()))
+                        .unwrap_or(Vec3::ZERO)
+                };
+                let mut u = if far.length() > 1e-12 && ep.length() > 1e-12 {
+                    turn_of(far)
+                } else {
+                    0.0
+                };
+                let mut v = curve.inverse(rotate_about(p, *origin, *axis, -u));
+                for _ in 0..40 {
+                    let e0 = radial(curve.point(v));
+                    u = if e0.length() < 1e-12 || ep.length() < 1e-12 {
+                        hint.map_or(0.0, |h| h.0)
+                    } else {
+                        axis.dot(e0.cross(ep)).atan2(e0.dot(ep))
+                    };
+                    let nv = curve.inverse(rotate_about(p, *origin, *axis, -u));
+                    let done = (nv - v).abs() < 1e-14 * (1.0 + v.abs());
+                    v = nv;
+                    if done {
+                        break;
+                    }
+                }
+                (u, v)
+            }
+            Surface::Screw {
+                curve,
+                origin,
+                axis,
+                pitch,
+            } => {
+                // alternate between undoing the screw motion for the current `u` and projecting
+                // onto the curve; `u` is unwrapped against the hint so multi-turn surfaces stay
+                // continuous along a boundary
+                let radial = |q: Vec3| (q - *origin) - *axis * (q - *origin).dot(*axis);
+                let ep = radial(p);
+                let mut u = hint.map_or(0.0, |h| h.0);
+                let home = match &**curve {
+                    Curve::Circle { .. } | Curve::Ellipse { .. } => Some((0.0, TAU)),
+                    Curve::Line { .. } => Some((0.0, 1.0)),
+                    Curve::Nurbs(c) => Some(c.domain()),
+                    Curve::Polyline(pts) => Some((0.0, (pts.len().max(2) - 1) as f64)),
+                };
+                let curve = Projector::new(curve);
+                let mut v = match (hint, home) {
+                    // with no hint, from the middle of the curve's own range (projecting `p`
+                    // undone by no turn may land far along a sloping generator, across the
+                    // axis, where the iteration settles on the wrong turn)
+                    (None, Some((t0, t1))) => 0.5 * (t0 + t1),
+                    _ => curve.inverse(rotate_about(
+                        p - *axis * (pitch * u / TAU),
+                        *origin,
+                        *axis,
+                        -u,
+                    )),
+                };
+                for _ in 0..60 {
+                    let e0 = radial(curve.point(v));
+                    let base = if e0.length() < 1e-12 || ep.length() < 1e-12 {
+                        u
+                    } else {
+                        axis.dot(e0.cross(ep)).atan2(e0.dot(ep))
+                    };
+                    // the infinite screw surface is multi-valued: take the turn closest to the
+                    // previous boundary point (or the first turn without a hint)
+                    let nu = match hint {
+                        Some((hu, _)) => base + ((hu - base) / TAU).round() * TAU,
+                        // the generating curve spans a known axial range over its own
+                        // parameters (a whole turn of a closed one, a profile segment's 0 to
+                        // 1, a spline's domain): pick the turn whose advance puts the point
+                        // inside it
+                        None if home.is_some() && pitch.abs() > 1e-12 => {
+                            let (t0, t1) = home.unwrap_or((0.0, 1.0));
+                            let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+                            for i in 0..=64 {
+                                let t = t0 + (t1 - t0) * i as f64 / 64.0;
+                                let h = (curve.point(t) - *origin).dot(*axis);
+                                lo = lo.min(h);
+                                hi = hi.max(h);
+                            }
+                            let h_p = (p - *origin).dot(*axis);
+                            let k = ((h_p - 0.5 * (lo + hi)) / pitch - base / TAU).round();
+                            base + k * TAU
+                        }
+                        None => base,
+                    };
+                    let back = rotate_about(p - *axis * (pitch * nu / TAU), *origin, *axis, -nu);
+                    let nv = curve.inverse(back);
+                    let done = (nv - v).abs() < 1e-14 * (1.0 + v.abs()) && (nu - u).abs() < 1e-13;
+                    u = nu;
+                    v = nv;
+                    if done {
+                        break;
+                    }
+                }
+                (u, v)
+            }
+            Surface::Extrusion { curve, dir } => {
+                // a planar generator (a circle or ellipse, perhaps swept at a slant): `p` slid
+                // along the sweep into its plane, found there, and `v` what is left along it
+                let plane = match &**curve {
+                    Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => Some(*frame),
+                    _ => None,
+                };
+                let dd = dir.dot(*dir).max(1e-300);
+                if let Some(f) = plane.filter(|f| unit(f.z).dot(unit(*dir)).abs() > 1e-6) {
+                    let n = unit(f.z);
+                    let q = p - *dir * ((p - f.o).dot(n) / dir.dot(n));
+                    let u = curve.inverse(q);
+                    (u, (p - curve.point(u)).dot(*dir) / dd)
+                } else {
+                    let curve = Projector::new(curve);
+                    let mut u = curve.inverse(p);
+                    for _ in 0..4 {
+                        let q = p - *dir * ((p - curve.point(u)).dot(*dir) / dd);
+                        u = curve.inverse(q);
+                    }
+                    (u, (p - curve.point(u)).dot(*dir) / dd)
+                }
+            }
+        };
+        if let Some((hu, hv)) = hint {
+            if let Some(pu) = self.period_u() {
+                u = unwrap_near(u, hu, pu);
+            }
+            if let Some(pv) = self.period_v() {
+                v = unwrap_near(v, hv, pv);
+            }
+        }
+        (u, v)
+    }
+}
+
+/// A B-spline curve that closes on itself (its ends meet): its domain's start and length. A
+/// surface swept along it closes round it too (an extrusion of a closed profile).
+fn closed_span(c: &Curve) -> Option<(f64, f64)> {
+    let Curve::Nurbs(n) = c else {
+        return None;
+    };
+    let (a, b) = n.domain();
+    let (pa, pb) = (n.point_at(a), n.point_at(b));
+    let size = n
+        .control_points()
+        .iter()
+        .map(|q| (q.project() - pa).length())
+        .fold(0.0, f64::max)
+        .max(1e-12);
+    ((pa - pb).length() < 1e-9 * size && b > a).then_some((a, b - a))
+}
+
+/// `t` brought into a closed B-spline's domain (other curves take it as it is).
+fn wrap_along(c: &Curve, t: f64) -> f64 {
+    match closed_span(c) {
+        Some((a, per)) if t < a || t > a + per => a + (t - a).rem_euclid(per),
+        _ => t,
+    }
+}
+
+/// Whether a signed radius of a cone or torus (`scale` the size of its terms) is clearly
+/// negative: the surface is across its axis there, not just at the apex.
+fn past_axis(radius: f64, scale: f64) -> bool {
+    radius < -1e-9 * scale.max(1e-300)
+}
+
+fn nurbs_surface_inverse(patch: &NurbsPatch, p: Vec3, hint: Option<(f64, f64)>) -> (f64, f64) {
+    nurbs_surface_inverse_in(patch, p, hint, 0.0, 0.0)
+}
+
+/// Newton steps towards the point of the patch closest to `p` from `start`, the parameters
+/// kept within the domain grown by `margin` of it in the open directions.
+fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: f64) -> (f64, f64) {
+    let s: &NurbsSurface = patch;
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let (cu, cv) = patch.closed();
+    let (mu, mv) = (
+        if cu { 0.0 } else { margin * (u1 - u0) },
+        if cv { 0.0 } else { margin * (v1 - v0) },
+    );
+    let (lo_u, hi_u, lo_v, hi_v) = (u0 - mu, u1 + mu, v0 - mv, v1 + mv);
+    let (mut u, mut v) = start;
+    for _ in 0..40 {
+        let d = s.derivs_at(u, v, 1);
+        let (su, sv, r) = (d[1][0], d[0][1], d[0][0] - p);
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = a * c - b * b;
+        let (g1, g2) = (-r.dot(su), -r.dot(sv));
+        let (du, dv) = if det.abs() < 1e-18 {
+            // one parameter moves nothing here (a collapsed row: a pole, the point a strip
+            // closes in): a step along the other alone leads off it, and the search goes on
+            // from there with both (it used to stop, and a search begun on such a row never
+            // left it)
+            if a > 1e-30 && c <= 1e-12 * a {
+                (g1 / a, 0.0)
+            } else if c > 1e-30 && a <= 1e-12 * c {
+                (0.0, g2 / c)
+            } else {
+                break;
+            }
+        } else {
+            ((g1 * c - g2 * b) / det, (a * g2 - b * g1) / det)
+        };
+        // across the seam of a closed direction the iteration wraps around
+        let (nu, nv) = patch.wrap(u + du, v + dv);
+        let (nu, nv) = (nu.clamp(lo_u, hi_u), nv.clamp(lo_v, hi_v));
+        let settled = (nu - u).abs() < 1e-14 * (u1 - u0) && (nv - v).abs() < 1e-14 * (v1 - v0);
+        (u, v) = (nu, nv);
+        if settled {
+            break;
+        }
+    }
+    (u, v)
+}
+
+/// Closest point on the patch; with `margin > 0` the parameters may leave the domain by that
+/// fraction of it in the open directions, where the end spans continue as polynomials (the
+/// natural extension of the surface). From a hint, a Newton search alone is trusted when it
+/// lands `dist` away from `p` (the point is on the surface, or on its offset by `dist`): no
+/// other point of the surface can be nearer then. Otherwise a coarse grid seeds the search.
+fn nurbs_surface_inverse_in(
+    patch: &NurbsPatch,
+    p: Vec3,
+    hint: Option<(f64, f64)>,
+    margin: f64,
+    dist: f64,
+) -> (f64, f64) {
+    let s: &NurbsSurface = patch;
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let (cu, cv) = patch.closed();
+    let (mu, mv) = (
+        if cu { 0.0 } else { margin * (u1 - u0) },
+        if cv { 0.0 } else { margin * (v1 - v0) },
+    );
+    let (lo_u, hi_u, lo_v, hi_v) = (u0 - mu, u1 + mu, v0 - mv, v1 + mv);
+    let newton = |start: (f64, f64)| nurbs_surface_newton(patch, p, start, margin);
+    if let Some((hu, hv)) = hint {
+        let (u, v) = newton((hu.clamp(lo_u, hi_u), hv.clamp(lo_v, hi_v)));
+        if ((s.point_at(u, v) - p).length() - dist).abs() <= patch.near {
+            return (u, v);
+        }
+    }
+    // seeds: at least four per knot span each way (a profile of many spans swept has as many
+    // valleys; 24 alone let a point on the surface settle in the wrong one)
+    let spans = |k: &[f64]| k.windows(2).filter(|w| w[1] > w[0]).count();
+    let (nu, nv) = (
+        (4 * spans(s.knots_u())).clamp(24, 200),
+        (4 * spans(s.knots_v())).clamp(24, 200),
+    );
+    let at = |i: usize, j: usize| {
+        (
+            u0 + (u1 - u0) * i as f64 / nu as f64,
+            v0 + (v1 - v0) * j as f64 / nv as f64,
+        )
+    };
+    let grid = patch.grid.get_or_init(|| {
+        (0..=nu)
+            .flat_map(|i| (0..=nv).map(move |j| at(i, j)))
+            .map(|(u, v)| s.point_at(u, v))
+            .collect()
+    });
+    // the nearest seeds, nearest first
+    let mut seeds: Vec<(f64, (f64, f64))> = Vec::with_capacity(4);
+    let mut consider = |(u, v): (f64, f64), q: Vec3| {
+        let d = (q - p).length();
+        if seeds.len() < 4 || d < seeds[seeds.len() - 1].0 {
+            let at = seeds.partition_point(|s| s.0 <= d);
+            seeds.insert(at, (d, (u, v)));
+            seeds.truncate(4);
+        }
+    };
+    for i in 0..=nu {
+        for j in 0..=nv {
+            consider(at(i, j), grid[i * (nv + 1) + j]);
+        }
+    }
+    if let Some((hu, hv)) = hint {
+        let (u, v) = (hu.clamp(lo_u, hi_u), hv.clamp(lo_v, hi_v));
+        consider((u, v), s.point_at(u, v));
+    }
+    let Some(&(d0, start)) = seeds.first() else {
+        return newton((u0, v0));
+    };
+    let found = newton(start);
+    // Newton ending farther than the seed it began from went astray (across a kink of the
+    // surface): the next seeds are tried, the nearest landing kept
+    let far = |uv: (f64, f64)| (s.point_at(uv.0, uv.1) - p).length();
+    let f0 = far(found);
+    // (a surface straight between its control points one way, a polyline swept, kinks at
+    // every knot: there Newton stops at the first kink, however near the seed)
+    let kinked = s.degrees().0 == 1 || s.degrees().1 == 1;
+    if f0 <= d0 && !(kinked && f0 > patch.near + dist) {
+        return found;
+    }
+    let mut best = (f0, found);
+    for &(_, st) in seeds.iter().skip(1) {
+        let r = newton(st);
+        let fr = far(r);
+        if fr < best.0 {
+            best = (fr, r);
+        }
+    }
+    // still off: it stopped at a kink with the nearest point in a span no seed fell in (a
+    // short side of the profile): from the middles of the spans beside, kink by kink
+    if kinked && best.0 > patch.near + dist {
+        let middles = |k: &[f64], x: f64| -> Vec<f64> {
+            let mut b: Vec<f64> = k.to_vec();
+            b.dedup_by(|a, c| (*a - *c).abs() < 1e-15);
+            let i = b.partition_point(|&t| t <= x).clamp(1, b.len().max(2) - 1);
+            (i.saturating_sub(2)..(i + 1).min(b.len() - 1))
+                .map(|j| 0.5 * (b[j] + b[j + 1]))
+                .collect()
+        };
+        for _ in 0..16 {
+            let (u, v) = best.1;
+            let mut tries = Vec::new();
+            if s.degrees().0 == 1 {
+                tries.extend(middles(s.knots_u(), u).into_iter().map(|m| (m, v)));
+            }
+            if s.degrees().1 == 1 {
+                tries.extend(middles(s.knots_v(), v).into_iter().map(|m| (u, m)));
+            }
+            let mut better = false;
+            for st in tries {
+                let r = newton(st);
+                let fr = far(r);
+                if fr < best.0 - 1e-15 {
+                    best = (fr, r);
+                    better = true;
+                }
+            }
+            if !better || best.0 <= patch.near + dist {
+                break;
+            }
+        }
+    }
+    if best.0 < d0.min(f0) || (best.0 < f0 && kinked) {
+        best.1
+    } else if f0 <= d0 {
+        found
+    } else {
+        start
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Curve {
+    /// `P = o + t·dir` (dir need not be unit; STEP vectors carry magnitude).
+    Line {
+        o: Vec3,
+        dir: Vec3,
+    },
+    Circle {
+        frame: Frame,
+        radius: f64,
+    },
+    Ellipse {
+        frame: Frame,
+        a: f64,
+        b: f64,
+    },
+    Nurbs(Arc<NurbsCurve>),
+    /// Piecewise-linear curve through the given points; parameter `t ∈ [0, n-1]` is the
+    /// (fractional) point index. Used for edges that come from tessellated intersections.
+    Polyline(Arc<Vec<Vec3>>),
+}
+
+impl Curve {
+    pub fn period(&self) -> Option<f64> {
+        matches!(self, Curve::Circle { .. } | Curve::Ellipse { .. }).then_some(TAU)
+    }
+
+    /// The curve over `[lo, hi]` (rising) as one NURBS curve.
+    pub fn nurbs_between(&self, lo: f64, hi: f64) -> Option<nurbix_nurbs::NurbsCurve> {
+        use nurbix_nurbs::primitives::make_arc;
+        use nurbix_nurbs::NurbsCurve;
+        let curve = self;
+        if hi - lo < 1e-14 * (1.0 + lo.abs()) {
+            return None;
+        }
+        Some(match curve {
+            Curve::Line { o, dir } => {
+                NurbsCurve::new_bspline(1, vec![lo, lo, hi, hi], &[*o + *dir * lo, *o + *dir * hi])
+                    .ok()?
+            }
+            Curve::Polyline(p) => {
+                let n = p.len() - 1;
+                let q = |t: f64| curve.point(t);
+                let mut pts = vec![q(lo)];
+                let mut knots = vec![lo, lo];
+                for i in 1..n {
+                    let t = i as f64;
+                    if t > lo && t < hi {
+                        pts.push(p[i]);
+                        knots.push(t);
+                    }
+                }
+                pts.push(q(hi));
+                knots.extend([hi, hi]);
+                NurbsCurve::new_bspline(1, knots, &pts).ok()?
+            }
+            Curve::Circle { frame, radius } => make_arc(
+                frame.o,
+                frame.x,
+                frame.y,
+                *radius,
+                lo,
+                hi.min(lo + std::f64::consts::TAU),
+            )
+            .ok()?,
+            Curve::Ellipse { frame, a, b } => {
+                let unit = make_arc(
+                    Vec3::ZERO,
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    1.0,
+                    lo,
+                    hi.min(lo + std::f64::consts::TAU),
+                )
+                .ok()?;
+                let pts: Vec<Vec3> = unit
+                    .control_points()
+                    .iter()
+                    .map(|h| {
+                        let q = h.project();
+                        frame.o + frame.x * (q.x * a) + frame.y * (q.y * b)
+                    })
+                    .collect();
+                let w: Vec<f64> = unit.control_points().iter().map(|h| h.w).collect();
+                NurbsCurve::new(2, unit.knots().to_vec(), &pts, &w).ok()?
+            }
+            Curve::Nurbs(n) => {
+                let (a, b) = n.domain();
+                if lo <= a + 1e-12 && hi >= b - 1e-12 {
+                    (**n).clone()
+                } else {
+                    nurbix_nurbs::ops::sub_curve(n, lo.max(a), hi.min(b))
+                }
+            }
+        })
+    }
+
+    pub fn point(&self, t: f64) -> Vec3 {
+        match self {
+            Curve::Line { o, dir } => *o + *dir * t,
+            Curve::Circle { frame, radius } => frame.at(radius * t.cos(), radius * t.sin(), 0.0),
+            Curve::Ellipse { frame, a, b } => frame.at(a * t.cos(), b * t.sin(), 0.0),
+            Curve::Nurbs(c) => c.point_at(t),
+            Curve::Polyline(p) => {
+                let t = t.clamp(0.0, (p.len() - 1) as f64);
+                let i = (t.floor() as usize).min(p.len() - 2);
+                p[i] + (p[i + 1] - p[i]) * (t - i as f64)
+            }
+        }
+    }
+
+    /// First derivative `dC/dt`.
+    pub fn tangent(&self, t: f64) -> Vec3 {
+        match self {
+            Curve::Line { dir, .. } => *dir,
+            Curve::Circle { frame, radius } => {
+                frame.x * (-radius * t.sin()) + frame.y * (radius * t.cos())
+            }
+            Curve::Ellipse { frame, a, b } => frame.x * (-a * t.sin()) + frame.y * (b * t.cos()),
+            Curve::Nurbs(c) => c.derivs_at(t, 1)[1],
+            Curve::Polyline(p) => {
+                let i = (t.floor().max(0.0) as usize).min(p.len() - 2);
+                p[i + 1] - p[i]
+            }
+        }
+    }
+
+    /// Second derivative `d²C/dt²` (zero on lines and between polyline points).
+    pub fn second_derivative(&self, t: f64) -> Vec3 {
+        match self {
+            Curve::Line { .. } | Curve::Polyline(_) => Vec3::ZERO,
+            Curve::Circle { frame, radius } => (frame.x * t.cos() + frame.y * t.sin()) * -*radius,
+            Curve::Ellipse { frame, a, b } => frame.x * (-a * t.cos()) + frame.y * (-b * t.sin()),
+            Curve::Nurbs(c) => c.derivs_at(t, 2)[2],
+        }
+    }
+
+    /// Parameter of the point on the curve closest to `p` (in `[0, 2π)` for periodic curves).
+    pub fn inverse(&self, p: Vec3) -> f64 {
+        match self {
+            Curve::Line { o, dir } => (p - *o).dot(*dir) / dir.dot(*dir),
+            Curve::Circle { frame, .. } => {
+                let l = frame.local(p);
+                l.y.atan2(l.x)
+            }
+            Curve::Ellipse { frame, a, b } => {
+                let l = frame.local(p);
+                (l.y / b).atan2(l.x / a)
+            }
+            Curve::Nurbs(c) => nurbs_curve_inverse(c, p),
+            Curve::Polyline(pts) => {
+                let mut best = (f64::MAX, 0.0);
+                for (i, w) in pts.windows(2).enumerate() {
+                    let d = w[1] - w[0];
+                    let l2 = d.dot(d);
+                    let u = if l2 > 0.0 {
+                        ((p - w[0]).dot(d) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let dist = (p - (w[0] + d * u)).length();
+                    if dist < best.0 {
+                        best = (dist, i as f64 + u);
+                    }
+                }
+                best.1
+            }
+        }
+    }
+}
+
+fn nurbs_curve_inverse(c: &NurbsCurve, p: Vec3) -> f64 {
+    nurbs_curve_inverse_from(c, p, &nurbs_curve_seeds(c))
+}
+
+/// The samples of a NURBS curve that seed a closest-point search on it.
+fn nurbs_curve_seeds(c: &NurbsCurve) -> Vec<(f64, Vec3)> {
+    let (a, b) = c.domain();
+    let n = 16 * c.control_points().len();
+    (0..=n)
+        .map(|i| {
+            let t = a + (b - a) * i as f64 / n as f64;
+            (t, c.point_at(t))
+        })
+        .collect()
+}
+
+/// Closest point on a NURBS curve, by Newton from the nearest of its `seeds`.
+fn nurbs_curve_inverse_from(c: &NurbsCurve, p: Vec3, seeds: &[(f64, Vec3)]) -> f64 {
+    nurbs_curve_inverse_in(c, p, seeds, 0.0)
+}
+
+/// [`nurbs_curve_inverse_from`] on the curve continued past its ends (its end spans) by
+/// `margin` of its domain.
+fn nurbs_curve_inverse_in(c: &NurbsCurve, p: Vec3, seeds: &[(f64, Vec3)], margin: f64) -> f64 {
+    let (a0, b0) = c.domain();
+    let (a, b) = (a0 - margin * (b0 - a0), b0 + margin * (b0 - a0));
+    let mut best = (f64::MAX, a);
+    for &(t, q) in seeds {
+        let d = (q - p).length();
+        if d < best.0 {
+            best = (d, t);
+        }
+    }
+    // a closed curve goes on past its end from its start (the nearest sample may be the
+    // start when the point lies just before the end)
+    let closed = margin == 0.0
+        && match (seeds.first(), seeds.last()) {
+            (Some((_, s)), Some((_, e))) => (*s - *e).length() <= 1e-9 * (1.0 + s.length()),
+            _ => false,
+        };
+    let mut t = best.1;
+    for _ in 0..40 {
+        let d = c.derivs_at(t, 2);
+        let r = d[0] - p;
+        let den = d[1].dot(d[1]) + r.dot(d[2]);
+        if den.abs() < 1e-18 {
+            break;
+        }
+        let raw = t - r.dot(d[1]) / den;
+        let nt = if closed && raw < a && raw > a - (b - a) {
+            raw + (b - a)
+        } else if closed && raw > b && raw < b + (b - a) {
+            raw - (b - a)
+        } else {
+            raw.clamp(a, b)
+        };
+        if (nt - t).abs() < 1e-14 * (b0 - a0) {
+            t = nt;
+            break;
+        }
+        t = nt;
+    }
+    t
+}
+
+/// Repeated closest-point searches on one curve (a surface's generator, projected onto again
+/// and again until the parameters settle): a NURBS curve's seeds are evaluated once.
+struct Projector<'a> {
+    curve: &'a Curve,
+    seeds: Vec<(f64, Vec3)>,
+}
+
+impl std::ops::Deref for Projector<'_> {
+    type Target = Curve;
+
+    fn deref(&self) -> &Curve {
+        self.curve
+    }
+}
+
+impl<'a> Projector<'a> {
+    fn new(curve: &'a Curve) -> Self {
+        let seeds = match curve {
+            Curve::Nurbs(c) => nurbs_curve_seeds(c),
+            _ => Vec::new(),
+        };
+        Self { curve, seeds }
+    }
+
+    fn inverse(&self, p: Vec3) -> f64 {
+        match self.curve {
+            Curve::Nurbs(c) => nurbs_curve_inverse_from(c, p, &self.seeds),
+            other => other.inverse(p),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame() -> Frame {
+        Frame::new(
+            Vec3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.3, 0.5, 1.0),
+            Vec3::new(1.0, 0.2, 0.0),
+        )
+    }
+
+    #[test]
+    fn a_point_near_a_collapsed_row_is_found_from_that_row() {
+        // a strip that closes in a point: rows of five points, the last row all at the tip
+        let rows = 6;
+        let mut grid = Vec::new();
+        for i in 0..rows {
+            let s = i as f64 / (rows - 1) as f64;
+            for j in 0..5 {
+                let t = j as f64 / 4.0 - 0.5;
+                // (narrowing to nothing at s = 1, bulging a little across)
+                let w = 4.0 * (1.0 - s);
+                grid.push(Vec3::new(10.0 * s, w * t, 0.5 * w * (0.25 - t * t)));
+            }
+        }
+        let surf = nurbix_nurbs::fit::interpolate_surface(&grid, rows, 5, 3, 3).unwrap();
+        let s = Surface::nurbs(surf);
+        let (u, v) = (0.985, 0.8);
+        let p = s.point(u, v);
+        // from the tip itself (any parameter across), and with no hint (the nearest sample
+        // of the search grid may be on the collapsed row): the point, not the tip
+        for hint in [Some((1.0, 0.3)), Some((1.0, 0.9)), None] {
+            let (a, b) = s.inverse(p, hint);
+            assert!((s.point(a, b) - p).length() < 1e-9, "{hint:?}: {a} {b}");
+        }
+    }
+
+    #[test]
+    fn frame_is_orthonormal_right_handed() {
+        let f = frame();
+        assert!(
+            f.x.dot(f.y).abs() < 1e-14 && f.x.dot(f.z).abs() < 1e-14 && f.y.dot(f.z).abs() < 1e-14
+        );
+        assert!((f.x.cross(f.y) - f.z).length() < 1e-14);
+        assert!((f.x.length() - 1.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn a_flat_cone_inverts_points_off_it_to_their_nearest() {
+        // a cone 20° off the plane of its base (a chamfered hub's rim): a point a little off
+        // it maps to its foot along the normal, not to the cone's point at its height
+        let cone = Surface::Cone {
+            frame: Frame::world(),
+            radius: 20.0,
+            semi_angle: 70f64.to_radians(),
+        };
+        // the last two past the apex (v below -7.28), on the far nappe
+        for (u, v) in [
+            (0.3, 0.0),
+            (2.0, -1.5),
+            (4.0, 3.0),
+            (1.0, -9.0),
+            (5.5, -30.0),
+        ] {
+            let p = cone.point(u, v);
+            let n = cone.normal(u, v);
+            for off in [-0.4, 0.4] {
+                let (uq, vq) = cone.inverse(p + n * off, None);
+                let q = cone.point(uq, vq);
+                assert!((q - p).length() < 1e-9, "{u} {v} {off}: {q:?} vs {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_roundtrip_and_normals_match_derivatives() {
+        let f = frame();
+        let surfaces = [
+            Surface::Plane(f),
+            Surface::Cylinder {
+                frame: f,
+                radius: 1.3,
+            },
+            Surface::Cone {
+                frame: f,
+                radius: 1.0,
+                semi_angle: 0.4,
+            },
+            Surface::Sphere {
+                frame: f,
+                radius: 2.0,
+            },
+            Surface::Torus {
+                frame: f,
+                major: 3.0,
+                minor: 0.7,
+            },
+        ];
+        let h = 1e-6;
+        for s in &surfaces {
+            for &(u, v) in &[(0.4, 0.3), (2.0, -0.4), (5.5, 0.9)] {
+                let p = s.point(u, v);
+                let (iu, iv) = s.inverse(p, Some((u, v)));
+                assert!((s.point(iu, iv) - p).length() < 1e-9, "{s:?}");
+                let su = (s.point(u + h, v) - s.point(u - h, v)) / (2.0 * h);
+                let sv = (s.point(u, v + h) - s.point(u, v - h)) / (2.0 * h);
+                let n = su.cross(sv);
+                let n = n / n.length();
+                assert!(
+                    (s.normal(u, v) - n).length() < 1e-5,
+                    "{s:?} normal at {u},{v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn swept_surfaces_roundtrip_and_normals() {
+        let axis = Vec3::new(0.2, 0.3, 1.0);
+        let axis = axis / axis.length();
+        let o = Vec3::new(1.0, -1.0, 0.5);
+        // a meridian curve in a plane containing the axis
+        let f = Frame::new(o, axis, Vec3::new(1.0, 0.0, 0.0));
+        let line = Curve::Line {
+            o: f.at(2.0, 0.0, 0.0),
+            dir: f.at(0.0, 0.0, 1.0) - f.at(-1.0, 0.0, 0.0),
+        };
+        let arc = Curve::Circle {
+            frame: Frame::new(f.at(3.0, 0.0, 0.0), f.y, f.x),
+            radius: 0.8,
+        };
+        let ell = Curve::Ellipse {
+            frame: f,
+            a: 2.0,
+            b: 1.0,
+        };
+        let surfaces = [
+            Surface::Revolution {
+                curve: Arc::new(line.clone()),
+                origin: o,
+                axis,
+            },
+            Surface::Revolution {
+                curve: Arc::new(arc),
+                origin: o,
+                axis,
+            },
+            Surface::Extrusion {
+                curve: Arc::new(ell),
+                dir: f.z,
+            },
+            Surface::Extrusion {
+                curve: Arc::new(line),
+                dir: f.y,
+            },
+        ];
+        let h = 1e-6;
+        for (k, s) in surfaces.iter().enumerate() {
+            for &(u, v) in &[(0.4, 0.3), (1.7, 0.6), (4.0, 0.2)] {
+                let p = s.point(u, v);
+                let (iu, iv) = s.inverse(p, Some((u, v)));
+                assert!(
+                    (s.point(iu, iv) - p).length() < 1e-8,
+                    "surface {k} roundtrip at {u},{v}"
+                );
+                let su = (s.point(u + h, v) - s.point(u - h, v)) / (2.0 * h);
+                let sv = (s.point(u, v + h) - s.point(u, v - h)) / (2.0 * h);
+                let n = su.cross(sv);
+                let n = n / n.length();
+                assert!(
+                    (s.normal(u, v) - n).length() < 1e-5,
+                    "surface {k} normal at {u},{v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn periodic_inverse_is_continuous_with_hint() {
+        let s = Surface::Cylinder {
+            frame: Frame::world(),
+            radius: 1.0,
+        };
+        let p = s.point(6.5, 0.0); // u beyond 2π
+        let (u, _) = s.inverse(p, Some((6.4, 0.0)));
+        assert!((u - 6.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nurbs_surface_and_curve_inverse() {
+        use nurbix_nurbs::primitives::{make_arc, make_revolved_surface};
+        let prof = make_arc(
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            1.0,
+            -1.0,
+            1.0,
+        )
+        .unwrap();
+        let s = make_revolved_surface(&prof, Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 4.0).unwrap();
+        let surf = Surface::nurbs(s);
+        for &(u, v) in &[(0.3, 0.2), (0.7, 0.8), (0.9, 0.5)] {
+            let p = surf.point(u, v);
+            let (iu, iv) = surf.inverse(p, None);
+            assert!((surf.point(iu, iv) - p).length() < 1e-9);
+        }
+        let curve = Curve::Nurbs(Arc::new(prof));
+        let p = curve.point(0.37);
+        assert!((curve.point(curve.inverse(p)) - p).length() < 1e-9);
+        let circ = Curve::Circle {
+            frame: frame(),
+            radius: 2.0,
+        };
+        let p = circ.point(1.1);
+        assert!((circ.inverse(p) - 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_nurbs_patch_reads_the_same_once_its_search_grid_is_made() {
+        // parts are told apart by how their surfaces print (shell results are kept by that):
+        // the grid a closest-point search leaves behind must not show
+        use nurbix_nurbs::primitives::{make_arc, make_revolved_surface};
+        let prof = make_arc(
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            1.0,
+            -1.0,
+            1.0,
+        )
+        .unwrap();
+        let s = make_revolved_surface(&prof, Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 4.0).unwrap();
+        let surf = Surface::nurbs(s);
+        let twin = surf.clone();
+        let before = format!("{surf:?}");
+        let p = surf.point(0.3, 0.6) * 1.2;
+        let found = surf.inverse(p, None);
+        assert_eq!(format!("{surf:?}"), before);
+        // the clone shares the grid and finds the same point
+        assert_eq!(twin.inverse(p, None), found);
+    }
+
+    #[test]
+    fn screw_surface_inverse_is_continuous_over_many_turns() {
+        let line = Curve::Line {
+            o: Vec3::new(5.0, 0.0, 0.0),
+            dir: Vec3::new(2.0, 1.0, 0.0),
+        };
+        let s = Surface::Screw {
+            curve: Arc::new(line),
+            origin: Vec3::ZERO,
+            axis: Vec3::new(0.0, 1.0, 0.0),
+            pitch: 3.0,
+        };
+        let mut hint = None;
+        for k in 0..=80 {
+            let (u, v) = (k as f64 * 0.2, 0.3 + 0.004 * k as f64);
+            let p = s.point(u, v);
+            let (iu, iv) = s.inverse(p, hint);
+            hint = Some((iu, iv));
+            assert!(
+                (iu - u).abs() < 1e-7 && (iv - v).abs() < 1e-7,
+                "{u} {v} -> {iu} {iv}"
+            );
+        }
+        // the normal is unit and orthogonal to both tangents
+        let (u, v) = (2.3, 0.4);
+        let n = s.normal(u, v);
+        assert!((n.length() - 1.0).abs() < 1e-12);
+        let h = 1e-6;
+        let (du, dv) = (
+            (s.point(u + h, v) - s.point(u - h, v)) * (0.5 / h),
+            (s.point(u, v + h) - s.point(u, v - h)) * (0.5 / h),
+        );
+        assert!(n.dot(du).abs() < 1e-5 && n.dot(dv).abs() < 1e-5);
+    }
+}

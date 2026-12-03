@@ -1,0 +1,1016 @@
+//! Files without the window: the bodies a file brings in, and the files the bodies are written
+//! to. The File menu and the command line (`nurbix convert`, `nurbix info`) both go through here.
+
+use crate::model::{export_mesh, Body, BuiltCache, Geometry, PartPmi, Pmi};
+use nurbix_brep::{Part, Xform};
+use nurbix_mesh::render::{self, View};
+use nurbix_mesh::{io, pdf3d, threemf, u3d, TriMesh};
+use nurbix_nurbs::Vec3;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Colours for bodies their file gives none.
+pub const PALETTE: [[f32; 3]; 6] = [
+    [0.55, 0.68, 0.85],
+    [0.80, 0.62, 0.50],
+    [0.60, 0.78, 0.60],
+    [0.78, 0.60, 0.78],
+    [0.85, 0.80, 0.52],
+    [0.62, 0.74, 0.76],
+];
+
+/// The name of a STEP file's length unit, given in millimetres, when it is not the millimetre.
+pub fn unit_name(mm: f64) -> Option<&'static str> {
+    if (mm - 1.0).abs() < 1e-9 {
+        return None;
+    }
+    [
+        (25.4, "inches"),
+        (304.8, "feet"),
+        (10.0, "centimetres"),
+        (1000.0, "metres"),
+        (1e-3, "micrometres"),
+    ]
+    .iter()
+    .find(|(f, _)| (mm / f - 1.0).abs() < 1e-6)
+    .map(|u| u.1)
+    .or(Some("the file's length unit"))
+}
+
+/// A body read from a file, to be added to the model.
+pub struct NewBody {
+    pub geom: Geometry,
+    pub name: String,
+    /// The file's colour; `None` takes the model's next one.
+    pub color: Option<[f32; 3]>,
+    /// Placement in the file (an assembly instance).
+    pub xf: Xform,
+    /// The PMI of its part, shared by the part's instances.
+    pub pmi: Option<Arc<PartPmi>>,
+}
+
+/// What a file brought in.
+pub struct Imported {
+    pub bodies: Vec<NewBody>,
+    /// One line on it, for the status bar.
+    pub summary: String,
+    /// Facts about the file (format, units, PMI, warnings), label and value, for `nurbix info`.
+    pub facts: Vec<(&'static str, String)>,
+}
+
+fn new_body(geom: Geometry, name: String, color: Option<[f32; 3]>) -> NewBody {
+    NewBody {
+        geom,
+        name,
+        color,
+        xf: Xform::IDENTITY,
+        pmi: None,
+    }
+}
+
+fn warnings_fact(facts: &mut Vec<(&'static str, String)>, warnings: &[String]) {
+    if let Some(w) = warnings.first() {
+        facts.push(("warnings", format!("{} (first: {w})", warnings.len())));
+    }
+}
+
+/// The bodies of a STEP, IGES, Parasolid (text), JT, STL, OBJ or 3MF file, by its extension.
+pub fn import_file(path: &Path) -> Result<Imported, String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Import".into());
+    match ext.as_str() {
+        "step" | "stp" => import_step(path, &stem),
+        "stl" | "obj" => import_mesh(path, &ext, &stem),
+        "3mf" => import_3mf(path, &stem),
+        "igs" | "iges" => import_iges(path, &stem),
+        "x_t" | "xmt_txt" | "x_b" | "xmt_bin" => import_xt(path, &stem),
+        "jt" => import_jt(path, &stem),
+        "fcstd" | "brep" | "brp" => import_occt(path, &ext, &stem),
+        "3dm" => import_3dm(path, &stem),
+        _ => Err(format!("unsupported file type '.{ext}'")),
+    }
+}
+
+fn import_mesh(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mesh = if ext == "obj" {
+        let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+        io::read_obj(&text).map_err(|e| e.to_string())?
+    } else {
+        io::read_stl(&bytes).map_err(|e| e.to_string())?
+    };
+    let tris = mesh.triangles.len();
+    let format = if ext == "obj" { "OBJ" } else { "STL" };
+    Ok(Imported {
+        bodies: vec![new_body(
+            Geometry::Mesh(Arc::new(mesh)),
+            stem.to_string(),
+            None,
+        )],
+        summary: format!("Imported {} ({tris} triangles)", path.display()),
+        facts: vec![("format", format.into())],
+    })
+}
+
+fn import_3mf(path: &Path, stem: &str) -> Result<Imported, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let objects = threemf::read_3mf(&bytes).map_err(|e| e.to_string())?;
+    let n = objects.len();
+    let mut tris = 0;
+    let mut bodies = Vec::with_capacity(n);
+    for (i, o) in objects.into_iter().enumerate() {
+        tris += o.mesh.triangles.len();
+        let name = if o.name.is_empty() {
+            format!("{stem} {}", i + 1)
+        } else {
+            o.name
+        };
+        let color = o.color.unwrap_or(PALETTE[i % PALETTE.len()]);
+        bodies.push(new_body(
+            Geometry::Mesh(Arc::new(o.mesh)),
+            name,
+            Some(color),
+        ));
+    }
+    Ok(Imported {
+        bodies,
+        summary: format!(
+            "Imported {} — {n} bodies ({tris} triangles)",
+            path.display()
+        ),
+        facts: vec![("format", "3MF".into())],
+    })
+}
+
+fn import_iges(path: &Path, stem: &str) -> Result<Imported, String> {
+    // IGES is ASCII, but some senders put Latin-1 text in names and comments
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text: String = bytes.iter().map(|&b| b as char).collect();
+    let mut model = nurbix_iges::read_iges(&text).map_err(|e| e.to_string())?;
+    let (fixed, repaired_parts, turned) = repaired(std::mem::take(&mut model.parts));
+    model.parts = fixed;
+    let n = model.parts.len();
+    let faces: usize = model.parts.iter().map(|p| p.faces.len()).sum();
+    let mut bodies = Vec::with_capacity(n);
+    for (i, part) in model.parts.into_iter().enumerate() {
+        let color = part.color.unwrap_or(PALETTE[i % PALETTE.len()]);
+        let name = if n == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem} {}", i + 1)
+        };
+        bodies.push(new_body(Geometry::Brep(Arc::new(part)), name, Some(color)));
+    }
+    let warn = match model.warnings.first() {
+        Some(w) => format!(", {} warnings (first: {w})", model.warnings.len()),
+        None => String::new(),
+    };
+    let mut facts = vec![("format", "IGES".to_string())];
+    warnings_fact(&mut facts, &model.warnings);
+    repair_fact(&mut facts, repaired_parts, turned);
+    Ok(Imported {
+        bodies,
+        summary: format!(
+            "Imported {} — {n} bodies, {faces} faces{warn}",
+            path.display()
+        ),
+        facts,
+    })
+}
+
+fn import_xt(path: &Path, stem: &str) -> Result<Imported, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let model = nurbix_xt::read_xt(&bytes)?;
+    let n = model.parts.len();
+    let faces: usize = model.parts.iter().map(|p| p.part.faces.len()).sum();
+    let mut bodies = Vec::with_capacity(n);
+    for (i, p) in model.parts.into_iter().enumerate() {
+        let color = p.part.color.unwrap_or(PALETTE[i % PALETTE.len()]);
+        let name = if n == 1 && (p.name == "Body" || p.name.is_empty()) {
+            stem.to_string()
+        } else {
+            p.name.clone()
+        };
+        bodies.push(new_body(
+            Geometry::Brep(Arc::new(p.part)),
+            name,
+            Some(color),
+        ));
+    }
+    // binary data: from the start (as JT files embed it) or after the text header's last line
+    let after = bytes
+        .windows(16)
+        .position(|w| w == b"**END_OF_HEADER*")
+        .and_then(|i| {
+            bytes[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map(|j| i + j + 1)
+        });
+    let binary = bytes.starts_with(b"PS\0")
+        || after.is_some_and(|a| bytes.get(a).is_some_and(|&b| b == b'P' || b == b'B'));
+    let mut facts = vec![(
+        "format",
+        format!("Parasolid XT ({})", if binary { "binary" } else { "text" }),
+    )];
+    let mut summary = format!("Imported {} — {n} bodies, {faces} faces", path.display());
+    if let Some(first) = model.notes.first() {
+        facts.push(("schema", first.clone()));
+    }
+    if model.notes.len() > 1 {
+        let rest = model.notes[1..].join("; ");
+        summary.push_str(&format!(" ({rest})"));
+        facts.push(("not read", rest));
+    }
+    Ok(Imported {
+        bodies,
+        summary,
+        facts,
+    })
+}
+
+/// A JT file's tessellated parts as mesh bodies, placed and coloured as the file says.
+/// A FreeCAD document's bodies, or the solids of an OCCT BRep text file.
+/// A Rhino file: its B-Reps and surfaces, named as in the file (else after it), coloured by
+/// their own colour or their layer's (a layer left black takes the palette's).
+fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let model = nurbix_3dm::read_3dm(&bytes)?;
+    if model.parts.is_empty() && model.meshes.is_empty() {
+        return Err(format!(
+            "no B-Reps, surfaces or meshes in {}{}",
+            path.display(),
+            model
+                .warnings
+                .first()
+                .map(|w| format!(" (first left out: {w})"))
+                .unwrap_or_default()
+        ));
+    }
+    let n = model.parts.len();
+    let faces: usize = model.parts.iter().map(|o| o.part.faces.len()).sum();
+    let (parts, repaired_parts, turned) =
+        repaired(model.parts.iter().map(|o| o.part.clone()).collect());
+    let mut bodies = Vec::with_capacity(n);
+    for (i, (o, mut part)) in model.parts.iter().zip(parts).enumerate() {
+        let name = if !o.name.is_empty() {
+            o.name.clone()
+        } else if n == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem} {}", i + 1)
+        };
+        let layer = o.layer.and_then(|l| model.layers.get(l));
+        let color = o
+            .color
+            .or_else(|| layer.map(|l| l.1).filter(|c| *c != [0, 0, 0]))
+            .map(|c| c.map(|v| v as f32 / 255.0))
+            .unwrap_or(PALETTE[i % PALETTE.len()]);
+        part.name = name.clone();
+        bodies.push(new_body(Geometry::Brep(Arc::new(part)), name, Some(color)));
+    }
+    let k = bodies.len();
+    for (j, (mesh, name, layer, own)) in model.meshes.iter().enumerate() {
+        let name = if !name.is_empty() {
+            name.clone()
+        } else {
+            format!("{stem} mesh {}", j + 1)
+        };
+        let color = own
+            .or_else(|| {
+                layer
+                    .and_then(|l| model.layers.get(l))
+                    .map(|l| l.1)
+                    .filter(|c| *c != [0, 0, 0])
+            })
+            .map(|c| c.map(|v| v as f32 / 255.0))
+            .unwrap_or(PALETTE[(k + j) % PALETTE.len()]);
+        bodies.push(new_body(
+            Geometry::Mesh(Arc::new(mesh.clone())),
+            name,
+            Some(color),
+        ));
+    }
+    let mut facts = vec![("format", "Rhino 3dm".to_string())];
+    if (model.mm_per_unit - 1.0).abs() > 1e-12 {
+        facts.push((
+            "units",
+            format!("{} mm per unit, read as millimetres", model.mm_per_unit),
+        ));
+    }
+    warnings_fact(&mut facts, &model.warnings);
+    repair_fact(&mut facts, repaired_parts, turned);
+    Ok(Imported {
+        bodies,
+        summary: format!(
+            "Imported {} — {n} B-Reps, {faces} faces, {} meshes (Rhino 3dm)",
+            path.display(),
+            model.meshes.len()
+        ),
+        facts,
+    })
+}
+
+fn import_occt(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (named, format, warnings): (Vec<(String, nurbix_brep::Part)>, &str, Vec<String>) =
+        if ext == "fcstd" {
+            (
+                nurbix_brep::occt::read_fcstd(&bytes)?,
+                "FreeCAD document",
+                Vec::new(),
+            )
+        } else {
+            let text = String::from_utf8_lossy(&bytes);
+            let (parts, warnings) = nurbix_brep::occt::read_brep(&text)?;
+            let n = parts.len();
+            let named = parts
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let name = if n == 1 {
+                        stem.to_string()
+                    } else {
+                        format!("{stem} {}", i + 1)
+                    };
+                    (name, p)
+                })
+                .collect();
+            (named, "OCCT BRep", warnings)
+        };
+    if named.is_empty() {
+        return Err(format!("no solids in {}", path.display()));
+    }
+    let n = named.len();
+    let bodies = named
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, mut p))| {
+            p.name = name.clone();
+            new_body(
+                Geometry::Brep(Arc::new(p)),
+                name,
+                Some(PALETTE[i % PALETTE.len()]),
+            )
+        })
+        .collect();
+    let mut facts = vec![("format", format.to_string())];
+    warnings_fact(&mut facts, &warnings);
+    Ok(Imported {
+        bodies,
+        summary: format!("Imported {} — {n} bodies ({format})", path.display()),
+        facts,
+    })
+}
+
+fn import_jt(path: &Path, stem: &str) -> Result<Imported, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let model = nurbix_jt::read_jt(&bytes)?;
+    let n = model.parts.len();
+    let mut tris = 0;
+    let mut bodies = Vec::with_capacity(n);
+    for (i, p) in model.parts.into_iter().enumerate() {
+        tris += p.mesh.triangles.len();
+        let color = p.color.unwrap_or(PALETTE[i % PALETTE.len()]);
+        let name = match (p.name.is_empty(), n) {
+            (true, 1) => stem.to_string(),
+            (true, _) => format!("{stem} {}", i + 1),
+            (false, _) => p.name,
+        };
+        let geometry = match p.brep {
+            Some(b) => Geometry::Brep(Arc::new(b)),
+            None => Geometry::Mesh(Arc::new(p.mesh)),
+        };
+        bodies.push(new_body(geometry, name, Some(color)));
+    }
+    let mut notes = model.notes.into_iter();
+    let mut facts = vec![("format", notes.next().unwrap_or_else(|| "JT".into()))];
+    let rest: Vec<String> = notes.collect();
+    let mut summary = format!(
+        "Imported {} — {n} bodies ({tris} triangles)",
+        path.display()
+    );
+    if !rest.is_empty() {
+        summary.push_str(&format!(" ({})", rest.join("; ")));
+        facts.push(("notes", rest.join("; ")));
+    }
+    Ok(Imported {
+        bodies,
+        summary,
+        facts,
+    })
+}
+
+/// The PMI of instance `k` of part `part`: the part's own, or, when the part has items given
+/// on the assembly, a copy with those items that name this instance, each with the faces it
+/// has on it (the others are other instances').
+fn instance_pmi(shared: &Arc<PartPmi>, part: usize, k: usize) -> Arc<PartPmi> {
+    if shared.items.iter().all(|it| it.occurrences.is_empty()) {
+        return shared.clone();
+    }
+    let mut mine = (**shared).clone();
+    mine.items.retain_mut(|it| {
+        if it.occurrences.is_empty() {
+            return true;
+        }
+        it.faces = it
+            .occurrences
+            .iter()
+            .filter(|o| o.part == part && o.instances.contains(&k))
+            .flat_map(|o| o.faces.iter().copied())
+            .collect();
+        !it.faces.is_empty()
+    });
+    Arc::new(mine)
+}
+
+/// Parts whose triangles do not close up because the file gives some faces the wrong sense,
+/// repaired (`nurbix_brep::repair::repair_orientation`): the parts, how many were repaired and
+/// how many faces turned.
+fn repaired(parts: Vec<nurbix_brep::Part>) -> (Vec<nurbix_brep::Part>, usize, usize) {
+    use rayon::prelude::*;
+    let fixed: Vec<(nurbix_brep::Part, usize)> = parts
+        .into_par_iter()
+        .map(|p| match nurbix_brep::repair::repair_orientation(&p) {
+            Some(r) => r,
+            None => (p, 0),
+        })
+        .collect();
+    let count = fixed.iter().filter(|(_, n)| *n > 0).count();
+    let faces = fixed.iter().map(|(_, n)| n).sum();
+    (fixed.into_iter().map(|(p, _)| p).collect(), count, faces)
+}
+
+fn repair_fact(facts: &mut Vec<(&'static str, String)>, count: usize, faces: usize) {
+    if count > 0 {
+        facts.push((
+            "repaired",
+            format!("{count} parts ({faces} faces turned to their right sense)"),
+        ));
+    }
+}
+
+fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut model = nurbix_step::read_step(&text).map_err(|e| e.to_string())?;
+    let (fixed, repaired_parts, turned) = repaired(std::mem::take(&mut model.parts));
+    let parts: Vec<Arc<nurbix_brep::Part>> = fixed.into_iter().map(Arc::new).collect();
+    let n = model.instances.len();
+    // the PMI of each part, shared by its instances: callouts move to their part's list,
+    // the items' callout indices with them
+    let unit = unit_name(model.mm_per_unit);
+    let source = model.pmi_source.map(Arc::new);
+    let mut pmi: Vec<PartPmi> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| PartPmi {
+            part: Some(p.clone()),
+            unit,
+            source: source.clone().map(|s| (s, i)),
+            ..Default::default()
+        })
+        .collect();
+    let mut moved = Vec::with_capacity(model.annotations.len());
+    for (k, a) in model.annotations.into_iter().enumerate() {
+        moved.push(pmi.get(a.part).map(|p| (a.part, p.callouts.len())));
+        if let Some(p) = pmi.get_mut(a.part) {
+            p.callouts.push(a);
+            p.callout_origin.push(k);
+        }
+    }
+    let (callout_count, item_count) = (moved.len(), model.semantic.len());
+    for mut it in model.semantic {
+        it.callouts = it
+            .callouts
+            .iter()
+            .filter_map(|&c| moved.get(c).copied().flatten())
+            .filter(|&(part, _)| part == it.part)
+            .map(|(_, c)| c)
+            .collect();
+        // an item given on the assembly also belongs to the other components it names
+        // (there without its callouts, which are its own part's)
+        for o in it.occurrences.iter().filter(|o| o.part != it.part) {
+            if let Some(p) = pmi.get_mut(o.part) {
+                if !p
+                    .items
+                    .iter()
+                    .any(|x| x.name == it.name && x.text == it.text)
+                {
+                    p.items.push(nurbix_step::reader::Semantic {
+                        part: o.part,
+                        faces: o.faces.clone(),
+                        callouts: Vec::new(),
+                        marks: Vec::new(),
+                        ..it.clone()
+                    });
+                }
+            }
+        }
+        if let Some(p) = pmi.get_mut(it.part) {
+            p.items.push(it);
+        }
+    }
+    let view_count = model.views.len();
+    for mut v in model.views {
+        v.callouts = v
+            .callouts
+            .iter()
+            .filter_map(|&c| moved.get(c).copied().flatten())
+            .filter(|&(part, _)| part == v.part)
+            .map(|(_, c)| c)
+            .collect();
+        if let Some(p) = pmi.get_mut(v.part) {
+            p.views.push(v);
+        }
+    }
+    let pmi: Vec<Arc<PartPmi>> = pmi.into_iter().map(Arc::new).collect();
+    let mut bodies = Vec::with_capacity(model.instances.len());
+    for (k, inst) in model.instances.iter().enumerate() {
+        let own = instance_pmi(&pmi[inst.part], inst.part, k);
+        let p = &own;
+        let has_pmi = !p.callouts.is_empty()
+            || !p.items.is_empty()
+            || !p.views.is_empty()
+            || p.source.is_some();
+        let color = parts[inst.part]
+            .color
+            .unwrap_or(PALETTE[inst.part % PALETTE.len()]);
+        bodies.push(NewBody {
+            geom: Geometry::Brep(parts[inst.part].clone()),
+            name: if inst.name.is_empty() {
+                stem.to_string()
+            } else {
+                inst.name.clone()
+            },
+            color: Some(color),
+            xf: inst.xform,
+            pmi: has_pmi.then(|| p.clone()),
+        });
+    }
+    let warn = if model.warnings.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", {} warnings (first: {})",
+            model.warnings.len(),
+            model.warnings[0]
+        )
+    };
+    let views = match view_count {
+        0 => String::new(),
+        n => format!(", {n} saved views (View > Saved views)"),
+    };
+    let pmi_note = match (callout_count, item_count) {
+        (0, 0) => String::new(),
+        (c, 0) => format!(", {c} PMI callouts{views}"),
+        (c, i) => format!(", PMI: {c} callouts, {i} items (View > PMI list){views}"),
+    };
+    let mut facts = vec![("format", format!("STEP ({})", model.schema))];
+    repair_fact(&mut facts, repaired_parts, turned);
+    if let Some(u) = unit {
+        facts.push(("units", format!("{u}, read as millimetres")));
+    }
+    if callout_count + item_count + view_count > 0 {
+        facts.push((
+            "PMI",
+            format!("{callout_count} callouts, {item_count} items, {view_count} saved views"),
+        ));
+    }
+    warnings_fact(&mut facts, &model.warnings);
+    Ok(Imported {
+        bodies,
+        summary: format!(
+            "Imported {} — {n} bodies from {} parts{pmi_note}{warn}",
+            path.display(),
+            parts.len()
+        ),
+        facts,
+    })
+}
+
+/// The visible bodies as B-Rep parts in world placement (mesh bodies as faceted parts), the
+/// bodies they come from, and how many of them are faceted. `cache` must be up to date.
+pub fn export_parts(bodies: &[Body], cache: &BuiltCache) -> (Vec<Part>, Vec<u64>, usize) {
+    let mut parts = Vec::new();
+    let mut ids = Vec::new();
+    let mut faceted = 0;
+    for b in bodies.iter().filter(|b| b.visible) {
+        match b.geom.part() {
+            Some(p) => {
+                let mut moved = p.transformed(&b.world_xform());
+                moved.name = b.name.clone();
+                moved.color = Some(b.color);
+                parts.push(moved);
+                ids.push(b.id);
+            }
+            None => {
+                // mesh-based bodies are written as faceted B-Reps
+                let Some(built) = cache.get(b.id) else {
+                    continue;
+                };
+                let wx = b.world_xform();
+                let mut m = (*built.mesh).clone();
+                for v in &mut m.vertices {
+                    *v = wx.point(*v);
+                }
+                let diag = m
+                    .bounds()
+                    .map_or(1.0, |(lo, hi)| (hi - lo).length())
+                    .max(1e-9);
+                m.weld(diag * 1e-9);
+                let mut p =
+                    nurbix_brep::primitives::faceted_part(&m.vertices, &m.triangles, &b.name);
+                p.color = Some(b.color);
+                parts.push(p);
+                ids.push(b.id);
+                faceted += 1;
+            }
+        }
+    }
+    (parts, ids, faceted)
+}
+
+/// The semantic PMI of one file read, to write again: its entities, for each of its parts the
+/// part written for it and how placed, and its callouts' indices to those written.
+pub type ExportSemantic = (
+    Arc<nurbix_step::reader::PmiSource>,
+    Vec<Option<(usize, Xform)>>,
+    std::collections::HashMap<usize, usize>,
+);
+
+/// The PMI written with an export: callouts, saved views and semantic PMI.
+pub type ExportPmi = (
+    Vec<nurbix_step::reader::Annotation>,
+    Vec<nurbix_step::reader::SavedView>,
+    Vec<ExportSemantic>,
+);
+
+/// The PMI of the bodies `ids` (part `i` from body `ids[i]`), placed as the bodies are:
+/// their callouts and saved views, numbered as the parts are, and the semantic PMI of the
+/// files they were read from, with the bodies unchanged since (see [`ExportSemantic`]).
+pub fn export_pmi(bodies: &[Body], cache: &BuiltCache, pmi: &Pmi, ids: &[u64]) -> ExportPmi {
+    let (mut callouts, mut views) = (Vec::new(), Vec::new());
+    let mut semantic: Vec<ExportSemantic> = Vec::new();
+    for (part, id) in ids.iter().enumerate() {
+        let (Some(p), Some(b)) = (pmi.get(id), bodies.iter().find(|b| b.id == *id)) else {
+            continue;
+        };
+        let wx = b.world_xform();
+        let first = callouts.len();
+        // the semantic PMI goes with a body whose faces are still those it names
+        let unchanged = matches!(
+            (cache.get(*id).and_then(|built| built.part.as_ref()), &p.part),
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b)
+        );
+        if let (Some((source, of)), true) = (&p.source, unchanged) {
+            let k = match semantic.iter().position(|s| Arc::ptr_eq(&s.0, source)) {
+                Some(k) => k,
+                None => {
+                    semantic.push((
+                        source.clone(),
+                        vec![None; source.parts],
+                        std::collections::HashMap::new(),
+                    ));
+                    semantic.len() - 1
+                }
+            };
+            let entry = &mut semantic[k];
+            if let Some(slot) = entry.1.get_mut(*of) {
+                *slot = Some((part, wx));
+            }
+            for (local, &orig) in p.callout_origin.iter().enumerate() {
+                entry.2.insert(orig, first + local);
+            }
+        }
+        for c in &p.callouts {
+            callouts.push(nurbix_step::reader::Annotation {
+                part,
+                name: c.name.clone(),
+                lines: c
+                    .lines
+                    .iter()
+                    .map(|l| l.iter().map(|q| wx.point(*q)).collect())
+                    .collect(),
+                fills: c.fills.iter().map(|t| t.map(|q| wx.point(q))).collect(),
+                color: c.color,
+            });
+        }
+        for v in &p.views {
+            let up = wx.dir(v.up);
+            views.push(nurbix_step::reader::SavedView {
+                part,
+                name: v.name.clone(),
+                eye: wx.point(v.eye),
+                target: wx.point(v.target),
+                up: up / up.length().max(1e-300),
+                window: (v.window.0 * wx.s, v.window.1 * wx.s),
+                parallel: v.parallel,
+                callouts: v.callouts.iter().map(|c| first + c).collect(),
+            });
+        }
+    }
+    (callouts, views, semantic)
+}
+
+/// A STEP or IGES file of the visible bodies.
+pub struct CadFile {
+    pub text: String,
+    /// Bodies written.
+    pub bodies: usize,
+    /// Of them, mesh bodies written as faceted B-Reps.
+    pub faceted: usize,
+    /// Faces left out (IGES has no mesh faces).
+    pub skipped: usize,
+}
+
+impl CadFile {
+    /// The status line once written to `path`.
+    pub fn written(&self, path: &Path) -> String {
+        if self.skipped > 0 || self.faceted > 0 {
+            format!(
+                "Exported {} bodies to {} ({} written as faceted, {} faces skipped)",
+                self.bodies,
+                path.display(),
+                self.faceted,
+                self.skipped
+            )
+        } else {
+            format!("Exported {} bodies to {}", self.bodies, path.display())
+        }
+    }
+}
+
+/// STEP (AP214; AP242 with the bodies' PMI) or, with `iges`, IGES 5.3 of the visible bodies,
+/// `None` when no body is visible. `cache` must be up to date.
+pub fn cad_file(
+    bodies: &[Body],
+    cache: &BuiltCache,
+    pmi: &Pmi,
+    stem: &str,
+    iges: bool,
+) -> Option<CadFile> {
+    let (parts, ids, faceted) = export_parts(bodies, cache);
+    if parts.is_empty() {
+        return None;
+    }
+    let (text, skipped) = if iges {
+        let (text, report) = nurbix_iges::write_iges(&parts, stem);
+        (text, report.skipped_faces)
+    } else {
+        // with PMI (the callouts, saved views and semantic PMI read with the bodies): AP242
+        let (callouts, views, semantic) = export_pmi(bodies, cache, pmi, &ids);
+        let semantic: Vec<nurbix_step::SemanticOut> = semantic
+            .iter()
+            .map(|(source, parts, callouts)| nurbix_step::SemanticOut {
+                source,
+                parts: parts.clone(),
+                callouts: callouts.clone(),
+            })
+            .collect();
+        if callouts.is_empty() && views.is_empty() && semantic.is_empty() {
+            (nurbix_step::write_step(&parts, stem), 0)
+        } else {
+            (
+                nurbix_step::write_step_pmi(&parts, &callouts, &views, &semantic, stem),
+                0,
+            )
+        }
+    };
+    Some(CadFile {
+        text,
+        bodies: parts.len(),
+        faceted,
+        skipped,
+    })
+}
+
+/// Each visible body as its own named, coloured mesh object in world placement (3MF, glTF).
+/// `cache` must be up to date.
+pub fn export_objects(bodies: &[Body], cache: &BuiltCache) -> Vec<threemf::Object> {
+    let mut objects = Vec::new();
+    for b in bodies.iter().filter(|b| b.visible) {
+        let Some(built) = cache.get(b.id) else {
+            continue;
+        };
+        let wx = b.world_xform();
+        let mut mesh = nurbix_mesh::TriMesh {
+            vertices: built.mesh.vertices.iter().map(|v| wx.point(*v)).collect(),
+            normals: Vec::new(),
+            triangles: built.mesh.triangles.clone(),
+        };
+        mesh.weld(1e-7);
+        if !mesh.triangles.is_empty() {
+            objects.push(threemf::Object {
+                name: b.name.clone(),
+                mesh,
+                color: Some(b.color),
+            });
+        }
+    }
+    objects
+}
+
+/// The visible bodies as one STL (binary) or, with `obj`, OBJ mesh file, and its triangle
+/// count; `None` when no body has triangles. `cache` must be up to date.
+pub fn mesh_file(bodies: &[Body], cache: &BuiltCache, obj: bool) -> Option<(Vec<u8>, usize)> {
+    let mut mesh = export_mesh(bodies, cache);
+    if mesh.triangles.is_empty() {
+        return None;
+    }
+    let bytes = if obj {
+        mesh.weld(1e-7);
+        mesh.compute_normals();
+        io::write_obj(&mesh).into_bytes()
+    } else {
+        io::write_stl_binary(&mesh)
+    };
+    Some((bytes, mesh.triangles.len()))
+}
+
+/// Each visible body's display mesh in world placement, normals turned with it, with its name
+/// and colour. `cache` must be up to date.
+pub fn display_meshes(bodies: &[Body], cache: &BuiltCache) -> Vec<(String, TriMesh, [f32; 3])> {
+    let mut out = Vec::new();
+    for b in bodies.iter().filter(|b| b.visible) {
+        let Some(built) = cache.get(b.id) else {
+            continue;
+        };
+        if built.mesh.triangles.is_empty() {
+            continue;
+        }
+        let wx = b.world_xform();
+        let r = wx.r;
+        let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+            - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+            + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+        let mut mesh = TriMesh {
+            vertices: built.mesh.vertices.iter().map(|v| wx.point(*v)).collect(),
+            normals: built.mesh.normals.iter().map(|n| wx.dir(*n)).collect(),
+            triangles: built.mesh.triangles.clone(),
+        };
+        // a mirrored placement turns the triangles inside out
+        if det < 0.0 {
+            for t in &mut mesh.triangles {
+                t.swap(1, 2);
+            }
+        }
+        out.push((b.name.clone(), mesh, b.color));
+    }
+    out
+}
+
+/// The visible bodies as one glTF 2.0 binary file, and how many bodies it holds; `None` when
+/// no body has triangles. `cache` must be up to date.
+pub fn glb_file(bodies: &[Body], cache: &BuiltCache) -> Option<(Vec<u8>, usize)> {
+    let meshes = display_meshes(bodies, cache);
+    if meshes.is_empty() {
+        return None;
+    }
+    let objects: Vec<nurbix_mesh::gltf::Object> = meshes
+        .iter()
+        .map(|(name, mesh, color)| nurbix_mesh::gltf::Object {
+            name,
+            mesh,
+            color: *color,
+        })
+        .collect();
+    Some((nurbix_mesh::gltf::write_glb(&objects), meshes.len()))
+}
+
+/// A camera on `meshes` from the front right, above, the whole of them in view: for a 3D PDF
+/// made without a window.
+pub fn overview(meshes: &[(String, TriMesh, [f32; 3])], width: usize, height: usize) -> View {
+    let mut lo = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
+    let mut hi = Vec3::new(f64::MIN, f64::MIN, f64::MIN);
+    for v in meshes.iter().flat_map(|(_, m, _)| &m.vertices) {
+        lo = Vec3::new(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z));
+        hi = Vec3::new(hi.x.max(v.x), hi.y.max(v.y), hi.z.max(v.z));
+    }
+    let centre = (lo + hi) * 0.5;
+    let radius = ((hi - lo).length() * 0.5).max(1e-3);
+    let fov_y = 30f64.to_radians();
+    let from = Vec3::new(1.0, -1.0, 0.8);
+    View {
+        eye: centre + from / from.length() * (radius / (fov_y / 2.0).sin()),
+        target: centre,
+        up: Vec3::new(0.0, 0.0, 1.0),
+        fov_y,
+        width,
+        height,
+    }
+}
+
+/// The visible bodies as a 3D PDF (U3D in a 3D annotation) seen from `view`, with a picture of
+/// that view rendered with `settings` for viewers that do not show 3D, and how many bodies it
+/// holds; `None` when no body has triangles. `cache` must be up to date.
+pub fn pdf3d_file(
+    bodies: &[Body],
+    cache: &BuiltCache,
+    view: Option<View>,
+    settings: &render::Settings,
+    title: &str,
+) -> Option<(Vec<u8>, usize)> {
+    let meshes = display_meshes(bodies, cache);
+    if meshes.is_empty() {
+        return None;
+    }
+    let view = view.unwrap_or_else(|| overview(&meshes, 960, 720));
+    let objects: Vec<render::Object> = meshes
+        .iter()
+        .map(|(_, m, c)| {
+            let mut mesh = m.clone();
+            if mesh.normals.len() != mesh.vertices.len() {
+                mesh.normals.clear();
+            }
+            render::Object {
+                mesh,
+                material: render::Material {
+                    color: c.map(|c| (c as f64).max(0.0).powf(2.2)),
+                    metallic: 0.0,
+                    roughness: 0.5,
+                },
+            }
+        })
+        .collect();
+    let poster = render::render(&objects, &view, settings);
+    let parts: Vec<u3d::Part> = meshes
+        .iter()
+        .map(|(name, mesh, color)| u3d::Part {
+            name,
+            mesh,
+            color: *color,
+        })
+        .collect();
+    Some((
+        pdf3d::write(&parts, &view, Some(&poster), title)?,
+        meshes.len(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nurbix_step::reader::{Occurrence, Semantic};
+
+    #[test]
+    fn an_instance_gets_the_assembly_items_that_name_it() {
+        let item = |name: &str, occurrences: Vec<Occurrence>| Semantic {
+            name: name.into(),
+            faces: vec![9],
+            occurrences,
+            ..Semantic::default()
+        };
+        let on = |instances: Vec<usize>, faces: Vec<usize>| Occurrence {
+            path: vec![1],
+            instances,
+            part: 0,
+            faces,
+        };
+        let shared = Arc::new(PartPmi {
+            items: vec![
+                item("of the part", Vec::new()),
+                item("on the second", vec![on(vec![1], vec![3])]),
+                item(
+                    "on both",
+                    vec![on(vec![0], vec![1]), on(vec![1], vec![2, 4])],
+                ),
+            ],
+            ..PartPmi::default()
+        });
+        let names = |p: &PartPmi| -> Vec<(String, Vec<usize>)> {
+            p.items
+                .iter()
+                .map(|i| (i.name.clone(), i.faces.clone()))
+                .collect()
+        };
+        let first = instance_pmi(&shared, 0, 0);
+        assert_eq!(
+            names(&first),
+            [
+                ("of the part".to_string(), vec![9]),
+                ("on both".to_string(), vec![1])
+            ]
+        );
+        let second = instance_pmi(&shared, 0, 1);
+        assert_eq!(
+            names(&second),
+            [
+                ("of the part".to_string(), vec![9]),
+                ("on the second".to_string(), vec![3]),
+                ("on both".to_string(), vec![2, 4]),
+            ]
+        );
+        // a part with no such items is shared as it is
+        let plain = Arc::new(PartPmi {
+            items: vec![item("of the part", Vec::new())],
+            ..PartPmi::default()
+        });
+        assert!(Arc::ptr_eq(&instance_pmi(&plain, 0, 5), &plain));
+    }
+}

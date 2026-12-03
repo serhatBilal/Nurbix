@@ -1,0 +1,130 @@
+# Nurbix user guide
+
+## Welcome
+Nurbix is a CAD program for exact solid models. You draw a sketch, turn it into a solid, round and drill it, put parts together, draw them and make toolpaths for a machine — all in one program, on Windows, macOS and Linux.
+
+This guide walks through the program from the first start to finished files. Menu paths are written like **Modify ▸ Fillet edge…**. Every command can also be found by name: press **Ctrl+K** and type a few letters.
+
+Nurbix is free and open source software, in beta. If something does not work, **Help ▸ Report a problem…** prepares a report for you.
+
+## The window
+- **Menu bar** at the top: File, Edit, Create, Modify, CAM, Plugins, FEA, View, Help.
+- **Ribbon** under it: the commands as buttons, in tabs (Model, Mesh, Analysis, Drawing, CAM, View). On a wide window each button has its name under it; on a narrow one the name shows when you point at it. At the ribbon's right: undo, redo, the panel switches, command search and the light/dark switch.
+- **Model tree** on the left: every body, with an eye to show or hide it and a menu on right click (rename, isolate, duplicate, delete). The selected body lists its features under it.
+- **Properties** on the right: the selected body's sizes, placement, history, measurements and material, in sections that fold away.
+- **Viewport** in the middle: the model. The **view cube** at the top right turns the view — click a face, an edge or a corner. The **view bar** at the bottom: fit, shading, edges, grid, projection, section, measure, and face and edge picking.
+- **Status bar** at the bottom: what just happened, and the number of bodies and triangles.
+
+On a narrow window the side panels fold away by themselves; bring them back with the two panel buttons at the ribbon's right or by dragging their edge.
+
+### Moving around
+| Do | To |
+|---|---|
+| Left drag | orbit |
+| Middle or right drag, or Shift + left drag | pan |
+| Wheel | zoom |
+| F | fit everything |
+| 0, 1, 3, 7 | isometric, front, right, top |
+
+**Help ▸ Keyboard shortcuts** lists every shortcut.
+
+### Settings
+**View ▸ Settings…** chooses the theme (dark or light), the accent colour, the interface scale and the language (English or Türkçe), and whether Nurbix tells you at start when a newer version is out. They are kept for the next start.
+
+## Your first part
+A plate with a hole and rounded corners:
+
+1. **Create ▸ Sketch on plane ▸ XY (top)**. The sketch canvas opens.
+2. Choose **Rectangle** and drag from one corner to the other.
+3. Give it sizes: select the bottom line, press **Dimension** and type `80`; select a side line, **Dimension**, `50`. The sketch turns green when it is fully defined.
+4. Choose **Circle** and click in the middle, then drag out a circle; give it a **Dimension** of `12`.
+5. At the top choose **Extrude** and set **Depth** to `8`.
+6. Press **Finish sketch**. The plate appears; the circle became a hole.
+7. Press **E** (or **View ▸ Select edges**) and click one of the four vertical corner edges. Then **Modify ▸ Fillet edge…**, radius `4`, apply. Do the same for the other corners.
+8. **File ▸ Save** (Ctrl+S) writes a `.nbx` project. **File ▸ Export STEP…** writes a file any CAD program opens.
+
+The **samples** on the welcome card (and in **File ▸ Open sample**) are finished models to look at and take apart.
+
+## Sketches
+A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it).
+
+- **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Fillet and Chamfer at a corner.
+- **Constraints** (right panel): horizontal, vertical, coincident, perpendicular, parallel, tangent, equal, symmetric, collinear and more. **Dimension** fixes a length, a radius, an angle or a distance. A value can be an expression of parameters (see Parameters).
+- **Construction** turns lines into helpers: they hold constraints but stay out of the solid.
+- **Use model edges** brings a face's outline and picked edges into the sketch.
+
+### From sketch to solid
+| Operation | Makes | The sketch needs |
+|---|---|---|
+| Extrude | a solid of a depth | closed loops |
+| Extrude with draft | sloped side walls | closed loops |
+| Revolve | a solid turned about an axis | a profile on one side of the axis |
+| Loft | a taper or twist | closed loops |
+| Shell (open box) | an open container | closed loops |
+| Pipe | a tube along a path | one open line or arc chain |
+| Sweep | a profile moved along a path | an open path and a closed profile at its start |
+| Helix | springs and coils | a profile beside the sketch's Y axis |
+| Rib | a stiffening wall between two walls | one open line, wall to wall |
+
+## Editing
+- Select a body and its sizes appear in **Properties ▸ Parameters**; change them and the body rebuilds.
+- **History** lists the features in order: remove one, move it earlier, or change a fillet's or chamfer's size under **Edit features**. In the model tree, click a feature to roll the body back to just after it.
+- **Edit ▸ Parameters…** holds named values and equations (`width = 80`, `hole = width / 6`). Right-click a value in Properties to bind it to an expression.
+- **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z) work everywhere.
+
+## Changing a body
+- **Fillet and chamfer:** press **E**, click an edge, then **Modify ▸ Fillet edge…** or **Chamfer edge…**. Edges that run on tangentially are rounded together; a radius can also change along the edge.
+- **Round corner:** click an edge near a corner, then **Modify ▸ Round corner…**.
+- **Shell:** **Modify ▸ Shell…** hollows the body to a wall thickness; a face picked with **F2** stays open.
+- **Hole:** pick a flat face (**F2**), then **Modify ▸ Hole…**: simple, counterbored, countersunk or tapped, metric sizes M1.6 to M24, through or to a depth.
+- **Thread:** pick the round edge at a shaft's or hole's end, then **Modify ▸ Thread**.
+- **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…**, **Mirror copy**, **Boolean…** (union, subtract, intersect), **Split body…**.
+- **Standard parts:** **Create ▸ Standard part…** adds bolts, nuts and washers.
+
+## Assemblies
+Bodies in one project make an assembly. Mates place them:
+
+1. Pick a face of the part that stays put (**F2**) and choose **Modify ▸ Mate: use face as anchor**.
+2. Pick a face of the part to place and choose **Mate: put selected face on anchor** (or align an axis, hinge, slide, set an angle, a ball joint…).
+3. **Mate: release selected body** frees it again.
+
+**View ▸ Interference check** shows where bodies overlap, **View ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.
+
+## Technical drawings
+**File ▸ Export drawing (PDF / SVG / DXF)…** opens the drawing: front, top, side and isometric views with dimensions, a title block, sections (also stepped and aligned), detail and auxiliary views, and GD&T. Tolerances are set there and kept with the project. Save the drawing as PDF, SVG or DXF.
+
+## CAM
+- **CAM ▸ 2.5D roughing…** and **2.5D finishing…** for pockets and outlines; **3-axis finishing…** for curved surfaces; **Drilling…** finds the holes.
+- **CAM ▸ 2D cutting…** for routers, lasers, plasma and knives; **V-carve…** for engraving.
+- **CAM ▸ Tool library…** keeps your tools; **Simulate stock…** cuts a virtual block and shows what is left and any gouges.
+- G-code is written for GRBL, LinuxCNC, Mach3, Fanuc or Haas. **CAM ▸ Save job G-code…** writes every operation into one file with tool changes.
+
+Always check toolpaths and G-code before running a machine.
+
+## Analysis and simulation
+- **View ▸ Measure** (M): click points, edges and faces for distances and angles.
+- **View ▸ Section plane** cuts the view open; **View ▸ Zebra stripes** and **Surface analysis** show surface quality and draft.
+- **FEA ▸ Static / modal analysis…**: fix faces, put loads on others, and see displacement and stress; also natural frequencies, buckling and heat flow.
+
+Analysis results are estimates for design, not certified calculations: check important parts by other means.
+
+## Files
+- **File ▸ Import…** reads STEP, IGES, Parasolid XT, JT, Rhino 3dm, STL, OBJ, 3MF, DXF and DWG. You can also drop a file on the window.
+- **File ▸ Export…** writes STEP (with PMI), IGES, STL, OBJ, 3MF, glTF and 3D PDF.
+- Projects are `.nbx` files. **File ▸ Open recent** lists the latest ones.
+- Unsaved work is saved in the background every two minutes; after a crash or power cut the next start offers it back.
+- **File ▸ Revisions…** keeps numbered copies of a project with notes and compares them.
+
+## AI assistants and the command line
+Nurbix has a built-in Model Context Protocol server, so an AI assistant can model with it. In Claude Code: `claude mcp add nurbix -- nurbix mcp`. The assistant can make solids from profiles, drill, round, combine, pattern and mirror, measure mass and sections, check interference, render a picture, write STEP, drawings and G-code, and undo a step.
+
+On the command line: `nurbix convert model.step model.stl` converts between formats, `nurbix info model.step` summarises a file, `nurbix --help` lists the rest.
+
+## When something goes wrong
+- **The window does not open or draws wrongly:** update the graphics driver. On a virtual machine or over remote desktop, start Nurbix with the environment variable `NURBIX_SOFTWARE_GPU=1`.
+- **The program closed with an error:** a report was written; the next start offers it. Send it with **Help ▸ Report a problem…**.
+- **Logs** are in the `nurbix/logs` folder beside the settings (Windows `%APPDATA%\nurbix\logs`, macOS `~/Library/Application Support/nurbix/logs`, Linux `~/.config/nurbix/logs`).
+- **Nothing is sent by itself.** Reports leave your computer only when you send them.
+
+## Licence and privacy
+Nurbix is free software under the GNU General Public License, version 3 or later: you may use it for personal and commercial work, and study, change and share its code (the full text is in `LICENSE`; there is no warranty). It collects no usage data. The only network use is a daily check for a newer version, which you can turn off in Settings.

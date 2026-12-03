@@ -1,0 +1,2468 @@
+//! Native project file (`.nbx`): JSON with parametric definitions; B-Rep solids are embedded as STEP.
+
+use crate::model::{Body, Coupling, Follow, Geometry, Mate, MateKind, Operand};
+use crate::sketch::{SketchData, SketchOp, SketchPlane};
+use nurbix_brep::ProfileAxis;
+use nurbix_brep::Xform;
+use nurbix_mesh::csg::BoolOp;
+use nurbix_mesh::TriMesh;
+use nurbix_nurbs::Vec3;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+const VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct XformDto {
+    r: [[f64; 3]; 3],
+    t: [f64; 3],
+    s: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+enum PlaneDto {
+    Xy,
+    Xz,
+    Yz,
+    Custom {
+        origin: [f64; 3],
+        normal: [f64; 3],
+        x: [f64; 3],
+    },
+}
+
+/// A face: its number, its middle and its name (hashed).
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct FaceDto {
+    index: usize,
+    at: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<u64>,
+}
+
+/// A direct edit of faces (see `crate::model::FaceEdit`).
+#[derive(Serialize, Deserialize)]
+enum FaceEditDto {
+    Offset {
+        face: FaceDto,
+        d: f64,
+    },
+    Move {
+        faces: Vec<FaceDto>,
+        shift: [f64; 3],
+    },
+    Draft {
+        faces: Vec<FaceDto>,
+        neutral: [f64; 3],
+        pull: [f64; 3],
+        angle: f64,
+    },
+    Delete {
+        face: FaceDto,
+    },
+    /// A screw boss: where, which way, its sizes, its hole and ribs.
+    Boss {
+        at: [f64; 3],
+        dir: [f64; 3],
+        diameter: f64,
+        height: f64,
+        draft: f64,
+        hole_diameter: f64,
+        hole_depth: f64,
+        ribs: usize,
+        rib_thickness: f64,
+        rib_length: f64,
+        rib_offset: f64,
+    },
+    /// A lip or groove on a rim face.
+    Lip {
+        face: FaceDto,
+        width: f64,
+        height: f64,
+        groove: bool,
+        gap: f64,
+        outside: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
+enum GeomDto {
+    Box {
+        sx: f64,
+        sy: f64,
+        sz: f64,
+    },
+    Cylinder {
+        r: f64,
+        h: f64,
+    },
+    Sphere {
+        r: f64,
+    },
+    Cone {
+        r: f64,
+        h: f64,
+    },
+    Torus {
+        major: f64,
+        minor: f64,
+    },
+    Sketch {
+        plane: PlaneDto,
+        sketch: nurbix_solver::Sketch,
+        depth: f64,
+        /// Present for revolved sketches: (axis, angle in degrees).
+        #[serde(default)]
+        revolve: Option<(String, f64)>,
+        /// Present for lofted sketches: (end scale, twist in degrees).
+        #[serde(default)]
+        loft: Option<(f64, f64)>,
+        /// Present for shelled sketches: (wall, floor).
+        #[serde(default)]
+        shell: Option<(f64, f64)>,
+        /// Present for piped sketches: (radius, wall).
+        #[serde(default)]
+        pipe: Option<(f64, f64)>,
+        /// Present for weldments: the index of the standard section.
+        #[serde(default)]
+        weldment: Option<usize>,
+        /// Present for drafted extrusions: angle in degrees.
+        #[serde(default)]
+        draft: Option<f64>,
+        /// Present for roofs: the slope in degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roof: Option<f64>,
+        /// True for swept sketches.
+        #[serde(default)]
+        sweep: bool,
+        /// Swept sketches with a turning / scaling section: (twist degrees, end scale).
+        #[serde(default)]
+        sweep_twist: Option<(f64, f64)>,
+        #[serde(default)]
+        sweep_rise: Option<f64>,
+        #[serde(default)]
+        sweep_path3: Vec<[f64; 3]>,
+        /// A sweep path along model edges (plane coordinates) and the points where it turns
+        /// sharply.
+        #[serde(default)]
+        sweep_edge_path: Vec<[f64; 3]>,
+        #[serde(default)]
+        sweep_edge_corners: Vec<usize>,
+        /// Present for helical sweeps: (pitch, turns).
+        #[serde(default)]
+        helix: Option<(f64, f64)>,
+        /// A hole made to a standard, the sketch made from it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hole: Option<crate::hole::HoleSpec>,
+    },
+    /// STEP text of a single solid.
+    Brep {
+        step: String,
+    },
+    Mesh {
+        vertices: Vec<[f64; 3]>,
+        triangles: Vec<[u32; 3]>,
+    },
+    Fillet {
+        base: Box<OperandDto>,
+        edge: usize,
+        /// Midpoint and direction of the edge, so the fillet can follow it after edits.
+        #[serde(default)]
+        edge_sig: Option<([f64; 3], [f64; 3])>,
+        /// The two faces the edge lies between (their names, hashed) and which of the edges
+        /// between them it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge_faces: Option<([u64; 2], u32)>,
+        size: f64,
+        /// End size of a variable-radius fillet.
+        #[serde(default)]
+        size_end: Option<f64>,
+        chamfer: bool,
+        /// The edges that run on smoothly from `edge` are rounded too.
+        #[serde(default)]
+        chain: bool,
+    },
+    Shell {
+        base: Box<OperandDto>,
+        thickness: f64,
+        /// Open faces as (outward normal, plane offset).
+        open: Vec<([f64; 3], f64)>,
+        /// The names (hashed) of the open faces, beside `open`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open_names: Vec<Option<u64>>,
+    },
+    /// A direct edit of faces of `base`.
+    FaceEdit {
+        base: Box<OperandDto>,
+        edit: FaceEditDto,
+    },
+    /// A standard part made from its size.
+    Fastener {
+        fastener: crate::fastener::Fastener,
+    },
+    /// A modelled thread's groove (a tool).
+    Thread {
+        thread: crate::thread::Thread,
+    },
+    /// A sheet metal part: base sizes, bend radius, K-factor and the flanges of its edges
+    /// (edge, insets at its two ends, bends as angle and straight length).
+    SheetMetal {
+        width: f64,
+        length: f64,
+        thickness: f64,
+        radius: f64,
+        k_factor: f64,
+        flanges: Vec<FlangeDto>,
+        /// The base drawn in a sketch: its outer loop, then its holes, each as segments (lines
+        /// `[x0, y0, x1, y1]`, arcs `[cx, cy, r, a0, a1]`); none for the rectangle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<Vec<Vec<Vec<f64>>>>,
+        /// The corner relief where two flanges meet (0 for none).
+        #[serde(default, skip_serializing_if = "is_zero_f")]
+        relief: f64,
+    },
+    /// Copies of the boolean step `seed` (counted from the bottom of the main line) of `base`.
+    Pattern {
+        base: Box<OperandDto>,
+        seed: u32,
+        kind: crate::pattern::PatternKind,
+    },
+    FilletCorner {
+        base: Box<OperandDto>,
+        vertex: [f64; 3],
+        size: f64,
+    },
+    Boolean {
+        a: Box<OperandDto>,
+        b: Box<OperandDto>,
+        op: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct OperandDto {
+    geom: GeomDto,
+    xf: XformDto,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BodyDto {
+    id: u64,
+    name: String,
+    geom: GeomDto,
+    xf: XformDto,
+    pos: [f64; 3],
+    #[serde(default)]
+    rot: [f64; 3],
+    color: [f32; 3],
+    #[serde(default = "unit_density")]
+    density: f64,
+    /// The body's mate as files held it before a body could have several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mate: Option<MateDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mates: Vec<MateDto>,
+    visible: bool,
+    /// How many of the last features of `geom` are rolled back.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    rolled_back: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// A sheet metal flange: its edge, its insets at the edge's two ends, its bends (angle and
+/// straight length after it).
+type FlangeDto = (usize, [f64; 2], Vec<(f64, f64)>);
+
+fn is_zero_f(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// A profile as loops of segments: lines four numbers, arcs five.
+fn profile_to(p: &nurbix_brep::Profile) -> Vec<Vec<Vec<f64>>> {
+    use nurbix_brep::profile::Seg2;
+    std::iter::once(&p.outer)
+        .chain(p.holes.iter())
+        .map(|l| {
+            l.segs
+                .iter()
+                .map(|s| match *s {
+                    Seg2::Line { a, b } => vec![a[0], a[1], b[0], b[1]],
+                    Seg2::Arc { center, r, a0, a1 } => vec![center[0], center[1], r, a0, a1],
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn profile_from(loops: Vec<Vec<Vec<f64>>>) -> Option<nurbix_brep::Profile> {
+    use nurbix_brep::profile::{Loop2, Seg2};
+    let mut loops = loops.into_iter().map(|l| {
+        l.into_iter()
+            .map(|v| match v.as_slice() {
+                [x0, y0, x1, y1] => Some(Seg2::Line {
+                    a: [*x0, *y0],
+                    b: [*x1, *y1],
+                }),
+                [cx, cy, r, a0, a1] => Some(Seg2::Arc {
+                    center: [*cx, *cy],
+                    r: *r,
+                    a0: *a0,
+                    a1: *a1,
+                }),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|segs| Loop2 { segs })
+    });
+    let outer = loops.next()??;
+    let holes = loops.collect::<Option<Vec<_>>>()?;
+    Some(nurbix_brep::Profile { outer, holes })
+}
+
+#[derive(Serialize, Deserialize)]
+struct MateDto {
+    /// "face", "axis", "angle", "slider", "flush", "parallel", "perpendicular", "tangent" or
+    /// "tangent-plane"
+    kind: String,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    to: u64,
+    to_origin: [f64; 3],
+    to_dir: [f64; 3],
+    #[serde(default)]
+    gap: f64,
+    #[serde(default)]
+    twist: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limits: Option<[f64; 2]>,
+    /// Hinges: the place along the anchor axis.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    along: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow: Option<FollowDto>,
+}
+
+/// A coupled mate's leader and ratio (see [`crate::model::Follow`]).
+#[derive(Serialize, Deserialize)]
+struct FollowDto {
+    /// "gear", "belt", "rack-pinion" or "screw"
+    kind: String,
+    body: u64,
+    mate: usize,
+    a: f64,
+    #[serde(default)]
+    b: f64,
+    #[serde(default)]
+    offset: f64,
+}
+
+fn unit_density() -> f64 {
+    1.0
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileDto {
+    format: String,
+    version: u32,
+    bodies: Vec<BodyDto>,
+    /// Written only when not the defaults (files without it read as the defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drawing: Option<DrawingDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<RefDto>,
+    /// Parameters: name and expression, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parameters: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bindings: Vec<Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    configurations: Vec<Configuration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active: Option<usize>,
+}
+
+/// A reference plane (`a` origin, `b` normal, `c` x), axis (`a` point, `b` direction) or
+/// point (`a`).
+#[derive(Serialize, Deserialize)]
+struct RefDto {
+    name: String,
+    kind: String,
+    a: [f64; 3],
+    #[serde(default)]
+    b: [f64; 3],
+    #[serde(default)]
+    c: [f64; 3],
+    #[serde(default = "yes")]
+    visible: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize)]
+struct DrawingDto {
+    position: f64,
+    flatness: f64,
+    perpendicularity: f64,
+    general: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    section: Option<SectionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<DetailDto>,
+    /// The title block's fields, when any is filled in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<TitleDto>,
+    /// Views moved by hand: name and offset on the sheet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    offsets: Vec<(String, [f64; 2])>,
+    /// Dimensions and callouts hidden or moved by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    edits: Vec<EditDto>,
+    /// The direction an auxiliary view looks along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auxiliary: Option<[f64; 3]>,
+    /// A broken view: the band taken out of the front view (shares of its width).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    broken: Option<[f64; 2]>,
+    /// "chain" or "ordinate"; baseline when absent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    dim_style: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    symbols: Vec<SymbolDto>,
+}
+
+/// A surface texture or weld symbol on a drawing view (see `nurbix_mesh::drawing::Symbol`).
+#[derive(Serialize, Deserialize)]
+struct SymbolDto {
+    view: String,
+    at: [f64; 2],
+    /// "roughness" (`ra`, `removal`: "any", "required", "prohibited") or a weld: "fillet",
+    /// "square-butt", "single-v", "single-bevel" or "spot" (`size`, `other_side`,
+    /// `all_around`)
+    kind: String,
+    #[serde(default)]
+    ra: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    removal: String,
+    #[serde(default)]
+    size: f64,
+    #[serde(default)]
+    other_side: bool,
+    #[serde(default)]
+    all_around: bool,
+}
+
+const WELDS: [(nurbix_mesh::drawing::WeldKind, &str); 5] = [
+    (nurbix_mesh::drawing::WeldKind::Fillet, "fillet"),
+    (nurbix_mesh::drawing::WeldKind::SquareButt, "square-butt"),
+    (nurbix_mesh::drawing::WeldKind::SingleV, "single-v"),
+    (nurbix_mesh::drawing::WeldKind::SingleBevel, "single-bevel"),
+    (nurbix_mesh::drawing::WeldKind::Spot, "spot"),
+];
+
+const REMOVALS: [(nurbix_mesh::drawing::Removal, &str); 3] = [
+    (nurbix_mesh::drawing::Removal::Any, "any"),
+    (nurbix_mesh::drawing::Removal::Required, "required"),
+    (nurbix_mesh::drawing::Removal::Prohibited, "prohibited"),
+];
+
+fn symbol_dto(sym: &nurbix_mesh::drawing::Symbol) -> SymbolDto {
+    use nurbix_mesh::drawing::SymbolKind;
+    let mut dto = SymbolDto {
+        view: sym.view.clone(),
+        at: sym.at,
+        kind: String::new(),
+        ra: 0.0,
+        removal: String::new(),
+        size: 0.0,
+        other_side: false,
+        all_around: false,
+    };
+    match &sym.kind {
+        SymbolKind::Roughness { ra, removal } => {
+            dto.kind = "roughness".into();
+            dto.ra = *ra;
+            dto.removal = REMOVALS
+                .iter()
+                .find(|r| r.0 == *removal)
+                .map_or("any", |r| r.1)
+                .into();
+        }
+        SymbolKind::Weld {
+            kind,
+            size,
+            other_side,
+            all_around,
+        } => {
+            dto.kind = WELDS
+                .iter()
+                .find(|w| w.0 == *kind)
+                .map_or("fillet", |w| w.1)
+                .into();
+            dto.size = *size;
+            dto.other_side = *other_side;
+            dto.all_around = *all_around;
+        }
+    }
+    dto
+}
+
+fn symbol_of(d: SymbolDto) -> Option<nurbix_mesh::drawing::Symbol> {
+    use nurbix_mesh::drawing::{Removal, Symbol, SymbolKind};
+    if !d.at.iter().chain([&d.ra, &d.size]).all(|x| x.is_finite()) {
+        return None;
+    }
+    let kind = if d.kind == "roughness" {
+        SymbolKind::Roughness {
+            ra: d.ra,
+            removal: REMOVALS
+                .iter()
+                .find(|r| r.1 == d.removal)
+                .map_or(Removal::Any, |r| r.0),
+        }
+    } else {
+        SymbolKind::Weld {
+            kind: WELDS.iter().find(|w| w.1 == d.kind)?.0,
+            size: d.size,
+            other_side: d.other_side,
+            all_around: d.all_around,
+        }
+    };
+    Some(Symbol {
+        view: d.view,
+        at: d.at,
+        kind,
+    })
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct TitleDto {
+    title: String,
+    drawn_by: String,
+    date: String,
+    material: String,
+    number: String,
+    revision: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EditDto {
+    view: String,
+    key: String,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    shift: f64,
+}
+
+/// A section view of the drawing (see `nurbix_mesh::drawing::Section`).
+#[derive(Serialize, Deserialize)]
+struct SectionDto {
+    horizontal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<f64>,
+    #[serde(default)]
+    flip: bool,
+    /// A stepped cut: where along the line it steps and the line's place past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<[f64; 2]>,
+    /// An aligned cut: where along the line it bends and by how many degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bend: Option<[f64; 2]>,
+}
+
+/// A detail view of the drawing (see `nurbix_mesh::drawing::Detail`).
+#[derive(Serialize, Deserialize)]
+struct DetailDto {
+    view: usize,
+    centre: [f64; 2],
+    radius: f64,
+    factor: f64,
+}
+
+/// A body's value driven by an expression: the body, the place in its geometry of what has
+/// the value (see `params`), the value's name as Properties shows it, and the expression.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Binding {
+    pub body: u64,
+    pub at: Vec<u32>,
+    pub field: String,
+    pub expr: String,
+}
+
+/// What a project keeps besides its bodies.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// What the technical drawing is made with: tolerance values, section and detail views.
+    pub drawing: nurbix_mesh::drawing::Setup,
+    /// Reference planes, axes and points.
+    pub references: Vec<crate::model::RefGeom>,
+    /// Parameters (name, expression), each seeing those before it.
+    pub parameters: Vec<(String, String)>,
+    /// Body values driven by expressions.
+    pub bindings: Vec<Binding>,
+    /// Configurations: other values of some parameters, and features left out.
+    pub configurations: Vec<Configuration>,
+    /// The configuration in force (none: the parameters as the table has them, every feature).
+    pub active: Option<usize>,
+}
+
+/// A configuration of the project: parameters with other expressions, and features left out
+/// (a body by its id, and the feature's place in that body's history, its base solid 0).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Configuration {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressed: Vec<(u64, usize)>,
+}
+
+impl Settings {
+    /// The parameters with the active configuration's expressions in place of theirs.
+    pub fn effective_parameters(&self) -> Vec<(String, String)> {
+        let Some(c) = self.active.and_then(|k| self.configurations.get(k)) else {
+            return self.parameters.clone();
+        };
+        self.parameters
+            .iter()
+            .map(|(name, expr)| {
+                let over = c.values.iter().find(|(n, _)| n == name).map(|(_, e)| e);
+                (name.clone(), over.unwrap_or(expr).clone())
+            })
+            .collect()
+    }
+
+    /// The features the active configuration leaves out of body `id`.
+    pub fn suppressed_of(&self, id: u64) -> Vec<usize> {
+        self.active
+            .and_then(|k| self.configurations.get(k))
+            .map(|c| {
+                c.suppressed
+                    .iter()
+                    .filter(|(b, _)| *b == id)
+                    .map(|(_, k)| *k)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn plane_to(p: SketchPlane) -> PlaneDto {
+    match p {
+        SketchPlane::Xy => PlaneDto::Xy,
+        SketchPlane::Xz => PlaneDto::Xz,
+        SketchPlane::Yz => PlaneDto::Yz,
+        SketchPlane::Custom { origin, normal, x } => PlaneDto::Custom { origin, normal, x },
+    }
+}
+
+fn plane_from(p: &PlaneDto) -> SketchPlane {
+    match p {
+        PlaneDto::Xy => SketchPlane::Xy,
+        PlaneDto::Xz => SketchPlane::Xz,
+        PlaneDto::Yz => SketchPlane::Yz,
+        PlaneDto::Custom { origin, normal, x } => SketchPlane::Custom {
+            origin: *origin,
+            normal: *normal,
+            x: *x,
+        },
+    }
+}
+
+fn xf_to(x: &Xform) -> XformDto {
+    XformDto {
+        r: x.r,
+        t: [x.t.x, x.t.y, x.t.z],
+        s: x.s,
+    }
+}
+
+fn xf_from(x: &XformDto) -> Xform {
+    Xform {
+        r: x.r,
+        t: Vec3::new(x.t[0], x.t[1], x.t[2]),
+        s: x.s,
+    }
+}
+
+fn op_to(o: &Operand) -> OperandDto {
+    OperandDto {
+        geom: geom_to(&o.geom),
+        xf: xf_to(&o.xf),
+    }
+}
+
+fn op_from(o: OperandDto) -> Result<Arc<Operand>, String> {
+    Ok(Arc::new(Operand {
+        geom: geom_from(o.geom)?,
+        xf: xf_from(&o.xf),
+    }))
+}
+
+fn geom_to(g: &Geometry) -> GeomDto {
+    match g {
+        Geometry::FaceEdit { base, edit } => {
+            use crate::model::FaceEdit as E;
+            let f = |r: &crate::model::FaceRef| FaceDto {
+                index: r.index,
+                at: r.at,
+                name: r.name,
+            };
+            let all = |rs: &[crate::model::FaceRef]| rs.iter().map(f).collect();
+            GeomDto::FaceEdit {
+                base: Box::new(op_to(base)),
+                edit: match edit {
+                    E::Offset { face, d } => FaceEditDto::Offset {
+                        face: f(face),
+                        d: *d,
+                    },
+                    E::Move { faces, shift } => FaceEditDto::Move {
+                        faces: all(faces),
+                        shift: *shift,
+                    },
+                    E::Draft {
+                        faces,
+                        neutral,
+                        pull,
+                        angle,
+                    } => FaceEditDto::Draft {
+                        faces: all(faces),
+                        neutral: *neutral,
+                        pull: *pull,
+                        angle: *angle,
+                    },
+                    E::Delete { face } => FaceEditDto::Delete { face: f(face) },
+                    E::Boss { boss: b } => FaceEditDto::Boss {
+                        at: [b.at.x, b.at.y, b.at.z],
+                        dir: [b.dir.x, b.dir.y, b.dir.z],
+                        diameter: b.diameter,
+                        height: b.height,
+                        draft: b.draft,
+                        hole_diameter: b.hole_diameter,
+                        hole_depth: b.hole_depth,
+                        ribs: b.ribs,
+                        rib_thickness: b.rib_thickness,
+                        rib_length: b.rib_length,
+                        rib_offset: b.rib_offset,
+                    },
+                    E::Lip { face, lip } => FaceEditDto::Lip {
+                        face: f(face),
+                        width: lip.width,
+                        height: lip.height,
+                        groove: lip.groove,
+                        gap: lip.gap,
+                        outside: lip.outside,
+                    },
+                },
+            }
+        }
+        Geometry::Fastener(f) => GeomDto::Fastener {
+            fastener: f.clone(),
+        },
+        Geometry::Thread(t) => GeomDto::Thread { thread: t.clone() },
+        Geometry::SheetMetal(s) => GeomDto::SheetMetal {
+            width: s.width,
+            length: s.length,
+            thickness: s.thickness,
+            radius: s.radius,
+            k_factor: s.k_factor,
+            flanges: s
+                .flanges
+                .iter()
+                .map(|f| {
+                    (
+                        f.edge,
+                        f.inset,
+                        f.bends.iter().map(|b| (b.angle, b.length)).collect(),
+                    )
+                })
+                .collect(),
+            base: s.base.as_ref().map(profile_to),
+            relief: s.relief,
+        },
+        Geometry::Pattern { base, seed, kind } => GeomDto::Pattern {
+            base: Box::new(op_to(base)),
+            seed: *seed,
+            kind: *kind,
+        },
+        Geometry::Shell {
+            base,
+            thickness,
+            open,
+        } => GeomDto::Shell {
+            base: Box::new(op_to(base)),
+            thickness: *thickness,
+            open: open.iter().map(|r| (r.normal, r.offset)).collect(),
+            open_names: if open.iter().any(|r| r.name.is_some()) {
+                open.iter().map(|r| r.name).collect()
+            } else {
+                Vec::new()
+            },
+        },
+        Geometry::FilletCorner { base, vertex, size } => GeomDto::FilletCorner {
+            base: Box::new(op_to(base)),
+            vertex: *vertex,
+            size: *size,
+        },
+        Geometry::Fillet {
+            base,
+            edge,
+            size,
+            size_end,
+            chamfer,
+            chain,
+        } => GeomDto::Fillet {
+            base: Box::new(op_to(base)),
+            edge: edge.index,
+            edge_sig: edge.sig,
+            edge_faces: edge.faces,
+            size: *size,
+            size_end: *size_end,
+            chamfer: *chamfer,
+            chain: *chain,
+        },
+        Geometry::Boolean { a, b, op } => GeomDto::Boolean {
+            a: Box::new(op_to(a)),
+            b: Box::new(op_to(b)),
+            op: match op {
+                BoolOp::Union => "union",
+                BoolOp::Subtract => "subtract",
+                BoolOp::Intersect => "intersect",
+            }
+            .into(),
+        },
+        Geometry::Box { sx, sy, sz } => GeomDto::Box {
+            sx: *sx,
+            sy: *sy,
+            sz: *sz,
+        },
+        Geometry::Cylinder { r, h } => GeomDto::Cylinder { r: *r, h: *h },
+        Geometry::Sphere { r } => GeomDto::Sphere { r: *r },
+        Geometry::Cone { r, h } => GeomDto::Cone { r: *r, h: *h },
+        Geometry::Torus { major, minor } => GeomDto::Torus {
+            major: *major,
+            minor: *minor,
+        },
+        Geometry::Sketch { data, op } => GeomDto::Sketch {
+            plane: plane_to(data.plane),
+            sketch: data.sk.clone(),
+            depth: match op {
+                SketchOp::Extrude { depth }
+                | SketchOp::Loft { depth, .. }
+                | SketchOp::Draft { depth, .. }
+                | SketchOp::Shell { depth, .. } => *depth,
+                // a rib is made into its body, never kept as a sketch
+                SketchOp::Rib { thickness } => *thickness,
+                SketchOp::Revolve { .. }
+                | SketchOp::Pipe { .. }
+                | SketchOp::Weldment { .. }
+                | SketchOp::Helix { .. }
+                | SketchOp::Roof { .. }
+                | SketchOp::Sweep { .. } => 0.0,
+            },
+            revolve: match op {
+                SketchOp::Revolve { axis, angle } => Some((format!("{axis:?}"), *angle)),
+                _ => None,
+            },
+            sweep: matches!(op, SketchOp::Sweep { .. }),
+            sweep_twist: match op {
+                SketchOp::Sweep { twist, scale, .. } => Some((*twist, *scale)),
+                _ => None,
+            },
+            sweep_rise: match op {
+                SketchOp::Sweep { rise, .. } => Some(*rise),
+                _ => None,
+            },
+            sweep_path3: data.path3.clone(),
+            sweep_edge_path: data.edge_path.clone(),
+            sweep_edge_corners: data.edge_corners.clone(),
+            hole: data.hole.clone(),
+            helix: match op {
+                SketchOp::Helix { pitch, turns } => Some((*pitch, *turns)),
+                _ => None,
+            },
+            draft: match op {
+                SketchOp::Draft { angle, .. } => Some(*angle),
+                _ => None,
+            },
+            pipe: match op {
+                SketchOp::Pipe { radius, wall } => Some((*radius, *wall)),
+                _ => None,
+            },
+            weldment: match op {
+                SketchOp::Weldment { section } => Some(*section),
+                _ => None,
+            },
+            roof: match op {
+                SketchOp::Roof { angle } => Some(*angle),
+                _ => None,
+            },
+            shell: match op {
+                SketchOp::Shell { wall, floor, .. } => Some((*wall, *floor)),
+                _ => None,
+            },
+            loft: match op {
+                SketchOp::Loft { scale, twist, .. } => Some((*scale, *twist)),
+                _ => None,
+            },
+        },
+        Geometry::Brep(p) => GeomDto::Brep {
+            step: nurbix_step::write_step(std::slice::from_ref(p.as_ref()), &p.name),
+        },
+        Geometry::Mesh(m) => GeomDto::Mesh {
+            vertices: m.vertices.iter().map(|v| [v.x, v.y, v.z]).collect(),
+            triangles: m.triangles.clone(),
+        },
+    }
+}
+
+fn geom_from(g: GeomDto) -> Result<Geometry, String> {
+    Ok(match g {
+        GeomDto::Fillet {
+            base,
+            edge,
+            edge_sig,
+            edge_faces,
+            size,
+            size_end,
+            chamfer,
+            chain,
+        } => Geometry::Fillet {
+            base: op_from(*base)?,
+            edge: nurbix_brep::EdgeRef {
+                index: edge,
+                sig: edge_sig,
+                faces: edge_faces,
+            },
+            size,
+            size_end,
+            chamfer,
+            chain,
+        },
+        GeomDto::Shell {
+            base,
+            thickness,
+            open,
+            open_names,
+        } => Geometry::Shell {
+            base: op_from(*base)?,
+            thickness,
+            open: open
+                .into_iter()
+                .enumerate()
+                .map(|(i, (normal, offset))| crate::model::PlaneRef {
+                    normal,
+                    offset,
+                    name: open_names.get(i).copied().flatten(),
+                })
+                .collect(),
+        },
+        GeomDto::FaceEdit { base, edit } => {
+            use crate::model::FaceEdit as E;
+            let f = |d: FaceDto| crate::model::FaceRef {
+                index: d.index,
+                at: d.at,
+                name: d.name,
+            };
+            let all = |rs: Vec<FaceDto>| rs.into_iter().map(f).collect();
+            Geometry::FaceEdit {
+                base: op_from(*base)?,
+                edit: match edit {
+                    FaceEditDto::Offset { face, d } => E::Offset { face: f(face), d },
+                    FaceEditDto::Move { faces, shift } => E::Move {
+                        faces: all(faces),
+                        shift,
+                    },
+                    FaceEditDto::Draft {
+                        faces,
+                        neutral,
+                        pull,
+                        angle,
+                    } => E::Draft {
+                        faces: all(faces),
+                        neutral,
+                        pull,
+                        angle,
+                    },
+                    FaceEditDto::Delete { face } => E::Delete { face: f(face) },
+                    FaceEditDto::Boss {
+                        at,
+                        dir,
+                        diameter,
+                        height,
+                        draft,
+                        hole_diameter,
+                        hole_depth,
+                        ribs,
+                        rib_thickness,
+                        rib_length,
+                        rib_offset,
+                    } => E::Boss {
+                        boss: nurbix_brep::plastic::Boss {
+                            at: Vec3::new(at[0], at[1], at[2]),
+                            dir: Vec3::new(dir[0], dir[1], dir[2]),
+                            diameter,
+                            height,
+                            draft,
+                            hole_diameter,
+                            hole_depth,
+                            ribs,
+                            rib_thickness,
+                            rib_length,
+                            rib_offset,
+                        },
+                    },
+                    FaceEditDto::Lip {
+                        face,
+                        width,
+                        height,
+                        groove,
+                        gap,
+                        outside,
+                    } => E::Lip {
+                        face: f(face),
+                        lip: nurbix_brep::plastic::Lip {
+                            width,
+                            height,
+                            groove,
+                            gap,
+                            outside,
+                        },
+                    },
+                },
+            }
+        }
+        GeomDto::Fastener { fastener } => Geometry::Fastener(fastener),
+        GeomDto::Thread { thread } => Geometry::Thread(thread),
+        GeomDto::SheetMetal {
+            width,
+            length,
+            thickness,
+            radius,
+            k_factor,
+            flanges,
+            base,
+            relief,
+        } => Geometry::SheetMetal(nurbix_brep::sheet::SheetMetal {
+            base: base.and_then(profile_from),
+            relief,
+            width,
+            length,
+            thickness,
+            radius,
+            k_factor,
+            flanges: flanges
+                .into_iter()
+                .map(|(edge, inset, bends)| nurbix_brep::sheet::Flange {
+                    edge,
+                    inset,
+                    bends: bends
+                        .into_iter()
+                        .map(|(angle, length)| nurbix_brep::sheet::Bend { angle, length })
+                        .collect(),
+                })
+                .collect(),
+        }),
+        GeomDto::Pattern { base, seed, kind } => Geometry::Pattern {
+            base: op_from(*base)?,
+            seed,
+            kind,
+        },
+        GeomDto::FilletCorner { base, vertex, size } => Geometry::FilletCorner {
+            base: op_from(*base)?,
+            vertex,
+            size,
+        },
+        GeomDto::Boolean { a, b, op } => Geometry::Boolean {
+            a: op_from(*a)?,
+            b: op_from(*b)?,
+            op: match op.as_str() {
+                "union" => BoolOp::Union,
+                "subtract" => BoolOp::Subtract,
+                "intersect" => BoolOp::Intersect,
+                other => return Err(format!("unknown boolean operation '{other}'")),
+            },
+        },
+        GeomDto::Box { sx, sy, sz } => Geometry::Box { sx, sy, sz },
+        GeomDto::Cylinder { r, h } => Geometry::Cylinder { r, h },
+        GeomDto::Sphere { r } => Geometry::Sphere { r },
+        GeomDto::Cone { r, h } => Geometry::Cone { r, h },
+        GeomDto::Torus { major, minor } => Geometry::Torus { major, minor },
+        GeomDto::Sketch {
+            plane,
+            sketch,
+            depth,
+            revolve,
+            loft,
+            shell,
+            pipe,
+            weldment,
+            draft,
+            roof,
+            sweep,
+            sweep_twist,
+            sweep_rise,
+            sweep_path3,
+            sweep_edge_path,
+            sweep_edge_corners,
+            helix,
+            hole,
+        } => Geometry::Sketch {
+            data: Arc::new(SketchData {
+                sk: sketch,
+                plane: plane_from(&plane),
+                path3: sweep_path3,
+                edge_path: sweep_edge_path,
+                edge_corners: sweep_edge_corners,
+                hole,
+            }),
+            op: match revolve {
+                Some((axis, angle)) => SketchOp::Revolve {
+                    axis: if axis == "X" {
+                        ProfileAxis::X
+                    } else {
+                        ProfileAxis::Y
+                    },
+                    angle,
+                },
+                None => match (loft, shell) {
+                    _ if sweep => {
+                        let (twist, scale) = sweep_twist.unwrap_or((0.0, 1.0));
+                        SketchOp::Sweep {
+                            twist,
+                            scale,
+                            rise: sweep_rise.unwrap_or(0.0),
+                        }
+                    }
+                    _ if helix.is_some() => {
+                        let (pitch, turns) = helix.unwrap_or_default();
+                        SketchOp::Helix { pitch, turns }
+                    }
+                    _ if roof.is_some() => SketchOp::Roof {
+                        angle: roof.unwrap_or(45.0),
+                    },
+                    _ if draft.is_some() => SketchOp::Draft {
+                        depth,
+                        angle: draft.unwrap_or_default(),
+                    },
+                    _ if pipe.is_some() => {
+                        let (radius, wall) = pipe.unwrap_or_default();
+                        SketchOp::Pipe { radius, wall }
+                    }
+                    _ if weldment.is_some() => SketchOp::Weldment {
+                        section: weldment.unwrap_or_default(),
+                    },
+                    (_, Some((wall, floor))) => SketchOp::Shell { depth, wall, floor },
+                    (Some((scale, twist)), None) => SketchOp::Loft {
+                        depth,
+                        scale,
+                        twist,
+                    },
+                    (None, None) => SketchOp::Extrude { depth },
+                },
+            },
+        },
+        GeomDto::Brep { step } => {
+            let model = nurbix_step::read_step(&step).map_err(|e| e.to_string())?;
+            let part = model
+                .parts
+                .into_iter()
+                .next()
+                .ok_or("empty embedded solid")?;
+            Geometry::Brep(Arc::new(part))
+        }
+        GeomDto::Mesh {
+            vertices,
+            triangles,
+        } => Geometry::Mesh(Arc::new(TriMesh {
+            vertices: vertices
+                .into_iter()
+                .map(|v| Vec3::new(v[0], v[1], v[2]))
+                .collect(),
+            normals: Vec::new(),
+            triangles,
+        })),
+    })
+}
+
+#[cfg(test)]
+pub fn save_string(bodies: &[Body]) -> String {
+    save_project(bodies, &Settings::default())
+}
+
+/// The project file of `bodies` with its `settings`.
+pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
+    let d = &settings.drawing;
+    let t = &d.tolerances;
+    let drawing = (*d != nurbix_mesh::drawing::Setup::default()).then(|| DrawingDto {
+        position: t.position,
+        flatness: t.flatness,
+        perpendicularity: t.perpendicularity,
+        general: t.general.clone(),
+        section: d.section.as_ref().map(|s| SectionDto {
+            horizontal: s.horizontal,
+            at: s.at,
+            flip: s.flip,
+            step: s.step,
+            bend: s.bend,
+        }),
+        detail: d.detail.as_ref().map(|v| DetailDto {
+            view: v.view,
+            centre: v.centre,
+            radius: v.radius,
+            factor: v.factor,
+        }),
+        title: (d.title != Default::default()).then(|| TitleDto {
+            title: d.title.title.clone(),
+            drawn_by: d.title.drawn_by.clone(),
+            date: d.title.date.clone(),
+            material: d.title.material.clone(),
+            number: d.title.number.clone(),
+            revision: d.title.revision.clone(),
+        }),
+        offsets: d.offsets.clone(),
+        edits: d
+            .edits
+            .iter()
+            .map(|e| EditDto {
+                view: e.view.clone(),
+                key: e.key.clone(),
+                hidden: e.hidden,
+                shift: e.shift,
+            })
+            .collect(),
+        auxiliary: d.auxiliary,
+        broken: d.broken.as_ref().map(|b| [b.from, b.to]),
+        dim_style: match d.dim_style {
+            nurbix_mesh::drawing::DimStyle::Baseline => String::new(),
+            nurbix_mesh::drawing::DimStyle::Chain => "chain".into(),
+            nurbix_mesh::drawing::DimStyle::Ordinate => "ordinate".into(),
+        },
+        symbols: d.symbols.iter().map(symbol_dto).collect(),
+    });
+    let dto = FileDto {
+        format: "nurbix".into(),
+        version: VERSION,
+        bodies: bodies
+            .iter()
+            .map(|b| BodyDto {
+                id: b.id,
+                name: b.name.clone(),
+                // the whole history, with how much of it is rolled back
+                geom: geom_to(&crate::model::whole_geometry(b)),
+                xf: XformDto {
+                    r: b.xf.r,
+                    t: [b.xf.t.x, b.xf.t.y, b.xf.t.z],
+                    s: b.xf.s,
+                },
+                pos: b.pos,
+                rot: b.rot,
+                color: b.color,
+                density: b.density,
+                mate: None,
+                mates: b
+                    .mates
+                    .iter()
+                    .map(|m| MateDto {
+                        kind: m.kind.code().into(),
+                        origin: m.origin,
+                        dir: m.dir,
+                        to: m.to,
+                        to_origin: m.to_origin,
+                        to_dir: m.to_dir,
+                        gap: m.gap,
+                        twist: m.twist,
+                        limits: m.limits,
+                        along: m.along,
+                        follow: m.follow.as_ref().map(|f| FollowDto {
+                            kind: f.kind.code().into(),
+                            body: f.body,
+                            mate: f.mate,
+                            a: f.a,
+                            b: f.b,
+                            offset: f.offset,
+                        }),
+                    })
+                    .collect(),
+                visible: b.visible,
+                rolled_back: b.tail.len(),
+            })
+            .collect(),
+        drawing,
+        references: settings
+            .references
+            .iter()
+            .map(|r| {
+                use crate::model::RefKind;
+                let (kind, a, b, c) = match r.kind {
+                    RefKind::Plane { origin, normal, x } => ("plane", origin, normal, x),
+                    RefKind::Axis { point, dir } => ("axis", point, dir, [0.0; 3]),
+                    RefKind::Point(p) => ("point", p, [0.0; 3], [0.0; 3]),
+                };
+                RefDto {
+                    name: r.name.clone(),
+                    kind: kind.into(),
+                    a,
+                    b,
+                    c,
+                    visible: r.visible,
+                }
+            })
+            .collect(),
+        parameters: settings.parameters.clone(),
+        // bindings of bodies since deleted are not kept
+        bindings: settings
+            .bindings
+            .iter()
+            .filter(|x| bodies.iter().any(|b| b.id == x.body))
+            .cloned()
+            .collect(),
+        configurations: settings.configurations.clone(),
+        active: settings.active,
+    };
+    serde_json::to_string(&dto).expect("document serialises")
+}
+
+/// Parse a project file. Body revisions are assigned `rev_start + index`.
+#[cfg(test)]
+pub fn load_string(text: &str, rev_start: u64) -> Result<Vec<Body>, String> {
+    load_project(text, rev_start).map(|(bodies, _)| bodies)
+}
+
+/// Parse a project file, bodies and settings. Body revisions are assigned `rev_start + index`.
+pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings), String> {
+    let dto: FileDto = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if dto.format != "nurbix" {
+        return Err("not a Nurbix project file".into());
+    }
+    if dto.version > VERSION {
+        return Err(format!(
+            "file version {} is newer than this program supports",
+            dto.version
+        ));
+    }
+    let settings = Settings {
+        drawing: match dto.drawing {
+            Some(d) => nurbix_mesh::drawing::Setup {
+                tolerances: nurbix_mesh::drawing::Tolerances {
+                    position: d.position,
+                    flatness: d.flatness,
+                    perpendicularity: d.perpendicularity,
+                    general: d.general,
+                },
+                section: d.section.map(|s| nurbix_mesh::drawing::Section {
+                    horizontal: s.horizontal,
+                    at: s.at.filter(|x| x.is_finite()),
+                    flip: s.flip,
+                    step: s.step.filter(|v| v.iter().all(|x| x.is_finite())),
+                    bend: s.bend.filter(|v| v.iter().all(|x| x.is_finite())),
+                }),
+                detail: d
+                    .detail
+                    .filter(|v| {
+                        v.centre
+                            .iter()
+                            .chain([&v.radius, &v.factor])
+                            .all(|x| x.is_finite())
+                    })
+                    .map(|v| nurbix_mesh::drawing::Detail {
+                        view: v.view.min(2),
+                        centre: v.centre,
+                        radius: v.radius,
+                        factor: v.factor,
+                    }),
+                title: d.title.map_or_else(Default::default, |t| {
+                    nurbix_mesh::drawing::TitleBlock {
+                        title: t.title,
+                        drawn_by: t.drawn_by,
+                        date: t.date,
+                        material: t.material,
+                        number: t.number,
+                        revision: t.revision,
+                    }
+                }),
+                offsets: d
+                    .offsets
+                    .into_iter()
+                    .filter(|(_, o)| o.iter().all(|x| x.is_finite()))
+                    .collect(),
+                edits: d
+                    .edits
+                    .into_iter()
+                    .filter(|e| e.shift.is_finite())
+                    .map(|e| nurbix_mesh::drawing::Edit {
+                        view: e.view,
+                        key: e.key,
+                        hidden: e.hidden,
+                        shift: e.shift,
+                    })
+                    .collect(),
+                auxiliary: d
+                    .auxiliary
+                    .filter(|v| v.iter().all(|x| x.is_finite()) && v.iter().any(|x| *x != 0.0)),
+                broken: d
+                    .broken
+                    .filter(|b| b.iter().all(|x| x.is_finite()))
+                    .map(|[from, to]| nurbix_mesh::drawing::Broken { from, to }),
+                dim_style: match d.dim_style.as_str() {
+                    "chain" => nurbix_mesh::drawing::DimStyle::Chain,
+                    "ordinate" => nurbix_mesh::drawing::DimStyle::Ordinate,
+                    _ => nurbix_mesh::drawing::DimStyle::Baseline,
+                },
+                symbols: d.symbols.into_iter().filter_map(symbol_of).collect(),
+            },
+            None => Default::default(),
+        },
+        references: dto
+            .references
+            .iter()
+            .filter_map(|r| {
+                use crate::model::{RefGeom, RefKind};
+                let kind = match r.kind.as_str() {
+                    "plane" => RefKind::Plane {
+                        origin: r.a,
+                        normal: r.b,
+                        x: r.c,
+                    },
+                    "axis" => RefKind::Axis {
+                        point: r.a,
+                        dir: r.b,
+                    },
+                    "point" => RefKind::Point(r.a),
+                    _ => return None,
+                };
+                Some(RefGeom {
+                    name: r.name.clone(),
+                    kind,
+                    visible: r.visible,
+                })
+            })
+            .collect(),
+        parameters: dto.parameters,
+        bindings: dto.bindings,
+        active: dto.active.filter(|k| *k < dto.configurations.len()),
+        configurations: dto.configurations,
+    };
+    let bodies: Result<Vec<Body>, String> = dto
+        .bodies
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| {
+            Ok(Body {
+                id: b.id,
+                name: b.name,
+                geom: geom_from(b.geom)?,
+                xf: Xform {
+                    r: b.xf.r,
+                    t: Vec3::new(b.xf.t[0], b.xf.t[1], b.xf.t[2]),
+                    s: b.xf.s,
+                },
+                pos: b.pos,
+                rot: b.rot,
+                color: b.color,
+                density: b.density,
+                mates: b
+                    .mate
+                    .into_iter()
+                    .chain(b.mates)
+                    .map(|m| Mate {
+                        kind: MateKind::from_code(&m.kind),
+                        origin: m.origin,
+                        dir: m.dir,
+                        to: m.to,
+                        to_origin: m.to_origin,
+                        to_dir: m.to_dir,
+                        gap: m.gap,
+                        twist: m.twist,
+                        limits: m.limits,
+                        along: m.along,
+                        follow: m.follow.and_then(|f| {
+                            Some(Follow {
+                                kind: Coupling::from_code(&f.kind)?,
+                                body: f.body,
+                                mate: f.mate,
+                                a: f.a,
+                                b: f.b,
+                                offset: f.offset,
+                            })
+                        }),
+                    })
+                    .collect(),
+                visible: b.visible,
+                rev: rev_start + i as u64,
+                tail: Default::default(),
+            })
+            .map(|mut body| {
+                if b.rolled_back > 0 {
+                    let all = crate::model::history(&body.geom).len();
+                    crate::model::roll_to(&mut body, all.saturating_sub(b.rolled_back));
+                }
+                // the features the configuration in force leaves out
+                let skip = settings.suppressed_of(body.id);
+                if !skip.is_empty() {
+                    crate::model::suppress(&mut body, &skip);
+                }
+                body
+            })
+        })
+        .collect();
+    Ok((bodies?, settings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nurbix_brep::primitives::box_part;
+    use nurbix_solver::Constraint;
+
+    fn body(id: u64, geom: Geometry) -> Body {
+        Body {
+            id,
+            name: format!("body {id}"),
+            geom,
+            xf: Xform::IDENTITY,
+            pos: [1.0, 2.0, 3.0],
+            rot: [10.0, 20.0, 30.0],
+            color: [0.1, 0.2, 0.3],
+            density: 1.0 + id as f64,
+            mates: matches!(id, 2 | 4)
+                .then_some(Mate {
+                    kind: if id == 2 {
+                        MateKind::Axis
+                    } else {
+                        MateKind::Slider
+                    },
+                    origin: [1.0, 2.0, 3.0],
+                    dir: [0.0, 0.0, 1.0],
+                    to: 1,
+                    to_origin: [0.0, 0.5, 0.0],
+                    to_dir: [1.0, 0.0, 0.0],
+                    gap: 2.5,
+                    twist: Some(33.0),
+                    limits: (id == 4).then_some([-1.0, 4.0]),
+                    along: 0.0,
+                    follow: None,
+                })
+                .into_iter()
+                .collect(),
+            visible: id != 3,
+            rev: 0,
+            tail: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_scene_with_every_modelling_feature_reloads_with_identical_solids() {
+        use crate::sketch::SketchOp;
+        let sketch_body = |id: u64, op: SketchOp, build: &dyn Fn(&mut SketchData)| {
+            let mut d = SketchData::new(SketchPlane::Xy);
+            build(&mut d);
+            body(
+                id,
+                Geometry::Sketch {
+                    data: Arc::new(d),
+                    op,
+                },
+            )
+        };
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            move |d: &mut SketchData| {
+                let p = [
+                    d.sk.add_point(x0, y0),
+                    d.sk.add_point(x1, y0),
+                    d.sk.add_point(x1, y1),
+                    d.sk.add_point(x0, y1),
+                ];
+                for i in 0..4 {
+                    d.sk.add_line(p[i], p[(i + 1) % 4]);
+                }
+            }
+        };
+        let cube = Arc::new(Operand {
+            geom: Geometry::Box {
+                sx: 10.0,
+                sy: 10.0,
+                sz: 10.0,
+            },
+            xf: Xform::IDENTITY,
+        });
+        let part = cube.geom.part().unwrap();
+        let edge = part
+            .edges()
+            .iter()
+            .position(|e| {
+                e.start.z == 10.0 && e.end.z == 10.0 && e.start.y == 0.0 && e.end.y == 0.0
+            })
+            .unwrap();
+        let top = part
+            .faces
+            .iter()
+            .position(|f| matches!(&f.surface, nurbix_brep::Surface::Plane(fr) if (fr.z * if f.same_sense { 1.0 } else { -1.0 }).z > 0.99))
+            .unwrap();
+        let bodies = vec![
+            body(
+                1,
+                Geometry::Fillet {
+                    base: cube.clone(),
+                    edge: nurbix_brep::EdgeRef::of(&part, edge),
+                    size: 1.0,
+                    size_end: Some(2.5),
+                    chamfer: false,
+                    chain: false,
+                },
+            ),
+            body(
+                2,
+                Geometry::FilletCorner {
+                    base: cube.clone(),
+                    vertex: [10.0, 10.0, 10.0],
+                    size: 2.0,
+                },
+            ),
+            body(
+                4,
+                Geometry::Shell {
+                    base: cube.clone(),
+                    thickness: 1.0,
+                    open: vec![crate::model::PlaneRef::of(&part, top).unwrap()],
+                },
+            ),
+            sketch_body(
+                5,
+                SketchOp::Loft {
+                    depth: 6.0,
+                    scale: 0.5,
+                    twist: 40.0,
+                },
+                &rect(0.0, 0.0, 4.0, 4.0),
+            ),
+            sketch_body(
+                6,
+                SketchOp::Draft {
+                    depth: 6.0,
+                    angle: 4.0,
+                },
+                &rect(0.0, 0.0, 6.0, 6.0),
+            ),
+            sketch_body(
+                8,
+                SketchOp::Shell {
+                    depth: 5.0,
+                    wall: 0.5,
+                    floor: 0.5,
+                },
+                &rect(0.0, 0.0, 6.0, 6.0),
+            ),
+            sketch_body(
+                9,
+                SketchOp::Helix {
+                    pitch: 3.0,
+                    turns: 1.5,
+                },
+                &rect(5.0, 0.0, 7.0, 1.0),
+            ),
+            sketch_body(
+                10,
+                SketchOp::Sweep {
+                    twist: 90.0,
+                    scale: 0.6,
+                    rise: 0.0,
+                },
+                &|d: &mut SketchData| {
+                    let (a, b) = (d.sk.add_point(0.0, 0.0), d.sk.add_point(12.0, 0.0));
+                    d.sk.add_line(a, b);
+                    rect(-1.0, -1.5, 1.0, 1.5)(d);
+                },
+            ),
+            sketch_body(
+                11,
+                SketchOp::Pipe {
+                    radius: 1.0,
+                    wall: 0.0,
+                },
+                &|d: &mut SketchData| {
+                    let (a, b) = (d.sk.add_point(0.0, 0.0), d.sk.add_point(9.0, 0.0));
+                    d.sk.add_line(a, b);
+                },
+            ),
+        ];
+        // every solid also survives a STEP export + import
+        for b in &bodies {
+            let Some(part) = b.geom.part() else { continue };
+            let text = nurbix_step::write_step(std::slice::from_ref(part.as_ref()), "qa");
+            let model = nurbix_step::read_step(&text).unwrap();
+            assert_eq!(model.parts.len(), 1, "body {}", b.id);
+            let vol = |p: &nurbix_brep::Part| {
+                let params = nurbix_brep::TessParams::for_part(p);
+                nurbix_brep::tessellate_part(p, &params).0.signed_volume()
+            };
+            let (va, vb) = (vol(&part), vol(&model.parts[0]));
+            assert!(
+                (va - vb).abs() <= 0.03 * va.abs(),
+                "body {} ({}): STEP round trip {va} vs {vb}",
+                b.id,
+                b.geom.label()
+            );
+        }
+        let back = load_string(&save_string(&bodies), 0).unwrap();
+        assert_eq!(back.len(), bodies.len());
+        for (a, b) in bodies.iter().zip(&back) {
+            let (va, vb) = (
+                crate::model::build(&a.geom).volume,
+                crate::model::build(&b.geom).volume,
+            );
+            assert!(va > 1.0, "body {} built nothing", a.id);
+            assert!((va - vb).abs() <= 1e-9 * va, "body {}: {va} vs {vb}", a.id);
+            assert_eq!(a.geom.label(), b.geom.label());
+        }
+    }
+
+    #[test]
+    fn roundtrip_every_geometry_kind() {
+        let mut d = SketchData::new(SketchPlane::Yz);
+        let (a, b) = (d.sk.add_point(0.0, 0.0), d.sk.add_point(4.0, 0.0));
+        d.sk.add_line(a, b);
+        d.sk.add_constraint(Constraint::Distance(a, b, 4.0));
+        let mesh = nurbix_mesh::shapes::cuboid(1.0, 2.0, 3.0);
+        let mut moved = body(7, Geometry::Brep(Arc::new(box_part(1.0, 2.0, 3.0))));
+        moved.xf = Xform {
+            s: 2.0,
+            t: Vec3::new(5.0, 0.0, 1.0),
+            ..Xform::IDENTITY
+        };
+        let bodies = vec![
+            body(
+                1,
+                Geometry::Box {
+                    sx: 1.0,
+                    sy: 2.0,
+                    sz: 3.0,
+                },
+            ),
+            body(2, Geometry::Cylinder { r: 1.0, h: 2.0 }),
+            body(3, Geometry::Sphere { r: 1.5 }),
+            body(4, Geometry::Cone { r: 1.0, h: 2.0 }),
+            body(
+                5,
+                Geometry::Torus {
+                    major: 3.0,
+                    minor: 1.0,
+                },
+            ),
+            body(
+                6,
+                Geometry::Sketch {
+                    data: Arc::new(d),
+                    op: SketchOp::Extrude { depth: 2.5 },
+                },
+            ),
+            moved,
+            body(8, Geometry::Mesh(Arc::new(mesh))),
+            body(
+                10,
+                Geometry::Fillet {
+                    base: Arc::new(Operand {
+                        geom: Geometry::Box {
+                            sx: 5.0,
+                            sy: 5.0,
+                            sz: 5.0,
+                        },
+                        xf: Xform::IDENTITY,
+                    }),
+                    edge: nurbix_brep::EdgeRef::index(1),
+                    size: 0.5,
+                    size_end: Some(1.5),
+                    chamfer: true,
+                    chain: true,
+                },
+            ),
+            body(
+                9,
+                Geometry::Boolean {
+                    a: Arc::new(Operand {
+                        geom: Geometry::Box {
+                            sx: 4.0,
+                            sy: 4.0,
+                            sz: 4.0,
+                        },
+                        xf: Xform::IDENTITY,
+                    }),
+                    b: Arc::new(Operand {
+                        geom: Geometry::Sphere { r: 2.5 },
+                        xf: Xform::translation(Vec3::new(2.0, 2.0, 2.0)),
+                    }),
+                    op: BoolOp::Intersect,
+                },
+            ),
+        ];
+        let text = save_string(&bodies);
+        let back = load_string(&text, 100).unwrap();
+        assert_eq!(back.len(), bodies.len());
+        for (a, b) in bodies.iter().zip(&back) {
+            assert_eq!(
+                (a.id, &a.name, a.pos, a.color, a.density, &a.mates, a.visible),
+                (b.id, &b.name, b.pos, b.color, b.density, &b.mates, b.visible)
+            );
+            assert_eq!(a.geom.label(), b.geom.label());
+            assert_eq!(a.xf, b.xf);
+        }
+        // B-Rep geometry survives with identical volume
+        let vol = |g: &Geometry| crate::model::build(g).volume;
+        for i in [0usize, 4, 6, 7, 8, 9] {
+            let (va, vb) = (vol(&bodies[i].geom), vol(&back[i].geom));
+            assert!(
+                (va - vb).abs() <= 1e-9 * va.max(1.0),
+                "body {i}: {va} vs {vb}"
+            );
+        }
+        // the sketch keeps its constraints
+        let Geometry::Sketch { data, op } = &back[5].geom else {
+            panic!()
+        };
+        assert_eq!(
+            (*op, data.plane, data.sk.constraints().len()),
+            (SketchOp::Extrude { depth: 2.5 }, SketchPlane::Yz, 1)
+        );
+    }
+
+    #[test]
+    fn configurations_round_trip_with_their_features_left_out() {
+        let shelled = Geometry::Shell {
+            base: Arc::new(Operand {
+                geom: Geometry::Box {
+                    sx: 4.0,
+                    sy: 4.0,
+                    sz: 4.0,
+                },
+                xf: Xform::IDENTITY,
+            }),
+            thickness: 0.5,
+            open: Vec::new(),
+        };
+        let mut b = body(1, shelled);
+        let settings = Settings {
+            parameters: vec![("w".into(), "40".into()), ("h".into(), "w / 2".into())],
+            configurations: vec![
+                Configuration {
+                    name: "small".into(),
+                    values: vec![("w".into(), "10".into())],
+                    suppressed: vec![(1, 1)],
+                },
+                Configuration {
+                    name: "plain".into(),
+                    ..Default::default()
+                },
+            ],
+            active: Some(0),
+            ..Default::default()
+        };
+        crate::model::suppress(&mut b, &settings.suppressed_of(1));
+        assert_eq!(crate::model::history(&b.geom).len(), 1);
+        let text = save_project(&[b], &settings);
+        let (bodies, back) = load_project(&text, 1).unwrap();
+        assert_eq!(back, settings);
+        // the file keeps the whole history; the configuration in force leaves the shell out
+        assert_eq!(crate::model::history(&bodies[0].geom).len(), 1);
+        assert_eq!(
+            crate::model::history(&crate::model::whole_geometry(&bodies[0])).len(),
+            2
+        );
+        assert_eq!(back.effective_parameters()[0], ("w".into(), "10".into()));
+        assert_eq!(back.effective_parameters()[1], ("h".into(), "w / 2".into()));
+        // a file of an older version reads without configurations
+        let old = text.replace(",\"configurations\"", ",\"x_configurations\"");
+        let (_, plain) = load_project(&old, 1).unwrap();
+        assert!(plain.configurations.is_empty());
+    }
+
+    #[test]
+    fn shells_round_trip() {
+        let g = Geometry::Shell {
+            base: Arc::new(Operand {
+                geom: Geometry::Box {
+                    sx: 4.0,
+                    sy: 4.0,
+                    sz: 4.0,
+                },
+                xf: Xform::IDENTITY,
+            }),
+            thickness: 0.5,
+            open: vec![crate::model::PlaneRef {
+                name: Some(77),
+                normal: [0.0, 0.0, 1.0],
+                offset: 4.0,
+            }],
+        };
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let Geometry::Shell {
+            thickness, open, ..
+        } = geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(thickness, 0.5);
+        assert_eq!(open[0].offset, 4.0);
+    }
+
+    #[test]
+    fn variable_fillets_round_trip() {
+        let g = Geometry::Fillet {
+            base: Arc::new(Operand {
+                geom: Geometry::Box {
+                    sx: 4.0,
+                    sy: 4.0,
+                    sz: 4.0,
+                },
+                xf: Xform::IDENTITY,
+            }),
+            edge: nurbix_brep::EdgeRef::index(2),
+            size: 0.5,
+            size_end: Some(1.25),
+            chamfer: false,
+            chain: true,
+        };
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let Geometry::Fillet {
+            size,
+            size_end,
+            chain,
+            ..
+        } = geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((size, size_end, chain), (0.5, Some(1.25), true));
+        // files written before variable fillets and tangent chains existed still load, as
+        // fillets of the one edge
+        let old = json
+            .replace(",\"size_end\":1.25", "")
+            .replace(",\"chain\":true", "");
+        assert!(!old.contains("chain"));
+        let Geometry::Fillet { chain, .. } =
+            geom_from(serde_json::from_str(&old).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(!chain);
+    }
+
+    #[test]
+    fn corner_blends_round_trip() {
+        let g = Geometry::FilletCorner {
+            base: Arc::new(Operand {
+                geom: Geometry::Box {
+                    sx: 4.0,
+                    sy: 4.0,
+                    sz: 4.0,
+                },
+                xf: Xform::IDENTITY,
+            }),
+            vertex: [4.0, 4.0, 4.0],
+            size: 1.0,
+        };
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+        let Geometry::FilletCorner { vertex, size, .. } = back else {
+            panic!()
+        };
+        assert_eq!((vertex, size), ([4.0, 4.0, 4.0], 1.0));
+    }
+
+    #[test]
+    fn loft_sketches_round_trip() {
+        let mut d = SketchData::new(SketchPlane::Xz);
+        d.sk.add_point(0.0, 0.0);
+        let d = Arc::new(d);
+        for op in [
+            SketchOp::Loft {
+                depth: 4.0,
+                scale: 0.5,
+                twist: 30.0,
+            },
+            SketchOp::Shell {
+                depth: 3.0,
+                wall: 0.4,
+                floor: 0.2,
+            },
+            SketchOp::Sweep {
+                twist: 0.0,
+                scale: 1.0,
+                rise: 0.0,
+            },
+            SketchOp::Sweep {
+                twist: 45.0,
+                scale: 0.5,
+                rise: 6.0,
+            },
+            SketchOp::Helix {
+                pitch: 3.0,
+                turns: 2.5,
+            },
+            SketchOp::Draft {
+                depth: 2.0,
+                angle: 5.0,
+            },
+            SketchOp::Pipe {
+                radius: 1.5,
+                wall: 0.25,
+            },
+        ] {
+            let g = geom_to(&Geometry::Sketch {
+                data: d.clone(),
+                op,
+            });
+            let json = serde_json::to_string(&g).unwrap();
+            let Geometry::Sketch { op: back, .. } =
+                geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(back, op);
+        }
+    }
+
+    #[test]
+    fn a_3d_sweep_path_round_trips() {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        d.sk.add_point(0.0, 0.0);
+        d.path3 = vec![[0.0, 0.0, 0.0], [5.0, 1.0, 2.0], [9.0, -1.0, 4.0]];
+        d.edge_path = vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 5.0, 1.0]];
+        d.edge_corners = vec![1];
+        let g = geom_to(&Geometry::Sketch {
+            data: Arc::new(d.clone()),
+            op: SketchOp::Sweep {
+                twist: 0.0,
+                scale: 1.0,
+                rise: 0.0,
+            },
+        });
+        let json = serde_json::to_string(&g).unwrap();
+        let Geometry::Sketch { data, .. } =
+            geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(data.path3, d.path3);
+        assert_eq!(data.edge_path, d.edge_path);
+        assert_eq!(data.edge_corners, d.edge_corners);
+        // older files carry no edge path
+        let old = json.replace(",\"sweep_edge_path\":[[0.0,0.0,0.0],[5.0,0.0,0.0],[5.0,5.0,1.0]],\"sweep_edge_corners\":[1]", "");
+        assert_ne!(old, json);
+        let Geometry::Sketch { data, .. } = geom_from(serde_json::from_str(&old).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(data.edge_path.is_empty() && data.edge_corners.is_empty());
+    }
+
+    #[test]
+    fn a_standard_part_round_trips() {
+        let g = Geometry::Fastener(crate::fastener::Fastener {
+            kind: crate::fastener::FastenerKind::SocketScrew,
+            size: "M10".into(),
+            length: 35.0,
+        });
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(format!("{back:?}"), format!("{g:?}"));
+    }
+
+    #[test]
+    fn a_feature_pattern_round_trips() {
+        use crate::pattern::PatternKind;
+        let base = Geometry::Boolean {
+            a: Arc::new(Operand {
+                geom: Geometry::Box {
+                    sx: 10.0,
+                    sy: 10.0,
+                    sz: 2.0,
+                },
+                xf: Xform::IDENTITY,
+            }),
+            b: Arc::new(Operand {
+                geom: Geometry::Cylinder { r: 1.0, h: 5.0 },
+                xf: Xform::translation(nurbix_nurbs::Vec3::new(2.0, 2.0, -1.0)),
+            }),
+            op: BoolOp::Subtract,
+        };
+        for kind in [
+            PatternKind::Linear {
+                dir: [1.0, 0.0, 0.0],
+                step: 3.0,
+                count: 3.0,
+                dir2: [0.0, 1.0, 0.0],
+                step2: 2.5,
+                count2: 2.0,
+            },
+            PatternKind::Circular {
+                point: [5.0, 5.0, 0.0],
+                dir: [0.0, 0.0, 1.0],
+                angle: 360.0,
+                count: 4.0,
+            },
+            PatternKind::Mirror {
+                point: [5.0, 0.0, 0.0],
+                normal: [1.0, 0.0, 0.0],
+            },
+        ] {
+            let g = Geometry::Pattern {
+                base: Arc::new(Operand {
+                    geom: base.clone(),
+                    xf: Xform::IDENTITY,
+                }),
+                seed: 1,
+                kind,
+            };
+            let json = serde_json::to_string(&geom_to(&g)).unwrap();
+            let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{g:?}"));
+        }
+    }
+
+    #[test]
+    fn a_hole_round_trips_with_its_sketch() {
+        use crate::hole::{Fit, HoleKind, HoleSpec};
+        let spec = HoleSpec::standard(HoleKind::Tapped, 7, Fit::Normal, Some(12.0), 300.0);
+        let d = spec.sketch(
+            nurbix_nurbs::Vec3::new(1.0, 2.0, 3.0),
+            nurbix_nurbs::Vec3::new(0.0, 0.0, 1.0),
+            nurbix_nurbs::Vec3::new(1.0, 0.0, 0.0),
+        );
+        let g = geom_to(&Geometry::Sketch {
+            data: Arc::new(d),
+            op: crate::hole::OP,
+        });
+        let json = serde_json::to_string(&g).unwrap();
+        let Geometry::Sketch { data, op } =
+            geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((data.hole.clone(), op), (Some(spec), crate::hole::OP));
+        // a sketch that is no hole writes none
+        let plain = geom_to(&Geometry::Sketch {
+            data: Arc::new(SketchData::new(SketchPlane::Xy)),
+            op: crate::hole::OP,
+        });
+        assert!(!serde_json::to_string(&plain).unwrap().contains("hole"));
+    }
+
+    #[test]
+    fn a_body_keeps_several_mates_and_files_with_one_mate_still_read() {
+        let mut b = body(2, Geometry::Sphere { r: 1.0 });
+        let first = b.mates[0].clone();
+        b.mates.push(Mate {
+            kind: MateKind::Flush,
+            gap: -1.5,
+            twist: None,
+            ..first.clone()
+        });
+        b.mates.push(Mate {
+            kind: MateKind::TangentPlane,
+            ..first.clone()
+        });
+        b.mates.push(Mate {
+            kind: MateKind::Revolute,
+            along: 4.5,
+            follow: Some(Follow {
+                kind: Coupling::Gear,
+                body: 1,
+                mate: 0,
+                a: 12.0,
+                b: 36.0,
+                offset: -7.0,
+            }),
+            ..first.clone()
+        });
+        b.mates.push(Mate {
+            kind: MateKind::Ball,
+            ..first.clone()
+        });
+        let text = save_string(&[body(1, Geometry::Sphere { r: 2.0 }), b.clone()]);
+        let back = load_string(&text, 0).unwrap();
+        assert_eq!(back[1].mates, b.mates);
+        // as files were written before: one mate under "mate"
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let body = &mut v["bodies"][1];
+        let one = body["mates"][0].clone();
+        body.as_object_mut().unwrap().remove("mates");
+        body["mate"] = one;
+        let old = load_string(&v.to_string(), 0).unwrap();
+        assert_eq!(old[1].mates, vec![first]);
+    }
+
+    #[test]
+    fn a_sheet_metal_part_keeps_its_sizes_and_flanges() {
+        use nurbix_brep::sheet::{Bend, Flange, SheetMetal};
+        let sheet = SheetMetal {
+            width: 70.0,
+            radius: 1.25,
+            k_factor: 0.38,
+            flanges: vec![Flange {
+                edge: 3,
+                bends: vec![
+                    Bend {
+                        angle: -45.0,
+                        length: 6.0,
+                    },
+                    Bend {
+                        angle: 135.0,
+                        length: 0.0,
+                    },
+                ],
+                inset: [2.0, 3.5],
+            }],
+            ..SheetMetal::default()
+        };
+        let g = Geometry::SheetMetal(sheet.clone());
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let Geometry::SheetMetal(back) = geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(back, sheet);
+        // and one on a sketched base, rounded, with a hole and a corner relief
+        let sheet = SheetMetal {
+            base: Some(
+                nurbix_brep::Profile::rounded_rectangle(50.0, 30.0, 4.0)
+                    .with_circular_hole([10.0, 5.0], 2.5),
+            ),
+            relief: 1.5,
+            ..sheet
+        };
+        let g = Geometry::SheetMetal(sheet.clone());
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let Geometry::SheetMetal(back) = geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(back, sheet);
+    }
+
+    #[test]
+    fn face_edits_are_saved_with_their_faces() {
+        use crate::model::{FaceEdit, FaceRef};
+        let face = |index: usize| FaceRef {
+            name: index.is_multiple_of(2).then_some(index as u64 * 1_000_003),
+            index,
+            at: [index as f64, 0.5, -2.0],
+        };
+        for edit in [
+            FaceEdit::Offset {
+                face: face(3),
+                d: -1.25,
+            },
+            FaceEdit::Move {
+                faces: vec![face(1), face(4)],
+                shift: [1.0, 2.0, 0.0],
+            },
+            FaceEdit::Draft {
+                faces: vec![face(0), face(2)],
+                neutral: [0.0, 0.0, 5.0],
+                pull: [0.0, 0.0, -1.0],
+                angle: 2.5,
+            },
+            FaceEdit::Delete { face: face(7) },
+            FaceEdit::Boss {
+                boss: nurbix_brep::plastic::Boss {
+                    at: Vec3::new(1.0, 2.0, 3.0),
+                    dir: Vec3::new(0.0, 0.0, 1.0),
+                    diameter: 6.0,
+                    height: 9.0,
+                    draft: 1.5,
+                    hole_diameter: 2.5,
+                    hole_depth: 7.0,
+                    ribs: 3,
+                    rib_thickness: 1.2,
+                    rib_length: 2.5,
+                    rib_offset: 1.0,
+                },
+            },
+            FaceEdit::Lip {
+                face: face(5),
+                lip: nurbix_brep::plastic::Lip {
+                    width: 1.0,
+                    height: 1.5,
+                    groove: true,
+                    gap: 0.15,
+                    outside: false,
+                },
+            },
+        ] {
+            let g = Geometry::FaceEdit {
+                base: Arc::new(Operand {
+                    geom: Geometry::Sphere { r: 2.0 },
+                    xf: Xform::IDENTITY,
+                }),
+                edit: edit.clone(),
+            };
+            let json = serde_json::to_string(&geom_to(&g)).unwrap();
+            let Geometry::FaceEdit { edit: back, .. } =
+                geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(back, edit);
+        }
+    }
+
+    #[test]
+    fn a_rolled_back_body_is_saved_whole_with_where_it_stands() {
+        let shelled = Geometry::Shell {
+            base: Arc::new(Operand {
+                geom: Geometry::Box {
+                    sx: 10.0,
+                    sy: 8.0,
+                    sz: 6.0,
+                },
+                xf: Xform::IDENTITY,
+            }),
+            thickness: 1.0,
+            open: Vec::new(),
+        };
+        let mut b = body(1, shelled);
+        b.mates.clear();
+        assert!(crate::model::roll_to(&mut b, 1));
+        let text = save_string(&[b.clone()]);
+        assert!(text.contains("\"rolled_back\":1"), "{text}");
+        let back = load_string(&text, 0).unwrap();
+        assert_eq!(back[0].tail.len(), 1);
+        assert_eq!(crate::model::history(&back[0].geom), ["Box"]);
+        assert_eq!(crate::model::feature_tree(&back[0]).0.len(), 2);
+        // rolled forward nothing is written about it
+        crate::model::roll_to(&mut b, usize::MAX);
+        assert!(!save_string(&[b]).contains("rolled_back"));
+    }
+
+    #[test]
+    fn rejects_foreign_and_future_files() {
+        assert!(load_string("{\"format\":\"other\",\"version\":1,\"bodies\":[]}", 0).is_err());
+        assert!(load_string("{\"format\":\"nurbix\",\"version\":99,\"bodies\":[]}", 0).is_err());
+        assert!(load_string("not json", 0).is_err());
+    }
+
+    #[test]
+    fn drawing_tolerances_are_saved_with_the_project_only_when_set() {
+        let bodies = vec![body(3, Geometry::Sphere { r: 2.0 })];
+        let plain = save_project(&bodies, &Settings::default());
+        assert!(!plain.contains("drawing"), "{plain}");
+        assert_eq!(load_project(&plain, 0).unwrap().1, Settings::default());
+        let set = Settings {
+            drawing: nurbix_mesh::drawing::Setup {
+                tolerances: nurbix_mesh::drawing::Tolerances {
+                    position: 0.25,
+                    flatness: 0.01,
+                    perpendicularity: 0.02,
+                    general: "ISO 2768-fH".into(),
+                },
+                section: Some(nurbix_mesh::drawing::Section {
+                    horizontal: true,
+                    at: Some(7.5),
+                    flip: true,
+                    step: Some([12.0, 4.0]),
+                    bend: Some([6.0, 30.0]),
+                }),
+                detail: Some(nurbix_mesh::drawing::Detail {
+                    view: 2,
+                    centre: [0.25, 0.75],
+                    radius: 0.1,
+                    factor: 5.0,
+                }),
+                title: nurbix_mesh::drawing::TitleBlock {
+                    title: "Bracket".into(),
+                    number: "NX-7".into(),
+                    ..Default::default()
+                },
+                offsets: vec![("Top".into(), [4.0, -2.5])],
+                edits: vec![
+                    nurbix_mesh::drawing::Edit {
+                        view: "Front".into(),
+                        key: "H40#0".into(),
+                        hidden: true,
+                        shift: 0.0,
+                    },
+                    nurbix_mesh::drawing::Edit {
+                        view: "Top".into(),
+                        key: "V30#0".into(),
+                        hidden: false,
+                        shift: 6.5,
+                    },
+                ],
+                auxiliary: Some([0.0, 0.6, 0.8]),
+                broken: Some(nurbix_mesh::drawing::Broken { from: 0.2, to: 0.6 }),
+                dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
+                symbols: vec![
+                    nurbix_mesh::drawing::Symbol {
+                        view: "Front".into(),
+                        at: [0.5, 1.0],
+                        kind: nurbix_mesh::drawing::SymbolKind::Roughness {
+                            ra: 1.6,
+                            removal: nurbix_mesh::drawing::Removal::Required,
+                        },
+                    },
+                    nurbix_mesh::drawing::Symbol {
+                        view: "Top".into(),
+                        at: [0.2, 0.3],
+                        kind: nurbix_mesh::drawing::SymbolKind::Weld {
+                            kind: nurbix_mesh::drawing::WeldKind::SingleV,
+                            size: 4.0,
+                            other_side: true,
+                            all_around: true,
+                        },
+                    },
+                ],
+            },
+            references: vec![
+                crate::model::RefGeom {
+                    name: "Plane 1".into(),
+                    kind: crate::model::RefKind::Plane {
+                        origin: [0.0, 0.0, 5.0],
+                        normal: [0.0, 0.0, 1.0],
+                        x: [1.0, 0.0, 0.0],
+                    },
+                    visible: true,
+                },
+                crate::model::RefGeom {
+                    name: "Axis 1".into(),
+                    kind: crate::model::RefKind::Axis {
+                        point: [1.0, 2.0, 3.0],
+                        dir: [0.0, 1.0, 0.0],
+                    },
+                    visible: false,
+                },
+            ],
+            parameters: vec![("w".into(), "40".into()), ("h".into(), "w / 2".into())],
+            bindings: vec![Binding {
+                body: 3,
+                at: vec![0],
+                field: "Radius".into(),
+                expr: "w".into(),
+            }],
+            ..Default::default()
+        };
+        let text = save_project(&bodies, &set);
+        assert_eq!(load_project(&text, 0).unwrap().1, set);
+        // a binding of a body since deleted is not saved
+        let mut gone = set.clone();
+        gone.bindings.push(Binding {
+            body: 8,
+            at: vec![1, 0],
+            field: "Depth".into(),
+            expr: "h".into(),
+        });
+        assert_eq!(
+            load_project(&save_project(&bodies, &gone), 0).unwrap().1,
+            set
+        );
+        // older files carry none: the defaults
+        let old = "{\"format\":\"nurbix\",\"version\":1,\"bodies\":[]}";
+        assert_eq!(load_project(old, 0).unwrap().1, Settings::default());
+    }
+}

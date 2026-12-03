@@ -1,0 +1,867 @@
+//! Command search (Ctrl+K): the menu commands by name (English, or Turkish words), run from
+//! the keyboard: type, pick with ↑ ↓, run with Enter, leave with Esc.
+
+use super::NurbixApp;
+use crate::i18n::tr;
+use crate::model::{world_bounds, Analysis, Geometry};
+use crate::sketch::{SketchData, SketchOp, SketchPlane};
+use crate::sketcher::{Join, SketchSession};
+use eframe::egui::{self, Key, Modifiers};
+use nurbix_mesh::csg::BoolOp;
+
+/// A command of the menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cmd {
+    OpenProject,
+    Save,
+    SaveAs,
+    Revisions,
+    Plugins,
+    Render,
+    Mold,
+    New,
+    Import,
+    ExportStep,
+    ExportIges,
+    ExportStl,
+    ExportObj,
+    Export3mf,
+    ExportGlb,
+    ExportPdf3d,
+    ExportDrawing,
+    Undo,
+    Redo,
+    Duplicate,
+    Delete,
+    Parameters,
+    AddBox,
+    AddCylinder,
+    AddSphere,
+    AddCone,
+    AddTorus,
+    SketchXy,
+    SketchXz,
+    SketchYz,
+    Reference,
+    Pattern,
+    Shell,
+    Fillet,
+    Chamfer,
+    RoundCorner,
+    SketchCut,
+    SketchBoss,
+    Hole,
+    FeaturePattern,
+    StandardPart,
+    Knit,
+    MirrorX,
+    MirrorY,
+    MirrorZ,
+    Boolean,
+    Split,
+    Unify,
+    MeshToSolid,
+    Roughing,
+    Finishing25,
+    Finishing,
+    Drilling,
+    SimulateStock,
+    Thread,
+    Fea,
+    FitAll,
+    Isometric,
+    Front,
+    Right,
+    Top,
+    Orthographic,
+    ShadedFaces,
+    Edges,
+    Grid,
+    Pmi,
+    PmiList,
+    Bom,
+    Interference,
+    Zebra,
+    AnalysisOff,
+    Gaussian,
+    Mean,
+    Draft,
+    Section,
+    SelectFaces,
+    Measure,
+    SelectEdges,
+    About,
+    RepairMesh,
+    SmoothMesh,
+    Deviation,
+    Relief,
+    Minkowski,
+    Cut2d,
+    VCarve,
+    OpenGcode,
+    ToolLibrary,
+    SaveJob,
+    Settings,
+    ToggleTheme,
+    ToggleTree,
+    ToggleProps,
+}
+
+/// Every command: what the menu calls it, and words it is also found by.
+pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
+    (Cmd::OpenProject, "File > Open project…  Ctrl+O", "aç proje"),
+    (Cmd::Save, "File > Save  Ctrl+S", "kaydet"),
+    (Cmd::SaveAs, "File > Save as…", "farklı kaydet"),
+    (
+        Cmd::Revisions,
+        "File > Revisions…",
+        "revizyon sürüm geçmiş karşılaştır pdm",
+    ),
+    (
+        Cmd::Plugins,
+        "Plugins > Plugin manager…",
+        "eklenti python betik",
+    ),
+    (
+        Cmd::Render,
+        "View > Render…",
+        "render görsel fotoğraf ışın izleme png",
+    ),
+    (
+        Cmd::Mold,
+        "Modify > Mold…",
+        "kalıp maça dişi ayırma çizgisi core cavity",
+    ),
+    (Cmd::New, "File > New", "yeni temizle"),
+    (
+        Cmd::Import,
+        "File > Import STEP / IGES / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG…",
+        "içe aktar dosya",
+    ),
+    (Cmd::ExportStep, "File > Export STEP…", "dışa aktar"),
+    (Cmd::ExportIges, "File > Export IGES…", "dışa aktar"),
+    (
+        Cmd::ExportStl,
+        "File > Export STL…",
+        "dışa aktar mesh 3d baskı",
+    ),
+    (Cmd::ExportObj, "File > Export OBJ…", "dışa aktar mesh"),
+    (Cmd::Export3mf, "File > Export 3MF…", "dışa aktar 3d baskı"),
+    (
+        Cmd::ExportGlb,
+        "File > Export glTF (.glb)…",
+        "dışa aktar web",
+    ),
+    (
+        Cmd::ExportPdf3d,
+        "File > Export 3D PDF…",
+        "dışa aktar pdf u3d acrobat 3d",
+    ),
+    (
+        Cmd::ExportDrawing,
+        "File > Export drawing (PDF / SVG / DXF)…",
+        "teknik resim çizim tolerans pdf",
+    ),
+    (Cmd::Undo, "Edit > Undo  Ctrl+Z", "geri al"),
+    (Cmd::Redo, "Edit > Redo  Ctrl+Shift+Z", "yinele ileri al"),
+    (Cmd::Duplicate, "Edit > Duplicate  Ctrl+D", "çoğalt kopyala"),
+    (Cmd::Delete, "Edit > Delete  Del", "sil"),
+    (
+        Cmd::Parameters,
+        "Edit > Parameters…",
+        "parametre değişken denklem ifade",
+    ),
+    (Cmd::AddBox, "Create > Box", "kutu prizma"),
+    (Cmd::AddCylinder, "Create > Cylinder", "silindir"),
+    (Cmd::AddSphere, "Create > Sphere", "küre"),
+    (Cmd::AddCone, "Create > Cone", "koni"),
+    (Cmd::AddTorus, "Create > Torus", "simit halka"),
+    (
+        Cmd::SketchXy,
+        "Create > Sketch on plane > XY (top)",
+        "çizim taslak üst",
+    ),
+    (
+        Cmd::SketchXz,
+        "Create > Sketch on plane > XZ (front)",
+        "çizim taslak ön",
+    ),
+    (
+        Cmd::SketchYz,
+        "Create > Sketch on plane > YZ (right)",
+        "çizim taslak sağ",
+    ),
+    (
+        Cmd::Reference,
+        "Create > Reference geometry…",
+        "referans düzlem eksen nokta",
+    ),
+    (
+        Cmd::StandardPart,
+        "Create > Standard part…",
+        "standart parça kütüphane cıvata somun pul vida bağlantı elemanı",
+    ),
+    (Cmd::Pattern, "Modify > Pattern…", "desen çoğalt dizi"),
+    (
+        Cmd::FeaturePattern,
+        "Modify > Feature pattern…",
+        "özellik desen ayna simetri delik dizi dairesel doğrusal",
+    ),
+    (Cmd::Shell, "Modify > Shell…", "kabuk oy et kalınlığı"),
+    (Cmd::Fillet, "Modify > Fillet edge…", "yuvarla radyüs kenar"),
+    (Cmd::Chamfer, "Modify > Chamfer edge…", "pah kenar"),
+    (
+        Cmd::RoundCorner,
+        "Modify > Round corner…",
+        "köşe harman yuvarla",
+    ),
+    (
+        Cmd::SketchCut,
+        "Modify > Sketch on face (cut)…",
+        "cep kes yüz çizim",
+    ),
+    (
+        Cmd::SketchBoss,
+        "Modify > Sketch on face (boss)…",
+        "çıkıntı yüz çizim",
+    ),
+    (
+        Cmd::Hole,
+        "Modify > Hole…",
+        "delik vida diş havşa kılavuz cıvata",
+    ),
+    (
+        Cmd::MirrorX,
+        "Modify > Mirror copy > across YZ (flip X)",
+        "ayna simetri",
+    ),
+    (
+        Cmd::MirrorY,
+        "Modify > Mirror copy > across XZ (flip Y)",
+        "ayna simetri",
+    ),
+    (
+        Cmd::MirrorZ,
+        "Modify > Mirror copy > across XY (flip Z)",
+        "ayna simetri",
+    ),
+    (Cmd::Boolean, "Modify > Boolean…", "birleştir çıkar kesişim"),
+    (Cmd::Split, "Modify > Split body…", "böl ayır kes düzlem"),
+    (
+        Cmd::Unify,
+        "Modify > Merge faces on one surface",
+        "yüz birleştir sadeleştir düzlem aynı yüzey",
+    ),
+    (
+        Cmd::MeshToSolid,
+        "Modify > Mesh to solid",
+        "ağ stl katı dönüştür düzlem silindir tanı",
+    ),
+    (
+        Cmd::Knit,
+        "Modify > Knit surfaces…",
+        "dik ör yüzey katı birleştir kapat",
+    ),
+    (
+        Cmd::Roughing,
+        "CAM > 2.5D roughing…",
+        "kaba işleme frezeleme g-code",
+    ),
+    (
+        Cmd::Finishing25,
+        "CAM > 2.5D finishing…",
+        "bitirme duvar taban cep frezeleme g-code",
+    ),
+    (
+        Cmd::Finishing,
+        "CAM > 3-axis finishing…",
+        "bitirme işleme frezeleme g-code",
+    ),
+    (
+        Cmd::Drilling,
+        "CAM > Drilling…",
+        "delme delik matkap çevrim g-code",
+    ),
+    (
+        Cmd::Thread,
+        "Modify > Thread",
+        "diş vida somun metrik helis kılavuz",
+    ),
+    (
+        Cmd::SimulateStock,
+        "CAM > Simulate stock…",
+        "stok simülasyonu kalan malzeme oyuk çarpma takım yolu doğrulama",
+    ),
+    (
+        Cmd::Fea,
+        "FEA > Static / modal analysis…",
+        "sonlu eleman gerilme analiz frekans",
+    ),
+    (Cmd::FitAll, "View > Fit all  F", "sığdır görünüm"),
+    (Cmd::Isometric, "View > Isometric  0", "izometrik görünüm"),
+    (Cmd::Front, "View > Front  1", "ön görünüm"),
+    (Cmd::Right, "View > Right  3", "sağ görünüm"),
+    (Cmd::Top, "View > Top  7", "üst görünüm"),
+    (
+        Cmd::Orthographic,
+        "View > Orthographic",
+        "dik izdüşüm perspektif",
+    ),
+    (Cmd::ShadedFaces, "View > Shaded faces", "gölgeli yüzler"),
+    (Cmd::Edges, "View > Edges", "kenarlar"),
+    (Cmd::Grid, "View > Grid", "ızgara"),
+    (
+        Cmd::Pmi,
+        "View > PMI (annotations)",
+        "ölçü tolerans açıklama",
+    ),
+    (Cmd::PmiList, "View > PMI list", "ölçü tolerans liste"),
+    (Cmd::Bom, "View > Bill of materials", "malzeme listesi bom"),
+    (
+        Cmd::Interference,
+        "View > Interference check",
+        "girişim çakışma kontrol",
+    ),
+    (Cmd::Zebra, "View > Zebra stripes", "zebra süreklilik"),
+    (
+        Cmd::AnalysisOff,
+        "View > Surface analysis > Off",
+        "analiz kapat",
+    ),
+    (
+        Cmd::Gaussian,
+        "View > Surface analysis > Gaussian curvature",
+        "eğrilik gauss",
+    ),
+    (
+        Cmd::Mean,
+        "View > Surface analysis > Mean curvature",
+        "eğrilik ortalama",
+    ),
+    (
+        Cmd::Draft,
+        "View > Surface analysis > Draft",
+        "kalıp çekme açısı",
+    ),
+    (Cmd::Section, "View > Section plane", "kesit düzlem"),
+    (Cmd::SelectFaces, "View > Select faces  F2", "yüz seç"),
+    (Cmd::Measure, "View > Measure  M", "ölç mesafe açı"),
+    (Cmd::SelectEdges, "View > Select edges  E", "kenar seç"),
+    (Cmd::About, "Help > About Nurbix", "hakkında sürüm"),
+    (
+        Cmd::RepairMesh,
+        "Modify > Repair mesh",
+        "ağ onar delik doldur mesh stl",
+    ),
+    (
+        Cmd::SmoothMesh,
+        "Modify > Smooth mesh",
+        "ağ yumuşat taubin mesh",
+    ),
+    (
+        Cmd::Deviation,
+        "View > Deviation from a scan…",
+        "sapma tarama nokta bulutu renk haritası ölçüm",
+    ),
+    (
+        Cmd::Relief,
+        "Create > Relief from image…",
+        "kabartma litofan resim yükseklik haritası",
+    ),
+    (
+        Cmd::Minkowski,
+        "Modify > Minkowski sum…",
+        "minkowski yuvarlat büyüt",
+    ),
+    (
+        Cmd::Cut2d,
+        "CAM > 2D cutting (router, laser, plasma, knife)…",
+        "lazer plazma router bıçak kesim",
+    ),
+    (Cmd::VCarve, "CAM > V-carve…", "v oyma gravür yazı"),
+    (Cmd::OpenGcode, "CAM > Open G-code…", "g-code oku görüntüle"),
+    (
+        Cmd::ToolLibrary,
+        "CAM > Tool library…",
+        "takım kütüphanesi freze",
+    ),
+    (
+        Cmd::SaveJob,
+        "CAM > Save job G-code…",
+        "iş kaydet takım değişimi",
+    ),
+    (
+        Cmd::Settings,
+        "View > Settings…",
+        "ayarlar tema renk ölçek dil",
+    ),
+    (
+        Cmd::ToggleTheme,
+        "View > Light / dark theme",
+        "tema açık koyu",
+    ),
+    (Cmd::ToggleTree, "View > Model tree", "ağaç panel model sol"),
+    (
+        Cmd::ToggleProps,
+        "View > Properties panel",
+        "özellikler panel sağ",
+    ),
+];
+
+/// Lower case, Turkish dotted and dotless i alike, for matching.
+fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'ı' => 'i',
+            'ş' => 's',
+            'ğ' => 'g',
+            'ü' => 'u',
+            'ö' => 'o',
+            'ç' => 'c',
+            c => c,
+        })
+        .filter(|c| *c != '\u{307}')
+        .collect()
+}
+
+/// The commands a query finds, best first: every word of the query in the command's name or
+/// words; names that start a word with the query's first word before the rest.
+pub(super) fn search(query: &str) -> Vec<Cmd> {
+    let words: Vec<String> = fold(query).split_whitespace().map(String::from).collect();
+    let mut found: Vec<(bool, usize, Cmd)> = COMMANDS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (cmd, name, extra))| {
+            // the name as shown (in the chosen language) and the English one both find it
+            let shown = fold(&crate::i18n::tr_path(name));
+            let name = fold(name);
+            let hay = format!("{name} {shown} {}", fold(extra));
+            words.iter().all(|w| hay.contains(w.as_str())).then(|| {
+                let leading = words.first().is_some_and(|w| {
+                    [&name, &shown].iter().any(|n| {
+                        n.split(|c: char| !c.is_alphanumeric())
+                            .any(|part| part.starts_with(w.as_str()))
+                    })
+                });
+                (!leading, i, *cmd)
+            })
+        })
+        .collect();
+    found.sort_by_key(|&(later, i, _)| (later, i));
+    found.into_iter().map(|(.., c)| c).collect()
+}
+
+/// What the command search window holds while open.
+#[derive(Default)]
+pub(super) struct Palette {
+    query: String,
+    pick: usize,
+}
+
+impl Palette {
+    /// Open with `query` typed.
+    pub(super) fn with_query(query: String) -> Palette {
+        Palette { query, pick: 0 }
+    }
+}
+
+impl NurbixApp {
+    /// The planar face picked to sketch on, as the sketch's plane.
+    pub(super) fn picked_face_plane(&self) -> Option<SketchPlane> {
+        let (id, f) = self.selected_face?;
+        let b = self.bodies.iter().find(|b| b.id == id)?;
+        super::face_plane(b, self.cache.get(id)?, f)
+    }
+
+    /// Whether the command can run now (the menu greys it out otherwise).
+    pub(super) fn cmd_enabled(&self, c: Cmd) -> bool {
+        match c {
+            Cmd::Undo => !self.undo.is_empty(),
+            Cmd::Redo => !self.redo.is_empty(),
+            Cmd::Duplicate
+            | Cmd::Delete
+            | Cmd::Pattern
+            | Cmd::FeaturePattern
+            | Cmd::Shell
+            | Cmd::MirrorX
+            | Cmd::MirrorY
+            | Cmd::MirrorZ
+            | Cmd::Split
+            | Cmd::Unify
+            | Cmd::MeshToSolid
+            | Cmd::RepairMesh
+            | Cmd::SmoothMesh => self.selected.is_some(),
+            Cmd::Fillet | Cmd::Chamfer | Cmd::Thread => self.selected_edge.is_some(),
+            Cmd::RoundCorner => self.selected_corner.is_some(),
+            Cmd::SketchCut | Cmd::SketchBoss | Cmd::Hole => self.picked_face_plane().is_some(),
+            _ => true,
+        }
+    }
+
+    /// Whether a command that switches something on and off has it on (for its button).
+    pub(super) fn cmd_on(&self, c: Cmd) -> bool {
+        match c {
+            Cmd::Orthographic => self.camera.ortho,
+            Cmd::ShadedFaces => self.show_faces,
+            Cmd::Edges => self.show_edges,
+            Cmd::Grid => self.show_grid,
+            Cmd::Pmi => self.show_pmi,
+            Cmd::Zebra => self.zebra,
+            Cmd::Section => self.section.is_some(),
+            Cmd::SelectFaces => self.face_mode,
+            Cmd::SelectEdges => self.edge_mode,
+            Cmd::Measure => self.measure_mode,
+            Cmd::Interference => self.interference_open,
+            Cmd::Gaussian => self.analysis == Analysis::Gaussian,
+            Cmd::Mean => self.analysis == Analysis::Mean,
+            Cmd::Draft => self.analysis == Analysis::Draft,
+            Cmd::ToggleTree => self.tree_open,
+            Cmd::ToggleProps => self.props_open,
+            _ => false,
+        }
+    }
+
+    /// Runs a command as its menu entry does.
+    pub(super) fn run_cmd(&mut self, c: Cmd) {
+        if !self.cmd_enabled(c) {
+            return;
+        }
+        let add = |app: &mut NurbixApp, g: Geometry| {
+            let before = app.bodies.clone();
+            app.add(g, [0.0; 3]);
+            app.push_undo(before);
+        };
+        match c {
+            Cmd::OpenProject => self.open_project(),
+            Cmd::Save => self.save(),
+            Cmd::SaveAs => self.save_as(),
+            Cmd::Revisions => self.revisions_open = true,
+            Cmd::Plugins => self.plugins_open = true,
+            Cmd::Render => self.render.open = true,
+            Cmd::Mold => self.open_mold(),
+            Cmd::New => {
+                let before = self.bodies.clone();
+                self.bodies.clear();
+                self.selected = None;
+                self.upload_pending = true;
+                self.push_undo(before);
+            }
+            Cmd::Import => self.import(),
+            Cmd::ExportStep => self.export_cad(false),
+            Cmd::ExportIges => self.export_cad(true),
+            Cmd::ExportStl => self.export(false),
+            Cmd::ExportObj => self.export(true),
+            Cmd::Export3mf => self.export_3mf(),
+            Cmd::ExportGlb => self.export_glb(),
+            Cmd::ExportPdf3d => self.export_pdf3d(),
+            Cmd::ExportDrawing => self.drawing_open = true,
+            Cmd::Undo => self.do_undo(),
+            Cmd::Redo => self.do_redo(),
+            Cmd::Duplicate => self.duplicate_selected(),
+            Cmd::Delete => self.delete_selected(),
+            Cmd::Parameters => self.params_open = true,
+            Cmd::AddBox => add(
+                self,
+                Geometry::Box {
+                    sx: 2.0,
+                    sy: 2.0,
+                    sz: 2.0,
+                },
+            ),
+            Cmd::AddCylinder => add(self, Geometry::Cylinder { r: 1.0, h: 2.0 }),
+            Cmd::AddSphere => add(self, Geometry::Sphere { r: 1.0 }),
+            Cmd::AddCone => add(self, Geometry::Cone { r: 1.0, h: 2.0 }),
+            Cmd::AddTorus => add(
+                self,
+                Geometry::Torus {
+                    major: 2.0,
+                    minor: 0.5,
+                },
+            ),
+            Cmd::SketchXy | Cmd::SketchXz | Cmd::SketchYz => {
+                let plane = match c {
+                    Cmd::SketchXy => SketchPlane::Xy,
+                    Cmd::SketchXz => SketchPlane::Xz,
+                    _ => SketchPlane::Yz,
+                };
+                self.sketch = Some(SketchSession::new(
+                    SketchData::new(plane),
+                    None,
+                    SketchOp::Extrude { depth: 5.0 },
+                ));
+                self.status =
+                    tr("Sketch: draw with Line / Rectangle / Circle, add constraints, then Finish")
+                        .into();
+            }
+            Cmd::Reference => self.open_references(),
+            Cmd::StandardPart => self.open_standard_part(),
+            Cmd::Pattern => self.pattern = Some(Default::default()),
+            Cmd::Shell => self.shell_dialog = Some(1.0),
+            Cmd::Fillet => self.round = Some((false, 1.0)),
+            Cmd::Chamfer => self.round = Some((true, 1.0)),
+            Cmd::RoundCorner => {
+                self.round_corner = true;
+                self.round = Some((false, 1.0));
+            }
+            Cmd::SketchCut | Cmd::SketchBoss => {
+                if let (Some(plane), Some((id, _))) = (self.picked_face_plane(), self.selected_face)
+                {
+                    let (depth, join) = if c == Cmd::SketchCut {
+                        (-5.0, Join::Cut)
+                    } else {
+                        (5.0, Join::Boss)
+                    };
+                    self.sketch = Some(
+                        SketchSession::new(
+                            SketchData::new(plane),
+                            None,
+                            SketchOp::Extrude { depth },
+                        )
+                        .on_target(id, join),
+                    );
+                    self.status =
+                        tr("Sketch on face: draw a closed profile, pick Cut or Boss, then Finish")
+                            .into();
+                }
+            }
+            Cmd::Hole => self.open_hole(),
+            Cmd::FeaturePattern => self.open_feature_pattern(),
+            Cmd::MirrorX => self.mirror_selected([1.0, 0.0, 0.0]),
+            Cmd::MirrorY => self.mirror_selected([0.0, 1.0, 0.0]),
+            Cmd::MirrorZ => self.mirror_selected([0.0, 0.0, 1.0]),
+            Cmd::Boolean => self.bool_dialog = Some((self.selected, None, BoolOp::Subtract)),
+            Cmd::Split => self.open_split(),
+            Cmd::Unify => self.unify_selected(),
+            Cmd::MeshToSolid => self.mesh_to_solid(),
+            Cmd::Knit => self.open_knit(),
+            Cmd::Roughing => self.cam.open = true,
+            Cmd::Finishing25 => {
+                self.cam.open = true;
+                self.cam.op = super::cam::CamOp::Finish;
+            }
+            Cmd::Finishing => self.cam.finish_open = true,
+            Cmd::Drilling => {
+                self.cam.drill_open = true;
+                self.drill_find();
+            }
+            Cmd::SimulateStock => self.sim_run(),
+            Cmd::Thread => self.apply_thread(),
+            Cmd::Fea => self.fea_open(),
+            Cmd::FitAll => self.fit_view(),
+            Cmd::Isometric => self.camera.set_iso(),
+            Cmd::Front => self.camera.set_front(),
+            Cmd::Right => self.camera.set_right(),
+            Cmd::Top => self.camera.set_top(),
+            Cmd::Orthographic => self.camera.ortho = !self.camera.ortho,
+            Cmd::ShadedFaces => self.show_faces = !self.show_faces,
+            Cmd::Edges => self.show_edges = !self.show_edges,
+            Cmd::Grid => self.show_grid = !self.show_grid,
+            Cmd::Pmi => self.show_pmi = !self.show_pmi,
+            Cmd::PmiList => self.pmi_open = !self.pmi_open,
+            Cmd::Bom => self.bom_open = !self.bom_open,
+            Cmd::Interference => {
+                self.interference_open = !self.interference_open;
+                self.upload_pending = true;
+            }
+            Cmd::Zebra => self.zebra = !self.zebra,
+            Cmd::AnalysisOff | Cmd::Gaussian | Cmd::Mean | Cmd::Draft => {
+                self.analysis = match c {
+                    Cmd::Gaussian => Analysis::Gaussian,
+                    Cmd::Mean => Analysis::Mean,
+                    Cmd::Draft => Analysis::Draft,
+                    _ => Analysis::Off,
+                };
+                self.upload_pending = true;
+            }
+            Cmd::Section => {
+                self.section = match self.section {
+                    Some(_) => None,
+                    None => {
+                        let (lo, hi) = world_bounds(&self.bodies, &self.cache, true)
+                            .unwrap_or((nurbix_nurbs::Vec3::ZERO, nurbix_nurbs::Vec3::ZERO));
+                        Some((2, 0.5 * (lo.z + hi.z), false))
+                    }
+                };
+            }
+            Cmd::SelectFaces => {
+                self.face_mode = !self.face_mode;
+                self.selected_face = None;
+                self.upload_pending = true;
+            }
+            Cmd::Measure => {
+                self.measure_mode = !self.measure_mode;
+                self.measure.clear();
+            }
+            Cmd::SelectEdges => {
+                self.edge_mode = !self.edge_mode;
+                self.selected_edge = None;
+                self.selected_corner = None;
+                self.upload_pending = true;
+            }
+            Cmd::About => self.about_open = true,
+            Cmd::RepairMesh => self.repair_mesh(false),
+            Cmd::SmoothMesh => self.repair_mesh(true),
+            Cmd::Deviation => self.deviation.open = true,
+            Cmd::Relief => self.relief.open = true,
+            Cmd::Minkowski => self.minkowski_dialog = Some((self.selected, None)),
+            Cmd::Cut2d => self.cut2d.open = true,
+            Cmd::VCarve => self.cut2d.v_open = true,
+            Cmd::OpenGcode => {
+                self.gview.open = true;
+                self.gcode_open_file();
+            }
+            Cmd::ToolLibrary => self.tools.open = true,
+            Cmd::SaveJob => self.save_job(),
+            Cmd::Settings => self.settings_open = true,
+            Cmd::ToggleTree => self.tree_open = !self.tree_open,
+            Cmd::ToggleProps => self.props_open = !self.props_open,
+            Cmd::ToggleTheme => {
+                use crate::ui::theme::{Mode, Theme};
+                let t = self.theme;
+                let mode = if t.mode == Mode::Dark {
+                    Mode::Light
+                } else {
+                    Mode::Dark
+                };
+                self.theme = Theme::new(mode, t.accent, t.scale);
+                self.theme_changed = true;
+            }
+        }
+        self.upload_pending = true;
+    }
+
+    /// The command search window (Ctrl+K).
+    pub(super) fn palette_ui(&mut self, ctx: &egui::Context) {
+        if self.sketch.is_none()
+            && self.palette.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K))
+        {
+            self.palette = Some(Palette::default());
+        }
+        let Some(mut p) = self.palette.take() else {
+            return;
+        };
+        // the keys that move the pick and run it come before the text field takes them
+        let (down, up, enter, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        let found = search(&p.query);
+        // the pick moves over the commands that can run now
+        let ok: Vec<usize> = (0..found.len())
+            .filter(|&i| self.cmd_enabled(found[i]))
+            .collect();
+        if !ok.contains(&p.pick) {
+            p.pick = ok
+                .iter()
+                .copied()
+                .find(|&i| i > p.pick)
+                .or(ok.first().copied())
+                .unwrap_or(0);
+        }
+        if down {
+            p.pick = ok.iter().copied().find(|&i| i > p.pick).unwrap_or(p.pick);
+        }
+        if up {
+            p.pick = ok
+                .iter()
+                .rev()
+                .copied()
+                .find(|&i| i < p.pick)
+                .unwrap_or(p.pick);
+        }
+        let mut run = enter.then(|| found.get(p.pick).copied()).flatten();
+        let mut keep = !esc;
+        egui::Window::new(tr("Commands"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .min_width(440.0)
+            .max_width(440.0)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 64.0])
+            .show(ctx, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut p.query)
+                        .hint_text(tr(
+                            "Search commands (Ctrl+K) — Up/Down, Enter, Esc to close",
+                        ))
+                        .desired_width(f32::INFINITY),
+                );
+                field.request_focus();
+                if field.changed() {
+                    p.pick = 0;
+                }
+                ui.separator();
+                if found.is_empty() {
+                    ui.weak(tr("No command matches."));
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (i, c) in found.iter().enumerate() {
+                            let name = COMMANDS
+                                .iter()
+                                .find(|(k, ..)| k == c)
+                                .map_or("", |(_, n, _)| *n);
+                            let enabled = self.cmd_enabled(*c);
+                            let resp = ui.add_enabled(
+                                enabled,
+                                egui::Button::selectable(i == p.pick, crate::i18n::tr_path(name))
+                                    .frame_when_inactive(false),
+                            );
+                            if i == p.pick {
+                                resp.scroll_to_me(None);
+                            }
+                            if resp.clicked() {
+                                run = Some(*c);
+                            }
+                        }
+                    });
+            });
+        if let Some(c) = run {
+            keep = false;
+            self.run_cmd(c);
+        }
+        if keep {
+            self.palette = Some(p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_is_listed_once() {
+        for (i, (c, ..)) in COMMANDS.iter().enumerate() {
+            assert!(
+                COMMANDS[i + 1..].iter().all(|(d, ..)| d != c),
+                "{c:?} listed twice"
+            );
+        }
+        assert_eq!(COMMANDS.len(), Cmd::ToggleProps as usize + 1);
+    }
+
+    #[test]
+    fn commands_are_found_by_their_words_in_english_or_turkish() {
+        assert_eq!(search("export step").first(), Some(&Cmd::ExportStep));
+        assert_eq!(search("glb").first(), Some(&Cmd::ExportGlb));
+        assert_eq!(search("kaydet").first(), Some(&Cmd::Save));
+        // dotless and dotted i, ş, ç fold alike
+        assert!(search("girisim").contains(&Cmd::Interference));
+        assert!(search("KÖŞE").contains(&Cmd::RoundCorner));
+        assert!(search("fillet").contains(&Cmd::Fillet));
+        // a word starting a name comes first: "s" finds Save before Isometric's "iso"
+        assert_eq!(search("sav").first(), Some(&Cmd::Save));
+        assert!(search("no such command").is_empty());
+        // an empty query lists everything in menu order
+        assert_eq!(search("").len(), COMMANDS.len());
+        assert_eq!(search("").first(), Some(&Cmd::OpenProject));
+    }
+}

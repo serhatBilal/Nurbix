@@ -1,0 +1,1693 @@
+//! `nurbix mcp`: a Model Context Protocol server on standard input and output, so that an AI
+//! assistant can model with Nurbix: open files, make solids, combine, round, hollow, measure,
+//! export and look at the result. Messages are JSON-RPC 2.0, one per line; the tools work on a
+//! session of named bodies (as `nurbix convert` reads and writes them).
+//!
+//! Register it with a client, for example Claude Code: `claude mcp add nurbix -- nurbix mcp`.
+//! The tools read and write files where the client asks: run it where that is wanted.
+
+use crate::files::{self, PALETTE};
+use crate::model::{refresh_cache, Body, BuiltCache, Geometry, Pmi};
+use nurbix_brep::tess::{tessellate_part_tagged, TessParams};
+use nurbix_brep::{Curve, Part, Surface, Xform};
+use nurbix_mesh::csg::BoolOp;
+use nurbix_nurbs::Vec3;
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+/// The newest protocol version spoken; an older one a client asks for is answered in kind.
+const PROTOCOL: &str = "2025-06-18";
+const KNOWN: [&str; 4] = ["2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
+
+/// The bodies of the session.
+#[derive(Default)]
+pub struct Session {
+    pub(crate) bodies: Vec<Body>,
+    pub(crate) cache: BuiltCache,
+    pmi: Pmi,
+    pub(crate) next_id: u64,
+    /// The bodies before each change, the latest last (for `undo`).
+    undo: Vec<Vec<Body>>,
+}
+
+/// Serves `input` until it ends, writing a reply to `output` for every request.
+pub fn serve(input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    let mut session = Session::default();
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = session.handle(&line) {
+            writeln!(output, "{reply}")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn err(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+pub(crate) fn text(t: impl Into<String>) -> Value {
+    json!({"content": [{"type": "text", "text": t.into()}]})
+}
+
+pub(crate) fn arr3(v: Vec3) -> Value {
+    json!([round(v.x), round(v.y), round(v.z)])
+}
+
+/// Six significant decimals are plenty for an assistant to read.
+pub(crate) fn round(x: f64) -> f64 {
+    if x.abs() < 1e-12 {
+        0.0
+    } else {
+        (x * 1e6).round() / 1e6
+    }
+}
+
+fn num(args: &Value, key: &str) -> Result<f64, String> {
+    args.get(key)
+        .and_then(Value::as_f64)
+        .filter(|x| x.is_finite())
+        .ok_or_else(|| format!("'{key}' must be a number"))
+}
+
+pub(crate) fn vec3(v: Option<&Value>, key: &str) -> Result<Option<Vec3>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) if a.len() == 3 => {
+            let c: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+            match c.as_slice() {
+                [x, y, z] => Ok(Some(Vec3::new(*x, *y, *z))),
+                _ => Err(format!("'{key}' must be three numbers")),
+            }
+        }
+        _ => Err(format!("'{key}' must be three numbers")),
+    }
+}
+
+fn indices(args: &Value, key: &str) -> Result<Vec<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .map(|n| n as usize)
+                    .ok_or_else(|| format!("'{key}' must be a list of numbers"))
+            })
+            .collect(),
+        _ => Err(format!("'{key}' must be a list of numbers")),
+    }
+}
+
+pub(crate) fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("'{key}' must be a string"))
+}
+
+/// The tools, as `tools/list` lists them.
+fn tools() -> Value {
+    let body = json!({"type": "string", "description": "a body's name (as `list` gives it)"});
+    let schema = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    let point = json!({"type": "array", "items": {"type": "number"}, "description": "[x, y, z]"});
+    let plane = json!({"type": "string", "enum": ["xy", "xz", "yz"], "description": "default xy"});
+    let profile = json!({"type": "object", "description":
+        "one of: {\"rectangle\": [w, h]}, {\"rounded_rectangle\": [w, h, r]}, {\"circle\": r}, \
+         {\"regular\": [sides, r]}, {\"slot\": [length, width]}, {\"polygon\": [[x, y], ...]}; \
+         with \"center\": [x, y] (a rectangle from the origin without one) and \"holes\": \
+         [profiles taken out]"});
+    let mut list = json!([
+        {"name": "open", "description": "Read a file into the session: STEP, IGES, Parasolid XT and JT solids, STL, OBJ and 3MF meshes, or a Nurbix project (.nbx). Lengths in millimetres.",
+         "inputSchema": schema(json!({"path": {"type": "string"}}), &["path"])},
+        {"name": "list", "description": "The bodies of the session: name, faces, edges, volume and bounds (mm).",
+         "inputSchema": schema(json!({}), &[])},
+        {"name": "create", "description": "Make a solid: box [x, y, z] from its corner at `at`; cylinder [r, h] and cone [r, h] standing on `at`; sphere [r] and torus [R, r] about `at`.",
+         "inputSchema": schema(json!({
+            "shape": {"type": "string", "enum": ["box", "cylinder", "cone", "sphere", "torus"]},
+            "size": {"type": "array", "items": {"type": "number"}},
+            "at": {"type": "array", "items": {"type": "number"}, "description": "[x, y, z], default the origin"},
+            "name": {"type": "string"}}), &["shape", "size"])},
+        {"name": "boolean", "description": "Combine two bodies (union, subtract b from a, intersect): the result takes `name` (default a's) and both are removed unless `keep`.",
+         "inputSchema": schema(json!({"a": body, "b": body,
+            "op": {"type": "string", "enum": ["union", "subtract", "intersect"]},
+            "name": {"type": "string"}, "keep": {"type": "boolean"}}), &["a", "b", "op"])},
+        {"name": "transform", "description": "Move a body: scaled by `scale` about `origin`, turned by `angle` degrees about `axis` through `origin`, then moved by `translate`.",
+         "inputSchema": schema(json!({"body": body,
+            "translate": {"type": "array", "items": {"type": "number"}},
+            "axis": {"type": "array", "items": {"type": "number"}},
+            "angle": {"type": "number"}, "scale": {"type": "number"},
+            "origin": {"type": "array", "items": {"type": "number"}}}), &["body"])},
+        {"name": "edges", "description": "A body's edges by number (what fillet and chamfer take): kind (line, circle, ellipse, curve), ends, middle, length, radius.",
+         "inputSchema": schema(json!({"body": body}), &["body"])},
+        {"name": "faces", "description": "A body's faces by number (what shell takes): kind, area, centre, outward normal, radius.",
+         "inputSchema": schema(json!({"body": body}), &["body"])},
+        {"name": "fillet", "description": "Round edges of a body (numbers from `edges`) with `radius`; edges meeting at a corner of three planes get a ball corner.",
+         "inputSchema": schema(json!({"body": body, "radius": {"type": "number"},
+            "edges": {"type": "array", "items": {"type": "integer"}}}), &["body", "radius", "edges"])},
+        {"name": "chamfer", "description": "Bevel edges of a body (numbers from `edges`) by `distance`.",
+         "inputSchema": schema(json!({"body": body, "distance": {"type": "number"},
+            "edges": {"type": "array", "items": {"type": "integer"}}}), &["body", "distance", "edges"])},
+        {"name": "shell", "description": "Hollow a body to walls of `thickness`, the faces `open` (numbers from `faces`) removed.",
+         "inputSchema": schema(json!({"body": body, "thickness": {"type": "number"},
+            "open": {"type": "array", "items": {"type": "integer"}}}), &["body", "thickness"])},
+        {"name": "measure", "description": "A body's volume, area, centre of mass, bounds and whether it is closed.",
+         "inputSchema": schema(json!({"body": body}), &["body"])},
+        {"name": "export", "description": "Write bodies (default all) to `path`, the format by its extension: .step/.stp, .iges/.igs (exact), .stl, .obj, .3mf, .glb (triangles), .nbx (project).",
+         "inputSchema": schema(json!({"path": {"type": "string"},
+            "bodies": {"type": "array", "items": {"type": "string"}}}), &["path"])},
+        {"name": "render", "description": "A picture (PNG) of bodies (default all) from the front right, above.",
+         "inputSchema": schema(json!({"bodies": {"type": "array", "items": {"type": "string"}},
+            "width": {"type": "integer"}, "height": {"type": "integer"}}), &[])},
+        {"name": "solidify", "description": "Make a closed mesh body (from STL, OBJ, 3MF or JT) a solid: its planes, cylinders, cones, spheres and tori exact faces, the rest facets.",
+         "inputSchema": schema(json!({"body": body}), &["body"])},
+        {"name": "delete", "description": "Remove a body from the session.",
+         "inputSchema": schema(json!({"body": body}), &["body"])},
+        {"name": "extrude", "description": "A solid from a 2D profile drawn on a plane and raised by `depth` (negative: the other way). Planes: xy (raised along +Z), xz (the front plane, raised along -Y), yz (raised along +X); `at` moves the plane's origin. The profile's x, y are the plane's first and second axes (xy: X, Y; xz: X, Z; yz: Y, Z).",
+         "inputSchema": schema(json!({"profile": profile, "depth": {"type": "number"},
+            "plane": plane, "at": point, "name": {"type": "string"}}), &["profile", "depth"])},
+        {"name": "revolve", "description": "A solid from a 2D profile (as extrude takes it) turned by `angle` degrees (default 360) about the profile's x or y axis; the profile must lie to one side of the axis.",
+         "inputSchema": schema(json!({"profile": profile, "angle": {"type": "number"},
+            "axis": {"type": "string", "enum": ["x", "y"]},
+            "plane": plane, "at": point, "name": {"type": "string"}}), &["profile"])},
+        {"name": "hole", "description": "Drill a round hole into a body from the point `at` along `direction` (into the material), `diameter` across and `depth` deep (default: through the body).",
+         "inputSchema": schema(json!({"body": body, "at": point,
+            "direction": {"type": "array", "items": {"type": "number"}, "description": "[x, y, z], default [0, 0, -1]"},
+            "diameter": {"type": "number"}, "depth": {"type": "number"}}), &["body", "at", "diameter"])},
+        {"name": "pattern", "description": "Copies of a body as new bodies: linear (`step` [x, y, z] between copies) or circular (`axis` through `origin`, the copies spread over `angle` degrees, default 360). `count` includes the original.",
+         "inputSchema": schema(json!({"body": body, "count": {"type": "integer", "minimum": 2},
+            "step": point, "axis": point, "origin": point, "angle": {"type": "number"}}), &["body", "count"])},
+        {"name": "mirror", "description": "The exact mirror image of a body across the plane through `point` (default the origin) with `normal`: a new body (`name`, default the body's with -mirror), or in place of the body when `copy` is false.",
+         "inputSchema": schema(json!({"body": body, "normal": point, "point": point,
+            "name": {"type": "string"}, "copy": {"type": "boolean"}}), &["body", "normal"])},
+        {"name": "section", "description": "The cross-section of a body by the plane through `point` (default the body's centre) with `normal`: its area (mm2), number of loops and perimeter (mm).",
+         "inputSchema": schema(json!({"body": body, "normal": point, "point": point}), &["body", "normal"])},
+        {"name": "mass", "description": "A body's mass from a material (steel, stainless steel, aluminium, copper, brass, titanium, abs) or a density in g/cm3 (default 1): mass, volume, centre of mass and principal moments of inertia (kg·mm2).",
+         "inputSchema": schema(json!({"body": body,
+            "material": {"type": "string", "enum": ["steel", "stainless steel", "aluminium", "copper", "brass", "titanium", "abs"]},
+            "density": {"type": "number", "description": "g/cm3"}}), &["body"])},
+        {"name": "drawing", "description": "Write a technical drawing of bodies (default all) to `path`: projected views with dimensions and a title block, as .pdf, .svg or .dxf by the extension.",
+         "inputSchema": schema(json!({"path": {"type": "string"}, "bodies": {"type": "array", "items": body}}), &["path"])},
+        {"name": "cam", "description": "Toolpaths for bodies (default all, machined from above, +Z) written as G-code to `path`: rough (2.5D pockets and outlines, flat end mill), finish (3-axis ball-end raster) or drill (the round holes reachable from above). Check every program before running a machine.",
+         "inputSchema": schema(json!({"operation": {"type": "string", "enum": ["rough", "finish", "drill"]},
+            "path": {"type": "string"}, "bodies": {"type": "array", "items": body},
+            "controller": {"type": "string", "enum": ["plain", "grbl", "linuxcnc", "mach3", "fanuc", "haas"]},
+            "tool_diameter": {"type": "number"}, "stepover": {"type": "number", "description": "rough: a fraction of the diameter; finish: mm"},
+            "stepdown": {"type": "number"}, "allowance": {"type": "number"},
+            "feed": {"type": "number"}, "plunge_feed": {"type": "number"}, "spindle": {"type": "number"}}), &["operation", "path"])},
+        {"name": "repair", "description": "Repair a mesh body (from STL, OBJ, 3MF or JT): weld points, drop broken and repeated triangles, turn triangles facing the wrong way, fill holes; says what is left.",
+         "inputSchema": schema(json!({"body": body}), &["body"])},
+        {"name": "smooth", "description": "Smooth a mesh body (10 Taubin steps, which keep its size).",
+         "inputSchema": schema(json!({"body": body}), &["body"])},
+        {"name": "deviation", "description": "How far the points of a scan (.xyz, .ply, .pcd, .stl, .obj) lie from a body: the smallest, largest, mean and RMS distance and how many are within `tolerance` (default 0.1 mm).",
+         "inputSchema": schema(json!({"body": body, "points": {"type": "string"}, "tolerance": {"type": "number"}}), &["body", "points"])},
+        {"name": "relief", "description": "A relief (lithophane) from a picture (.png, .jpg) or a table of heights (.csv, .txt): a mesh body `width` wide on a base `base` thick, rising `height` where the picture is light (dark with `invert`).",
+         "inputSchema": schema(json!({"path": {"type": "string"}, "width": {"type": "number"}, "height": {"type": "number"},
+            "base": {"type": "number"}, "invert": {"type": "boolean"}, "name": {"type": "string"}}), &["path"])},
+        {"name": "minkowski", "description": "The Minkowski sum of two bodies as a mesh body (one of them convex: a ball rounds, a box grows), e.g. a part grown by a tool's shape.",
+         "inputSchema": schema(json!({"a": body, "b": body, "name": {"type": "string"}}), &["a", "b"])},
+        {"name": "roof", "description": "A hipped roof over a 2D profile (as extrude takes it): faces sloping at `angle` degrees (default 30) from every edge, meeting at the ridges.",
+         "inputSchema": schema(json!({"profile": profile, "angle": {"type": "number"},
+            "plane": plane, "at": point, "name": {"type": "string"}}), &["profile"])},
+        {"name": "copy", "description": "A copy of a body as a new body (`name`, default the body's), moved by `translate`.",
+         "inputSchema": schema(json!({"body": body, "name": {"type": "string"}, "translate": point}), &["body"])},
+        {"name": "rename", "description": "Give a body another name.",
+         "inputSchema": schema(json!({"body": body, "to": {"type": "string"}}), &["body", "to"])},
+        {"name": "interference", "description": "Which bodies overlap one another, and by how much volume (mm3).",
+         "inputSchema": schema(json!({}), &[])},
+        {"name": "undo", "description": "Take back the last change to the session's bodies (up to 50 back).",
+         "inputSchema": schema(json!({}), &[])}
+    ]);
+    // what each tool does to the session, for the client to judge before calling it
+    for t in list.as_array_mut().expect("a list") {
+        let name = t["name"].as_str().unwrap_or("").to_string();
+        let read_only = READ_ONLY.contains(&name.as_str());
+        let destructive = matches!(
+            name.as_str(),
+            "delete" | "boolean" | "export" | "drawing" | "cam"
+        );
+        t["annotations"] = json!({
+            "title": title(&name),
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": read_only,
+            "openWorldHint": matches!(
+                name.as_str(),
+                "open" | "export" | "drawing" | "cam" | "deviation" | "relief"
+            ),
+        });
+    }
+    list
+}
+
+/// The tools that change nothing in the session.
+const READ_ONLY: [&str; 9] = [
+    "list",
+    "edges",
+    "faces",
+    "measure",
+    "render",
+    "interference",
+    "section",
+    "mass",
+    "deviation",
+];
+
+/// The tools that write files and change nothing in the session (kept out of undo).
+const WRITES_ONLY: [&str; 3] = ["export", "drawing", "cam"];
+
+/// A tool's name as a title ("fillet" → "Fillet").
+fn title(name: &str) -> String {
+    let mut c = name.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// The closed outline through `points`, counter-clockwise.
+fn polygon_loop(points: &[[f64; 2]]) -> Result<nurbix_brep::Loop2, String> {
+    use nurbix_brep::{Loop2, Seg2};
+    if points.len() < 3 {
+        return Err("an outline needs three points".into());
+    }
+    let n = points.len();
+    let l = Loop2 {
+        segs: (0..n)
+            .map(|i| Seg2::Line {
+                a: points[i],
+                b: points[(i + 1) % n],
+            })
+            .collect(),
+    };
+    if l.signed_area().abs() < 1e-12 {
+        return Err("the outline has no area".into());
+    }
+    Ok(if l.signed_area() < 0.0 {
+        l.reversed()
+    } else {
+        l
+    })
+}
+
+/// A 2D profile from its JSON: one shape (`rectangle`, `rounded_rectangle`, `circle`,
+/// `regular`, `slot`, `polygon`) and `holes` (shapes taken out of it).
+pub(crate) fn profile(v: &Value) -> Result<nurbix_brep::Profile, String> {
+    use nurbix_brep::Profile;
+    let nums = |key: &str| -> Option<Vec<f64>> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_f64).collect())
+    };
+    let positive = |xs: &[f64]| xs.iter().all(|x| *x > 0.0 && x.is_finite());
+    let centre = vec3_2d(v.get("center"))?;
+    let p = if let Some(s) = nums("rectangle") {
+        match s.as_slice() {
+            [w, h] if positive(&s) => {
+                let p = Profile::rectangle(*w, *h);
+                // (from `center` when one is given, else from the origin)
+                match centre {
+                    Some(c) => moved_profile(&p, [c[0] - w / 2.0, c[1] - h / 2.0]),
+                    None => p,
+                }
+            }
+            _ => return Err("rectangle: [width, height], positive".into()),
+        }
+    } else if let Some(s) = nums("rounded_rectangle") {
+        match s.as_slice() {
+            [w, h, r] if positive(&s) && 2.0 * r < w.min(*h) => {
+                let p = Profile::rounded_rectangle(*w, *h, *r);
+                match centre {
+                    Some(c) => moved_profile(&p, [c[0] - w / 2.0, c[1] - h / 2.0]),
+                    None => p,
+                }
+            }
+            _ => return Err("rounded_rectangle: [width, height, radius], the radius under half the shorter side".into()),
+        }
+    } else if let Some(r) = v.get("circle").and_then(Value::as_f64) {
+        if !(r > 0.0 && r.is_finite()) {
+            return Err("circle: a positive radius".into());
+        }
+        Profile::circle(centre.unwrap_or([0.0, 0.0]), r)
+    } else if let Some(s) = nums("regular") {
+        match s.as_slice() {
+            [n, r] if *n >= 3.0 && *n <= 1000.0 && n.fract() == 0.0 && *r > 0.0 => {
+                let p = Profile::polygon(*n as usize, *r);
+                match centre {
+                    Some(c) => moved_profile(&p, c),
+                    None => p,
+                }
+            }
+            _ => return Err("regular: [sides (3 or more), radius]".into()),
+        }
+    } else if let Some(s) = nums("slot") {
+        match s.as_slice() {
+            [l, w] if positive(&s) && l > w => {
+                let p = Profile::slot(*l, *w);
+                match centre {
+                    Some(c) => moved_profile(&p, c),
+                    None => p,
+                }
+            }
+            _ => return Err("slot: [length, width], longer than wide".into()),
+        }
+    } else if let Some(pts) = v.get("polygon").and_then(Value::as_array) {
+        let pts: Vec<[f64; 2]> = pts
+            .iter()
+            .map(|p| {
+                match p
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>())
+                {
+                    Some(a) if a.len() == 2 => Ok([a[0], a[1]]),
+                    _ => Err("polygon: a list of [x, y] points".to_string()),
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        Profile {
+            outer: polygon_loop(&pts)?,
+            holes: Vec::new(),
+        }
+    } else {
+        return Err(
+            "a profile is one of rectangle [w, h], rounded_rectangle [w, h, r], circle r, \
+             regular [sides, r], slot [length, width], polygon [[x, y], ...] (with center [x, y] \
+             and holes [profiles])"
+                .into(),
+        );
+    };
+    let mut p = p;
+    for h in v
+        .get("holes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let hole = profile(h)?.outer;
+        let hole = if hole.signed_area() > 0.0 {
+            hole.reversed()
+        } else {
+            hole
+        };
+        p = p.with_hole(hole);
+    }
+    Ok(p)
+}
+
+/// `[x, y]` from JSON (none when absent).
+fn vec3_2d(v: Option<&Value>) -> Result<Option<[f64; 2]>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) if a.len() == 2 => match (a[0].as_f64(), a[1].as_f64()) {
+            (Some(x), Some(y)) => Ok(Some([x, y])),
+            _ => Err("center: [x, y]".into()),
+        },
+        _ => Err("center: [x, y]".into()),
+    }
+}
+
+/// `p` moved by `d` in its plane.
+fn moved_profile(p: &nurbix_brep::Profile, d: [f64; 2]) -> nurbix_brep::Profile {
+    use nurbix_brep::{Loop2, Profile, Seg2};
+    let mv = |q: [f64; 2]| [q[0] + d[0], q[1] + d[1]];
+    let lp = |l: &Loop2| Loop2 {
+        segs: l
+            .segs
+            .iter()
+            .map(|s| match *s {
+                Seg2::Line { a, b } => Seg2::Line { a: mv(a), b: mv(b) },
+                Seg2::Arc { center, r, a0, a1 } => Seg2::Arc {
+                    center: mv(center),
+                    r,
+                    a0,
+                    a1,
+                },
+            })
+            .collect(),
+    };
+    Profile {
+        outer: lp(&p.outer),
+        holes: p.holes.iter().map(lp).collect(),
+    }
+}
+
+/// Where a profile drawn in the plane `plane` (xy, xz, yz) with its origin at `at` lands.
+pub(crate) fn plane_xform(plane: &str, at: Vec3) -> Result<Xform, String> {
+    nurbix_brep::SketchPlane::from_name(plane)
+        .map(|p| p.placement(at))
+        .ok_or_else(|| format!("no plane '{plane}' (xy, xz, yz)"))
+}
+
+impl Session {
+    /// The reply to one message (none for a notification).
+    pub fn handle(&mut self, line: &str) -> Option<String> {
+        let msg: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                return Some(err(&Value::Null, -32700, &format!("parse error: {e}")).to_string())
+            }
+        };
+        let id = msg.get("id").cloned()?;
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => {
+                let asked = params.get("protocolVersion").and_then(Value::as_str);
+                let version = asked.filter(|v| KNOWN.contains(v)).unwrap_or(PROTOCOL);
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "nurbix", "version": crate::cli::version()},
+                    "instructions": "Nurbix CAD: solids in millimetres. Make solids with create, \
+                        or extrude / revolve / roof a profile; combine with boolean, drill with \
+                        hole, copy with pattern or mirror. List edges or faces before rounding \
+                        or shelling. Check with measure, mass, section, interference and render; \
+                        write files with export, drawing (PDF/SVG/DXF) and cam (G-code); undo \
+                        takes back a change."
+                })
+            }
+            "ping" => json!({}),
+            "tools/list" => json!({"tools": tools()}),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                match self.call(name, &args) {
+                    Ok(v) => v,
+                    Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+                }
+            }
+            _ => return Some(err(&id, -32601, &format!("no method '{method}'")).to_string()),
+        };
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
+    }
+
+    fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        if name == "undo" {
+            let Some(before) = self.undo.pop() else {
+                return Err("nothing to undo".into());
+            };
+            self.bodies = before;
+            self.refresh();
+            return Ok(text(format!("undone; {} bodies", self.bodies.len())));
+        }
+        let before = (!READ_ONLY.contains(&name) && !WRITES_ONLY.contains(&name))
+            .then(|| self.bodies.clone());
+        let out = self.run(name, args);
+        if let (Ok(_), Some(b)) = (&out, before) {
+            self.undo.push(b);
+            if self.undo.len() > 50 {
+                self.undo.remove(0);
+            }
+        }
+        out
+    }
+
+    fn run(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        match name {
+            "open" => self.open(Path::new(string(args, "path")?)),
+            "list" => Ok(self.list()),
+            "create" => self.create(args),
+            "boolean" => self.boolean(args),
+            "transform" => self.transform(args),
+            "edges" => self.edges(string(args, "body")?),
+            "faces" => self.faces(string(args, "body")?),
+            "fillet" | "chamfer" => self.round(args, name == "chamfer"),
+            "shell" => {
+                let (body, part) = self.part_of(string(args, "body")?)?;
+                let open = indices(args, "open")?;
+                if let Some(bad) = open.iter().find(|f| **f >= part.faces.len()) {
+                    return Err(format!(
+                        "no face {bad}: the body has {} faces",
+                        part.faces.len()
+                    ));
+                }
+                let t = num(args, "thickness")?;
+                let out = nurbix_brep::shell_body(&part, t, &open)
+                    .map_err(|e| format!("shell failed: {e:?}"))?;
+                self.replace(&body, out)
+            }
+            "measure" => self.measure(string(args, "body")?),
+            "solidify" => self.solidify(string(args, "body")?),
+            "export" => self.export(args),
+            "render" => self.render(args),
+            "delete" => {
+                let name = string(args, "body")?;
+                let i = self.index(name)?;
+                self.bodies.remove(i);
+                Ok(text(format!("{name} removed")))
+            }
+            "extrude" | "revolve" => self.sketch_solid(args, name == "revolve"),
+            "hole" => self.hole(args),
+            "section" => self.section(args),
+            "mass" => self.mass(args),
+            "drawing" => self.drawing(args),
+            "cam" => self.cam(args),
+            "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),
+            "deviation" => self.deviation(args),
+            "relief" => self.relief(args),
+            "minkowski" => self.minkowski(args),
+            "roof" => self.roof(args),
+            "mirror" => {
+                let (body, part) = self.part_of(string(args, "body")?)?;
+                let normal = vec3(args.get("normal"), "normal")?.ok_or("'normal' is needed")?;
+                let point = vec3(args.get("point"), "point")?.unwrap_or(Vec3::ZERO);
+                let image = part
+                    .mirrored(point, normal)
+                    .ok_or("the normal needs a direction")?;
+                if args.get("copy").and_then(Value::as_bool) == Some(false) {
+                    return self.replace(&body, image);
+                }
+                let color = self.bodies[self.index(&body)?].color;
+                let want = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("{body}-mirror"), str::to_string);
+                let name = self.push(
+                    &want,
+                    Geometry::Brep(Arc::new(image)),
+                    Xform::IDENTITY,
+                    Some(color),
+                );
+                self.refresh();
+                Ok(text(self.summary(&name)))
+            }
+            "pattern" => self.pattern(args),
+            "copy" => {
+                let b = self.bodies[self.index(string(args, "body")?)?].clone();
+                let t = vec3(args.get("translate"), "translate")?.unwrap_or(Vec3::ZERO);
+                let want = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&b.name)
+                    .to_string();
+                let name = self.push(
+                    &want,
+                    b.geom.clone(),
+                    b.xf.then(&Xform::translation(t)),
+                    Some(b.color),
+                );
+                self.refresh();
+                Ok(text(self.summary(&name)))
+            }
+            "rename" => {
+                let i = self.index(string(args, "body")?)?;
+                let to = string(args, "to")?.trim();
+                if to.is_empty() {
+                    return Err("the name is empty".into());
+                }
+                if self.bodies.iter().any(|b| b.name == to) {
+                    return Err(format!("a body is named '{to}' already"));
+                }
+                let was = std::mem::replace(&mut self.bodies[i].name, to.to_string());
+                Ok(text(format!("{was} is now {to}")))
+            }
+            "interference" => {
+                let r = crate::model::interferences(&self.bodies, &self.cache);
+                let name = |id: u64| {
+                    self.bodies
+                        .iter()
+                        .find(|b| b.id == id)
+                        .map_or_else(String::new, |b| b.name.clone())
+                };
+                let mut lines: Vec<String> = r
+                    .clashes
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{} and {} overlap by {:.3} mm3",
+                            name(c.a),
+                            name(c.b),
+                            c.volume
+                        )
+                    })
+                    .collect();
+                if lines.is_empty() {
+                    lines.push(format!("no overlaps among {} solids", r.bodies));
+                }
+                if r.unjudged > 0 {
+                    lines.push(format!(
+                        "{} pairs could not be judged (open bodies)",
+                        r.unjudged
+                    ));
+                }
+                Ok(text(lines.join("\n")))
+            }
+            _ => Err(format!("no tool '{name}'")),
+        }
+    }
+
+    /// `extrude` and `revolve`: a profile on a plane made a solid.
+    fn sketch_solid(&mut self, args: &Value, revolve: bool) -> Result<Value, String> {
+        let p = profile(args.get("profile").ok_or("'profile' is needed")?)?;
+        let part = if revolve {
+            let axis = match args.get("axis").and_then(Value::as_str).unwrap_or("y") {
+                "x" => nurbix_brep::ProfileAxis::X,
+                "y" => nurbix_brep::ProfileAxis::Y,
+                other => return Err(format!("axis '{other}': x or y")),
+            };
+            let angle = args.get("angle").and_then(Value::as_f64).unwrap_or(360.0);
+            if !(angle > 0.0 && angle <= 360.0) {
+                return Err("the angle is over 0 and at most 360 degrees".into());
+            }
+            nurbix_brep::revolve_local(&p, axis, angle.to_radians())
+                .map_err(|e| format!("revolve failed: {e:?}"))?
+        } else {
+            let depth = num(args, "depth")?;
+            if depth == 0.0 || !depth.is_finite() {
+                return Err("the depth must not be 0".into());
+            }
+            nurbix_brep::extrude_local(&p, depth).map_err(|e| format!("extrude failed: {e:?}"))?
+        };
+        let plane = args.get("plane").and_then(Value::as_str).unwrap_or("xy");
+        let at = vec3(args.get("at"), "at")?.unwrap_or(Vec3::ZERO);
+        let part = part.transformed(&plane_xform(plane, at)?);
+        let kind = if revolve { "revolve" } else { "extrude" };
+        let want = args.get("name").and_then(Value::as_str).unwrap_or(kind);
+        let name = self.push(want, Geometry::Brep(Arc::new(part)), Xform::IDENTITY, None);
+        self.refresh();
+        Ok(text(self.summary(&name)))
+    }
+
+    /// `hole`: a round hole drilled into a body.
+    fn hole(&mut self, args: &Value) -> Result<Value, String> {
+        use nurbix_brep::HoleError;
+        let (body, part) = self.part_of(string(args, "body")?)?;
+        let at = vec3(args.get("at"), "at")?.ok_or("'at' is needed")?;
+        let dir = vec3(args.get("direction"), "direction")?.unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+        let d = num(args, "diameter")?;
+        let depth = args.get("depth").and_then(Value::as_f64);
+        let out = nurbix_brep::round_hole(&part, at, dir, d, depth).map_err(|e| match e {
+            HoleError::BadSize => {
+                "the diameter, depth and direction must be positive lengths".to_string()
+            }
+            HoleError::Misses => "the hole misses the body".to_string(),
+            HoleError::Boolean(e) => format!("the hole failed: {e:?}"),
+        })?;
+        self.replace(&body, out)
+    }
+
+    /// `pattern`: copies of a body along a line or round an axis.
+    fn pattern(&mut self, args: &Value) -> Result<Value, String> {
+        let b = self.bodies[self.index(string(args, "body")?)?].clone();
+        let count = args
+            .get("count")
+            .and_then(Value::as_u64)
+            .filter(|n| (2..=1000).contains(n))
+            .ok_or("'count' is a whole number from 2 to 1000")? as usize;
+        let step = vec3(args.get("step"), "step")?;
+        let axis = vec3(args.get("axis"), "axis")?;
+        let place = |k: usize| -> Result<Xform, String> {
+            match (step, axis) {
+                (Some(s), None) => Ok(Xform::translation(s * k as f64)),
+                (None, Some(a)) => {
+                    let l = a.length();
+                    if l <= 0.0 || l.is_nan() {
+                        return Err("the axis needs a direction".into());
+                    }
+                    let total = args.get("angle").and_then(Value::as_f64).unwrap_or(360.0);
+                    // a full turn spreads the copies round; less puts the last at its end
+                    let each = if (total.abs() - 360.0).abs() < 1e-9 {
+                        total / count as f64
+                    } else {
+                        total / (count - 1) as f64
+                    };
+                    let o = vec3(args.get("origin"), "origin")?.unwrap_or(Vec3::ZERO);
+                    Ok(Xform::translation(o * -1.0)
+                        .then(&Xform::rotation_about(
+                            a / l,
+                            (each * k as f64).to_radians(),
+                        ))
+                        .then(&Xform::translation(o)))
+                }
+                _ => Err("give either 'step' (linear) or 'axis' (circular)".into()),
+            }
+        };
+        let mut made = Vec::new();
+        for k in 1..count {
+            let x = place(k)?;
+            made.push(self.push(&b.name, b.geom.clone(), b.xf.then(&x), Some(b.color)));
+        }
+        self.refresh();
+        Ok(text(format!("{} copies: {}", made.len(), made.join(", "))))
+    }
+
+    pub(crate) fn index(&self, name: &str) -> Result<usize, String> {
+        self.bodies
+            .iter()
+            .position(|b| b.name == name)
+            .ok_or_else(|| {
+                let names: Vec<&str> = self.bodies.iter().map(|b| b.name.as_str()).collect();
+                format!("no body '{name}' (bodies: {})", names.join(", "))
+            })
+    }
+
+    /// A body's name and its solid where it stands.
+    fn part_of(&self, name: &str) -> Result<(String, Part), String> {
+        let b = &self.bodies[self.index(name)?];
+        let part = b
+            .geom
+            .part()
+            .ok_or_else(|| format!("'{name}' is not a solid (a mesh or a failed body)"))?;
+        Ok((b.name.clone(), part.transformed(&b.xf)))
+    }
+
+    fn unique(&self, want: &str) -> String {
+        let taken = |n: &str| self.bodies.iter().any(|b| b.name == n);
+        if !taken(want) {
+            return want.to_string();
+        }
+        (2..)
+            .map(|k| format!("{want}-{k}"))
+            .find(|n| !taken(n))
+            .expect("a free name")
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        name: &str,
+        geom: Geometry,
+        xf: Xform,
+        color: Option<[f32; 3]>,
+    ) -> String {
+        self.next_id += 1;
+        let id = self.next_id;
+        let name = self.unique(name);
+        self.bodies.push(Body {
+            id,
+            name: name.clone(),
+            geom,
+            xf,
+            rot: [0.0; 3],
+            pos: [0.0; 3],
+            color: color.unwrap_or(PALETTE[(id as usize) % PALETTE.len()]),
+            density: 1.0,
+            mates: Vec::new(),
+            visible: true,
+            rev: id,
+            tail: Default::default(),
+        });
+        name
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        refresh_cache(&self.bodies, &mut self.cache);
+    }
+
+    /// `body` replaced by the solid `part` (under the same name).
+    fn replace(&mut self, body: &str, part: Part) -> Result<Value, String> {
+        let i = self.index(body)?;
+        let old = self.bodies.remove(i);
+        self.pmi.remove(&old.id);
+        let name = self.push(
+            body,
+            Geometry::Brep(Arc::new(part)),
+            Xform::IDENTITY,
+            Some(old.color),
+        );
+        let last = self.bodies.pop().expect("pushed");
+        self.bodies.insert(i, last);
+        self.refresh();
+        Ok(text(self.summary(&name)))
+    }
+
+    pub(crate) fn summary(&self, name: &str) -> String {
+        let Some(b) = self.bodies.iter().find(|b| b.name == name) else {
+            return name.into();
+        };
+        let faces = b.geom.part().map_or(0, |p| p.faces.len());
+        match self.cache.get(b.id) {
+            Some(c) if c.error.is_none() && !c.mesh.triangles.is_empty() => {
+                let (lo, hi) = (b.xf.point(c.bounds.0), b.xf.point(c.bounds.1));
+                format!(
+                    "{name}: {faces} faces, volume {:.3} mm3, bounds {:?} to {:?}",
+                    c.volume,
+                    [
+                        round(lo.x.min(hi.x)),
+                        round(lo.y.min(hi.y)),
+                        round(lo.z.min(hi.z))
+                    ],
+                    [
+                        round(lo.x.max(hi.x)),
+                        round(lo.y.max(hi.y)),
+                        round(lo.z.max(hi.z))
+                    ],
+                )
+            }
+            Some(c) => format!(
+                "{name}: could not be built ({})",
+                c.error.clone().unwrap_or_default()
+            ),
+            None => format!("{name}: {faces} faces"),
+        }
+    }
+
+    fn open(&mut self, path: &Path) -> Result<Value, String> {
+        let mut names = Vec::new();
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("nbx"))
+        {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let (bodies, _) = crate::doc::load_project(&text, 1)?;
+            for b in bodies {
+                names.push(self.push(&b.name, b.geom, b.xf, Some(b.color)));
+            }
+        } else {
+            if !path.exists() {
+                return Err(format!("{}: no such file", path.display()));
+            }
+            let imported = files::import_file(path)?;
+            for nb in imported.bodies {
+                let name = self.push(&nb.name, nb.geom, nb.xf, nb.color);
+                if let Some(p) = nb.pmi {
+                    let id = self.bodies.last().expect("pushed").id;
+                    self.pmi.insert(id, p);
+                }
+                names.push(name);
+            }
+        }
+        self.refresh();
+        let lines: Vec<String> = names.iter().map(|n| self.summary(n)).collect();
+        Ok(text(format!(
+            "{} bodies read from {}\n{}",
+            names.len(),
+            path.display(),
+            lines.join("\n")
+        )))
+    }
+
+    fn list(&self) -> Value {
+        if self.bodies.is_empty() {
+            return text("no bodies yet: open a file or create a solid");
+        }
+        let lines: Vec<String> = self.bodies.iter().map(|b| self.summary(&b.name)).collect();
+        text(lines.join("\n"))
+    }
+
+    fn create(&mut self, args: &Value) -> Result<Value, String> {
+        use nurbix_brep::primitives as prim;
+        let shape = string(args, "shape")?;
+        let size: Vec<f64> = args
+            .get("size")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_f64).collect())
+            .unwrap_or_default();
+        if size.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
+            return Err("sizes must be positive".into());
+        }
+        let part =
+            match (shape, size.as_slice()) {
+                ("box", [x, y, z]) => prim::box_part(*x, *y, *z),
+                ("cylinder", [r, h]) => prim::cylinder_part(*r, *h),
+                ("cone", [r, h]) => prim::cone_part(*r, *h),
+                ("sphere", [r]) => prim::sphere_part(*r),
+                ("torus", [big, r]) if big > r => prim::torus_part(*big, *r),
+                _ => return Err(
+                    "sizes: box [x, y, z], cylinder [r, h], cone [r, h], sphere [r], torus [R, r] \
+                     (R > r)"
+                        .into(),
+                ),
+            };
+        let at = vec3(args.get("at"), "at")?.unwrap_or(Vec3::ZERO);
+        let part = part.transformed(&Xform::translation(at));
+        let name = args.get("name").and_then(Value::as_str).unwrap_or(shape);
+        let name = self.push(name, Geometry::Brep(Arc::new(part)), Xform::IDENTITY, None);
+        self.refresh();
+        Ok(text(self.summary(&name)))
+    }
+
+    fn boolean(&mut self, args: &Value) -> Result<Value, String> {
+        let (a, pa) = self.part_of(string(args, "a")?)?;
+        let (b, pb) = self.part_of(string(args, "b")?)?;
+        if a == b {
+            return Err("a and b are the same body".into());
+        }
+        let op = match string(args, "op")? {
+            "union" => BoolOp::Union,
+            "subtract" => BoolOp::Subtract,
+            "intersect" => BoolOp::Intersect,
+            other => {
+                return Err(format!(
+                    "no operation '{other}' (union, subtract, intersect)"
+                ))
+            }
+        };
+        let out =
+            nurbix_brep::boolean(&pa, &pb, op).map_err(|e| format!("boolean failed: {e:?}"))?;
+        let out = nurbix_brep::unify(&out);
+        let keep = args.get("keep").and_then(Value::as_bool).unwrap_or(false);
+        let color = self.bodies[self.index(&a)?].color;
+        if !keep {
+            self.bodies.retain(|x| x.name != a && x.name != b);
+        }
+        let want = args
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&a)
+            .to_string();
+        let name = self.push(
+            &want,
+            Geometry::Brep(Arc::new(out)),
+            Xform::IDENTITY,
+            Some(color),
+        );
+        self.refresh();
+        Ok(text(self.summary(&name)))
+    }
+
+    fn transform(&mut self, args: &Value) -> Result<Value, String> {
+        let (body, part) = self.part_of(string(args, "body")?)?;
+        let mut x = Xform::IDENTITY;
+        if let Some(f) = args.get("scale").and_then(Value::as_f64) {
+            if !(f > 0.0 && f.is_finite()) {
+                return Err("the scale must be positive".into());
+            }
+            let o = vec3(args.get("origin"), "origin")?.unwrap_or(Vec3::ZERO);
+            x = Xform::translation(o * -1.0)
+                .then(&Xform {
+                    s: f,
+                    ..Xform::IDENTITY
+                })
+                .then(&Xform::translation(o));
+        }
+        if let Some(axis) = vec3(args.get("axis"), "axis")? {
+            let angle = num(args, "angle")?;
+            let l = axis.length();
+            if l <= 0.0 {
+                return Err("the axis needs a direction".into());
+            }
+            let o = vec3(args.get("origin"), "origin")?.unwrap_or(Vec3::ZERO);
+            x = x.then(
+                &Xform::translation(o * -1.0)
+                    .then(&Xform::rotation_about(axis / l, angle.to_radians()))
+                    .then(&Xform::translation(o)),
+            );
+        }
+        if let Some(t) = vec3(args.get("translate"), "translate")? {
+            x = x.then(&Xform::translation(t));
+        }
+        self.replace(&body, part.transformed(&x))
+    }
+
+    fn edges(&self, name: &str) -> Result<Value, String> {
+        let (_, part) = self.part_of(name)?;
+        let size = part
+            .bounds()
+            .map_or(1.0, |(lo, hi)| (hi - lo).length())
+            .max(1e-9);
+        let list: Vec<Value> = part
+            .edges()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let (ta, tb) = e.range();
+                let line = e.polyline(1e-5 * size);
+                let length: f64 = line.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+                let (kind, radius) = match &e.curve {
+                    Curve::Line { .. } => ("line", None),
+                    Curve::Circle { radius, .. } => ("circle", Some(round(*radius))),
+                    Curve::Ellipse { .. } => ("ellipse", None),
+                    Curve::Nurbs(_) | Curve::Polyline(_) => ("curve", None),
+                };
+                json!({"index": i, "kind": kind, "start": arr3(e.start), "end": arr3(e.end),
+                       "middle": arr3(e.curve.point(0.5 * (ta + tb))), "length": round(length),
+                       "radius": radius})
+            })
+            .collect();
+        Ok(text(serde_json::to_string(&list).unwrap_or_default()))
+    }
+
+    /// The triangles of `part` (fine enough to measure) and their faces.
+    fn mesh(part: &Part) -> (nurbix_mesh::TriMesh, Vec<u32>, bool) {
+        let params = TessParams::for_part(part);
+        let (mesh, tags, rep) = tessellate_part_tagged(part, &params);
+        let mut welded = mesh.clone();
+        let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+        welded.weld(size * 1e-9);
+        let closed =
+            rep.failed_faces == 0 && !welded.triangles.is_empty() && welded.is_watertight();
+        (mesh, tags, closed)
+    }
+
+    fn faces(&self, name: &str) -> Result<Value, String> {
+        let (_, part) = self.part_of(name)?;
+        let (mesh, tags, _) = Self::mesh(&part);
+        let n = part.faces.len();
+        let (mut area, mut middle) = (vec![0.0; n], vec![Vec3::ZERO; n]);
+        for (t, tag) in tags.iter().enumerate() {
+            let [a, b, c] = mesh.triangle_vertices(t);
+            let w = 0.5 * (b - a).cross(c - a).length();
+            if let Some(s) = area.get_mut(*tag as usize) {
+                *s += w;
+                middle[*tag as usize] += (a + b + c) * (w / 3.0);
+            }
+        }
+        let list: Vec<Value> = part
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let centre = if area[i] > 0.0 {
+                    middle[i] / area[i]
+                } else {
+                    Vec3::ZERO
+                };
+                let (u, v) = f.surface.inverse(centre, None);
+                let normal = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+                let (kind, radius) = match &f.surface {
+                    Surface::Plane(_) => ("plane", None),
+                    Surface::Cylinder { radius, .. } => ("cylinder", Some(round(*radius))),
+                    Surface::Cone { .. } => ("cone", None),
+                    Surface::Sphere { radius, .. } => ("sphere", Some(round(*radius))),
+                    Surface::Torus { .. } => ("torus", None),
+                    _ => ("surface", None),
+                };
+                json!({"index": i, "kind": kind, "area": round(area[i]), "centre": arr3(centre),
+                       "normal": arr3(normal), "radius": radius})
+            })
+            .collect();
+        Ok(text(serde_json::to_string(&list).unwrap_or_default()))
+    }
+
+    fn round(&mut self, args: &Value, chamfer: bool) -> Result<Value, String> {
+        let (body, part) = self.part_of(string(args, "body")?)?;
+        let size = num(args, if chamfer { "distance" } else { "radius" })?;
+        let edges = indices(args, "edges")?;
+        let count = part.edges().len();
+        if edges.is_empty() {
+            return Err("no edges given (numbers from `edges`)".into());
+        }
+        if let Some(bad) = edges.iter().find(|e| **e >= count) {
+            return Err(format!("no edge {bad}: the body has {count} edges"));
+        }
+        let out = if chamfer {
+            let refs: Vec<nurbix_brep::EdgeRef> = edges
+                .iter()
+                .map(|e| nurbix_brep::EdgeRef::of(&part, *e))
+                .collect();
+            let mut cur = part.clone();
+            for (k, r) in refs.iter().enumerate() {
+                if k > 0 && r.sig.is_some() && r.resolve(&cur).is_none() {
+                    continue;
+                }
+                cur = nurbix_brep::fillet_ref_chain(&cur, r, size, true)
+                    .map_err(|e| format!("edge {}: {e}", edges[k]))?;
+            }
+            cur
+        } else {
+            nurbix_brep::fillet_edges(&part, &edges, size)
+                .map_err(|e| format!("fillet failed: {e}"))?
+        };
+        self.replace(&body, out)
+    }
+
+    fn solidify(&mut self, name: &str) -> Result<Value, String> {
+        let b = &self.bodies[self.index(name)?];
+        let Geometry::Mesh(m) = &b.geom else {
+            return Err(format!("'{name}' is not a mesh body"));
+        };
+        let mut mesh = (**m).clone();
+        for v in &mut mesh.vertices {
+            *v = b.xf.point(*v);
+        }
+        let size = mesh
+            .bounds()
+            .map_or(1.0, |(lo, hi)| (hi - lo).length())
+            .max(1e-9);
+        mesh.weld(size * 1e-7);
+        if !mesh.is_watertight() {
+            return Err(format!("'{name}' is not a closed mesh"));
+        }
+        let (part, count) =
+            nurbix_brep::mesh_to_brep(&mesh.vertices, &mesh.triangles, name, 2e-5 * size);
+        if !Self::mesh(&part).2 {
+            return Err("the solid would not close".into());
+        }
+        let body = name.to_string();
+        let done = self.replace(&body, part)?;
+        let summary = done["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        Ok(text(format!(
+            "{summary}\n{} planes, {} cylinders, {} cones, {} spheres, {} tori, {} facets",
+            count.planes, count.cylinders, count.cones, count.spheres, count.tori, count.facets
+        )))
+    }
+
+    fn measure(&self, name: &str) -> Result<Value, String> {
+        let (_, part) = self.part_of(name)?;
+        let (mesh, _, closed) = Self::mesh(&part);
+        let (lo, hi) = mesh.bounds().ok_or("no triangles")?;
+        let c = mesh.centroid().unwrap_or(Vec3::ZERO);
+        Ok(text(
+            json!({"volume": round(mesh.signed_volume()), "area": round(mesh.surface_area()),
+                   "centre": arr3(c), "bounds": [arr3(lo), arr3(hi)], "closed": closed,
+                   "faces": part.faces.len(), "edges": part.edges().len()})
+            .to_string(),
+        ))
+    }
+
+    /// The bodies named in `args.bodies` (all when none are).
+    pub(crate) fn chosen(&self, args: &Value) -> Result<Vec<Body>, String> {
+        match args.get("bodies").and_then(Value::as_array) {
+            None => Ok(self.bodies.clone()),
+            Some(names) => names
+                .iter()
+                .map(|n| {
+                    let n = n.as_str().ok_or("'bodies' must be names")?;
+                    Ok(self.bodies[self.index(n)?].clone())
+                })
+                .collect(),
+        }
+    }
+
+    fn export(&mut self, args: &Value) -> Result<Value, String> {
+        let path = Path::new(string(args, "path")?);
+        let bodies = self.chosen(args)?;
+        if bodies.is_empty() {
+            return Err("no bodies to write".into());
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model".into());
+        const NOTHING: &str = "nothing to write: no body could be built";
+        let (bytes, done) = match ext.as_str() {
+            "step" | "stp" | "igs" | "iges" => {
+                let file =
+                    files::cad_file(&bodies, &self.cache, &self.pmi, &stem, ext.starts_with('i'))
+                        .ok_or(NOTHING)?;
+                let done = file.written(path);
+                (file.text.into_bytes(), done)
+            }
+            "stl" | "obj" => {
+                let (bytes, tris) =
+                    files::mesh_file(&bodies, &self.cache, ext == "obj").ok_or(NOTHING)?;
+                (
+                    bytes,
+                    format!("Exported {tris} triangles to {}", path.display()),
+                )
+            }
+            "glb" => {
+                let (bytes, n) = files::glb_file(&bodies, &self.cache).ok_or(NOTHING)?;
+                (bytes, format!("Exported {n} bodies to {}", path.display()))
+            }
+            "3mf" => {
+                let objects = files::export_objects(&bodies, &self.cache);
+                if objects.is_empty() {
+                    return Err(NOTHING.into());
+                }
+                let done = format!("Exported {} bodies to {}", objects.len(), path.display());
+                (nurbix_mesh::threemf::write_3mf(&objects), done)
+            }
+            "nbx" => (
+                crate::doc::save_project(&bodies, &crate::doc::Settings::default()).into_bytes(),
+                format!("Saved {} bodies to {}", bodies.len(), path.display()),
+            ),
+            _ => {
+                return Err(format!(
+                    "cannot write '.{ext}' (step, iges, stl, obj, 3mf, glb, nbx)"
+                ))
+            }
+        };
+        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(text(done))
+    }
+
+    fn render(&self, args: &Value) -> Result<Value, String> {
+        use nurbix_mesh::render;
+        let bodies = self.chosen(args)?;
+        let dim = |key: &str, default: u64| {
+            args.get(key)
+                .and_then(Value::as_u64)
+                .unwrap_or(default)
+                .clamp(16, 1600) as usize
+        };
+        let (w, h) = (dim("width", 640), dim("height", 480));
+        let meshes = files::display_meshes(&bodies, &self.cache);
+        if meshes.is_empty() {
+            return Err("nothing to show".into());
+        }
+        let view = files::overview(&meshes, w, h);
+        let objects: Vec<render::Object> = meshes
+            .iter()
+            .map(|(_, m, c)| {
+                let mut mesh = m.clone();
+                if mesh.normals.len() != mesh.vertices.len() {
+                    mesh.normals.clear();
+                }
+                render::Object {
+                    mesh,
+                    material: render::Material {
+                        color: c.map(|c| (c as f64).max(0.0).powf(2.2)),
+                        metallic: 0.0,
+                        roughness: 0.5,
+                    },
+                }
+            })
+            .collect();
+        let settings = render::Settings {
+            samples: 6,
+            ..Default::default()
+        };
+        let png = render::png(&render::render(&objects, &view, &settings));
+        let names: Vec<&str> = meshes.iter().map(|(n, _, _)| n.as_str()).collect();
+        Ok(json!({"content": [
+            {"type": "image", "data": base64(&png), "mimeType": "image/png"},
+            {"type": "text", "text": format!("{} from the front right, above: {}", if names.len() == 1 { "1 body" } else { "bodies" }, names.join(", "))}
+        ]}))
+    }
+}
+
+/// Standard base64 with padding.
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for k in 0..4 {
+            if k <= chunk.len() {
+                out.push(T[((n >> (18 - 6 * k)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(s: &mut Session, id: u64, method: &str, params: Value) -> Value {
+        let line =
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        serde_json::from_str(&s.handle(&line).expect("a reply")).unwrap()
+    }
+
+    fn tool(s: &mut Session, name: &str, args: Value) -> (String, bool) {
+        let r = call(s, 9, "tools/call", json!({"name": name, "arguments": args}));
+        let res = &r["result"];
+        let text = res["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (text, res["isError"].as_bool().unwrap_or(false))
+    }
+
+    #[test]
+    fn a_client_is_greeted_and_told_the_tools() {
+        let mut s = Session::default();
+        let r = call(
+            &mut s,
+            1,
+            "initialize",
+            json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
+        );
+        assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(r["result"]["serverInfo"]["name"], "nurbix");
+        // a notification gets no reply
+        assert!(s
+            .handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string())
+            .is_none());
+        let r = call(&mut s, 2, "tools/list", json!({}));
+        let names: Vec<&str> = r["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for n in [
+            "open", "create", "boolean", "fillet", "shell", "measure", "export", "render",
+        ] {
+            assert!(names.contains(&n), "{n}");
+        }
+        assert_eq!(
+            call(&mut s, 3, "nothing", json!({}))["error"]["code"],
+            -32601
+        );
+        let bad: Value = serde_json::from_str(&s.handle("{not json").unwrap()).unwrap();
+        assert_eq!(bad["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn a_drilled_rounded_plate_is_modelled_measured_written_and_seen() {
+        let mut s = Session::default();
+        let (t, e) = tool(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [40, 30, 10], "name": "plate"}),
+        );
+        assert!(!e && t.starts_with("plate: 6 faces"), "{t}");
+        tool(
+            &mut s,
+            "create",
+            json!({"shape": "cylinder", "size": [5, 30], "at": [20, 15, -10], "name": "drill"}),
+        );
+        let (t, e) = tool(
+            &mut s,
+            "boolean",
+            json!({"a": "plate", "b": "drill", "op": "subtract"}),
+        );
+        assert!(!e, "{t}");
+        let (list, _) = tool(&mut s, "list", json!({}));
+        assert!(list.contains("plate") && !list.contains("drill"), "{list}");
+        // the four vertical edges, 10 long
+        let (edges, _) = tool(&mut s, "edges", json!({"body": "plate"}));
+        let edges: Vec<Value> = serde_json::from_str(&edges).unwrap();
+        let upright: Vec<u64> = edges
+            .iter()
+            .filter(|e| e["kind"] == "line" && (e["length"].as_f64().unwrap() - 10.0).abs() < 1e-6)
+            .map(|e| e["index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(upright.len(), 4);
+        let (t, e) = tool(
+            &mut s,
+            "fillet",
+            json!({"body": "plate", "radius": 3, "edges": upright}),
+        );
+        assert!(!e, "{t}");
+        let (m, _) = tool(&mut s, "measure", json!({"body": "plate"}));
+        let m: Value = serde_json::from_str(&m).unwrap();
+        let want = 40.0 * 30.0 * 10.0
+            - std::f64::consts::PI * 25.0 * 10.0
+            - 4.0 * (9.0 - std::f64::consts::PI * 9.0 / 4.0) * 10.0;
+        assert!(
+            (m["volume"].as_f64().unwrap() - want).abs() / want < 2e-3,
+            "{m}"
+        );
+        assert_eq!(m["closed"], true);
+        // a STEP file of it reads back as one solid
+        let dir = std::env::temp_dir().join(format!("nurbix-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plate.step");
+        let (t, e) = tool(&mut s, "export", json!({"path": path.to_string_lossy()}));
+        assert!(!e, "{t}");
+        let mut again = Session::default();
+        let (t, e) = tool(&mut again, "open", json!({"path": path.to_string_lossy()}));
+        assert!(!e && t.starts_with("1 bodies read"), "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
+        // a picture comes back as a PNG
+        let r = call(
+            &mut s,
+            5,
+            "tools/call",
+            json!({"name": "render", "arguments": {"width": 64, "height": 48}}),
+        );
+        let img = &r["result"]["content"][0];
+        assert_eq!(img["mimeType"], "image/png");
+        assert!(img["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+        // mistakes come back as tool errors, not protocol errors
+        let (t, e) = tool(
+            &mut s,
+            "fillet",
+            json!({"body": "plate", "radius": 1, "edges": [999]}),
+        );
+        assert!(e && t.contains("no edge 999"), "{t}");
+        let (t, e) = tool(&mut s, "measure", json!({"body": "nope"}));
+        assert!(e && t.contains("no body 'nope'"), "{t}");
+    }
+
+    /// The volume `measure` reports for `body`.
+    fn volume(s: &mut Session, body: &str) -> f64 {
+        let (t, e) = tool(s, "measure", json!({"body": body}));
+        assert!(!e, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap_or_else(|_| panic!("{t}"));
+        v["volume"].as_f64().unwrap_or_else(|| panic!("{t}"))
+    }
+
+    #[test]
+    fn profiles_are_extruded_and_turned_drilled_copied_checked_and_undone() {
+        let mut s = Session::default();
+        let pi = std::f64::consts::PI;
+        // a 40 x 20 plate with a round hole of r 5, 10 thick, on the front plane
+        let (t, e) = tool(
+            &mut s,
+            "extrude",
+            json!({"profile": {"rectangle": [40, 20], "holes": [{"circle": 5, "center": [20, 10]}]},
+                   "depth": 10, "plane": "xz", "name": "plate"}),
+        );
+        assert!(!e, "{t}");
+        let want = 40.0 * 20.0 * 10.0 - pi * 25.0 * 10.0;
+        assert!((volume(&mut s, "plate") - want).abs() < 2e-3 * want, "{t}");
+        // the front plane stands up: the plate's height runs up Z and it is raised along -Y
+        assert!(t.contains("[0.0, -10.0, 0.0] to [40.0, 0.0, 20.0]"), "{t}");
+        // a ring turned from a 2 x 4 rectangle 10 from the axis
+        let (t, e) = tool(
+            &mut s,
+            "revolve",
+            json!({"profile": {"rectangle": [2, 4], "center": [11, 2]}, "axis": "y", "name": "ring"}),
+        );
+        assert!(!e, "{t}");
+        let want = pi * (12.0f64.powi(2) - 10.0f64.powi(2)) * 4.0;
+        assert!((volume(&mut s, "ring") - want).abs() < 5e-3 * want, "{t}");
+        // a box drilled 6 across, 5 deep, from its top
+        tool(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [20, 20, 10], "name": "block"}),
+        );
+        let (t, e) = tool(
+            &mut s,
+            "hole",
+            json!({"body": "block", "at": [10, 10, 10], "diameter": 6, "depth": 5}),
+        );
+        assert!(!e, "{t}");
+        let want = 4000.0 - pi * 9.0 * 5.0;
+        assert!((volume(&mut s, "block") - want).abs() < 2e-3 * want, "{t}");
+        let (t, e) = tool(
+            &mut s,
+            "hole",
+            json!({"body": "block", "at": [50, 50, 10], "diameter": 6}),
+        );
+        assert!(e && t.contains("misses"), "{t}");
+        // four copies of a pin round Z, then nothing overlaps; a copy laid on one does
+        tool(
+            &mut s,
+            "create",
+            json!({"shape": "cylinder", "size": [1, 3], "at": [30, 0, 0], "name": "pin"}),
+        );
+        let (t, e) = tool(
+            &mut s,
+            "pattern",
+            json!({"body": "pin", "count": 4, "axis": [0, 0, 1]}),
+        );
+        assert!(!e && t.starts_with("3 copies"), "{t}");
+        assert_eq!(s.bodies.len(), 7);
+        let (t, _) = tool(
+            &mut s,
+            "copy",
+            json!({"body": "block", "name": "twin", "translate": [5, 0, 0]}),
+        );
+        assert!(t.starts_with("twin"), "{t}");
+        let (t, e) = tool(&mut s, "interference", json!({}));
+        assert!(!e && t.contains("block and twin overlap"), "{t}");
+        // renamed, scaled, then undone step by step
+        let (t, e) = tool(&mut s, "rename", json!({"body": "twin", "to": "other"}));
+        assert!(!e, "{t}");
+        let (t, e) = tool(&mut s, "transform", json!({"body": "other", "scale": 2}));
+        assert!(!e, "{t}");
+        let w = 4000.0 - pi * 45.0;
+        assert!(
+            (volume(&mut s, "other") - 8.0 * w).abs() < 2e-3 * 8.0 * w,
+            "{t}"
+        );
+        tool(&mut s, "undo", json!({}));
+        assert!((volume(&mut s, "other") - w).abs() < 2e-3 * w);
+        tool(&mut s, "undo", json!({}));
+        assert!(s.index("twin").is_ok());
+        // reading changes nothing to undo
+        tool(&mut s, "list", json!({}));
+        tool(&mut s, "undo", json!({}));
+        assert!(s.index("twin").is_err());
+        // an exact mirror image: the same volume, on the other side
+        let (t, e) = tool(
+            &mut s,
+            "mirror",
+            json!({"body": "block", "normal": [1, 0, 0], "point": [30, 0, 0]}),
+        );
+        assert!(
+            !e && t.starts_with("block-mirror")
+                && t.contains("[40.0, 0.0, 0.0] to [60.0, 20.0, 10.0]"),
+            "{t}"
+        );
+        assert!((volume(&mut s, "block-mirror") - volume(&mut s, "block")).abs() < 1e-6);
+        // bad profiles are told how to be given
+        let (t, e) = tool(
+            &mut s,
+            "extrude",
+            json!({"profile": {"star": 5}, "depth": 1}),
+        );
+        assert!(e && t.contains("rectangle"), "{t}");
+        // every tool says what it does to the session
+        let r = call(&mut s, 4, "tools/list", json!({}));
+        for t in r["result"]["tools"].as_array().unwrap() {
+            assert!(
+                t["annotations"]["readOnlyHint"].is_boolean(),
+                "{}",
+                t["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn measuring_drawing_machining_and_mesh_tools_do_what_they_say() {
+        let mut s = Session::default();
+        let dir = std::env::temp_dir().join(format!("nurbix-mcp-more-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).display().to_string();
+        tool(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [40, 30, 10], "name": "block"}),
+        );
+        // a cut across the middle: 40 × 30, one loop round 140
+        let (t, e) = tool(
+            &mut s,
+            "section",
+            json!({"body": "block", "normal": [0, 0, 1]}),
+        );
+        assert!(!e, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert!((v["area"].as_f64().unwrap() - 1200.0).abs() < 1e-6, "{t}");
+        assert_eq!(v["loops"], 1);
+        assert!(
+            (v["perimeter"].as_f64().unwrap() - 140.0).abs() < 1e-6,
+            "{t}"
+        );
+        let (t, e) = tool(
+            &mut s,
+            "section",
+            json!({"body": "block", "normal": [0, 0, 1], "point": [0, 0, 50]}),
+        );
+        assert!(e && t.contains("misses"), "{t}");
+        // 12 000 mm3 of steel
+        let (t, _) = tool(
+            &mut s,
+            "mass",
+            json!({"body": "block", "material": "steel"}),
+        );
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert!((v["mass_g"].as_f64().unwrap() - 94.2).abs() < 1e-6, "{t}");
+        assert!(v["principal_moments_kg_mm2"].is_array(), "{t}");
+        // a drawing and roughing G-code are written; neither counts as a change to undo
+        let undo_before = s.undo.len();
+        let (t, e) = tool(&mut s, "drawing", json!({"path": file("block.svg")}));
+        assert!(!e, "{t}");
+        assert!(std::fs::read_to_string(file("block.svg"))
+            .unwrap()
+            .contains("<svg"));
+        let (t, e) = tool(
+            &mut s,
+            "cam",
+            json!({"operation": "rough", "path": file("rough.nc"), "controller": "grbl", "tool_diameter": 6}),
+        );
+        assert!(!e && t.contains("GRBL"), "{t}");
+        assert!(std::fs::read_to_string(file("rough.nc"))
+            .unwrap()
+            .contains("G1"));
+        assert_eq!(s.undo.len(), undo_before);
+        // a 3-axis finishing pass over the block
+        let (t, e) = tool(
+            &mut s,
+            "cam",
+            json!({"operation": "finish", "path": file("finish.nc"), "tool_diameter": 6, "stepover": 2}),
+        );
+        assert!(!e && t.starts_with("3-axis finishing"), "{t}");
+        // a drilled hole is found and drilled
+        tool(
+            &mut s,
+            "hole",
+            json!({"body": "block", "at": [20, 15, 10], "diameter": 6}),
+        );
+        let (t, e) = tool(
+            &mut s,
+            "cam",
+            json!({"operation": "drill", "path": file("drill.nc")}),
+        );
+        assert!(!e && t.starts_with("drilling: 1 holes"), "{t}");
+        // a hipped roof over 20 × 10 at 30°: (b² tan θ / 12)(3a − b)
+        let (t, e) = tool(
+            &mut s,
+            "roof",
+            json!({"profile": {"rectangle": [20, 10]}, "angle": 30, "name": "roof"}),
+        );
+        assert!(!e, "{t}");
+        let want = 100.0 * 30f64.to_radians().tan() / 12.0 * 50.0;
+        assert!((volume(&mut s, "roof") - want).abs() < 1e-3 * want, "{t}");
+        // a ball added to a box grows it by the radius on every side
+        tool(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [10, 10, 10], "name": "cube"}),
+        );
+        tool(
+            &mut s,
+            "create",
+            json!({"shape": "sphere", "size": [1], "name": "ball"}),
+        );
+        let (t, e) = tool(
+            &mut s,
+            "minkowski",
+            json!({"a": "cube", "b": "ball", "name": "grown"}),
+        );
+        assert!(
+            !e && t.contains("[-1.0, -1.0, -1.0] to [11.0, 11.0, 11.0]"),
+            "{t}"
+        );
+        // points 0.05 off the cube's top lie 0.05 from it
+        std::fs::write(file("scan.xyz"), "2 2 10.05\n5 5 10.05\n8 3 10.05\n").unwrap();
+        let (t, e) = tool(
+            &mut s,
+            "deviation",
+            json!({"body": "cube", "points": file("scan.xyz"), "tolerance": 0.1}),
+        );
+        assert!(!e, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert!(
+            (v["mean"].as_f64().unwrap() - 0.05).abs() < 1e-6 && v["within_tolerance"] == 3,
+            "{t}"
+        );
+        // a relief from a table of heights, and a mesh body repaired
+        std::fs::write(file("heights.csv"), "0,1,0\n1,2,1\n0,1,0\n").unwrap();
+        let (t, e) = tool(
+            &mut s,
+            "relief",
+            json!({"path": file("heights.csv"), "width": 30, "name": "relief"}),
+        );
+        assert!(!e && t.starts_with("relief"), "{t}");
+        let (t, e) = tool(&mut s, "repair", json!({"body": "relief"}));
+        assert!(!e && t.contains("closed and sound"), "{t}");
+        let (t, e) = tool(&mut s, "repair", json!({"body": "cube"}));
+        assert!(e && t.contains("not a mesh"), "{t}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn base64_is_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+}

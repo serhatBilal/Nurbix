@@ -1,0 +1,2598 @@
+//! Rolling-ball cutter for edges between free-form faces (any surface kind, any edge curve).
+//!
+//! Along the edge the ball centre is found on the true surfaces by Newton iteration; the
+//! cutter is a solid whose side faces are NURBS surfaces interpolated through the stations
+//! (legs, and one smooth fillet face on the ball), applied with the usual boolean.
+
+use super::{clip_half_space, diag_of, faces_of, third_face_normal, Cutter, FilletError};
+use crate::geom::{Curve, Frame, Surface};
+use crate::topo::{CoEdge, Edge, Face, Loop, Part};
+use nurbix_nurbs::fit::{interpolate_curve, interpolate_surface};
+use nurbix_nurbs::Vec3;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+fn arc_samples() -> usize {
+    8
+}
+
+fn unit(v: Vec3) -> Vec3 {
+    v * (1.0 / v.length())
+}
+
+/// Foot point of `p` on face `fi` and the outward unit normal there.
+pub(super) fn foot(part: &Part, fi: usize, p: Vec3, hint: &mut Option<(f64, f64)>) -> (Vec3, Vec3) {
+    let f = &part.faces[fi];
+    let (u, v) = f.surface.inverse(p, *hint);
+    *hint = Some((u, v));
+    let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+    (f.surface.point(u, v), n)
+}
+
+/// `n` points of the edge at equal arc length, with unit tangents.
+pub(super) fn stations(edge: &Edge, n: usize, diag: f64) -> Vec<(Vec3, Vec3)> {
+    let poly = edge.polyline(diag * 5e-4);
+    let mut cum = vec![0.0];
+    for w in poly.windows(2) {
+        cum.push(cum.last().copied().unwrap_or(0.0) + (w[1] - w[0]).length());
+    }
+    let total = cum.last().copied().unwrap_or(0.0);
+    let at = |s: f64| {
+        let k = cum.partition_point(|&c| c < s).clamp(1, poly.len() - 1);
+        let t = ((s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-300)).clamp(0.0, 1.0);
+        poly[k - 1] + (poly[k] - poly[k - 1]) * t
+    };
+    let pts: Vec<Vec3> = (0..n)
+        .map(|i| at(total * i as f64 / (n - 1) as f64))
+        .collect();
+    (0..n)
+        .map(|i| {
+            // the end tangents come from the fine polyline (the coarse chord is off by half a step)
+            let m = poly.len();
+            let exact = |p: Vec3, chord: Vec3| {
+                let t = unit(edge.curve.tangent(edge.curve.inverse(p)));
+                if t.dot(chord) < 0.0 {
+                    t * -1.0
+                } else {
+                    t
+                }
+            };
+            if i == 0 {
+                (pts[0], exact(poly[0], poly[1] - poly[0]))
+            } else if i == n - 1 {
+                (pts[i], exact(poly[m - 1], poly[m - 1] - poly[m - 2]))
+            } else {
+                (pts[i], unit(pts[i + 1] - pts[i - 1]))
+            }
+        })
+        .collect()
+}
+
+/// One station's outline: five segments (point lists), the fillet arc being the third.
+type Outline = Vec<Vec<Vec3>>;
+
+#[allow(clippy::too_many_arguments)]
+fn outline_at(
+    part: &Part,
+    faces: [usize; 2],
+    e: Vec3,
+    t: Vec3,
+    fw: [bool; 2],
+    size: f64,
+    pm: f64,
+    hints: &mut [Option<(f64, f64)>; 2],
+) -> Result<(Outline, bool), FilletError> {
+    // (a ball of no size has no arc: its directions would be nothing)
+    if size.is_nan() || size <= 0.0 {
+        return Err(FilletError::BadSize);
+    }
+    let (_, n1) = foot(part, faces[0], e, &mut hints[0]);
+    let (_, n2) = foot(part, faces[1], e, &mut hints[1]);
+    let (e1, e2) = (
+        if fw[0] { t } else { t * -1.0 },
+        if fw[1] { t } else { t * -1.0 },
+    );
+    let convex = n1.cross(n2).dot(e1) > 0.0;
+    let (u1, u2) = (unit(n1.cross(e1)), unit(n2.cross(e2)));
+    let phi = u1.dot(u2).clamp(-1.0, 1.0).acos();
+    if !(0.02..=std::f64::consts::PI - 0.02).contains(&phi) {
+        return Err(FilletError::Degenerate);
+    }
+    // first guess: the ball tangent to the two tangent planes at the edge point
+    let bis = unit(u1 + u2);
+    let mut c = e + bis * (size / (phi / 2.0).sin());
+    // the ball may sink a little into both faces so the cutter crosses them at a small angle
+    // instead of touching tangentially; tried 0.3 % – 3 % on a curved rim, which moved the
+    // boolean's failure around rather than removing it, so it stays exact (tangent) for now
+    let delta = 0.0 * size;
+    let depth = size - delta;
+    let target = if convex { -depth } else { depth };
+    for _ in 0..30 {
+        let mut rows: Vec<(f64, Vec3)> = Vec::with_capacity(3);
+        for k in 0..2 {
+            let (q, n) = foot(part, faces[k], c, &mut hints[k]);
+            rows.push((target - (c - q).dot(n), n));
+        }
+        rows.push((-(c - e).dot(t), t));
+        let m = [
+            [
+                rows[0].1.dot(rows[0].1),
+                rows[0].1.dot(rows[1].1),
+                rows[0].1.dot(rows[2].1),
+            ],
+            [
+                rows[1].1.dot(rows[0].1),
+                rows[1].1.dot(rows[1].1),
+                rows[1].1.dot(rows[2].1),
+            ],
+            [
+                rows[2].1.dot(rows[0].1),
+                rows[2].1.dot(rows[1].1),
+                rows[2].1.dot(rows[2].1),
+            ],
+        ];
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if det.abs() < 1e-12 {
+            return Err(FilletError::Degenerate);
+        }
+        let r = [rows[0].0, rows[1].0, rows[2].0];
+        let solve = |col: usize| {
+            let mut a = m;
+            for i in 0..3 {
+                a[i][col] = r[i];
+            }
+            (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+                - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+                / det
+        };
+        let y = [solve(0), solve(1), solve(2)];
+        let step = rows
+            .iter()
+            .zip(y)
+            .fold(Vec3::ZERO, |a, ((_, g), yy)| a + *g * yy);
+        c += step;
+        if step.length() < 1e-10 * size {
+            break;
+        }
+    }
+    let (f1p, f1n) = foot(part, faces[0], c, &mut hints[0]);
+    let (f2p, f2n) = foot(part, faces[1], c, &mut hints[1]);
+    // piecewise-smooth fitted faces (twisted sweeps) leave a little residual. The distance is
+    // measured along the face's normal at the foot, as it was solved for: at an end of the
+    // edge the ball can reach past where a B-spline face ends, its foot then held at the
+    // face's border and the face taken on by its tangent plane there
+    if ((c - f1p).dot(f1n).abs() - depth).abs() > 5e-3 * size
+        || ((c - f2p).dot(f2n).abs() - depth).abs() > 5e-3 * size
+    {
+        return Err(FilletError::Degenerate);
+    }
+    // where the ball's surface crosses each face, on the edge side of the closest point
+    let reach = (size * size - depth * depth).sqrt();
+    let (p1, m1) = foot(part, faces[0], f1p - u1 * reach, &mut hints[0]);
+    let (p2, m2) = foot(part, faces[1], f2p - u2 * reach, &mut hints[1]);
+    // legs pushed off the faces (away from the material when removing, into it when adding)
+    let sgn = if convex { 1.0 } else { -1.0 };
+    let (off1, off2) = (m1 * (sgn * pm), m2 * (sgn * pm));
+    let ex = u1;
+    let ey = unit(t.cross(u1));
+    let l2 = |v: Vec3| [v.dot(ex), v.dot(ey)];
+    let (a1, a2) = (l2(u1), l2(u2));
+    let rhs = l2(off2 - off1);
+    let det = -a1[0] * a2[1] + a2[0] * a1[1];
+    if det.abs() < 1e-9 {
+        return Err(FilletError::Degenerate);
+    }
+    let a = (rhs[0] * -a2[1] + a2[0] * rhs[1]) / det;
+    let corner = e + off1 + u1 * a;
+    let (b1, b2) = (p1 + off1, p2 + off2);
+    // the arc between the feet on the ball (great circle)
+    let (d1, d2) = (unit(p1 - c), unit(p2 - c));
+    let w = d1.dot(d2).clamp(-1.0, 1.0).acos();
+    if w < 1e-6 {
+        return Err(FilletError::Degenerate);
+    }
+    let arc: Vec<Vec3> = (0..arc_samples() + 2)
+        .map(|i| {
+            let s = i as f64 / (arc_samples() + 1) as f64;
+            let dir = (d1 * ((1.0 - s) * w).sin() + d2 * (s * w).sin()) * (1.0 / w.sin());
+            c + dir * size
+        })
+        .collect();
+    let mut arc = arc;
+    let last = arc.len() - 1;
+    arc[0] = p1;
+    arc[last] = p2;
+    Ok((
+        vec![
+            vec![corner, b1],
+            vec![b1, p1],
+            arc,
+            vec![p2, b2],
+            vec![b2, corner],
+        ],
+        convex,
+    ))
+}
+
+fn co(e: &Arc<Edge>, forward: bool) -> CoEdge {
+    CoEdge {
+        edge: e.clone(),
+        forward,
+    }
+}
+
+/// The overhanging end section of a cutter: the outline at the end station `from` slid along the
+/// tangent `t` and flattened into the plane perpendicular to it, `by` from the station — with
+/// `lift`, `by` past the farthest of its points. Feet on a curved face lie off the plane of
+/// their section: one near the plane `by` out, or past it, falls back onto the station's own
+/// point, the cutter running nowhere there.
+pub(super) fn end_section(o: &Outline, from: Vec3, t: Vec3, by: f64, lift: bool) -> Outline {
+    let dir = by.signum();
+    let past = o
+        .iter()
+        .flatten()
+        .map(|&p| (p - from).dot(t) * dir)
+        .fold(0.0, f64::max);
+    let by = if lift { by + dir * past } else { by };
+    o.iter()
+        .map(|s| {
+            s.iter()
+                .map(|&p| {
+                    let q = p + t * by;
+                    let plane_o = from + t * by;
+                    q - t * (q - plane_o).dot(t)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Cutter for rounding `edge` with a ball of radius `size` rolling between its two faces.
+pub(super) fn free_cutter(
+    part: &Part,
+    edge: &Arc<Edge>,
+    size: f64,
+    leg_factor: f64,
+) -> Result<Cutter, FilletError> {
+    let uses = faces_of(part, edge);
+    let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
+        return Err(FilletError::NotBetweenPlanes);
+    };
+    if f1 == f2 {
+        return Err(FilletError::NotBetweenPlanes);
+    }
+    // a closed rim gets a ring-shaped cutter (no end caps, the first section closes the last)
+    let closed = (edge.end - edge.start).length() < 1e-9;
+    let diag = diag_of(part);
+    let len = if closed {
+        edge.polyline(diag * 5e-4)
+            .windows(2)
+            .map(|w| (w[1] - w[0]).length())
+            .sum()
+    } else {
+        (edge.end - edge.start).length().max(1e-9)
+    };
+    let n = ((len / size * 3.0) as usize).clamp(12, 60);
+    let st = stations(edge, n, diag);
+    let pm = 0.1 * leg_factor * size;
+    let margin = 0.1 * leg_factor * size;
+    let mut hints = [None, None];
+    let mut outlines: Vec<Outline> = Vec::with_capacity(n + 2);
+    let mut convex = true;
+    for (i, &(e, t)) in st.iter().enumerate() {
+        let (o, cx) = outline_at(part, [*f1, *f2], e, t, [*fw1, *fw2], size, pm, &mut hints)?;
+        if i == 0 {
+            convex = cx;
+        } else if cx != convex {
+            return Err(FilletError::Degenerate);
+        }
+        outlines.push(o);
+    }
+    let (e0, t0) = st[0];
+    let (e1, t1) = st[n - 1];
+    let build = |lift: bool| -> Result<Cutter, FilletError> {
+        let mut outlines = outlines.clone();
+        if closed {
+            let first = outlines[0].clone();
+            *outlines.last_mut().expect("outlines") = first;
+        } else {
+            let first = end_section(&outlines[0], e0, t0, -margin, lift);
+            let last = end_section(&outlines[n - 1], e1, t1, margin, lift);
+            outlines.insert(0, first);
+            outlines.push(last);
+        }
+        let ns = outlines.len();
+        // orientation: make the outline run counter-clockwise about the tangent
+        let tm = st[n / 2].1;
+        let mid = &outlines[ns / 2];
+        let ring: Vec<Vec3> = mid.iter().map(|s| s[0]).collect();
+        let area: f64 = (0..ring.len())
+            .map(|i| ring[i].cross(ring[(i + 1) % ring.len()]).dot(tm))
+            .sum();
+        if area < 0.0 {
+            for o in &mut outlines {
+                o.reverse();
+                for s in o.iter_mut() {
+                    s.reverse();
+                }
+            }
+        }
+        let nseg = 5;
+        let cap_edges = |o: &Outline| -> Vec<Arc<Edge>> {
+            o.iter()
+                .map(|s| {
+                    let (a, b) = (s[0], s[s.len() - 1]);
+                    let curve = if s.len() == 2 {
+                        Curve::Line { o: a, dir: b - a }
+                    } else {
+                        Curve::Polyline(Arc::new(s.clone()))
+                    };
+                    Arc::new(Edge::new(curve, a, b, true))
+                })
+                .collect()
+        };
+        // The sections are cut into spans, each a strip of NURBS bands between two outline
+        // sections. A rim that closes on itself is split in two so that no periodic surface (with
+        // its seam) is needed: both spans share the first section and the middle one.
+        let spans: Vec<(usize, usize)> = if closed {
+            vec![(0, ns / 2), (ns / 2, ns - 1)]
+        } else {
+            vec![(0, ns - 1)]
+        };
+        let mut bounds: std::collections::HashMap<usize, Vec<Arc<Edge>>> = Default::default();
+        for &(a, b) in &spans {
+            for r in [a, b] {
+                let r = if closed && r == ns - 1 { 0 } else { r };
+                bounds.entry(r).or_insert_with(|| cap_edges(&outlines[r]));
+            }
+        }
+        let mut faces = Vec::new();
+        for &(a, b) in &spans {
+            let rows = &outlines[a..=b];
+            let (first, last) = (
+                &bounds[&a],
+                &bounds[&if closed && b == ns - 1 { 0 } else { b }],
+            );
+            let h = rows.len() / 2;
+            let tm = unit(rows[h + 1][0][0] - rows[h - 1][0][0]);
+            // rungs along the sections at each outline vertex
+            let mut rungs: Vec<Arc<Edge>> = Vec::new();
+            for m in 0..nseg {
+                let pts: Vec<Vec3> = rows.iter().map(|o| o[m][0]).collect();
+                let curve = interpolate_curve(&pts, 3).map_err(|_| FilletError::Degenerate)?;
+                rungs.push(Arc::new(Edge::new(
+                    Curve::Nurbs(Arc::new(curve)),
+                    pts[0],
+                    pts[pts.len() - 1],
+                    true,
+                )));
+            }
+            for k in 0..nseg {
+                let nv = rows[0][k].len();
+                let grid: Vec<Vec3> = rows.iter().flat_map(|o| o[k].iter().copied()).collect();
+                let surf = interpolate_surface(&grid, rows.len(), nv, 3, nv.min(4) - 1)
+                    .map_err(|_| FilletError::Degenerate)?;
+                let surface = Surface::nurbs(surf);
+                let mo = &rows[rows.len() / 2][k];
+                let (pa, pb) = (mo[0], mo[mo.len() - 1]);
+                let probe = mo[mo.len() / 2];
+                let (u, v) = surface.inverse(probe, None);
+                let outward = (pb - pa).cross(tm);
+                let same_sense = surface.normal(u, v).dot(outward) > 0.0;
+                faces.push(Face {
+                    surface,
+                    same_sense,
+                    loops: vec![Loop {
+                        coedges: vec![
+                            co(&first[k], true),
+                            co(&rungs[(k + 1) % nseg], true),
+                            co(&last[k], false),
+                            co(&rungs[k], false),
+                        ],
+                    }],
+                });
+            }
+        }
+        if !closed {
+            let (cap0, cap1) = (&bounds[&0], &bounds[&(ns - 1)]);
+            for (edges, o, t, sign) in [
+                (cap0, &outlines[0], t0, -1.0),
+                (cap1, &outlines[ns - 1], t1, 1.0),
+            ] {
+                let org = o[0][0];
+                let x = unit(o[1][0] - o[0][0]);
+                let x = unit(x - t * x.dot(t));
+                let coedges = if sign > 0.0 {
+                    edges.iter().map(|e| co(e, true)).collect()
+                } else {
+                    edges.iter().rev().map(|e| co(e, false)).collect()
+                };
+                faces.push(Face {
+                    surface: Surface::Plane(Frame::new(org, t * sign, x)),
+                    same_sense: true,
+                    loops: vec![Loop { coedges }],
+                });
+            }
+        }
+        let mut cutter = Part {
+            name: "fillet cutter".into(),
+            faces,
+            ..Default::default()
+        };
+        if convex && !closed {
+            for (v, outward, d) in [(edge.start, t0 * -1.0, t0), (edge.end, t1, t1)] {
+                if let Some(n3) = third_face_normal(part, v, [*f1, *f2]) {
+                    if n3.dot(d).abs() < 1.0 - 1e-3 && n3.dot(outward) > 1e-6 {
+                        cutter = clip_half_space(&cutter, v, n3, margin, diag)?;
+                    }
+                }
+            }
+        }
+        Ok(Cutter {
+            part: cutter,
+            add: !convex,
+        })
+    };
+    let cutter = build(false)?;
+    // an end section that falls back onto its station (a foot on a curved face lying past the
+    // plane of the overhang) pinches a corner of the round face to a point: it meshes into tens
+    // of thousands of triangles, and the cut shatters (FTC-06: 200 s). Then its ends are
+    // flattened past every point of their stations — only then, as cuts that work are sensitive
+    // to the overhang
+    let near = |o: &Outline, from: Vec3, t: Vec3, by: f64| {
+        o.iter()
+            .flatten()
+            .any(|&p| (p - from).dot(t) * by.signum() > 0.75 * by.abs())
+    };
+    let pinched = !closed
+        && (near(&outlines[0], e0, t0, -margin) || near(&outlines[n - 1], e1, t1, margin))
+        && {
+            let params = crate::tess::TessParams {
+                deflection: diag * 4e-4,
+                max_angle: 0.15,
+                refine: false,
+            };
+            crate::tess::tessellate_part(&cutter.part, &params)
+                .0
+                .triangles
+                .len()
+                > 20_000
+        };
+    if pinched {
+        build(true)
+    } else {
+        Ok(cutter)
+    }
+}
+
+/// Round a rim that closes on itself (an elliptical or free-form hole, say) by editing the
+/// B-Rep: both faces are trimmed to the ball's contact curves and the rolling-ball surface,
+/// as two NURBS strips, takes the place of the edge. Nothing is intersected, so the contact
+/// stays tangent. `None` when the edge is not such a rim or the result is not a closed solid.
+pub(super) fn closed_rim_fillet(part: &Part, edge_index: usize, size: f64) -> Option<Part> {
+    let edges = part.edges();
+    let edge = edges.get(edge_index)?;
+    if (edge.end - edge.start).length() > 1e-9 || matches!(edge.curve, Curve::Line { .. }) {
+        return None;
+    }
+    let uses = faces_of(part, edge);
+    let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
+        return None;
+    };
+    if f1 == f2 {
+        return None;
+    }
+    // each face must see the rim as a loop of its own (nothing else on that loop)
+    for &fi in [f1, f2] {
+        let alone = part.faces[fi]
+            .loops
+            .iter()
+            .any(|l| l.coedges.len() == 1 && Arc::ptr_eq(&l.coedges[0].edge, edge));
+        if !alone {
+            return None;
+        }
+    }
+    let diag = diag_of(part);
+    let len: f64 = edge
+        .polyline(diag * 5e-4)
+        .windows(2)
+        .map(|w| (w[1] - w[0]).length())
+        .sum();
+    let n = ((len / size * 2.0) as usize).clamp(24, 96) & !1;
+    let st = stations(edge, n + 1, diag);
+    let mut hints = [None, None];
+    let mut rows: Vec<Vec<Vec3>> = Vec::with_capacity(n + 1);
+    let mut convex = true;
+    for (i, &(e, t)) in st.iter().take(n).enumerate() {
+        let (o, cx) =
+            outline_at(part, [*f1, *f2], e, t, [*fw1, *fw2], size, 0.0, &mut hints).ok()?;
+        if i == 0 {
+            convex = cx;
+        } else if cx != convex {
+            return None;
+        }
+        rows.push(o[2].clone());
+    }
+    rows.push(rows[0].clone());
+    let h = n / 2;
+    let line = |pts: Vec<Vec3>| {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        Arc::new(Edge::new(Curve::Polyline(Arc::new(pts)), a, b, true))
+    };
+    let pick = |k: usize, r: std::ops::RangeInclusive<usize>| -> Vec<Vec3> {
+        r.map(|i| {
+            if k == 0 {
+                rows[i][0]
+            } else {
+                rows[i][rows[i].len() - 1]
+            }
+        })
+        .collect()
+    };
+    // contact curves of each face in two halves, and the two junction arcs
+    let c1 = [line(pick(0, 0..=h)), line(pick(0, h..=n))];
+    let c2 = [line(pick(1, 0..=h)), line(pick(1, h..=n))];
+    let j = [line(rows[0].clone()), line(rows[h].clone())];
+    let outward = {
+        let mut hint = None;
+        let (_, a) = foot(part, *f1, st[0].0, &mut hint);
+        let mut hint = None;
+        let (_, b) = foot(part, *f2, st[0].0, &mut hint);
+        unit(a + b)
+    };
+    let mut out = part.clone();
+    // trim the two faces to their contact curves
+    for (fi, fw, c) in [(*f1, *fw1, &c1), (*f2, *fw2, &c2)] {
+        let new: Vec<CoEdge> = if fw {
+            vec![co(&c[0], true), co(&c[1], true)]
+        } else {
+            vec![co(&c[1], false), co(&c[0], false)]
+        };
+        for l in &mut out.faces[fi].loops {
+            if l.coedges.len() == 1 && Arc::ptr_eq(&l.coedges[0].edge, edge) {
+                l.coedges = new.clone();
+            }
+        }
+    }
+    // the two strips of the ball surface
+    for (a, b, first, last) in [(0, h, &j[0], &j[1]), (h, n, &j[1], &j[0])] {
+        let slab = &rows[a..=b];
+        let nv = slab[0].len();
+        let grid: Vec<Vec3> = slab.iter().flat_map(|r| r.iter().copied()).collect();
+        let surf = interpolate_surface(&grid, slab.len(), nv, 3, nv.min(4) - 1).ok()?;
+        let surface = Surface::nurbs(surf);
+        let mid = &slab[slab.len() / 2];
+        let (u, v) = surface.inverse(mid[mid.len() / 2], None);
+        let same_sense = surface.normal(u, v).dot(outward) > 0.0;
+        let k = usize::from(a != 0);
+        out.faces.push(Face {
+            surface,
+            same_sense,
+            loops: vec![Loop {
+                coedges: vec![
+                    co(first, true),
+                    co(&c2[k], true),
+                    co(last, false),
+                    co(&c1[k], false),
+                ],
+            }],
+        });
+    }
+    Some(out)
+}
+
+/// Edges of the part with an end at `v`.
+fn edges_at(part: &Part, v: Vec3, tol: f64) -> Vec<Arc<Edge>> {
+    let mut out: Vec<Arc<Edge>> = Vec::new();
+    for f in &part.faces {
+        for l in &f.loops {
+            for ce in &l.coedges {
+                let e = &ce.edge;
+                if ((e.start - v).length() < tol || (e.end - v).length() < tol)
+                    && !out.iter().any(|o| Arc::ptr_eq(o, e))
+                {
+                    out.push(e.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The direction in which `e` leaves its end `v`.
+fn leaving(e: &Edge, v: Vec3, tol: f64) -> Vec3 {
+    let (t0, t1) = e.end_tangents();
+    unit(if (e.start - v).length() < tol {
+        t0
+    } else {
+        t1 * -1.0
+    })
+}
+
+/// How far `p` is from the nearest of `rims`.
+fn room(p: Vec3, rims: &[Arc<Edge>]) -> f64 {
+    rims.iter()
+        .map(|e| {
+            let (a, b) = e.range();
+            let (lo, hi) = (a.min(b), a.max(b));
+            let mut t = e.curve.inverse(p);
+            if let Some(period) = e.curve.period() {
+                t = lo + (t - lo).rem_euclid(period);
+            }
+            let ends = (e.start - p).length().min((e.end - p).length());
+            if (lo..=hi).contains(&t) {
+                ends.min((e.curve.point(t) - p).length())
+            } else {
+                ends
+            }
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+/// Whether a ball of `size` rolled along the edge touches both its faces inside them (or on a
+/// neighbour that continues one smoothly) at most of a few stations clear of the ends. A ball
+/// far too big for a face reaches past its other edges all along, and a cutter built from the
+/// two faces carves whatever lies beyond: NIST FTC-09 (a plate 0.12 thick) lost 5–9 % of its
+/// volume to 'fillets' of 1 on its rims. A round running off its face only here and there (the
+/// rim of a hole in a hexagonal plate, past the flats) is left to the cutter. Stations where
+/// the ball cannot be placed do not count.
+pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64) -> bool {
+    let edges = part.edges();
+    let Some(edge) = edges.get(edge_index) else {
+        return true;
+    };
+    let uses = faces_of(part, edge);
+    let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
+        return true;
+    };
+    if f1 == f2 || size.is_nan() || size <= 0.0 {
+        return true;
+    }
+    let diag = diag_of(part);
+    let st = stations(edge, 9, diag);
+    let mut hints = [None, None];
+    let mut outlines: HashMap<usize, Option<Vec<Vec<[f64; 2]>>>> = HashMap::new();
+    let (mut placed, mut off) = (0, [0, 0]);
+    for &(e, t) in &st[1..st.len() - 1] {
+        let Ok((o, _)) = outline_at(part, [*f1, *f2], e, t, [*fw1, *fw2], size, 0.0, &mut hints)
+        else {
+            continue;
+        };
+        placed += 1;
+        let arc = &o[2];
+        for (k, (f, q)) in [(*f1, arc[0]), (*f2, arc[arc.len() - 1])]
+            .into_iter()
+            .enumerate()
+        {
+            if !touches_inside(part, f, q, size, diag, &mut outlines) {
+                off[k] += 1;
+            }
+        }
+    }
+    off.iter().all(|&n| 2 * n <= placed)
+}
+
+/// Whether `q`, where a ball touches the surface of face `fi`, lies on the face (within a hair
+/// of its boundary: a round as wide as its face), or past one of its edges on a neighbour that
+/// continues it smoothly there. `outlines` keeps the faces' boundaries laid out.
+fn touches_inside(
+    part: &Part,
+    fi: usize,
+    q: Vec3,
+    size: f64,
+    diag: f64,
+    outlines: &mut HashMap<usize, Option<Vec<Vec<[f64; 2]>>>>,
+) -> bool {
+    let mut on = |gi: usize| {
+        let g = &part.faces[gi];
+        outlines
+            .entry(gi)
+            .or_insert_with(|| crate::tess::face_outline(g, diag * 5e-4))
+            .as_ref()
+            .is_none_or(|o| crate::tess::outline_contains(g, o, q))
+    };
+    if on(fi) {
+        return true;
+    }
+    let face = &part.faces[fi];
+    let rims: Vec<Arc<Edge>> = face
+        .loops
+        .iter()
+        .flat_map(|l| l.coedges.iter().map(|c| c.edge.clone()))
+        .collect();
+    let near = 1e-3 * size;
+    if room(q, &rims) < near {
+        return true;
+    }
+    let (_, n) = foot(part, fi, q, &mut None);
+    let smooth = 2f64.to_radians().cos();
+    (0..part.faces.len()).any(|gi| {
+        gi != fi && rims.iter().any(|e| face_has(part, gi, e)) && {
+            let (p, m) = foot(part, gi, q, &mut None);
+            (p - q).length() < near && m.dot(n) > smooth && on(gi)
+        }
+    })
+}
+
+fn face_has(part: &Part, fi: usize, e: &Arc<Edge>) -> bool {
+    part.faces[fi]
+        .loops
+        .iter()
+        .any(|l| l.coedges.iter().any(|c| Arc::ptr_eq(&c.edge, e)))
+}
+
+/// One end of a fillet edge: the two neighbouring edges that run on into the faces, and the
+/// third face that closes the corner.
+struct FilletEnd {
+    e1: Arc<Edge>,
+    e2: Arc<Edge>,
+    third: usize,
+    /// Where two faces close the end, meeting in an edge from the vertex: that edge and the
+    /// face beside `e2` (`third` is then the one beside `e1`).
+    split: Option<(Arc<Edge>, usize)>,
+}
+
+fn fillet_end(
+    part: &Part,
+    edge: &Arc<Edge>,
+    v: Vec3,
+    f1: usize,
+    f2: usize,
+    tol: f64,
+) -> Option<FilletEnd> {
+    let inc = edges_at(part, v, tol);
+    if inc.len() != 3 {
+        return None;
+    }
+    let others: Vec<&Arc<Edge>> = inc.iter().filter(|e| !Arc::ptr_eq(e, edge)).collect();
+    let (a, b) = (others[0], others[1]);
+    let (e1, e2) = match (face_has(part, f1, a), face_has(part, f1, b)) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ => return None,
+    };
+    if !face_has(part, f2, e2) || face_has(part, f2, e1) {
+        return None;
+    }
+    let third = (0..part.faces.len())
+        .find(|&fi| fi != f1 && fi != f2 && face_has(part, fi, e1) && face_has(part, fi, e2))?;
+    Some(FilletEnd {
+        e1: e1.clone(),
+        e2: e2.clone(),
+        third,
+        split: None,
+    })
+}
+
+/// [`fillet_end`] at a vertex of four edges: the edge ends against two faces that meet in
+/// the fourth edge (a corner cut off by two bevels, the tip of a roof).
+fn fillet_end_two(
+    part: &Part,
+    edge: &Arc<Edge>,
+    v: Vec3,
+    f1: usize,
+    f2: usize,
+    tol: f64,
+) -> Option<FilletEnd> {
+    let inc = edges_at(part, v, tol);
+    if inc.len() != 4 {
+        return None;
+    }
+    let others: Vec<&Arc<Edge>> = inc.iter().filter(|e| !Arc::ptr_eq(e, edge)).collect();
+    let pick = |in1: bool, in2: bool| {
+        let mut found = others
+            .iter()
+            .filter(|e| face_has(part, f1, e) == in1 && face_has(part, f2, e) == in2);
+        let e = found.next()?;
+        found.next().is_none().then(|| (*e).clone())
+    };
+    let (e1, e2, e3) = (pick(true, false)?, pick(false, true)?, pick(false, false)?);
+    let beside = |a: &Arc<Edge>, not: usize| {
+        (0..part.faces.len())
+            .find(|&fi| fi != not && face_has(part, fi, a) && face_has(part, fi, &e3))
+    };
+    let (third, second) = (beside(&e1, f1)?, beside(&e2, f2)?);
+    if third == second {
+        return None;
+    }
+    Some(FilletEnd {
+        e1,
+        e2,
+        third,
+        split: Some((e3, second)),
+    })
+}
+
+/// `e` with the end at `v` moved to `to` (same curve; a polyline keeps only its points between
+/// the new ends — its edges always run its whole length).
+fn cut_edge(e: &Arc<Edge>, v: Vec3, to: Vec3, tol: f64) -> Option<Arc<Edge>> {
+    let (s, t) = if (e.start - v).length() < tol {
+        (to, e.end)
+    } else {
+        (e.start, to)
+    };
+    if (s - t).length() < 1e-6 {
+        return None;
+    }
+    let curve = match &e.curve {
+        Curve::Polyline(p) => {
+            let (a, b) = (along_polyline(p, s), along_polyline(p, t));
+            let (lo, hi, first, last) = if a <= b { (a, b, s, t) } else { (b, a, t, s) };
+            let mut pts = vec![first];
+            pts.extend(
+                p.iter()
+                    .enumerate()
+                    .filter(|&(k, _)| k as f64 > lo + 1e-9 && (k as f64) < hi - 1e-9)
+                    .map(|(_, q)| *q),
+            );
+            pts.push(last);
+            Curve::Polyline(Arc::new(pts))
+        }
+        c => c.clone(),
+    };
+    Some(Arc::new(Edge::new(curve, s, t, e.same_sense())))
+}
+
+/// Where along the polyline `p` its point nearest `q` lies: segment index plus the fraction.
+fn along_polyline(p: &[Vec3], q: Vec3) -> f64 {
+    let mut best = (f64::MAX, 0.0);
+    for (k, w) in p.windows(2).enumerate() {
+        let d = w[1] - w[0];
+        let len2 = d.dot(d);
+        let u = if len2 > 0.0 {
+            ((q - w[0]).dot(d) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dist = (w[0] + d * u - q).length();
+        if dist < best.0 {
+            best = (dist, k as f64 + u);
+        }
+    }
+    best.1
+}
+
+/// Round an open edge between two faces by editing the B-Rep: the faces are trimmed to the
+/// ball's contact curves, the rolling-ball surface (one NURBS strip) takes the edge's place,
+/// and each end closes in the planar third face, which loses a corner to the end section.
+/// `None` when an end is not a plain three-face corner on a plane roughly perpendicular to the
+/// edge, or when the result is not a closed solid.
+pub(super) fn open_edge_fillet(part: &Part, edge_index: usize, size: f64) -> Option<Part> {
+    let edges = part.edges();
+    let edge = edges.get(edge_index)?;
+    // straight edges keep the analytic cutters
+    if (edge.end - edge.start).length() < 1e-9 || matches!(edge.curve, Curve::Line { .. }) {
+        return None;
+    }
+    let uses = faces_of(part, edge);
+    let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
+        return None;
+    };
+    if f1 == f2 {
+        return None;
+    }
+    let diag = diag_of(part);
+    let tol = 1e-7 * diag.max(1.0);
+    let planar =
+        |e: FilletEnd| matches!(part.faces[e.third].surface, Surface::Plane(_)).then_some(e);
+    let end0 = fillet_end(part, edge, edge.start, *f1, *f2, tol).and_then(planar)?;
+    let end1 = fillet_end(part, edge, edge.end, *f1, *f2, tol).and_then(planar)?;
+    if end0.third == end1.third
+        || Arc::ptr_eq(&end0.e1, &end1.e1)
+        || Arc::ptr_eq(&end0.e2, &end1.e2)
+    {
+        return None;
+    }
+    let len: f64 = edge
+        .polyline(diag * 5e-4)
+        .windows(2)
+        .map(|w| (w[1] - w[0]).length())
+        .sum();
+    let n = ((len / size * 2.0) as usize).clamp(16, 80);
+    let st = stations(edge, n + 1, diag);
+    let mut hints = [None, None];
+    let mut rows: Vec<Vec<Vec3>> = Vec::with_capacity(n + 1);
+    let mut convex = true;
+    for (i, &(e, t)) in st.iter().enumerate() {
+        let (o, cx) =
+            outline_at(part, [*f1, *f2], e, t, [*fw1, *fw2], size, 0.0, &mut hints).ok()?;
+        if i == 0 {
+            convex = cx;
+        } else if cx != convex {
+            return None;
+        }
+        rows.push(o[2].clone());
+    }
+    // the end sections must lie in the third planes (up to a small tilt) to be snapped there
+    for (end, (_, t)) in [(&end0, st[0]), (&end1, st[n])] {
+        let Surface::Plane(fr) = &part.faces[end.third].surface else {
+            return None;
+        };
+        if fr.z.dot(t).abs() < 0.97 {
+            return None;
+        }
+    }
+    // snap the end contact points onto the old edges that continue them
+    let on_edge = |e: &Arc<Edge>, p: Vec3| -> Option<Vec3> {
+        if e.curve.period().is_some() {
+            return None;
+        }
+        let t = e.curve.inverse(p);
+        let q = e.curve.point(t);
+        ((q - p).length() < 0.3 * size).then_some(q)
+    };
+    let last = rows.len() - 1;
+    let ends = [(&end0, 0usize, edge.start), (&end1, last, edge.end)];
+    let mut cuts: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
+    for &(end, r, v) in &ends {
+        let w = rows[r].len() - 1;
+        let p1 = on_edge(&end.e1, rows[r][0])?;
+        let p2 = on_edge(&end.e2, rows[r][w])?;
+        rows[r][0] = p1;
+        rows[r][w] = p2;
+        cuts.push((end.e1.clone(), cut_edge(&end.e1, v, p1, tol)?));
+        cuts.push((end.e2.clone(), cut_edge(&end.e2, v, p2, tol)?));
+    }
+    let line = |pts: Vec<Vec3>| {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        Arc::new(Edge::new(Curve::Polyline(Arc::new(pts)), a, b, true))
+    };
+    let c1 = line(rows.iter().map(|r| r[0]).collect());
+    let c2 = line(rows.iter().map(|r| r[r.len() - 1]).collect());
+    let j = [line(rows[0].clone()), line(rows[last].clone())];
+    let outward = {
+        let mut hint = None;
+        let (_, a) = foot(part, *f1, st[n / 2].0, &mut hint);
+        let mut hint = None;
+        let (_, b) = foot(part, *f2, st[n / 2].0, &mut hint);
+        unit(a + b)
+    };
+    let nv = rows[0].len();
+    let grid: Vec<Vec3> = rows.iter().flat_map(|r| r.iter().copied()).collect();
+    let surf = interpolate_surface(&grid, rows.len(), nv, 3, nv.min(4) - 1).ok()?;
+    let surface = Surface::nurbs(surf);
+    let mid = &rows[rows.len() / 2];
+    let (u, v) = surface.inverse(mid[mid.len() / 2], None);
+    let same_sense = surface.normal(u, v).dot(outward) > 0.0;
+
+    let mut out = part.clone();
+    // 1. shortened neighbours everywhere they occur
+    for f in &mut out.faces {
+        for l in &mut f.loops {
+            for ce in &mut l.coedges {
+                if let Some((_, new)) = cuts.iter().find(|(old, _)| Arc::ptr_eq(old, &ce.edge)) {
+                    ce.edge = new.clone();
+                }
+            }
+        }
+    }
+    // 2. the two faces switch from the edge to their contact curves
+    for (fi, fw, c) in [(*f1, *fw1, &c1), (*f2, *fw2, &c2)] {
+        for l in &mut out.faces[fi].loops {
+            for ce in &mut l.coedges {
+                if Arc::ptr_eq(&ce.edge, edge) {
+                    *ce = co(c, fw);
+                }
+            }
+        }
+    }
+    // 3. each third face gains the end section between the two shortened edges
+    let mut strip_flags = [true, true];
+    for (k, &(end, _, _)) in ends.iter().enumerate() {
+        let new1 = cuts
+            .iter()
+            .find(|(o, _)| Arc::ptr_eq(o, &end.e1))
+            .map(|c| c.1.clone())?;
+        let new2 = cuts
+            .iter()
+            .find(|(o, _)| Arc::ptr_eq(o, &end.e2))
+            .map(|c| c.1.clone())?;
+        let p1 = rows[if k == 0 { 0 } else { last }][0];
+        let mut done = false;
+        for l in &mut out.faces[end.third].loops {
+            let m = l.coedges.len();
+            for i in 0..m {
+                let (a, b) = (&l.coedges[i], &l.coedges[(i + 1) % m]);
+                let tail = if a.forward { a.edge.end } else { a.edge.start };
+                let ok = (Arc::ptr_eq(&a.edge, &new1) && Arc::ptr_eq(&b.edge, &new2))
+                    || (Arc::ptr_eq(&a.edge, &new2) && Arc::ptr_eq(&b.edge, &new1));
+                if ok {
+                    let forward = (tail - p1).length() < 1e-9;
+                    l.coedges.insert(i + 1, co(&j[k], forward));
+                    strip_flags[k] = !forward;
+                    done = true;
+                    break;
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        if !done {
+            return None;
+        }
+    }
+    // the strip's loop: its end sections must run opposite to the third faces' use of them
+    let coedges = if strip_flags[0] {
+        vec![
+            co(&j[0], true),
+            co(&c2, true),
+            co(&j[1], false),
+            co(&c1, false),
+        ]
+    } else {
+        vec![
+            co(&c1, true),
+            co(&j[1], true),
+            co(&c2, false),
+            co(&j[0], false),
+        ]
+    };
+    if strip_flags[0] == strip_flags[1] {
+        // the strip must use its two end sections in opposite senses
+        return None;
+    }
+    out.faces.push(Face {
+        surface,
+        same_sense,
+        loops: vec![Loop { coedges }],
+    });
+    Some(out)
+}
+
+/// One edge of a chain: whether the travel runs along it, its faces on the chain's two sides
+/// and whether each of those faces' loops runs with the travel there.
+struct Link {
+    edge: Arc<Edge>,
+    along: bool,
+    faces: [usize; 2],
+    with: [bool; 2],
+}
+
+/// Whether the faces of `l` keep one section all along its edge: a line between planes and
+/// cylinders along it (to a model's slack in direction).
+fn prismatic(part: &Part, l: &Link) -> bool {
+    let Curve::Line { dir, .. } = &l.edge.curve else {
+        return false;
+    };
+    let d = unit(*dir);
+    l.faces.iter().all(|&f| match &part.faces[f].surface {
+        Surface::Plane(fr) => unit(fr.z).dot(d).abs() < 1e-6,
+        Surface::Cylinder { frame, .. } => unit(frame.z).cross(d).length() < 1e-6,
+        _ => false,
+    })
+}
+
+/// How far along `t` from `q` the surface lies: Newton steps on its tangent planes, from `q`.
+/// `None` where the line runs along the surface or the steps do not settle.
+fn reach_along(s: &Surface, q: Vec3, t: Vec3, tol: f64) -> Option<f64> {
+    let (mut d, mut hint) = (0.0, None);
+    for _ in 0..20 {
+        let p = q + t * d;
+        let (a, b) = s.inverse(p, hint);
+        hint = Some((a, b));
+        let n = unit(s.normal(a, b));
+        if n.dot(t).abs() < 0.1 {
+            return None;
+        }
+        let step = n.dot(s.point(a, b) - p) / n.dot(t);
+        d += step;
+        if step.abs() < 1e-3 * tol {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// A polyline by arc length (wrapping round when closed).
+struct Path {
+    pts: Vec<Vec3>,
+    cum: Vec<f64>,
+    closed: bool,
+}
+
+impl Path {
+    fn new(pts: Vec<Vec3>, closed: bool) -> Path {
+        let mut cum = vec![0.0];
+        for w in pts.windows(2) {
+            cum.push(cum[cum.len() - 1] + (w[1] - w[0]).length());
+        }
+        Path { pts, cum, closed }
+    }
+
+    fn total(&self) -> f64 {
+        self.cum[self.cum.len() - 1]
+    }
+
+    fn seg(&self, s: f64) -> (usize, f64) {
+        let s = if self.closed {
+            s.rem_euclid(self.total())
+        } else {
+            s.clamp(0.0, self.total())
+        };
+        let k = self
+            .cum
+            .partition_point(|&c| c < s)
+            .clamp(1, self.pts.len() - 1);
+        let t =
+            ((s - self.cum[k - 1]) / (self.cum[k] - self.cum[k - 1]).max(1e-300)).clamp(0.0, 1.0);
+        (k, t)
+    }
+
+    fn at(&self, s: f64) -> Vec3 {
+        let (k, t) = self.seg(s);
+        self.pts[k - 1] + (self.pts[k] - self.pts[k - 1]) * t
+    }
+
+    fn dir(&self, s: f64) -> Vec3 {
+        let (k, _) = self.seg(s);
+        unit(self.pts[k] - self.pts[k - 1])
+    }
+}
+
+/// Where the rolling ball passes from one face of a side of the chain to the next, across
+/// the seam between them at a vertex `v`: the ball touching those faces on the seam and the
+/// face of the other side. Its centre and the seam point.
+#[allow(clippy::too_many_arguments)]
+fn crossing(
+    part: &Part,
+    seam: &Edge,
+    v: Vec3,
+    side: [usize; 2],
+    other: usize,
+    convex: bool,
+    size: f64,
+    diag: f64,
+) -> Option<(Vec3, Vec3)> {
+    let mut sp = seam.polyline(diag * 2e-4);
+    if (sp[0] - v).length() > (sp[sp.len() - 1] - v).length() {
+        sp.reverse();
+    }
+    let path = Path::new(sp, false);
+    let sg = if convex { -1.0 } else { 1.0 };
+    // how far the ball touching the side on the seam at `lam` sinks into the other face
+    let g = |lam: f64| -> (f64, Vec3, Vec3) {
+        let q0 = path.at(lam);
+        let (q, n1) = foot(part, side[0], q0, &mut None);
+        let (_, n2) = foot(part, side[1], q0, &mut None);
+        let c = q + unit(n1 + n2) * (sg * size);
+        let (qa, na) = foot(part, other, c, &mut None);
+        ((c - qa).dot(na) - sg * size, c, q)
+    };
+    let reach = path.total().min(8.0 * size);
+    let steps = 64;
+    let (mut lo, mut glo) = (0.0, g(0.0).0);
+    let mut hi = None;
+    for i in 1..=steps {
+        let lam = reach * i as f64 / steps as f64;
+        let gv = g(lam).0;
+        if (gv > 0.0) != (glo > 0.0) {
+            hi = Some(lam);
+            break;
+        }
+        (lo, glo) = (lam, gv);
+    }
+    let mut hi = hi?;
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if (g(mid).0 > 0.0) == (glo > 0.0) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let (_, c, q) = g(0.5 * (lo + hi));
+    // the point on the seam's own curve
+    let q = seam.curve.point(seam.curve.inverse(q));
+    Some((c, q))
+}
+
+/// The ball's arc (as `outline_at` samples it) from its contact `p1` to its contact `p2`.
+fn ball_arc(c: Vec3, p1: Vec3, p2: Vec3, size: f64) -> Option<Vec<Vec3>> {
+    let (d1, d2) = (unit(p1 - c), unit(p2 - c));
+    let w = d1.dot(d2).clamp(-1.0, 1.0).acos();
+    if w < 1e-6 {
+        return None;
+    }
+    let n = arc_samples() + 1;
+    let mut arc: Vec<Vec3> = (0..=n)
+        .map(|i| {
+            let s = i as f64 / n as f64;
+            c + (d1 * ((1.0 - s) * w).sin() + d2 * (s * w).sin()) * (size / w.sin())
+        })
+        .collect();
+    arc[0] = p1;
+    arc[n] = p2;
+    Some(arc)
+}
+
+/// Centre of the circle through three points.
+fn circumcentre(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
+    let (ab, ac) = (b - a, c - a);
+    let n = ab.cross(ac);
+    let d = 2.0 * n.dot(n);
+    if d < 1e-300 {
+        return None;
+    }
+    Some(a + (n.cross(ab) * ac.dot(ac) + ac.cross(n) * ab.dot(ab)) * (1.0 / d))
+}
+
+/// A ball's arc (sampled evenly) run on by two samples past each end along its circle.
+fn run_on(row: &[Vec3]) -> Option<Vec<Vec3>> {
+    let n = row.len() - 1;
+    if n < 3 {
+        return None;
+    }
+    let c = circumcentre(row[1], row[n / 2], row[n - 1])?;
+    let r = (row[1] - c).length();
+    let (d1, d2) = (unit(row[0] - c), unit(row[n] - c));
+    let w = d1.dot(d2).clamp(-1.0, 1.0).acos();
+    if w < 1e-6 {
+        return None;
+    }
+    let at = |s: f64| c + (d1 * ((1.0 - s) * w).sin() + d2 * (s * w).sin()) * (r / w.sin());
+    let step = 1.0 / n as f64;
+    let mut out = vec![at(-2.0 * step), at(-step)];
+    out.extend_from_slice(row);
+    out.push(at(1.0 + step));
+    out.push(at(1.0 + 2.0 * step));
+    Some(out)
+}
+
+/// Round a tangent chain between free-form faces in one piece by editing the B-Rep: one
+/// family of rolling balls runs along the whole chain; where a side passes from one face to
+/// the next across a seam (a smooth edge at a vertex of the chain) the ball touching both
+/// there is found exactly, the seam is shortened to it and that ball's arc joins the two
+/// fillet strips. The faces are trimmed to the contact curves and each edge of the chain gives
+/// one NURBS strip of the ball surface; an open chain closes at its ends in third faces as a
+/// single edge does (see [`Close::Face`]), or in a point (see [`Close::Point`]). `None` when the
+/// chain is not of that kind.
+pub(super) fn chain_free_fillet(
+    part: &Part,
+    chain: &[Arc<Edge>],
+    along: &[bool],
+    closed: bool,
+    size: f64,
+) -> Option<Part> {
+    rolled_chain(part, chain, along, closed, size, false, &|| true)
+}
+
+/// Round an open edge one end of which closes in a point (see [`Close::Point`]), as a chain of
+/// one edge. `None` when neither end does, or when it is not `alone` (asked only then: it may
+/// take a while).
+pub(super) fn pointed_edge_fillet(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    alone: &dyn Fn() -> bool,
+) -> Option<Part> {
+    let edge = part.edges().get(edge_index)?.clone();
+    rolled_chain(part, &[edge], &[true], false, size, true, alone)
+}
+
+/// A face that gains a piece of an end arc: the face, its two edges the piece lies between
+/// (as they were) and the piece.
+type Gain<'a> = (usize, &'a Arc<Edge>, &'a Arc<Edge>, &'a Arc<Edge>);
+
+/// Where a third face closing an open chain cuts its round.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// A plane square to the travel: in the section at the vertex.
+    Square,
+    /// Past a straight edge whose faces keep their section along it ([`prismatic`]): the
+    /// section moved along the travel onto the face.
+    Along,
+    /// Past a curved edge: each point of the section followed on with the ball (the travel run
+    /// on straight past the vertex) to where the face cuts it.
+    Followed,
+}
+
+/// How an open chain ends at its last vertex.
+enum Close {
+    /// In a third face across the travel, which takes the end arc where it cuts the round (see
+    /// [`Cut`]).
+    Face { end: FilletEnd, cut: Cut },
+    /// In a point: the strip closes there. Either the two faces meet tangentially at the
+    /// vertex (the crease fades out: the ball's arc shrinks to nothing by itself, `taper`
+    /// none), or the ball shrinks to nothing over `taper` of the travel: where the crease runs
+    /// on straight in an edge between other faces, or where one of the faces ends in a `cusp`
+    /// (its next edge runs on tangentially). The ball would spill over a cusp's edge as near to
+    /// it as `short`: the strip closes that far from the vertex, and the edge stays sharp from
+    /// there on (the cusp itself as it was: a chord of the contacts into it would cross it).
+    Point {
+        taper: f64,
+        cusp: bool,
+        short: f64,
+        /// The other edges at the vertex of each of the two faces (the contacts must stay
+        /// short of them).
+        rims: [Vec<Arc<Edge>>; 2],
+    },
+}
+
+/// [`chain_free_fillet`]; with `need_point`, only when an end closes in a point and the chain
+/// is `alone`.
+fn rolled_chain(
+    part: &Part,
+    chain: &[Arc<Edge>],
+    along: &[bool],
+    closed: bool,
+    size: f64,
+    need_point: bool,
+    alone: &dyn Fn() -> bool,
+) -> Option<Part> {
+    let m = chain.len();
+    if m == 0 || along.len() != m || (m == 1 && closed) {
+        return None;
+    }
+    let diag = diag_of(part);
+    let tol = 1e-7 * diag.max(1.0);
+    // the faces of each edge in the roles of the first one's
+    let mut links: Vec<Link> = Vec::with_capacity(m);
+    for (k, e) in chain.iter().enumerate() {
+        let uses = faces_of(part, e);
+        let [(f1, w1), (f2, w2)] = uses.as_slice() else {
+            return None;
+        };
+        if f1 == f2 {
+            return None;
+        }
+        let swap = match links.last() {
+            None => false,
+            Some(p) if *f1 == p.faces[0] || *f2 == p.faces[1] => false,
+            Some(p) if *f2 == p.faces[0] || *f1 == p.faces[1] => true,
+            Some(p) => {
+                // no face goes on: both give way at the vertex to faces that run on from
+                // them smoothly (two rounds that meet there, each tangent to one of the
+                // walls). The roles follow the normals there.
+                let v = if p.along { p.edge.end } else { p.edge.start };
+                let normal = |f: usize| foot(part, f, v, &mut None).1;
+                let (a, b) = (normal(p.faces[0]), normal(p.faces[1]));
+                let (n1, n2) = (normal(*f1), normal(*f2));
+                let smooth = 2f64.to_radians().cos();
+                if n1.dot(a) > smooth && n2.dot(b) > smooth {
+                    false
+                } else if n2.dot(a) > smooth && n1.dot(b) > smooth {
+                    true
+                } else {
+                    return None;
+                }
+            }
+        };
+        let ((fa, wa), (fb, wb)) = if swap {
+            ((*f2, *w2), (*f1, *w1))
+        } else {
+            ((*f1, *w1), (*f2, *w2))
+        };
+        links.push(Link {
+            edge: e.clone(),
+            along: along[k],
+            faces: [fa, fb],
+            with: [wa == along[k], wb == along[k]],
+        });
+    }
+    // the travel, its vertices and the arc length of each
+    let mut pts: Vec<Vec3> = Vec::new();
+    let mut at_vertex: Vec<f64> = Vec::with_capacity(m + 1);
+    let mut verts: Vec<Vec3> = Vec::with_capacity(m + 1);
+    let defl = diag * 2e-4;
+    for l in &links {
+        let mut p = l.edge.polyline(defl);
+        if !l.along {
+            p.reverse();
+        }
+        if pts.is_empty() {
+            pts.push(p[0]);
+        }
+        verts.push(p[0]);
+        at_vertex.push(Path::new(pts.clone(), false).total());
+        for q in p.into_iter().skip(1) {
+            if (q - pts[pts.len() - 1]).length() > 1e-12 {
+                pts.push(q);
+            }
+        }
+    }
+    verts.push(pts[pts.len() - 1]);
+    let path = Path::new(pts, closed);
+    let total = path.total();
+    at_vertex.push(total);
+    let exact = |k: usize, p: Vec3, approx: Vec3| {
+        let (_, na) = foot(part, links[k].faces[0], p, &mut None);
+        let (_, nb) = foot(part, links[k].faces[1], p, &mut None);
+        let t = na.cross(nb);
+        let l = t.length();
+        if l > 0.05 {
+            t * (approx.dot(t).signum() / l)
+        } else {
+            approx
+        }
+    };
+    // how the open ends close: in a third face, or in a point
+    let mut closes: Vec<Close> = Vec::new();
+    if !closed {
+        for (k, s, v) in [(0, 0.0, verts[0]), (m - 1, total, verts[m])] {
+            let l = &links[k];
+            let t = exact(k, v, path.dir(s));
+            // a plane square to the travel, or any face the travel crosses (not grazing it)
+            let prismatic = prismatic(part, l);
+            let face = fillet_end(part, &l.edge, v, l.faces[0], l.faces[1], tol).and_then(|end| {
+                let surface = &part.faces[end.third].surface;
+                let square = match surface {
+                    Surface::Plane(fr) => fr.z.dot(t).abs(),
+                    _ => {
+                        let (a, b) = surface.inverse(v, None);
+                        unit(surface.normal(a, b)).dot(t).abs()
+                    }
+                };
+                let cut = if matches!(surface, Surface::Plane(_)) && square >= 1.0 - 1e-9 {
+                    Cut::Square
+                } else if prismatic {
+                    Cut::Along
+                } else {
+                    Cut::Followed
+                };
+                (cut == Cut::Square || square >= 0.2).then_some(Close::Face { end, cut })
+            });
+            // ... or two planes that meet in an edge from the vertex, past a straight edge
+            // whose faces keep their section along it
+            let face = face.or_else(|| {
+                let end = fillet_end_two(part, &l.edge, v, l.faces[0], l.faces[1], tol)?;
+                let (_, second) = end.split.as_ref()?;
+                let crossed = [end.third, *second].iter().all(|&f| {
+                    matches!(&part.faces[f].surface, Surface::Plane(fr) if unit(fr.z).dot(t).abs() >= 0.2)
+                });
+                (prismatic && crossed).then_some(Close::Face {
+                    end,
+                    cut: Cut::Along,
+                })
+            });
+            if let Some(face) = face {
+                closes.push(face);
+                continue;
+            }
+            let incident = edges_at(part, v, tol);
+            let rims: [Vec<Arc<Edge>>; 2] = [0, 1].map(|j| {
+                incident
+                    .iter()
+                    .filter(|e| !Arc::ptr_eq(e, &l.edge) && face_has(part, l.faces[j], e))
+                    .cloned()
+                    .collect()
+            });
+            // the chain's own direction into it from the vertex
+            let inward = leaving(&l.edge, v, tol);
+            let cusp = rims
+                .iter()
+                .flatten()
+                .any(|e| leaving(e, v, tol).dot(inward) > 0.999);
+            let runs_on = incident
+                .iter()
+                .any(|e| !Arc::ptr_eq(e, &l.edge) && leaving(e, v, tol).dot(inward) < -0.999);
+            let (_, na) = foot(part, l.faces[0], v, &mut None);
+            let (_, nb) = foot(part, l.faces[1], v, &mut None);
+            let fades = na.dot(nb) > 1f64.to_radians().cos();
+            if !(cusp || runs_on || fades) {
+                return None;
+            }
+            closes.push(Close::Point {
+                taper: if fades && !cusp { 0.0 } else { f64::NAN },
+                cusp,
+                short: 0.0,
+                rims,
+            });
+        }
+    }
+    if need_point && (!closes.iter().any(|c| matches!(c, Close::Point { .. })) || !alone()) {
+        return None;
+    }
+    // the ball shrinks to nothing towards such a point in a smooth step: at a cusp over one and
+    // a half balls, down to where the full ball begins to spill over the faces' other edges
+    // there; elsewhere down to the vertex, over four times as far as it spills (the faces widen
+    // at least as fast as the ball then) and no less than one and a half balls
+    let tapering = closes
+        .iter()
+        .filter(|c| matches!(c, Close::Point { taper, .. } if taper.is_nan()))
+        .count();
+    // an inner vertex that only splits the edge (the same surfaces on both sides: one face, or
+    // one surface split there by a seam): a cusp's sharp rest may run on past it
+    let splits = |k: usize| {
+        let (prev, next) = (&links[k - 1], &links[k]);
+        (0..2).all(|j| {
+            prev.faces[j] == next.faces[j]
+                || super::same_surface(
+                    &part.faces[prev.faces[j]].surface,
+                    &part.faces[next.faces[j]].surface,
+                    tol,
+                )
+        })
+    };
+    // the link at an arc length of the travel
+    let link_at = |s: f64| (0..m).rfind(|&k| at_vertex[k] <= s).unwrap_or(0);
+    for (i, c) in closes.iter_mut().enumerate() {
+        let Close::Point {
+            taper,
+            cusp,
+            short,
+            rims,
+        } = c
+        else {
+            continue;
+        };
+        if !taper.is_nan() {
+            continue;
+        }
+        let k = if i == 0 { 0 } else { m - 1 };
+        let (se, sign) = if i == 0 { (0.0, 1.0) } else { (total, -1.0) };
+        // the edge itself; for a cusp's rest, on past vertices that only split it
+        let run = if !*cusp {
+            at_vertex[k + 1] - at_vertex[k]
+        } else if i == 0 {
+            let last = (1..m).find(|&j| !splits(j)).unwrap_or(m);
+            at_vertex[last]
+        } else {
+            let first = (1..m).rev().find(|&j| !splits(j)).unwrap_or(0);
+            total - at_vertex[first]
+        };
+        // along the end edge (or eight balls of it) in eighty steps; past it, as far as the rest
+        // may run, in steps of an eightieth of that
+        let first = (8.0 * size).min(at_vertex[k + 1] - at_vertex[k]);
+        let reach = (8.0 * size).min(run);
+        let h = first / 80.0;
+        let past = ((reach - first) / (reach / 80.0)).round() as usize;
+        let steps = (1..=80)
+            .map(|q| h * q as f64)
+            .chain((1..=past).map(|q| first + reach / 80.0 * q as f64));
+        let mut spill = h;
+        for d in steps {
+            let s = se + sign * d;
+            let e = path.at(s);
+            let k = if *cusp { link_at(s) } else { k };
+            let t = exact(k, e, path.dir(s));
+            let over = match outline_at(
+                part,
+                links[k].faces,
+                e,
+                t,
+                links[k].with,
+                size,
+                0.0,
+                &mut [None, None],
+            ) {
+                Ok((o, _)) => {
+                    let row = &o[2];
+                    (row[0] - e).length() >= room(e, &rims[0])
+                        || (row[row.len() - 1] - e).length() >= room(e, &rims[1])
+                }
+                Err(_) => true,
+            };
+            // (from the vertex on: farther, a ball that fails is no spill of this end)
+            if !over {
+                break;
+            }
+            spill = d;
+        }
+        let cap = total * if tapering == 2 { 0.45 } else { 0.9 };
+        if *cusp {
+            // the sharp rest must not reach past the edges it may run along
+            if spill >= 0.9 * run {
+                return None;
+            }
+            *short = spill;
+            *taper = (1.5 * size).min(cap - spill);
+        } else {
+            *taper = (4.0 * spill).max(1.5 * size).min(cap);
+        }
+        if *taper <= 0.0 {
+            return None;
+        }
+    }
+    let shrink: Vec<(f64, f64, f64)> = closes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| match c {
+            Close::Point { taper, short, .. } if *taper > 0.0 => {
+                Some((if i == 0 { 0.0 } else { total }, *short, *taper))
+            }
+            _ => None,
+        })
+        .collect();
+    let radius = |s: f64| -> f64 {
+        shrink.iter().fold(size, |r, &(se, short, len)| {
+            let x = (((s - se).abs() - short) / len).clamp(0.0, 1.0);
+            r * x * x * (3.0 - 2.0 * x)
+        })
+    };
+    // where the travel's strips begin and end: short of a cusp
+    let shortened = |i: usize| match closes.get(i) {
+        Some(Close::Point { short, .. }) => *short,
+        _ => 0.0,
+    };
+    let (s_first, s_last) = (shortened(0), total - shortened(1));
+    // the links the strips run along: a cusp's sharp rest may take whole edges, left as they
+    // are, and part of the next
+    let (k0, k1) = if closed {
+        (0, m - 1)
+    } else {
+        let k1 = (0..m)
+            .find(|&k| at_vertex[k + 1] >= s_last)
+            .unwrap_or(m - 1);
+        (link_at(s_first).min(k1), k1)
+    };
+    // which way the edge turns: from the middle of the first edge rounded
+    let convex = {
+        let s = 0.5 * (at_vertex[k0] + at_vertex[k0 + 1]);
+        let (e, t) = (path.at(s), exact(k0, path.at(s), path.dir(s)));
+        let (_, cx) = outline_at(
+            part,
+            links[k0].faces,
+            e,
+            t,
+            links[k0].with,
+            size,
+            0.0,
+            &mut [None, None],
+        )
+        .ok()?;
+        cx
+    };
+    // the inner vertices (all of them when closed): the ball where a side changes face
+    struct Joint {
+        /// Arc length of the ball's foot on the travel, in the sections of the strip before it
+        /// and of the one after.
+        s: [f64; 2],
+        row: Vec<Vec3>,
+        /// The seams, to be shortened from the vertex to the ball's contacts.
+        cut: Vec<(Arc<Edge>, Vec3, Vec3)>,
+    }
+    let inner: Vec<usize> = if closed {
+        (0..m).collect()
+    } else {
+        (k0 + 1..=k1).collect()
+    };
+    let mut joints: Vec<Option<Joint>> = (0..m).map(|_| None).collect();
+    for &k in &inner {
+        let (prev, next) = (&links[(k + m - 1) % m], &links[k]);
+        let v = verts[k];
+        let sv = at_vertex[k];
+        let same = [
+            prev.faces[0] == next.faces[0],
+            prev.faces[1] == next.faces[1],
+        ];
+        let incident = edges_at(part, v, tol);
+        let is_chain = |e: &Arc<Edge>| Arc::ptr_eq(e, &prev.edge) || Arc::ptr_eq(e, &next.edge);
+        let others: Vec<&Arc<Edge>> = incident.iter().filter(|e| !is_chain(e)).collect();
+        match (same, others.as_slice()) {
+            ([true, true], []) => {
+                // a vertex that only splits the edge: the ball in its plane
+                let t = exact(k, v, path.dir(sv));
+                let (o, cx) = outline_at(
+                    part,
+                    next.faces,
+                    v,
+                    t,
+                    next.with,
+                    radius(sv),
+                    0.0,
+                    &mut [None, None],
+                )
+                .ok()?;
+                if cx != convex {
+                    return None;
+                }
+                joints[k] = Some(Joint {
+                    s: [sv, sv],
+                    row: o[2].clone(),
+                    cut: Vec::new(),
+                });
+            }
+            // (at full size: a ball shrinking towards a cusp is not followed across a seam)
+            ([a, b], [seam]) if a != b && radius(sv) >= size => {
+                let side = usize::from(a);
+                let other = 1 - side;
+                if !face_has(part, prev.faces[side], seam)
+                    || !face_has(part, next.faces[side], seam)
+                {
+                    return None;
+                }
+                let (c, q) = crossing(
+                    part,
+                    seam,
+                    v,
+                    [prev.faces[side], next.faces[side]],
+                    next.faces[other],
+                    convex,
+                    size,
+                    diag,
+                )?;
+                // the joint is that ball's arc between its two contacts (the seam's curve may
+                // stray from either of its faces by the model's slack)
+                let (p, _) = foot(part, next.faces[other], c, &mut None);
+                let (pa, pb) = if side == 0 { (q, p) } else { (p, q) };
+                let slack = [prev.faces[side], next.faces[side]]
+                    .iter()
+                    .map(|&f| (foot(part, f, q, &mut None).0 - q).length())
+                    .fold(0.0, f64::max);
+                if ((pa - c).length() - size).abs() > 1e-3 * size + slack
+                    || ((pb - c).length() - size).abs() > 1e-3 * size + slack
+                {
+                    return None;
+                }
+                let row = ball_arc(c, pa, pb, size)?;
+                // where the ball's plane meets the travel near the vertex, in the sections of
+                // each strip (the exact tangents of its own faces along the travel): the strip
+                // before ends at the ball, the one after starts there (on an inclined seam the
+                // two differ, and either strip run past its own would touch the other face's
+                // continuation instead of its face)
+                let roots = |h: &dyn Fn(f64) -> f64| -> Vec<f64> {
+                    let w = 4.0 * size;
+                    let n = 200;
+                    let mut found: Vec<f64> = Vec::new();
+                    let (mut s0, mut h0) = (sv - w, h(sv - w));
+                    for i in 1..=n {
+                        let s1 = sv - w + 2.0 * w * i as f64 / n as f64;
+                        let h1 = h(s1);
+                        if (h1 > 0.0) != (h0 > 0.0) {
+                            let (mut lo, mut hi) = (s0, s1);
+                            for _ in 0..50 {
+                                let mid = 0.5 * (lo + hi);
+                                if (h(mid) > 0.0) == (h0 > 0.0) {
+                                    lo = mid;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            found.push(0.5 * (lo + hi));
+                        }
+                        (s0, h0) = (s1, h1);
+                    }
+                    // nearest the vertex first
+                    found.sort_by(|a, b| (a - sv).abs().total_cmp(&(b - sv).abs()));
+                    found
+                };
+                let plane = |kk: usize, s: f64| {
+                    let p = path.at(s);
+                    (c - p).dot(exact(kk, p, path.dir(s)))
+                };
+                let km = (k + m - 1) % m;
+                // in the sections of the edge on either side of the vertex
+                let one = *roots(&|s: f64| plane(if s < sv { km } else { k }, s)).first()?;
+                let after = roots(&|s: f64| plane(k, s)).first().copied().unwrap_or(one);
+                // (the sections of the edge before, taken on along the next edge, meet the
+                // ball's plane again further on: the strip before ends short of the one after,
+                // or with it where both meet it at one station)
+                let before = roots(&|s: f64| plane(km, s))
+                    .into_iter()
+                    .find(|&s| s <= after + 1e-9 * size)
+                    .map(|s| s.min(after));
+                joints[k] = Some(Joint {
+                    s: before.map_or([one, one], |b| [b, after]),
+                    row,
+                    cut: vec![((*seam).clone(), v, q)],
+                });
+            }
+            // a seam between two faces of one surface, where the ball shrinks towards a cusp:
+            // the edge only goes on, the ball in its plane meets the seam at its contact there,
+            // and the seam is shortened to it
+            ([a, b], [seam])
+                if a != b && {
+                    let side = usize::from(a);
+                    super::same_surface(
+                        &part.faces[prev.faces[side]].surface,
+                        &part.faces[next.faces[side]].surface,
+                        tol,
+                    )
+                } =>
+            {
+                let side = usize::from(a);
+                let t = exact(k, v, path.dir(sv));
+                let (o, cx) = outline_at(
+                    part,
+                    next.faces,
+                    v,
+                    t,
+                    next.with,
+                    radius(sv),
+                    0.0,
+                    &mut [None, None],
+                )
+                .ok()?;
+                if cx != convex {
+                    return None;
+                }
+                let row = o[2].clone();
+                let q = if side == 0 {
+                    row[0]
+                } else {
+                    row[row.len() - 1]
+                };
+                if (seam.curve.point(seam.curve.inverse(q)) - q).length() > 1e-6 * diag {
+                    return None;
+                }
+                joints[k] = Some(Joint {
+                    s: [sv, sv],
+                    cut: vec![((*seam).clone(), v, q)],
+                    row,
+                });
+            }
+            // both faces give way to faces that run on from them smoothly (the edge runs on
+            // into the crease between two rounds, each tangent to one of the walls): the
+            // ball in the vertex's plane touches all four where the two seams lie in that
+            // plane, its contacts on them; both seams are shortened to it
+            ([false, false], [one, two]) if radius(sv) >= size => {
+                let seam_of = |side: usize| {
+                    [one, two].into_iter().find(|e| {
+                        face_has(part, prev.faces[side], e) && face_has(part, next.faces[side], e)
+                    })
+                };
+                let (Some(s0), Some(s1)) = (seam_of(0), seam_of(1)) else {
+                    return None;
+                };
+                if Arc::ptr_eq(s0, s1) {
+                    return None;
+                }
+                let t = exact(k, v, path.dir(sv));
+                let (o, cx) = outline_at(
+                    part,
+                    next.faces,
+                    v,
+                    t,
+                    next.with,
+                    radius(sv),
+                    0.0,
+                    &mut [None, None],
+                )
+                .ok()?;
+                if cx != convex {
+                    return None;
+                }
+                let row = o[2].clone();
+                let (q0, q1) = (row[0], row[row.len() - 1]);
+                // the contacts lie on the seams, and on the faces before them too
+                for (q, seam, side) in [(q0, s0, 0), (q1, s1, 1)] {
+                    let slack = [prev.faces[side], next.faces[side]]
+                        .iter()
+                        .map(|&f| (foot(part, f, q, &mut None).0 - q).length())
+                        .fold(0.0, f64::max);
+                    let off = (seam.curve.point(seam.curve.inverse(q)) - q).length();
+                    if off > 1e-3 * size + slack || slack > 1e-3 * size {
+                        return None;
+                    }
+                }
+                joints[k] = Some(Joint {
+                    s: [sv, sv],
+                    cut: vec![((*s0).clone(), v, q0), ((*s1).clone(), v, q1)],
+                    row,
+                });
+            }
+            _ => return None,
+        }
+    }
+    // open ends: the end arc, snapped onto the neighbours that a third face shortens,
+    // or the vertex itself where the strip closes in a point
+    let mut moves: Vec<(Arc<Edge>, Vec3, Vec3)> = Vec::new();
+    let mut end_rows: Vec<Vec<Vec3>> = Vec::new();
+    // the sharp rest of an end edge short of a cusp (from the vertex to the point)
+    let mut rests: [Option<Arc<Edge>>; 2] = [None, None];
+    // at an end cut by its third face: the square section at the vertex, how far past the
+    // vertex the face cuts the round, and where along the travel the contacts end
+    let mut squares: [Option<Vec<Vec3>>; 2] = [None, None];
+    let mut past = [0.0; 2];
+    let mut tips: [Option<[f64; 2]>; 2] = [None, None];
+    // where two faces close an end: the place in its row of the corner between them
+    let mut corners: [Option<usize>; 2] = [None, None];
+    for (i, c) in closes.iter().enumerate() {
+        let (k, s, v) = if i == 0 {
+            (0, 0.0, verts[0])
+        } else {
+            (m - 1, total, verts[m])
+        };
+        let l = &links[k];
+        let Close::Face { end, cut } = c else {
+            let point = if shortened(i) > 0.0 {
+                let q = path.at(if i == 0 { s_first } else { s_last });
+                // the link it stops on, and its vertex towards the cusp
+                let (j, near) = if i == 0 {
+                    (k0, verts[k0])
+                } else {
+                    (k1, verts[k1 + 1])
+                };
+                let l = &links[j];
+                let p = l.edge.curve.point(l.edge.curve.inverse(q));
+                if (p - near).length() > tol {
+                    let far = if (l.edge.start - near).length() < tol {
+                        l.edge.end
+                    } else {
+                        l.edge.start
+                    };
+                    rests[i] = Some(cut_edge(&l.edge, far, p, tol)?);
+                    p
+                } else {
+                    near
+                }
+            } else {
+                v
+            };
+            end_rows.push(vec![point; arc_samples() + 2]);
+            continue;
+        };
+        {
+            let t = exact(k, v, path.dir(s));
+            let (o, cx) = outline_at(
+                part,
+                l.faces,
+                v,
+                t,
+                l.with,
+                radius(s),
+                0.0,
+                &mut [None, None],
+            )
+            .ok()?;
+            if cx != convex {
+                return None;
+            }
+            let mut row = o[2].clone();
+            let w = row.len() - 1;
+            // the third face cuts the section, run on along the edge, where it crosses it (no
+            // farther back than half the edge, nor past by more than ten balls); its ends on the
+            // neighbours, between the vertex and their other ends
+            let out = if i == 0 { -1.0 } else { 1.0 };
+            let reach = 0.5 * (at_vertex[k + 1] - at_vertex[k]);
+            // where two faces close the end: the corner of the end arc on the edge they meet in
+            let mut corner: Option<(usize, Vec3)> = None;
+            if *cut == Cut::Along {
+                let surface = &part.faces[end.third].surface;
+                let shift: Vec<f64> = match &end.split {
+                    None => row
+                        .iter()
+                        .map(|q| reach_along(surface, *q, t, tol))
+                        .collect::<Option<_>>()?,
+                    Some((e3, second)) => {
+                        // each point of the section runs on to the face it meets on that
+                        // face's side of the edge between the two
+                        let d3 = leaving(e3, v, tol);
+                        let side = |f: usize, e: &Arc<Edge>| -> Option<(Vec3, &Surface)> {
+                            let s = &part.faces[f].surface;
+                            let Surface::Plane(fr) = s else {
+                                return None;
+                            };
+                            let m = unit(unit(fr.z).cross(d3));
+                            let m = if m.dot(leaving(e, v, tol)) >= 0.0 {
+                                m
+                            } else {
+                                m * -1.0
+                            };
+                            Some((m, s))
+                        };
+                        let (m1, s1) = side(end.third, &end.e1)?;
+                        let (m2, s2) = side(*second, &end.e2)?;
+                        let mut on_first = Vec::with_capacity(w + 1);
+                        let mut shift = Vec::with_capacity(w + 1);
+                        for q in &row {
+                            let (a, b) =
+                                (reach_along(s1, *q, t, tol)?, reach_along(s2, *q, t, tol)?);
+                            let (ok1, ok2) = (
+                                (*q + t * a - v).dot(m1) >= -1e-9 * diag,
+                                (*q + t * b - v).dot(m2) >= -1e-9 * diag,
+                            );
+                            let first = match (ok1, ok2) {
+                                (true, false) => true,
+                                (false, true) => false,
+                                (true, true) => {
+                                    (*q + t * a - v).dot(m1) >= (*q + t * b - v).dot(m2)
+                                }
+                                (false, false) => return None,
+                            };
+                            on_first.push(first);
+                            shift.push(if first { a } else { b });
+                        }
+                        // the section starts on the first face and ends on the second, with
+                        // one change between: there the round meets the edge the two share
+                        let change = (0..w).filter(|&j| on_first[j] != on_first[j + 1]).count();
+                        if !on_first[0] || on_first[w] || change != 1 {
+                            return None;
+                        }
+                        let j = (0..w).find(|&j| on_first[j] != on_first[j + 1])?;
+                        // on that edge, where its line meets the ball's cylinder along the
+                        // travel: seen along the travel, where it enters the ball's circle
+                        let c = circumcentre(row[0], row[w / 2], row[w])?;
+                        let flat = |x: Vec3| x - t * x.dot(t);
+                        let (v0, dir) = (flat(v - c), flat(d3));
+                        let (qa, qb, qc) = (
+                            dir.dot(dir),
+                            2.0 * v0.dot(dir),
+                            v0.dot(v0) - radius(s).powi(2),
+                        );
+                        let disc = qb * qb - 4.0 * qa * qc;
+                        if qa < 1e-18 || disc < 0.0 {
+                            return None;
+                        }
+                        let lam = [
+                            (-qb - disc.sqrt()) / (2.0 * qa),
+                            (-qb + disc.sqrt()) / (2.0 * qa),
+                        ]
+                        .into_iter()
+                        .filter(|x| *x > 0.0)
+                        .fold(f64::MAX, f64::min);
+                        if lam == f64::MAX {
+                            return None;
+                        }
+                        let x = v + d3 * lam;
+                        // the section's point nearest it takes its place (not an end)
+                        let at = |k: usize| (row[k] + t * shift[k] - x).length();
+                        let k = if at(j) <= at(j + 1) { j } else { j + 1 };
+                        if k == 0 || k == w {
+                            return None;
+                        }
+                        let far = if (e3.start - v).length() < tol {
+                            e3.end
+                        } else {
+                            e3.start
+                        };
+                        if lam >= (far - v).length() * (1.0 - 1e-6) {
+                            return None;
+                        }
+                        corner = Some((k, x));
+                        shift
+                    }
+                };
+                let back = shift.iter().map(|d| -out * d).fold(0.0, f64::max);
+                if back > reach {
+                    return None;
+                }
+                past[i] = shift.iter().map(|d| out * d).fold(0.0, f64::max);
+                if past[i] > 10.0 * size {
+                    return None;
+                }
+                squares[i] = Some(row.clone());
+                for (q, d) in row.iter_mut().zip(shift) {
+                    *q += t * d;
+                }
+                if let Some((k, x)) = corner {
+                    row[k] = x;
+                }
+            } else if *cut == Cut::Followed {
+                // the ball's section at a station of the end edge, the travel run on straight
+                // past the vertex
+                let ball_at = |at: f64| -> Option<Vec<Vec3>> {
+                    let (e, dir) = if out * (at - s) > 0.0 {
+                        (v + t * (at - s), t)
+                    } else {
+                        let e = path.at(at);
+                        (e, exact(k, e, path.dir(at)))
+                    };
+                    let (o, cx) = outline_at(
+                        part,
+                        l.faces,
+                        e,
+                        dir,
+                        l.with,
+                        radius(at.clamp(0.0, total)),
+                        0.0,
+                        &mut [None, None],
+                    )
+                    .ok()?;
+                    (cx == convex).then(|| o[2].clone())
+                };
+                let outside = |p: Vec3| {
+                    let (q, n) = foot(part, end.third, p, &mut None);
+                    (p - q).dot(n) > 0.0
+                };
+                let n = 48;
+                let stations: Vec<f64> = (0..=n)
+                    .map(|q| s - out * reach + out * (reach + 10.0 * size) * q as f64 / n as f64)
+                    .collect();
+                // (far past the vertex the run-on travel may leave the faces behind)
+                let balls: Vec<Option<Vec<Vec3>>> =
+                    stations.iter().map(|&at| ball_at(at)).collect();
+                let mut cut_at = Vec::with_capacity(w + 1);
+                for j in 0..=w {
+                    // the crossing nearest the vertex, then halved down
+                    let side: Vec<Option<bool>> = balls
+                        .iter()
+                        .map(|b| b.as_ref().map(|b| outside(b[j])))
+                        .collect();
+                    let q = (0..n)
+                        .filter(|&q| matches!((side[q], side[q + 1]), (Some(a), Some(b)) if a != b))
+                        .min_by(|&a, &b| {
+                            (stations[a] - s).abs().total_cmp(&(stations[b] - s).abs())
+                        })?;
+                    let side_q = side[q]?;
+                    let (mut lo, mut hi) = (stations[q], stations[q + 1]);
+                    for _ in 0..40 {
+                        let mid = 0.5 * (lo + hi);
+                        if outside(ball_at(mid)?[j]) == side_q {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    let at = 0.5 * (lo + hi);
+                    cut_at.push((at, foot(part, end.third, ball_at(at)?[j], &mut None).0));
+                }
+                past[i] = cut_at
+                    .iter()
+                    .map(|(at, _)| out * (at - s))
+                    .fold(0.0, f64::max);
+                squares[i] = Some(row.clone());
+                tips[i] = Some([cut_at[0].0, cut_at[w].0]);
+                row = cut_at.into_iter().map(|(_, p)| p).collect();
+            }
+            if *cut != Cut::Square {
+                for (e, q) in [(&end.e1, row[0]), (&end.e2, row[w])] {
+                    let far = if (e.start - v).length() < tol {
+                        e.end
+                    } else {
+                        e.start
+                    };
+                    let a = (q - v).dot(far - v) / (far - v).dot(far - v);
+                    if !(1e-6..1.0 - 1e-6).contains(&a) {
+                        return None;
+                    }
+                }
+            }
+            // onto the neighbour (an arc of a circle too, though not a whole one)
+            let on_edge = |e: &Arc<Edge>, p: Vec3| -> Option<Vec3> {
+                if (e.end - e.start).length() < tol {
+                    return None;
+                }
+                let q = e.curve.point(e.curve.inverse(p));
+                ((q - p).length() < 0.3 * size).then_some(q)
+            };
+            row[0] = on_edge(&end.e1, row[0])?;
+            row[w] = on_edge(&end.e2, row[w])?;
+            if *cut == Cut::Along {
+                let sq = squares[i].as_ref()?;
+                let along = |a: Vec3, b: Vec3| s + (a - b).dot(path.dir(s));
+                tips[i] = Some([along(row[0], sq[0]), along(row[w], sq[w])]);
+            }
+            moves.push((end.e1.clone(), v, row[0]));
+            moves.push((end.e2.clone(), v, row[w]));
+            if let (Some((e3, _)), Some((_, x))) = (&end.split, corner) {
+                moves.push((e3.clone(), v, x));
+            }
+            corners[i] = corner.map(|c| c.0);
+            end_rows.push(row);
+        }
+    }
+    // the seams and end neighbours shortened; one met at both its ends (a seam crossed at both,
+    // a rim running out over one face) is shortened at both
+    let mut cuts: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
+    let seams = joints
+        .iter()
+        .flat_map(|j| j.as_ref().map(|j| j.cut.clone()).unwrap_or_default());
+    for (old, v, to) in seams.chain(moves.iter().cloned()) {
+        match cuts.iter_mut().find(|(o, _)| Arc::ptr_eq(o, &old)) {
+            Some((_, cur)) => *cur = cut_edge(cur, v, to, tol)?,
+            None => {
+                let new = cut_edge(&old, v, to, tol)?;
+                cuts.push((old, new));
+            }
+        }
+    }
+    // the rows of each edge's strip, from the ball at its start to the one at its end
+    let line = |pts: Vec<Vec3>| {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        Arc::new(Edge::new(Curve::Polyline(Arc::new(pts)), a, b, true))
+    };
+    let start_row = |k: usize| -> (f64, Vec<Vec3>) {
+        if !closed && k == k0 {
+            (s_first, end_rows[0].clone())
+        } else {
+            let j = joints[k].as_ref().expect("joint");
+            (j.s[1], j.row.clone())
+        }
+    };
+    let end_row = |k: usize| -> (f64, Vec<Vec3>) {
+        if !closed && k == k1 {
+            (s_last, end_rows[1].clone())
+        } else {
+            let j = joints[(k + 1) % m].as_ref().expect("joint");
+            // the closing joint lies at the travel's start: one lap on
+            let s = if closed && k == m - 1 {
+                j.s[0] + total
+            } else {
+                j.s[0]
+            };
+            (s, j.row.clone())
+        }
+    };
+    let mut strips: Vec<Vec<Vec<Vec3>>> = Vec::with_capacity(m);
+    // beyond each joint, a few balls of the strip's own family (on its faces run on, in
+    // planes square to the travel's tangent there): the fit through them turns at the joint as
+    // the ball does
+    let mut ghosts: Vec<[Option<Vec<Vec<Vec3>>>; 2]> = Vec::with_capacity(m);
+    // the points of each strip's contact curves
+    let mut sides: Vec<[Vec<Vec3>; 2]> = Vec::with_capacity(m);
+    for (k, link) in links.iter().enumerate() {
+        // (a link wholly in a cusp's sharp rest: left as it is)
+        if k < k0 || k > k1 {
+            ghosts.push([Some(Vec::new()), Some(Vec::new())]);
+            strips.push(Vec::new());
+            sides.push([Vec::new(), Vec::new()]);
+            continue;
+        }
+        let ((sa, ra), (sb, rb)) = (start_row(k), end_row(k));
+        if sb <= sa {
+            return None;
+        }
+        // an end of the chain here cut by its third face: its square section
+        let square = |i: usize| {
+            let here = !closed && k == if i == 0 { k0 } else { k1 };
+            squares[i].as_ref().filter(|_| here)
+        };
+        let n = (((sb - sa) / size * 2.0).ceil() as usize).clamp(6, 80);
+        // a point at either end of this strip: next to it the ball has shrunk to almost
+        // nothing, or a fading crease leaves too little angle to place it, and the strip runs
+        // on to the point; the contacts must stay short of the faces' other edges there
+        let point = |i: usize| match closes.get(i) {
+            Some(Close::Point { rims, .. }) if (i == 0 && k == k0) || (i == 1 && k == k1) => {
+                Some(rims)
+            }
+            _ => None,
+        };
+        let (pa, pb) = (point(0), point(1));
+        let mut found: Vec<Option<Vec<Vec3>>> = Vec::with_capacity(n);
+        for i in 1..n {
+            let s = sa + (sb - sa) * i as f64 / n as f64;
+            // (all the way: a cusp narrows with the square of the distance, and a chord across
+            // more than the last step would cut the face's other edge)
+            let r = radius(s);
+            if r < 1e-3 * size {
+                found.push(None);
+                continue;
+            }
+            let e = path.at(s);
+            let t = exact(k, e, path.dir(s));
+            let row = match outline_at(part, link.faces, e, t, link.with, r, 0.0, &mut [None, None])
+            {
+                Ok((o, cx)) if cx == convex => o[2].clone(),
+                _ => {
+                    found.push(None);
+                    continue;
+                }
+            };
+            let inside = |rims: &[Vec<Arc<Edge>>; 2]| {
+                (row[0] - e).length() < 0.95 * room(e, &rims[0])
+                    && (row[row.len() - 1] - e).length() < 0.95 * room(e, &rims[1])
+            };
+            if !pa.is_none_or(inside) || !pb.is_none_or(inside) {
+                return None;
+            }
+            found.push(Some(row));
+        }
+        // gaps only run up to a point
+        let first = found.iter().position(Option::is_some)?;
+        let last = found.iter().rposition(Option::is_some)?;
+        if (first > 0 && pa.is_none())
+            || (last + 1 < found.len() && pb.is_none())
+            || found[first..=last].iter().any(Option::is_none)
+        {
+            return None;
+        }
+        let step = (sb - sa) / n as f64;
+        // the contacts: the ends of the rows, as far as a cutting end face lets them run
+        let mut contacts: [Vec<Vec3>; 2] = [Vec::new(), Vec::new()];
+        for (j, side) in contacts.iter_mut().enumerate() {
+            let tip = |r: &[Vec3]| if j == 0 { r[0] } else { r[r.len() - 1] };
+            let ends = |i: usize, s: f64| match (square(i), tips[i]) {
+                (Some(_), Some(at)) => at[j],
+                _ => s,
+            };
+            let (lo, hi) = (ends(0, sa), ends(1, sb));
+            side.push(tip(&ra));
+            for (i, row) in found.iter().enumerate() {
+                let s = sa + step * (i + 1) as f64;
+                if let Some(row) = row
+                    .as_ref()
+                    .filter(|_| lo + 0.01 * step < s && s < hi - 0.01 * step)
+                {
+                    side.push(tip(row));
+                }
+            }
+            side.push(tip(&rb));
+        }
+        sides.push(contacts);
+        // (the strip through a cut end's square section, and run on past it)
+        let mut rows = vec![square(0).cloned().unwrap_or(ra)];
+        rows.extend(found.into_iter().flatten());
+        rows.push(square(1).cloned().unwrap_or(rb));
+        // the family may not reach far past a joint (a ball almost as large as a hollow it
+        // rolls in): closer balls then, and failing those the neighbour's rows
+        let mut runs: [Option<Vec<Vec<Vec3>>>; 2] = [None, None];
+        for (end, s, joint) in [(0, sa, closed || k > k0), (1, sb, closed || k < k1)] {
+            if !joint {
+                // past a cut end: balls as far as its face cuts the round
+                let mut beyond = Vec::new();
+                if square(end).is_some() && past[end] > 0.0 {
+                    let e = path.at(s);
+                    let t = exact(k, e, path.dir(s));
+                    let along = if end == 0 { -1.0 } else { 1.0 } * step.max(0.6 * past[end]);
+                    for i in 1..=3 {
+                        let g = e + t * (along * i as f64);
+                        let (o, cx) = outline_at(
+                            part,
+                            link.faces,
+                            g,
+                            t,
+                            link.with,
+                            radius(s),
+                            0.0,
+                            &mut [None, None],
+                        )
+                        .ok()?;
+                        if cx != convex {
+                            return None;
+                        }
+                        beyond.push(o[2].clone());
+                    }
+                    if end == 0 {
+                        beyond.reverse();
+                    }
+                }
+                runs[end] = Some(beyond);
+                continue;
+            }
+            let e = path.at(s);
+            let t = exact(k, e, path.dir(s));
+            let sign = if end == 0 { -1.0 } else { 1.0 };
+            for frac in [1.0, 0.5, 0.25, 0.125] {
+                let found: Option<Vec<Vec<Vec3>>> = (1..=3)
+                    .map(|i| {
+                        let along = sign * frac * step * i as f64;
+                        let g = e + t * along;
+                        // (not where the ball has shrunk to almost nothing, short of a point)
+                        let r = radius((s + along).clamp(0.0, total));
+                        if r < 1e-3 * size {
+                            return None;
+                        }
+                        let (o, cx) = outline_at(
+                            part,
+                            link.faces,
+                            g,
+                            t,
+                            link.with,
+                            r,
+                            0.0,
+                            &mut [None, None],
+                        )
+                        .ok()?;
+                        (cx == convex).then(|| o[2].clone())
+                    })
+                    .collect();
+                if let Some(mut rows) = found {
+                    if end == 0 {
+                        rows.reverse();
+                    }
+                    runs[end] = Some(rows);
+                    break;
+                }
+            }
+        }
+        ghosts.push(runs);
+        strips.push(rows);
+    }
+    let ghosts: Vec<[Vec<Vec<Vec3>>; 2]> = (0..m)
+        .map(|k| {
+            let [before, after] = &ghosts[k];
+            let before = before.clone().unwrap_or_else(|| {
+                let p = &strips[(k + m - 1) % m];
+                p[p.len().saturating_sub(4)..p.len() - 1].to_vec()
+            });
+            let after = after.clone().unwrap_or_else(|| {
+                let q = &strips[(k + 1) % m];
+                q[1..4.min(q.len())].to_vec()
+            });
+            [before, after]
+        })
+        .collect();
+    // edges: one arc per joint and end, the contact curves of each strip
+    let joint_arc: Vec<Option<Arc<Edge>>> = joints
+        .iter()
+        .map(|j| j.as_ref().map(|j| line(j.row.clone())))
+        .collect();
+    // (none where the strip closes in a point; two pieces where two faces close it)
+    let end_arcs: Vec<Vec<Arc<Edge>>> = closes
+        .iter()
+        .zip(&end_rows)
+        .enumerate()
+        .map(|(i, (c, r))| match (c, corners[i]) {
+            (Close::Face { .. }, Some(k)) => vec![line(r[..=k].to_vec()), line(r[k..].to_vec())],
+            (Close::Face { .. }, None) => vec![line(r.clone())],
+            _ => Vec::new(),
+        })
+        .collect();
+    let arc_at_start = |k: usize| -> Vec<Arc<Edge>> {
+        if !closed && k == k0 {
+            end_arcs[0].clone()
+        } else {
+            joint_arc[k].iter().cloned().collect()
+        }
+    };
+    let arc_at_end = |k: usize| -> Vec<Arc<Edge>> {
+        if !closed && k == k1 {
+            end_arcs[1].clone()
+        } else {
+            joint_arc[(k + 1) % m].iter().cloned().collect()
+        }
+    };
+    let contact: Vec<Option<[Arc<Edge>; 2]>> = sides
+        .into_iter()
+        .map(|[a, b]| (!a.is_empty()).then(|| [line(a), line(b)]))
+        .collect();
+    let mut out = part.clone();
+    // 1. shortened seams and end neighbours everywhere they occur
+    for f in &mut out.faces {
+        for l in &mut f.loops {
+            for ce in &mut l.coedges {
+                if let Some((_, new)) = cuts.iter().find(|(old, _)| Arc::ptr_eq(old, &ce.edge)) {
+                    ce.edge = new.clone();
+                }
+            }
+        }
+    }
+    // 2. each edge of the chain gives way to its contact curves in its two faces (and to its
+    // sharp rest short of a cusp at an end)
+    for (k, (l, curves)) in links.iter().zip(&contact).enumerate() {
+        let Some(curves) = curves else {
+            continue;
+        };
+        // the rests in the travel's order: the first from the vertex, the last to it
+        let before = if k == k0 { rests[0].clone() } else { None };
+        let after = if k == k1 { rests[1].clone() } else { None };
+        for (side, curve) in curves.iter().enumerate() {
+            let with = l.with[side];
+            let mut pieces: Vec<CoEdge> = Vec::with_capacity(3);
+            if let Some(r) = &before {
+                pieces.push(co(r, ((r.start - verts[k0]).length() < tol) == with));
+            }
+            pieces.push(co(curve, with));
+            if let Some(r) = &after {
+                pieces.push(co(r, ((r.end - verts[k1 + 1]).length() < tol) == with));
+            }
+            if !with {
+                pieces.reverse();
+            }
+            let mut done = false;
+            for lp in &mut out.faces[l.faces[side]].loops {
+                if let Some(at) = lp
+                    .coedges
+                    .iter()
+                    .position(|ce| Arc::ptr_eq(&ce.edge, &l.edge))
+                {
+                    lp.coedges.splice(at..at + 1, pieces.clone());
+                    done = true;
+                    break;
+                }
+            }
+            if !done {
+                return None;
+            }
+        }
+    }
+    // 3. the strips: each runs against its faces' use of the contact curves. Each surface is
+    // fitted through its rows run on past the contacts and past its joints (the strip's edges
+    // trim it): it turns there as the ball does, not as a fit's end would, so it meets the
+    // faces and the next strip tangentially, and its edges lie inside its parameters.
+    for (k, rows) in strips.iter().enumerate() {
+        let Some([ca, cb]) = &contact[k] else {
+            continue;
+        };
+        let (j0, j1) = (arc_at_start(k), arc_at_end(k));
+        // (an arc in pieces is walked piece by piece, backwards from its last)
+        let forth =
+            |arc: &[Arc<Edge>]| -> Vec<CoEdge> { arc.iter().map(|j| co(j, true)).collect() };
+        let back =
+            |arc: &[Arc<Edge>]| -> Vec<CoEdge> { arc.iter().rev().map(|j| co(j, false)).collect() };
+        let coedges: Vec<CoEdge> = if links[k].with[0] {
+            [
+                forth(&j0),
+                vec![co(cb, true)],
+                back(&j1),
+                vec![co(ca, false)],
+            ]
+        } else {
+            [
+                vec![co(ca, true)],
+                forth(&j1),
+                vec![co(cb, false)],
+                back(&j0),
+            ]
+        }
+        .into_iter()
+        .flatten()
+        .collect();
+        let [before, after] = &ghosts[k];
+        let fit: Vec<Vec<Vec3>> = before
+            .iter()
+            .chain(rows.iter())
+            .chain(after.iter())
+            .map(|r| {
+                // a point's row stays a point
+                if r.iter()
+                    .all(|p| (*p - r[0]).length() <= 1e-12 * (1.0 + r[0].length()))
+                {
+                    Some(vec![r[0]; r.len() + 4])
+                } else {
+                    run_on(r)
+                }
+            })
+            .collect::<Option<_>>()?;
+        let nv = fit[0].len();
+        let grid: Vec<Vec3> = fit.iter().flat_map(|r| r.iter().copied()).collect();
+        let surf = interpolate_surface(&grid, fit.len(), nv, 3, 3).ok()?;
+        let surface = Surface::nurbs(surf);
+        let mid = &rows[rows.len() / 2];
+        let probe = mid[mid.len() / 2];
+        let outward = {
+            let (_, a) = foot(part, links[k].faces[0], mid[0], &mut None);
+            let (_, b) = foot(part, links[k].faces[1], mid[mid.len() - 1], &mut None);
+            unit(a + b)
+        };
+        let (u, v) = surface.inverse(probe, None);
+        let same_sense = surface.normal(u, v).dot(outward) > 0.0;
+        out.faces.push(Face {
+            surface,
+            same_sense,
+            loops: vec![Loop { coedges }],
+        });
+    }
+    // 4. an open chain's ends: each third face gains its end arc between the shortened edges,
+    // run against the strip's use of it
+    if !closed {
+        for (i, c) in closes.iter().enumerate() {
+            let Close::Face { end, .. } = c else {
+                continue;
+            };
+            let find = |old: &Arc<Edge>| {
+                cuts.iter()
+                    .find(|(o, _)| Arc::ptr_eq(o, old))
+                    .map(|c| c.1.clone())
+            };
+            // the strip uses the start arc forward (A to B) when its face A runs with the
+            // travel, the end arc backward; the third face the other way
+            let k = if i == 0 { 0 } else { m - 1 };
+            let strip_forward = (i == 0) == links[k].with[0];
+            let want = !strip_forward;
+            // (two faces: each its piece, between its neighbour and the edge they share)
+            let gains: Vec<Gain> = match (&end.split, end_arcs[i].as_slice()) {
+                (None, [arc]) => vec![(end.third, &end.e1, &end.e2, arc)],
+                (Some((e3, second)), [first, last]) => vec![
+                    (end.third, &end.e1, e3, first),
+                    (*second, e3, &end.e2, last),
+                ],
+                _ => return None,
+            };
+            for (face, old1, old2, arc) in gains {
+                let (new1, new2) = (find(old1)?, find(old2)?);
+                let mut done = false;
+                for l in &mut out.faces[face].loops {
+                    let n = l.coedges.len();
+                    for j in 0..n {
+                        let (a, b) = (&l.coedges[j], &l.coedges[(j + 1) % n]);
+                        let ok = (Arc::ptr_eq(&a.edge, &new1) && Arc::ptr_eq(&b.edge, &new2))
+                            || (Arc::ptr_eq(&a.edge, &new2) && Arc::ptr_eq(&b.edge, &new1));
+                        if ok {
+                            let tail = if a.forward { a.edge.end } else { a.edge.start };
+                            let forward = (tail - arc.start).length() < 1e-9;
+                            if forward != want {
+                                return None;
+                            }
+                            l.coedges.insert(j + 1, co(arc, forward));
+                            done = true;
+                            break;
+                        }
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                if !done {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}

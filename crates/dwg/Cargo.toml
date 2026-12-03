@@ -1,0 +1,10 @@
+[package]
+name = "nurbix-dwg"
+description = "DWG (R14 to R2018) reader for Nurbix: the lines, arcs, circles and polylines of a drawing"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
