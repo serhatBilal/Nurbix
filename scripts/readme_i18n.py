@@ -1,0 +1,1001 @@
+#!/usr/bin/env python3
+"""Writes the README's translations (docs/readme/README.<lang>.md) and the picture gallery
+shared by them and README.md (between its "gallery" markers), so that every language shows
+the same pictures in the same order.
+
+    python3 scripts/readme_i18n.py           # write
+    python3 scripts/readme_i18n.py --check   # exit 1 if a file is not up to date
+
+The English README.md is written by hand; change the translations here, with it. The
+pictures are made by scripts/site_images.py (site/src/assets/img/en) and
+scripts/readme_images.py (docs/images).
+"""
+import os
+import sys
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+OUT = os.path.join(ROOT, "docs", "readme")
+
+# (code, file suffix, name in its own language)
+LANGS = [
+    ("en", None, "English"),
+    ("tr", "tr", "Türkçe"),
+    ("zh", "zh-CN", "简体中文"),
+    ("ja", "ja", "日本語"),
+    ("ko", "ko", "한국어"),
+    ("de", "de", "Deutsch"),
+    ("fr", "fr", "Français"),
+    ("es", "es", "Español"),
+    ("pt", "pt-BR", "Português"),
+    ("ru", "ru", "Русский"),
+    ("it", "it", "Italiano"),
+]
+
+# The gallery: (picture under the repository root, caption by language). Two per row.
+GALLERY = [
+    ("site/src/assets/img/en/g-part.webp", {
+        "en": "A part with its editable history", "tr": "Düzenlenebilir geçmişiyle bir parça",
+        "zh": "带可编辑历史的零件", "ja": "編集できる履歴を持つ部品", "ko": "편집 가능한 히스토리가 있는 부품",
+        "de": "Ein Teil mit bearbeitbarer Historie", "fr": "Une pièce et son historique modifiable",
+        "es": "Una pieza con su historial editable", "pt": "Uma peça com seu histórico editável",
+        "ru": "Деталь с редактируемой историей", "it": "Un pezzo con la sua cronologia modificabile"}),
+    ("site/src/assets/img/en/g-assembly.webp", {
+        "en": "An assembly held by mates", "tr": "Bağlantılarla tutulan bir montaj",
+        "zh": "由配合约束的装配体", "ja": "合致で組まれたアセンブリ", "ko": "메이트로 구속된 어셈블리",
+        "de": "Eine Baugruppe mit Verknüpfungen", "fr": "Un assemblage tenu par des contraintes",
+        "es": "Un ensamblaje sujeto por relaciones", "pt": "Uma montagem presa por restrições",
+        "ru": "Сборка на сопряжениях", "it": "Un assieme tenuto da vincoli"}),
+    ("site/src/assets/img/en/g-drawing.webp", {
+        "en": "A technical drawing with a section", "tr": "Kesitli bir teknik resim",
+        "zh": "带剖视图的工程图", "ja": "断面図付きの図面", "ko": "단면도가 있는 도면",
+        "de": "Eine technische Zeichnung mit Schnitt", "fr": "Un dessin technique avec une coupe",
+        "es": "Un plano técnico con un corte", "pt": "Um desenho técnico com corte",
+        "ru": "Чертёж с разрезом", "it": "Un disegno tecnico con una sezione"}),
+    ("site/src/assets/img/en/g-cam.webp", {
+        "en": "Roughing toolpaths on a part", "tr": "Bir parça üzerinde kaba işleme takım yolları",
+        "zh": "零件上的粗加工刀路", "ja": "部品の荒加工ツールパス", "ko": "부품의 황삭 공구 경로",
+        "de": "Schruppbahnen an einem Teil", "fr": "Parcours d'ébauche sur une pièce",
+        "es": "Trayectorias de desbaste sobre una pieza", "pt": "Percursos de desbaste numa peça",
+        "ru": "Траектории черновой обработки", "it": "Percorsi di sgrossatura su un pezzo"}),
+    ("site/src/assets/img/en/g-fea.webp", {
+        "en": "A stress analysis", "tr": "Bir gerilme analizi",
+        "zh": "应力分析", "ja": "応力解析", "ko": "응력 해석",
+        "de": "Eine Spannungsanalyse", "fr": "Une analyse de contraintes",
+        "es": "Un análisis de tensiones", "pt": "Uma análise de tensões",
+        "ru": "Анализ напряжений", "it": "Un'analisi delle tensioni"}),
+    ("site/src/assets/img/en/g-light.webp", {
+        "en": "The light theme", "tr": "Açık tema",
+        "zh": "浅色主题", "ja": "ライトテーマ", "ko": "라이트 테마",
+        "de": "Das helle Design", "fr": "Le thème clair",
+        "es": "El tema claro", "pt": "O tema claro",
+        "ru": "Светлая тема", "it": "Il tema chiaro"}),
+]
+
+TUTORIALS = [
+    ("site/src/assets/img/en/t-sketch.webp", {
+        "en": "1. Sketch with constraints", "tr": "1. Kısıtlarla eskiz",
+        "zh": "1. 带约束的草图", "ja": "1. 拘束付きスケッチ", "ko": "1. 구속 조건 스케치",
+        "de": "1. Skizzieren mit Bedingungen", "fr": "1. Esquisse contrainte",
+        "es": "1. Croquis con restricciones", "pt": "1. Esboço com restrições",
+        "ru": "1. Эскиз с ограничениями", "it": "1. Schizzo con vincoli"}),
+    ("site/src/assets/img/en/t-plate.webp", {
+        "en": "2. Your first part", "tr": "2. İlk parçan",
+        "zh": "2. 第一个零件", "ja": "2. 最初の部品", "ko": "2. 첫 번째 부품",
+        "de": "2. Ihr erstes Teil", "fr": "2. Votre première pièce",
+        "es": "2. Tu primera pieza", "pt": "2. Sua primeira peça",
+        "ru": "2. Первая деталь", "it": "2. Il tuo primo pezzo"}),
+    ("site/src/assets/img/en/t-sim.webp", {
+        "en": "3. Toolpaths, simulated", "tr": "3. Takım yolu simülasyonu",
+        "zh": "3. 刀路仿真", "ja": "3. ツールパスのシミュレーション", "ko": "3. 공구 경로 시뮬레이션",
+        "de": "3. Werkzeugbahnen simuliert", "fr": "3. Parcours simulés",
+        "es": "3. Trayectorias simuladas", "pt": "3. Percursos simulados",
+        "ru": "3. Симуляция траекторий", "it": "3. Percorsi simulati"}),
+]
+
+T = {}
+
+T["tr"] = dict(
+    tagline="Tek küçük indirmede tam hassas CAD.",
+    lead="Kendi NURBS çekirdeği üzerinde, Rust ile yazılmış parametrik bir 3B CAD programı:<br>"
+         "eskiz, katı, yuvarlatma, montaj, teknik resim, CNC ve analiz — Windows, macOS ve Linux'ta, Türkçe ve İngilizce.",
+    hero_alt="Plastik kutu modeli açık Nurbix",
+    why="Neden Nurbix",
+    why_items=[
+        "**Tam hassas katılar.** Boolean, yuvarlatma, pah ve kabuk işlemleri yüzeyleri tam (düzlem, silindir, koni, küre, torus ve NURBS) tutar; STEP'e verdiğiniz üçgenler değil gerçek geometridir.",
+        "**Hepsi tek programda.** Kısıtlı eskizler, düzenlenebilir geçmişli parametrik özellikler, bağlantılı montajlar, teknik resimler, G-kodlu CAM ve sonlu elemanlar analizi.",
+        "**Size gönderilen dosyaları açar.** PMI'lı STEP, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ ve 3MF.",
+        "**Küçük ve gizliliğe saygılı.** Birkaç on MB'lık tek indirme; hesap, lisans sunucusu, telemetri yok. Çevrimdışı çalışır.",
+        "**Betiklenebilir.** Komut satırı, Python modülü ve yapay zekâ asistanları için bir MCP sunucusu.",
+    ],
+    gallery="Kısa bir tur",
+    more="Daha fazlası",
+    learn="Birkaç dakikada öğrenin",
+    learn_text="[Eğitimler](../tutorials/tr.md) boş bir pencereden bitmiş bir parçaya, teknik resme ve G-koduna götürür; gerisi [kullanım kılavuzunda](../guide/tr.md), ayrıntılar [KULLANIM.md](../KULLANIM.md) belgesinde.",
+    features="Özellikler",
+    feature_items=[
+        "**Eskiz:** her düzlemde ya da düz yüzeyde kısıtlı 2B eskizler — çizgi, dikdörtgen, daire, yay, çokgen, kanal, spline, elips, TrueType/OpenType yazı, kırpma; 23 kısıt türü ve düzenlenebilir ölçüler.",
+        "**Katılar:** ekstrüzyon (eğimli), döndürme, loft (daralma, burulma), yol boyunca süpürme, boru, helis (yay, diş), kabuk; yüzey üzerindeki eskizler cep açar ya da çıkıntı ekler.",
+        "**Değiştirme:** tam hassas birleştirme, çıkarma ve kesişim; yuvarlatma ve pah (değişken yarıçaplı ve teğet zincirler boyunca), köşe geçişleri, delikler, çoğaltma, aynalama; başarısız özellikler nedenini söyler.",
+        "**Montaj:** bağlantılarla tutulan parçalar, patlatılmış görünüşler, çakışma denetimi.",
+        "**Teknik resim:** tam gizli çizgili izdüşüm, kesit ve detay görünüşleri, otomatik ölçüler ve GD&T; SVG, DXF ve PDF çıktısı.",
+        "**CAM:** 2.5B kaba ve ince işleme, 3 eksen ince işleme, delme, 2B kesim ve V-oyma; ham parça simülasyonu; GRBL, LinuxCNC, Mach3, Fanuc ve Haas için G-kodu.",
+        "**Analiz:** tetrahedral ağ üzerinde doğrusal statik, modal, burkulma ve ısı transferi analizi (yapışık montajlar dahil); ölçme, kesit, zebra ve eğim analizi.",
+        "**Dosyalar:** STEP (AP203/AP214/AP242, montaj, renk, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF ve DWG R14–R2018 (2B), STL, OBJ, 3MF okuma; STEP, IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazma; kendi `.nbx` proje dosyası.",
+    ],
+    build="Derleme ve çalıştırma",
+    build_text="[`rust-toolchain.toml`](../../rust-toolchain.toml) içindeki Rust sürümü (rustup kendisi kurar) ve Vulkan, Metal ya da DirectX 12 destekli bir ekran kartı gerekir.",
+    cmds=["program", "bir dosya aç", "pencere açmadan dönüştür", "biçim, birim, gövde, hacim, PMI", "yapay zekâ asistanları için MCP sunucusu"],
+    releases="Windows, macOS ve Linux için hazır indirmeler [Releases](https://github.com/serhatBilal/Nurbix/releases) sayfasında yayımlanacak.",
+    python="`crates/py` Python modülü `nurbix`'i derler: `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp` bir Model Context Protocol sunucusudur: bir kez kaydedin (örneğin `claude mcp add nurbix -- nurbix mcp`), asistan katı oluşturup değiştirebilir, ölçebilir ve dışa aktarabilir.",
+    ai_h="Yapay zekâ asistanları",
+    contrib="Katkı",
+    contrib_text="Hata bildirimleri, sorun çıkaran modeller, çeviriler ve kod memnuniyetle karşılanır — [CONTRIBUTING.md](../../CONTRIBUTING.md) dosyasına bakın. Yol haritası [PLAN.md](../../PLAN.md), değişiklikler [CHANGELOG.md](../../CHANGELOG.md) dosyasında.",
+    licence="Lisans",
+    licence_text="Nurbix özgür yazılımdır: GNU Genel Kamu Lisansı'nın 3. sürümü ya da (dilerseniz) daha sonraki bir sürümü koşullarıyla dağıtabilir ve değiştirebilirsiniz. HİÇBİR GARANTİ olmadan dağıtılır. Bağlayıcı olan, [LICENSE](../../LICENSE) dosyasındaki İngilizce metindir.",
+    translated="Bu sayfa [İngilizce README'nin](../../README.md) çevirisidir; farklılık olursa İngilizcesi geçerlidir.",
+)
+
+T["zh"] = dict(
+    tagline="一个小小的下载，精确的 CAD。",
+    lead="基于自研 NURBS 内核、用 Rust 编写的参数化三维 CAD 程序：<br>"
+         "草图、拉伸、圆角、装配、工程图、数控加工与分析 —— 支持 Windows、macOS 和 Linux，界面为英语和土耳其语。",
+    hero_alt="打开塑料外壳模型的 Nurbix",
+    why="为什么选择 Nurbix",
+    why_items=[
+        "**精确实体。** 布尔运算、圆角、倒角和抽壳都保持精确的 B-Rep 面（平面、圆柱、圆锥、球、圆环和 NURBS），导出到 STEP 的是真实几何，而不是三角形。",
+        "**一个程序包办一切。** 约束草图、可编辑历史的参数化特征、带配合的装配、工程图、生成 G 代码的 CAM，以及有限元分析。",
+        "**能打开别人发来的文件。** 带 PMI 的 STEP、IGES、Parasolid XT、JT、Rhino `.3dm`、DXF/DWG、STL、OBJ 和 3MF。",
+        "**小巧且注重隐私。** 只需下载几十 MB；无需账户，没有许可证服务器，没有遥测，可离线使用。",
+        "**可编程。** 命令行、Python 模块，以及供 AI 助手使用的 MCP 服务器。",
+    ],
+    gallery="一览",
+    more="更多",
+    learn="几分钟上手",
+    learn_text="[教程](../tutorials/en.md)（英文）带你从空白窗口做出完整的零件、工程图和 G 代码；其余内容见[用户指南](../guide/en.md)。",
+    features="功能",
+    feature_items=[
+        "**草图：** 可在任意平面或平面面上绘制约束二维草图 —— 直线、矩形、圆、圆弧、多边形、槽、样条、椭圆、TrueType/OpenType 文字、修剪；23 种约束和可编辑尺寸。",
+        "**实体：** 拉伸（可带拔模）、旋转、放样（锥度、扭转）、沿路径扫掠、管道、螺旋（弹簧、螺纹）、抽壳；在面上画草图即可开槽或加凸台。",
+        "**修改：** 精确的布尔并、差、交；圆角和倒角（包括变半径和沿相切链），角部过渡、孔、阵列、镜像；失败的特征会说明原因。",
+        "**装配：** 用配合约束零件、爆炸视图、干涉检查。",
+        "**工程图：** 带精确隐藏线的投影视图、剖视图和局部视图，自动标注和 GD&T；输出 SVG、DXF 和 PDF。",
+        "**CAM：** 2.5 轴粗加工和精加工、3 轴精加工、钻孔、二维切割和 V 形雕刻；毛坯仿真；为 GRBL、LinuxCNC、Mach3、Fanuc 和 Haas 生成 G 代码。",
+        "**分析：** 基于四面体网格的线性静力、模态、屈曲和传热有限元分析（包括粘合装配）；测量、剖切、斑马纹和拔模分析。",
+        "**文件：** 读取 STEP（AP203/AP214/AP242，装配、颜色、PMI）、IGES、Parasolid XT、JT 9/10、Rhino `.3dm`、DXF 和 DWG R14–R2018（二维）、STL、OBJ、3MF；写出 STEP、IGES、STL、OBJ、3MF、glTF 和 3D PDF；原生 `.nbx` 项目文件。",
+    ],
+    build="构建与运行",
+    build_text="需要 [`rust-toolchain.toml`](../../rust-toolchain.toml) 中指定的 Rust 工具链（rustup 会自动安装），以及支持 Vulkan、Metal 或 DirectX 12 的显卡。",
+    cmds=["启动程序", "打开文件", "无窗口转换", "格式、单位、实体、体积、PMI", "供 AI 助手使用的 MCP 服务器"],
+    releases="Windows、macOS 和 Linux 的安装包将发布在 [Releases](https://github.com/serhatBilal/Nurbix/releases) 页面。",
+    python="`crates/py` 构建 Python 模块 `nurbix`：`cd crates/py && maturin develop --release`。",
+    ai="`nurbix mcp` 是一个 Model Context Protocol 服务器：注册一次（例如 `claude mcp add nurbix -- nurbix mcp`），AI 助手就能创建、修改、测量和导出实体。",
+    ai_h="AI 助手",
+    contrib="参与贡献",
+    contrib_text="欢迎提交错误报告、出问题的模型、翻译和代码 —— 请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。路线图见 [PLAN.md](../../PLAN.md)，更新记录见 [CHANGELOG.md](../../CHANGELOG.md)。",
+    licence="许可证",
+    licence_text="Nurbix 是自由软件：你可以依据 GNU 通用公共许可证第 3 版或（由你选择）任何更新版本的条款重新分发和修改它。本程序不提供任何担保。具有法律效力的是 [LICENSE](../../LICENSE) 中的英文原文。",
+    translated="本页是[英文 README](../../README.md) 的翻译；如有出入，以英文版为准。",
+)
+
+T["ja"] = dict(
+    tagline="小さなダウンロードで、正確な CAD を。",
+    lead="独自の NURBS カーネルを持つ、Rust 製のパラメトリック 3D CAD：<br>"
+         "スケッチ、押し出し、フィレット、アセンブリ、図面、CAM、解析 —— Windows・macOS・Linux 対応、英語とトルコ語の UI。",
+    hero_alt="プラスチックケースのモデルを開いた Nurbix",
+    why="Nurbix の特長",
+    why_items=[
+        "**正確なソリッド。** ブーリアン、フィレット、面取り、シェルの後も B-Rep 面（平面、円柱、円錐、球、トーラス、NURBS）が正確なまま残り、STEP に書き出すのは三角形ではなく本物の形状です。",
+        "**ひとつのプログラムですべて。** 拘束スケッチ、編集できる履歴を持つパラメトリックフィーチャー、合致によるアセンブリ、図面、G コードを出力する CAM、有限要素解析。",
+        "**受け取ったファイルを開けます。** PMI 付き STEP、IGES、Parasolid XT、JT、Rhino `.3dm`、DXF/DWG、STL、OBJ、3MF。",
+        "**小さく、プライバシー重視。** 数十 MB のダウンロードひとつ。アカウント、ライセンスサーバー、テレメトリーは不要で、オフラインで動きます。",
+        "**スクリプト対応。** コマンドライン、Python モジュール、AI アシスタント向けの MCP サーバー。",
+    ],
+    gallery="ひと目で",
+    more="さらに",
+    learn="数分で覚える",
+    learn_text="[チュートリアル](../tutorials/en.md)（英語）で、空のウィンドウから部品、図面、G コードまで作れます。詳しくは[ユーザーガイド](../guide/en.md)をご覧ください。",
+    features="機能",
+    feature_items=[
+        "**スケッチ：** 任意の平面や平らな面の上の拘束 2D スケッチ —— 線、長方形、円、円弧、多角形、長穴、スプライン、楕円、TrueType/OpenType の文字、トリム。23 種類の拘束と編集できる寸法。",
+        "**ソリッド：** 押し出し（抜き勾配付き）、回転、ロフト（テーパー、ねじり）、パスに沿ったスイープ、パイプ、ヘリックス（ばね、ねじ）、シェル。面上のスケッチでポケットやボスを作成。",
+        "**編集：** 正確な和・差・積のブーリアン。フィレットと面取り（可変半径、接線チェーンにも対応）、コーナーブレンド、穴、パターン、ミラー。失敗したフィーチャーは理由を表示します。",
+        "**アセンブリ：** 合致で組む部品、分解図、干渉チェック。",
+        "**図面：** 正確な隠れ線付きの投影図、断面図、詳細図、自動寸法と GD&T。SVG、DXF、PDF に出力。",
+        "**CAM：** 2.5 軸の荒加工と仕上げ、3 軸仕上げ、穴あけ、2D 切断、V 彫り。素材シミュレーション。GRBL、LinuxCNC、Mach3、Fanuc、Haas 向け G コード。",
+        "**解析：** 四面体メッシュによる線形静解析、モード解析、座屈解析、伝熱解析（接着アセンブリも可）。計測、断面、ゼブラ、抜き勾配解析。",
+        "**ファイル：** 読み込み —— STEP（AP203/AP214/AP242、アセンブリ、色、PMI）、IGES、Parasolid XT、JT 9/10、Rhino `.3dm`、DXF と DWG R14–R2018（2D）、STL、OBJ、3MF。書き出し —— STEP、IGES、STL、OBJ、3MF、glTF、3D PDF。ネイティブの `.nbx` プロジェクト。",
+    ],
+    build="ビルドと実行",
+    build_text="[`rust-toolchain.toml`](../../rust-toolchain.toml) で指定された Rust ツールチェーン（rustup が自動でインストール）と、Vulkan・Metal・DirectX 12 対応の GPU が必要です。",
+    cmds=["プログラムを起動", "ファイルを開く", "ウィンドウなしで変換", "形式、単位、ボディ、体積、PMI", "AI アシスタント向け MCP サーバー"],
+    releases="Windows・macOS・Linux 用のビルド済みパッケージは [Releases](https://github.com/serhatBilal/Nurbix/releases) ページで公開予定です。",
+    python="`crates/py` で Python モジュール `nurbix` をビルドします：`cd crates/py && maturin develop --release`。",
+    ai="`nurbix mcp` は Model Context Protocol サーバーです。一度登録すれば（例：`claude mcp add nurbix -- nurbix mcp`）、アシスタントがソリッドを作成・変更・計測・書き出しできます。",
+    ai_h="AI アシスタント",
+    contrib="コントリビュート",
+    contrib_text="バグ報告、問題の出るモデル、翻訳、コードを歓迎します —— [CONTRIBUTING.md](../../CONTRIBUTING.md) をご覧ください。ロードマップは [PLAN.md](../../PLAN.md)、変更履歴は [CHANGELOG.md](../../CHANGELOG.md) にあります。",
+    licence="ライセンス",
+    licence_text="Nurbix はフリーソフトウェアです。GNU 一般公衆利用許諾書バージョン 3、または（任意で）それ以降のバージョンの条件のもとで再配布・改変できます。一切の保証はありません。法的に有効なのは [LICENSE](../../LICENSE) の英語原文です。",
+    translated="このページは[英語の README](../../README.md) の翻訳です。相違がある場合は英語版が優先されます。",
+)
+
+T["ko"] = dict(
+    tagline="작은 다운로드 하나로 정확한 CAD를.",
+    lead="자체 NURBS 커널 위에 Rust로 작성한 파라메트릭 3D CAD 프로그램:<br>"
+         "스케치, 돌출, 필렛, 어셈블리, 도면, CAM, 해석 — Windows, macOS, Linux 지원, 영어와 터키어 UI.",
+    hero_alt="플라스틱 케이스 모델을 연 Nurbix",
+    why="왜 Nurbix인가",
+    why_items=[
+        "**정확한 솔리드.** 불리언, 필렛, 모따기, 쉘 이후에도 B-Rep 면(평면, 원통, 원뿔, 구, 토러스, NURBS)이 정확하게 유지되어 STEP으로 내보내는 것은 삼각형이 아닌 실제 형상입니다.",
+        "**하나의 프로그램으로 모두.** 구속 스케치, 편집 가능한 히스토리를 가진 파라메트릭 피처, 메이트 어셈블리, 도면, G 코드를 만드는 CAM, 유한요소 해석.",
+        "**받은 파일을 엽니다.** PMI가 포함된 STEP, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ, 3MF.",
+        "**작고 개인정보를 지킵니다.** 수십 MB 다운로드 하나. 계정, 라이선스 서버, 텔레메트리가 없고 오프라인에서 동작합니다.",
+        "**스크립트 지원.** 명령줄, Python 모듈, AI 어시스턴트용 MCP 서버.",
+    ],
+    gallery="둘러보기",
+    more="더 보기",
+    learn="몇 분 만에 배우기",
+    learn_text="[튜토리얼](../tutorials/en.md)(영어)은 빈 창에서 완성된 부품, 도면, G 코드까지 안내합니다. 나머지는 [사용자 가이드](../guide/en.md)를 참고하세요.",
+    features="기능",
+    feature_items=[
+        "**스케치:** 임의의 평면이나 평평한 면 위의 구속 2D 스케치 — 선, 사각형, 원, 호, 다각형, 슬롯, 스플라인, 타원, TrueType/OpenType 문자, 자르기; 23가지 구속과 편집 가능한 치수.",
+        "**솔리드:** 돌출(구배 포함), 회전, 로프트(테이퍼, 비틀기), 경로를 따른 스윕, 파이프, 나선(스프링, 나사), 쉘; 면 위 스케치로 포켓이나 보스를 만듭니다.",
+        "**수정:** 정확한 합집합·차집합·교집합 불리언; 필렛과 모따기(가변 반경, 접선 체인 포함), 모서리 블렌드, 구멍, 패턴, 미러; 실패한 피처는 이유를 보여 줍니다.",
+        "**어셈블리:** 메이트로 구속된 부품, 분해도, 간섭 검사.",
+        "**도면:** 정확한 숨은선이 있는 투상도, 단면도, 상세도, 자동 치수와 GD&T; SVG, DXF, PDF 출력.",
+        "**CAM:** 2.5축 황삭과 정삭, 3축 정삭, 드릴링, 2D 절단, V 조각; 소재 시뮬레이션; GRBL, LinuxCNC, Mach3, Fanuc, Haas용 G 코드.",
+        "**해석:** 사면체 메시 기반 선형 정적, 모드, 좌굴, 열전달 해석(접착 어셈블리 포함); 측정, 단면, 제브라, 구배 해석.",
+        "**파일:** 읽기 — STEP(AP203/AP214/AP242, 어셈블리, 색상, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF 및 DWG R14–R2018(2D), STL, OBJ, 3MF; 쓰기 — STEP, IGES, STL, OBJ, 3MF, glTF, 3D PDF; 기본 `.nbx` 프로젝트.",
+    ],
+    build="빌드와 실행",
+    build_text="[`rust-toolchain.toml`](../../rust-toolchain.toml)에 지정된 Rust 툴체인(rustup이 자동 설치)과 Vulkan, Metal 또는 DirectX 12를 지원하는 GPU가 필요합니다.",
+    cmds=["프로그램 실행", "파일 열기", "창 없이 변환", "형식, 단위, 바디, 부피, PMI", "AI 어시스턴트용 MCP 서버"],
+    releases="Windows, macOS, Linux용 설치 파일은 [Releases](https://github.com/serhatBilal/Nurbix/releases) 페이지에 게시될 예정입니다.",
+    python="`crates/py`는 Python 모듈 `nurbix`를 빌드합니다: `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp`는 Model Context Protocol 서버입니다. 한 번 등록하면(예: `claude mcp add nurbix -- nurbix mcp`) 어시스턴트가 솔리드를 만들고, 바꾸고, 측정하고, 내보낼 수 있습니다.",
+    ai_h="AI 어시스턴트",
+    contrib="기여하기",
+    contrib_text="버그 보고, 문제가 생기는 모델, 번역, 코드 모두 환영합니다 — [CONTRIBUTING.md](../../CONTRIBUTING.md)를 참고하세요. 로드맵은 [PLAN.md](../../PLAN.md), 변경 내역은 [CHANGELOG.md](../../CHANGELOG.md)에 있습니다.",
+    licence="라이선스",
+    licence_text="Nurbix는 자유 소프트웨어입니다. GNU 일반 공중 사용 허가서 버전 3 또는 (선택에 따라) 그 이후 버전의 조건에 따라 재배포하고 수정할 수 있습니다. 어떠한 보증도 제공하지 않습니다. 법적 효력은 [LICENSE](../../LICENSE)의 영어 원문에 있습니다.",
+    translated="이 페이지는 [영어 README](../../README.md)의 번역이며, 차이가 있으면 영어판이 우선합니다.",
+)
+
+T["de"] = dict(
+    tagline="Exaktes CAD in einem kleinen Download.",
+    lead="Ein parametrisches 3D-CAD-Programm auf eigenem NURBS-Kern, geschrieben in Rust:<br>"
+         "skizzieren, extrudieren, verrunden, montieren, zeichnen, fertigen und berechnen — unter Windows, macOS und Linux, auf Englisch und Türkisch.",
+    hero_alt="Nurbix mit einem geöffneten Kunststoffgehäuse",
+    why="Warum Nurbix",
+    why_items=[
+        "**Exakte Volumenkörper.** Boolesche Operationen, Verrundungen, Fasen und Schalen behalten exakte B-Rep-Flächen (Ebenen, Zylinder, Kegel, Kugeln, Tori und NURBS) — was Sie als STEP exportieren, ist echte Geometrie, keine Dreiecke.",
+        "**Alles in einem Programm.** Skizzen mit Bedingungen, parametrische Features mit bearbeitbarer Historie, Baugruppen mit Verknüpfungen, technische Zeichnungen, CAM mit G-Code und FEM.",
+        "**Öffnet, was andere Ihnen schicken.** STEP mit PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ und 3MF.",
+        "**Klein und privat.** Ein Download von wenigen zehn MB, kein Konto, kein Lizenzserver, keine Telemetrie. Funktioniert offline.",
+        "**Skriptfähig.** Eine Kommandozeile, ein Python-Modul und ein MCP-Server, mit dem KI-Assistenten modellieren können.",
+    ],
+    gallery="Ein Rundgang",
+    more="Mehr",
+    learn="In wenigen Minuten gelernt",
+    learn_text="Die [Tutorials](../tutorials/en.md) (Englisch) führen vom leeren Fenster zum fertigen Teil, zur Zeichnung und zum G-Code; das [Benutzerhandbuch](../guide/en.md) deckt den Rest ab.",
+    features="Funktionen",
+    feature_items=[
+        "**Skizzen:** 2D-Skizzen mit Bedingungen auf jeder Ebene oder ebenen Fläche — Linien, Rechtecke, Kreise, Bögen, Polygone, Langlöcher, Splines, Ellipsen, Text aus TrueType/OpenType-Schriften, Trimmen; 23 Bedingungsarten und bearbeitbare Maße.",
+        "**Körper:** Extrusion (mit Formschräge), Rotation, Loft (Verjüngung, Verdrehung), Sweep entlang eines Pfads, Rohr, Helix (Federn, Gewinde), Schale; Skizzen auf Flächen schneiden Taschen oder fügen Erhebungen hinzu.",
+        "**Bearbeiten:** exakte Vereinigung, Differenz und Schnitt; Verrundungen und Fasen (auch mit veränderlichem Radius und entlang tangentialer Ketten), Eckübergänge, Bohrungen, Muster, Spiegelungen; fehlgeschlagene Features sagen warum.",
+        "**Baugruppen:** Teile mit Verknüpfungen, Explosionsansichten, Kollisionsprüfung.",
+        "**Zeichnungen:** Ansichten, Schnitte und Details mit exakten verdeckten Kanten, automatische Bemaßung und GD&T; Ausgabe als SVG, DXF und PDF.",
+        "**CAM:** 2,5D-Schruppen und -Schlichten, 3-Achs-Schlichten, Bohren, 2D-Schneiden und V-Gravur; Rohteilsimulation; G-Code für GRBL, LinuxCNC, Mach3, Fanuc und Haas.",
+        "**Analyse:** lineare Statik, Modal-, Knick- und Wärmeleitungsanalyse auf Tetraedernetzen, auch für verklebte Baugruppen; Messen, Schnitte, Zebrastreifen und Formschrägenanalyse.",
+        "**Dateien:** liest STEP (AP203/AP214/AP242, Baugruppen, Farben, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF und DWG R14–R2018 (2D), STL, OBJ, 3MF; schreibt STEP, IGES, STL, OBJ, 3MF, glTF und 3D-PDF; eigene `.nbx`-Projekte.",
+    ],
+    build="Bauen und starten",
+    build_text="Nötig sind die in [`rust-toolchain.toml`](../../rust-toolchain.toml) festgelegte Rust-Toolchain (rustup installiert sie selbst) und eine GPU mit Vulkan, Metal oder DirectX 12.",
+    cmds=["das Programm", "eine Datei öffnen", "ohne Fenster konvertieren", "Format, Einheiten, Körper, Volumen, PMI", "MCP-Server für KI-Assistenten"],
+    releases="Fertige Downloads für Windows, macOS und Linux erscheinen auf der Seite [Releases](https://github.com/serhatBilal/Nurbix/releases).",
+    python="`crates/py` baut das Python-Modul `nurbix`: `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp` ist ein Model-Context-Protocol-Server: einmal registrieren (zum Beispiel `claude mcp add nurbix -- nurbix mcp`), und ein Assistent kann Körper erstellen, ändern, messen und exportieren.",
+    ai_h="KI-Assistenten",
+    contrib="Mitmachen",
+    contrib_text="Fehlerberichte, Modelle, die etwas kaputt machen, Übersetzungen und Code sind willkommen — siehe [CONTRIBUTING.md](../../CONTRIBUTING.md). Die Roadmap steht in [PLAN.md](../../PLAN.md), die Änderungen in [CHANGELOG.md](../../CHANGELOG.md).",
+    licence="Lizenz",
+    licence_text="Nurbix ist freie Software: Sie können sie unter den Bedingungen der GNU General Public License, Version 3 oder (nach Ihrer Wahl) jeder späteren Version, weitergeben und verändern. Sie wird OHNE JEDE GEWÄHRLEISTUNG verbreitet. Rechtlich verbindlich ist der englische Text in [LICENSE](../../LICENSE).",
+    translated="Diese Seite ist eine Übersetzung der [englischen README](../../README.md); bei Abweichungen gilt die englische Fassung.",
+)
+
+T["fr"] = dict(
+    tagline="De la CAO exacte en un petit téléchargement.",
+    lead="Un logiciel de CAO 3D paramétrique sur son propre noyau NURBS, écrit en Rust :<br>"
+         "esquisser, extruder, congéer, assembler, dessiner, usiner et calculer — sous Windows, macOS et Linux, en anglais et en turc.",
+    hero_alt="Nurbix avec un boîtier en plastique ouvert",
+    why="Pourquoi Nurbix",
+    why_items=[
+        "**Des solides exacts.** Les opérations booléennes, congés, chanfreins et coques gardent des faces B-Rep exactes (plans, cylindres, cônes, sphères, tores et NURBS) : ce que vous exportez en STEP est la vraie géométrie, pas des triangles.",
+        "**Tout dans un seul logiciel.** Esquisses contraintes, fonctions paramétriques avec un historique modifiable, assemblages avec contraintes, mises en plan, FAO avec G-code et calcul par éléments finis.",
+        "**Ouvre ce qu'on vous envoie.** STEP avec PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ et 3MF.",
+        "**Léger et respectueux de la vie privée.** Un téléchargement de quelques dizaines de Mo, sans compte, sans serveur de licences, sans télémétrie. Fonctionne hors ligne.",
+        "**Scriptable.** Une ligne de commande, un module Python et un serveur MCP pour que les assistants IA puissent modéliser.",
+    ],
+    gallery="Un aperçu",
+    more="Encore plus",
+    learn="Prise en main en quelques minutes",
+    learn_text="Les [tutoriels](../tutorials/en.md) (en anglais) vous mènent d'une fenêtre vide à une pièce finie, une mise en plan et du G-code ; le [guide de l'utilisateur](../guide/en.md) couvre le reste.",
+    features="Fonctionnalités",
+    feature_items=[
+        "**Esquisses :** esquisses 2D contraintes sur tout plan ou face plane — lignes, rectangles, cercles, arcs, polygones, oblongs, splines, ellipses, texte en polices TrueType/OpenType, ajustement ; 23 types de contraintes et des cotes modifiables.",
+        "**Solides :** extrusion (avec dépouille), révolution, lissage (conicité, torsion), balayage le long d'un chemin, tube, hélice (ressorts, filetages), coque ; une esquisse sur une face creuse une poche ou ajoute un bossage.",
+        "**Modification :** union, soustraction et intersection exactes ; congés et chanfreins (aussi à rayon variable et le long de chaînes tangentes), raccords de coins, perçages, répétitions, symétries ; une fonction en échec dit pourquoi.",
+        "**Assemblages :** pièces tenues par des contraintes, vues éclatées, détection d'interférences.",
+        "**Mises en plan :** vues projetées, coupes et détails avec arêtes cachées exactes, cotation automatique et GD&T ; export SVG, DXF et PDF.",
+        "**FAO :** ébauche et finition 2,5D, finition 3 axes, perçage, découpe 2D et gravure en V ; simulation du brut ; G-code pour GRBL, LinuxCNC, Mach3, Fanuc et Haas.",
+        "**Analyse :** statique linéaire, analyse modale, flambement et thermique sur maillages tétraédriques, y compris d'assemblages collés ; mesures, coupes, zébrures et analyse de dépouille.",
+        "**Fichiers :** lecture de STEP (AP203/AP214/AP242, assemblages, couleurs, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF et DWG R14–R2018 (2D), STL, OBJ, 3MF ; écriture de STEP, IGES, STL, OBJ, 3MF, glTF et PDF 3D ; projets natifs `.nbx`.",
+    ],
+    build="Compiler et lancer",
+    build_text="Il faut la chaîne d'outils Rust fixée dans [`rust-toolchain.toml`](../../rust-toolchain.toml) (rustup l'installe tout seul) et un GPU compatible Vulkan, Metal ou DirectX 12.",
+    cmds=["le logiciel", "ouvrir un fichier", "convertir sans fenêtre", "format, unités, corps, volume, PMI", "serveur MCP pour assistants IA"],
+    releases="Des versions prêtes à installer pour Windows, macOS et Linux seront publiées sur la page [Releases](https://github.com/serhatBilal/Nurbix/releases).",
+    python="`crates/py` compile le module Python `nurbix` : `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp` est un serveur Model Context Protocol : enregistrez-le une fois (par exemple `claude mcp add nurbix -- nurbix mcp`) et un assistant peut créer, modifier, mesurer et exporter des solides.",
+    ai_h="Assistants IA",
+    contrib="Contribuer",
+    contrib_text="Les rapports de bogues, les modèles qui posent problème, les traductions et le code sont les bienvenus — voir [CONTRIBUTING.md](../../CONTRIBUTING.md). La feuille de route est dans [PLAN.md](../../PLAN.md) et les changements dans [CHANGELOG.md](../../CHANGELOG.md).",
+    licence="Licence",
+    licence_text="Nurbix est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la Licence publique générale GNU, version 3 ou (à votre choix) toute version ultérieure. Il est distribué SANS AUCUNE GARANTIE. Seul le texte anglais de [LICENSE](../../LICENSE) fait foi.",
+    translated="Cette page est une traduction du [README anglais](../../README.md) ; en cas de divergence, la version anglaise prévaut.",
+)
+
+T["es"] = dict(
+    tagline="CAD exacto en una descarga pequeña.",
+    lead="Un programa de CAD 3D paramétrico sobre su propio núcleo NURBS, escrito en Rust:<br>"
+         "croquizar, extruir, redondear, ensamblar, dibujar, mecanizar y analizar — en Windows, macOS y Linux, en inglés y turco.",
+    hero_alt="Nurbix con una carcasa de plástico abierta",
+    why="Por qué Nurbix",
+    why_items=[
+        "**Sólidos exactos.** Las operaciones booleanas, redondeos, chaflanes y vaciados mantienen caras B-Rep exactas (planos, cilindros, conos, esferas, toros y NURBS): lo que exportas a STEP es la geometría real, no triángulos.",
+        "**Todo en un solo programa.** Croquis con restricciones, operaciones paramétricas con historial editable, ensamblajes con relaciones, planos técnicos, CAM con código G y análisis por elementos finitos.",
+        "**Abre lo que te envían.** STEP con PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ y 3MF.",
+        "**Pequeño y privado.** Una descarga de unas decenas de MB, sin cuenta, sin servidor de licencias y sin telemetría. Funciona sin conexión.",
+        "**Programable.** Línea de comandos, un módulo de Python y un servidor MCP para que los asistentes de IA modelen con él.",
+    ],
+    gallery="Un recorrido",
+    more="Más",
+    learn="Apréndelo en pocos minutos",
+    learn_text="Los [tutoriales](../tutorials/en.md) (en inglés) te llevan de una ventana vacía a una pieza terminada, un plano y código G; la [guía del usuario](../guide/en.md) cubre el resto.",
+    features="Funciones",
+    feature_items=[
+        "**Croquis:** croquis 2D con restricciones en cualquier plano o cara plana — líneas, rectángulos, círculos, arcos, polígonos, ranuras, splines, elipses, texto con fuentes TrueType/OpenType, recorte; 23 tipos de restricciones y cotas editables.",
+        "**Sólidos:** extrusión (con ángulo de desmoldeo), revolución, recubrimiento (conicidad, torsión), barrido a lo largo de una trayectoria, tubo, hélice (resortes, roscas), vaciado; un croquis sobre una cara corta cajeras o añade salientes.",
+        "**Modificar:** unión, resta e intersección exactas; redondeos y chaflanes (también de radio variable y a lo largo de cadenas tangentes), uniones de esquinas, taladros, patrones, simetrías; las operaciones fallidas explican por qué.",
+        "**Ensamblajes:** piezas sujetas por relaciones, vistas explosionadas, detección de interferencias.",
+        "**Planos:** vistas proyectadas, cortes y detalles con aristas ocultas exactas, acotación automática y GD&T; salida SVG, DXF y PDF.",
+        "**CAM:** desbaste y acabado 2,5D, acabado en 3 ejes, taladrado, corte 2D y grabado en V; simulación del material; código G para GRBL, LinuxCNC, Mach3, Fanuc y Haas.",
+        "**Análisis:** estático lineal, modal, pandeo y transferencia de calor sobre mallas de tetraedros, también de ensamblajes pegados; mediciones, secciones, cebra y análisis de desmoldeo.",
+        "**Archivos:** lee STEP (AP203/AP214/AP242, ensamblajes, colores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF y DWG R14–R2018 (2D), STL, OBJ, 3MF; escribe STEP, IGES, STL, OBJ, 3MF, glTF y PDF 3D; proyectos nativos `.nbx`.",
+    ],
+    build="Compilar y ejecutar",
+    build_text="Se necesita la versión de Rust fijada en [`rust-toolchain.toml`](../../rust-toolchain.toml) (rustup la instala sola) y una GPU con Vulkan, Metal o DirectX 12.",
+    cmds=["el programa", "abrir un archivo", "convertir sin ventana", "formato, unidades, cuerpos, volumen, PMI", "servidor MCP para asistentes de IA"],
+    releases="Las descargas listas para Windows, macOS y Linux se publicarán en la página de [Releases](https://github.com/serhatBilal/Nurbix/releases).",
+    python="`crates/py` compila el módulo de Python `nurbix`: `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp` es un servidor Model Context Protocol: regístralo una vez (por ejemplo `claude mcp add nurbix -- nurbix mcp`) y un asistente podrá crear, cambiar, medir y exportar sólidos.",
+    ai_h="Asistentes de IA",
+    contrib="Contribuir",
+    contrib_text="Los informes de errores, los modelos que rompen algo, las traducciones y el código son bienvenidos — consulta [CONTRIBUTING.md](../../CONTRIBUTING.md). La hoja de ruta está en [PLAN.md](../../PLAN.md) y los cambios en [CHANGELOG.md](../../CHANGELOG.md).",
+    licence="Licencia",
+    licence_text="Nurbix es software libre: puedes redistribuirlo y modificarlo bajo los términos de la Licencia Pública General de GNU, versión 3 o (a tu elección) cualquier versión posterior. Se distribuye SIN NINGUNA GARANTÍA. El texto legalmente válido es el inglés de [LICENSE](../../LICENSE).",
+    translated="Esta página es una traducción del [README en inglés](../../README.md); si hay diferencias, prevalece la versión inglesa.",
+)
+
+T["pt"] = dict(
+    tagline="CAD exato num download pequeno.",
+    lead="Um programa de CAD 3D paramétrico sobre seu próprio núcleo NURBS, escrito em Rust:<br>"
+         "esboçar, extrudar, arredondar, montar, desenhar, usinar e analisar — no Windows, macOS e Linux, em inglês e turco.",
+    hero_alt="Nurbix com uma caixa de plástico aberta",
+    why="Por que Nurbix",
+    why_items=[
+        "**Sólidos exatos.** Operações booleanas, arredondamentos, chanfros e cascas mantêm faces B-Rep exatas (planos, cilindros, cones, esferas, toros e NURBS): o que você exporta para STEP é a geometria real, não triângulos.",
+        "**Tudo num só programa.** Esboços com restrições, recursos paramétricos com histórico editável, montagens com restrições, desenhos técnicos, CAM com código G e análise por elementos finitos.",
+        "**Abre o que te enviam.** STEP com PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ e 3MF.",
+        "**Pequeno e privado.** Um download de algumas dezenas de MB, sem conta, sem servidor de licenças, sem telemetria. Funciona offline.",
+        "**Programável.** Linha de comando, um módulo Python e um servidor MCP para que assistentes de IA modelem com ele.",
+    ],
+    gallery="Um passeio",
+    more="Mais",
+    learn="Aprenda em poucos minutos",
+    learn_text="Os [tutoriais](../tutorials/en.md) (em inglês) levam de uma janela vazia a uma peça pronta, um desenho e código G; o [guia do usuário](../guide/en.md) cobre o resto.",
+    features="Recursos",
+    feature_items=[
+        "**Esboços:** esboços 2D com restrições em qualquer plano ou face plana — linhas, retângulos, círculos, arcos, polígonos, rasgos, splines, elipses, texto com fontes TrueType/OpenType, aparar; 23 tipos de restrição e cotas editáveis.",
+        "**Sólidos:** extrusão (com ângulo de saída), revolução, loft (afunilamento, torção), varredura ao longo de um caminho, tubo, hélice (molas, roscas), casca; esboços em faces abrem cavidades ou adicionam ressaltos.",
+        "**Modificar:** união, subtração e interseção exatas; arredondamentos e chanfros (também de raio variável e ao longo de cadeias tangentes), concordâncias de cantos, furos, padrões, espelhamentos; recursos que falham dizem por quê.",
+        "**Montagens:** peças presas por restrições, vistas explodidas, verificação de interferências.",
+        "**Desenhos:** vistas projetadas, cortes e detalhes com arestas ocultas exatas, cotagem automática e GD&T; saída em SVG, DXF e PDF.",
+        "**CAM:** desbaste e acabamento 2,5D, acabamento em 3 eixos, furação, corte 2D e gravação em V; simulação do bloco; código G para GRBL, LinuxCNC, Mach3, Fanuc e Haas.",
+        "**Análise:** estática linear, modal, flambagem e transferência de calor em malhas de tetraedros, também de montagens coladas; medição, cortes, zebra e análise de ângulo de saída.",
+        "**Arquivos:** lê STEP (AP203/AP214/AP242, montagens, cores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; grava STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; projetos nativos `.nbx`.",
+    ],
+    build="Compilar e executar",
+    build_text="É preciso a versão do Rust fixada em [`rust-toolchain.toml`](../../rust-toolchain.toml) (o rustup a instala sozinho) e uma GPU com Vulkan, Metal ou DirectX 12.",
+    cmds=["o programa", "abrir um arquivo", "converter sem janela", "formato, unidades, corpos, volume, PMI", "servidor MCP para assistentes de IA"],
+    releases="Downloads prontos para Windows, macOS e Linux serão publicados na página de [Releases](https://github.com/serhatBilal/Nurbix/releases).",
+    python="`crates/py` compila o módulo Python `nurbix`: `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp` é um servidor Model Context Protocol: registre-o uma vez (por exemplo `claude mcp add nurbix -- nurbix mcp`) e um assistente poderá criar, alterar, medir e exportar sólidos.",
+    ai_h="Assistentes de IA",
+    contrib="Contribuir",
+    contrib_text="Relatos de erros, modelos que quebram algo, traduções e código são bem-vindos — veja [CONTRIBUTING.md](../../CONTRIBUTING.md). O roteiro está em [PLAN.md](../../PLAN.md) e as mudanças em [CHANGELOG.md](../../CHANGELOG.md).",
+    licence="Licença",
+    licence_text="Nurbix é software livre: você pode redistribuí-lo e modificá-lo sob os termos da Licença Pública Geral GNU, versão 3 ou (a seu critério) qualquer versão posterior. É distribuído SEM NENHUMA GARANTIA. O texto juridicamente válido é o inglês de [LICENSE](../../LICENSE).",
+    translated="Esta página é uma tradução do [README em inglês](../../README.md); em caso de divergência, vale a versão em inglês.",
+)
+
+T["ru"] = dict(
+    tagline="Точный CAD в одной небольшой загрузке.",
+    lead="Параметрическая 3D CAD-программа на собственном NURBS-ядре, написанная на Rust:<br>"
+         "эскизы, выдавливание, скругления, сборки, чертежи, ЧПУ и расчёты — для Windows, macOS и Linux, на английском и турецком.",
+    hero_alt="Nurbix с открытой моделью пластикового корпуса",
+    why="Почему Nurbix",
+    why_items=[
+        "**Точные тела.** Булевы операции, скругления, фаски и оболочки сохраняют точные B-Rep-грани (плоскости, цилиндры, конусы, сферы, торы и NURBS): в STEP уходит настоящая геометрия, а не треугольники.",
+        "**Всё в одной программе.** Эскизы с ограничениями, параметрические операции с редактируемой историей, сборки с сопряжениями, чертежи, CAM с G-кодом и МКЭ-анализ.",
+        "**Открывает то, что вам присылают.** STEP с PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ и 3MF.",
+        "**Маленькая и приватная.** Одна загрузка в несколько десятков МБ, без учётной записи, сервера лицензий и телеметрии. Работает офлайн.",
+        "**Скриптуемая.** Командная строка, модуль Python и MCP-сервер, через который моделировать могут ИИ-ассистенты.",
+    ],
+    gallery="Обзор",
+    more="Ещё",
+    learn="Освоить за несколько минут",
+    learn_text="[Уроки](../tutorials/en.md) (на английском) проведут от пустого окна до готовой детали, чертежа и G-кода; остальное — в [руководстве пользователя](../guide/en.md).",
+    features="Возможности",
+    feature_items=[
+        "**Эскизы:** 2D-эскизы с ограничениями на любой плоскости или плоской грани — отрезки, прямоугольники, окружности, дуги, многоугольники, пазы, сплайны, эллипсы, текст шрифтами TrueType/OpenType, обрезка; 23 типа ограничений и редактируемые размеры.",
+        "**Тела:** выдавливание (с уклоном), вращение, лофт (сужение, закрутка), протягивание по траектории, труба, спираль (пружины, резьба), оболочка; эскиз на грани вырезает карман или добавляет бобышку.",
+        "**Редактирование:** точные объединение, вычитание и пересечение; скругления и фаски (в том числе переменного радиуса и по касательным цепочкам), сопряжения углов, отверстия, массивы, зеркала; неудачная операция объясняет причину.",
+        "**Сборки:** детали на сопряжениях, разнесённые виды, проверка пересечений.",
+        "**Чертежи:** виды, разрезы и выносные элементы с точными невидимыми линиями, автоматические размеры и GD&T; вывод в SVG, DXF и PDF.",
+        "**CAM:** черновая и чистовая 2,5D-обработка, 3-осевая чистовая, сверление, 2D-резка и V-гравировка; симуляция заготовки; G-код для GRBL, LinuxCNC, Mach3, Fanuc и Haas.",
+        "**Анализ:** линейная статика, модальный анализ, устойчивость и теплопроводность на тетраэдральных сетках, в том числе для склеенных сборок; измерения, сечения, зебра и анализ уклонов.",
+        "**Файлы:** чтение STEP (AP203/AP214/AP242, сборки, цвета, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF и DWG R14–R2018 (2D), STL, OBJ, 3MF; запись STEP, IGES, STL, OBJ, 3MF, glTF и 3D PDF; собственные проекты `.nbx`.",
+    ],
+    build="Сборка и запуск",
+    build_text="Нужны версия Rust, указанная в [`rust-toolchain.toml`](../../rust-toolchain.toml) (rustup установит её сам), и видеокарта с Vulkan, Metal или DirectX 12.",
+    cmds=["программа", "открыть файл", "конвертировать без окна", "формат, единицы, тела, объём, PMI", "MCP-сервер для ИИ-ассистентов"],
+    releases="Готовые сборки для Windows, macOS и Linux будут опубликованы на странице [Releases](https://github.com/serhatBilal/Nurbix/releases).",
+    python="`crates/py` собирает модуль Python `nurbix`: `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp` — сервер Model Context Protocol: зарегистрируйте его один раз (например, `claude mcp add nurbix -- nurbix mcp`), и ассистент сможет создавать, изменять, измерять и экспортировать тела.",
+    ai_h="ИИ-ассистенты",
+    contrib="Участие",
+    contrib_text="Сообщения об ошибках, модели, на которых что-то ломается, переводы и код приветствуются — см. [CONTRIBUTING.md](../../CONTRIBUTING.md). План развития — в [PLAN.md](../../PLAN.md), изменения — в [CHANGELOG.md](../../CHANGELOG.md).",
+    licence="Лицензия",
+    licence_text="Nurbix — свободная программа: её можно распространять и изменять на условиях GNU General Public License версии 3 или (по вашему выбору) любой более поздней версии. Она распространяется БЕЗ КАКИХ-ЛИБО ГАРАНТИЙ. Юридическую силу имеет английский текст в [LICENSE](../../LICENSE).",
+    translated="Эта страница — перевод [английского README](../../README.md); при расхождениях действует английская версия.",
+)
+
+T["it"] = dict(
+    tagline="CAD esatto in un piccolo download.",
+    lead="Un programma CAD 3D parametrico sul proprio kernel NURBS, scritto in Rust:<br>"
+         "schizzare, estrudere, raccordare, assemblare, disegnare, lavorare e analizzare — su Windows, macOS e Linux, in inglese e turco.",
+    hero_alt="Nurbix con un guscio di plastica aperto",
+    why="Perché Nurbix",
+    why_items=[
+        "**Solidi esatti.** Operazioni booleane, raccordi, smussi e svuotamenti mantengono facce B-Rep esatte (piani, cilindri, coni, sfere, tori e NURBS): ciò che esporti in STEP è la geometria vera, non triangoli.",
+        "**Tutto in un solo programma.** Schizzi vincolati, funzioni parametriche con cronologia modificabile, assiemi con vincoli, disegni tecnici, CAM con G-code e analisi agli elementi finiti.",
+        "**Apre ciò che ti mandano.** STEP con PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ e 3MF.",
+        "**Piccolo e riservato.** Un download di poche decine di MB, senza account, server di licenze o telemetria. Funziona offline.",
+        "**Programmabile.** Riga di comando, un modulo Python e un server MCP con cui gli assistenti IA possono modellare.",
+    ],
+    gallery="Uno sguardo",
+    more="Altro",
+    learn="Si impara in pochi minuti",
+    learn_text="I [tutorial](../tutorials/en.md) (in inglese) portano da una finestra vuota a un pezzo finito, a un disegno e al G-code; la [guida utente](../guide/en.md) copre il resto.",
+    features="Funzionalità",
+    feature_items=[
+        "**Schizzi:** schizzi 2D vincolati su qualsiasi piano o faccia piana — linee, rettangoli, cerchi, archi, poligoni, asole, spline, ellissi, testo con font TrueType/OpenType, taglio; 23 tipi di vincolo e quote modificabili.",
+        "**Solidi:** estrusione (con sformo), rivoluzione, loft (rastremazione, torsione), sweep lungo un percorso, tubo, elica (molle, filetti), svuotamento; uno schizzo su una faccia scava tasche o aggiunge sporgenze.",
+        "**Modifica:** unione, sottrazione e intersezione esatte; raccordi e smussi (anche a raggio variabile e lungo catene tangenti), raccordi d'angolo, fori, serie, specchiature; le funzioni fallite dicono perché.",
+        "**Assiemi:** parti tenute da vincoli, viste esplose, controllo delle interferenze.",
+        "**Disegni:** viste proiettate, sezioni e dettagli con linee nascoste esatte, quotatura automatica e GD&T; uscita SVG, DXF e PDF.",
+        "**CAM:** sgrossatura e finitura 2,5D, finitura a 3 assi, foratura, taglio 2D e incisione a V; simulazione del grezzo; G-code per GRBL, LinuxCNC, Mach3, Fanuc e Haas.",
+        "**Analisi:** statica lineare, modale, instabilità e trasmissione del calore su mesh tetraedriche, anche di assiemi incollati; misure, sezioni, zebra e analisi dello sformo.",
+        "**File:** legge STEP (AP203/AP214/AP242, assiemi, colori, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; scrive STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; progetti nativi `.nbx`.",
+    ],
+    build="Compilare ed eseguire",
+    build_text="Servono la versione di Rust fissata in [`rust-toolchain.toml`](../../rust-toolchain.toml) (rustup la installa da sé) e una GPU con Vulkan, Metal o DirectX 12.",
+    cmds=["il programma", "aprire un file", "convertire senza finestra", "formato, unità, corpi, volume, PMI", "server MCP per assistenti IA"],
+    releases="I download pronti per Windows, macOS e Linux saranno pubblicati nella pagina [Releases](https://github.com/serhatBilal/Nurbix/releases).",
+    python="`crates/py` compila il modulo Python `nurbix`: `cd crates/py && maturin develop --release`.",
+    ai="`nurbix mcp` è un server Model Context Protocol: registralo una volta (per esempio `claude mcp add nurbix -- nurbix mcp`) e un assistente potrà creare, modificare, misurare ed esportare solidi.",
+    ai_h="Assistenti IA",
+    contrib="Contribuire",
+    contrib_text="Segnalazioni di bug, modelli che rompono qualcosa, traduzioni e codice sono benvenuti — vedi [CONTRIBUTING.md](../../CONTRIBUTING.md). La roadmap è in [PLAN.md](../../PLAN.md) e le modifiche in [CHANGELOG.md](../../CHANGELOG.md).",
+    licence="Licenza",
+    licence_text="Nurbix è software libero: puoi ridistribuirlo e modificarlo secondo i termini della GNU General Public License, versione 3 o (a tua scelta) qualsiasi versione successiva. È distribuito SENZA ALCUNA GARANZIA. Fa fede il testo inglese di [LICENSE](../../LICENSE).",
+    translated="Questa pagina è una traduzione del [README inglese](../../README.md); in caso di differenze prevale la versione inglese.",
+)
+
+# The English gallery heading words (README.md itself is written by hand).
+EN = dict(gallery="A look around", more="More")
+# The extra pictures (docs/images/<name>.webp, made by scripts/readme_images.py):
+# (name, demo scene, theme, captions in LANGS order). Three per row, under "More".
+MORE = [
+    ('text', 'text', 'dark', [
+        'Text from any font, made solid',
+        'Herhangi bir yazı tipinden katı yazı',
+        '任意字体的立体文字',
+        '任意フォントの文字を立体に',
+        '어떤 글꼴이든 입체 문자로',
+        'Text aus jeder Schrift als Körper',
+        'Du texte en relief, avec toute police',
+        'Texto sólido con cualquier fuente',
+        'Texto sólido com qualquer fonte',
+        'Объёмный текст любым шрифтом',
+        'Testo solido con qualsiasi font',
+    ]),
+    ('helix', 'helix', 'dark', [
+        'A spring along a helix',
+        'Helis boyunca bir yay',
+        '沿螺旋线的弹簧',
+        'ヘリックスに沿ったばね',
+        '나선을 따른 스프링',
+        'Eine Feder entlang einer Helix',
+        "Un ressort le long d'une hélice",
+        'Un resorte a lo largo de una hélice',
+        'Uma mola ao longo de uma hélice',
+        'Пружина по спирали',
+        "Una molla lungo un'elica",
+    ]),
+    ('thread', 'thread', 'dark', [
+        'A cut M10 thread',
+        'Açılmış bir M10 diş',
+        '切削的 M10 螺纹',
+        'M10 のねじ切り',
+        'M10 나사 가공',
+        'Ein geschnittenes M10-Gewinde',
+        'Un filetage M10 taillé',
+        'Una rosca M10 tallada',
+        'Uma rosca M10 cortada',
+        'Нарезанная резьба M10',
+        'Una filettatura M10',
+    ]),
+    ('sheet-metal', 'sheet-metal', 'dark', [
+        'Sheet metal and its flat pattern',
+        'Sac levha ve açınımı',
+        '钣金件及其展开图',
+        '板金とその展開図',
+        '판금과 전개도',
+        'Blechteil und seine Abwicklung',
+        'Une tôle et son développé',
+        'Chapa y su desarrollo',
+        'Chapa e sua planificação',
+        'Листовая деталь и её развёртка',
+        'Lamiera e il suo sviluppo',
+    ]),
+    ('mold', 'mold', 'dark', [
+        'A mould split into core and cavity',
+        'Maça ve boşluğa ayrılmış bir kalıp',
+        '分为型芯和型腔的模具',
+        'コアとキャビティに分けた金型',
+        '코어와 캐비티로 나눈 금형',
+        'Eine Form, geteilt in Kern und Kavität',
+        'Un moule séparé en noyau et empreinte',
+        'Un molde dividido en macho y cavidad',
+        'Um molde dividido em macho e cavidade',
+        'Форма, разделённая на пуансон и матрицу',
+        'Uno stampo diviso in maschio e cavità',
+    ]),
+    ('motion', 'motion', 'dark', [
+        'A motion study with collision check',
+        'Çarpışma denetimli hareket çalışması',
+        '带碰撞检查的运动分析',
+        '衝突チェック付きのモーションスタディ',
+        '충돌 검사가 있는 모션 스터디',
+        'Bewegungsstudie mit Kollisionsprüfung',
+        'Une étude de mouvement avec collisions',
+        'Un estudio de movimiento con colisiones',
+        'Um estudo de movimento com colisões',
+        'Анализ движения с проверкой столкновений',
+        'Uno studio del moto con collisioni',
+    ]),
+    ('interference', 'interference', 'dark', [
+        'Interference check of an assembly',
+        'Bir montajın çakışma denetimi',
+        '装配体干涉检查',
+        'アセンブリの干渉チェック',
+        '어셈블리 간섭 검사',
+        'Kollisionsprüfung einer Baugruppe',
+        "Détection d'interférences",
+        'Detección de interferencias',
+        'Verificação de interferências',
+        'Проверка пересечений в сборке',
+        'Controllo interferenze di un assieme',
+    ]),
+    ('drawing-aligned', 'drawing-aligned', 'dark', [
+        'A drawing with tolerances and an aligned section',
+        'Toleranslı ve hizalı kesitli bir teknik resim',
+        '带公差和旋转剖视的工程图',
+        '公差と回転断面付きの図面',
+        '공차와 정렬 단면이 있는 도면',
+        'Zeichnung mit Toleranzen und ausgerichtetem Schnitt',
+        'Mise en plan avec tolérances et coupe alignée',
+        'Plano con tolerancias y corte alineado',
+        'Desenho com tolerâncias e corte alinhado',
+        'Чертёж с допусками и ломаным разрезом',
+        'Disegno con tolleranze e sezione allineata',
+    ]),
+    ('drawing-more', 'drawing-more', 'dark', [
+        'Stepped section, auxiliary and broken views',
+        'Kademeli kesit, yardımcı ve kırık görünüş',
+        '阶梯剖、辅助视图和断裂视图',
+        '階段断面、補助投影図、破断図',
+        '계단 단면, 보조 투상도, 파단도',
+        'Stufenschnitt, Hilfs- und Bruchansicht',
+        'Coupe brisée, vue auxiliaire et vue interrompue',
+        'Corte escalonado, vista auxiliar y vista partida',
+        'Corte em degraus, vista auxiliar e vista interrompida',
+        'Ступенчатый разрез, дополнительный вид и вид с разрывом',
+        'Sezione a gradini, vista ausiliaria e interrotta',
+    ]),
+    ('finish', 'finish', 'dark', [
+        '3-axis finishing toolpaths',
+        '3 eksen ince işleme takım yolları',
+        '三轴精加工刀路',
+        '3 軸仕上げツールパス',
+        '3축 정삭 공구 경로',
+        '3-Achs-Schlichtbahnen',
+        'Parcours de finition 3 axes',
+        'Trayectorias de acabado en 3 ejes',
+        'Percursos de acabamento em 3 eixos',
+        'Траектории 3-осевой чистовой обработки',
+        'Percorsi di finitura a 3 assi',
+    ]),
+    ('drill', 'drill', 'dark', [
+        'Drilling cycles found from the holes',
+        'Deliklerden bulunan delme çevrimleri',
+        '根据孔自动识别的钻孔循环',
+        '穴から見つけた穴あけサイクル',
+        '구멍에서 찾은 드릴링 사이클',
+        'Bohrzyklen, aus den Bohrungen erkannt',
+        'Cycles de perçage trouvés depuis les trous',
+        'Ciclos de taladrado hallados en los agujeros',
+        'Ciclos de furação a partir dos furos',
+        'Циклы сверления, найденные по отверстиям',
+        'Cicli di foratura trovati dai fori',
+    ]),
+    ('vcarve', 'vcarve', 'dark', [
+        'V-carving text',
+        'Yazıya V-oyma',
+        'V 形雕刻文字',
+        '文字の V 彫り',
+        '문자 V 조각',
+        'V-Gravur eines Textes',
+        "Gravure en V d'un texte",
+        'Grabado en V de un texto',
+        'Gravação em V de um texto',
+        'V-гравировка текста',
+        'Incisione a V di un testo',
+    ]),
+    ('modal', 'modal', 'dark', [
+        'Natural frequencies and mode shapes',
+        'Doğal frekanslar ve mod şekilleri',
+        '固有频率和振型',
+        '固有振動数とモード形状',
+        '고유 진동수와 모드 형상',
+        'Eigenfrequenzen und Eigenformen',
+        'Fréquences propres et modes',
+        'Frecuencias naturales y modos',
+        'Frequências naturais e modos',
+        'Собственные частоты и формы',
+        'Frequenze proprie e modi di vibrare',
+    ]),
+    ('thermal', 'thermal', 'dark', [
+        'Steady heat transfer',
+        'Kararlı ısı transferi',
+        '稳态传热',
+        '定常伝熱解析',
+        '정상 상태 열전달',
+        'Stationäre Wärmeleitung',
+        'Transfert thermique stationnaire',
+        'Transferencia de calor estacionaria',
+        'Transferência de calor estacionária',
+        'Стационарная теплопередача',
+        'Trasmissione del calore stazionaria',
+    ]),
+    ('bonded', 'bonded', 'dark', [
+        'Stress in a bonded assembly',
+        'Yapışık bir montajda gerilme',
+        '粘合装配体的应力',
+        '接着アセンブリの応力',
+        '접착 어셈블리의 응력',
+        'Spannung in einer verklebten Baugruppe',
+        'Contraintes dans un assemblage collé',
+        'Tensiones en un ensamblaje pegado',
+        'Tensões numa montagem colada',
+        'Напряжения в склеенной сборке',
+        'Tensioni in un assieme incollato',
+    ]),
+    ('curvature', 'curvature', 'dark', [
+        'Curvature analysis',
+        'Eğrilik analizi',
+        '曲率分析',
+        '曲率解析',
+        '곡률 해석',
+        'Krümmungsanalyse',
+        'Analyse de courbure',
+        'Análisis de curvatura',
+        'Análise de curvatura',
+        'Анализ кривизны',
+        'Analisi della curvatura',
+    ]),
+    ('zebra', 'zebra', 'dark', [
+        'Zebra stripes for surface quality',
+        'Yüzey kalitesi için zebra çizgileri',
+        '检查曲面质量的斑马纹',
+        '面品質を見るゼブラ表示',
+        '표면 품질을 보는 제브라 줄무늬',
+        'Zebrastreifen für die Flächengüte',
+        'Zébrures pour la qualité des surfaces',
+        'Cebra para la calidad de superficie',
+        'Zebra para a qualidade das superfícies',
+        'Зебра для оценки качества поверхностей',
+        'Zebratura per la qualità delle superfici',
+    ]),
+    ('draft', 'draft', 'dark', [
+        'Draft analysis for moulding',
+        'Kalıplama için eğim analizi',
+        '用于模具的拔模分析',
+        '成形のための抜き勾配解析',
+        '성형을 위한 구배 해석',
+        'Formschrägenanalyse',
+        'Analyse de dépouille pour le moulage',
+        'Análisis de desmoldeo',
+        'Análise de ângulo de saída',
+        'Анализ уклонов для литья',
+        'Analisi dello sformo',
+    ]),
+    ('deviation', 'deviation', 'dark', [
+        'A 3D scan compared with the model',
+        '3B taramanın modelle karşılaştırılması',
+        '三维扫描与模型的比较',
+        '3D スキャンとモデルの比較',
+        '3D 스캔과 모델 비교',
+        'Ein 3D-Scan im Vergleich zum Modell',
+        'Un scan 3D comparé au modèle',
+        'Un escaneo 3D comparado con el modelo',
+        'Um escaneamento 3D comparado ao modelo',
+        'Сравнение 3D-скана с моделью',
+        'Una scansione 3D confrontata con il modello',
+    ]),
+    ('surfaces', 'surfaces', 'light', [
+        'Freeform surfaces: skin, Coons and Gordon',
+        'Serbest yüzeyler: kaplama, Coons ve Gordon',
+        '自由曲面：蒙皮、Coons 与 Gordon',
+        '自由曲面：スキン、Coons、Gordon',
+        '자유 곡면: 스킨, Coons, Gordon',
+        'Freiformflächen: Skin, Coons und Gordon',
+        'Surfaces libres : habillage, Coons et Gordon',
+        'Superficies libres: recubrimiento, Coons y Gordon',
+        'Superfícies livres: skin, Coons e Gordon',
+        'Поверхности свободной формы: скиннинг, Кунс и Гордон',
+        'Superfici libere: skin, Coons e Gordon',
+    ]),
+    ('sketch-pattern', 'sketch-pattern', 'dark', [
+        'A sketch with patterns and symmetry',
+        'Çoğaltma ve simetrili bir eskiz',
+        '带阵列和对称的草图',
+        'パターンと対称のスケッチ',
+        '패턴과 대칭이 있는 스케치',
+        'Skizze mit Mustern und Symmetrie',
+        'Une esquisse avec répétitions et symétrie',
+        'Un croquis con patrones y simetría',
+        'Um esboço com padrões e simetria',
+        'Эскиз с массивами и симметрией',
+        'Uno schizzo con serie e simmetria',
+    ]),
+    ('weldment', 'weldment', 'dark', [
+        'A weldment frame from a sketch',
+        'Bir eskizden kaynaklı çerçeve',
+        '由草图生成的焊件框架',
+        'スケッチから作る溶接フレーム',
+        '스케치로 만든 용접 프레임',
+        'Ein Schweißrahmen aus einer Skizze',
+        'Un cadre mécano-soudé depuis une esquisse',
+        'Un bastidor soldado a partir de un croquis',
+        'Uma estrutura soldada a partir de um esboço',
+        'Сварная рама по эскизу',
+        'Un telaio saldato da uno schizzo',
+    ]),
+    ('mixedcorner', 'mixedcorner', 'dark', [
+        'A blended corner where rounds meet',
+        'Yuvarlatmaların buluştuğu köşe geçişi',
+        '圆角交汇处的角部过渡',
+        'フィレットが交わるコーナーのブレンド',
+        '필렛이 만나는 모서리 블렌드',
+        'Eckübergang, wo Verrundungen zusammentreffen',
+        'Un raccord de coin où les congés se rejoignent',
+        'Una esquina donde se unen los redondeos',
+        'Um canto onde os arredondamentos se encontram',
+        'Сопряжение угла, где сходятся скругления',
+        "Un raccordo d'angolo dove si incontrano i raccordi",
+    ]),
+    ('relief', 'relief', 'dark', [
+        'A relief (lithophane) from a picture',
+        'Bir resimden kabartma (litofan)',
+        '由图片生成的浮雕（光影浮雕）',
+        '画像から作るレリーフ（リトフェイン）',
+        '이미지로 만든 부조(리소페인)',
+        'Ein Relief (Lithophanie) aus einem Bild',
+        'Un relief (lithophanie) depuis une image',
+        'Un relieve (litofanía) a partir de una imagen',
+        'Um relevo (litofania) a partir de uma imagem',
+        'Рельеф (литофания) по картинке',
+        "Un rilievo (litofania) da un'immagine",
+    ]),
+]
+MORE_GALLERY = [(f"docs/images/{name}.webp", dict(zip([c for c, _, _ in LANGS], caps)))
+                for name, _, _, caps in MORE]
+
+
+def lang_bar(here):
+    """The language links, from README.md (here=None) or from docs/readme."""
+    out = []
+    for code, suffix, name in LANGS:
+        if suffix == here:
+            out.append(f"<b>{name}</b>")
+            continue
+        if here is None:
+            href = f"docs/readme/README.{suffix}.md" if suffix else "README.md"
+        else:
+            href = f"README.{suffix}.md" if suffix else "../../README.md"
+        out.append(f'<a href="{href}">{name}</a>')
+    return '<p align="center">' + " · ".join(out) + "</p>"
+
+
+def grid(items, lang, prefix, cols):
+    rows = ["| " + " | ".join([""] * cols) + " |", "|" + ":---:|" * cols]
+    for k in range(0, len(items), cols):
+        cells = []
+        for src, caps in items[k:k + cols]:
+            cap = caps[lang]
+            if lang == "tr":  # the site has its pictures with the Turkish interface too
+                src = src.replace("/img/en/", "/img/tr/")
+            cells.append(f'<img src="{prefix}{src}" alt="{cap}"><br>**{cap}**')
+        cells += [""] * (cols - len(cells))
+        rows.append("| " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
+def gallery(lang, prefix):
+    words = EN if lang == "en" else T[lang]
+    parts = [grid(GALLERY, lang, prefix, 2)]
+    if MORE_GALLERY:
+        parts.append(f"<details open>\n<summary><b>{words['more']}</b></summary>\n\n"
+                     + grid(MORE_GALLERY, lang, prefix, 3) + "\n\n</details>")
+    return "\n\n".join(parts)
+
+
+def translated(lang, suffix):
+    t = T[lang]
+    p = "../../"
+    cmd_lines = [
+        ("cargo run --release -p nurbix", t["cmds"][0]),
+        ("cargo run --release -p nurbix -- model.step", t["cmds"][1]),
+        ("cargo run --release -p nurbix -- convert a.step a.stl", t["cmds"][2]),
+        ("cargo run --release -p nurbix -- info model.step", t["cmds"][3]),
+        ("cargo run --release -p nurbix -- mcp", t["cmds"][4]),
+    ]
+    w = max(len(c) for c, _ in cmd_lines) + 2
+    cmds = "\n".join(f"{c.ljust(w)}# {d}" for c, d in cmd_lines)
+    bullets = lambda xs: "\n".join(f"- {x}" for x in xs)
+    return f"""<!-- Generated by scripts/readme_i18n.py from its tables: change it there. -->
+{lang_bar(suffix)}
+
+<p align="center">
+  <img src="{p}assets/icons/nurbix-128.png" width="96" height="96" alt="Nurbix">
+</p>
+
+<h1 align="center">Nurbix</h1>
+
+<p align="center">
+  <b>{t['tagline']}</b><br>
+  {t['lead']}
+</p>
+
+<p align="center">
+  <a href="{p}LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later"></a>
+  <img src="https://img.shields.io/badge/written%20in-Rust-orange" alt="Rust">
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux">
+  <img src="https://img.shields.io/badge/status-beta-yellow" alt="beta">
+</p>
+
+<p align="center">
+  <img src="{p}site/src/assets/img/{'tr' if lang == 'tr' else 'en'}/hero.webp" width="860" alt="{t['hero_alt']}">
+</p>
+
+> {t['translated']}
+
+## {t['why']}
+{bullets(t['why_items'])}
+
+## {t['gallery']}
+
+{gallery(lang, p)}
+
+## {t['learn']}
+{t['learn_text']}
+
+{grid(TUTORIALS, lang, p, 3)}
+
+## {t['features']}
+{bullets(t['feature_items'])}
+
+## {t['build']}
+{t['build_text']}
+
+```sh
+git clone https://github.com/serhatBilal/Nurbix.git
+cd Nurbix
+{cmds}
+```
+
+{t['releases']}
+
+### Python
+{t['python']}
+
+```python
+import nurbix
+plate = nurbix.box(80, 40, 8) - nurbix.cylinder(4.5, 20).moved(30, 20, -5)
+edges = [e.index for e in plate.edges if e.kind == "line" and abs(e.length - 8) < 1e-6]
+plate = plate.fillet(3, edges)
+print(plate.volume, plate.closed)
+nurbix.write("plate.step", [plate])
+```
+
+### {t['ai_h']}
+{t['ai']}
+
+## {t['contrib']}
+{t['contrib_text']}
+
+## {t['licence']}
+Copyright © 2025–2026 Serhat Bilal.
+
+{t['licence_text']}
+"""
+
+
+def readme_en(text):
+    """README.md with its language bar and gallery brought up to date."""
+    def between(text, start, end, body):
+        a, b = text.index(start), text.index(end)
+        return text[:a + len(start)] + "\n" + body + "\n" + text[b:]
+    text = between(text, "<!-- languages -->", "<!-- /languages -->", lang_bar(None))
+    return between(text, "<!-- gallery -->", "<!-- /gallery -->", gallery("en", ""))
+
+
+def main():
+    check = "--check" in sys.argv
+    want = {}
+    for code, suffix, _ in LANGS:
+        if suffix:
+            want[os.path.join(OUT, f"README.{suffix}.md")] = translated(code, suffix)
+    readme = os.path.join(ROOT, "README.md")
+    want[readme] = readme_en(open(readme, encoding="utf-8").read())
+    stale = []
+    for path, text in want.items():
+        old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
+        if old != text:
+            stale.append(os.path.relpath(path, ROOT))
+            if not check:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+    if check and stale:
+        print("not up to date (run python3 scripts/readme_i18n.py):", *stale)
+        sys.exit(1)
+    print(("stale: " if check else "written: ") + (", ".join(stale) or "none"))
+
+
+if __name__ == "__main__":
+    main()

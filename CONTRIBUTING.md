@@ -14,6 +14,9 @@ Attach the model (or the smallest one that shows the problem) when you can.
   Kernel changes (booleans, fillets, shells, tessellation) should also leave the sweeps in
   `crates/step/examples/exact_sweep.rs` no worse; say what they gave.
 - New user-facing strings go through `tr()`, with their Turkish in `crates/app/src/i18n_tr.rs`.
+- The README's translations (`docs/readme`) and its gallery are generated: change the tables
+  in `scripts/readme_i18n.py` and run it (CI checks they are up to date). Better wording in
+  your language is a welcome contribution.
 - After changing dependencies run `python3 scripts/notices.py` (CI checks
   `THIRD-PARTY-NOTICES.txt`). Dependencies must be under licences compatible with the GNU GPL
   version 3.

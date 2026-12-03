@@ -17,6 +17,8 @@ jobs:
       - run: python3 scripts/release.py test
       # the web site builds in both languages with every string present
       - run: python3 site/build.py --check
+      # the README's translations and shared gallery are generated from scripts/readme_i18n.py
+      - run: python3 scripts/readme_i18n.py --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       # the Python module: built, imported and checked by its own script and examples
