@@ -104,6 +104,12 @@ bu özel depo arşiv olarak kalır ve geliştirme burada sürer.
    e-posta / oturum bağlantısı denetimi, GitHub noreply adresiyle tek commit.
 3. `cd ../nurbix-public && git remote add origin <url> && git push -u origin master`, sonra
    depoyu herkese açık yap.
-4. Sonraki sürümler: özel depoda geliştir; açık depoya ya yine düz commit'ler (aynı ağaç
-   üzerine `git archive` ile) ya da açık depoyu ana depo yapıp özeli emekliye ayır.
+4. Sonraki sürümler: özel depoda geliştir; açık deponun klonunu (`~/Projects/nurbix-public`)
+   aynı betiğe ver: `scripts/public_export.sh ../nurbix-public "<ileti>"` dosyaları HEAD'in
+   ağacıyla değiştirir, aynı denetimlerden geçirir ve farkı tek düz commit olarak ekler;
+   sonra `cd ../nurbix-public && git push`.
+
+**Durum (2026-12-03):** yapıldı. Özel depo `serhatBilal/Nurbix-archive` (yerel `origin`),
+herkese açık depo https://github.com/serhatBilal/Nurbix (GPL-3.0, tek ilk commit, yazar
+GitHub noreply adresi).
 
