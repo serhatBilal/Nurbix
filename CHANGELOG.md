@@ -9,6 +9,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ### Changed
 
+### Fixed
+- Update notices: a beta now hears of the next beta (GitHub's "latest release" leaves
+  pre-releases out, and beta.1 and beta.2 were taken for the same version); the channel
+  follows what is installed. 0.1.0-beta.1 itself is told only of the first full release.
+
 ## 0.1.0-beta.1 (2026-12-03)
 
 The first public release of Nurbix: a parametric 3D CAD program on its own exact NURBS

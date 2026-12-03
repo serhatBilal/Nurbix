@@ -4,6 +4,21 @@ Every release goes through these steps. Version names follow
 [Semantic Versioning](https://semver.org): the first public release is `0.1.0-beta.1`, its
 fixes `0.1.0-beta.2`, … A version with a hyphen is published on GitHub as a pre-release.
 
+## From a merged change to the users
+Merging a pull request into `master` changes the source only: nobody's program hears of it.
+Users are told of a new version (Help ▸ About and the chip on the ribbon, at most once a
+day) only when a release is **published** here, by the tag in step 4. The program follows
+its channel: a release (`0.2.0`) is told only of newer releases, a pre-release
+(`0.2.0-beta.1`) also of newer pre-releases. So:
+
+- merge pull requests whenever they are ready (CI must pass, the contributor licence
+  agreement line must be in the description, see CONTRIBUTING.md), each with a line under
+  "Unreleased" in `CHANGELOG.md`;
+- release when there is something worth it: a fix release for a bad bug at once, otherwise
+  a batch of changes (for a beta, every week or two);
+- every release goes through the steps below; a broken one is fixed by the next version,
+  never by moving a tag.
+
 ## 1. Preparation
 - [ ] `master` is clean and up to date: `git status`, `git pull`.
 - [ ] If dependencies changed, the third-party notices: `python3 scripts/notices.py`
