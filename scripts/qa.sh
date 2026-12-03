@@ -1,5 +1,5 @@
 #!/bin/sh
-# The pre-release quality pass (docs/SURUM.md, step 3), run on a machine with a display:
+# The pre-release quality pass (docs/RELEASING.md, step 3), run on a machine with a display:
 #   sh scripts/qa.sh [output dir]          (after cargo build --release -p nurbix)
 #
 # 1. every demo scene twice, Turkish on the dark theme and English on the light one: the

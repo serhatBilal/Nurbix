@@ -104,7 +104,7 @@ nurbix.write("plate.step", [plate])
 `nurbix mcp` 是一个 Model Context Protocol 服务器：注册一次（例如 `claude mcp add nurbix -- nurbix mcp`），AI 助手就能创建、修改、测量和导出实体。
 
 ## 参与贡献
-欢迎提交错误报告、出问题的模型、翻译和代码 —— 请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。路线图见 [PLAN.md](../../PLAN.md)，更新记录见 [CHANGELOG.md](../../CHANGELOG.md)。
+欢迎提交错误报告、出问题的模型、翻译和代码 —— 请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。路线图见 [docs/roadmap/en.md](../roadmap/en.md)，更新记录见 [CHANGELOG.md](../../CHANGELOG.md)。
 
 ## 许可证
 Copyright © 2025–2026 Serhat Bilal.

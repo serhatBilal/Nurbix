@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release helpers (the steps are in docs/SURUM.md).
+"""Release helpers (the steps are in docs/RELEASING.md).
 
     python3 scripts/release.py prepare 0.1.0-beta.1   # set the version, date the changelog
     python3 scripts/release.py notes 0.1.0-beta.1     # that version's changelog section
@@ -102,7 +102,7 @@ def main():
     new_log = date_changelog(log, version, day)
     open(cargo_path, "w", encoding="utf-8").write(set_version(cargo, version))
     open(log_path, "w", encoding="utf-8").write(new_log)
-    print(f"version {version} set; CHANGELOG.md dated {day}. Next: docs/SURUM.md, step 3.")
+    print(f"version {version} set; CHANGELOG.md dated {day}. Next: docs/RELEASING.md, step 3.")
 
 
 if __name__ == "__main__":

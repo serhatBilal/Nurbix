@@ -81,7 +81,7 @@ jobs:
           mkdir -p "$dir/docs" out
           cp "target/release/${{ matrix.exe }}" "$dir/"
           cp README.md CHANGELOG.md LICENSE THIRD-PARTY-NOTICES.txt "$dir/"
-          cp docs/KULLANIM.md "$dir/docs/"
+          cp docs/MANUAL.md "$dir/docs/"
           cp -r docs/guide "$dir/docs/"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           # (macOS's bundle versions take numbers only: 0.1.0 for 0.1.0-beta.1)

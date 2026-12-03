@@ -104,7 +104,7 @@ nurbix.write("plate.step", [plate])
 `nurbix mcp` ist ein Model-Context-Protocol-Server: einmal registrieren (zum Beispiel `claude mcp add nurbix -- nurbix mcp`), und ein Assistent kann Körper erstellen, ändern, messen und exportieren.
 
 ## Mitmachen
-Fehlerberichte, Modelle, die etwas kaputt machen, Übersetzungen und Code sind willkommen — siehe [CONTRIBUTING.md](../../CONTRIBUTING.md). Die Roadmap steht in [PLAN.md](../../PLAN.md), die Änderungen in [CHANGELOG.md](../../CHANGELOG.md).
+Fehlerberichte, Modelle, die etwas kaputt machen, Übersetzungen und Code sind willkommen — siehe [CONTRIBUTING.md](../../CONTRIBUTING.md). Die Roadmap steht in [docs/roadmap/en.md](../roadmap/en.md), die Änderungen in [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Lizenz
 Copyright © 2025–2026 Serhat Bilal.

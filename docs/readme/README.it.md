@@ -104,7 +104,7 @@ nurbix.write("plate.step", [plate])
 `nurbix mcp` è un server Model Context Protocol: registralo una volta (per esempio `claude mcp add nurbix -- nurbix mcp`) e un assistente potrà creare, modificare, misurare ed esportare solidi.
 
 ## Contribuire
-Segnalazioni di bug, modelli che rompono qualcosa, traduzioni e codice sono benvenuti — vedi [CONTRIBUTING.md](../../CONTRIBUTING.md). La roadmap è in [PLAN.md](../../PLAN.md) e le modifiche in [CHANGELOG.md](../../CHANGELOG.md).
+Segnalazioni di bug, modelli che rompono qualcosa, traduzioni e codice sono benvenuti — vedi [CONTRIBUTING.md](../../CONTRIBUTING.md). La roadmap è in [docs/roadmap/en.md](../roadmap/en.md) e le modifiche in [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Licenza
 Copyright © 2025–2026 Serhat Bilal.

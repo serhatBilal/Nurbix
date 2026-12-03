@@ -57,7 +57,7 @@
 </details>
 
 ## Birkaç dakikada öğrenin
-[Eğitimler](../tutorials/tr.md) boş bir pencereden bitmiş bir parçaya, teknik resme ve G-koduna götürür; gerisi [kullanım kılavuzunda](../guide/tr.md), ayrıntılar [KULLANIM.md](../KULLANIM.md) belgesinde.
+[Eğitimler](../tutorials/tr.md) boş bir pencereden bitmiş bir parçaya, teknik resme ve G-koduna götürür; gerisi [kullanım kılavuzunda](../guide/tr.md), ayrıntılı teknik başvuru (İngilizce) [MANUAL.md](../MANUAL.md) belgesinde.
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -104,7 +104,7 @@ nurbix.write("plate.step", [plate])
 `nurbix mcp` bir Model Context Protocol sunucusudur: bir kez kaydedin (örneğin `claude mcp add nurbix -- nurbix mcp`), asistan katı oluşturup değiştirebilir, ölçebilir ve dışa aktarabilir.
 
 ## Katkı
-Hata bildirimleri, sorun çıkaran modeller, çeviriler ve kod memnuniyetle karşılanır — [CONTRIBUTING.md](../../CONTRIBUTING.md) dosyasına bakın. Yol haritası [PLAN.md](../../PLAN.md), değişiklikler [CHANGELOG.md](../../CHANGELOG.md) dosyasında.
+Hata bildirimleri, sorun çıkaran modeller, çeviriler ve kod memnuniyetle karşılanır — [CONTRIBUTING.md](../../CONTRIBUTING.md) dosyasına bakın. Yol haritası [docs/roadmap/tr.md](../roadmap/tr.md), değişiklikler [CHANGELOG.md](../../CHANGELOG.md) dosyasında.
 
 ## Lisans
 Copyright © 2025–2026 Serhat Bilal.

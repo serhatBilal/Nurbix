@@ -7,8 +7,8 @@
 //! value by about 1e-4 at most; the tolerances are 3e-4 of the value (volume, area) and of the
 //! part's size (centre, box).
 //!
-//! `NURBIX_REFERANS_WRITE=1 cargo test -p nurbix-brep --test reference` writes the table of
-//! results to `docs/REFERANS.md`.
+//! `NURBIX_REFERENCE_WRITE=1 cargo test -p nurbix-brep --test reference` writes the table of
+//! results to `docs/REFERENCE.md`.
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part, torus_part};
 use nurbix_brep::tess::{tessellate_part_tagged, TessParams};
@@ -1030,26 +1030,27 @@ fn cell(e: Option<f64>) -> String {
 fn table(rows: &[Row]) -> String {
     let passed = rows.iter().filter(|r| r.pass).count();
     let mut s = String::from(
-        "# Referans parçalar\n\n\
-         `crates/brep/tests/reference.rs` her parçayı çekirdeğin kendi işlemleriyle kurar ve hacmini, \
-         alanını, ağırlık merkezini ve sınır kutusunu elle bulunmuş kapalı formüllerle karşılaştırır \
-         (prizmalar, Pappus–Guldin, Steiner formülü, kesik koniler, küre başlıkları, bileşik momentler). \
-         Parça ince bir üçgenlemeyle ölçülür (kiriş sapması boyutun 1e-5'i, normaller örnekler \
-         arasında en çok 0,02 rad döner); tolerans değerin (hacim, alan) ve parça boyutunun \
-         (merkez, kutu) 3e-4'ü. Hiçbir beklenen değer başka bir CAD programından alınmadı.\n\n\
-         Bu dosya `NURBIX_REFERANS_WRITE=1 cargo test -p nurbix-brep --test reference` ile yazılır.\n\n",
+        "# Reference parts\n\n\
+         `crates/brep/tests/reference.rs` builds each part with the kernel's own operations and \
+         compares its volume, area, centre of mass and bounding box with closed forms worked out \
+         by hand (prisms, Pappus–Guldin, Steiner's formula, frusta, spherical caps, composite \
+         moments). The part is measured from a fine tessellation (chord deviation 1e-5 of its \
+         size, normals turning at most 0.02 rad between samples); the tolerance is 3e-4 of the \
+         value (volume, area) and of the part's size (centre, box). No expected value was taken \
+         from another CAD program.\n\n\
+         This file is written by `NURBIX_REFERENCE_WRITE=1 cargo test -p nurbix-brep --test reference`.\n\n",
     );
     s += &format!(
-        "**{passed} / {} parça geçiyor.** Hatalar: hacim ve alan göreli, merkez ve kutu parça \
-         boyutuna göre.\n\n",
+        "**{passed} / {} parts pass.** Errors: volume and area relative, centre and box relative \
+         to the part's size.\n\n",
         rows.len()
     );
-    s += "| Parça | Sonuç | Hacim | Alan | Merkez | Kutu | Yöntem | Not |\n|---|---|---|---|---|---|---|---|\n";
+    s += "| Part | Result | Volume | Area | Centre | Box | Method | Note |\n|---|---|---|---|---|---|---|---|\n";
     for r in rows {
         let result = match (r.pass, r.known) {
-            (true, _) => "geçti".to_string(),
-            (false, Some(why)) => format!("bilinen hata: {why}"),
-            (false, None) => "KALDI".to_string(),
+            (true, _) => "pass".to_string(),
+            (false, Some(why)) => format!("known failure: {why}"),
+            (false, None) => "FAIL".to_string(),
         };
         s += &format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -1083,8 +1084,8 @@ fn reference_parts_match_their_closed_forms() {
             r.note
         );
     }
-    if std::env::var_os("NURBIX_REFERANS_WRITE").is_some() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/REFERANS.md");
+    if std::env::var_os("NURBIX_REFERENCE_WRITE").is_some() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/REFERENCE.md");
         std::fs::write(path, table(&rows)).unwrap();
     }
     for r in &rows {

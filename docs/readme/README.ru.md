@@ -104,7 +104,7 @@ nurbix.write("plate.step", [plate])
 `nurbix mcp` — сервер Model Context Protocol: зарегистрируйте его один раз (например, `claude mcp add nurbix -- nurbix mcp`), и ассистент сможет создавать, изменять, измерять и экспортировать тела.
 
 ## Участие
-Сообщения об ошибках, модели, на которых что-то ломается, переводы и код приветствуются — см. [CONTRIBUTING.md](../../CONTRIBUTING.md). План развития — в [PLAN.md](../../PLAN.md), изменения — в [CHANGELOG.md](../../CHANGELOG.md).
+Сообщения об ошибках, модели, на которых что-то ломается, переводы и код приветствуются — см. [CONTRIBUTING.md](../../CONTRIBUTING.md). План развития — в [docs/roadmap/en.md](../roadmap/en.md), изменения — в [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Лицензия
 Copyright © 2025–2026 Serhat Bilal.

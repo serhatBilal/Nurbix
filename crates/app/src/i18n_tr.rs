@@ -1366,7 +1366,7 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("Union", "Birleştir"),
     ("Unit mass", "Birim kütle"),
     ("Untitled", "Adsız"),
-    ("Usage: docs/KULLANIM.md · command line: nurbix --help", "Kullanım: docs/KULLANIM.md · komut satırı: nurbix --help"),
+    ("Reference: docs/MANUAL.md · command line: nurbix --help", "Başvuru: docs/MANUAL.md (İngilizce) · komut satırı: nurbix --help"),
     ("Use model edges ({})", "Model kenarlarını kullan ({})"),
     ("Value", "Değer"),
     ("value {:.3}; {} overlapping pairs, {:.3} mm³ in all", "değer {:.3}; {} çakışan çift, toplam {:.3} mm³"),

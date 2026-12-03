@@ -57,13 +57,3 @@ is taken as your acceptance, for that and your later contributions.
 6. *Open source stays.* Every version of Nurbix that includes your contribution and is
    published by the maintainer as open source remains available under the GNU GPL version 3
    or later.
-
----
-
-## Katkı (Türkçe özet)
-Hata bildirimleri, sorun çıkaran modeller, çeviriler ve kod memnuniyetle karşılanır. Nurbix
-GNU GPL sürüm 3 ya da sonrası altında yayımlanır. İleride GPL'nin yanında başka koşullarla
-(örneğin ticari lisansla) da sunulabilmesi için katkılar yukarıdaki katkı sözleşmesiyle
-alınır: katkının telifi sizde kalır, proje sahibine onu GPL ve başka koşullarla dağıtma izni
-verirsiniz. Çekme isteğinin açıklamasına yukarıdaki satırı eklemeniz kabul sayılır. Metin
-taslaktır; ilk dış katkı kabul edilmeden önce avukata incelettirilecektir.

@@ -104,7 +104,7 @@ nurbix.write("plate.step", [plate])
 `nurbix mcp`는 Model Context Protocol 서버입니다. 한 번 등록하면(예: `claude mcp add nurbix -- nurbix mcp`) 어시스턴트가 솔리드를 만들고, 바꾸고, 측정하고, 내보낼 수 있습니다.
 
 ## 기여하기
-버그 보고, 문제가 생기는 모델, 번역, 코드 모두 환영합니다 — [CONTRIBUTING.md](../../CONTRIBUTING.md)를 참고하세요. 로드맵은 [PLAN.md](../../PLAN.md), 변경 내역은 [CHANGELOG.md](../../CHANGELOG.md)에 있습니다.
+버그 보고, 문제가 생기는 모델, 번역, 코드 모두 환영합니다 — [CONTRIBUTING.md](../../CONTRIBUTING.md)를 참고하세요. 로드맵은 [docs/roadmap/en.md](../roadmap/en.md), 변경 내역은 [CHANGELOG.md](../../CHANGELOG.md)에 있습니다.
 
 ## 라이선스
 Copyright © 2025–2026 Serhat Bilal.

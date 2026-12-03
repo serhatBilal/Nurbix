@@ -10646,7 +10646,7 @@ impl eframe::App for NurbixApp {
                     ui.label(tr("Free and open source software (GNU GPL, version 3 or later), in beta."));
                     ui.label("Copyright © 2025–2026 Serhat Bilal");
                     ui.label(tr("Free software: you may use, study, share and change it under the GNU General Public License, version 3 or (at your option) any later version. It comes with ABSOLUTELY NO WARRANTY. Terms: LICENSE · components: THIRD-PARTY-NOTICES.txt"));
-                    ui.label(tr("Usage: docs/KULLANIM.md · command line: nurbix --help"));
+                    ui.label(tr("Reference: docs/MANUAL.md · command line: nurbix --help"));
                     ui.separator();
                     ui.horizontal(|ui| {
                         let asking = self.update_rx.is_some();

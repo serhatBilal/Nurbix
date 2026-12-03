@@ -68,7 +68,7 @@ Source: "{#SourceDir}\nurbix.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\docs\KULLANIM.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\..\docs\MANUAL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\..\docs\guide\*.md"; DestDir: "{app}\docs\guide"; Flags: ignoreversion
 
 [Icons]

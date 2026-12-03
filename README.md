@@ -127,14 +127,14 @@ This page in [Türkçe](docs/readme/README.tr.md), [简体中文](docs/readme/RE
 [Deutsch](docs/readme/README.de.md), [Français](docs/readme/README.fr.md),
 [Español](docs/readme/README.es.md), [Português](docs/readme/README.pt-BR.md),
 [Русский](docs/readme/README.ru.md) and [Italiano](docs/readme/README.it.md) (made with
-`scripts/readme_i18n.py`). The program itself speaks English and Turkish (Help ▸ Language);
-the Turkish [tutorials](docs/tutorials/tr.md), [guide](docs/guide/tr.md) and
-[usage notes](docs/KULLANIM.md) are written for it. Translations of the program into more
-languages are welcome.
+`scripts/readme_i18n.py`). These are translations of this page only: the program itself is
+in English and Turkish (Help ▸ Language), with Turkish [tutorials](docs/tutorials/tr.md) and
+a Turkish [user guide](docs/guide/tr.md).
 
 ## Contributing
 Bug reports, models that break something, translations and code are welcome — see
-[CONTRIBUTING.md](CONTRIBUTING.md). The roadmap is in [PLAN.md](PLAN.md) and the changes in
+[CONTRIBUTING.md](CONTRIBUTING.md). The roadmap is in [docs/roadmap](docs/roadmap/en.md), the technical reference in
+[docs/MANUAL.md](docs/MANUAL.md) and the changes in
 [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
