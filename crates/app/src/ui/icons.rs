@@ -835,11 +835,14 @@ mod tests {
     fn every_icon_draws_something_of_its_own() {
         let ctx = egui::Context::default();
         for icon in ALL {
-            let out = ctx.run_pass(Default::default(), |ctx| {
+            let mut out = ctx.run_pass(Default::default(), |ctx| {
                 let painter = ctx.layer_painter(egui::LayerId::background());
                 let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(24.0));
                 paint(&painter, rect, icon, Color32::WHITE);
             });
+            // (no renderer takes the font texture here; epaint asserts, in debug builds,
+            // that a frame's texture changes are not dropped unseen)
+            out.textures_delta.clear();
             assert!(!out.shapes.is_empty(), "{icon:?} draws nothing");
         }
         let names: std::collections::HashSet<String> =
