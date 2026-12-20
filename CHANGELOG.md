@@ -9,6 +9,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ### Changed
 
+## 0.1.0-beta.2 (2026-12-20)
+
+A small fix release. If you have 0.1.0-beta.1, please download this one by hand: beta.1
+cannot tell you of newer betas (the fix below), beta.2 and later will.
+
 ### Fixed
 - Update notices: a beta now hears of the next beta (GitHub's "latest release" leaves
   pre-releases out, and beta.1 and beta.2 were taken for the same version); the channel
