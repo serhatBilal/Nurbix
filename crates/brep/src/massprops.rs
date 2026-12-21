@@ -12,7 +12,8 @@ use crate::geom::{unwrap_near, Curve, Surface};
 use crate::topo::{Edge, Face, Part};
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// What [`mass_props`] measures (uniform density 1, the part's own axes).
 #[derive(Clone, Copy, Debug)]
@@ -103,76 +104,98 @@ fn add_curved(sums: &mut Sums, c: [Vec3; 3], m: [Vec3; 3], side: Vec3) {
     }
 }
 
-/// The curves round a face, with where its border points lie on them (each found once).
-struct Border<'a> {
-    edges: Vec<&'a Edge>,
-    at: HashMap<(usize, u32), (f64, f64)>,
-}
-
-impl<'a> Border<'a> {
-    fn of(face: &'a Face) -> Border<'a> {
-        Border {
-            edges: face
-                .loops
-                .iter()
-                .flat_map(|l| &l.coedges)
-                .map(|c| &*c.edge)
-                .collect(),
-            at: HashMap::new(),
+/// The middle of every stretch of a face's border between two of its points next to each other
+/// on an edge: where the edge's curve is halfway, not the chord. (That the two lie on the curve
+/// does not do: the ends of a straight edge across a disc lie on the disc's circle too, but not
+/// next to each other there.)
+fn border_middles(
+    pts: &[Vec3],
+    uses: &HashMap<(u32, u32), u32>,
+    face: &Face,
+) -> HashMap<(u32, u32), Vec3> {
+    // the border's points, each with the longest chord of the border at it
+    let mut chords: HashMap<u32, f64> = HashMap::new();
+    for (&(a, b), _) in uses.iter().filter(|(_, n)| **n == 1) {
+        let chord = (pts[b as usize] - pts[a as usize]).length();
+        for i in [a, b] {
+            let c = chords.entry(i).or_default();
+            *c = c.max(chord);
         }
     }
-
-    /// Parameter and distance of point `i` (at `p`) on edge `k`.
-    fn place(&mut self, k: usize, i: u32, p: Vec3) -> (f64, f64) {
-        let c = &self.edges[k].curve;
-        *self.at.entry((k, i)).or_insert_with(|| {
-            let t = c.inverse(p);
-            (t, (c.point(t) - p).length())
-        })
-    }
-
-    /// The middle of the stretch that the chord from `a` to `b` cuts off the edge it runs
-    /// along; `None` if it runs along none.
-    fn middle(&mut self, (ia, a): (u32, Vec3), (ib, b): (u32, Vec3)) -> Option<Vec3> {
-        let mid = (a + b) * 0.5;
-        let chord = (b - a).length();
-        let mut best: Option<(f64, Vec3)> = None;
-        for k in 0..self.edges.len() {
-            let e = self.edges[k];
-            let (lo, hi) = e.extent();
+    let mut chords: Vec<(u32, f64)> = chords.into_iter().collect();
+    chords.sort_by_key(|c| c.0);
+    let mut out: HashMap<(u32, u32), (f64, Vec3)> = HashMap::new();
+    let mut seen: HashSet<*const Edge> = HashSet::new();
+    for e in face.loops.iter().flat_map(|l| &l.coedges).map(|c| &c.edge) {
+        if e.is_degenerate() || !seen.insert(Arc::as_ptr(e)) {
+            continue;
+        }
+        let c = &e.curve;
+        let (ta, tb) = e.range();
+        let (from, to) = (ta.min(tb), ta.max(tb));
+        let (first, last) = (c.point(from), c.point(to));
+        let (lo, hi) = e.extent();
+        // where the points lie along it: (parameter, how far off, point)
+        let mut along: Vec<(f64, f64, u32)> = Vec::new();
+        for &(i, chord) in &chords {
+            let p = pts[i as usize];
             let out = |x: f64, l: f64, h: f64| x < l - chord || x > h + chord;
-            if out(mid.x, lo.x, hi.x) || out(mid.y, lo.y, hi.y) || out(mid.z, lo.z, hi.z) {
+            if out(p.x, lo.x, hi.x) || out(p.y, lo.y, hi.y) || out(p.z, lo.z, hi.z) {
                 continue;
             }
-            // the chord's own curve passes through both its ends
-            let (ta, da) = self.place(k, ia, a);
-            if da > 1e-3 * chord {
+            let reach = 1e-3 * chord;
+            let ends = [(from, first), (to, last)].map(|(t, q)| (t, (p - q).length()));
+            let mut at_end = false;
+            for (t, d) in ends {
+                if d <= 1e-3 * reach {
+                    along.push((t, d, i));
+                    at_end = true;
+                }
+            }
+            if at_end {
                 continue;
             }
-            let (tb, db) = self.place(k, ib, b);
-            if da + db > 1e-3 * chord || best.is_some_and(|(o, _)| da + db >= o) {
-                continue;
+            let mut t = c.inverse(p);
+            if let Some(per) = c.period() {
+                t = unwrap_near(t, 0.5 * (from + to), per);
             }
-            let p = match &e.curve {
-                Curve::Line { .. } | Curve::Polyline(_) => mid,
-                c => {
-                    let tb = c.period().map_or(tb, |per| unwrap_near(tb, ta, per));
-                    let half = c.point(0.5 * (ta + tb));
-                    // (over the seam of a closed B-spline the halfway point is elsewhere)
-                    if (half - mid).length() <= 0.35 * chord {
-                        half
-                    } else {
-                        c.point(c.inverse(mid))
+            let d = (c.point(t) - p).length();
+            if d <= reach && t >= from && t <= to {
+                along.push((t, d, i));
+            } else if let Some((t, d)) = ends.into_iter().find(|(_, d)| *d <= reach) {
+                along.push((t, d, i));
+            }
+        }
+        along.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // (points at one place, as either side of a seam, stand together)
+        let same = 1e-9 * (to - from);
+        let mut start = 0;
+        let mut before = 0..0;
+        while start < along.len() {
+            let mut end = start + 1;
+            while end < along.len() && along[end].0 - along[end - 1].0 <= same {
+                end += 1;
+            }
+            for x in before.clone() {
+                for y in start..end {
+                    let ((s, da, i), (t, db, j)) = (along[x], along[y]);
+                    let k = key(i, j);
+                    if uses.get(&k) == Some(&1) && out.get(&k).is_none_or(|o| da + db < o.0) {
+                        let p = match c {
+                            Curve::Line { .. } | Curve::Polyline(_) => {
+                                (pts[i as usize] + pts[j as usize]) * 0.5
+                            }
+                            _ => c.point(0.5 * (s + t)),
+                        };
+                        out.insert(k, (da + db, p));
                     }
                 }
-            };
-            best = Some((da + db, p));
-            if da + db < 1e-9 * chord {
-                break;
             }
+            before = start..end;
+            start = end;
         }
-        best.map(|(_, p)| p)
     }
+    out.into_iter().map(|(k, (_, p))| (k, p)).collect()
 }
 
 /// The middle of the arc from `a` to `b` on a surface with normals `na` and `nb` there: the
@@ -206,7 +229,7 @@ fn edge_middles(
         }
     }
     let flat = is_flat(face);
-    let mut border = Border::of(face);
+    let border = border_middles(pts, &uses, face);
     uses.into_iter()
         .map(|((ia, ib), n)| {
             let (a, b) = (pts[ia as usize], pts[ib as usize]);
@@ -219,7 +242,7 @@ fn edge_middles(
                 }
             };
             // (a border no edge runs along is a seam of the surface itself)
-            let mut along = || border.middle((ia, a), (ib, b));
+            let along = || border.get(&(ia, ib)).copied();
             let curved = match (n, flat) {
                 (1, true) => along(),
                 (1, false) => Some(along().unwrap_or_else(on_surface)),

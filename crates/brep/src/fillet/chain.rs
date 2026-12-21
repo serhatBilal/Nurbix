@@ -2275,13 +2275,13 @@ mod tests {
     fn a_dimple_parted_by_a_seam_from_rim_to_rim_is_rounded_in_one_piece() {
         // a ball of radius 5 turned on its side, sunk to its centre into a plate: the dimple is
         // two faces of one sphere parted by its equator, a seam running from the rim down
-        // through the bottom and up to the rim again (a polyline, as the boolean rebuilds it);
+        // through the bottom and up to the rim again (a polyline, as the mesh boolean rebuilds it);
         // the chain crosses it at both of its ends, where it is shortened twice
         let plate = box_part(40.0, 40.0, 10.0);
         let ball = crate::primitives::sphere_part(5.0)
             .transformed(&Xform::rotation_about(Vec3::new(0.0, 1.0, 0.0), PI / 2.0))
             .transformed(&Xform::translation(Vec3::new(20.0, 20.0, 10.0)));
-        let part = crate::boolean(&plate, &ball, BoolOp::Subtract).unwrap();
+        let part = crate::boolean::boolean_mesh(&plate, &ball, BoolOp::Subtract).unwrap();
         let on_rim = |p: Vec3| {
             (p.z - 10.0).abs() < 1e-6 && ((p.x - 20.0).hypot(p.y - 20.0) - 5.0).abs() < 0.05
         };

@@ -648,7 +648,22 @@ impl Tracer<'_> {
             if off <= 0.05 * length {
                 continue;
             }
-            lines.push(hits.iter().map(|h| h.p).collect());
+            let line: Vec<Vec3> = hits.iter().map(|h| h.p).collect();
+            // and the other way round: earlier ones that are stretches of this one (they
+            // stopped where the surfaces touch, this one came through)
+            let mut k = 0;
+            while k < lines.len() {
+                if lines[k]
+                    .iter()
+                    .all(|p| distance_to(&line, *p) <= 8.0 * tol + 1e-9 * size)
+                {
+                    lines.remove(k);
+                    curves.remove(k);
+                } else {
+                    k += 1;
+                }
+            }
+            lines.push(line);
             curves.push((hits, closed, singular));
         }
         curves
@@ -955,17 +970,41 @@ pub fn face_range(face: &Face) -> [f64; 4] {
 /// both faces' outlines (an end on an outline is found to a hundredth of `tol`). A stretch
 /// that enters and leaves a face between two traced points is missed.
 pub fn intersect_faces(a: &Face, b: &Face, tol: f64) -> Vec<SsiCurve> {
+    // a sphere whose pole lies on the other surface, or near it, is followed turned, whole (the
+    // curves are cut to the face below in any case)
+    let turned = [(a, b), (b, a)].map(|(f, other)| {
+        let whole = [
+            0.0,
+            std::f64::consts::TAU,
+            -std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2,
+        ];
+        crate::tess::turned_sphere(&f.surface, &[], Some(&other.surface)).map(|s| (s, whole))
+    });
+    let patch = |k: usize, f: &'_ Face| match &turned[k] {
+        Some((_, range)) => *range,
+        None => face_range(f),
+    };
+    let (ra, rb) = (patch(0, a), patch(1, b));
     let tr = tracer(
         Patch {
-            surface: &a.surface,
-            range: face_range(a),
+            surface: turned[0].as_ref().map_or(&a.surface, |t| &t.0),
+            range: ra,
         },
         Patch {
-            surface: &b.surface,
-            range: face_range(b),
+            surface: turned[1].as_ref().map_or(&b.surface, |t| &t.0),
+            range: rb,
         },
         tol,
     );
+    // the faces as their outlines are laid out: a sphere's away from its poles
+    let placed = [crate::tess::well_placed(a), crate::tess::well_placed(b)];
+    let own = [a, b];
+    let (a, b) = (
+        placed[0].as_ref().unwrap_or(a),
+        placed[1].as_ref().unwrap_or(b),
+    );
+    let moved = [0, 1].map(|k| turned[k].is_some() || placed[k].is_some());
     let outlines = [
         crate::tess::face_outline(a, tol.max(1e-6 * tr.size)),
         crate::tess::face_outline(b, tol.max(1e-6 * tr.size)),
@@ -1002,7 +1041,14 @@ pub fn intersect_faces(a: &Face, b: &Face, tol: f64) -> Vec<SsiCurve> {
             .zip(&outlines)
             .any(|((f, k), o)| {
                 let Some(o) = o else { return false };
-                let (p0, mut p1) = if *k == 0 { (h0.a, h1.a) } else { (h0.b, h1.b) };
+                let (p0, mut p1) = if moved[*k] {
+                    let at = |h: &Hit| f.surface.inverse(h.p, None);
+                    (at(h0), at(h1))
+                } else if *k == 0 {
+                    (h0.a, h1.a)
+                } else {
+                    (h0.b, h1.b)
+                };
                 let (pu, pv) = (f.surface.period_u(), f.surface.period_v());
                 if let Some(t) = pu {
                     p1.0 = unwrap_near(p1.0, p0.0, t);
@@ -1097,6 +1143,24 @@ pub fn intersect_faces(a: &Face, b: &Face, tol: f64) -> Vec<SsiCurve> {
             let ends = !closed && (i == 0 || j + 1 == n);
             out.extend(tr.finish(&run, false, singular && ends));
             i = j + 1;
+        }
+    }
+    // the parameters on the faces' own surfaces
+    for c in &mut out {
+        for k in 0..2 {
+            if turned[k].is_none() {
+                continue;
+            }
+            let s = &own[k].surface;
+            let mut uv: Vec<(f64, f64)> = Vec::with_capacity(c.points.len());
+            for p in &c.points {
+                let mut q = s.inverse(*p, uv.last().copied());
+                if let (Some(l), Some(per)) = (uv.last(), s.period_u()) {
+                    q.0 = unwrap_near(q.0, l.0, per);
+                }
+                uv.push(q);
+            }
+            *(if k == 0 { &mut c.uv_a } else { &mut c.uv_b }) = uv;
         }
     }
     out

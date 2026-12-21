@@ -39,6 +39,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   ends; the solver's report is translated.
 
 ### Fixed
+- Unions, cuts and intersections were gone over with hundreds of random and deliberately
+  awkward pairs of solids (flush, tangent, touching), checked by the volumes they must have;
+  wrong or missing results on tangent, touching and flush solids are mended.
+- Parts of tens of metres: cylinders could not be drawn or cut. Size and distance from the
+  origin no longer matter.
+- The exact volume of a face with a straight edge across an arc.
 - Drawings: datum signs and dimension values keep clear of each other and of a section's
   cutting line.
 - A failure inside the kernel while a body was built was tried again for ever, or closed the

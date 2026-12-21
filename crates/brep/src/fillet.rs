@@ -1942,7 +1942,7 @@ pub fn fillet_corner(part: &Part, vertex: Vec3, size: f64) -> Result<Part, Fille
     // Exactly tangent contacts (ball against cylinders and faces) are fragile for solids that
     // are not axis aligned, so retry with the ball a hair larger or smaller.
     let mut last = FilletError::Degenerate;
-    for factor in [1.004, 1.0, 0.996, 1.012, 0.988] {
+    for factor in [1.0, 1.004, 0.996, 1.012, 0.988] {
         // turn the ball so its poles and seam do not sit on the tangent points / cut planes
         let spin = Xform::rotation_about(Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt()), 0.37);
         let ball = sphere_part(size * factor)
@@ -2189,11 +2189,11 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
             .iter()
             .map(|&k| edge_cutter(part, k, size, false).map(|c| c.part))
             .collect::<Result<_, _>>()?;
-        // tangent contacts (ball against the rounds and faces) are fragile: retry with the
-        // ball a hair larger or smaller, turned so its poles and seam miss the cut planes
+        // tangent contacts (ball against the rounds and faces) are fragile: where the true ball
+        // fails, retry with it a hair larger or smaller, turned so its poles and seam miss the cut planes
         let mut last = FilletError::Degenerate;
         let mut done = None;
-        for factor in [1.004, 1.0, 0.996, 1.012, 0.988] {
+        for factor in [1.0, 1.004, 0.996, 1.012, 0.988] {
             let spin =
                 Xform::rotation_about(Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt()), 0.37);
             let attempt = (|| -> Result<Part, BoolError> {

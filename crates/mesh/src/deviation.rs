@@ -40,7 +40,7 @@ pub struct Reference {
 
 /// The nearest point on triangle `t` to `p`, and which feature of it is nearest: 0 inside,
 /// 1–3 an edge (from corner k − 1 to k), 4–6 a corner (k − 4).
-fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, u8) {
+pub fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, u8) {
     // Ericson, Real-Time Collision Detection, 5.1.5
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));

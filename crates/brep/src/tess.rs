@@ -617,6 +617,8 @@ thread_local! {
 /// The 3D points at the ends of a face's boundary segments that cross one another in its
 /// parameters (strictly: segments meeting at a point or touching are not counted).
 fn boundary_crossings(face: &Face, p: &TessParams) -> Vec<Vec3> {
+    let turned = well_placed(face);
+    let face = turned.as_ref().unwrap_or(face);
     let Some(polys) = boundary_polygons(face, p) else {
         return Vec::new();
     };
@@ -745,12 +747,17 @@ fn loop_to_uv(face: &Face, l: &crate::topo::Loop, defl: f64) -> Option<LoopUv> {
     let mut hint: Option<Uv> = None;
     let mut used: Vec<(*const crate::topo::Edge, bool, Vec<Uv>)> = Vec::new();
     let same = |a: Vec3, b: Vec3| (a - b).length() <= 1e-12 * (1.0 + a.length());
+    // two parameters of the point `p` the same but for rounding, which grows with them (a
+    // length along a ten metre cylinder in millimetres) and with how far out `p` lies
+    let even = |x: f64, y: f64, p: Vec3| {
+        (x - y).abs() <= 1e-12 * (1.0 + x.abs().max(y.abs()) + 1e-3 * p.length())
+    };
     // where one coedge ends and the next begins: the same point, unless the parameters jump
     // (a seam). Edges taken from different sources meet only to their own tolerance; a gap far
     // below the deflection left in the boundary makes near-coincident constraint points.
     let joined = |a: Vec3, b: Vec3, qa: Uv, qb: Uv| {
         let near_uv = |x: f64, y: f64| (x - y).abs() <= 1e-3 * (1.0 + x.abs());
-        (same(a, b) && (qa.0 - qb.0).abs() < 1e-12 && (qa.1 - qb.1).abs() < 1e-12)
+        (same(a, b) && even(qa.0, qb.0, a) && even(qa.1, qb.1, a))
             || ((a - b).length() <= 1e-2 * defl && near_uv(qa.0, qb.0) && near_uv(qa.1, qb.1))
     };
 
@@ -840,11 +847,10 @@ fn loop_to_uv(face: &Face, l: &crate::topo::Loop, defl: f64) -> Option<LoopUv> {
                 *k == key
                     && *fwd != ce.forward
                     && prev.len() == seg.len()
-                    && prev
-                        .iter()
-                        .rev()
-                        .zip(&seg)
-                        .all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9)
+                    && prev.iter().rev().zip(&seg).all(|(a, b)| {
+                        let near = |x: f64, y: f64| (x - y).abs() < 1e-9 * (1.0 + x.abs());
+                        near(a.0, b.0) && near(a.1, b.1)
+                    })
             });
             if retrace {
                 let dv = seg[seg.len() - 1].1 - seg[0].1;
@@ -872,15 +878,19 @@ fn loop_to_uv(face: &Face, l: &crate::topo::Loop, defl: f64) -> Option<LoopUv> {
                     .iter()
                     .map(|q| (q.0 - seg[0].0).abs().max((q.1 - seg[0].1).abs()))
                     .fold(0.0f64, f64::max);
-                let back =
-                    used.iter().find(|(k, fwd, prev)| {
-                        *k == key
-                            && *fwd != ce.forward
-                            && prev.len() == seg.len()
-                            && prev.iter().rev().zip(&seg).all(|(a, b)| {
-                                (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= 1e-3 * reach
-                            })
-                    });
+                // (each parameter by its own measure: beside a length of thirty metres a whole
+                // turn round is little, and yet the other side of the face)
+                let near = |x: f64, y: f64, period: Option<f64>| {
+                    (x - y).abs() <= 1e-3 * reach.min(period.unwrap_or(f64::MAX))
+                };
+                let back = used.iter().find(|(k, fwd, prev)| {
+                    *k == key
+                        && *fwd != ce.forward
+                        && prev.len() == seg.len()
+                        && prev.iter().rev().zip(&seg).all(|(a, b)| {
+                            near(a.0, b.0, surface.period_u()) && near(a.1, b.1, surface.period_v())
+                        })
+                });
                 if let Some((_, _, prev)) = back {
                     seg = prev.iter().rev().copied().collect();
                     hint = seg.last().copied();
@@ -907,14 +917,14 @@ fn loop_to_uv(face: &Face, l: &crate::topo::Loop, defl: f64) -> Option<LoopUv> {
     // closed loop: the last point repeats the first (where the loop winds round, a whole
     // number of periods on: kept, it would come twice once the loop is closed a period on)
     let periods_on = |a: Vec3, b: Vec3, qa: Uv, qb: Uv| {
-        let whole = |d: f64, per: Option<f64>| match per {
-            Some(t) => (d / t - (d / t).round()).abs() < 1e-9,
-            None => d.abs() < 1e-12,
+        let whole = |x: f64, y: f64, per: Option<f64>| match per {
+            Some(t) => ((x - y) / t - ((x - y) / t).round()).abs() < 1e-9,
+            None => even(x, y, a),
         };
         (a - b).length() <= 1e-2 * defl
             && (qa != qb)
-            && whole(qb.0 - qa.0, surface.period_u())
-            && whole(qb.1 - qa.1, surface.period_v())
+            && whole(qb.0, qa.0, surface.period_u())
+            && whole(qb.1, qa.1, surface.period_v())
     };
     let close = |uv: &mut Vec<Uv>, p3: &mut Vec<Option<Vec3>>| {
         while uv.len() > 1 {
@@ -963,6 +973,102 @@ fn loop_to_uv(face: &Face, l: &crate::topo::Loop, defl: f64) -> Option<LoopUv> {
         poly: Poly { uv, p3 },
         wu,
         wv,
+    })
+}
+
+/// A sphere turned so that its poles, where the parameters mean nothing, lie well away from
+/// the points `keep` and (`off`) from another surface, if they do not already. A ball looks the
+/// same whichever way its poles lie: a boundary or a curve that runs through one, or close by,
+/// is followed in the turned one's parameters instead.
+pub(crate) fn turned_sphere(
+    surface: &Surface,
+    keep: &[Vec3],
+    off: Option<&Surface>,
+) -> Option<Surface> {
+    let Surface::Sphere { frame, radius } = surface else {
+        return None;
+    };
+    let clear = |dir: Vec3| -> f64 {
+        [1.0, -1.0]
+            .into_iter()
+            .map(|s| {
+                let q = frame.o + dir * (s * radius);
+                let far = keep
+                    .iter()
+                    .map(|p| (*p - q).length())
+                    .fold(f64::MAX, f64::min);
+                far.min(off.map_or(f64::MAX, |o| {
+                    let (u, v) = o.inverse(q, None);
+                    (o.point(u, v) - q).length()
+                }))
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    if clear(frame.z) > 0.05 * radius {
+        return None;
+    }
+    // directions spread evenly over a half ball (a golden spiral)
+    const N: usize = 64;
+    let mut best = (0.0, frame.z);
+    for i in 0..N {
+        let z = (i as f64 + 0.5) / N as f64;
+        let a = i as f64 * 2.399_963_229_728_653;
+        let r = (1.0 - z * z).sqrt();
+        let dir = frame.x * (r * a.cos()) + frame.y * (r * a.sin()) + frame.z * z;
+        let c = clear(dir);
+        if c > best.0 {
+            best = (c, dir);
+        }
+    }
+    let z = best.1;
+    let x = if z.dot(frame.x).abs() < 0.8 {
+        frame.x
+    } else {
+        frame.y
+    };
+    (best.0 > 0.01 * radius).then(|| Surface::Sphere {
+        frame: crate::geom::Frame::new(frame.o, z, x),
+        radius: *radius,
+    })
+}
+
+/// A face on a sphere whose boundary runs through a pole, or close by one, on the same sphere
+/// turned ([`turned_sphere`]). `None` where the face does well as it is, or has a seam (an edge
+/// it runs along both ways: a line of the parameters, which the turned sphere has elsewhere)
+/// or a border of long chords, which stray from the parameters' straight lines.
+pub(crate) fn well_placed(face: &Face) -> Option<Face> {
+    let Surface::Sphere { radius, .. } = face.surface else {
+        return None;
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut keep = Vec::new();
+    for ce in face.loops.iter().flat_map(|l| &l.coedges) {
+        if !seen.insert(Arc::as_ptr(&ce.edge)) {
+            return None;
+        }
+        if let crate::geom::Curve::Polyline(pts) = &ce.edge.curve {
+            if pts
+                .windows(2)
+                .any(|w| (w[1] - w[0]).length() > 0.25 * radius)
+            {
+                return None;
+            }
+        }
+        let (ta, tb) = ce.edge.range();
+        keep.extend((0..=64).map(|k| ce.edge.curve.point(ta + (tb - ta) * k as f64 / 64.0)));
+    }
+    // (nor in the middle of the face, where it is a small one)
+    if let Surface::Sphere { frame, .. } = &face.surface {
+        let mean = keep.iter().fold(Vec3::ZERO, |m, p| m + (*p - frame.o)) / keep.len() as f64;
+        if mean.length() > 0.2 * radius {
+            keep.push(frame.o + mean * (radius / mean.length()));
+        }
+    }
+    let surface = turned_sphere(&face.surface, &keep, None)?;
+    Some(Face {
+        surface,
+        same_sense: face.same_sense,
+        loops: face.loops.clone(),
     })
 }
 
@@ -1409,7 +1515,11 @@ fn boundary_polygons(face: &Face, p: &TessParams) -> Option<Vec<Poly>> {
     }
     .unwrap_or(0.0);
     match winding.len() {
-        0 => {}
+        0 => {
+            if let Some(whole) = whole_surface(face, p, &flat)? {
+                flat.push(whole);
+            }
+        }
         1 if axis == 0 => {
             // the seams to the pole never run across a hole: the loop is cut where it is
             // furthest along the axis from any hole's span (a hole straddling the start of the
@@ -1444,6 +1554,18 @@ fn boundary_polygons(face: &Face, p: &TessParams) -> Option<Vec<Poly>> {
                 let seam_clear = |i: usize| -> bool {
                     let (a0, a1) = ([uv[i].0, uv[i].1], [uv[i].0, pv]);
                     let shifts = [-period, 0.0, period];
+                    // nor run along a side of the loop that points at the pole itself (another
+                    // vertex on its way)
+                    let on_way = (0..n).any(|k| {
+                        let d = (uv[k].0 - a0[0]) / period;
+                        k != i
+                            && (d - d.round()).abs() < 1e-9
+                            && (uv[k].1 - a0[1]) * (a1[1] - a0[1]) > 0.0
+                            && (uv[k].1 - a0[1]).abs() < (a1[1] - a0[1]).abs()
+                    });
+                    if on_way {
+                        return false;
+                    }
                     let loop_ok = (0..n).all(|k| {
                         let k1 = (k + 1) % n;
                         if k == i || k1 == i {
@@ -1553,6 +1675,85 @@ fn boundary_polygons(face: &Face, p: &TessParams) -> Option<Vec<Poly>> {
     }
     nest_loops(&mut flat, surface);
     (!flat.is_empty()).then_some(flat)
+}
+
+/// A surface that closes on itself (a torus, a sphere) with every ring of the face running
+/// round what is *not* the face: the face is all the rest of the surface. The outline of the
+/// whole surface then, cut open where no ring lies; `Some(None)` where the rings bound the
+/// face themselves, `None` where they leave no place for the cut.
+fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<Poly>> {
+    let surface = &face.surface;
+    let (pu, pv) = match (surface, surface.period_u(), surface.period_v()) {
+        (Surface::Torus { major, minor, .. }, ..) if minor >= major => return Some(None),
+        (Surface::Sphere { .. }, Some(pu), _) => (pu, None),
+        (_, Some(pu), Some(pv)) => (pu, Some(pv)),
+        _ => return Some(None),
+    };
+    let sense = if face.same_sense { 1.0 } else { -1.0 };
+    let area = |uv: &[Uv]| -> f64 {
+        let n = uv.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (uv[i], uv[(i + 1) % n]);
+                0.5 * (a.0 * b.1 - b.0 * a.1)
+            })
+            .sum()
+    };
+    if rings.is_empty() || rings.iter().any(|r| area(&r.uv) * sense >= 0.0) {
+        return Some(None);
+    }
+    // the middle of the widest stretch of the period no ring covers
+    let gap = |axis: usize, period: f64| -> Option<f64> {
+        let mut spans: Vec<(f64, f64)> = rings
+            .iter()
+            .map(|r| {
+                let (lo, hi) = r.uv.iter().fold((f64::MAX, f64::MIN), |acc, q| {
+                    (acc.0.min(at(*q, axis)), acc.1.max(at(*q, axis)))
+                });
+                let start = lo.rem_euclid(period);
+                (start, start + hi - lo)
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // (spans running over the period's end cover its beginning)
+        let mut reach = spans.iter().map(|s| s.1 - period).fold(f64::MIN, f64::max);
+        reach = reach.max(spans[spans.len() - 1].0 - period);
+        let mut best = (0.0, 0.0);
+        for (lo, hi) in spans {
+            if lo - reach > best.0 {
+                best = (lo - reach, 0.5 * (lo + reach));
+            }
+            reach = reach.max(hi);
+        }
+        (best.0 > 1e-6 * period).then_some(best.1)
+    };
+    let u0 = gap(0, pu)?;
+    let (v0, v1) = match pv {
+        Some(pv) => {
+            let v0 = gap(1, pv)?;
+            (v0, v0 + pv)
+        }
+        None => (-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+    };
+    let u1 = u0 + pu;
+    let (du, dv) = grid_steps(surface, (u0, v0), (u1, v1), p);
+    let corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
+    let mut uv = Vec::new();
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        uv.push(a);
+        // (a sphere's top and bottom are its poles, a point each)
+        if k % 2 == 1 {
+            uv.extend(between(a, b, dv));
+        } else if pv.is_some() {
+            uv.extend(between(a, b, du));
+        }
+    }
+    if !face.same_sense {
+        uv.reverse();
+    }
+    let p3 = vec![None; uv.len()];
+    Some(Some(Poly { uv, p3 }))
 }
 
 /// The polygon of a band of `face` between two rings round its period (`winding`: the two,
@@ -2029,6 +2230,15 @@ pub(crate) fn tessellate_face_uv(
     face: &Face,
     p: &TessParams,
 ) -> Result<(TriMesh, Vec<Uv>), &'static str> {
+    if let Some(turned) = well_placed(face) {
+        let (mesh, _) = tessellate_face_metric(&turned, p, true)?;
+        let uvs = mesh
+            .vertices
+            .iter()
+            .map(|q| face.surface.inverse(*q, None))
+            .collect();
+        return Ok((mesh, uvs));
+    }
     tessellate_face_metric(face, p, true)
 }
 

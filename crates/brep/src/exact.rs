@@ -561,21 +561,46 @@ impl Work<'_> {
             ((p0 + d1 * s - (q0 + d2 * t)).length(), s, t)
         };
         for x in 0..curves.len() {
-            for y in x + 1..curves.len() {
+            // (a curve with itself, too: one that comes through the point twice)
+            for y in x..curves.len() {
                 let (cx, cy) = (&curves[x].points, &curves[y].points);
                 if cx.len() < 2 || cy.len() < 2 {
                     continue;
                 }
                 let ends = [cx[0], cx[cx.len() - 1], cy[0], cy[cy.len() - 1]];
+                // how far along the curve each point is, to tell passing again from passing by
+                let along: Vec<f64> = if x == y {
+                    let mut sum = 0.0;
+                    std::iter::once(0.0)
+                        .chain(cx.windows(2).map(|w| {
+                            sum += (w[1] - w[0]).length();
+                            sum
+                        }))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 // (distance, place on x, place on y, point) of each close pass
                 let mut found: Vec<(f64, f64, f64, Vec3)> = Vec::new();
                 for i in 0..cx.len() - 1 {
                     let (p0, p1) = (cx[i], cx[i + 1]);
-                    for j in 0..cy.len() - 1 {
+                    for j in if x == y { i + 2 } else { 0 }..cy.len() - 1 {
                         let (q0, q1) = (cy[j], cy[j + 1]);
                         let span = (p1 - p0).length() + (q1 - q0).length() + reach;
                         if ((p0 + p1) - (q0 + q1)).length() * 0.5 > span {
                             continue;
+                        }
+                        if x == y {
+                            let way = along[j] - along[i + 1];
+                            let round = along[along.len() - 1] - along[j + 1] + along[i];
+                            let least = if curves[x].closed {
+                                way.min(round)
+                            } else {
+                                way
+                            };
+                            if least < 200.0 * reach {
+                                continue;
+                            }
                         }
                         let (d, s, t) = nearest(p0, p1, q0, q1);
                         if d < reach {
@@ -624,6 +649,85 @@ impl Work<'_> {
         out
     }
 
+    /// Whether the two surfaces only touch along a curve they meet in, neither passing through
+    /// the other there (a plane laid on a torus): their normals in line all along it, and one
+    /// on the same side of the other left and right of it.
+    fn only_touch(&self, c: &ssi::SsiCurve, fa: &Face, fb: &Face) -> bool {
+        let n = c.points.len();
+        let at = |i: usize| {
+            let (a, b) = (c.uv_a[i], c.uv_b[i]);
+            (
+                fa.surface.normal(a.0, a.1),
+                fb.surface.normal(b.0, b.1),
+                unit(c.points[(i + 1).min(n - 1)] - c.points[i.saturating_sub(1)]),
+            )
+        };
+        if (0..n).any(|i| {
+            let (na, nb, _) = at(i);
+            na.cross(nb).length() > 1e-3
+        }) {
+            return false;
+        }
+        (0..=4).all(|k| {
+            let i = k * (n - 1) / 4;
+            let (na, nb, along) = at(i);
+            let across = unit(na.cross(along));
+            let (a, b) = (c.uv_a[i], c.uv_b[i]);
+            let bend = fa
+                .surface
+                .normal_curvature(a.0, a.1, across)
+                .abs()
+                .max(fb.surface.normal_curvature(b.0, b.1, across).abs());
+            let reach = (0.01 * self.size).min(0.2 / bend.max(1e-300));
+            // how high the first surface stands over the second that far to a side
+            let height = |d: f64| {
+                let (u, v) = fa.surface.inverse(c.points[i] + across * d, Some(a));
+                let p = fa.surface.point(u, v);
+                let (u, v) = fb.surface.inverse(p, Some(b));
+                (p - fb.surface.point(u, v)).dot(nb)
+            };
+            let (left, right) = (height(reach), height(-reach));
+            left * right > 0.0 && left.abs().min(right.abs()) > 1e-9 * self.size
+        })
+    }
+
+    /// Every vertex put on every edge that passes through it: a cut that ends where edges of
+    /// both solids meet (tangent to each other, say) has its vertex on one of them only.
+    fn complete_splits(&mut self) -> Result<(), Exact> {
+        let merge = 20.0 * self.tol;
+        for part in self.parts {
+            for e in part.edges() {
+                if e.is_degenerate() {
+                    continue;
+                }
+                let (lo, hi) = e.extent();
+                let (ta, tb) = e.range();
+                let mut found = Vec::new();
+                for (v, p) in self.vertices.iter().enumerate() {
+                    if p.x < lo.x - merge
+                        || p.y < lo.y - merge
+                        || p.z < lo.z - merge
+                        || p.x > hi.x + merge
+                        || p.y > hi.y + merge
+                        || p.z > hi.z + merge
+                        || (*p - e.start).length() < merge
+                        || (*p - e.end).length() < merge
+                    {
+                        continue;
+                    }
+                    let t = param_on(&e, *p);
+                    if t != ta && t != tb && (e.curve.point(t) - *p).length() < merge {
+                        found.push((t, v));
+                    }
+                }
+                for (t, v) in found {
+                    self.split(&e, t, v)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The cuts between the faces `i` of the first solid and `j` of the second, of the
     /// curves they meet in.
     fn cut_pair(&mut self, i: usize, j: usize, curves: Vec<ssi::SsiCurve>) -> Result<(), Exact> {
@@ -650,6 +754,7 @@ impl Work<'_> {
             .collect();
         let curves: Vec<ssi::SsiCurve> = curves
             .into_iter()
+            .filter(|c| !self.only_touch(c, fa, fb))
             .filter(|c| {
                 !along.iter().any(|e| {
                     c.points
@@ -666,10 +771,20 @@ impl Work<'_> {
         let mut touching: Vec<(usize, Arc<Edge>, usize)> = Vec::new();
         let near = 4.0 * self.tol;
         let mut crossed = self.crossings(&curves, [fa, fb]);
-        for (ci, c) in curves.into_iter().enumerate() {
-            if c.singular {
-                return Err(Exact::Unfit("faces touch"));
+        if std::env::var_os("NURBIX_EXACT_CURVES").is_some() {
+            for (c, x) in curves.iter().zip(&crossed) {
+                let n = c.points.len();
+                eprintln!(
+                    "curve of faces {i}/{j}: {n} points {:?} .. {:?} .. {:?} closed {} crossed {}",
+                    c.points[0],
+                    c.points[n / 2],
+                    c.points[n - 1],
+                    c.closed,
+                    x.len()
+                );
             }
+        }
+        for (ci, c) in curves.into_iter().enumerate() {
             let n = c.points.len();
             // vertices along the curve: (place among its points, vertex)
             let mut marks: Vec<(f64, usize)> = std::mem::take(&mut crossed[ci]);
@@ -723,7 +838,120 @@ impl Work<'_> {
                     marks.push((w as f64 + 0.5, v));
                 }
             }
+            // where it only comes up to an edge of one of the faces and turns away again (tangent
+            // to it there): a vertex on both, or the two would run through each other as soon
+            // as they are drawn
+            let mut grazed: Vec<(f64, usize)> = Vec::new();
+            for e in fa
+                .loops
+                .iter()
+                .chain(&fb.loops)
+                .flat_map(|l| &l.coedges)
+                .map(|ce| &ce.edge)
+            {
+                if e.is_degenerate() || along.iter().any(|a| Arc::ptr_eq(a, e)) {
+                    continue;
+                }
+                let off = |p: Vec3| (e.curve.point(param_on(e, p)) - p).length();
+                let far: Vec<f64> = c.points.iter().map(|p| off(*p)).collect();
+                for w in 1..n - 1 {
+                    if !(far[w] <= far[w - 1] && far[w] <= far[w + 1])
+                        || far[w] > 0.25 * (c.points[w + 1] - c.points[w - 1]).length()
+                    {
+                        continue;
+                    }
+                    // the nearest point of the two chords there
+                    let (p0, p1, p2) = (c.points[w - 1], c.points[w], c.points[w + 1]);
+                    let (mut lo, mut hi) = (-1.0f64, 1.0f64);
+                    let on_chords = |t: f64| {
+                        if t < 0.0 {
+                            p1 + (p0 - p1) * -t
+                        } else {
+                            p1 + (p2 - p1) * t
+                        }
+                    };
+                    for _ in 0..40 {
+                        let (x, y) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                        if off(on_chords(x)) < off(on_chords(y)) {
+                            hi = y;
+                        } else {
+                            lo = x;
+                        }
+                    }
+                    let t = 0.5 * (lo + hi);
+                    let p = on_chords(t);
+                    // (on the edge itself: where it comes nearest the other surface, its own
+                    // face's being the other one where the edge lies on that)
+                    let height = |s: f64| {
+                        let q = e.curve.point(s);
+                        [fa, fb]
+                            .iter()
+                            .map(|f| {
+                                let (u, v) = f.surface.inverse(q, None);
+                                (f.surface.point(u, v) - q).length()
+                            })
+                            .fold(0.0, f64::max)
+                    };
+                    let (s0, s1) = (param_on(e, p0), param_on(e, p2));
+                    let foot = param_on(e, p);
+                    let (mut lo, mut hi) = (s0.min(s1), s0.max(s1));
+                    if !(lo..=hi).contains(&foot)
+                        || hi - lo > 0.5 * (e.range().1 - e.range().0).abs()
+                    {
+                        continue;
+                    }
+                    for _ in 0..60 {
+                        let (x, y) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                        if height(x) < height(y) {
+                            hi = y;
+                        } else {
+                            lo = x;
+                        }
+                    }
+                    let foot = 0.5 * (lo + hi);
+                    let q = e.curve.point(foot);
+                    let at = w as f64 + t;
+                    // (within reach, off the curve's ends and the edge's, not marked already)
+                    let clear = |r: Vec3| (r - q).length() > 50.0 * self.tol;
+                    let side_by_side =
+                        unit(p2 - p0).cross(unit(e.curve.tangent(foot))).length() < 0.1;
+                    // (and parts from it again soon: along a stretch where they are one as far as
+                    // the tolerance goes, any place would do as well, and none does good)
+                    let parts = {
+                        let (ta, tb) = e.range();
+                        let speed = e.curve.tangent(foot).length().max(1e-300);
+                        let step = 0.03 * self.size / speed;
+                        [foot - step, foot + step].iter().all(|s| {
+                            *s > ta.min(tb) && *s < ta.max(tb) && height(*s) > 10.0 * self.tol
+                        })
+                    };
+                    if side_by_side
+                        && parts
+                        && height(foot) < 4.0 * self.tol
+                        && clear(e.start)
+                        && clear(e.end)
+                        && (c.closed || (clear(c.points[0]) && clear(c.points[n - 1])))
+                        && marks
+                            .iter()
+                            .chain(&grazed)
+                            .all(|m| clear(self.vertices[m.1]))
+                    {
+                        let v = self.vertex_at(q);
+                        self.split(e, foot, v)?;
+                        grazed.push((at, v));
+                    }
+                }
+            }
+            marks.extend(grazed);
             marks.sort_by(|x, y| x.0.total_cmp(&y.0));
+            // (one vertex found twice at one place, as a seam's and as a crossing of two curves)
+            marks.dedup_by(|x, y| x.1 == y.1 && (x.0 - y.0).abs() <= 1.0);
+            if c.closed && marks.len() > 1 {
+                let (first, last) = (marks[0], marks[marks.len() - 1]);
+                if first.1 == last.1 && first.0 + (n - 1) as f64 - last.0 <= 1.0 {
+                    marks.pop();
+                }
+            }
             if !c.closed {
                 // each end lies on an edge of one of the two faces
                 let mut ends = [0usize; 2];
@@ -771,6 +999,11 @@ impl Work<'_> {
                             break;
                         }
                     }
+                    // (or where the surfaces touch, with other branches of the curve meeting
+                    // it there)
+                    if found.is_err() && c.singular {
+                        found = Ok(self.vertex_at(p));
+                    }
                     ends[slot] = found?;
                 }
                 marks.insert(0, (0.0, ends[0]));
@@ -814,9 +1047,13 @@ impl Work<'_> {
                 // tangent, with nothing between them. The edge's piece is the cut there, as
                 // an edge lying on the other face; the stretch is not)
                 let split_at = |e: &Arc<Edge>, v: usize| {
-                    self.splits
-                        .get(&Arc::as_ptr(e))
-                        .is_some_and(|l| l.iter().any(|x| x.1 == v))
+                    let p = self.vertices[v];
+                    (p - e.start).length() < lies
+                        || (p - e.end).length() < lies
+                        || self
+                            .splits
+                            .get(&Arc::as_ptr(e))
+                            .is_some_and(|l| l.iter().any(|x| x.1 == v))
                 };
                 let edge_piece = (from != to)
                     .then(|| {
@@ -1004,7 +1241,7 @@ impl Work<'_> {
         // the pieces that lie on the other solid
         let parts = self.parts;
         let merge = 20.0 * self.tol;
-        let mut outlines: HashMap<(usize, usize), Option<Outline>> = HashMap::new();
+        let mut outlines: HashMap<(usize, usize), (Option<Face>, Option<Outline>)> = HashMap::new();
         for (k, e, fi) in self.lying.clone() {
             let face = &parts[1 - k].faces[fi];
             let key = Arc::as_ptr(&e);
@@ -1099,11 +1336,18 @@ impl Work<'_> {
                     continue;
                 }
                 // inside the face: the face is cut along it
-                let outline = outlines.entry((1 - k, fi)).or_insert_with(|| {
-                    crate::tess::face_outline(face, (1e-4 * self.size).max(self.tol))
+                let (placed, outline) = outlines.entry((1 - k, fi)).or_insert_with(|| {
+                    let placed = crate::tess::well_placed(face);
+                    let o = crate::tess::face_outline(
+                        placed.as_ref().unwrap_or(face),
+                        (1e-4 * self.size).max(self.tol),
+                    );
+                    (placed, o)
                 });
                 let inside = match outline {
-                    Some(o) => crate::tess::outline_contains(face, o, mid),
+                    Some(o) => {
+                        crate::tess::outline_contains(placed.as_ref().unwrap_or(face), o, mid)
+                    }
                     None => return Err(Exact::Unfit("a face that cannot be laid out")),
                 };
                 if !inside {
@@ -1166,43 +1410,38 @@ struct Half {
 }
 
 impl Half {
-    /// The directions it leaves its start and arrives at its end along: of chords of the
-    /// fraction `along` of the edge there, not of the tangent (edges that leave a vertex
-    /// tangent to each other part by their bending, and are told apart a little way along).
-    fn chord(&self, along: f64) -> (Vec3, Vec3) {
+    /// The direction from its start (`end`: from its end, back along it) to the point of it
+    /// about `reach` away, and how far that is. Not the tangent: edges that leave a vertex
+    /// tangent to each other part by their bending, and are told apart a little way along, all
+    /// of them as far along (a long edge's chord turns further than a short one's).
+    fn arm(&self, end: bool, reach: f64) -> (Vec3, f64) {
         let (ta, tb) = self.edge.range();
-        let step = along * (tb - ta);
         let c = &self.edge.curve;
-        let (a, b) = (
-            c.point(ta + step) - c.point(ta),
-            c.point(tb) - c.point(tb - step),
-        );
-        let (ts, te) = if a.length() > 0.0 && b.length() > 0.0 {
-            (unit(a), unit(b))
-        } else {
-            self.edge.end_tangents()
-        };
-        if self.fwd {
-            (ts, te)
-        } else {
-            (te * -1.0, ts * -1.0)
+        let (from, to) = if end == self.fwd { (tb, ta) } else { (ta, tb) };
+        let p = c.point(from);
+        let mut step = 1e-3;
+        let mut d = c.point(from + (to - from) * step) - p;
+        for _ in 0..6 {
+            let l = d.length();
+            if l <= 0.0 || (l - reach).abs() <= 1e-3 * reach {
+                break;
+            }
+            // (not past half way: a closed edge comes back)
+            step = (step * (reach / l).clamp(0.1, 10.0)).min(0.5);
+            d = c.point(from + (to - from) * step) - p;
         }
+        if d.length() > 0.0 {
+            return (unit(d), d.length());
+        }
+        let (ts, te) = self.edge.end_tangents();
+        (if end == self.fwd { te * -1.0 } else { ts }, 0.0)
     }
 
-    /// The lengths of the chords [`Half::chord`] takes at its start and at its end.
-    fn chord_lengths(&self, along: f64) -> (f64, f64) {
+    /// About how long it is.
+    fn length(&self) -> f64 {
         let (ta, tb) = self.edge.range();
-        let step = along * (tb - ta);
-        let c = &self.edge.curve;
-        let (a, b) = (
-            (c.point(ta + step) - c.point(ta)).length(),
-            (c.point(tb) - c.point(tb - step)).length(),
-        );
-        if self.fwd {
-            (a, b)
-        } else {
-            (b, a)
-        }
+        let at = |k: usize| self.edge.curve.point(ta + (tb - ta) * k as f64 / 8.0);
+        (0..8).map(|k| (at(k + 1) - at(k)).length()).sum()
     }
 
     fn end(&self) -> Vec3 {
@@ -1221,8 +1460,8 @@ struct Ring {
     inside: Option<Side>,
     /// The pieces of the solid's own edges on it.
     own: Vec<Key>,
-    /// A point of it on one of the solid's own edges.
-    sample: Option<Vec3>,
+    /// Points of it on the solid's own edges, a few of each of the first ones.
+    samples: Vec<Vec3>,
 }
 
 /// The rings of the face `f` (face `index` of solid `k`) once cut.
@@ -1315,15 +1554,19 @@ fn rings(
         let flat = |v: Vec3| unit(v - n * v.dot(n));
         // edges that leave tangent to each other (a round's cutter meets the faces it rolls on
         // so) are told apart by where they have got to a little further along: a chord of a
-        // thousandth of each edge first, then longer ones until they part by more than the
+        // thousandth of the shortest edge first, then longer ones until they part by more than the
         // tolerance (closer, a curve fitted through a cut may lie to either side of the true
         // one: a cut leaving tangent to a face's edge seemed to start out of the face); where
         // none parts them so far, the first chord that tells them apart at all
         let parted = 2.0 * work.tol;
         let mut first: Option<usize> = None;
+        let least = outs
+            .iter()
+            .map(|c| halves[*c].length())
+            .fold(half.length(), f64::min);
         'along: for along in [1e-3, 1e-2, 5e-2, 0.2] {
-            let back = flat(half.chord(along).1 * -1.0);
-            let back_length = half.chord_lengths(along).1;
+            let (back, back_length) = half.arm(true, along * least);
+            let back = flat(back);
             let mut best: Option<(f64, usize)> = None;
             let mut second = f64::MAX;
             // whether every edge here is that far from the others, and from the way back
@@ -1336,12 +1579,12 @@ fn rings(
                 let angle = if twin {
                     TAU
                 } else {
-                    let d = flat(other.chord(along).0);
+                    let (d, length) = other.arm(false, along * least);
+                    let d = flat(d);
                     let a = (-(back.cross(d).dot(n)).atan2(back.dot(d))).rem_euclid(TAU);
                     if !(1e-6..=TAU - 1e-6).contains(&a) {
                         continue 'along;
                     }
-                    let length = other.chord_lengths(along).0;
                     shortest = shortest.min(length);
                     // (turning right back: as far from the way back as its angle to it)
                     apart &= a.min(TAU - a).min(1.0) * length.min(back_length) >= parted;
@@ -1373,7 +1616,7 @@ fn rings(
                 "exact: edges leave {:?} together (solid {k}, face {index}):",
                 half.end()
             );
-            let (p, d) = half.chord(1e-2);
+            let (d, p) = half.arm(true, 1e-2 * least);
             eprintln!(
                 "  arriving {:?} {:?}..{:?} chord end dir {d:?} ({p:?}) cut {:?}",
                 std::mem::discriminant(&half.edge.curve),
@@ -1383,7 +1626,7 @@ fn rings(
             );
             for &c in outs {
                 let o = &halves[c];
-                let (p, d) = o.chord(1e-2);
+                let (d, p) = o.arm(false, 1e-2 * least);
                 eprintln!(
                     "    {:?} {:?}..{:?} chord {p:?} dir {d:?} cut {:?} twin {}",
                     std::mem::discriminant(&o.edge.curve),
@@ -1406,7 +1649,7 @@ fn rings(
             coedges: Vec::new(),
             inside: None,
             own: Vec::new(),
-            sample: None,
+            samples: Vec::new(),
         };
         let mut h = start;
         loop {
@@ -1460,9 +1703,10 @@ fn rings(
                 }
                 None => {
                     ring.own.push(Arc::as_ptr(&half.edge));
-                    if ring.sample.is_none() && !half.edge.is_degenerate() {
+                    if ring.samples.len() < 9 && !half.edge.is_degenerate() {
                         let (ta, tb) = half.edge.range();
-                        ring.sample = Some(half.edge.curve.point(0.5 * (ta + tb)));
+                        let at = |k: f64| half.edge.curve.point(ta + k * (tb - ta));
+                        ring.samples.extend([0.5, 0.23, 0.81].map(at));
                     }
                 }
             }
@@ -2201,16 +2445,18 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
         }
         for (c, cut) in work.cuts.iter().enumerate() {
             eprintln!(
-                "cut {c}: on {:?}, vertex {} {:?} .. vertex {} {:?} {:?}",
+                "cut {c}: on {:?}, vertex {} {:?} .. {:?} .. vertex {} {:?} {:?}",
                 cut.on,
                 cut.from,
                 work.vertices[cut.from],
+                cut.mid,
                 cut.to,
                 work.vertices[cut.to],
                 std::mem::discriminant(&cut.edge.curve)
             );
         }
     }
+    work.complete_splits()?;
     let subs = work.subs()?;
     // every face's rings: the cuts inside each face (walked both ways on it), and the faces
     // any cut lies on
@@ -2296,9 +2542,23 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
             let inside = match side.get(&g) {
                 Some(s) => *s,
                 None => {
-                    let p = all[k][*f][*r]
-                        .sample
-                        .ok_or(Exact::Unfit("a face without edges"))?;
+                    // points all over the piece, not of this ring alone: a whole ring may lie
+                    // just where the solids touch
+                    let own: Vec<&Ring> = flat
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| find(&mut group, *other) == g)
+                        .map(|(_, (f, r))| &all[k][*f][*r])
+                        .collect();
+                    let step = own.len().div_ceil(8);
+                    let samples: Vec<Vec3> = own
+                        .iter()
+                        .step_by(step.max(1))
+                        .flat_map(|ring| ring.samples.iter().copied())
+                        .collect();
+                    if samples.is_empty() {
+                        return Err(Exact::Unfit("a face without edges"));
+                    }
                     if meshes[1 - k].is_none() {
                         let other = parts[1 - k];
                         let params = TessParams {
@@ -2311,7 +2571,26 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
                         }
                         meshes[1 - k] = Some(mesh);
                     }
-                    let inside = if crate::features::inside(meshes[1 - k].as_ref().unwrap(), p) {
+                    // the points furthest from the other's surface have the say
+                    let other = meshes[1 - k].as_ref().unwrap();
+                    let mut far: Vec<(f64, Vec3)> = samples
+                        .iter()
+                        .map(|p| {
+                            let near = (0..other.triangles.len()).map(|t| {
+                                let [a, b, c] = other.triangle_vertices(t);
+                                let q = nurbix_mesh::deviation::closest_on_triangle(*p, a, b, c).0;
+                                (*p - q).length()
+                            });
+                            (near.fold(f64::MAX, f64::min), *p)
+                        })
+                        .collect();
+                    far.sort_by(|x, y| y.0.total_cmp(&x.0));
+                    far.truncate(3);
+                    let within = far
+                        .iter()
+                        .filter(|(_, p)| crate::features::inside(other, *p))
+                        .count();
+                    let inside = if 2 * within > far.len() {
                         Side::In
                     } else {
                         Side::Out
@@ -2428,7 +2707,19 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
         }
     }
     if faces.is_empty() {
-        return Err(Exact::Empty);
+        // (nothing is left of the first solid only where it lies in the second)
+        let slack = 1e-3 * size;
+        let within = alo.x >= blo.x - slack
+            && alo.y >= blo.y - slack
+            && alo.z >= blo.z - slack
+            && ahi.x <= bhi.x + slack
+            && ahi.y <= bhi.y + slack
+            && ahi.z <= bhi.z + slack;
+        return Err(match op {
+            BoolOp::Intersect => Exact::Empty,
+            BoolOp::Subtract if within => Exact::Empty,
+            _ => Exact::Unfit("nothing is left where something must be"),
+        });
     }
     join_edges(
         &mut faces,
@@ -2457,17 +2748,34 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
         BoolOp::Intersect => (0.0, va.min(vb)),
         BoolOp::Subtract => (va - vb, va),
     };
-    if volume < least - slack || volume > most + slack {
-        return Err(Exact::Unfit(
-            "the result's volume is not one the operands allow",
-        ));
-    }
-    Ok(Part {
+    let result = Part {
         name: a.name.clone(),
         faces,
         color: a.color,
         ..Default::default()
-    })
+    };
+    if volume < least - slack || volume > most + slack {
+        // (the triangles of a round solid hold less than it does, more or less so as they are
+        // coarser or finer: the volumes through the surfaces have the last word)
+        let exactly = |part: &Part| {
+            let (mesh, tags, _) =
+                crate::tess::tessellate_part_tagged(part, &TessParams::for_part(part));
+            crate::massprops::mass_props(part, &mesh, &tags).volume
+        };
+        let (volume, va, vb) = (exactly(&result), exactly(a), exactly(b));
+        let (least, most) = match op {
+            BoolOp::Union => (va.max(vb), va + vb),
+            BoolOp::Intersect => (0.0, va.min(vb)),
+            BoolOp::Subtract => (va - vb, va),
+        };
+        let slack = 1e-3 * (va + vb);
+        if volume < least - slack || volume > most + slack {
+            return Err(Exact::Unfit(
+                "the result's volume is not one the operands allow",
+            ));
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
