@@ -27,14 +27,17 @@ mod mates;
 mod menus;
 mod minkowski;
 mod mold;
+mod mover;
 mod palette;
 mod patterns;
 mod plastic;
+mod pointing;
 mod properties;
 mod relief;
 mod render;
 mod ribbon;
 mod samples;
+mod script;
 mod surfaces;
 mod tools;
 mod tree;
@@ -265,6 +268,7 @@ impl Default for PatternDialog {
 struct Shot {
     path: PathBuf,
     frame: u32,
+    script: script::Script,
     /// Filled by the screenshot callback once the GPU read-back finishes.
     image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
@@ -440,6 +444,12 @@ pub struct NurbixApp {
     /// The flat pattern of a sheet metal body asked for: as a body (`true`) or as a DXF.
     sheet_flat: Option<(u64, bool)>,
     selected_edge: Option<(u64, usize)>,
+    mover: mover::Mover,
+    /// The selection box being drawn in the view: where it began and where it is.
+    select_from: Option<Pos2>,
+    select_to: Option<Pos2>,
+    /// The face or edge picked is only what a right click pointed at.
+    pointed: bool,
     /// Edges picked together with Ctrl+click: the body, its revision when they were picked and
     /// the edges in pick order (the picked edge among them).
     edge_set: Option<(u64, u64, Vec<usize>)>,
@@ -581,6 +591,7 @@ impl NurbixApp {
             shot: screenshot.map(|path| Shot {
                 path,
                 frame: 0,
+                script: script::Script::from_env(),
                 image: Default::default(),
             }),
             edit_started: false,
@@ -658,6 +669,10 @@ impl NurbixApp {
             group_moved: None,
             sheet_flat: None,
             selected_edge: None,
+            mover: mover::Mover::default(),
+            select_from: None,
+            select_to: None,
+            pointed: false,
             edge_set: None,
             edge_hints: None,
             curves: Vec::new(),
@@ -4220,29 +4235,38 @@ impl NurbixApp {
     }
 
     fn duplicate_selected(&mut self) {
-        let Some(id) = self.selected else { return };
-        let Some(src) = self.bodies.iter().find(|b| b.id == id).cloned() else {
+        let ids = self.picked_bodies();
+        let sources: Vec<Body> = self
+            .bodies
+            .iter()
+            .filter(|b| ids.contains(&b.id))
+            .cloned()
+            .collect();
+        if sources.is_empty() {
             return;
-        };
+        }
         let before = self.bodies.clone();
         refresh_cache(&self.bodies, &mut self.cache);
-        let width = self
-            .cache
-            .get(id)
-            .map_or(1.0, |b| (b.bounds.1.x - b.bounds.0.x) * src.xf.s);
-        let new_id = self.next_id;
-        self.next_id += 1;
-        let rev = self.rev();
-        self.bodies.push(Body {
-            id: new_id,
-            name: tf!("{} copy", src.name),
-            pos: [src.pos[0] + width * 1.2 + 0.5, src.pos[1], src.pos[2]],
-            rev,
-            mates: Vec::new(),
-            ..src
-        });
-        crate::params::carry(&mut self.settings.bindings, id, new_id, &[]);
-        self.selected = Some(new_id);
+        // beside the originals, as they stand among each other
+        let width = world_bounds(&sources, &self.cache, false).map_or(1.0, |(l, h)| h.x - l.x);
+        let mut copies = Vec::new();
+        for src in sources {
+            let id = src.id;
+            let new_id = self.next_id;
+            self.next_id += 1;
+            let rev = self.rev();
+            self.bodies.push(Body {
+                id: new_id,
+                name: tf!("{} copy", src.name),
+                pos: [src.pos[0] + width * 1.2 + 0.5, src.pos[1], src.pos[2]],
+                rev,
+                mates: Vec::new(),
+                ..src
+            });
+            crate::params::carry(&mut self.settings.bindings, id, new_id, &[]);
+            copies.push(new_id);
+        }
+        self.pick_bodies(&copies);
         self.push_undo(before);
         self.upload_pending = true;
         self.status = tr("Duplicated").into();
@@ -5077,6 +5101,8 @@ impl NurbixApp {
 
         // --- navigation ---
         self.step_view_turn(ui, resp.dragged());
+        self.mover_input(ui, rect, &resp);
+        let taken = self.mover_busy() || self.select_box(ui, rect, &resp);
         let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
         let drag = [
@@ -5086,6 +5112,7 @@ impl NurbixApp {
         ]
         .into_iter()
         .filter(|b| resp.dragged_by(*b))
+        .filter(|b| !(taken && *b == PointerButton::Primary))
         .find_map(|b| crate::nav::drag(crate::nav::style(), b, mods));
         match drag {
             Some(crate::nav::Move::Pan) => {
@@ -5117,7 +5144,10 @@ impl NurbixApp {
         }
 
         // --- picking ---
-        if resp.clicked_by(PointerButton::Primary) && self.face_mode {
+        self.view_menu(ui, rect, &resp);
+        if taken {
+            // (a click on a handle picks nothing behind it)
+        } else if resp.clicked_by(PointerButton::Primary) && self.face_mode {
             if let Some(p) = resp.interact_pointer_pos() {
                 let nx = ((p.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
                 let ny = (1.0 - (p.y - rect.top()) / rect.height() * 2.0) as f64;
@@ -5215,9 +5245,13 @@ impl NurbixApp {
                 let ny = (1.0 - (p.y - rect.top()) / rect.height() * 2.0) as f64;
                 let (o, dir) = self.camera.ray(nx, ny, aspect as f64);
                 let hit = pick(&self.shown_bodies(), &self.cache, o, dir);
-                if hit != self.selected {
-                    self.selected = hit;
-                    self.upload_pending = true;
+                match hit {
+                    Some(id) if mods.command => self.toggle_body(id),
+                    None if mods.command => {}
+                    _ if hit != self.selected || !self.also().is_empty() => {
+                        self.pick_bodies(hit.as_slice());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -5467,11 +5501,18 @@ impl NurbixApp {
             painter.text(
                 rect.right_bottom() + Vec2::new(-12.0, -10.0),
                 egui::Align2::RIGHT_BOTTOM,
-                tr("LMB orbit · MMB/RMB/Shift+LMB pan · wheel zoom · F fit"),
+                match crate::nav::style() {
+                    crate::nav::Style::Nurbix => tr(
+                        "LMB orbit · MMB/RMB/Shift+LMB pan · Ctrl+LMB select · wheel zoom · F fit",
+                    ),
+                    _ => tr(crate::nav::words()),
+                },
                 egui::FontId::proportional(11.0),
                 crate::ui::palette(ui.ctx()).text_faint,
             );
         }
+        self.mover_ui(ui, rect);
+        self.draw_select_box(ui, rect);
         self.view_cube(ui, rect);
         self.view_bar(ui, rect);
         self.welcome_ui(ui, rect);
@@ -8324,6 +8365,12 @@ impl NurbixApp {
             self.selected_edge = None;
             self.upload_pending = true;
         }
+        if ctx.input(|i| !i.modifiers.command && i.key_pressed(Key::T)) {
+            self.mover.on = !self.mover.on;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.mover.on = false;
+        }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::D)) {
             self.duplicate_selected();
         }
@@ -8387,6 +8434,9 @@ impl NurbixApp {
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();
         if self.build_rx.is_some() {
+            return;
+        }
+        if shot.frame == 6 && !shot.script.done() {
             return;
         }
         shot.frame += 1;
@@ -8578,15 +8628,19 @@ impl NurbixApp {
 impl eframe::App for NurbixApp {
     /// A screenshot is taken as if the mouse were elsewhere: nothing lit under it.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if self.shot.is_some() {
+        if let Some(shot) = &mut self.shot {
             raw.events.retain(|e| {
                 !matches!(
                     e,
                     egui::Event::PointerMoved(_)
                         | egui::Event::MouseMoved(_)
                         | egui::Event::PointerButton { .. }
+                        | egui::Event::PointerGone
                 )
             });
+            if shot.frame == 6 {
+                shot.script.play(raw);
+            }
         }
     }
 

@@ -32,6 +32,7 @@ pub(super) enum Cmd {
     Undo,
     Redo,
     Duplicate,
+    Move,
     Delete,
     Parameters,
     AddBox,
@@ -242,6 +243,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::StandardPart,
         "Create > Standard part…",
         "standart parça kütüphane cıvata somun pul vida bağlantı elemanı",
+    ),
+    (
+        Cmd::Move,
+        "Modify > Move / rotate  T",
+        "taşı döndür çevir kaydır konum gizmo",
     ),
     (Cmd::Pattern, "Modify > Pattern…", "desen çoğalt dizi"),
     (
@@ -697,6 +703,7 @@ impl NurbixApp {
             Cmd::SelectFaces => self.face_mode,
             Cmd::SelectEdges => self.edge_mode,
             Cmd::Measure => self.measure_mode,
+            Cmd::Move => self.mover.on,
             Cmd::Interference => self.interference_open,
             Cmd::Gaussian => self.analysis == Analysis::Gaussian,
             Cmd::Mean => self.analysis == Analysis::Mean,
@@ -750,6 +757,7 @@ impl NurbixApp {
             Cmd::Undo => self.do_undo(),
             Cmd::Redo => self.do_redo(),
             Cmd::Duplicate => self.duplicate_selected(),
+            Cmd::Move => self.mover.on = !self.mover.on,
             Cmd::Delete => self.delete_selected(),
             Cmd::Parameters => self.params_open = true,
             Cmd::AddBox => add(

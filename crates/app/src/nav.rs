@@ -29,37 +29,37 @@ pub const STYLES: [(Style, &str, &str, &str); 6] = [
         Style::Nurbix,
         "nurbix",
         "Nurbix",
-        "Left drag turns; middle, right or Shift + left drag moves",
+        "Left drag turns; middle, right or Shift + left drag moves; Ctrl + left selects",
     ),
     (
         Style::SolidWorks,
         "solidworks",
         "As in SolidWorks",
-        "Middle drag turns; Ctrl + middle moves; Shift + middle zooms",
+        "Middle drag turns; Ctrl + middle moves; Shift + middle zooms; left selects",
     ),
     (
         Style::Fusion,
         "fusion",
         "As in Fusion",
-        "Shift + middle drag turns; middle moves",
+        "Shift + middle drag turns; middle moves; left selects",
     ),
     (
         Style::Onshape,
         "onshape",
         "As in Onshape",
-        "Right drag turns; middle or Ctrl + right moves",
+        "Right drag turns; middle or Ctrl + right moves; left selects",
     ),
     (
         Style::Blender,
         "blender",
         "As in Blender",
-        "Middle drag turns; Shift + middle moves; Ctrl + middle zooms",
+        "Middle drag turns; Shift + middle moves; Ctrl + middle zooms; left selects",
     ),
     (
         Style::Rhino,
         "rhino",
         "As in Rhino",
-        "Right drag turns; Shift + right moves; Ctrl + right zooms",
+        "Right drag turns; Shift + right moves; Ctrl + right zooms; left selects",
     ),
 ];
 
@@ -67,6 +67,12 @@ static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 
 pub fn style() -> Style {
     STYLES[CHOSEN.load(Ordering::Relaxed).min(STYLES.len() - 1)].0
+}
+
+/// The drags of the style in force, in words.
+pub fn words() -> &'static str {
+    let s = style();
+    STYLES.iter().find(|x| x.0 == s).map_or("", |x| x.3)
 }
 
 fn put(code: &str) {
@@ -96,7 +102,8 @@ pub fn drag(style: Style, button: PointerButton, m: Modifiers) -> Option<Move> {
     use PointerButton::{Middle, Primary, Secondary};
     let (shift, ctrl) = (m.shift, m.command || m.ctrl);
     match (style, button) {
-        (Style::Nurbix, Primary) => Some(if shift { Pan } else { Orbit }),
+        // (Ctrl + left drag draws the selection box)
+        (Style::Nurbix, Primary) if !ctrl => Some(if shift { Pan } else { Orbit }),
         (Style::Nurbix, Middle | Secondary) => Some(Pan),
         (Style::SolidWorks, Middle) => Some(match (ctrl, shift) {
             (true, _) => Pan,

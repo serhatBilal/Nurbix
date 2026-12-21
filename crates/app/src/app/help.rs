@@ -73,6 +73,21 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Model", "F2", "Pick faces"),
     ("Model", "E", "Pick edges"),
     ("Model", "M", "Measure"),
+    (
+        "Model",
+        "T",
+        "Move or rotate the selected bodies (Ctrl: no steps)",
+    ),
+    (
+        "Model",
+        "Ctrl+click",
+        "Add a body to the selection, or take it out",
+    ),
+    (
+        "Model",
+        "Ctrl+drag",
+        "Select with a box: rightwards what is in it, leftwards what it touches",
+    ),
     ("Model", "Ctrl+C", "Copy the measurement (while measuring)"),
     ("View", "F", "Fit all"),
     ("View", "0", "Isometric view"),

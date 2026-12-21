@@ -2190,6 +2190,16 @@ pub fn euler_from_matrix(m: &[[f64; 3]; 3]) -> [f64; 3] {
     [x.to_degrees(), y.to_degrees(), z.to_degrees()]
 }
 
+/// The rotation matrix of Euler angles in degrees (Rz · Ry · Rx).
+pub fn rotation(rot: [f64; 3]) -> [[f64; 3]; 3] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = rot.map(|d| d.to_radians().sin_cos());
+    [
+        [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+        [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+        [-sy, cy * sx, cy * cx],
+    ]
+}
+
 #[derive(Clone, Debug)]
 pub struct Body {
     pub id: u64,
@@ -2358,12 +2368,7 @@ impl Body {
 
     /// Rotation matrix of the user rotation (Rz · Ry · Rx).
     pub fn rot_matrix(&self) -> [[f64; 3]; 3] {
-        let [(sx, cx), (sy, cy), (sz, cz)] = self.rot.map(|d| d.to_radians().sin_cos());
-        [
-            [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
-            [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
-            [-sy, cy * sx, cy * cx],
-        ]
+        rotation(self.rot)
     }
 
     /// A copy rotated by `angle_deg` about the world axis through the origin (`axis` need not be unit).

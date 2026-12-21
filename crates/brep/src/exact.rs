@@ -474,6 +474,12 @@ impl Work<'_> {
             } else if apart < -1e-5 {
                 Ok(Side::In)
             } else {
+                if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
+                    eprintln!(
+                        "exact: cut {c} at {:?} on face {face} of the other: out {out:.2e}, apart {apart:.2e}",
+                        cut.mid
+                    );
+                }
                 Err(Exact::Unfit("faces touch along a cut"))
             }
         };
@@ -1046,10 +1052,22 @@ impl Work<'_> {
                 // that edge: the other surface touches the edge's there, the curves meeting
                 // tangent, with nothing between them. The edge's piece is the cut there, as
                 // an edge lying on the other face; the stretch is not)
-                let split_at = |e: &Arc<Edge>, v: usize| {
+                let split_at = |k: usize, other: usize, e: &Arc<Edge>, v: usize| {
+                    // (its ends too, but not where the other solid's face is tangent to one
+                    // beside the edge: which side of the edge is in cannot be told there, of
+                    // the cut beside it it can)
                     let p = self.vertices[v];
-                    (p - e.start).length() < lies
-                        || (p - e.end).length() < lies
+                    let ends = (p - e.start).length() < lies || (p - e.end).length() < lies;
+                    let crosses = || {
+                        let n = face_normal(&parts[1 - k].faces[other], p);
+                        let beside = |g: &&Face| {
+                            let mut all = g.loops.iter().flat_map(|l| &l.coedges);
+                            all.any(|ce| Arc::ptr_eq(&ce.edge, e))
+                        };
+                        let mut faces = parts[k].faces.iter().filter(beside);
+                        faces.all(|g| face_normal(g, p).cross(n).length() > 0.05)
+                    };
+                    (ends && crosses())
                         || self
                             .splits
                             .get(&Arc::as_ptr(e))
@@ -1063,8 +1081,8 @@ impl Work<'_> {
                                 f.loops.iter().flat_map(|l| &l.coedges).find_map(|ce| {
                                     let e = &ce.edge;
                                     (!e.is_degenerate()
-                                        && split_at(e, from)
-                                        && split_at(e, to)
+                                        && split_at(k, other, e, from)
+                                        && split_at(k, other, e, to)
                                         && on_edge(e, (pa + pb) * 0.5)
                                         && inner.iter().all(|p| on_edge(e, *p)))
                                     .then(|| (k, e.clone(), other))

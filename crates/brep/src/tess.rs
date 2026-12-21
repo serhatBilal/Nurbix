@@ -1702,6 +1702,18 @@ fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<P
     if rings.is_empty() || rings.iter().any(|r| area(&r.uv) * sense >= 0.0) {
         return Some(None);
     }
+    // (an outline of the whole surface already, whichever way it runs: files do not all keep
+    // to the rule)
+    let spans_all = |r: &Poly| {
+        [Some(pu), pv].into_iter().enumerate().all(|(axis, per)| {
+            let of = r.uv.iter().map(|q| at(*q, axis));
+            let (lo, hi) = of.fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x), h.max(x)));
+            per.is_none_or(|t| hi - lo > (1.0 - 1e-6) * t)
+        })
+    };
+    if pv.is_some() && rings.iter().any(spans_all) {
+        return Some(None);
+    }
     // the middle of the widest stretch of the period no ring covers
     let gap = |axis: usize, period: f64| -> Option<f64> {
         let mut spans: Vec<(f64, f64)> = rings

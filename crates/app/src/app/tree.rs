@@ -14,7 +14,7 @@ const STEP: f32 = 14.0;
 
 /// What a click in the model tree asks for.
 #[derive(Clone)]
-enum TreeAction {
+pub(super) enum TreeAction {
     Select(u64),
     /// Added to the selection, or taken from it.
     Toggle(u64),
@@ -684,7 +684,7 @@ impl NurbixApp {
         }
     }
 
-    fn tree_act(&mut self, a: TreeAction) {
+    pub(super) fn tree_act(&mut self, a: TreeAction) {
         match a {
             TreeAction::Select(id) => self.pick_bodies(&[id]),
             TreeAction::Toggle(id) => self.toggle_body(id),

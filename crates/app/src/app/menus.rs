@@ -298,6 +298,7 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::MoveFace, Cmd::DraftFaces, Cmd::DeleteFace]);
                 self.items(ui, &[Cmd::Boss, Cmd::Lip]);
                 ui.separator();
+                self.item(ui, Cmd::Move, Some(Icon::Move));
                 self.items(ui, &[Cmd::Pattern, Cmd::FeaturePattern]);
                 ui.menu_button(sub("Mirror copy"), |ui| {
                     self.items(ui, &[Cmd::MirrorX, Cmd::MirrorY, Cmd::MirrorZ]);

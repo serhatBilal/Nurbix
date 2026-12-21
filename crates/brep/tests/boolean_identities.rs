@@ -259,7 +259,7 @@ fn survey() {
         all.push((wrong, slow, s));
     }
     let mut reasons: Vec<_> = reasons.into_iter().collect();
-    reasons.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    reasons.sort_by_key(|r| std::cmp::Reverse(r.1 .0));
     for (why, (n, seeds)) in &reasons {
         println!("MESH {n} {why}: {seeds:?}");
     }

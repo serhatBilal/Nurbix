@@ -126,6 +126,7 @@ pub enum Icon {
     Pocket,
     Sheet,
     MoveFace,
+    Move,
     Axes,
     Mate,
     Copy,
@@ -823,6 +824,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.80, 0.44), (0.90, 0.18), (0.66, 0.36), (0.56, 0.62)]);
             line(&[(0.10, 0.62), (0.10, 0.70), (0.56, 0.70), (0.56, 0.62)]);
         }
+        Icon::Move => {
+            line(&[(0.5, 0.08), (0.5, 0.92)]);
+            line(&[(0.08, 0.5), (0.92, 0.5)]);
+            line(&[(0.38, 0.20), (0.5, 0.08), (0.62, 0.20)]);
+            line(&[(0.38, 0.80), (0.5, 0.92), (0.62, 0.80)]);
+            line(&[(0.20, 0.38), (0.08, 0.5), (0.20, 0.62)]);
+            line(&[(0.80, 0.38), (0.92, 0.5), (0.80, 0.62)]);
+        }
         Icon::MoveFace => {
             cube(0.42, 0.50, 0.9);
             line(&[(0.42, 0.38), (0.42, 0.06)]);
@@ -1013,7 +1022,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 127] = [
+pub const ALL: [Icon; 128] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1133,6 +1142,7 @@ pub const ALL: [Icon; 127] = [
     Icon::Pocket,
     Icon::Sheet,
     Icon::MoveFace,
+    Icon::Move,
     Icon::Axes,
     Icon::Mate,
     Icon::Copy,

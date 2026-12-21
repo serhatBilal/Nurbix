@@ -85,8 +85,9 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     ],
                 ),
                 (
-                    "Copies",
+                    "Place",
                     vec![
+                        (Run(Cmd::Move), Icon::Move, "Move"),
                         (
                             List(&[
                                 (Cmd::Pattern, Icon::Pattern),
@@ -138,6 +139,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     vec![
                         (Run(Cmd::Import), Icon::Import, "Import"),
                         (Run(Cmd::StandardPart), Icon::StandardPart, "Standard"),
+                        (Run(Cmd::Move), Icon::Move, "Move"),
                         (Run(Cmd::Duplicate), Icon::Copy, "Duplicate"),
                         (Run(Cmd::Pattern), Icon::Pattern, "Pattern"),
                     ],

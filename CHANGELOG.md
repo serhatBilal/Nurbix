@@ -15,8 +15,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   (at once when made, by a double click later); constraints show as signs that can be picked
   and deleted; lines near level or upright snap and stay so, points land on the origin; a
   dragged box selects; keys for the tools (L, R, C, A, S, T, D…).
-- Several bodies can be selected (Ctrl+click in the model tree) to hide, isolate or delete
-  them together; the tree has a filter by name.
+- Move and rotate in the view (T): arrows, squares and arcs on the selected bodies, in round
+  steps that suit the zoom (Ctrl: any value); the move can be typed exactly afterwards.
+- A box selects bodies or edges in the view: drawn rightwards what lies in it, leftwards what
+  it touches (Ctrl + left drag, or just left drag in the other mouse styles). Ctrl+click adds
+  a body to the selection.
+- A right click in the view opens a menu of what suits the face, edge or body under it.
+- Several bodies can be selected (Ctrl+click in the model tree) to hide, isolate, move,
+  duplicate or delete them together; the tree has a filter by name.
 
 ### Changed
 - A new interface. The ribbon names every button and says what it needs; while sketching it
