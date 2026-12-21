@@ -162,22 +162,21 @@ impl NurbixApp {
             FaceToolKind::Move => "Move face",
             FaceToolKind::Draft => "Draft faces",
         };
-        crate::ui::task_window(ctx, tr(title))
+        crate::ui::task_window(tr(title))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 match d.kind {
                     FaceToolKind::Move => {
                         ui.checkbox(&mut d.by_vector, tr("by a vector (a hole: across its axis)"));
                         if d.by_vector {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 for (axis, v) in ["X", "Y", "Z"].iter().zip(d.shift.iter_mut()) {
                                     ui.label(*axis);
                                     ui.add(crate::units::len(v).speed(0.05));
                                 }
                             });
                         } else {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(tr("Distance"));
                                 ui.add(crate::units::len(&mut d.distance).speed(0.05));
                             });

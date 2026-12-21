@@ -8,6 +8,7 @@ site's icons and the picture shown when a page is shared (social.png).
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -31,17 +32,25 @@ SHOTS = {
 }
 
 
+def capture(demo, theme, lang, png, prefs):
+    """A screenshot of a demo, tried three times: a window wholly behind another gets no
+    frames from the desktop, and waits."""
+    for _ in range(3):
+        try:
+            subprocess.run([BIN, "--demo", demo, "--screenshot", png, "--lang", lang, "--theme", theme],
+                           env=dict(os.environ, NURBIX_PREFS=prefs), timeout=40,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except subprocess.TimeoutExpired:
+            continue
+        if os.path.exists(png):
+            return Image.open(png).convert("RGB")
+    raise SystemExit(f"no screenshot of {demo} ({lang})")
+
+
 def shoot(demo, theme, lang, path, tmp):
     prefs = os.path.join(tmp, f"prefs-{demo}-{lang}.json")
-    png = os.path.join(tmp, "shot.png")
-    if os.path.exists(png):
-        os.remove(png)
-    subprocess.run([BIN, "--demo", demo, "--screenshot", png, "--lang", lang, "--theme", theme],
-                   env=dict(os.environ, NURBIX_PREFS=prefs), timeout=180,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    if not os.path.exists(png):
-        raise SystemExit(f"no screenshot of {demo} ({lang})")
-    Image.open(png).convert("RGB").save(path, "WEBP", quality=88, method=6)
+    png = os.path.join(tmp, f"shot-{demo}-{lang}.png")
+    capture(demo, theme, lang, png, prefs).save(path, "WEBP", quality=88, method=6)
 
 
 def icons():
@@ -80,8 +89,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for lang in ("en", "tr"):
             os.makedirs(os.path.join(OUT, lang), exist_ok=True)
-            for name, (demo, theme) in SHOTS.items():
-                shoot(demo, theme, lang, os.path.join(OUT, lang, name + ".webp"), tmp)
+        jobs = [(demo, theme, lang, os.path.join(OUT, lang, name + ".webp"), tmp)
+                for lang in ("en", "tr") for name, (demo, theme) in SHOTS.items()]
+        with ThreadPoolExecutor(3) as pool:
+            for done in [pool.submit(shoot, *j) for j in jobs]:
+                done.result()
         icons()
         social(tmp)
     total = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(OUT) for f in fs)

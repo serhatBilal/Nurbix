@@ -6,14 +6,12 @@ scripts/readme_i18n.py (MORE); this only takes the screenshots.
     python3 scripts/readme_images.py [name ...]
 """
 import os
-import subprocess
 import sys
 import tempfile
 
-from PIL import Image
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from readme_i18n import MORE, ROOT  # noqa: E402
+from site_images import capture  # noqa: E402
 
 BIN = os.path.join(ROOT, "target", "release", "nurbix")
 
@@ -27,14 +25,10 @@ def main():
             if only and name not in only:
                 continue
             png = os.path.join(tmp, f"{name}.png")
-            subprocess.run([BIN, "--demo", demo, "--screenshot", png, "--lang", "en", "--theme", theme],
-                           env=dict(os.environ, NURBIX_PREFS=os.path.join(tmp, f"{name}.json")),
-                           timeout=180, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            if not os.path.exists(png):
-                raise SystemExit(f"no screenshot of {demo}")
+            shot = capture(demo, theme, "en", png, os.path.join(tmp, f"{name}.json"))
             out = os.path.join(ROOT, "docs", "images", f"{name}.webp")
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            Image.open(png).convert("RGB").save(out, "WEBP", quality=85, method=6)
+            shot.save(out, "WEBP", quality=85, method=6)
             print(out)
 
 

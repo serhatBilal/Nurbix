@@ -6,12 +6,12 @@ Short, hands-on lessons. Each one takes a few minutes and ends with something yo
 You will draw a sketch with sizes and constraints and turn it into a solid.
 
 1. **Create ▸ Sketch on plane ▸ XY (top)**.
-2. Choose **Rectangle** and drag a rectangle.
-3. Select its bottom line and press **Dimension**: its length is added to the list on the right; type `80` there. Do the same for a side line with `50`.
-4. Choose **Circle**: click at about a third of the length and drag out a circle. Draw a second, smaller one further right.
-5. Select the first circle and press **Dimension**: that is its radius; type `8`. Select both circles and press **=** so they have the same radius. Select the two centres and press **H** (horizontal).
-6. Place the holes with **Dimension** again: the first centre and the left line give the distance from the side (`30`), the first centre and the bottom line the height (`25`), the two centres the distance between them (`30`). When the right panel says **Fully constrained**, nothing in the sketch can move any more.
-7. At the top choose **Extrude**, set **Depth** to `12` and press **Finish sketch**.
+2. Choose **Rectangle** and click two opposite corners.
+3. Press **Esc**, select its bottom line and press **D** (Dimension): type `80` where its length appears, then Enter. Do the same for a side line with `50`.
+4. Choose **Circle**: click at about a third of the length, then again for its size. Draw a second, smaller one further right.
+5. Select the first circle and press **Dimension**: that is its radius; type `8`. Select both circles and press **Equal** on the ribbon so they have the same radius. Select the two centres and press **H** (horizontal).
+6. Place the holes with **Dimension** again: the first centre and the left line give the distance from the side (`30`), the first centre and the bottom line the height (`25`), the two centres the distance between them (`30`). When the card at the canvas's lower left says **Fully constrained**, nothing in the sketch can move any more.
+7. In the panel on the right leave **Extrude**, set **Depth** to `12` and press **Finish sketch**.
 
 ![The sketch with its sizes and constraints](t-sketch)
 
@@ -25,7 +25,7 @@ Fillets and chamfers stay editable: you can change or remove them at any time.
 1. Press **E** to pick edges and click a vertical edge of the plate.
 2. **Modify ▸ Fillet edge…**, radius `4`, apply. Edges that continue tangentially are rounded with it.
 3. Pick a top edge and choose **Modify ▸ Chamfer edge…**, distance `1`.
-4. Select the body: in **Properties ▸ Edit features** change the fillet's radius; the model rebuilds. **History** removes a feature or moves it earlier.
+4. Select the body: in **Properties ▸ Edit features** change the fillet's radius; the model rebuilds. In the model tree, a right click on a feature removes it or moves it earlier.
 
 ![Fillets and a chamfer, with their sizes in Edit features](g-part)
 
@@ -34,13 +34,13 @@ An assembly is several bodies in one project; mates say how they sit on each oth
 
 1. Make a flat base: **Create ▸ Box**, and set its sizes in Properties.
 2. Add a second box and drag its **Placement** above the base.
-3. Press **F2** to pick faces. Click the base's top face and choose **Modify ▸ Mate: use face as anchor**.
-4. Click the bottom face of the second box and choose **Modify ▸ Mate: put selected face on anchor**. The box now sits on the base.
-5. Move the base: the box follows. **Mate: release selected body** frees it.
+3. Choose **Assembly ▸ Mate…** and click the base's top face: it is the one that stays.
+4. Click the bottom face of the second box and choose **Face to face**. The box now sits on the base.
+5. Move the base: the box follows. **Assembly ▸ Release mates** frees it.
 
 ![A box held on a base by a mate](g-assembly)
 
-**View ▸ Interference check** shows any overlap; **View ▸ Bill of materials** lists the parts.
+**Assembly ▸ Interference check** shows any overlap; **Assembly ▸ Bill of materials** lists the parts.
 
 ## 4. A technical drawing
 1. Open or make a part, then **File ▸ Export drawing (PDF / SVG / DXF)…**.

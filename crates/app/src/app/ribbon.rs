@@ -1,81 +1,186 @@
-//! The ribbon under the menu bar: the commands in tabs (Model, Mesh, Analysis, Drawing, CAM,
-//! View), grouped, each an icon with its name under it. Where the window is too narrow for the
-//! names the icons stand alone (the name in the tooltip), and narrower still the row scrolls.
-//! Also the Settings window: theme, accent colour, scale, language.
+//! The ribbon under the menu bar: the commands in tabs, grouped, each an icon with its name
+//! under it ([`crate::ui::strip`]). While a sketch is drawn its own tab stands in their place.
+//! Also what stands at the right of the menu bar and of the tabs, and the Settings window.
 
-use super::palette::{Cmd, COMMANDS};
+use super::palette::Cmd;
 use super::NurbixApp;
-use crate::i18n::{tf, tr, tr_path};
+use crate::i18n::{tf, tr};
 use crate::ui::icons::{self, Icon};
+use crate::ui::strip::{self, Btn, Group, Host};
 use crate::ui::theme::{Mode, Theme, ACCENTS};
-use eframe::egui::{self, Vec2};
+use eframe::egui::{self, vec2, Vec2};
 
-/// A ribbon button: its command, icon and short name.
-type Item = (Cmd, Icon, &'static str);
+/// What a button of the ribbon does: a command, or a menu of several.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Act {
+    Run(Cmd),
+    /// The planes to sketch on.
+    Planes,
+    /// These commands, with their icons.
+    List(&'static [(Cmd, Icon)]),
+    /// Surfaces made from the picked curves.
+    Curves,
+}
 
-/// A group of buttons under its name.
-type Group = (&'static str, Vec<Item>);
+/// A ribbon button: what it does, icon and short name.
+type Item = (Act, Icon, &'static str);
 
-/// The tabs: name and groups.
-fn tabs() -> Vec<(&'static str, Vec<Group>)> {
+/// A group of a tab: its name and its buttons.
+type Section = (&'static str, Vec<Item>);
+
+/// The tabs: their names, and the groups of each.
+fn tabs() -> Vec<(&'static str, Vec<Section>)> {
+    use Act::{Curves, List, Planes, Run};
     vec![
         (
             "Model",
             vec![
                 (
-                    "File",
+                    "Sketch",
                     vec![
-                        (Cmd::New, Icon::New, "New"),
-                        (Cmd::OpenProject, Icon::Open, "Open"),
-                        (Cmd::Save, Icon::Save, "Save"),
-                        (Cmd::Import, Icon::Import, "Import"),
-                        (Cmd::ExportStep, Icon::Export, "STEP"),
+                        (Planes, Icon::Sketch, "Sketch"),
+                        (Run(Cmd::SketchBoss), Icon::Plane, "Boss"),
+                        (Run(Cmd::SketchCut), Icon::Pocket, "Cut"),
                     ],
                 ),
                 (
                     "Create",
                     vec![
-                        (Cmd::AddBox, Icon::Box, "Box"),
-                        (Cmd::AddCylinder, Icon::Cylinder, "Cylinder"),
-                        (Cmd::AddSphere, Icon::Sphere, "Sphere"),
-                        (Cmd::AddCone, Icon::Cone, "Cone"),
-                        (Cmd::AddTorus, Icon::Torus, "Torus"),
-                    ],
-                ),
-                (
-                    "Sketch",
-                    vec![
-                        (Cmd::SketchXy, Icon::Sketch, "XY"),
-                        (Cmd::SketchXz, Icon::Sketch, "XZ"),
-                        (Cmd::SketchYz, Icon::Sketch, "YZ"),
-                        (Cmd::SketchCut, Icon::Hole, "Cut"),
-                        (Cmd::SketchBoss, Icon::Plane, "Boss"),
-                        (Cmd::Reference, Icon::Plane, "Reference"),
+                        (Run(Cmd::AddBox), Icon::Box, "Box"),
+                        (Run(Cmd::AddCylinder), Icon::Cylinder, "Cylinder"),
+                        (
+                            List(&[
+                                (Cmd::AddSphere, Icon::Sphere),
+                                (Cmd::AddCone, Icon::Cone),
+                                (Cmd::AddTorus, Icon::Torus),
+                                (Cmd::SheetMetal, Icon::Sheet),
+                                (Cmd::SheetFromSketch, Icon::Sheet),
+                                (Cmd::Relief, Icon::Relief),
+                            ]),
+                            Icon::Sphere,
+                            "Other",
+                        ),
                     ],
                 ),
                 (
                     "Modify",
                     vec![
-                        (Cmd::Fillet, Icon::Fillet, "Fillet"),
-                        (Cmd::Chamfer, Icon::Chamfer, "Chamfer"),
-                        (Cmd::Shell, Icon::Shell, "Shell"),
-                        (Cmd::Hole, Icon::Hole, "Hole"),
-                        (Cmd::Thread, Icon::Thread, "Thread"),
-                        (Cmd::Pattern, Icon::Pattern, "Pattern"),
-                        (Cmd::MirrorZ, Icon::Mirror, "Mirror"),
-                        (Cmd::Boolean, Icon::Boolean, "Boolean"),
-                        (Cmd::Split, Icon::Split, "Split"),
+                        (Run(Cmd::Fillet), Icon::Fillet, "Fillet"),
+                        (Run(Cmd::Chamfer), Icon::Chamfer, "Chamfer"),
+                        (Run(Cmd::Shell), Icon::Shell, "Shell"),
+                        (Run(Cmd::Hole), Icon::Hole, "Hole"),
+                        (Run(Cmd::Thread), Icon::Thread, "Thread"),
+                        (
+                            List(&[
+                                (Cmd::MoveFace, Icon::MoveFace),
+                                (Cmd::DraftFaces, Icon::Draft),
+                                (Cmd::DeleteFace, Icon::Cross),
+                                (Cmd::Boss, Icon::Plane),
+                                (Cmd::Lip, Icon::Shell),
+                                (Cmd::RoundCorner, Icon::Fillet),
+                            ]),
+                            Icon::MoveFace,
+                            "Face",
+                        ),
+                    ],
+                ),
+                (
+                    "Copies",
+                    vec![
+                        (
+                            List(&[
+                                (Cmd::Pattern, Icon::Pattern),
+                                (Cmd::FeaturePattern, Icon::Pattern),
+                            ]),
+                            Icon::Pattern,
+                            "Pattern",
+                        ),
+                        (
+                            List(&[
+                                (Cmd::MirrorX, Icon::SketchYz),
+                                (Cmd::MirrorY, Icon::SketchXz),
+                                (Cmd::MirrorZ, Icon::SketchXy),
+                            ]),
+                            Icon::Mirror,
+                            "Mirror",
+                        ),
+                    ],
+                ),
+                (
+                    "Bodies",
+                    vec![
+                        (Run(Cmd::Boolean), Icon::Boolean, "Boolean"),
+                        (Run(Cmd::Split), Icon::Split, "Split"),
+                        (Run(Cmd::Mold), Icon::Mold, "Mold"),
+                    ],
+                ),
+                (
+                    "Construct",
+                    vec![
+                        (Run(Cmd::Reference), Icon::Axes, "Reference"),
+                        (Run(Cmd::Parameters), Icon::Parameters, "Parameters"),
+                    ],
+                ),
+            ],
+        ),
+        (
+            "Assembly",
+            vec![
+                (
+                    "Mates",
+                    vec![
+                        (Run(Cmd::Mate), Icon::Mate, "Mate"),
+                        (Run(Cmd::ReleaseMate), Icon::Cross, "Release"),
                     ],
                 ),
                 (
                     "Parts",
                     vec![
-                        (Cmd::StandardPart, Icon::StandardPart, "Standard"),
-                        (Cmd::FeaturePattern, Icon::Pattern, "Feature pattern"),
-                        (Cmd::Knit, Icon::Knit, "Knit"),
-                        (Cmd::Unify, Icon::Unify, "Unify"),
-                        (Cmd::Mold, Icon::Mold, "Mold"),
-                        (Cmd::Parameters, Icon::Parameters, "Parameters"),
+                        (Run(Cmd::Import), Icon::Import, "Import"),
+                        (Run(Cmd::StandardPart), Icon::StandardPart, "Standard"),
+                        (Run(Cmd::Duplicate), Icon::Copy, "Duplicate"),
+                        (Run(Cmd::Pattern), Icon::Pattern, "Pattern"),
+                    ],
+                ),
+                (
+                    "Inspect",
+                    vec![
+                        (Run(Cmd::Interference), Icon::Interference, "Interference"),
+                        (Run(Cmd::Explode), Icon::Explode, "Exploded"),
+                        (Run(Cmd::Bom), Icon::Bom, "Parts list"),
+                    ],
+                ),
+            ],
+        ),
+        (
+            "Surface",
+            vec![
+                (
+                    "Curves",
+                    vec![
+                        (Run(Cmd::SelectEdges), Icon::EdgePick, "Pick edges"),
+                        (Curves, Icon::SkSpline, "From curves"),
+                    ],
+                ),
+                (
+                    "Surfaces",
+                    vec![
+                        (Run(Cmd::SurfOffset), Icon::SkOffset, "Offset"),
+                        (Run(Cmd::SurfThicken), Icon::Thicken, "Thicken"),
+                        (Run(Cmd::SurfExtend), Icon::SkExtend, "Extend"),
+                        (Run(Cmd::SurfTrim), Icon::SkTrim, "Trim"),
+                        (Run(Cmd::SurfIntersect), Icon::Boolean, "Intersect"),
+                        (Run(Cmd::Knit), Icon::Knit, "Knit"),
+                        (Run(Cmd::Unify), Icon::Unify, "Unify"),
+                    ],
+                ),
+                (
+                    "Quality",
+                    vec![
+                        (Run(Cmd::Zebra), Icon::Zebra, "Zebra"),
+                        (Run(Cmd::Gaussian), Icon::Curvature, "Curvature"),
+                        (Run(Cmd::Draft), Icon::Draft, "Draft"),
+                        (Run(Cmd::AnalysisOff), Icon::Shaded, "Plain"),
                     ],
                 ),
             ],
@@ -85,12 +190,12 @@ fn tabs() -> Vec<(&'static str, Vec<Group>)> {
             vec![(
                 "Mesh",
                 vec![
-                    (Cmd::MeshToSolid, Icon::MeshSolid, "To solid"),
-                    (Cmd::RepairMesh, Icon::MeshRepair, "Repair"),
-                    (Cmd::SmoothMesh, Icon::Shaded, "Smooth"),
-                    (Cmd::Deviation, Icon::Deviation, "Deviation"),
-                    (Cmd::Relief, Icon::Relief, "Relief"),
-                    (Cmd::Minkowski, Icon::Minkowski, "Minkowski"),
+                    (Run(Cmd::MeshToSolid), Icon::MeshSolid, "To solid"),
+                    (Run(Cmd::RepairMesh), Icon::MeshRepair, "Repair"),
+                    (Run(Cmd::SmoothMesh), Icon::Shaded, "Smooth"),
+                    (Run(Cmd::Deviation), Icon::Deviation, "Deviation"),
+                    (Run(Cmd::Relief), Icon::Relief, "Relief"),
+                    (Run(Cmd::Minkowski), Icon::Minkowski, "Minkowski"),
                 ],
             )],
         ),
@@ -100,22 +205,21 @@ fn tabs() -> Vec<(&'static str, Vec<Group>)> {
                 (
                     "Inspect",
                     vec![
-                        (Cmd::Measure, Icon::Measure, "Measure"),
-                        (Cmd::Section, Icon::Section, "Section"),
-                        (Cmd::Interference, Icon::Interference, "Interference"),
-                        (Cmd::Bom, Icon::Bom, "Parts list"),
+                        (Run(Cmd::Measure), Icon::Measure, "Measure"),
+                        (Run(Cmd::Section), Icon::Section, "Section"),
+                        (Run(Cmd::Interference), Icon::Interference, "Interference"),
                     ],
                 ),
                 (
                     "Surfaces",
                     vec![
-                        (Cmd::Zebra, Icon::Zebra, "Zebra"),
-                        (Cmd::Gaussian, Icon::Curvature, "Curvature"),
-                        (Cmd::Draft, Icon::Draft, "Draft"),
-                        (Cmd::AnalysisOff, Icon::Shaded, "Plain"),
+                        (Run(Cmd::Zebra), Icon::Zebra, "Zebra"),
+                        (Run(Cmd::Gaussian), Icon::Curvature, "Curvature"),
+                        (Run(Cmd::Draft), Icon::Draft, "Draft"),
+                        (Run(Cmd::AnalysisOff), Icon::Shaded, "Plain"),
                     ],
                 ),
-                ("Simulation", vec![(Cmd::Fea, Icon::Fea, "FEA")]),
+                ("Simulation", vec![(Run(Cmd::Fea), Icon::Fea, "FEA")]),
             ],
         ),
         (
@@ -123,10 +227,10 @@ fn tabs() -> Vec<(&'static str, Vec<Group>)> {
             vec![(
                 "Documents",
                 vec![
-                    (Cmd::ExportDrawing, Icon::Drawing, "Drawing"),
-                    (Cmd::PmiList, Icon::Gcode, "PMI"),
-                    (Cmd::Bom, Icon::Bom, "Parts list"),
-                    (Cmd::Render, Icon::Render, "Render"),
+                    (Run(Cmd::ExportDrawing), Icon::Drawing, "Drawing"),
+                    (Run(Cmd::PmiList), Icon::Gcode, "PMI"),
+                    (Run(Cmd::Bom), Icon::Bom, "Parts list"),
+                    (Run(Cmd::Render), Icon::Render, "Render"),
                 ],
             )],
         ),
@@ -136,26 +240,26 @@ fn tabs() -> Vec<(&'static str, Vec<Group>)> {
                 (
                     "Milling",
                     vec![
-                        (Cmd::Roughing, Icon::Roughing, "Roughing"),
-                        (Cmd::Finishing25, Icon::Roughing, "2.5D finish"),
-                        (Cmd::Finishing, Icon::Finishing, "3-axis"),
-                        (Cmd::Drilling, Icon::Drilling, "Drilling"),
+                        (Run(Cmd::Roughing), Icon::Roughing, "Roughing"),
+                        (Run(Cmd::Finishing25), Icon::Pocket, "2.5D finish"),
+                        (Run(Cmd::Finishing), Icon::Finishing, "3-axis"),
+                        (Run(Cmd::Drilling), Icon::Drilling, "Drilling"),
                     ],
                 ),
                 (
                     "Cutting",
                     vec![
-                        (Cmd::Cut2d, Icon::Cut2d, "2D cutting"),
-                        (Cmd::VCarve, Icon::Cut2d, "V-carve"),
+                        (Run(Cmd::Cut2d), Icon::Cut2d, "2D cutting"),
+                        (Run(Cmd::VCarve), Icon::SkText, "V-carve"),
                     ],
                 ),
                 (
                     "Job",
                     vec![
-                        (Cmd::ToolLibrary, Icon::Tools, "Tools"),
-                        (Cmd::SimulateStock, Icon::Simulate, "Simulate"),
-                        (Cmd::SaveJob, Icon::Gcode, "Save job"),
-                        (Cmd::OpenGcode, Icon::Open, "Open G-code"),
+                        (Run(Cmd::ToolLibrary), Icon::Tools, "Tools"),
+                        (Run(Cmd::SimulateStock), Icon::Simulate, "Simulate"),
+                        (Run(Cmd::SaveJob), Icon::Gcode, "Save job"),
+                        (Run(Cmd::OpenGcode), Icon::Open, "Open G-code"),
                     ],
                 ),
             ],
@@ -166,36 +270,36 @@ fn tabs() -> Vec<(&'static str, Vec<Group>)> {
                 (
                     "Camera",
                     vec![
-                        (Cmd::FitAll, Icon::Fit, "Fit"),
-                        (Cmd::Isometric, Icon::Iso, "Iso"),
-                        (Cmd::Front, Icon::Front, "Front"),
-                        (Cmd::Top, Icon::Top, "Top"),
-                        (Cmd::Right, Icon::Right, "Right"),
-                        (Cmd::Orthographic, Icon::Ortho, "Ortho"),
+                        (Run(Cmd::FitAll), Icon::Fit, "Fit"),
+                        (Run(Cmd::Isometric), Icon::Iso, "Iso"),
+                        (Run(Cmd::Front), Icon::Front, "Front"),
+                        (Run(Cmd::Top), Icon::Top, "Top"),
+                        (Run(Cmd::Right), Icon::Right, "Right"),
+                        (Run(Cmd::Orthographic), Icon::Ortho, "Ortho"),
                     ],
                 ),
                 (
                     "Show",
                     vec![
-                        (Cmd::ShadedFaces, Icon::Shaded, "Shaded"),
-                        (Cmd::Edges, Icon::Edges, "Edges"),
-                        (Cmd::Grid, Icon::Grid, "Grid"),
-                        (Cmd::Pmi, Icon::Drawing, "PMI"),
+                        (Run(Cmd::ShadedFaces), Icon::Shaded, "Shaded"),
+                        (Run(Cmd::Edges), Icon::Edges, "Edges"),
+                        (Run(Cmd::Grid), Icon::Grid, "Grid"),
+                        (Run(Cmd::Pmi), Icon::SkDimension, "PMI"),
                     ],
                 ),
                 (
                     "Select",
                     vec![
-                        (Cmd::SelectFaces, Icon::Faces, "Faces"),
-                        (Cmd::SelectEdges, Icon::EdgePick, "Edges"),
+                        (Run(Cmd::SelectFaces), Icon::Faces, "Faces"),
+                        (Run(Cmd::SelectEdges), Icon::EdgePick, "Edges"),
                     ],
                 ),
                 (
                     "Program",
                     vec![
-                        (Cmd::Plugins, Icon::Plugins, "Plugins"),
-                        (Cmd::Settings, Icon::Settings, "Settings"),
-                        (Cmd::About, Icon::Help, "About"),
+                        (Run(Cmd::Plugins), Icon::Plugins, "Plugins"),
+                        (Run(Cmd::Settings), Icon::Settings, "Settings"),
+                        (Run(Cmd::Guide), Icon::Help, "Guide"),
                     ],
                 ),
             ],
@@ -203,189 +307,235 @@ fn tabs() -> Vec<(&'static str, Vec<Group>)> {
     ]
 }
 
-/// The tooltip of a command: its full name as the menus give it.
-pub(super) fn tooltip(c: Cmd) -> String {
-    COMMANDS
-        .iter()
-        .find(|e| e.0 == c)
-        .map_or_else(String::new, |e| tr_path(e.1))
+impl Host<Act> for NurbixApp {
+    fn tip(&self, act: Act, resp: egui::Response) -> egui::Response {
+        match act {
+            Act::Run(c) => self.cmd_tip(c, resp),
+            _ => resp,
+        }
+    }
+
+    fn popup(&mut self, ui: &mut egui::Ui, act: Act) {
+        match act {
+            Act::Run(c) => self.item(ui, c, None),
+            Act::Planes => self.sketch_planes_menu(ui),
+            Act::List(l) => {
+                for &(c, i) in l {
+                    self.item(ui, c, Some(i));
+                }
+            }
+            Act::Curves => self.surface_curves_menu(ui),
+        }
+    }
+}
+
+/// The tabs' names in a row, the one chosen underlined; returns the one clicked.
+fn tab_row(ui: &mut egui::Ui, names: &[&str], chosen: usize) -> Option<usize> {
+    let pal = crate::ui::palette(ui.ctx());
+    let mut hit = None;
+    ui.spacing_mut().item_spacing.x = 2.0;
+    for (k, name) in names.iter().enumerate() {
+        let on = k == chosen;
+        let galley = ui.painter().layout_no_wrap(
+            tr(name).to_string(),
+            egui::FontId::proportional(13.0),
+            if on { pal.text } else { pal.text_dim },
+        );
+        let (rect, resp) =
+            ui.allocate_exact_size(vec2(galley.size().x + 20.0, 26.0), egui::Sense::click());
+        if resp.hovered() && !on {
+            ui.painter().rect_filled(rect, 6.0, pal.surface_hover);
+        }
+        ui.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, pal.text);
+        if on {
+            let line = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 8.0, rect.bottom() - 2.5),
+                egui::pos2(rect.right() - 8.0, rect.bottom() - 0.5),
+            );
+            ui.painter().rect_filled(line, 1.0, pal.accent);
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tr(name)));
+        if resp.clicked() {
+            hit = Some(k);
+        }
+    }
+    hit
 }
 
 impl NurbixApp {
-    /// The ribbon: its tabs, then the chosen tab's groups.
+    /// The ribbon: its tabs, then the chosen tab's groups; a sketch's own while one is drawn.
     pub(super) fn ribbon_ui(&mut self, ui: &mut egui::Ui) {
-        let pal = crate::ui::palette(ui.ctx());
+        ui.add_space(2.0);
+        if let Some(sk) = &mut self.sketch {
+            ui.horizontal(|ui| {
+                tab_row(ui, &["Sketch"], 0);
+            });
+            ui.add_space(2.0);
+            sk.ribbon(ui);
+            ui.add_space(2.0);
+            return;
+        }
         let all = tabs();
         self.ribbon_tab = self.ribbon_tab.min(all.len() - 1);
-        ui.add_space(2.0);
         ui.horizontal(|ui| {
-            for (k, (name, _)) in all.iter().enumerate() {
-                let on = k == self.ribbon_tab;
-                let text = egui::RichText::new(tr(name)).size(13.0).color(if on {
-                    pal.accent
-                } else {
-                    pal.text_dim
-                });
-                let r = ui.add(egui::Button::new(text).frame(false));
-                if on {
-                    let rect = r.rect;
-                    ui.painter().line_segment(
-                        [
-                            rect.left_bottom() + Vec2::new(2.0, 2.0),
-                            rect.right_bottom() + Vec2::new(-2.0, 2.0),
-                        ],
-                        egui::Stroke::new(2.0, pal.accent),
-                    );
-                }
-                if r.clicked() {
-                    self.ribbon_tab = k;
-                }
+            let names: Vec<&str> = all.iter().map(|t| t.0).collect();
+            if let Some(k) = tab_row(ui, &names, self.ribbon_tab) {
+                self.ribbon_tab = k;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // a newer release: its chip opens the release page, × hides it for that version
-                if let Some(r) = self.update.clone() {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text(tr("Do not tell me about this version again"))
-                        .clicked()
-                    {
-                        crate::update::dismiss(&r.version);
-                        self.update = None;
-                    }
-                    let chip = egui::Button::new(
-                        egui::RichText::new(tf!("New version {}", r.version))
-                            .size(11.5)
-                            .color(pal.accent),
-                    )
-                    .fill(pal.accent_soft)
-                    .corner_radius(10.0);
-                    if ui
-                        .add(chip)
-                        .on_hover_text(tr("Open the release page to download it"))
-                        .clicked()
-                    {
-                        crate::update::open_page(&r.url);
-                    }
-                    ui.add_space(6.0);
-                }
-                let dark = self.theme.mode == Mode::Dark;
-                if icons::button(
-                    ui,
-                    if dark { Icon::Sun } else { Icon::Moon },
-                    None,
-                    16.0,
-                    false,
-                    true,
-                )
-                .on_hover_text(tr("Light / dark theme"))
-                .clicked()
-                {
-                    self.run_cmd(Cmd::ToggleTheme);
-                }
-                if icons::button(ui, Icon::Search, None, 16.0, false, true)
-                    .on_hover_text(tr("Search commands  Ctrl+K"))
-                    .clicked()
-                {
-                    self.palette = Some(super::palette::Palette::with_query(String::new()));
-                }
-                for (cmd, icon, tip) in [
-                    (Cmd::ToggleProps, Icon::PanelRight, "Properties panel"),
-                    (Cmd::ToggleTree, Icon::PanelLeft, "Model tree"),
-                ] {
-                    if icons::button(ui, icon, None, 16.0, self.cmd_on(cmd), true)
-                        .on_hover_text(tr(tip))
-                        .clicked()
-                    {
-                        self.run_cmd(cmd);
-                    }
-                }
-                ui.add_space(6.0);
-                for (cmd, icon, tip) in [
-                    (Cmd::Redo, Icon::Redo, "Redo  Ctrl+Shift+Z"),
-                    (Cmd::Undo, Icon::Undo, "Undo  Ctrl+Z"),
-                ] {
-                    if icons::button(ui, icon, None, 16.0, false, self.cmd_enabled(cmd))
-                        .on_hover_text(tr(tip))
-                        .clicked()
-                    {
-                        self.run_cmd(cmd);
-                    }
-                }
+                self.quick_access(ui);
             });
         });
-        let groups = &all[self.ribbon_tab].1;
-        // names under the icons when they fit (as wide as icons::button lays them), else icons
-        let font = egui::FontId::proportional(11.0);
-        let full: f32 = groups
-            .iter()
-            .map(|(_, items)| {
-                let row: f32 = items
-                    .iter()
-                    .map(|(_, _, name)| {
-                        let w = ui
-                            .painter()
-                            .layout_no_wrap(tr(name).to_string(), font.clone(), pal.text)
-                            .size()
-                            .x;
-                        (w + 10.0).max(22.0 + 14.0) + 2.0
-                    })
-                    .sum();
-                row + 9.0
-            })
-            .sum();
-        let labels = full <= ui.available_width();
-        egui::ScrollArea::horizontal()
-            .id_salt("ribbon-scroll")
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // (room for the group names under the buttons from the first frame)
-                    ui.set_min_height(if labels { 74.0 } else { 36.0 });
-                    for (gi, (gname, items)) in groups.iter().enumerate() {
-                        if gi > 0 {
-                            ui.add_space(4.0);
-                            let (r, _) = ui.allocate_exact_size(
-                                Vec2::new(1.0, if labels { 52.0 } else { 30.0 }),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().rect_filled(r, 0.0, pal.border);
-                            ui.add_space(4.0);
-                        }
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                for &(cmd, icon, name) in items {
-                                    let label = labels.then(|| tr(name));
-                                    let resp = icons::button(
-                                        ui,
-                                        icon,
-                                        label,
-                                        if labels { 22.0 } else { 20.0 },
-                                        self.cmd_on(cmd),
-                                        self.cmd_enabled(cmd),
-                                    );
-                                    let tip = tooltip(cmd);
-                                    let resp = if labels {
-                                        resp.on_hover_text(tip)
-                                    } else {
-                                        resp.on_hover_text(format!("{}\\n{}", tr(name), tip))
-                                    };
-                                    if resp.clicked() {
-                                        self.run_cmd(cmd);
-                                    }
-                                }
-                            });
-                            if labels {
-                                ui.label(
-                                    egui::RichText::new(tr(gname))
-                                        .size(10.5)
-                                        .color(pal.text_faint),
-                                );
-                            }
-                        });
-                    }
-                });
-            });
         ui.add_space(2.0);
+        let groups: Vec<Group<Act>> = all[self.ribbon_tab]
+            .1
+            .iter()
+            .map(|(name, items)| Group {
+                name,
+                compact: false,
+                items: items
+                    .iter()
+                    .map(|&(act, icon, name)| Btn {
+                        act,
+                        icon,
+                        name,
+                        on: matches!(act, Act::Run(c) if self.cmd_on(c)),
+                        enabled: match act {
+                            Act::Run(c) => self.cmd_enabled(c),
+                            _ => true,
+                        },
+                        menu: !matches!(act, Act::Run(_)),
+                    })
+                    .collect(),
+            })
+            .collect();
+        if let Some(Act::Run(c)) = strip::show(ui, all[self.ribbon_tab].0, &groups, self) {
+            self.run_cmd(c);
+        }
+        ui.add_space(2.0);
+    }
+
+    /// The files' and the history's buttons at the right of the tabs (laid from the right).
+    fn quick_access(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (k, (cmd, icon)) in [
+            (Cmd::Redo, Icon::Redo),
+            (Cmd::Undo, Icon::Undo),
+            (Cmd::ExportStep, Icon::Export),
+            (Cmd::Import, Icon::Import),
+            (Cmd::Save, Icon::Save),
+            (Cmd::OpenProject, Icon::Open),
+            (Cmd::New, Icon::New),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if k == 2 || k == 4 {
+                let pal = crate::ui::palette(ui.ctx());
+                let (r, _) = ui.allocate_exact_size(vec2(9.0, 18.0), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(r.center(), vec2(1.0, 16.0)),
+                    0.0,
+                    pal.border,
+                );
+            }
+            let r = icons::button(ui, icon, None, 16.0, false, self.cmd_enabled(cmd));
+            if self.cmd_tip(cmd, r).clicked() {
+                self.run_cmd(cmd);
+            }
+        }
+    }
+
+    /// The menu bar's right end: the panels' switches, the theme, the command search, and word
+    /// of a newer release.
+    pub(super) fn bar_buttons(&mut self, ui: &mut egui::Ui) {
+        let pal = crate::ui::palette(ui.ctx());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let dark = self.theme.mode == Mode::Dark;
+            for (cmd, icon) in [
+                (Cmd::ToggleProps, Icon::PanelRight),
+                (Cmd::ToggleTree, Icon::PanelLeft),
+                (Cmd::ToggleTheme, if dark { Icon::Sun } else { Icon::Moon }),
+            ] {
+                let r = icons::button(ui, icon, None, 16.0, false, true);
+                if self.cmd_tip(cmd, r).clicked() {
+                    self.run_cmd(cmd);
+                }
+            }
+            ui.add_space(6.0);
+            // the search: a field to click, opening the command window (where there is room)
+            let room = ui.available_width();
+            if room > 180.0 {
+                let w = room.min(240.0);
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), egui::Sense::click());
+                let fill = if resp.hovered() {
+                    pal.surface_hover
+                } else {
+                    pal.surface
+                };
+                ui.painter().rect(
+                    rect,
+                    6.0,
+                    fill,
+                    egui::Stroke::new(1.0, pal.border),
+                    egui::StrokeKind::Inside,
+                );
+                let at = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + 13.0, rect.center().y),
+                    Vec2::splat(13.0),
+                );
+                icons::paint(ui.painter(), at, Icon::Search, pal.text_dim);
+                let font = egui::FontId::proportional(12.0);
+                ui.painter().text(
+                    egui::pos2(rect.left() + 25.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    tr("Search commands"),
+                    font.clone(),
+                    pal.text_faint,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.right() - 8.0, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    "Ctrl+K",
+                    font,
+                    pal.text_faint,
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Search commands"))
+                });
+                if resp.clicked() {
+                    self.palette = Some(super::palette::Palette::default());
+                }
+                ui.add_space(6.0);
+            }
+            // a newer release: its chip opens the release page, × hides it for that version
+            if let Some(r) = self.update.clone() {
+                if ui
+                    .small_button("×")
+                    .on_hover_text(tr("Do not tell me about this version again"))
+                    .clicked()
+                {
+                    crate::update::dismiss(&r.version);
+                    self.update = None;
+                }
+                let chip = egui::Button::new(
+                    egui::RichText::new(tf!("New version {}", r.version))
+                        .size(11.5)
+                        .color(pal.accent),
+                )
+                .fill(pal.accent_soft)
+                .corner_radius(10.0);
+                if ui
+                    .add(chip)
+                    .on_hover_text(tr("Open the release page to download it"))
+                    .clicked()
+                {
+                    crate::update::open_page(&r.url);
+                }
+            }
+        });
     }
 
     /// The Settings window.
@@ -395,10 +545,9 @@ impl NurbixApp {
         }
         let mut open = true;
         let mut t = self.theme;
-        crate::ui::task_window(ctx, tr("Settings"))
+        crate::ui::task_window(tr("Settings"))
             .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
+            .floating(460.0, 420.0)
             .show(ctx, |ui| {
                 egui::Grid::new("settings")
                     .num_columns(2)
@@ -507,6 +656,7 @@ impl NurbixApp {
 
 #[cfg(test)]
 mod tests {
+    use super::super::palette::COMMANDS;
     use super::*;
 
     /// Every name on the ribbon and in Settings has its Turkish, and every button's command has
@@ -525,12 +675,27 @@ mod tests {
             want(tab);
             for (group, items) in groups {
                 want(group);
-                for (cmd, _, name) in items {
+                for (act, _, name) in items {
                     want(name);
-                    assert!(
-                        COMMANDS.iter().any(|e| e.0 == cmd),
-                        "{cmd:?} has no menu entry"
-                    );
+                    let cmds: Vec<Cmd> = match act {
+                        Act::Run(c) => vec![c],
+                        Act::List(l) => l.iter().map(|x| x.0).collect(),
+                        _ => vec![],
+                    };
+                    for cmd in cmds {
+                        assert!(
+                            COMMANDS.iter().any(|e| e.0 == cmd),
+                            "{cmd:?} has no menu entry"
+                        );
+                        for text in [
+                            super::super::menus::help(cmd),
+                            super::super::menus::needs(cmd),
+                        ] {
+                            if !text.is_empty() {
+                                want(text);
+                            }
+                        }
+                    }
                 }
             }
         }

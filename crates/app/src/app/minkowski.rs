@@ -71,9 +71,7 @@ impl NurbixApp {
                 .map_or(tr("— choose —").to_string(), |n| n.1.clone())
         };
         let (mut apply, mut close) = (false, false);
-        crate::ui::task_window(ctx, tr("Minkowski sum"))
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::task_window(tr("Minkowski sum"))
             .show(ctx, |ui| {
                 ui.weak(tr("A swept over B: every point of A moved by every point of B. B must be convex (a ball rounds A's edges, a box grows it)."));
                 for (label, slot) in [("Body (A)", &mut a), ("Convex body (B)", &mut b)] {
@@ -85,7 +83,7 @@ impl NurbixApp {
                             }
                         });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     apply = ui
                         .add_enabled(a.is_some() && b.is_some() && a != b, egui::Button::new(tr("Apply")))
                         .clicked();

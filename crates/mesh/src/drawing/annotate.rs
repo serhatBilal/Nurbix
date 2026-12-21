@@ -749,7 +749,24 @@ fn dim(
     }
     // the value centred over the line, or beyond its upper end when it does not fit
     let mid = if hi - lo >= tw + 2.0 {
-        0.5 * (lo + hi)
+        // (aside when a cutting line's end stands there)
+        let half = 0.5 * (lo + hi);
+        let room = 0.5 * (hi - lo - tw) - 1.0;
+        let hits = |mid: f64| {
+            let (a, b) = if vertical {
+                ([at - 5.0, mid - 0.5 * tw], [at, mid + 0.5 * tw])
+            } else {
+                ([mid - 0.5 * tw, at], [mid + 0.5 * tw, at + 5.0])
+            };
+            let r = [a[0], a[1], b[0], b[1]];
+            sh.clear.iter().any(|c| overlaps(c, &r))
+        };
+        (0..20)
+            .flat_map(|k| [-(k as f64), k as f64])
+            .filter(|d| d.abs() <= room)
+            .map(|d| half + d)
+            .find(|m| !hits(*m))
+            .unwrap_or(half)
     } else {
         hi + ARROW + 3.0 + 0.5 * tw
     };
@@ -945,21 +962,57 @@ pub(super) fn bbox(sh: &Sheet) -> [f64; 4] {
         t.iter().for_each(|p| add(*p));
     }
     for t in &sh.texts {
-        let w = text_width(&t.text, t.height);
-        let (a0, a1) = if t.centred {
-            (-0.5 * w, 0.5 * w)
-        } else {
-            (0.0, w)
-        };
-        if t.angle.abs() > 45.0 {
-            add([t.at[0] - 0.8 * t.height, t.at[1] + a0]);
-            add([t.at[0] + 0.3 * t.height, t.at[1] + a1]);
-        } else {
-            add([t.at[0] + a0, t.at[1] - 0.3 * t.height]);
-            add([t.at[0] + a1, t.at[1] + 0.8 * t.height]);
-        }
+        let r = text_box(t);
+        add([r[0], r[1]]);
+        add([r[2], r[3]]);
     }
     b
+}
+
+/// The room a text takes (estimated).
+fn text_box(t: &super::Text) -> [f64; 4] {
+    let w = text_width(&t.text, t.height);
+    let (a0, a1) = if t.centred {
+        (-0.5 * w, 0.5 * w)
+    } else {
+        (0.0, w)
+    };
+    let (x, y, h) = (t.at[0], t.at[1], t.height);
+    if t.angle.abs() > 45.0 {
+        [x - 0.8 * h, y + a0, x + 0.3 * h, y + a1]
+    } else {
+        [x + a0, y - 0.3 * h, x + a1, y + 0.8 * h]
+    }
+}
+
+/// The room of the texts and the arrowheads of a sheet, which nothing else may cover.
+fn marks_of(sh: &Sheet) -> Vec<[f64; 4]> {
+    let solids = sh.solids.iter().map(|t| {
+        let of = |k: usize, f: fn(f64, f64) -> f64| f(f(t[0][k], t[1][k]), t[2][k]);
+        [
+            of(0, f64::min),
+            of(1, f64::min),
+            of(0, f64::max),
+            of(1, f64::max),
+        ]
+    });
+    sh.texts.iter().map(text_box).chain(solids).collect()
+}
+
+/// The cutting line of the section taken from the view `v`, on a sheet of its own.
+fn section_mark(v: &View, ctx: &Ctx, s: f64, w: f64, h: f64) -> Option<Sheet> {
+    let m = ctx.ann.section.as_ref().filter(|_| v.name == "Front")?;
+    let (k, k2) = if m.horizontal { (1, 0) } else { (0, 1) };
+    let at = (m.at - v.min[k]) * s;
+    let step = m
+        .step
+        .map(|[split, second]| [(split - v.min[k2]) * s, (second - v.min[k]) * s]);
+    let bend = m
+        .bend
+        .map(|[pivot, angle]| [(pivot - v.min[k2]) * s, angle]);
+    let mut sh = Sheet::default();
+    section_line(&mut sh, m, at, step, bend, w, h);
+    Some(sh)
 }
 
 /// A callout on a leader: the point it points at, where the leader turns up, its text and
@@ -1543,6 +1596,18 @@ fn annotate_view(v: &View, vi: usize, ctx: &Ctx, s: f64, lines: bool, label: &st
         // the box the lines fill, for measuring
         line(&mut sh, [0.0, 0.0], [w, h], Kind::Thin);
     }
+    if let Some(m) = section_mark(v, ctx, s, w, h) {
+        sh.clear = marks_of(&m);
+        // (its thin arrows too, a little room about them)
+        sh.clear.extend(m.lines.iter().map(|l| {
+            [
+                l.a[0].min(l.b[0]) - 0.6,
+                l.a[1].min(l.b[1]) - 0.6,
+                l.a[0].max(l.b[0]) + 0.6,
+                l.a[1].max(l.b[1]) + 0.6,
+            ]
+        }));
+    }
     if ctx.principal[vi].is_some() && !v.lines.is_empty() {
         annotate_principal(&mut sh, v, vi, ctx, s, w, h, &map);
     }
@@ -1567,16 +1632,10 @@ fn annotate_view(v: &View, vi: usize, ctx: &Ctx, s: f64, lines: bool, label: &st
         circle(&mut sh, mapv(c[0], c[1]), r * s);
     }
     // the marks of the views taken from this one
-    if let Some(m) = ctx.ann.section.as_ref().filter(|_| v.name == "Front") {
-        let (k, k2) = if m.horizontal { (1, 0) } else { (0, 1) };
-        let at = (m.at - v.min[k]) * s;
-        let step = m
-            .step
-            .map(|[split, second]| [(split - v.min[k2]) * s, (second - v.min[k]) * s]);
-        let bend = m
-            .bend
-            .map(|[pivot, angle]| [(pivot - v.min[k2]) * s, angle]);
-        section_line(&mut sh, m, at, step, bend, w, h);
+    if let Some(m) = section_mark(v, ctx, s, w, h) {
+        sh.lines.extend(m.lines);
+        sh.texts.extend(m.texts);
+        sh.solids.extend(m.solids);
     }
     // a broken view's break lines, and its length as it is
     if !v.breaks.is_empty() {
@@ -1913,6 +1972,19 @@ fn annotate_principal(
     // faces' extension lines: past the view's right side for horizontal edges, above its top
     // for vertical ones
     let mut taken: Vec<[f64; 4]> = vec![[0.0, 0.0, w, h]];
+    // (clear of the dimensions' values and of the cutting line's ends too)
+    taken.extend(marks_of(sh));
+    taken.extend(sh.clear.iter().copied());
+    // the first place along the line where the marks cover nothing; the nearest if none
+    let free = |place: &dyn Fn(f64) -> [f64; 2], along, dir, d: &Datum, taken: &[[f64; 4]]| {
+        (0..12)
+            .map(|k| place(6.0 + 3.0 * k as f64))
+            .find(|at| {
+                let r = datum_marks(&mut Sheet::default(), *at, along, dir, d);
+                !taken.iter().any(|t| overlaps(t, &r))
+            })
+            .unwrap_or_else(|| place(6.0))
+    };
     for &di in &ctx.datum_in[vi] {
         let d = &ctx.datums[di];
         let rim: Vec<[f64; 2]> = d.rim.iter().map(|p| map(*p)).collect();
@@ -1921,14 +1993,16 @@ fn annotate_principal(
         let reach = FRAME + 4.0 + 3.0;
         let r = if su.abs() > 0.5 {
             let ex = rim.iter().map(|q| q[0]).fold(f64::MIN, f64::max);
-            let at = [w + 6.0, e[1]];
+            let dir = [0.0, su.signum()];
+            let at = free(&|o| [w + o, e[1]], [1.0, 0.0], dir, d, &taken);
             line(sh, [ex + 1.0, e[1]], [at[0] + reach, e[1]], Kind::Thin);
-            datum_marks(sh, at, [1.0, 0.0], [0.0, su.signum()], d)
+            datum_marks(sh, at, [1.0, 0.0], dir, d)
         } else if sr.abs() > 0.5 {
             let ey = rim.iter().map(|q| q[1]).fold(f64::MIN, f64::max);
-            let at = [e[0], h + 6.0];
+            let dir = [sr.signum(), 0.0];
+            let at = free(&|o| [e[0], h + o], [0.0, 1.0], dir, d, &taken);
             line(sh, [e[0], ey + 1.0], [e[0], at[1] + reach], Kind::Thin);
-            datum_marks(sh, at, [0.0, 1.0], [sr.signum(), 0.0], d)
+            datum_marks(sh, at, [0.0, 1.0], dir, d)
         } else {
             continue;
         };

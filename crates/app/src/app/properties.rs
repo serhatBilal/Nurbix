@@ -80,7 +80,7 @@ impl NurbixApp {
             let hinge = m.kind == MateKind::Revolute;
             // a coupled mate's value is set by the mate it follows
             let coupled = m.follow.as_ref().is_some_and(|f| !f.sets_along(m.kind));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(tf!("Mated to body {} ({})", m.to, tr(m.kind.label())));
                 if ui
                     .small_button("×")
@@ -104,7 +104,7 @@ impl NurbixApp {
             let Some(value) = value else {
                 continue;
             };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(tr(value));
                 let turn = angle || hinge;
                 let drag = if turn {
@@ -139,7 +139,7 @@ impl NurbixApp {
             });
             if slider && alone {
                 let mut t = m.twist.unwrap_or(0.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Slider turn"));
                     ui.add(egui::DragValue::new(&mut t).speed(0.5).suffix("°"))
                         .on_hover_text(tr(
@@ -149,7 +149,7 @@ impl NurbixApp {
                 m.twist = Some(t);
             } else if face && alone {
                 if let Some(t) = m.twist.as_mut() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Mate twist"));
                         ui.add(egui::DragValue::new(t).speed(0.5).suffix("°"))
                             .on_hover_text(tr(
@@ -159,7 +159,7 @@ impl NurbixApp {
                 }
             } else if m.kind == MateKind::Axis && alone && m.gap != 0.0 {
                 let mut t = m.twist.unwrap_or(0.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Offset angle"));
                     ui.add(egui::DragValue::new(&mut t).speed(0.5).suffix("°"))
                         .on_hover_text(tr("direction of the offset around the anchor axis"));
@@ -167,7 +167,7 @@ impl NurbixApp {
                 m.twist = Some(t);
             }
             if hinge && alone {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Along axis"));
                     ui.add_enabled(
                         !m.follow.as_ref().is_some_and(|f| f.sets_along(m.kind)),
@@ -182,7 +182,7 @@ impl NurbixApp {
                 let mut on = m.limits.is_some();
                 let unit = if angle || hinge { "°" } else { "" };
                 let speed = if angle || hinge { 0.5 } else { 0.05 };
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .checkbox(&mut on, tr("Limits"))
                         .on_hover_text(if angle {
@@ -256,7 +256,7 @@ impl NurbixApp {
                             stop_motion = true;
                         }
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui
                             .button(tr("Motion study"))
                             .on_hover_text(tr(

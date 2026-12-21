@@ -114,52 +114,49 @@ impl NurbixApp {
         }
         let (mut make, mut check, mut close, mut axis_changed) = (false, false, false, false);
         let st = &mut self.mold;
-        crate::ui::task_window(ctx, tr("Mold"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.weak(tr(
-                    "A block round the body less the body, split by a flat parting plane square \
+        crate::ui::task_window(tr("Mold")).show(ctx, |ui| {
+            ui.weak(tr(
+                "A block round the body less the body, split by a flat parting plane square \
                      to the pull: the cavity goes with the pull, the core against it.",
-                ));
-                ui.horizontal(|ui| {
-                    ui.label(tr("Pull"));
-                    for (i, (name, _)) in AXES.iter().enumerate() {
-                        if ui.radio_value(&mut st.axis, i, *name).changed() {
-                            axis_changed = true;
-                        }
-                    }
-                });
-                egui::Grid::new("mold").num_columns(2).show(ui, |ui| {
-                    ui.label(tr("Parting plane at"));
-                    if ui.add(crate::units::len(&mut st.at).speed(0.1)).changed() {
-                        st.undercuts = None;
-                    }
-                    ui.end_row();
-                    ui.label(tr("Block margin"));
-                    ui.add(
-                        crate::units::len(&mut st.margin)
-                            .speed(0.1)
-                            .range(0.1..=1e4),
-                    );
-                    ui.end_row();
-                });
-                if let Some(n) = st.undercuts {
-                    if n == 0 {
-                        ui.label(tr("No undercuts."));
-                    } else {
-                        ui.colored_label(
-                            egui::Color32::LIGHT_RED,
-                            tf!("{} faces face the wrong way for their half (undercuts)", n),
-                        );
+            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Pull"));
+                for (i, (name, _)) in AXES.iter().enumerate() {
+                    if ui.radio_value(&mut st.axis, i, *name).changed() {
+                        axis_changed = true;
                     }
                 }
-                ui.horizontal(|ui| {
-                    check = ui.button(tr("Check undercuts")).clicked();
-                    make = ui.button(tr("Make mold")).clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
             });
+            egui::Grid::new("mold").num_columns(2).show(ui, |ui| {
+                ui.label(tr("Parting plane at"));
+                if ui.add(crate::units::len(&mut st.at).speed(0.1)).changed() {
+                    st.undercuts = None;
+                }
+                ui.end_row();
+                ui.label(tr("Block margin"));
+                ui.add(
+                    crate::units::len(&mut st.margin)
+                        .speed(0.1)
+                        .range(0.1..=1e4),
+                );
+                ui.end_row();
+            });
+            if let Some(n) = st.undercuts {
+                if n == 0 {
+                    ui.label(tr("No undercuts."));
+                } else {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        tf!("{} faces face the wrong way for their half (undercuts)", n),
+                    );
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                check = ui.button(tr("Check undercuts")).clicked();
+                make = ui.button(tr("Make mold")).clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         if axis_changed {
             if let Some(id) = self.mold.body {
                 self.mold.at = self.mold_top(id);

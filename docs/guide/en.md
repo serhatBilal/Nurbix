@@ -8,14 +8,14 @@ This guide walks through the program from the first start to finished files. Men
 Nurbix is free and open source software, in beta. If something does not work, **Help ▸ Report a problem…** prepares a report for you.
 
 ## The window
-- **Menu bar** at the top: File, Edit, Create, Modify, CAM, Plugins, FEA, View, Help.
-- **Ribbon** under it: the commands as buttons, in tabs (Model, Mesh, Analysis, Drawing, CAM, View). On a wide window each button has its name under it; on a narrow one the name shows when you point at it. At the ribbon's right: undo, redo, the panel switches, command search and the light/dark switch.
-- **Model tree** on the left: every body, with an eye to show or hide it and a menu on right click (rename, isolate, duplicate, delete). The selected body lists its features under it.
-- **Properties** on the right: the selected body's sizes, placement, history, measurements and material, in sections that fold away.
+- **Menu bar** at the top: File, Edit, Create, Modify, Assembly, CAM, Analysis, Plugins, View, Help. At its right: command search, the light/dark switch and the switches of the two side panels.
+- **Ribbon** under it: the commands as buttons, in tabs (Model, Assembly, Surface, Mesh, Analysis, Drawing, CAM, View), each with its name under it; on a narrow window the last groups fold into one button each. Point at a button to read what it does and what it needs. At the ribbon's right: new, open, save, import, export, undo and redo. While you sketch, the ribbon holds the sketch's tools.
+- **Model tree** on the left: every body, with an eye to show or hide it and a menu on right click (rename, isolate, duplicate, delete); Ctrl+click picks several. The selected body lists its features under it. Bodies used up by a boolean are folded away at the bottom.
+- **Properties** on the right: the selected body's sizes, placement, measurements and material, in sections that fold away. A tool you open (a hole, a pattern, a toolpath…) comes as a tab beside it, so the model stays in view.
 - **Viewport** in the middle: the model. The **view cube** at the top right turns the view — click a face, an edge or a corner. The **view bar** at the bottom: fit, shading, edges, grid, projection, section, measure, and face and edge picking.
 - **Status bar** at the bottom: what just happened, and the number of bodies and triangles.
 
-On a narrow window the side panels fold away by themselves; bring them back with the two panel buttons at the ribbon's right or by dragging their edge.
+On a narrow window the side panels fold away by themselves; bring them back with the two panel buttons at the menu bar's right or by dragging their edge.
 
 ### Moving around
 | Do | To |
@@ -29,19 +29,19 @@ On a narrow window the side panels fold away by themselves; bring them back with
 **Help ▸ Keyboard shortcuts** lists every shortcut.
 
 ### Settings
-**View ▸ Settings…** chooses the theme (dark or light), the accent colour, the interface scale and the language (English or Türkçe), and whether Nurbix tells you at start when a newer version is out. They are kept for the next start.
+**Edit ▸ Settings…** chooses the theme (dark or light), the accent colour, the interface scale and the language (English or Türkçe), and whether Nurbix tells you at start when a newer version is out. They are kept for the next start.
 
 ## Your first part
 A plate with a hole and rounded corners:
 
 1. **Create ▸ Sketch on plane ▸ XY (top)**. The sketch canvas opens.
-2. Choose **Rectangle** and drag from one corner to the other.
-3. Give it sizes: select the bottom line, press **Dimension** and type `80`; select a side line, **Dimension**, `50`. The sketch turns green when it is fully defined.
-4. Choose **Circle** and click in the middle, then drag out a circle; give it a **Dimension** of `12`.
-5. At the top choose **Extrude** and set **Depth** to `8`.
+2. Choose **Rectangle** and click two opposite corners.
+3. Give it sizes: press **Esc**, select the bottom line, press **D** (Dimension), type `80` and Enter; select a side line, **D**, `50`. Double-click a dimension to change it later. Lines that can still move are blue; what is fully defined turns the colour of the text.
+4. Choose **Circle**, click in the middle, then click again for its size; select it and give it a **Dimension** of `6` (the radius).
+5. In the panel on the right leave **Extrude** and set **Depth** to `8`.
 6. Press **Finish sketch**. The plate appears; the circle became a hole.
 7. Press **E** (or **View ▸ Select edges**) and click one of the four vertical corner edges. Then **Modify ▸ Fillet edge…**, radius `4`, apply. Do the same for the other corners.
-8. **File ▸ Save** (Ctrl+S) writes a `.nbx` project. **File ▸ Export STEP…** writes a file any CAD program opens.
+8. **File ▸ Save** (Ctrl+S) writes a `.nbx` project. **File ▸ Export ▸ Export STEP…** writes a file any CAD program opens.
 
 The **samples** on the welcome card (and in **File ▸ Open sample**) are finished models to look at and take apart.
 
@@ -49,7 +49,9 @@ The **samples** on the welcome card (and in **File ▸ Open sample**) are finish
 A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it).
 
 - **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Fillet and Chamfer at a corner.
-- **Constraints** (right panel): horizontal, vertical, coincident, perpendicular, parallel, tangent, equal, symmetric, collinear and more. **Dimension** fixes a length, a radius, an angle or a distance. A value can be an expression of parameters (see Parameters).
+- **Selecting:** click, Shift+click for more, or drag a box: to the right it picks what lies wholly inside, to the left all it touches.
+- **Drawing:** a line near level or upright snaps to it and stays so; a point near the origin or another point lands on it. Esc ends the line, then the tool.
+- **Constraints** (on the ribbon, each lit when what is selected suits it; their signs stand on the drawing, a click picks one and Delete removes it): horizontal, vertical, coincident, perpendicular, parallel, tangent, equal, symmetric, collinear and more. **Dimension** fixes a length, a radius, an angle or a distance. A value can be an expression of parameters (see Parameters).
 - **Construction** turns lines into helpers: they hold constraints but stay out of the solid.
 - **Use model edges** brings a face's outline and picked edges into the sketch.
 
@@ -68,7 +70,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 
 ## Editing
 - Select a body and its sizes appear in **Properties ▸ Parameters**; change them and the body rebuilds.
-- **History** lists the features in order: remove one, move it earlier, or change a fillet's or chamfer's size under **Edit features**. In the model tree, click a feature to roll the body back to just after it.
+- The **model tree** lists the selected body's features in order; right-click one to roll the body back to it, move it earlier or remove it. A fillet's or chamfer's size changes under **Properties ▸ Edit features**.
 - **Edit ▸ Parameters…** holds named values and equations (`width = 80`, `hole = width / 6`). Right-click a value in Properties to bind it to an expression.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z) work everywhere.
 
@@ -84,14 +86,14 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 ## Assemblies
 Bodies in one project make an assembly. Mates place them:
 
-1. Pick a face of the part that stays put (**F2**) and choose **Modify ▸ Mate: use face as anchor**.
-2. Pick a face of the part to place and choose **Mate: put selected face on anchor** (or align an axis, hinge, slide, set an angle, a ball joint…).
-3. **Mate: release selected body** frees it again.
+1. Choose **Assembly ▸ Mate…** and click a face of the part that stays, then a face of the part to place.
+2. The panel offers the mates those two faces allow: face to face, flush, parallel, at an angle; for round faces a hinge, a slider or a common axis; for spheres a ball joint. Choose one.
+3. **Assembly ▸ Release mates** frees the selected body again.
 
-**View ▸ Interference check** shows where bodies overlap, **View ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.
+**Assembly ▸ Interference check** shows where bodies overlap, **Assembly ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.
 
 ## Technical drawings
-**File ▸ Export drawing (PDF / SVG / DXF)…** opens the drawing: front, top, side and isometric views with dimensions, a title block, sections (also stepped and aligned), detail and auxiliary views, and GD&T. Tolerances are set there and kept with the project. Save the drawing as PDF, SVG or DXF.
+**File ▸ Export drawing (PDF / SVG / DXF)…** opens the drawing in place of the model, its settings in the panel on the right: front, top, side and isometric views with dimensions, a title block, sections (also stepped and aligned), detail and auxiliary views, and GD&T. Tolerances are set there and kept with the project. Save the drawing as PDF, SVG or DXF.
 
 ## CAM
 - **CAM ▸ 2.5D roughing…** and **2.5D finishing…** for pockets and outlines; **3-axis finishing…** for curved surfaces; **Drilling…** finds the holes.

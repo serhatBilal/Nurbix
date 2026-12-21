@@ -145,9 +145,8 @@ impl NurbixApp {
         let mut insert = false;
         let mut cancel = false;
         let before = (d.kind, d.size);
-        crate::ui::task_window(ctx, tr("Standard part"))
+        crate::ui::task_window(tr("Standard part"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 egui::Grid::new("stdpart").num_columns(2).show(ui, |ui| {
                     ui.label(tr("Part"));
@@ -211,7 +210,7 @@ impl NurbixApp {
                     ui.end_row();
                 });
                 ui.label(d.part().name());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("Insert")).clicked() {
                         insert = true;
                     }

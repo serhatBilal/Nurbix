@@ -776,6 +776,7 @@ mod tests {
             visible: true,
             rev: 0,
             tail: Default::default(),
+            used: false,
         }];
         let bindings = vec![crate::doc::Binding {
             body: 1,

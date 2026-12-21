@@ -520,6 +520,7 @@ mod tests {
             visible: true,
             rev: 0,
             tail: Default::default(),
+            used: false,
         }
     }
 

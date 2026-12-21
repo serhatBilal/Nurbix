@@ -77,10 +77,73 @@ pub enum Icon {
     StandardPart,
     PanelLeft,
     PanelRight,
+    // the sketcher's and small signs (drawn in sketch_icons.rs)
+    Cursor,
+    SkLine,
+    SkRect,
+    SkCircle,
+    SkCircle3,
+    SkArc,
+    SkArc3,
+    SkTangentArc,
+    SkPolygon,
+    SkSlot,
+    SkSpline,
+    SkEllipse,
+    SkText,
+    SkTrim,
+    SkExtend,
+    SkBreak,
+    SkOffset,
+    SkCloseGaps,
+    SkTangentCircle,
+    SkProject,
+    SkConstruction,
+    SkHorizontal,
+    SkVertical,
+    SkCoincident,
+    SkFixed,
+    SkParallel,
+    SkPerpendicular,
+    SkEqual,
+    SkTangent,
+    SkSmooth,
+    SkFreeEnd,
+    SkOnLine,
+    SkMidpoint,
+    SkConcentric,
+    SkCollinear,
+    SkDimension,
+    SkArcLength,
+    SkCombs,
+    Check,
+    Cross,
+    Down,
+    More,
+    SketchXy,
+    SketchXz,
+    SketchYz,
+    Pocket,
+    Sheet,
+    MoveFace,
+    Axes,
+    Mate,
+    Copy,
+    Explode,
+    Thicken,
+    Trash,
+    Pencil,
+    Up,
 }
 
-/// `icon` drawn in `rect` in `color`.
+/// `icon` drawn in `rect`: its lines in `color`, its lit faces in the accent colour (all in
+/// `color` where that is not the text's, as on a disabled or a lit button).
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    let pal = crate::ui::palette(painter.ctx());
+    let accent = if color == pal.text { pal.accent } else { color };
+    if super::sketch_icons::paint(painter, rect, icon, color, accent) {
+        return;
+    }
     let s = rect.width().min(rect.height());
     let o = rect.center() - Vec2::splat(s * 0.5);
     let at = |x: f32, y: f32| -> Pos2 { o + Vec2::new(x * s, y * s) };
@@ -140,8 +203,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             .collect();
         painter.add(egui::Shape::line(pts, st));
     };
-    let soft = color.gamma_multiply(0.28);
+    let soft = accent.gamma_multiply(0.42);
     use std::f32::consts::{PI, TAU};
+    // a filled ellipse
+    let disc = |x: f32, y: f32, rx: f32, ry: f32, c: Color32| {
+        let pts: Vec<(f32, f32)> = (0..24)
+            .map(|k| {
+                let a = TAU * k as f32 / 24.0;
+                (x + rx * a.cos(), y + ry * a.sin())
+            })
+            .collect();
+        fill(&pts, c);
+    };
     // an isometric cube's outline
     let cube = |cx: f32, cy: f32, k: f32| {
         let (a, b) = (0.30 * k, 0.17 * k);
@@ -151,6 +224,17 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             (cx, cy),
             (cx - a, cy - b),
         ];
+        let h = 2.0 * a * 0.62;
+        fill(&top, accent.gamma_multiply(0.50));
+        fill(
+            &[
+                (cx, cy),
+                (cx + a, cy - b),
+                (cx + a, cy - b + h),
+                (cx, cy + h),
+            ],
+            accent.gamma_multiply(0.20),
+        );
         closed(&top);
         line(&[
             (cx - a, cy - b),
@@ -218,21 +302,28 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Box => cube(0.5, 0.42, 1.0),
         Icon::Cylinder => {
+            disc(0.5, 0.26, 0.28, 0.11, accent.gamma_multiply(0.50));
             ellipse(0.5, 0.26, 0.28, 0.11, 0.0, TAU);
             line(&[(0.22, 0.26), (0.22, 0.74)]);
             line(&[(0.78, 0.26), (0.78, 0.74)]);
             ellipse(0.5, 0.74, 0.28, 0.11, 0.0, PI);
         }
         Icon::Sphere => {
+            disc(0.5, 0.5, 0.34, 0.34, accent.gamma_multiply(0.30));
             circle(0.5, 0.5, 0.34);
             ellipse(0.5, 0.5, 0.34, 0.12, 0.0, PI);
             painter.circle_filled(at(0.40, 0.38), 0.07 * s, soft);
         }
         Icon::Cone => {
+            fill(
+                &[(0.22, 0.76), (0.5, 0.14), (0.78, 0.76), (0.5, 0.86)],
+                accent.gamma_multiply(0.30),
+            );
             line(&[(0.22, 0.76), (0.5, 0.14), (0.78, 0.76)]);
             ellipse(0.5, 0.76, 0.28, 0.10, 0.0, PI);
         }
         Icon::Torus => {
+            disc(0.5, 0.52, 0.38, 0.22, accent.gamma_multiply(0.30));
             ellipse(0.5, 0.52, 0.38, 0.22, 0.0, TAU);
             ellipse(0.5, 0.50, 0.15, 0.07, 0.0, TAU);
         }
@@ -257,6 +348,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.42, 0.26), (0.50, 0.16), (0.58, 0.26)]);
         }
         Icon::Fillet => {
+            let mut body = vec![(0.84, 0.84), (0.16, 0.84), (0.16, 0.50)];
+            body.extend((1..=8).map(|k| {
+                let a = PI + PI * 0.5 * k as f32 / 8.0;
+                (0.50 + 0.34 * a.cos(), 0.50 + 0.34 * a.sin())
+            }));
+            body.push((0.84, 0.16));
+            fill(&body, soft);
             line(&[(0.16, 0.84), (0.16, 0.50)]);
             arc(0.50, 0.50, 0.34, PI, PI * 1.5);
             line(&[(0.50, 0.16), (0.84, 0.16)]);
@@ -264,16 +362,28 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             thin_line(&[(0.16, 0.16), (0.16, 0.40)]);
         }
         Icon::Chamfer => {
+            fill(
+                &[
+                    (0.84, 0.84),
+                    (0.16, 0.84),
+                    (0.16, 0.44),
+                    (0.44, 0.16),
+                    (0.84, 0.16),
+                ],
+                soft,
+            );
             line(&[(0.16, 0.84), (0.16, 0.44), (0.44, 0.16), (0.84, 0.16)]);
             thin_line(&[(0.16, 0.16), (0.30, 0.16)]);
             thin_line(&[(0.16, 0.16), (0.16, 0.30)]);
         }
         Icon::Shell => {
             cube(0.5, 0.42, 1.0);
-            closed(&[(0.5, 0.15), (0.65, 0.235), (0.5, 0.32), (0.35, 0.235)]);
+            closed(&[(0.5, 0.15), (0.68, 0.25), (0.5, 0.35), (0.32, 0.25)]);
         }
         Icon::Hole => {
-            closed(&[(0.14, 0.14), (0.86, 0.14), (0.86, 0.86), (0.14, 0.86)]);
+            let plate = [(0.14, 0.14), (0.86, 0.14), (0.86, 0.86), (0.14, 0.86)];
+            fill(&plate, accent.gamma_multiply(0.22));
+            closed(&plate);
             circle(0.5, 0.5, 0.18);
             thin_line(&[(0.5, 0.22), (0.5, 0.78)]);
             thin_line(&[(0.22, 0.5), (0.78, 0.5)]);
@@ -582,11 +692,20 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             dot(0.5, 0.71, 0.035);
         }
         Icon::Eye | Icon::EyeOff => {
-            arc(0.5, 0.88, 0.48, -PI * 0.78, -PI * 0.22);
-            arc(0.5, 0.12, 0.48, PI * 0.22, PI * 0.78);
-            circle(0.5, 0.5, 0.11);
+            // two lids meeting in the corners at the sides
+            let lid = |up: f32| -> Vec<(f32, f32)> {
+                (0..=12)
+                    .map(|k| {
+                        let t = k as f32 / 12.0;
+                        (0.06 + 0.88 * t, 0.5 + up * 0.27 * (t * PI).sin())
+                    })
+                    .collect()
+            };
+            line(&lid(-1.0));
+            line(&lid(1.0));
+            dot(0.5, 0.5, 0.13);
             if icon == Icon::EyeOff {
-                line(&[(0.16, 0.84), (0.84, 0.16)]);
+                line(&[(0.16, 0.86), (0.84, 0.14)]);
             }
         }
         Icon::Sun => {
@@ -676,6 +795,114 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             closed(&hex);
             circle(0.5, 0.5, 0.15);
         }
+        Icon::Pocket => {
+            // a block with a pocket sunk in its top
+            closed(&[
+                (0.10, 0.34),
+                (0.30, 0.34),
+                (0.30, 0.60),
+                (0.70, 0.60),
+                (0.70, 0.34),
+                (0.90, 0.34),
+                (0.90, 0.84),
+                (0.10, 0.84),
+            ]);
+            fill(
+                &[(0.10, 0.60), (0.90, 0.60), (0.90, 0.84), (0.10, 0.84)],
+                soft,
+            );
+            line(&[(0.50, 0.10), (0.50, 0.48)]);
+            line(&[(0.40, 0.38), (0.50, 0.48), (0.60, 0.38)]);
+        }
+        Icon::Sheet => {
+            fill(
+                &[(0.10, 0.62), (0.34, 0.44), (0.80, 0.44), (0.56, 0.62)],
+                soft,
+            );
+            closed(&[(0.10, 0.62), (0.34, 0.44), (0.80, 0.44), (0.56, 0.62)]);
+            line(&[(0.80, 0.44), (0.90, 0.18), (0.66, 0.36), (0.56, 0.62)]);
+            line(&[(0.10, 0.62), (0.10, 0.70), (0.56, 0.70), (0.56, 0.62)]);
+        }
+        Icon::MoveFace => {
+            cube(0.42, 0.50, 0.9);
+            line(&[(0.42, 0.38), (0.42, 0.06)]);
+            line(&[(0.32, 0.16), (0.42, 0.06), (0.52, 0.16)]);
+        }
+        Icon::Axes => {
+            let c = (0.36, 0.62);
+            for (p, q, r) in [
+                ((0.36, 0.10), (0.28, 0.20), (0.44, 0.20)),
+                ((0.90, 0.74), (0.78, 0.64), (0.75, 0.80)),
+                ((0.10, 0.88), (0.12, 0.74), (0.25, 0.85)),
+            ] {
+                line(&[c, p]);
+                line(&[q, p, r]);
+            }
+            fill(
+                &[(0.44, 0.24), (0.82, 0.32), (0.82, 0.60), (0.44, 0.54)],
+                soft,
+            );
+        }
+        Icon::Mate => {
+            fill(
+                &[(0.10, 0.52), (0.90, 0.52), (0.90, 0.86), (0.10, 0.86)],
+                soft,
+            );
+            closed(&[(0.10, 0.52), (0.90, 0.52), (0.90, 0.86), (0.10, 0.86)]);
+            closed(&[(0.28, 0.12), (0.72, 0.12), (0.72, 0.36), (0.28, 0.36)]);
+            thin_line(&[(0.5, 0.36), (0.5, 0.50)]);
+            thin_line(&[(0.43, 0.44), (0.5, 0.51), (0.57, 0.44)]);
+        }
+        Icon::Copy => {
+            closed(&[(0.14, 0.14), (0.64, 0.14), (0.64, 0.64), (0.14, 0.64)]);
+            fill(
+                &[(0.36, 0.36), (0.86, 0.36), (0.86, 0.86), (0.36, 0.86)],
+                soft,
+            );
+            closed(&[(0.36, 0.36), (0.86, 0.36), (0.86, 0.86), (0.36, 0.86)]);
+        }
+        Icon::Explode => {
+            fill(
+                &[(0.38, 0.38), (0.62, 0.38), (0.62, 0.62), (0.38, 0.62)],
+                soft,
+            );
+            closed(&[(0.38, 0.38), (0.62, 0.38), (0.62, 0.62), (0.38, 0.62)]);
+            for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let p = |k: f32| (0.5 + sx * k, 0.5 + sy * k);
+                line(&[p(0.20), p(0.40)]);
+                line(&[
+                    (0.5 + sx * 0.24, 0.5 + sy * 0.40),
+                    p(0.40),
+                    (0.5 + sx * 0.40, 0.5 + sy * 0.24),
+                ]);
+            }
+        }
+        Icon::Thicken => {
+            line(&[(0.10, 0.34), (0.36, 0.22), (0.62, 0.34), (0.90, 0.22)]);
+            line(&[(0.10, 0.78), (0.36, 0.66), (0.62, 0.78), (0.90, 0.66)]);
+            line(&[(0.36, 0.32), (0.36, 0.56)]);
+            line(&[(0.28, 0.48), (0.36, 0.56), (0.44, 0.48)]);
+        }
+        Icon::Trash => {
+            line(&[(0.16, 0.26), (0.84, 0.26)]);
+            line(&[(0.38, 0.26), (0.38, 0.14), (0.62, 0.14), (0.62, 0.26)]);
+            line(&[(0.24, 0.26), (0.30, 0.88), (0.70, 0.88), (0.76, 0.26)]);
+            thin_line(&[(0.43, 0.40), (0.44, 0.74)]);
+            thin_line(&[(0.57, 0.40), (0.56, 0.74)]);
+        }
+        Icon::Up => line(&[(0.24, 0.62), (0.5, 0.36), (0.76, 0.62)]),
+        Icon::Pencil => {
+            closed(&[
+                (0.14, 0.86),
+                (0.20, 0.64),
+                (0.68, 0.14),
+                (0.86, 0.32),
+                (0.36, 0.80),
+            ]);
+            line(&[(0.58, 0.24), (0.76, 0.42)]);
+        }
+        // the sketcher's icons are drawn above
+        _ => {}
     }
 }
 
@@ -751,9 +978,42 @@ pub fn button(
     resp
 }
 
+/// A row as wide as its place: the icon, then the name; lit when `on`.
+pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
+    let enabled = ui.is_enabled();
+    let pal = crate::ui::palette(ui.ctx());
+    let text = if !enabled {
+        pal.text_faint
+    } else if on {
+        pal.accent
+    } else {
+        pal.text
+    };
+    let galley =
+        ui.painter()
+            .layout_no_wrap(name.to_string(), egui::FontId::proportional(13.5), text);
+    let w = ui.available_width().max(galley.size().x + 44.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    let fill = if on {
+        pal.accent_soft
+    } else if resp.hovered() && enabled {
+        pal.surface_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    let at = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(18.0));
+    paint(ui.painter(), at, icon, text);
+    let y = rect.center().y - galley.size().y * 0.5;
+    ui.painter()
+        .galley(pos2(rect.left() + 34.0, y), galley, text);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    resp
+}
+
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 71] = [
+pub const ALL: [Icon; 127] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -825,6 +1085,62 @@ pub const ALL: [Icon; 71] = [
     Icon::StandardPart,
     Icon::PanelLeft,
     Icon::PanelRight,
+    Icon::Cursor,
+    Icon::SkLine,
+    Icon::SkRect,
+    Icon::SkCircle,
+    Icon::SkCircle3,
+    Icon::SkArc,
+    Icon::SkArc3,
+    Icon::SkTangentArc,
+    Icon::SkPolygon,
+    Icon::SkSlot,
+    Icon::SkSpline,
+    Icon::SkEllipse,
+    Icon::SkText,
+    Icon::SkTrim,
+    Icon::SkExtend,
+    Icon::SkBreak,
+    Icon::SkOffset,
+    Icon::SkCloseGaps,
+    Icon::SkTangentCircle,
+    Icon::SkProject,
+    Icon::SkConstruction,
+    Icon::SkHorizontal,
+    Icon::SkVertical,
+    Icon::SkCoincident,
+    Icon::SkFixed,
+    Icon::SkParallel,
+    Icon::SkPerpendicular,
+    Icon::SkEqual,
+    Icon::SkTangent,
+    Icon::SkSmooth,
+    Icon::SkFreeEnd,
+    Icon::SkOnLine,
+    Icon::SkMidpoint,
+    Icon::SkConcentric,
+    Icon::SkCollinear,
+    Icon::SkDimension,
+    Icon::SkArcLength,
+    Icon::SkCombs,
+    Icon::Check,
+    Icon::Cross,
+    Icon::Down,
+    Icon::More,
+    Icon::SketchXy,
+    Icon::SketchXz,
+    Icon::SketchYz,
+    Icon::Pocket,
+    Icon::Sheet,
+    Icon::MoveFace,
+    Icon::Axes,
+    Icon::Mate,
+    Icon::Copy,
+    Icon::Explode,
+    Icon::Thicken,
+    Icon::Trash,
+    Icon::Pencil,
+    Icon::Up,
 ];
 
 #[cfg(test)]

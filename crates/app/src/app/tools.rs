@@ -259,9 +259,8 @@ impl NurbixApp {
         let tools = self.tools.tools.get_or_insert_with(load_library);
         let (mut use_, mut gone, mut save, mut reset, mut close) =
             (None, None, false, false, false);
-        crate::ui::task_window(ctx, tr("Tool library"))
-            .resizable(true)
-            .default_width(860.0)
+        crate::ui::task_window(tr("Tool library"))
+            .floating(900.0, 520.0)
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "Your tools and their cutting data (kept for you, not in the project). Use puts a tool into a CAM window; its number is the T a job changes to.",

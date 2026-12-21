@@ -159,61 +159,58 @@ impl NurbixApp {
         }
         let (mut open, mut again, mut close) = (false, false, false);
         let st = &mut self.deviation;
-        crate::ui::task_window(ctx, tr("Deviation"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.weak(tr(
-                    "A scan (XYZ, PCD, PLY, or a mesh's points) compared with the selected body: \
+        crate::ui::task_window(tr("Deviation")).show(ctx, |ui| {
+            ui.weak(tr(
+                "A scan (XYZ, PCD, PLY, or a mesh's points) compared with the selected body: \
                      each point's distance to it, outside positive.",
-                ));
-                ui.horizontal(|ui| {
-                    ui.label(tr("Tolerance ±"));
-                    again |= ui
-                        .add(
-                            egui::DragValue::new(&mut st.tol)
-                                .speed(0.001)
-                                .range(1e-5..=100.0)
-                                .suffix(" mm"),
-                        )
-                        .changed();
-                });
-                if let Some(s) = &st.summary {
-                    ui.label(egui::RichText::new(&st.name).strong());
-                    ui.label(tf!(
-                        "{} points, {} within the tolerance ({}%)",
-                        s.count,
-                        s.within,
-                        format!("{:.1}", 100.0 * s.within as f64 / s.count.max(1) as f64)
-                    ));
-                    ui.label(tf!(
-                        "Range {} … {} mm, mean {}, RMS {}",
-                        format!("{:.4}", s.min),
-                        format!("{:.4}", s.max),
-                        format!("{:.4}", s.mean),
-                        format!("{:.4}", s.rms)
-                    ));
-                    // the legend
-                    let far = s.min.abs().max(s.max.abs()).max(st.tol * 2.0);
-                    ui.horizontal(|ui| {
-                        for k in 0..=10 {
-                            let d = -far + 2.0 * far * k as f64 / 10.0;
-                            let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(18.0, 12.0), egui::Sense::hover());
-                            ui.painter().rect_filled(r, 0.0, colour(d, st.tol, far));
-                        }
-                    });
-                    ui.weak(tf!(
-                        "−{} … +{} mm",
-                        format!("{far:.3}"),
-                        format!("{far:.3}")
-                    ));
-                }
-                ui.horizontal(|ui| {
-                    open = ui.button(tr("Open scan…")).clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Tolerance ±"));
+                again |= ui
+                    .add(
+                        egui::DragValue::new(&mut st.tol)
+                            .speed(0.001)
+                            .range(1e-5..=100.0)
+                            .suffix(" mm"),
+                    )
+                    .changed();
             });
+            if let Some(s) = &st.summary {
+                ui.label(egui::RichText::new(&st.name).strong());
+                ui.label(tf!(
+                    "{} points, {} within the tolerance ({}%)",
+                    s.count,
+                    s.within,
+                    format!("{:.1}", 100.0 * s.within as f64 / s.count.max(1) as f64)
+                ));
+                ui.label(tf!(
+                    "Range {} … {} mm, mean {}, RMS {}",
+                    format!("{:.4}", s.min),
+                    format!("{:.4}", s.max),
+                    format!("{:.4}", s.mean),
+                    format!("{:.4}", s.rms)
+                ));
+                // the legend
+                let far = s.min.abs().max(s.max.abs()).max(st.tol * 2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for k in 0..=10 {
+                        let d = -far + 2.0 * far * k as f64 / 10.0;
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(18.0, 12.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 0.0, colour(d, st.tol, far));
+                    }
+                });
+                ui.weak(tf!(
+                    "−{} … +{} mm",
+                    format!("{far:.3}"),
+                    format!("{far:.3}")
+                ));
+            }
+            ui.horizontal_wrapped(|ui| {
+                open = ui.button(tr("Open scan…")).clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         if open {
             self.deviation_open_scan();
         } else if again && !self.deviation.points.is_empty() {

@@ -111,9 +111,8 @@ impl NurbixApp {
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
-        crate::ui::task_window(ctx, tr("Feature pattern"))
+        crate::ui::task_window(tr("Feature pattern"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 egui::Grid::new("fpat").num_columns(2).show(ui, |ui| {
                     ui.label(tr("Feature"));
@@ -252,7 +251,7 @@ impl NurbixApp {
                     3 => "The copies go spacing apart along the edge from the point nearest the feature (0: the rest of the edge, a closed edge all round, shared equally).",
                     _ => "A sketch cut, boss or hole is mirrored; others cannot be.",
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("Apply")).clicked() {
                         apply = true;
                     }

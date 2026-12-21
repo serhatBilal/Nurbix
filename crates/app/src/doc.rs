@@ -264,6 +264,9 @@ struct BodyDto {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mates: Vec<MateDto>,
     visible: bool,
+    /// Hidden because a boolean took the body in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    used: bool,
     /// How many of the last features of `geom` are rolled back.
     #[serde(default, skip_serializing_if = "is_zero")]
     rolled_back: usize,
@@ -1292,6 +1295,7 @@ pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
                     })
                     .collect(),
                 visible: b.visible,
+                used: b.used,
                 rolled_back: b.tail.len(),
             })
             .collect(),
@@ -1498,6 +1502,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings),
                 visible: b.visible,
                 rev: rev_start + i as u64,
                 tail: Default::default(),
+                used: b.used,
             })
             .map(|mut body| {
                 if b.rolled_back > 0 {
@@ -1555,6 +1560,7 @@ mod tests {
             visible: id != 3,
             rev: 0,
             tail: Default::default(),
+            used: false,
         }
     }
 

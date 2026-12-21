@@ -172,9 +172,8 @@ impl NurbixApp {
         let (mut go, mut save, mut close) = (false, false, false);
         let busy = self.render.job.is_some();
         let st = &mut self.render;
-        crate::ui::task_window(ctx, tr("Render"))
-            .collapsible(false)
-            .resizable(true)
+        crate::ui::task_window(tr("Render"))
+            .floating(760.0, 560.0)
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "Path traced on the CPU from the current view (perspective): the bodies' \

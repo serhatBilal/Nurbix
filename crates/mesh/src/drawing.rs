@@ -1246,6 +1246,8 @@ pub struct Sheet {
     pub frames: Vec<ViewBox>,
     /// The changes made by hand to the view being drawn (see [`Edit`]).
     pub(crate) edits: Vec<Edit>,
+    /// Room of the view being drawn that the dimensions' values keep clear of.
+    pub(crate) clear: Vec<[f64; 4]>,
 }
 
 /// A dimension or a callout of a view: what it draws on the sheet, as ranges of the sheet's

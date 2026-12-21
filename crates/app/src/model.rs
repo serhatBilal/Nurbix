@@ -7,7 +7,13 @@ use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub const SELECT_COLOR: [f32; 3] = [1.0, 0.62, 0.12];
+/// The colour a selected body's edges are drawn in, and its faces are tinted with.
+pub const SELECT_COLOR: [f32; 3] = [0.30, 0.62, 1.0];
+
+/// `c` tinted towards the selection's colour, enough to tell and still be the body's own.
+fn tinted(c: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|k| c[k] * 0.62 + SELECT_COLOR[k] * 0.38)
+}
 
 /// Definition of a body. Parametric primitives are rebuilt as B-Reps when edited.
 #[derive(Clone, Debug)]
@@ -2206,6 +2212,8 @@ pub struct Body {
     /// The features rolled back: taken off the top of `geom` in order, to be put on again.
     /// What is done to the body meanwhile goes under them.
     pub tail: Tail,
+    /// Hidden because a boolean took it in: the tree folds it away.
+    pub used: bool,
 }
 
 /// The features of a body that are rolled back (see [`roll_to`]), oldest first, and those a
@@ -3565,7 +3573,7 @@ fn pmi_color(c: Option<[f32; 3]>) -> [f32; 3] {
 pub fn assemble_scene(
     bodies: &[Body],
     cache: &BuiltCache,
-    selected: Option<u64>,
+    selected: &[u64],
     selected_edges: Option<(u64, &[usize])>,
     selected_face: Option<(u64, usize)>,
     analysis: Analysis,
@@ -3582,7 +3590,7 @@ pub fn assemble_scene(
             continue;
         };
         let wx = b.world_xform();
-        let sel = selected == Some(b.id);
+        let sel = selected.contains(&b.id);
         let body_pmi = pmi.get(&b.id);
         let picked = pmi_pick
             .filter(|(id, _)| *id == b.id)
@@ -3602,7 +3610,7 @@ pub fn assemble_scene(
                 }
             }
         }
-        let color = if sel { SELECT_COLOR } else { b.color };
+        let color = if sel { tinted(b.color) } else { b.color };
         let m = &built.mesh;
         // a body drawn as it is (not picked, coloured by an analysis or lit anywhere) is an
         // instance of its mesh: the mesh goes to the GPU once, the body only as its placement
@@ -3662,7 +3670,13 @@ pub fn assemble_scene(
             for (k, (v, n)) in m.vertices.iter().zip(&m.normals).enumerate() {
                 let mut vc = match (&curv, &built.vertex_colors, sel) {
                     (Some(c), _, _) => c[k],
-                    (None, Some(cols), false) if cols[k][0].is_finite() => cols[k],
+                    (None, Some(cols), sel) if cols[k][0].is_finite() => {
+                        if sel {
+                            tinted(cols[k])
+                        } else {
+                            cols[k]
+                        }
+                    }
                     _ => color,
                 };
                 if let Some((fid, fi)) = selected_face {
@@ -3672,7 +3686,7 @@ pub fn assemble_scene(
                             .get(fi)
                             .is_some_and(|r| r.contains(&(k as u32)))
                     {
-                        vc = [0.35, 0.65, 1.0];
+                        vc = [0.16, 0.52, 1.0];
                     }
                 }
                 if lit.get(k).copied().unwrap_or(false) {
@@ -3688,7 +3702,7 @@ pub fn assemble_scene(
                 .extend(m.triangles.iter().flatten().map(|i| base + i));
         }
         let ec = if sel {
-            [1.0, 0.85, 0.5]
+            SELECT_COLOR
         } else {
             [0.06, 0.06, 0.07]
         };
@@ -4282,6 +4296,7 @@ mod tests {
             visible: true,
             rev: 0,
             tail: Default::default(),
+            used: false,
         }
     }
 
@@ -4567,7 +4582,7 @@ mod tests {
         let s = assemble_scene(
             &bodies,
             &cache,
-            Some(7),
+            &[7],
             None,
             None,
             Analysis::Off,
@@ -5758,7 +5773,7 @@ mod tests {
         let s = assemble_scene(
             &bodies,
             &cache,
-            Some(1),
+            &[1],
             None,
             None,
             Analysis::Off,
@@ -5837,7 +5852,7 @@ mod tests {
         let s = assemble_scene(
             &bodies,
             &cache,
-            None,
+            &[],
             None,
             None,
             Analysis::Off,

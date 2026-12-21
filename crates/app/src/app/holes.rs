@@ -152,10 +152,8 @@ impl NurbixApp {
         } else {
             "Hole"
         };
-        crate::ui::task_window(ctx, tr(title))
+        crate::ui::task_window(tr(title))
             .open(&mut open)
-            .resizable(false)
-            .default_width(300.0)
             .show(ctx, |ui| {
                 egui::Grid::new("hole_grid").num_columns(2).show(ui, |ui| {
                     ui.label(tr("Type"));
@@ -274,7 +272,7 @@ impl NurbixApp {
                 if let Err(e) = &check {
                     ui.colored_label(egui::Color32::LIGHT_RED, e);
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let verb = if d.edit.is_some() { "Apply" } else { "Drill" };
                     if ui
                         .add_enabled(check.is_ok(), egui::Button::new(verb))

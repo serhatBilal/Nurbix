@@ -737,6 +737,58 @@ mod tests {
     }
 
     #[test]
+    fn datums_keep_clear_of_the_sizes_and_the_cutting_line_of_a_thin_plate() {
+        use nurbix_mesh::drawing::{add_views, Section, Text};
+        let part = box_part(160.0, 30.0, 12.0);
+        let (mesh, _) = tessellate_part(&part, &TessParams::for_part(&part));
+        let edges: Vec<Vec<Vec3>> = part.edges().iter().map(|e| e.polyline(0.05)).collect();
+        let bodies = [Body {
+            mesh: &mesh,
+            edges: &edges,
+        }];
+        let views: Vec<_> = standard_views().iter().map(|s| view(&bodies, s)).collect();
+        let ann = Annotations {
+            features: drawing_features(&part, &mesh, &Xform::IDENTITY),
+            gdt: true,
+            ..Annotations::default()
+        };
+        for (horizontal, step) in [(true, Some([80.0, 8.0])), (false, None)] {
+            let cut = Section {
+                horizontal,
+                at: None,
+                flip: false,
+                step,
+                bend: None,
+            };
+            let (mut views, mut ann) = (views.clone(), ann.clone());
+            add_views(&bodies, &mut views, &mut ann, Some(&cut), None);
+            let sheet = layout_annotated(&views, &ann, "plate");
+            // (a letter about 0.6 of its height wide)
+            let room = |t: &Text| {
+                let (w, h) = (0.3 * t.height * t.text.chars().count() as f64, t.height);
+                let (x, y) = (t.at[0], t.at[1]);
+                if t.angle > 45.0 {
+                    [x - 0.7 * h, y - w, x, y + w]
+                } else if t.centred {
+                    [x - w, y, x + w, y + 0.7 * h]
+                } else {
+                    [x, y, x + 2.0 * w, y + 0.7 * h]
+                }
+            };
+            assert!(sheet.texts.iter().any(|t| t.text == "C"));
+            for (i, t) in sheet.texts.iter().enumerate() {
+                for u in &sheet.texts[i + 1..] {
+                    let (a, b) = (room(t), room(u));
+                    assert!(
+                        a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1],
+                        "{t:?} covers {u:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_drawing_carries_sizes_datums_and_tolerances() {
         let part = block();
         let (mesh, _) = tessellate_part(&part, &TessParams::for_part(&part));

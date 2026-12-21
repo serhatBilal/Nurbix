@@ -204,6 +204,12 @@ pub fn startup_lang(asked: Option<&str>) -> Lang {
         .unwrap_or(Lang::En)
 }
 
+/// The texts that have a translation.
+#[cfg(test)]
+pub fn known() -> std::collections::HashSet<&'static str> {
+    turkish::PAIRS.iter().map(|p| p.0).collect()
+}
+
 #[cfg(test)]
 mod tests {
 

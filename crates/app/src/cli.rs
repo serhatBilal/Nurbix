@@ -154,6 +154,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
                     visible: true,
                     rev: 0,
                     tail: Default::default(),
+                    used: false,
                 }
             })
             .collect();

@@ -11,6 +11,9 @@ use nurbix_solver::{
 };
 use std::f64::consts::PI;
 
+mod marks;
+mod panel;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Select,
@@ -86,6 +89,7 @@ pub enum Join {
     Boss,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Continue,
     Finish,
@@ -415,6 +419,15 @@ pub struct SketchSession {
     text_font: usize,
     /// Splines drawn with their curvature combs.
     pub combs: bool,
+    /// What a button asked for: finish, cancel (told by [`Self::canvas`]).
+    asked: Outcome,
+    /// The dimension being typed on the canvas, and one just made, to be typed next.
+    typing: Option<marks::Typing>,
+    type_next: Option<usize>,
+    /// The constraint picked by its sign.
+    picked_sign: Option<usize>,
+    /// Where a box picking curves began.
+    boxed: Option<[f64; 2]>,
 }
 
 impl SketchSession {
@@ -437,6 +450,11 @@ impl SketchSession {
             offset: 1.0,
             gap: 0.05,
             combs: false,
+            asked: Outcome::Continue,
+            typing: None,
+            type_next: None,
+            picked_sign: None,
+            boxed: None,
             params: Default::default(),
             spline_pts: Vec::new(),
             pat_count: 3,
@@ -873,6 +891,9 @@ impl SketchSession {
         self.solve();
         let failed = matches!(self.data.sk.solve(), Status::Failed { .. });
         let redundant = !failed && self.diag.redundant.contains(&idx);
+        if !failed && !redundant && before.is_dimension(idx) {
+            self.type_next = Some(idx);
+        }
         if (failed || redundant) && before.is_dimension(idx) {
             // a dimension the sketch already holds (or cannot hold too): kept as a reference,
             // measured where the sketch is
@@ -1090,561 +1111,14 @@ impl SketchSession {
 
     // ---------- drawing + input ----------
     pub fn canvas(&mut self, ui: &mut egui::Ui) -> Outcome {
-        let mut outcome = Outcome::Continue;
-        ui.horizontal_wrapped(|ui| {
-            for (t, label) in [
-                (Tool::Select, "Select"),
-                (Tool::Line, "Line"),
-                (Tool::Rect, "Rectangle"),
-                (Tool::Circle, "Circle"),
-                (Tool::Arc, "Arc"),
-                (Tool::Polygon, "Polygon"),
-                (Tool::Slot, "Slot"),
-                (Tool::Spline, "Spline"),
-                (Tool::Ellipse, "Ellipse"),
-                (Tool::Text, "Text"),
-                (Tool::Trim, "Trim"),
-                (Tool::Arc3, "Arc 3-pt"),
-                (Tool::Circle3, "Circle 3-pt"),
-                (Tool::TangentArc, "Tangent arc"),
-                (Tool::Extend, "Extend"),
-                (Tool::Split, "Split"),
-            ] {
-                if ui.selectable_label(self.tool == t, tr(label)).clicked() {
-                    self.finish_spline();
-                    self.tool = t;
-                    self.pending = Pending::None;
-                }
-            }
-            ui.separator();
-            for (k, label) in [
-                ("horizontal", "H"),
-                ("vertical", "V"),
-                ("coincident", "Coincident"),
-                ("fixed", "Fix"),
-                ("parallel", "Parallel"),
-                ("perpendicular", "Perp."),
-                ("equal", "="),
-                ("tangent", "Tangent"),
-                ("g2", "G2"),
-                ("free-end", "Free end"),
-                ("on-line", "On line"),
-                ("midpoint", "Midpoint"),
-                ("concentric", "Concentric"),
-                ("collinear", "Collinear"),
-                ("dimension", "Dimension"),
-                ("arc-length", "Arc length"),
-            ] {
-                if ui.button(tr(label)).on_hover_text(k).clicked() {
-                    self.apply(k);
-                }
-            }
-            if self.tool == Tool::Text {
-                ui.separator();
-                ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(120.0))
-                    .on_hover_text(tr("the text: click where its baseline starts"));
-                ui.add(
-                    crate::units::len(&mut self.text_height)
-                        .speed(0.1)
-                        .range(1e-3..=1e6)
-                        .prefix("h "),
-                );
-                let fonts = crate::text::fonts();
-                self.text_font = self.text_font.min(fonts.len().saturating_sub(1));
-                egui::ComboBox::from_id_salt("sketch-font")
-                    .width(150.0)
-                    .selected_text(fonts.get(self.text_font).map_or("", |f| f.name.as_str()))
-                    .show_ui(ui, |ui| {
-                        for (i, f) in fonts.iter().enumerate() {
-                            ui.selectable_value(&mut self.text_font, i, &f.name);
-                        }
-                    });
-            }
-            ui.separator();
-            ui.checkbox(&mut self.combs, tr("Combs"))
-                .on_hover_text(tr("the splines' curvature combs: how their bending changes along them"));
-            ui.add(
-                egui::DragValue::new(&mut self.sides)
-                    .range(3..=64)
-                    .prefix(tr("sides ")),
-            );
-            ui.add(
-                crate::units::len(&mut self.corner)
-                    .speed(0.1)
-                    .range(1e-6..=1e9)
-                    .prefix("r "),
-            );
-            for (chamfer, label) in [(false, "Fillet"), (true, "Chamfer")] {
-                if ui
-                    .button(tr(label))
-                    .on_hover_text(tr("select a corner point first"))
-                    .clicked()
-                {
-                    match self.selected_points().as_slice() {
-                        [p] => {
-                            let p = *p;
-                            let before = self.data.sk.clone();
-                            match crate::sketch::round_corner(
-                                &mut self.data.sk,
-                                p,
-                                self.corner,
-                                chamfer,
-                            ) {
-                                Ok(()) => {
-                                    self.undo.push(before.clone());
-                                    self.redo.clear();
-                                    self.sel.clear();
-                                    self.solve();
-                                }
-                                Err(e) => {
-                                    self.data.sk = before;
-                                    self.status = tr(&e).into();
-                                }
-                            }
-                        }
-                        _ => self.status = tr("Select one corner point first").into(),
-                    }
-                }
-            }
-            ui.add(
-                crate::units::len(&mut self.offset)
-                    .speed(0.05)
-                    .prefix("d "),
-            );
-            if ui
-                .button(tr("Offset"))
-                .on_hover_text(tr(
-                    "copies of the selected lines, arcs and circles d away: closed chains and \
-                     circles outwards (inwards when d is negative), open chains to their left",
-                ))
-                .clicked()
-            {
-                self.offset_selection();
-            }
-            ui.add(
-                crate::units::len(&mut self.gap)
-                    .speed(0.005)
-                    .range(0.0..=100.0)
-                    .prefix(tr("gap ")),
-            );
-            if ui
-                .button(tr("Close gaps"))
-                .on_hover_text(tr(
-                    "join open ends of lines, arcs and splines no further apart than the gap \
-                     (an imported drawing whose outlines do not quite meet)",
-                ))
-                .clicked()
-            {
-                self.snap();
-                let (joined, open) = crate::sketch::close_gaps(&mut self.data.sk, self.gap);
-                self.solve();
-                self.status = tf!("Close gaps: {} joined, {} ends left open", joined, open);
-            }
-            if ui
-                .button(tr("Tangent circle"))
-                .on_hover_text(tr(
-                    "a circle tangent to the three lines or circles selected (the solver places it)",
-                ))
-                .clicked()
-            {
-                self.tangent_circle();
-            }
-            if ui
-                .button(tr("Mirror"))
-                .on_hover_text(tr(
-                    "mirror the selected lines, arcs and circles across the last line selected \
-                     (kept symmetric to it)",
-                ))
-                .clicked()
-            {
-                self.mirror_selection();
-            }
-            ui.menu_button(tr("Pattern"), |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.pat_count)
-                        .range(2..=500)
-                        .prefix(tr("instances ")),
-                );
-                ui.horizontal(|ui| {
-                    ui.add(
-                        crate::units::len(&mut self.pat_step[0])
-                            .speed(0.1)
-                            .prefix("dx "),
-                    );
-                    ui.add(
-                        crate::units::len(&mut self.pat_step[1])
-                            .speed(0.1)
-                            .prefix("dy "),
-                    );
-                    if ui.button(tr("Linear")).clicked() {
-                        self.pattern_selection(false);
-                        ui.close();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut self.pat_angle)
-                            .speed(1.0)
-                            .range(-360.0..=360.0)
-                            .suffix("°"),
-                    );
-                    if ui
-                        .button(tr("Circular"))
-                        .on_hover_text(tr("about the last point selected, else the origin"))
-                        .clicked()
-                    {
-                        self.pattern_selection(true);
-                        ui.close();
-                    }
-                });
-            });
-            if !self.reference.is_empty()
-                && ui
-                    .button(tf!("Use model edges ({})", self.reference.len()))
-                    .on_hover_text(tr(
-                        "bring the picked face's outline and the picked edges into the sketch, \
-                         projected onto its plane",
-                    ))
-                    .clicked()
-            {
-                self.use_reference();
-            }
-            if ui
-                .button(tr("Construction"))
-                .on_hover_text(tr(
-                    "make the selected lines, circles and arcs construction geometry (or normal \
-                     again): kept for reference and constraints, left out of profiles and paths",
-                ))
-                .clicked()
-            {
-                self.toggle_construction();
-            }
-            ui.separator();
-            if ui
-                .add_enabled(!self.undo.is_empty(), egui::Button::new(tr("Undo")))
-                .clicked()
-            {
-                self.undo_step();
-            }
-            if ui
-                .add_enabled(!self.redo.is_empty(), egui::Button::new(tr("Redo")))
-                .clicked()
-            {
-                self.redo_step();
-            }
-            if ui.button(tr("Fit")).clicked() {
-                self.fit();
-            }
-        });
-        ui.horizontal(|ui| {
-            if self.target.is_some() {
-                let before = self.join;
-                egui::ComboBox::from_id_salt("sketch-join")
-                    .selected_text(tr(match self.join {
-                        Join::New => "New body",
-                        Join::Cut => "Cut",
-                        Join::Boss => "Boss",
-                    }))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.join, Join::Cut, tr("Cut"));
-                        ui.selectable_value(&mut self.join, Join::Boss, tr("Boss"));
-                        ui.selectable_value(&mut self.join, Join::New, tr("New body"));
-                    });
-                if before != self.join {
-                    if let SketchOp::Extrude { depth }
-                    | SketchOp::Loft { depth, .. }
-                    | SketchOp::Draft { depth, .. }
-                    | SketchOp::Shell { depth, .. } = &mut self.op
-                    {
-                        *depth = if self.join == Join::Cut {
-                            -depth.abs()
-                        } else {
-                            depth.abs()
-                        };
-                    }
-                }
-            }
-            let kind = |op: &SketchOp| match op {
-                SketchOp::Extrude { .. } => 0,
-                SketchOp::Revolve { .. } => 1,
-                SketchOp::Loft { .. } => 2,
-                SketchOp::Shell { .. } => 3,
-                SketchOp::Pipe { .. } => 4,
-                SketchOp::Draft { .. } => 5,
-                SketchOp::Sweep { .. } => 6,
-                SketchOp::Helix { .. } => 7,
-                SketchOp::Rib { .. } => 8,
-                SketchOp::Weldment { .. } => 9,
-                SketchOp::Roof { .. } => 10,
-            };
-            let mut which = kind(&self.op);
-            egui::ComboBox::from_id_salt("sketch-op")
-                .selected_text(tr([
-                    "Extrude", "Revolve", "Loft", "Shell", "Pipe", "Draft", "Sweep", "Helix",
-                    "Rib", "Weldment", "Roof",
-                ][which]))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut which, 0, tr("Extrude"));
-                    ui.selectable_value(&mut which, 1, tr("Revolve"));
-                    ui.selectable_value(&mut which, 2, tr("Loft (taper/twist)"));
-                    ui.selectable_value(&mut which, 3, tr("Shell (open box)"));
-                    ui.selectable_value(&mut which, 4, tr("Pipe (along path)"));
-                    ui.selectable_value(&mut which, 5, tr("Extrude with draft"));
-                    ui.selectable_value(&mut which, 6, tr("Sweep (loops along path)"));
-                    ui.selectable_value(&mut which, 7, tr("Helix (coil / spring)"));
-                    ui.selectable_value(&mut which, 8, tr("Rib (open line, wall to wall)"));
-                    ui.selectable_value(&mut which, 9, tr("Weldment (members along lines)"));
-                    ui.selectable_value(&mut which, 10, tr("Roof (sloped faces over the loops)"));
-                });
-            if which != kind(&self.op) {
-                let depth = match self.op {
-                    SketchOp::Extrude { depth }
-                    | SketchOp::Loft { depth, .. }
-                    | SketchOp::Draft { depth, .. }
-                    | SketchOp::Shell { depth, .. } => depth,
-                    SketchOp::Revolve { .. }
-                    | SketchOp::Pipe { .. }
-                    | SketchOp::Helix { .. }
-                    | SketchOp::Sweep { .. }
-                    | SketchOp::Rib { .. }
-                    | SketchOp::Roof { .. }
-                    | SketchOp::Weldment { .. } => 5.0,
-                };
-                self.op = match which {
-                    0 => SketchOp::Extrude { depth },
-                    1 => SketchOp::Revolve {
-                        axis: ProfileAxis::Y,
-                        angle: 360.0,
-                    },
-                    2 => SketchOp::Loft {
-                        depth,
-                        scale: 0.5,
-                        twist: 0.0,
-                    },
-                    3 => SketchOp::Shell {
-                        depth,
-                        wall: 1.0,
-                        floor: 1.0,
-                    },
-                    4 => SketchOp::Pipe {
-                        radius: 2.0,
-                        wall: 0.0,
-                    },
-                    6 => SketchOp::Sweep {
-                        twist: 0.0,
-                        scale: 1.0,
-                        rise: 0.0,
-                    },
-                    7 => SketchOp::Helix {
-                        pitch: 5.0,
-                        turns: 5.0,
-                    },
-                    8 => SketchOp::Rib { thickness: 2.0 },
-                    9 => SketchOp::Weldment { section: 0 },
-                    10 => SketchOp::Roof { angle: 45.0 },
-                    _ => SketchOp::Draft { depth, angle: 5.0 },
-                };
-            }
-            match &mut self.op {
-                SketchOp::Extrude { depth } => {
-                    ui.label(tr("Depth"));
-                    ui.add(crate::units::len(depth).speed(0.1));
-                }
-                SketchOp::Rib { thickness } => {
-                    ui.label(tr("Thickness"));
-                    ui.add(crate::units::len(thickness).speed(0.05).range(1e-3..=1e6))
-                        .on_hover_text(tr(
-                            "the rib fills from the open line to the selected body's walls, \
-                             this thick about the sketch plane",
-                        ));
-                }
-                SketchOp::Sweep { twist, scale, rise } => {
-                    ui.label(tr("Closed loops sweep along the open path"));
-                    ui.label(tr("Rise (climb along the plane normal)"));
-                    ui.add(crate::units::len(rise).speed(0.1));
-                    ui.label(tr("Twist"));
-                    ui.add(egui::DragValue::new(twist).speed(0.5).suffix("°"));
-                    ui.label(tr("End scale"));
-                    ui.add(egui::DragValue::new(scale).speed(0.01).range(0.05..=20.0));
-                    ui.separator();
-                    ui.label(tr(
-                        "Path along model edges (replaces the points and the chain)",
-                    ));
-                    ui.label(tr(
-                        "profile around the path start (marked); sharp corners mitred",
-                    ));
-                    let hints = self.edge_hints.clone();
-                    let mut chosen = None;
-                    if ui
-                        .add_enabled(
-                            hints.tangent.is_some(),
-                            egui::Button::new(tr("Path from selected edge")),
-                        )
-                        .on_hover_text(tr(
-                            "the picked edge and the edges that continue it without a kink",
-                        ))
-                        .on_disabled_hover_text(tr(
-                            "pick an edge in the 3D view first (Select edges)",
-                        ))
-                        .clicked()
-                    {
-                        chosen = hints.tangent.clone();
-                    }
-                    if ui
-                        .add_enabled(
-                            hints.outline.is_some(),
-                            egui::Button::new(tr("Outline from edge")),
-                        )
-                        .on_hover_text(tr("also turns at sharp corners where one edge continues"))
-                        .on_disabled_hover_text(tr(
-                            "pick an edge in the 3D view first (Select edges)",
-                        ))
-                        .clicked()
-                    {
-                        chosen = hints.outline.clone();
-                    }
-                    let why = match &hints.picked {
-                        Some(Err(why)) => why.to_string(),
-                        _ => "Ctrl+click two or more edges that join end to end in the 3D view \
-                              (Select edges)"
-                            .to_string(),
-                    };
-                    if ui
-                        .add_enabled(
-                            matches!(hints.picked, Some(Ok(_))),
-                            egui::Button::new(tf!("Path from picked edges ({})", hints.count)),
-                        )
-                        .on_hover_text(tr("the picked edges in the order they join"))
-                        .on_disabled_hover_text(why)
-                        .clicked()
-                    {
-                        if let Some(Ok(path)) = &hints.picked {
-                            chosen = Some(path.clone());
-                        }
-                    }
-                    if let Some(path) = chosen {
-                        let frame = self.data.plane.frame();
-                        self.data.edge_path = path
-                            .points
-                            .iter()
-                            .map(|p| {
-                                let l = frame.local(*p);
-                                [l.x, l.y, l.z]
-                            })
-                            .collect();
-                        self.data.edge_corners = path.corners;
-                    }
-                    if !self.data.edge_path.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(tf!(
-                                "edge path: {} points, {} corners",
-                                self.data.edge_path.len(),
-                                self.data.edge_corners.len()
-                            ));
-                            if ui.small_button(tr("clear")).clicked() {
-                                self.data.edge_path.clear();
-                                self.data.edge_corners.clear();
-                            }
-                        });
-                    }
-                    ui.separator();
-                    ui.label(tr("3D path (optional, replaces the sketched chain)"));
-                    ui.label(tr(
-                        "profile around the first point; z = along the plane normal",
-                    ));
-                    path3_editor(ui, &mut self.data.path3);
-                }
-                SketchOp::Helix { pitch, turns } => {
-                    ui.label(tr("Pitch"));
-                    ui.add(crate::units::len(pitch).speed(0.05).range(0.01..=1e6));
-                    ui.label(tr("Turns"));
-                    ui.add(egui::DragValue::new(turns).speed(0.05).range(0.05..=500.0));
-                    ui.label(tr("(axis = sketch Y, x = radius)"));
-                }
-                SketchOp::Roof { angle } => {
-                    ui.label(tr("Slope"));
-                    ui.add(
-                        egui::DragValue::new(angle)
-                            .speed(0.5)
-                            .range(1.0..=89.0)
-                            .suffix("°"),
-                    );
-                }
-                SketchOp::Draft { depth, angle } => {
-                    ui.label(tr("Depth"));
-                    ui.add(crate::units::len(depth).speed(0.1));
-                    ui.label(tr("Draft"));
-                    ui.add(
-                        egui::DragValue::new(angle)
-                            .speed(0.2)
-                            .range(-60.0..=60.0)
-                            .suffix("°"),
-                    );
-                }
-                SketchOp::Pipe { radius, wall } => {
-                    ui.label(tr("Radius"));
-                    ui.add(crate::units::len(radius).speed(0.05).range(0.01..=1e6));
-                    ui.label(tr("Wall (0 = solid)"));
-                    ui.add(crate::units::len(wall).speed(0.05).range(0.0..=1e6));
-                }
-                SketchOp::Weldment { section } => {
-                    ui.label(tr("Section"));
-                    section_combo(ui, "sketch-section", section);
-                }
-                SketchOp::Shell { depth, wall, floor } => {
-                    ui.label(tr("Depth"));
-                    ui.add(crate::units::len(depth).speed(0.1));
-                    ui.label(tr("Wall"));
-                    ui.add(crate::units::len(wall).speed(0.05).range(0.01..=1e6));
-                    ui.label(tr("Floor"));
-                    ui.add(crate::units::len(floor).speed(0.05).range(0.0..=1e6));
-                }
-                SketchOp::Loft {
-                    depth,
-                    scale,
-                    twist,
-                } => {
-                    ui.label(tr("Depth"));
-                    ui.add(crate::units::len(depth).speed(0.1));
-                    ui.label(tr("End scale"));
-                    ui.add(egui::DragValue::new(scale).speed(0.01).range(0.01..=20.0));
-                    ui.label(tr("Twist"));
-                    ui.add(egui::DragValue::new(twist).speed(1.0).suffix("°"));
-                }
-                SketchOp::Revolve { axis, angle } => {
-                    ui.label(tr("Axis"));
-                    ui.selectable_value(axis, ProfileAxis::X, "X");
-                    ui.selectable_value(axis, ProfileAxis::Y, "Y");
-                    ui.label(tr("Angle"));
-                    ui.add(
-                        egui::DragValue::new(angle)
-                            .speed(1.0)
-                            .range(1.0..=360.0)
-                            .suffix("°"),
-                    );
-                }
-            }
-            if ui.button(tr("Finish sketch")).clicked() {
-                outcome = Outcome::Finish;
-            }
-            if ui.button(tr("Cancel")).clicked() {
-                outcome = Outcome::Cancel;
-            }
-            // (in either language)
-            let bad = self.status.contains("conflict") || self.status.contains("çeliş");
-            ui.colored_label(
-                if bad {
-                    Color32::from_rgb(230, 90, 80)
-                } else {
-                    Color32::from_gray(170)
-                },
-                &self.status,
-            );
-        });
-
+        ui.spacing_mut().item_spacing.y = 0.0;
+        self.tool_strip(ui);
+        self.shortcuts(ui);
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = resp.rect;
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(34, 37, 43));
+        let pal = crate::ui::palette(ui.ctx());
+        painter.rect_filled(rect, 0.0, pal.canvas);
+        let grid = pal.border.gamma_multiply(0.75);
 
         // navigation
         if resp.dragged_by(PointerButton::Middle) || resp.dragged_by(PointerButton::Secondary) {
@@ -1696,7 +1170,7 @@ impl SketchSession {
                     if x.abs() < step * 1e-6 {
                         Color32::from_rgb(160, 70, 70)
                     } else {
-                        Color32::from_gray(52)
+                        grid
                     },
                 ),
             );
@@ -1719,7 +1193,7 @@ impl SketchSession {
                     if y.abs() < step * 1e-6 {
                         Color32::from_rgb(80, 140, 70)
                     } else {
-                        Color32::from_gray(52)
+                        grid
                     },
                 ),
             );
@@ -1727,11 +1201,8 @@ impl SketchSession {
         }
 
         let cursor_w = resp.hover_pos().map(|p| self.to_world(rect, p));
-        let snapped = cursor_w.map(|w| {
-            self.nearest_point(w, 9.0)
-                .map(|p| self.data.sk.point(p))
-                .unwrap_or(w)
-        });
+        let aim = cursor_w.map(|w| self.aimed(w));
+        let snapped = aim.map(|(w, _)| w);
 
         // input
         let (undo, redo) = ui.input(|i| {
@@ -1753,6 +1224,16 @@ impl SketchSession {
             if let Some(Item::P(p)) = cursor_w.and_then(|w| self.hit(w)) {
                 self.snap();
                 self.dragging = Some(p);
+            } else if cursor_w.is_some_and(|w| self.hit(w).is_none()) {
+                self.boxed = cursor_w;
+            }
+        }
+        if let Some(a) = self.boxed {
+            if resp.drag_stopped() {
+                self.boxed = None;
+                if let Some(b) = cursor_w {
+                    self.pick_box(a, b, shift);
+                }
             }
         }
         if let (Some(p), true) = (self.dragging, resp.dragged_by(PointerButton::Primary)) {
@@ -1768,7 +1249,7 @@ impl SketchSession {
         }
         if resp.clicked_by(PointerButton::Primary) {
             if let Some(w) = cursor_w {
-                self.click(w, shift);
+                self.draw_click(w, shift);
             }
         }
         // a spline ends with a right click or Enter; Escape drops what is drawing
@@ -1779,21 +1260,38 @@ impl SketchSession {
             self.finish_spline();
             self.pending = Pending::None;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.spline_pts.clear();
-            self.pending = Pending::None;
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        if !typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // first what is being drawn, then the tool, then what is picked
+            if !matches!(self.pending, Pending::None) {
+                self.spline_pts.clear();
+                self.pending = Pending::None;
+            } else if self.tool != Tool::Select {
+                self.tool = Tool::Select;
+            } else {
+                self.sel.clear();
+                self.picked_sign = None;
+            }
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !self.sel.is_empty() {
-            self.delete_selection();
+        if !typing && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            if !self.sel.is_empty() {
+                self.delete_selection();
+            } else if let Some(i) = self.picked_sign.take() {
+                if i < self.data.sk.constraints().len() {
+                    self.snap();
+                    self.data.sk.remove_constraint(i);
+                    self.solve();
+                }
+            }
         }
 
-        // entities: green where the constraints hold every point of it, light where it can
-        // still move
+        // entities: in the text's colour where the constraints hold every point of them, in the
+        // accent colour where they can still move
         if self.diag_key != self.diag_key() {
             self.refresh_diagnosis();
         }
-        let held_col = Color32::from_rgb(120, 220, 130);
-        let loose_col = Color32::from_rgb(210, 220, 235);
+        let held_col = pal.text;
+        let loose_col = pal.accent;
         let loose = |p: Pt| self.diag.free_points.contains(&p);
         let sel_col = Color32::from_rgb(255, 160, 40);
         // a sweep path along model edges seen in the plane: the profile goes round its start
@@ -1818,7 +1316,7 @@ impl SketchSession {
         let is_sel = |it: Item| self.sel.contains(&it);
         let sk = &self.data.sk;
         // construction geometry: thin, dashed, muted
-        let cons_col = Color32::from_rgb(150, 162, 180);
+        let cons_col = pal.text_dim;
         let draw = |pts: Vec<Pos2>, cons: bool, sel: bool, held: bool| {
             let col = if sel {
                 sel_col
@@ -1976,7 +1474,7 @@ impl SketchSession {
             let col = if is_sel(Item::P(p)) {
                 sel_col
             } else if loose(p) {
-                Color32::from_rgb(110, 170, 255)
+                loose_col
             } else {
                 held_col
             };
@@ -1986,30 +1484,9 @@ impl SketchSession {
                 col,
             );
         }
-        // dimension labels; references in brackets, in a cooler colour
-        for (i, c) in sk.constraints().iter().enumerate() {
-            if let Some((v, unit, at)) = self.dimension_label(c) {
-                let pos = self.to_screen(rect, at);
-                let (text, col) = if sk.is_reference(i) {
-                    (format!("({v:.3}{unit})"), Color32::from_rgb(150, 190, 235))
-                } else {
-                    (format!("{v:.3}{unit}"), Color32::from_rgb(250, 210, 120))
-                };
-                painter.text(
-                    pos + Vec2::new(6.0, -8.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    text,
-                    egui::FontId::proportional(12.0),
-                    col,
-                );
-            }
-        }
         // preview of the element being drawn
         if let (Some(s), true) = (snapped, !matches!(self.pending, Pending::None)) {
-            let stroke = Stroke::new(
-                1.5_f32,
-                Color32::from_rgb(255, 255, 255).gamma_multiply(0.6),
-            );
+            let stroke = Stroke::new(1.5_f32, pal.text.gamma_multiply(0.6));
             match self.pending {
                 Pending::Line(p) => {
                     painter.line_segment(
@@ -2197,16 +1674,88 @@ impl SketchSession {
                 Pending::None => {}
             }
         }
-        if let Some(w) = cursor_w {
+        // the sign of a line about to be snapped level or upright, and of the origin caught
+        if let (Some((w, l)), true) = (aim, resp.hovered()) {
+            let at = self.to_screen(rect, w);
+            if let Some(l) = l {
+                let icon = match l {
+                    marks::Level::Horizontal => crate::ui::icons::Icon::SkHorizontal,
+                    marks::Level::Vertical => crate::ui::icons::Icon::SkVertical,
+                };
+                let r = Rect::from_center_size(at + Vec2::new(18.0, 18.0), Vec2::splat(15.0));
+                crate::ui::icons::paint(&painter, r, icon, pal.accent);
+            } else if self.tool != Tool::Select && Some(w) != cursor_w {
+                painter.circle_stroke(at, 7.0, Stroke::new(1.5_f32, pal.accent));
+            }
+        }
+        // the box picking curves: whole ones to the right, all it touches (dashed) to the left
+        if let (Some(a), Some(b)) = (self.boxed, cursor_w) {
+            let r = Rect::from_two_pos(self.to_screen(rect, a), self.to_screen(rect, b));
+            painter.rect_filled(r, 0.0, pal.accent_soft);
+            let line = Stroke::new(1.0_f32, pal.accent);
+            if b[0] < a[0] {
+                let c = [
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ];
+                painter.extend(egui::Shape::dashed_line(&c, line, 5.0, 4.0));
+            } else {
+                painter.rect_stroke(r, 0.0, line, egui::StrokeKind::Inside);
+            }
+        }
+        self.draw_marks(ui, &painter, rect);
+        self.status_card(&painter, rect, cursor_w);
+        std::mem::replace(&mut self.asked, Outcome::Continue)
+    }
+
+    /// How far the sketch is held, and where the pointer is, in the canvas's lower corners.
+    fn status_card(&self, painter: &egui::Painter, rect: Rect, cursor: Option<[f64; 2]>) {
+        let pal = crate::ui::palette(painter.ctx());
+        if !self.status.is_empty() && self.data.sk.num_points() > 0 {
+            // (in either language)
+            let bad = self.status.contains("conflict") || self.status.contains("çeliş");
+            let held = self.diag.dof == 0 && self.diag.redundant.is_empty();
+            let dot = if bad {
+                pal.danger
+            } else if held {
+                Color32::from_rgb(72, 187, 120)
+            } else {
+                pal.accent
+            };
+            let galley = painter.layout(
+                self.status.clone(),
+                egui::FontId::proportional(12.5),
+                if bad { pal.danger } else { pal.text },
+                rect.width() * 0.6,
+            );
+            let size = galley.size() + Vec2::new(32.0, 12.0);
+            let r = Rect::from_min_size(rect.left_bottom() + Vec2::new(12.0, -12.0 - size.y), size);
+            painter.rect(
+                r,
+                7.0,
+                pal.panel,
+                Stroke::new(1.0_f32, pal.border),
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(r.left_center() + Vec2::new(13.0, 0.0), 4.0, dot);
+            painter.galley(r.min + Vec2::new(24.0, 6.0), galley, pal.text);
+        }
+        if let Some(w) = cursor {
             painter.text(
-                rect.left_bottom() + Vec2::new(8.0, -8.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("x {:.3}   y {:.3}", w[0], w[1]),
-                egui::FontId::monospace(11.0),
-                Color32::from_gray(140),
+                rect.right_bottom() + Vec2::new(-12.0, -12.0),
+                egui::Align2::RIGHT_BOTTOM,
+                format!(
+                    "X {}   Y {}",
+                    crate::units::place(w[0]),
+                    crate::units::place(w[1])
+                ),
+                egui::FontId::monospace(11.5),
+                pal.text_dim,
             );
         }
-        outcome
     }
 
     fn click(&mut self, w: [f64; 2], multi: bool) {
@@ -2247,11 +1796,13 @@ impl SketchSession {
                 Pending::Rect(a) => {
                     if (a[0] - w[0]).abs() > 1e-9 && (a[1] - w[1]).abs() > 1e-9 {
                         self.snap();
+                        // (a corner clicked on a point of the sketch is that point)
+                        let (first, last) = (self.point_or_new(a), self.point_or_new(w));
                         let sk = &mut self.data.sk;
                         let p = [
-                            sk.add_point(a[0], a[1]),
+                            first,
                             sk.add_point(w[0], a[1]),
-                            sk.add_point(w[0], w[1]),
+                            last,
                             sk.add_point(a[0], w[1]),
                         ];
                         for i in 0..4 {
@@ -2991,35 +2542,7 @@ impl SketchSession {
     }
 
     /// Side panel: constraint list with editable dimensions.
-    pub fn constraints_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Sketch"));
-        ui.separator();
-        egui::ComboBox::from_label(tr("Plane"))
-            .selected_text(tr(self.data.plane.label()))
-            .show_ui(ui, |ui| {
-                for p in crate::sketch::SketchPlane::ALL {
-                    ui.selectable_value(&mut self.data.plane, p, tr(p.label()));
-                }
-            });
-        ui.label(tf!(
-            "{} points · {} lines · {} circles · {} arcs",
-            self.data.sk.num_points(),
-            self.data.sk.num_lines(),
-            self.data.sk.num_circles(),
-            self.data.sk.num_arcs()
-        ));
-        let (profiles, open) = crate::sketch::profiles(&self.data.sk);
-        ui.label(tf!(
-            "{} closed region(s){}",
-            profiles.len(),
-            if open > 0 {
-                tf!(" · {} open chain(s)", open)
-            } else {
-                String::new()
-            }
-        ));
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(tr("Constraints")).strong());
+    fn constraints_ui(&mut self, ui: &mut egui::Ui) {
         let mut remove = None;
         let mut changed = false;
         let pre = self.data.sk.clone();

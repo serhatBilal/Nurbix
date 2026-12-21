@@ -11,8 +11,23 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Mouse: the view turned and moved as in SolidWorks, Fusion, Onshape, Blender or Rhino
   (Settings ▸ Mouse).
 - Mates have their own section in Properties, apart from the measurements.
+- Sketching: dimensions stand on the drawing with their lines and arrows and are typed there
+  (at once when made, by a double click later); constraints show as signs that can be picked
+  and deleted; lines near level or upright snap and stay so, points land on the origin; a
+  dragged box selects; keys for the tools (L, R, C, A, S, T, D…).
+- Several bodies can be selected (Ctrl+click in the model tree) to hide, isolate or delete
+  them together; the tree has a filter by name.
 
 ### Changed
+- A new interface. The ribbon names every button and says what it needs; while sketching it
+  holds the sketch's tools. A tool opens as a tab of the side panel instead of a window over
+  the model, and the drawing's sheet takes the model's place. The menus have an Assembly and
+  an Analysis menu, and the exports a menu of their own.
+- Mates are made in one panel: click a face of each body and choose among the mates the two
+  allow, instead of setting an anchor first.
+- The model tree shows each feature with its icon, folds away bodies used up by a boolean,
+  and holds the history's commands (roll back, move earlier, remove) on a right click.
+- A selected body keeps its own colour, tinted, with bright edges, instead of turning orange.
 - Editing is far quicker on parts with a long history: the solids of the steps are kept, so a
   change computes only what follows it (the last of 40 holes: 2.3 s before, 0.12 s now).
 - Volume, area, centre of mass and inertia come from the surfaces themselves, not from the
@@ -24,6 +39,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   ends; the solver's report is translated.
 
 ### Fixed
+- Drawings: datum signs and dimension values keep clear of each other and of a section's
+  cutting line.
 - A failure inside the kernel while a body was built was tried again for ever, or closed the
   program; the body now says that it could not be built.
 - Saving writes a new file and puts it in place of the old one, so a crash or a power cut

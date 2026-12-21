@@ -1258,9 +1258,7 @@ impl NurbixApp {
         let mut find_buckling = false;
         let mut show_mode = None;
         let st = &mut self.fea;
-        crate::ui::task_window(ctx, "FEA")
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::task_window("FEA")
             .show(ctx, |ui| {
                 ui.label(match &body_name {
                     Some(n) => tf!("Body: {}", n),
@@ -1330,7 +1328,7 @@ impl NurbixApp {
                 let here = selected_face.filter(|(id, _)| bonded || Some(*id) == st.body);
                 let face_here = here.map(|f| f.1);
                 let body_here = here.map_or(0, |f| f.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(face_here.is_some(), egui::Button::new(tr("Fix")))
                         .clicked()
@@ -1355,7 +1353,7 @@ impl NurbixApp {
                         ui.add(egui::DragValue::new(&mut st.force[k]).speed(10.0));
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(face_here.is_some(), egui::Button::new(tr("Pressure (MPa)")))
                         .clicked()
@@ -1370,7 +1368,7 @@ impl NurbixApp {
                 });
                 let mut remove = None;
                 for (i, bc) in st.bcs.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if Some(bc.body) != st.body {
                             if let Some(name) = names.iter().find(|n| n.0 == bc.body) {
                                 ui.weak(&name.1);
@@ -1392,7 +1390,7 @@ impl NurbixApp {
                     st.bcs.remove(i);
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     solve_now = ui
                         .add_enabled(!busy && st.body.is_some(), egui::Button::new(tr("Solve")))
                         .clicked();
@@ -1410,7 +1408,7 @@ impl NurbixApp {
                     tr("Natural frequencies of the part held at its fixed faces (loads play no \
                      part; with none fixed, a free part: its six rigid-body modes are left out)."),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Modes"));
                     ui.add(egui::DragValue::new(&mut st.mode_count).range(1..=30));
                     find_modes = ui
@@ -1500,7 +1498,7 @@ impl NurbixApp {
                     ui.add(egui::DragValue::new(&mut st.made).speed(0.5));
                     ui.end_row();
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(face_here.is_some(), egui::Button::new(tr("Temperature (°C)")))
                         .clicked()
@@ -1517,7 +1515,7 @@ impl NurbixApp {
                     }
                     ui.add(egui::DragValue::new(&mut st.heat).speed(0.5));
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(face_here.is_some(), egui::Button::new(tr("Convection")))
                         .clicked()
@@ -1539,7 +1537,7 @@ impl NurbixApp {
                 let mut remove = None;
                 let flows = st.thermal.as_ref().filter(|r| r.bcs == st.heat_bcs);
                 for (i, (face, kind)) in st.heat_bcs.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let what = match kind {
                             HeatKind::Temperature(t) => tf!("face {}: {} °C", face, t),
                             HeatKind::Heat(q) => tf!("face {}: {} W in", face, q),
@@ -1571,7 +1569,7 @@ impl NurbixApp {
                     .add_enabled(!busy && st.body.is_some(), egui::Button::new(tr("Solve heat")))
                     .clicked();
                 if busy {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.spinner();
                         ui.label(tr("meshing and solving…"));
                     });

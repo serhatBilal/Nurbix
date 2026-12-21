@@ -204,111 +204,107 @@ impl NurbixApp {
         let mut simulate = false;
         let (p, op, prev) = (&mut self.cam.params, &mut self.cam.op, &mut self.cam.prev);
         let (walls, floors) = (&mut self.cam.walls, &mut self.cam.floors);
-        crate::ui::task_window(ctx, tr("2.5D milling"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.weak(tr(
-                    "Flat end mill from above (+Z), all visible bodies, stock = outline + margin.",
-                ));
-                ui.horizontal(|ui| {
-                    ui.radio_value(op, CamOp::Rough, tr("Roughing"));
-                    ui.radio_value(op, CamOp::Rest, tr("Rest roughing"));
-                    ui.radio_value(op, CamOp::Finish, tr("Finishing"));
-                });
-                if *op == CamOp::Finish {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(walls, tr("Walls"));
-                        ui.checkbox(floors, tr("Floors"));
-                    })
-                    .response
-                    .on_hover_text(tr(
-                        "No allowance: the walls a tool radius off at every stepdown and at \
+        crate::ui::task_window(tr("2.5D milling")).show(ctx, |ui| {
+            ui.weak(tr(
+                "Flat end mill from above (+Z), all visible bodies, stock = outline + margin.",
+            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(op, CamOp::Rough, tr("Roughing"));
+                ui.radio_value(op, CamOp::Rest, tr("Rest roughing"));
+                ui.radio_value(op, CamOp::Finish, tr("Finishing"));
+            });
+            if *op == CamOp::Finish {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(walls, tr("Walls"));
+                    ui.checkbox(floors, tr("Floors"));
+                })
+                .response
+                .on_hover_text(tr(
+                    "No allowance: the walls a tool radius off at every stepdown and at \
                          every floor's height, the floors pocketed at their heights.",
+                ));
+            }
+            let rest = *op == CamOp::Rest;
+            egui::Grid::new("cam").num_columns(2).show(ui, |ui| {
+                let row = |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, max: f64| {
+                    ui.label(tr(label));
+                    ui.add(egui::DragValue::new(v).speed(speed).range(0.0..=max));
+                    ui.end_row();
+                };
+                row(ui, "Tool diameter (mm)", &mut p.tool_diameter, 0.1, 100.0);
+                let mut pct = p.stepover * 100.0;
+                row(ui, "Stepover (% of D)", &mut pct, 1.0, 100.0);
+                p.stepover = (pct / 100.0).clamp(0.01, 1.0);
+                row(ui, "Stepdown (mm)", &mut p.stepdown, 0.1, 100.0);
+                row(ui, "Allowance (mm)", &mut p.allowance, 0.01, 10.0);
+                row(ui, "Stock margin (mm)", &mut p.stock_margin, 0.1, 100.0);
+                row(ui, "Clearance (mm)", &mut p.clearance, 0.5, 200.0);
+                row(ui, "Feed (mm/min)", &mut p.feed, 10.0, 1e5);
+                row(ui, "Plunge feed (mm/min)", &mut p.plunge_feed, 10.0, 1e5);
+                row(ui, "Spindle (rpm)", &mut p.spindle, 100.0, 1e5);
+                row(
+                    ui,
+                    "Ramp angle (°, 0 = plunge)",
+                    &mut p.ramp_angle,
+                    0.1,
+                    45.0,
+                );
+            });
+            if *op == CamOp::Rough {
+                ui.checkbox(&mut p.adaptive, tr("Adaptive clearing"))
+                    .on_hover_text(tr(
+                        "the load held at the stepover all the way (no full-width cuts into \
+                             corners): the tool turns to keep the area it cuts per step the same, \
+                             links through what it has cut, enters closed pockets on a helix",
                     ));
-                }
-                let rest = *op == CamOp::Rest;
-                egui::Grid::new("cam").num_columns(2).show(ui, |ui| {
+            }
+            if rest {
+                ui.weak(tr(
+                    "Corners and slots the larger tool could not reach, and the steps its \
+                         stepdown left on slopes. The last roughing's tool is filled in.",
+                ));
+                egui::Grid::new("cam_rest").num_columns(2).show(ui, |ui| {
                     let row =
                         |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, max: f64| {
                             ui.label(tr(label));
                             ui.add(egui::DragValue::new(v).speed(speed).range(0.0..=max));
                             ui.end_row();
                         };
-                    row(ui, "Tool diameter (mm)", &mut p.tool_diameter, 0.1, 100.0);
-                    let mut pct = p.stepover * 100.0;
-                    row(ui, "Stepover (% of D)", &mut pct, 1.0, 100.0);
-                    p.stepover = (pct / 100.0).clamp(0.01, 1.0);
-                    row(ui, "Stepdown (mm)", &mut p.stepdown, 0.1, 100.0);
-                    row(ui, "Allowance (mm)", &mut p.allowance, 0.01, 10.0);
-                    row(ui, "Stock margin (mm)", &mut p.stock_margin, 0.1, 100.0);
-                    row(ui, "Clearance (mm)", &mut p.clearance, 0.5, 200.0);
-                    row(ui, "Feed (mm/min)", &mut p.feed, 10.0, 1e5);
-                    row(ui, "Plunge feed (mm/min)", &mut p.plunge_feed, 10.0, 1e5);
-                    row(ui, "Spindle (rpm)", &mut p.spindle, 100.0, 1e5);
                     row(
                         ui,
-                        "Ramp angle (°, 0 = plunge)",
-                        &mut p.ramp_angle,
+                        "Previous tool diameter (mm)",
+                        &mut prev.tool_diameter,
                         0.1,
-                        45.0,
+                        100.0,
+                    );
+                    row(ui, "Previous stepdown (mm)", &mut prev.stepdown, 0.1, 100.0);
+                    row(
+                        ui,
+                        "Previous allowance (mm)",
+                        &mut prev.allowance,
+                        0.01,
+                        10.0,
                     );
                 });
-                if *op == CamOp::Rough {
-                    ui.checkbox(&mut p.adaptive, tr("Adaptive clearing"))
-                        .on_hover_text(tr(
-                            "the load held at the stepover all the way (no full-width cuts into \
-                             corners): the tool turns to keep the area it cuts per step the same, \
-                             links through what it has cut, enters closed pockets on a helix",
-                        ));
-                }
-                if rest {
-                    ui.weak(tr(
-                        "Corners and slots the larger tool could not reach, and the steps its \
-                         stepdown left on slopes. The last roughing's tool is filled in.",
-                    ));
-                    egui::Grid::new("cam_rest").num_columns(2).show(ui, |ui| {
-                        let row =
-                            |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, max: f64| {
-                                ui.label(tr(label));
-                                ui.add(egui::DragValue::new(v).speed(speed).range(0.0..=max));
-                                ui.end_row();
-                            };
-                        row(
-                            ui,
-                            "Previous tool diameter (mm)",
-                            &mut prev.tool_diameter,
-                            0.1,
-                            100.0,
-                        );
-                        row(ui, "Previous stepdown (mm)", &mut prev.stepdown, 0.1, 100.0);
-                        row(
-                            ui,
-                            "Previous allowance (mm)",
-                            &mut prev.allowance,
-                            0.01,
-                            10.0,
-                        );
-                    });
-                }
-                post_ui(ui, &mut self.cam.post);
-                ui.horizontal(|ui| {
-                    generate = ui.button(tr("Generate")).clicked();
-                    save = ui
-                        .add_enabled(
-                            self.cam.paths.is_some(),
-                            egui::Button::new(tr("Save G-code…")),
-                        )
-                        .clicked();
-                    simulate = ui
-                        .add_enabled(
-                            self.cam.paths.is_some(),
-                            egui::Button::new(tr("Simulate stock…")),
-                        )
-                        .clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+            }
+            post_ui(ui, &mut self.cam.post);
+            ui.horizontal_wrapped(|ui| {
+                generate = ui.button(tr("Generate")).clicked();
+                save = ui
+                    .add_enabled(
+                        self.cam.paths.is_some(),
+                        egui::Button::new(tr("Save G-code…")),
+                    )
+                    .clicked();
+                simulate = ui
+                    .add_enabled(
+                        self.cam.paths.is_some(),
+                        egui::Button::new(tr("Simulate stock…")),
+                    )
+                    .clicked();
+                close = ui.button(tr("Close")).clicked();
             });
+        });
         p.tool_diameter = p.tool_diameter.max(0.01);
         p.stepdown = p.stepdown.max(0.01);
         prev.tool_diameter = prev.tool_diameter.max(0.01);
@@ -526,71 +522,67 @@ impl NurbixApp {
             &mut self.cam.post,
             &self.cam.drill_holes,
         );
-        crate::ui::task_window(ctx, tr("Drilling"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.weak(tr(
-                    "Round vertical holes open from above in the visible bodies, one drill per \
+        crate::ui::task_window(tr("Drilling")).show(ctx, |ui| {
+            ui.weak(tr(
+                "Round vertical holes open from above in the visible bodies, one drill per \
                      size; counterbores and countersinks are left for milling.",
-                ));
-                match found {
-                    Some((holes, _)) => {
-                        for g in groups(holes, p) {
-                            let through = g.holes.iter().filter(|h| h.through).count();
-                            ui.label(tf!(
-                                "T{}: drill D{:.3}, {} holes ({} through)",
-                                g.tool,
-                                g.diameter,
-                                g.holes.len(),
-                                through
-                            ));
-                        }
-                    }
-                    None => {
-                        ui.label(tr("No holes found yet."));
+            ));
+            match found {
+                Some((holes, _)) => {
+                    for g in groups(holes, p) {
+                        let through = g.holes.iter().filter(|h| h.through).count();
+                        ui.label(tf!(
+                            "T{}: drill D{:.3}, {} holes ({} through)",
+                            g.tool,
+                            g.diameter,
+                            g.holes.len(),
+                            through
+                        ));
                     }
                 }
-                ui.horizontal(|ui| {
-                    ui.label(tr("Cycle"));
-                    ui.radio_value(&mut p.cycle, CycleKind::Drill, tr("G81 drill"));
-                    ui.radio_value(&mut p.cycle, CycleKind::Dwell, tr("G82 dwell"));
-                    ui.radio_value(&mut p.cycle, CycleKind::Peck, tr("G83 peck"));
-                });
-                egui::Grid::new("drill").num_columns(2).show(ui, |ui| {
-                    let row =
-                        |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, max: f64| {
-                            ui.label(tr(label));
-                            ui.add(egui::DragValue::new(v).speed(speed).range(0.0..=max));
-                            ui.end_row();
-                        };
-                    match p.cycle {
-                        CycleKind::Dwell => row(ui, "Dwell (s)", &mut p.dwell, 0.05, 60.0),
-                        CycleKind::Peck => row(ui, "Peck depth (mm)", &mut p.peck, 0.1, 50.0),
-                        CycleKind::Drill => {}
-                    }
-                    row(ui, "Retract above the hole (mm)", &mut p.retract, 0.1, 50.0);
-                    row(ui, "Clearance (mm)", &mut p.clearance, 0.5, 200.0);
-                    row(ui, "Breakthrough (mm)", &mut p.breakthrough, 0.1, 20.0);
-                    row(ui, "Point angle (°)", &mut p.point_angle, 1.0, 180.0);
-                    row(ui, "Feed (mm/min)", &mut p.feed, 10.0, 1e5);
-                    row(ui, "Spindle (rpm)", &mut p.spindle, 100.0, 1e5);
-                    ui.label(tr("First tool number"));
-                    ui.add(egui::DragValue::new(&mut p.first_tool).range(1..=999));
-                    ui.end_row();
-                });
-                post_ui(ui, post);
-                ui.horizontal(|ui| {
-                    find = ui.button(tr("Find holes")).clicked();
-                    save = ui
-                        .add_enabled(found.is_some(), egui::Button::new(tr("Save G-code…")))
-                        .clicked();
-                    simulate = ui
-                        .add_enabled(found.is_some(), egui::Button::new(tr("Simulate stock…")))
-                        .clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+                None => {
+                    ui.label(tr("No holes found yet."));
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Cycle"));
+                ui.radio_value(&mut p.cycle, CycleKind::Drill, tr("G81 drill"));
+                ui.radio_value(&mut p.cycle, CycleKind::Dwell, tr("G82 dwell"));
+                ui.radio_value(&mut p.cycle, CycleKind::Peck, tr("G83 peck"));
             });
+            egui::Grid::new("drill").num_columns(2).show(ui, |ui| {
+                let row = |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, max: f64| {
+                    ui.label(tr(label));
+                    ui.add(egui::DragValue::new(v).speed(speed).range(0.0..=max));
+                    ui.end_row();
+                };
+                match p.cycle {
+                    CycleKind::Dwell => row(ui, "Dwell (s)", &mut p.dwell, 0.05, 60.0),
+                    CycleKind::Peck => row(ui, "Peck depth (mm)", &mut p.peck, 0.1, 50.0),
+                    CycleKind::Drill => {}
+                }
+                row(ui, "Retract above the hole (mm)", &mut p.retract, 0.1, 50.0);
+                row(ui, "Clearance (mm)", &mut p.clearance, 0.5, 200.0);
+                row(ui, "Breakthrough (mm)", &mut p.breakthrough, 0.1, 20.0);
+                row(ui, "Point angle (°)", &mut p.point_angle, 1.0, 180.0);
+                row(ui, "Feed (mm/min)", &mut p.feed, 10.0, 1e5);
+                row(ui, "Spindle (rpm)", &mut p.spindle, 100.0, 1e5);
+                ui.label(tr("First tool number"));
+                ui.add(egui::DragValue::new(&mut p.first_tool).range(1..=999));
+                ui.end_row();
+            });
+            post_ui(ui, post);
+            ui.horizontal_wrapped(|ui| {
+                find = ui.button(tr("Find holes")).clicked();
+                save = ui
+                    .add_enabled(found.is_some(), egui::Button::new(tr("Save G-code…")))
+                    .clicked();
+                simulate = ui
+                    .add_enabled(found.is_some(), egui::Button::new(tr("Simulate stock…")))
+                    .clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         p.peck = p.peck.max(0.01);
         p.point_angle = p.point_angle.clamp(30.0, 180.0);
         if find {
@@ -617,14 +609,12 @@ impl NurbixApp {
         let has = self.cam.finish_paths.is_some();
         let (p, post) = (&mut self.cam.finish, &mut self.cam.post);
         let (rest, prev) = (&mut self.cam.finish_rest, &mut self.cam.finish_prev);
-        crate::ui::task_window(ctx, tr("3-axis finishing"))
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::task_window(tr("3-axis finishing"))
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "Tool from above (+Z) over all visible bodies; tip positions in the G-code.",
                 ));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Tool"));
                     ui.radio_value(&mut p.cutter, Cutter::Ball, tr("Ball"));
                     ui.radio_value(&mut p.cutter, Cutter::Flat, tr("Flat"));
@@ -638,7 +628,7 @@ impl NurbixApp {
                         );
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Strategy"));
                     ui.radio_value(&mut p.strategy, Strategy::RasterX, tr("Raster X"));
                     ui.radio_value(&mut p.strategy, Strategy::RasterY, tr("Raster Y"));
@@ -667,7 +657,7 @@ impl NurbixApp {
                          (concave corners and tight fillets). The last finishing's tool is filled in.",
                     ));
                 if *rest {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Previous tool"));
                         ui.radio_value(&mut prev.0, Cutter::Ball, tr("Ball"));
                         ui.radio_value(&mut prev.0, Cutter::Flat, tr("Flat"));
@@ -681,7 +671,7 @@ impl NurbixApp {
                     });
                 }
                 post_ui(ui, post);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     generate = ui.button(tr("Generate")).clicked();
                     save = ui
                         .add_enabled(has, egui::Button::new(tr("Save G-code…")))
@@ -869,9 +859,7 @@ impl NurbixApp {
             return;
         }
         let (mut rerun, mut add, mut close) = (false, false, false);
-        crate::ui::task_window(ctx, tr("Stock simulation"))
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::task_window(tr("Stock simulation"))
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "A block round the visible bodies (the roughing's stock margin past them) cut by the paths made so far.",
@@ -919,7 +907,7 @@ impl NurbixApp {
                         ui.end_row();
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     rerun = ui.button(tr("Run again")).clicked();
                     add = ui
                         .add_enabled(self.cam.sim.is_some(), egui::Button::new(tr("Add the stock as a body")))
@@ -979,7 +967,7 @@ pub(super) fn post_ui(ui: &mut egui::Ui, post: &mut Post) {
             });
             ui.checkbox(&mut post.coolant, tr("Coolant (M8)"));
             ui.checkbox(&mut post.line_numbers, tr("Line numbers (N10, N20...)"));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut arcs = post.arc_tolerance > 0.0;
                 if ui
                     .checkbox(&mut arcs, tr("Arcs (G2/G3)"))

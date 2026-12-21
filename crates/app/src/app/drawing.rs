@@ -595,15 +595,9 @@ impl NurbixApp {
             dim_style,
             symbols,
         } = &mut self.settings.drawing;
-        crate::ui::task_window(ctx, tr("Drawing"))
+        crate::ui::task_window(tr("Drawing"))
             .open(&mut open)
-            .resizable(true)
-            .default_size([1040.0, 640.0])
             .show(ctx, |ui| {
-              ui.horizontal_top(|ui| {
-               ui.vertical(|ui| {
-                ui.set_width(300.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(tr(
                     "Tolerances written on the drawing of a single part (mm):",
                 ));
@@ -664,12 +658,12 @@ impl NurbixApp {
                     });
                 }
                 if let Some(s) = section {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.radio_value(&mut s.horizontal, false, tr("vertical cut"));
                         ui.radio_value(&mut s.horizontal, true, tr("horizontal cut"));
                         ui.checkbox(&mut s.flip, tr("other side"));
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let mut middle = s.at.is_none();
                         ui.checkbox(&mut middle, tr("through the middle"));
                         if middle {
@@ -701,7 +695,7 @@ impl NurbixApp {
                         s.bend = bent.then_some([0.0, 30.0]);
                     }
                     if let (Some(bd), None) = (s.bend.as_mut(), s.step) {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(tr("bends at"));
                             ui.label(if s.horizontal { "X" } else { "Z" });
                             ui.add(egui::DragValue::new(&mut bd[0]).speed(0.5).max_decimals(3));
@@ -710,7 +704,7 @@ impl NurbixApp {
                         });
                     }
                     if let Some(st) = s.step.as_mut() {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(tr("steps at"));
                             ui.label(if s.horizontal { "X" } else { "Z" });
                             ui.add(egui::DragValue::new(&mut st[0]).speed(0.5).max_decimals(3));
@@ -779,7 +773,7 @@ impl NurbixApp {
                     *auxiliary = on.then(|| face_dir.unwrap_or([0.0, std::f64::consts::FRAC_1_SQRT_2, -std::f64::consts::FRAC_1_SQRT_2]));
                 }
                 if let Some(d) = auxiliary {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Looking along"));
                         for v in d.iter_mut() {
                             ui.add(egui::DragValue::new(v).speed(0.01).range(-1.0..=1.0).max_decimals(4));
@@ -805,7 +799,7 @@ impl NurbixApp {
                     *broken = on.then(Broken::default);
                 }
                 if let Some(b) = broken {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Taken out from (% of length)"));
                         for v in [&mut b.from, &mut b.to] {
                             let mut pct = *v * 100.0;
@@ -815,7 +809,7 @@ impl NurbixApp {
                     });
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Locating dimensions"));
                     for (label, st) in [
                         ("baseline", DimStyle::Baseline),
@@ -830,7 +824,7 @@ impl NurbixApp {
                 ui.label(tr("Symbols"));
                 let mut gone = None;
                 for (k, sym) in symbols.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         egui::ComboBox::from_id_salt(("sym-view", k))
                             .selected_text(tr(&sym.view))
                             .width(60.0)
@@ -848,7 +842,7 @@ impl NurbixApp {
                             gone = Some(k);
                         }
                     });
-                    ui.horizontal(|ui| match &mut sym.kind {
+                    ui.horizontal_wrapped(|ui| match &mut sym.kind {
                         SymbolKind::Roughness { ra, removal } => {
                             ui.label("Ra");
                             ui.add(egui::DragValue::new(ra).speed(0.05).range(0.006..=100.0).suffix(" µm"));
@@ -894,7 +888,7 @@ impl NurbixApp {
                 if let Some(k) = gone {
                     symbols.remove(k);
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("+ Roughness")).clicked() {
                         symbols.push(Symbol {
                             view: "Front".into(),
@@ -936,7 +930,7 @@ impl NurbixApp {
                     "In the sheet: drag a view to move it, drag a dimension to move its line, click a dimension or callout to pick it.",
                 ));
                 if let Some((v, key)) = preview.picked.clone() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{} · {}", tr(&v), key.split('#').next().unwrap_or("")));
                         if ui.button(tr("Hide")).clicked() {
                             edits.retain(|e| !(e.view == v && e.key == key));
@@ -954,7 +948,7 @@ impl NurbixApp {
                     });
                 }
                 let hidden = edits.iter().filter(|e| e.hidden).count();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(!edits.is_empty(), egui::Button::new(tr("All dimensions back")))
                         .on_hover_text(tf!("{} hidden", hidden))
@@ -970,7 +964,7 @@ impl NurbixApp {
                     }
                 });
                 ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("Defaults")).clicked() {
                         *t = Tolerances::default();
                     }
@@ -978,11 +972,6 @@ impl NurbixApp {
                         export = true;
                     }
                 });
-                });
-               });
-               ui.separator();
-               preview.show(ui, offsets, edits);
-              });
             });
         self.drawing_preview = preview;
         if self.settings.drawing != before {
@@ -992,6 +981,22 @@ impl NurbixApp {
             self.export_drawing();
         }
         self.drawing_open = open && !export;
+    }
+
+    /// The sheet in the viewport's place while the Drawing tool is open.
+    pub(super) fn drawing_sheet_ui(&mut self, ui: &mut egui::Ui) {
+        let before = self.settings.drawing.clone();
+        let mut preview = std::mem::take(&mut self.drawing_preview);
+        egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
+            let setup = &mut self.settings.drawing;
+            ui.centered_and_justified(|ui| {
+                preview.show(ui, &mut setup.offsets, &mut setup.edits);
+            });
+        });
+        self.drawing_preview = preview;
+        if self.settings.drawing != before {
+            self.dirty = true;
+        }
     }
 
     /// Bring the Drawing window's sheet up to date: the views when the model or the views
@@ -1082,6 +1087,7 @@ mod tests {
             visible: true,
             rev: 0,
             tail: Default::default(),
+            used: false,
         }];
         let mut cache = BuiltCache::default();
         refresh_cache(&bodies, &mut cache);

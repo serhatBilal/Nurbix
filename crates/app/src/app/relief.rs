@@ -86,85 +86,82 @@ impl NurbixApp {
         }
         let (mut pick, mut create, mut close) = (false, false, false);
         let st = &mut *self.relief;
-        crate::ui::task_window(ctx, tr("Relief from image"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.weak(tr(
-                    "A grey picture (PNG, JPEG) or a table of numbers made a solid: its heights \
+        crate::ui::task_window(tr("Relief from image")).show(ctx, |ui| {
+            ui.weak(tr(
+                "A grey picture (PNG, JPEG) or a table of numbers made a solid: its heights \
                      on a flat base. A lithophane is turned over in tone: dark thick, light thin.",
-                ));
-                ui.horizontal(|ui| {
-                    pick = ui.button(tr("Open picture or table…")).clicked();
-                    if let Some(m) = &st.map {
-                        ui.label(format!("{} ({} × {})", st.name, m.w, m.h));
-                    }
-                });
-                let p = &mut st.params;
-                egui::Grid::new("relief").num_columns(2).show(ui, |ui| {
-                    ui.label(tr("Width"));
-                    ui.add(
-                        egui::DragValue::new(&mut p.width)
-                            .speed(0.5)
-                            .range(1.0..=10_000.0)
-                            .suffix(" mm"),
-                    );
-                    ui.end_row();
-                    ui.label(tr("Base"));
-                    ui.add(
-                        egui::DragValue::new(&mut p.base)
-                            .speed(0.05)
-                            .range(0.0..=1000.0)
-                            .suffix(" mm"),
-                    )
-                    .on_hover_text(tr("the thickness under the lowest point"));
-                    ui.end_row();
-                    ui.label(tr("Relief height"));
-                    ui.add(
-                        egui::DragValue::new(&mut p.height)
-                            .speed(0.05)
-                            .range(0.0..=1000.0)
-                            .suffix(" mm"),
-                    )
-                    .on_hover_text(tr(
-                        "how much higher the highest point stands than the lowest",
-                    ));
-                    ui.end_row();
-                    ui.label(tr("Samples"));
-                    ui.add(
-                        egui::DragValue::new(&mut st.samples)
-                            .speed(5)
-                            .range(8..=2000),
-                    )
-                    .on_hover_text(tr(
-                        "the most along the longer side: the picture is averaged down to it",
-                    ));
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut p.invert, tr("Lithophane (dark thick, light thin)"));
-                    ui.end_row();
-                });
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(tr("Lithophane preset"))
-                        .on_hover_text(tr("100 mm wide, 0.8 mm base, 2.4 mm relief, inverted"))
-                        .clicked()
-                    {
-                        st.params = ReliefParams {
-                            width: 100.0,
-                            base: 0.8,
-                            height: 2.4,
-                            invert: true,
-                        };
-                    }
-                });
-                ui.horizontal(|ui| {
-                    create = ui
-                        .add_enabled(st.map.is_some(), egui::Button::new(tr("Create")))
-                        .clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+            ));
+            ui.horizontal_wrapped(|ui| {
+                pick = ui.button(tr("Open picture or table…")).clicked();
+                if let Some(m) = &st.map {
+                    ui.label(format!("{} ({} × {})", st.name, m.w, m.h));
+                }
             });
+            let p = &mut st.params;
+            egui::Grid::new("relief").num_columns(2).show(ui, |ui| {
+                ui.label(tr("Width"));
+                ui.add(
+                    egui::DragValue::new(&mut p.width)
+                        .speed(0.5)
+                        .range(1.0..=10_000.0)
+                        .suffix(" mm"),
+                );
+                ui.end_row();
+                ui.label(tr("Base"));
+                ui.add(
+                    egui::DragValue::new(&mut p.base)
+                        .speed(0.05)
+                        .range(0.0..=1000.0)
+                        .suffix(" mm"),
+                )
+                .on_hover_text(tr("the thickness under the lowest point"));
+                ui.end_row();
+                ui.label(tr("Relief height"));
+                ui.add(
+                    egui::DragValue::new(&mut p.height)
+                        .speed(0.05)
+                        .range(0.0..=1000.0)
+                        .suffix(" mm"),
+                )
+                .on_hover_text(tr(
+                    "how much higher the highest point stands than the lowest",
+                ));
+                ui.end_row();
+                ui.label(tr("Samples"));
+                ui.add(
+                    egui::DragValue::new(&mut st.samples)
+                        .speed(5)
+                        .range(8..=2000),
+                )
+                .on_hover_text(tr(
+                    "the most along the longer side: the picture is averaged down to it",
+                ));
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut p.invert, tr("Lithophane (dark thick, light thin)"));
+                ui.end_row();
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(tr("Lithophane preset"))
+                    .on_hover_text(tr("100 mm wide, 0.8 mm base, 2.4 mm relief, inverted"))
+                    .clicked()
+                {
+                    st.params = ReliefParams {
+                        width: 100.0,
+                        base: 0.8,
+                        height: 2.4,
+                        invert: true,
+                    };
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                create = ui
+                    .add_enabled(st.map.is_some(), egui::Button::new(tr("Create")))
+                    .clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         if pick {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter(

@@ -6,12 +6,12 @@ Kısa, uygulamalı dersler. Her biri birkaç dakika sürer ve sonunda kaydedebil
 Ölçülü ve kısıtlı bir sketch çizip onu katıya çevireceksiniz.
 
 1. **Oluştur ▸ Düzlemde sketch ▸ XY (üst)**.
-2. **Dikdörtgen**'i seçip bir dikdörtgen sürükleyin.
-3. Alt çizgisini seçip **Ölçü**'ye basın: uzunluğu sağdaki listeye eklenir; oraya `80` yazın. Bir yan çizgi için de aynısını `50` ile yapın.
-4. **Daire**'yi seçin: boyun üçte biri kadar içeri tıklayıp bir daire açın. Daha sağa ikinci, daha küçük bir daire çizin.
-5. İlk daireyi seçip **Ölçü**'ye basın: bu onun yarıçapıdır; `8` yazın. İki daireyi seçip **=**'e basın, aynı yarıçapta olsunlar. İki merkezi seçip **H**'ye (yatay) basın.
-6. Delikleri yine **Ölçü** ile yerleştirin: ilk merkez ile sol çizgi kenardan uzaklığı (`30`), ilk merkez ile alt çizgi yüksekliği (`25`), iki merkez aralarındaki uzaklığı (`30`) verir. Sağ panel **Tam kısıtlı** dediğinde sketch'te artık hiçbir şey kıpırdayamaz.
-7. Üstten **Ekstrüzyon**'u seçin, **Derinlik**'i `12` yapın ve **Sketch'i bitir**'e basın.
+2. **Dikdörtgen**'i seçip karşılıklı iki köşeye tıklayın.
+3. **Esc**'e basıp alt çizgisini seçin ve **D**'ye (Ölçü) basın: uzunluğunun belirdiği yere `80` yazıp Enter'layın. Bir yan çizgi için de aynısını `50` ile yapın.
+4. **Daire**'yi seçin: boyun üçte biri kadar içeri, sonra büyüklüğü için bir daha tıklayın. Daha sağa ikinci, daha küçük bir daire çizin.
+5. İlk daireyi seçip **Ölçü**'ye basın: bu onun yarıçapıdır; `8` yazın. İki daireyi seçip şeritteki **Eşit**'e basın, aynı yarıçapta olsunlar. İki merkezi seçip **H**'ye (yatay) basın.
+6. Delikleri yine **Ölçü** ile yerleştirin: ilk merkez ile sol çizgi kenardan uzaklığı (`30`), ilk merkez ile alt çizgi yüksekliği (`25`), iki merkez aralarındaki uzaklığı (`30`) verir. Tuvalin sol altındaki kart **Tam kısıtlı** dediğinde sketch'te artık hiçbir şey kıpırdayamaz.
+7. Sağdaki panelde **Ekstrüzyon** kalsın, **Derinlik**'i `12` yapın ve **Sketch'i bitir**'e basın.
 
 ![Ölçüleri ve kısıtlarıyla sketch](t-sketch)
 
@@ -25,7 +25,7 @@ Radyuslar ve pahlar düzenlenebilir kalır: istediğiniz zaman değiştirebilir 
 1. Kenar seçmek için **E**'ye basın ve plakanın düşey bir kenarına tıklayın.
 2. **Değiştir ▸ Kenara radyus…**, yarıçap `4`, uygulayın. Teğet devam eden kenarlar da onunla yuvarlanır.
 3. Bir üst kenarı seçip **Değiştir ▸ Kenara pah…**'ı seçin, mesafe `1`.
-4. Gövdeyi seçin: **Özellikler ▸ Özellikleri düzenle**'de radyusun yarıçapını değiştirin; model yeniden kurulur. **Geçmiş** bir özelliği kaldırır ya da öne alır.
+4. Gövdeyi seçin: **Özellikler ▸ Özellikleri düzenle**'de radyusun yarıçapını değiştirin; model yeniden kurulur. Model ağacında bir özelliğe sağ tık onu kaldırır ya da öne alır.
 
 ![Radyuslar ve bir pah; ölçüleri Özellikleri düzenle'de](g-part)
 
@@ -34,13 +34,13 @@ Montaj tek projedeki birkaç gövdedir; eşleşmeler birbirinin üstünde nasıl
 
 1. Düz bir taban yapın: **Oluştur ▸ Kutu**, ölçülerini Özellikler'de verin.
 2. İkinci bir kutu ekleyin ve **Yerleşim**'iyle tabanın üstüne alın.
-3. Yüz seçmek için **F2**'ye basın. Tabanın üst yüzüne tıklayıp **Değiştir ▸ Eşleme: yüzü çapa yap**'ı seçin.
-4. İkinci kutunun alt yüzüne tıklayıp **Değiştir ▸ Eşleme: seçili yüzü çapaya koy**'u seçin. Kutu artık tabanın üstünde durur.
-5. Tabanı kaydırın: kutu onu izler. **Eşleme: seçili gövdeyi serbest bırak** onu serbest bırakır.
+3. **Montaj ▸ Eşle…**'yi seçin ve tabanın üst yüzüne tıklayın: duran odur.
+4. İkinci kutunun alt yüzüne tıklayıp **Yüz yüze**'yi seçin. Kutu artık tabanın üstünde durur.
+5. Tabanı kaydırın: kutu onu izler. **Montaj ▸ Eşlemeleri çöz** onu serbest bırakır.
 
 ![Bir eşleşmeyle tabanın üstünde duran kutu](g-assembly)
 
-**Görünüm ▸ Girişim kontrolü** varsa çakışmayı, **Görünüm ▸ Malzeme listesi** parçaları gösterir.
+**Montaj ▸ Girişim kontrolü** varsa çakışmayı, **Montaj ▸ Malzeme listesi** parçaları gösterir.
 
 ## 4. Bir teknik resim
 1. Bir parça açın ya da yapın, sonra **Dosya ▸ Teknik resim dışa aktar (PDF / SVG / DXF)…**.

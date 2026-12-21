@@ -77,7 +77,7 @@ impl NurbixApp {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             for (cmd, icon, name) in actions {
                 let r = icons::button(ui, icon, Some(tr(name)), 26.0, false, true)
-                    .on_hover_text(super::ribbon::tooltip(cmd));
+                    .on_hover_text(super::menus::name_and_keys(cmd).0);
                 if r.clicked() {
                     self.run_cmd(cmd);
                 }

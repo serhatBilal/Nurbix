@@ -104,6 +104,32 @@ pub(super) enum Cmd {
     Settings,
     ToggleTheme,
     ToggleTree,
+    Mate,
+    ReleaseMate,
+    Explode,
+    SheetMetal,
+    SheetFromSketch,
+    MoveFace,
+    DraftFaces,
+    DeleteFace,
+    Boss,
+    Lip,
+    SurfOffset,
+    SurfThicken,
+    SurfExtend,
+    SurfTrim,
+    SurfIntersect,
+    SurfFill,
+    SurfSkin,
+    SurfCoons,
+    SurfGordon,
+    SurfBlend,
+    SurfMatch,
+    ClearCurves,
+    LevelOfDetail,
+    Guide,
+    Shortcuts,
+    Report,
     ToggleProps,
 }
 
@@ -138,23 +164,39 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "File > Import STEP / IGES / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG…",
         "içe aktar dosya",
     ),
-    (Cmd::ExportStep, "File > Export STEP…", "dışa aktar"),
-    (Cmd::ExportIges, "File > Export IGES…", "dışa aktar"),
+    (
+        Cmd::ExportStep,
+        "File > Export > Export STEP…",
+        "dışa aktar",
+    ),
+    (
+        Cmd::ExportIges,
+        "File > Export > Export IGES…",
+        "dışa aktar",
+    ),
     (
         Cmd::ExportStl,
-        "File > Export STL…",
+        "File > Export > Export STL…",
         "dışa aktar mesh 3d baskı",
     ),
-    (Cmd::ExportObj, "File > Export OBJ…", "dışa aktar mesh"),
-    (Cmd::Export3mf, "File > Export 3MF…", "dışa aktar 3d baskı"),
+    (
+        Cmd::ExportObj,
+        "File > Export > Export OBJ…",
+        "dışa aktar mesh",
+    ),
+    (
+        Cmd::Export3mf,
+        "File > Export > Export 3MF…",
+        "dışa aktar 3d baskı",
+    ),
     (
         Cmd::ExportGlb,
-        "File > Export glTF (.glb)…",
+        "File > Export > Export glTF (.glb)…",
         "dışa aktar web",
     ),
     (
         Cmd::ExportPdf3d,
-        "File > Export 3D PDF…",
+        "File > Export > Export 3D PDF…",
         "dışa aktar pdf u3d acrobat 3d",
     ),
     (
@@ -259,7 +301,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Knit,
-        "Modify > Knit surfaces…",
+        "Create > Surface tools > Knit surfaces…",
         "dik ör yüzey katı birleştir kapat",
     ),
     (
@@ -294,7 +336,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Fea,
-        "FEA > Static / modal analysis…",
+        "Analysis > Static / modal analysis…",
         "sonlu eleman gerilme analiz frekans",
     ),
     (Cmd::FitAll, "View > Fit all  F", "sığdır görünüm"),
@@ -316,36 +358,40 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "ölçü tolerans açıklama",
     ),
     (Cmd::PmiList, "View > PMI list", "ölçü tolerans liste"),
-    (Cmd::Bom, "View > Bill of materials", "malzeme listesi bom"),
+    (
+        Cmd::Bom,
+        "Assembly > Bill of materials",
+        "malzeme listesi bom",
+    ),
     (
         Cmd::Interference,
-        "View > Interference check",
+        "Assembly > Interference check",
         "girişim çakışma kontrol",
     ),
-    (Cmd::Zebra, "View > Zebra stripes", "zebra süreklilik"),
+    (Cmd::Zebra, "Analysis > Zebra stripes", "zebra süreklilik"),
     (
         Cmd::AnalysisOff,
-        "View > Surface analysis > Off",
+        "Analysis > Surface analysis > Off",
         "analiz kapat",
     ),
     (
         Cmd::Gaussian,
-        "View > Surface analysis > Gaussian curvature",
+        "Analysis > Surface analysis > Gaussian curvature",
         "eğrilik gauss",
     ),
     (
         Cmd::Mean,
-        "View > Surface analysis > Mean curvature",
+        "Analysis > Surface analysis > Mean curvature",
         "eğrilik ortalama",
     ),
     (
         Cmd::Draft,
-        "View > Surface analysis > Draft",
+        "Analysis > Surface analysis > Draft",
         "kalıp çekme açısı",
     ),
-    (Cmd::Section, "View > Section plane", "kesit düzlem"),
+    (Cmd::Section, "Analysis > Section plane", "kesit düzlem"),
     (Cmd::SelectFaces, "View > Select faces  F2", "yüz seç"),
-    (Cmd::Measure, "View > Measure  M", "ölç mesafe açı"),
+    (Cmd::Measure, "Analysis > Measure  M", "ölç mesafe açı"),
     (Cmd::SelectEdges, "View > Select edges  E", "kenar seç"),
     (Cmd::About, "Help > About Nurbix", "hakkında sürüm"),
     (
@@ -360,7 +406,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Deviation,
-        "View > Deviation from a scan…",
+        "Analysis > Deviation from a scan…",
         "sapma tarama nokta bulutu renk haritası ölçüm",
     ),
     (
@@ -392,7 +438,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Settings,
-        "View > Settings…",
+        "Edit > Settings…",
         "ayarlar tema renk ölçek dil",
     ),
     (
@@ -401,6 +447,120 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "tema açık koyu",
     ),
     (Cmd::ToggleTree, "View > Model tree", "ağaç panel model sol"),
+    (
+        Cmd::Mate,
+        "Assembly > Mate…",
+        "bağla montaj ilişki menteşe kızak eksen yüz joint",
+    ),
+    (
+        Cmd::ReleaseMate,
+        "Assembly > Release mates",
+        "bağ çöz montaj ayır",
+    ),
+    (
+        Cmd::Explode,
+        "Assembly > Exploded view",
+        "patlatılmış görünüm montaj",
+    ),
+    (Cmd::SheetMetal, "Create > Sheet metal", "sac metal büküm"),
+    (
+        Cmd::SheetFromSketch,
+        "Create > Sheet metal from sketch",
+        "sac metal eskiz",
+    ),
+    (
+        Cmd::MoveFace,
+        "Modify > Move face…",
+        "yüz taşı doğrudan düzenle",
+    ),
+    (
+        Cmd::DraftFaces,
+        "Modify > Draft faces…",
+        "yüz eğim çekme açısı kalıp",
+    ),
+    (
+        Cmd::DeleteFace,
+        "Modify > Delete face",
+        "yüz sil delik kapat",
+    ),
+    (Cmd::Boss, "Modify > Boss…", "vida yuvası çıkıntı plastik"),
+    (
+        Cmd::Lip,
+        "Modify > Lip / groove…",
+        "dudak kanal plastik kapak",
+    ),
+    (
+        Cmd::SurfOffset,
+        "Create > Surface tools > Offset surface…",
+        "yüzey öteleme",
+    ),
+    (
+        Cmd::SurfThicken,
+        "Create > Surface tools > Thicken…",
+        "yüzey kalınlaştır",
+    ),
+    (
+        Cmd::SurfExtend,
+        "Create > Surface tools > Extend at selected edge…",
+        "yüzey uzat",
+    ),
+    (
+        Cmd::SurfTrim,
+        "Create > Surface tools > Trim with body…",
+        "yüzey kırp",
+    ),
+    (
+        Cmd::SurfIntersect,
+        "Create > Surface tools > Intersection curves with body…",
+        "kesişim eğrisi",
+    ),
+    (
+        Cmd::SurfFill,
+        "Create > Surface from curves > Fill a loop of curves…",
+        "yüzey doldur yama",
+    ),
+    (
+        Cmd::SurfSkin,
+        "Create > Surface from curves > Skin through curves (in order)",
+        "yüzey loft kaplama",
+    ),
+    (
+        Cmd::SurfCoons,
+        "Create > Surface from curves > Coons patch (4 boundary curves)",
+        "yüzey yama",
+    ),
+    (
+        Cmd::SurfGordon,
+        "Create > Surface from curves > Gordon surface (curve network)",
+        "yüzey ağ",
+    ),
+    (
+        Cmd::SurfBlend,
+        "Create > Surface from curves > Blend between 2 picked edges…",
+        "yüzey geçiş harman",
+    ),
+    (
+        Cmd::SurfMatch,
+        "Create > Surface from curves > Match 1st picked surface edge to the 2nd…",
+        "yüzey eşle",
+    ),
+    (
+        Cmd::ClearCurves,
+        "Create > Surface from curves > Clear picked curves",
+        "eğri temizle",
+    ),
+    (
+        Cmd::LevelOfDetail,
+        "View > Level of detail and culling",
+        "detay seviyesi hız",
+    ),
+    (Cmd::Guide, "Help > User guide", "kılavuz yardım"),
+    (
+        Cmd::Shortcuts,
+        "Help > Keyboard shortcuts",
+        "klavye kısayol",
+    ),
+    (Cmd::Report, "Help > Report a problem…", "sorun bildir hata"),
     (
         Cmd::ToggleProps,
         "View > Properties panel",
@@ -491,8 +651,33 @@ impl NurbixApp {
             | Cmd::Unify
             | Cmd::MeshToSolid
             | Cmd::RepairMesh
+            | Cmd::Mold
+            | Cmd::SurfOffset
+            | Cmd::SurfThicken
+            | Cmd::SurfTrim
+            | Cmd::SurfIntersect
             | Cmd::SmoothMesh => self.selected.is_some(),
-            Cmd::Fillet | Cmd::Chamfer | Cmd::Thread => self.selected_edge.is_some(),
+            Cmd::Fillet | Cmd::Chamfer | Cmd::Thread | Cmd::SurfExtend => {
+                self.selected_edge.is_some()
+            }
+            Cmd::MoveFace | Cmd::DraftFaces | Cmd::DeleteFace | Cmd::Boss | Cmd::Lip => {
+                self.selected_face.is_some()
+            }
+            Cmd::ReleaseMate => self
+                .selected
+                .and_then(|id| self.bodies.iter().find(|b| b.id == id))
+                .is_some_and(|b| b.has_mates()),
+            Cmd::SheetFromSketch => self
+                .selected
+                .and_then(|id| self.bodies.iter().find(|b| b.id == id))
+                .is_some_and(|b| matches!(b.geom, Geometry::Sketch { .. })),
+            Cmd::SurfSkin => self.curves.len() >= 2,
+            Cmd::SurfCoons => self.curves.len() == 4,
+            Cmd::SurfGordon => self.curves.len() >= 4,
+            Cmd::SurfFill | Cmd::ClearCurves => !self.curves.is_empty(),
+            Cmd::SurfBlend | Cmd::SurfMatch => {
+                self.curves.len() == 2 && self.curves.iter().all(|c| c.source.is_some())
+            }
             Cmd::RoundCorner => self.selected_corner.is_some(),
             Cmd::SketchCut | Cmd::SketchBoss | Cmd::Hole => self.picked_face_plane().is_some(),
             _ => true,
@@ -518,6 +703,12 @@ impl NurbixApp {
             Cmd::Draft => self.analysis == Analysis::Draft,
             Cmd::ToggleTree => self.tree_open,
             Cmd::ToggleProps => self.props_open,
+            Cmd::Explode => self.explode_open,
+            Cmd::LevelOfDetail => self.lod,
+            Cmd::PmiList => self.pmi_open,
+            Cmd::Bom => self.bom_open,
+            Cmd::Mate => self.mate_tool.is_some(),
+            Cmd::ExportDrawing => self.drawing_open,
             _ => false,
         }
     }
@@ -635,7 +826,12 @@ impl NurbixApp {
             Cmd::Unify => self.unify_selected(),
             Cmd::MeshToSolid => self.mesh_to_solid(),
             Cmd::Knit => self.open_knit(),
-            Cmd::Roughing => self.cam.open = true,
+            Cmd::Roughing => {
+                self.cam.open = true;
+                if self.cam.op == super::cam::CamOp::Finish {
+                    self.cam.op = super::cam::CamOp::Rough;
+                }
+            }
             Cmd::Finishing25 => {
                 self.cam.open = true;
                 self.cam.op = super::cam::CamOp::Finish;
@@ -700,6 +896,38 @@ impl NurbixApp {
                 self.upload_pending = true;
             }
             Cmd::About => self.about_open = true,
+            Cmd::Guide => self.help.guide_open = true,
+            Cmd::Shortcuts => self.help.shortcuts_open = true,
+            Cmd::Report => self.help.report_open = true,
+            Cmd::LevelOfDetail => self.lod = !self.lod,
+            Cmd::Mate => self.open_mate(),
+            Cmd::ReleaseMate => self.release_mates(),
+            Cmd::Explode => {
+                self.explode_open = !self.explode_open;
+                self.explode = if self.explode_open { 0.5 } else { 0.0 };
+            }
+            Cmd::SheetMetal => add(
+                self,
+                Geometry::SheetMetal(nurbix_brep::sheet::SheetMetal::default()),
+            ),
+            Cmd::SheetFromSketch => self.sheet_from_sketch(),
+            Cmd::MoveFace => self.open_face_tool(super::faces::FaceToolKind::Move),
+            Cmd::DraftFaces => self.open_face_tool(super::faces::FaceToolKind::Draft),
+            Cmd::DeleteFace => self.delete_picked_face(),
+            Cmd::Boss => self.open_boss(),
+            Cmd::Lip => self.open_lip(),
+            Cmd::SurfOffset
+            | Cmd::SurfThicken
+            | Cmd::SurfExtend
+            | Cmd::SurfTrim
+            | Cmd::SurfIntersect
+            | Cmd::SurfFill
+            | Cmd::SurfSkin
+            | Cmd::SurfCoons
+            | Cmd::SurfGordon
+            | Cmd::SurfBlend
+            | Cmd::SurfMatch
+            | Cmd::ClearCurves => self.surface_cmd(c),
             Cmd::RepairMesh => self.repair_mesh(false),
             Cmd::SmoothMesh => self.repair_mesh(true),
             Cmd::Deviation => self.deviation.open = true,
@@ -863,5 +1091,16 @@ mod tests {
         // an empty query lists everything in menu order
         assert_eq!(search("").len(), COMMANDS.len());
         assert_eq!(search("").first(), Some(&Cmd::OpenProject));
+    }
+
+    #[test]
+    fn every_command_name_has_its_turkish() {
+        let keys = crate::i18n::known();
+        let mut missing: Vec<&str> = Vec::new();
+        for (_, path, _) in COMMANDS {
+            let names = path.split("  ").next().unwrap_or("");
+            missing.extend(names.split(" > ").filter(|n| !keys.contains(n)));
+        }
+        assert!(missing.is_empty(), "no Turkish for {missing:?}");
     }
 }

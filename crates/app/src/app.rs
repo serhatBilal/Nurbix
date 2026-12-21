@@ -3,7 +3,7 @@
 use self::properties::material_name;
 use crate::camera::Camera;
 use crate::gpu::{GpuResources, SceneCpu, Uniforms, ViewCallback};
-use crate::i18n::{tf, tr, tr_lead};
+use crate::i18n::{tf, tr};
 use crate::model::*;
 use crate::sketch::{SketchData, SketchOp, SketchPlane};
 use crate::sketcher::{Join, Outcome, SketchSession};
@@ -23,6 +23,8 @@ mod gview;
 mod help;
 mod holes;
 mod knit;
+mod mates;
+mod menus;
 mod minkowski;
 mod mold;
 mod palette;
@@ -35,6 +37,7 @@ mod ribbon;
 mod samples;
 mod surfaces;
 mod tools;
+mod tree;
 mod viewcube;
 mod welcome;
 use crate::files::PALETTE;
@@ -166,7 +169,7 @@ fn bindable(
             }
         }
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let bind = ui.add_enabled(worked.is_ok(), egui::Button::new(tr("Bind")));
             if worked.is_ok() && (bind.clicked() || enter) {
                 out.made
@@ -280,6 +283,9 @@ pub struct NurbixApp {
     bodies: Vec<Body>,
     cache: BuiltCache,
     selected: Option<u64>,
+    /// The bodies selected beside that one, and the one they were picked with.
+    also: (Option<u64>, Vec<u64>),
+    tree: tree::TreeState,
     next_id: u64,
     next_rev: u64,
     /// Undo and redo steps: the bodies and the parameters (rows, bindings) as they were.
@@ -332,8 +338,8 @@ pub struct NurbixApp {
     shell_job: Option<ShellJob>,
     fit_pending: bool,
     edge_mode: bool,
-    /// Face (body, world origin, outward normal) other bodies are mated to.
-    mate_anchor: Option<(u64, nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)>,
+    /// The Mate tool, while open.
+    mate_tool: Option<mates::MateTool>,
     bom_open: bool,
     /// Project settings saved with the bodies (drawing tolerances).
     settings: crate::doc::Settings,
@@ -428,12 +434,6 @@ pub struct NurbixApp {
     analysis: Analysis,
     zebra: bool,
     curv: CurvCache,
-    /// Axis (body, world point, unit direction) other bodies are aligned to.
-    axis_anchor: Option<(u64, nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)>,
-    /// The radius of the cylinder the axis anchor is of (for tangent mates).
-    axis_anchor_radius: Option<f64>,
-    /// A sphere's centre (body, world point) other bodies' spheres are held on by ball joints.
-    ball_anchor: Option<(u64, nurbix_nurbs::Vec3)>,
     /// A body with mates moved by hand this frame: where it stood (position, rotation); the
     /// bodies joined to it go with it.
     group_moved: Option<(u64, [f64; 3], [f64; 3])>,
@@ -495,260 +495,9 @@ type EdgeHintsKey = (u64, Vec<usize>, usize, usize, nurbix_brep::Xform);
 /// The parameters' rows (name, expression) and bindings, as an undo step keeps them.
 type ParamState = (Vec<(String, String)>, Vec<crate::doc::Binding>);
 
-/// What a click in the model tree asks for.
-#[derive(Clone)]
-enum TreeAction {
-    Select(u64),
-    /// Show these bodies only.
-    Isolate(Vec<u64>),
-    Show(Vec<u64>, bool),
-    Duplicate(u64),
-    Delete(u64),
-    ShowAll,
-    Rename(u64),
-    /// Roll the body back or forward: so many of its history entries stay in force.
-    Roll(u64, usize),
-}
-
 /// Which side panels a window `width` wide has room for: (tree, properties).
 fn panels_fit(width: f32) -> (bool, bool) {
     (width >= 820.0, width >= 1100.0)
-}
-
-/// The icon of a body in the tree, by what it is.
-fn body_icon(label: &str) -> crate::ui::icons::Icon {
-    use crate::ui::icons::Icon;
-    match label {
-        "Box" => Icon::Box,
-        "Cylinder" => Icon::Cylinder,
-        "Sphere" => Icon::Sphere,
-        "Cone" => Icon::Cone,
-        "Torus" => Icon::Torus,
-        "Boolean" => Icon::Boolean,
-        "Chamfer" => Icon::Chamfer,
-        "Fillet" | "Corner blend" => Icon::Fillet,
-        "Shell" => Icon::Shell,
-        "Sketch" => Icon::Sketch,
-        "Mesh" => Icon::MeshSolid,
-        "Pattern" => Icon::Pattern,
-        "Standard part" => Icon::StandardPart,
-        "Thread" => Icon::Thread,
-        "Surface" => Icon::Plane,
-        "Sheet metal" => Icon::Knit,
-        _ => Icon::Box,
-    }
-}
-
-/// The rows of one assembly group: its sub-assemblies (collapsible, with a visibility box for
-/// all their bodies), then its bodies.
-fn tree_rows(
-    ui: &mut egui::Ui,
-    node: &AssemblyGroup,
-    bodies: &mut [Body],
-    (selected, cache): (Option<u64>, &BuiltCache),
-    action: &mut Option<TreeAction>,
-    toggled: &mut bool,
-) {
-    for g in &node.groups {
-        let members = g.members();
-        let ids: Vec<u64> = members.iter().map(|&i| bodies[i].id).collect();
-        let shown = members.iter().filter(|&&i| bodies[i].visible).count();
-        let id = ui.make_persistent_id(("assembly", &g.path));
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
-            .show_header(ui, |ui| {
-                let mut all = shown == members.len();
-                let boxed = egui::Checkbox::new(&mut all, "")
-                    .indeterminate(shown > 0 && shown < members.len());
-                if ui.add(boxed).changed() {
-                    for &i in &members {
-                        bodies[i].visible = all;
-                    }
-                    *toggled = true;
-                }
-                let r = ui
-                    .add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("{}  ({})", g.name, members.len()))
-                                .strong(),
-                        )
-                        .sense(egui::Sense::click()),
-                    )
-                    .on_hover_text(&g.path);
-                r.context_menu(|ui| {
-                    if ui.button(tr("Show only this group")).clicked() {
-                        *action = Some(TreeAction::Isolate(ids.clone()));
-                        ui.close();
-                    }
-                    if ui.button(tr("Show group")).clicked() {
-                        *action = Some(TreeAction::Show(ids.clone(), true));
-                        ui.close();
-                    }
-                    if ui.button(tr("Hide group")).clicked() {
-                        *action = Some(TreeAction::Show(ids.clone(), false));
-                        ui.close();
-                    }
-                });
-            })
-            .body(|ui| tree_rows(ui, g, bodies, (selected, cache), action, toggled));
-    }
-    // what each body hangs on (by name), for the rows under it
-    let deps = crate::model::dependencies(bodies);
-    let mut needs: std::collections::HashMap<u64, Vec<String>> = std::collections::HashMap::new();
-    if !deps.is_empty() {
-        let names: std::collections::HashMap<u64, &str> =
-            bodies.iter().map(|b| (b.id, b.name.as_str())).collect();
-        for (from, to, _) in deps {
-            if let Some(name) = names.get(&to) {
-                needs
-                    .entry(from)
-                    .or_default()
-                    .push(leaf_name(name).to_string());
-            }
-        }
-    }
-    // a body's row out of sight takes its place without being drawn (thousands of rows a
-    // frame otherwise): its height as the last row drawn had it
-    let row_key = egui::Id::unique("tree row height");
-    let mut row_h = ui
-        .data(|d| d.get_temp::<f32>(row_key))
-        .unwrap_or(ui.spacing().interact_size.y);
-    let no_needs = Vec::new();
-    for &i in &node.bodies {
-        let b = &mut bodies[i];
-        let mated: Vec<&String> = needs.get(&b.id).unwrap_or(&no_needs).iter().collect();
-        if selected != Some(b.id) && mated.is_empty() {
-            let size = Vec2::new(ui.available_width(), row_h);
-            if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
-                ui.allocate_space(size);
-                continue;
-            }
-        }
-        // the selected body's features, the rollback bar among them, and what it hangs on
-        let rows = (selected == Some(b.id)).then(|| crate::model::feature_tree(b));
-        let id = b.id;
-        let under = |ui: &mut egui::Ui, action: &mut Option<TreeAction>| {
-            let Some((features, active)) = &rows else {
-                return;
-            };
-            if features.len() > 1 {
-                for (k, f) in features.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        let text = egui::RichText::new(format!("{}. {}", k + 1, tr_lead(f))).small();
-                        let text = if k < *active { text } else { text.weak().italics() };
-                        let r = ui
-                            .add(egui::Label::new(text).sense(egui::Sense::click()))
-                            .on_hover_text(tr(
-                                "click to roll the body back to just after this feature; what is done then goes under the later ones",
-                            ));
-                        if r.clicked() {
-                            *action = Some(TreeAction::Roll(id, k + 1));
-                        }
-                    });
-                    if k + 1 == *active && *active < features.len() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(28.0);
-                            ui.colored_label(
-                                Color32::from_rgb(230, 170, 60),
-                                egui::RichText::new(tr("--- rolled back to here ---")).small(),
-                            );
-                            if ui.small_button(tr("forward")).clicked() {
-                                *action = Some(TreeAction::Roll(id, usize::MAX));
-                            }
-                        });
-                    }
-                }
-            }
-            for name in &mated {
-                ui.horizontal(|ui| {
-                    ui.add_space(28.0);
-                    ui.weak(egui::RichText::new(tf!("needs {} (mate)", name)).small());
-                });
-            }
-        };
-        let drawn = ui.horizontal(|ui| {
-            let eye = if b.visible {
-                crate::ui::icons::Icon::Eye
-            } else {
-                crate::ui::icons::Icon::EyeOff
-            };
-            let r = crate::ui::icons::button(ui, eye, None, 14.0, false, true)
-                .on_hover_text(tr(if b.visible { "Hide" } else { "Show" }));
-            if r.clicked() {
-                b.visible = !b.visible;
-                *toggled = true;
-            }
-            let failed = cache.get(b.id).and_then(|c| c.error.clone());
-            let pal = crate::ui::palette(ui.ctx());
-            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-            let icon_color = if failed.is_some() {
-                pal.danger
-            } else if b.visible {
-                pal.text_dim
-            } else {
-                pal.text_faint
-            };
-            crate::ui::icons::paint(
-                ui.painter(),
-                icon_rect,
-                body_icon(b.geom.label()),
-                icon_color,
-            );
-            let label = format!(
-                "{}{}{}  ·  {}",
-                if failed.is_some() { "(!) " } else { "" },
-                if b.has_mates() { "[M] " } else { "" },
-                leaf_name(&b.name),
-                tr(b.geom.label())
-            );
-            let text = egui::RichText::new(label);
-            let text = if failed.is_some() {
-                text.color(pal.danger)
-            } else if !b.visible {
-                text.color(pal.text_faint)
-            } else {
-                text
-            };
-            let mut r = ui.selectable_label(selected == Some(b.id), text);
-            if let Some(e) = failed {
-                r = r.on_hover_text(e);
-            } else if b.name.contains('/') {
-                r = r.on_hover_text(&b.name);
-            }
-            if r.clicked() {
-                *action = Some(TreeAction::Select(b.id));
-            }
-            if r.double_clicked() {
-                *action = Some(TreeAction::Rename(b.id));
-            }
-            r.context_menu(|ui| {
-                if ui.button(tr("Select")).clicked() {
-                    *action = Some(TreeAction::Select(b.id));
-                    ui.close();
-                }
-                if ui.button(tr("Rename")).clicked() {
-                    *action = Some(TreeAction::Rename(b.id));
-                    ui.close();
-                }
-                if ui.button(tr("Isolate (hide others)")).clicked() {
-                    *action = Some(TreeAction::Isolate(vec![b.id]));
-                    ui.close();
-                }
-                if ui.button(tr("Duplicate")).clicked() {
-                    *action = Some(TreeAction::Duplicate(b.id));
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button(tr("Delete")).clicked() {
-                    *action = Some(TreeAction::Delete(b.id));
-                    ui.close();
-                }
-            });
-        });
-        row_h = drawn.response.rect.height();
-        under(ui, action);
-    }
-    ui.data_mut(|d| d.insert_temp(row_key, row_h));
 }
 
 /// What the device must have for the viewport's lists of draws.
@@ -804,6 +553,8 @@ impl NurbixApp {
             bodies: Vec::new(),
             cache: BuiltCache::default(),
             selected: None,
+            also: Default::default(),
+            tree: Default::default(),
             next_id: 1,
             next_rev: 1,
             undo: Vec::new(),
@@ -846,7 +597,7 @@ impl NurbixApp {
             shell_job: None,
             fit_pending: false,
             edge_mode: false,
-            mate_anchor: None,
+            mate_tool: None,
             bom_open: false,
             settings: Default::default(),
             drawing_open: false,
@@ -904,9 +655,6 @@ impl NurbixApp {
             analysis: Analysis::Off,
             zebra: false,
             curv: CurvCache::new(),
-            axis_anchor: None,
-            axis_anchor_radius: None,
-            ball_anchor: None,
             group_moved: None,
             sheet_flat: None,
             selected_edge: None,
@@ -3491,6 +3239,7 @@ impl NurbixApp {
             visible: true,
             rev,
             tail: Default::default(),
+            used: false,
         });
         self.selected = Some(id);
         self.upload_pending = true;
@@ -3761,7 +3510,7 @@ impl NurbixApp {
                 ));
                 ui.add_space(4.0);
                 for (k, l) in self.recover.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let name = l
                             .meta
                             .original
@@ -3879,9 +3628,8 @@ impl NurbixApp {
             .as_deref()
             .map(crate::revisions::list)
             .unwrap_or_default();
-        crate::ui::task_window(ctx, tr("Revisions"))
-            .collapsible(false)
-            .resizable(true)
+        crate::ui::task_window(tr("Revisions"))
+            .floating(620.0, 460.0)
             .show(ctx, |ui| {
                 match &path {
                     None => {
@@ -3891,7 +3639,7 @@ impl NurbixApp {
                     }
                     Some(p) => {
                         ui.weak(tf!("Kept in {}", crate::revisions::folder(p).display()));
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(tr("Note"));
                             ui.text_edit_singleline(&mut self.revision_note);
                             keep = ui.button(tr("Save revision")).clicked();
@@ -3902,7 +3650,7 @@ impl NurbixApp {
                     .max_height(260.0)
                     .show(ui, |ui| {
                         for r in list.iter().rev() {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(format!(
                                     "r{}  {}  {}",
                                     r.number,
@@ -4024,16 +3772,15 @@ impl NurbixApp {
             .unwrap_or_default();
         let (mut close, mut run, mut switch) = (false, None, None);
         let busy = self.plugin_job.is_some();
-        crate::ui::task_window(ctx, tr("Plugin manager"))
-            .collapsible(false)
-            .resizable(true)
+        crate::ui::task_window(tr("Plugin manager"))
+            .floating(620.0, 460.0)
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "Python scripts run on their own: the visible bodies go in as NURBIX_INPUT \
                      (STEP), models left in NURBIX_OUTPUT are imported.",
                 ));
                 if let Some(d) = &dir {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tf!("Folder: {}", d.display()));
                         if !d.exists() && ui.small_button(tr("Make it")).clicked() {
                             let _ = std::fs::create_dir_all(d);
@@ -4046,7 +3793,7 @@ impl NurbixApp {
                     ));
                 }
                 for (i, p) in found.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let mut on = p.enabled;
                         if ui.checkbox(&mut on, &p.name).changed() {
                             switch = Some((i, on));
@@ -4066,7 +3813,7 @@ impl NurbixApp {
                     ui.colored_label(egui::Color32::LIGHT_RED, b);
                 }
                 if busy {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.spinner();
                         ui.label(tr("Running the plugin…"));
                     });
@@ -4136,7 +3883,7 @@ impl NurbixApp {
                 ui.add_space(4.0);
                 ui.monospace(path.display().to_string());
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("Show the report")).clicked() {
                         crate::crash::reveal(&path);
                     }
@@ -4277,6 +4024,7 @@ impl NurbixApp {
                     visible: true,
                     rev,
                     tail: Default::default(),
+                    used: false,
                 });
                 if let Some(p) = nb.pmi {
                     self.pmi.insert(id, p);
@@ -4448,1171 +4196,27 @@ impl NurbixApp {
         crate::files::pdf3d_file(&self.bodies, &self.cache, Some(view), &settings, title)
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button(tr("File"), |ui| {
-                if ui.button(tr("Open project…  Ctrl+O")).clicked() {
-                    ui.close();
-                    self.open_project();
-                }
-                ui.menu_button(tr("Open sample"), |ui| {
-                    for (k, &(name, what, _)) in samples::SAMPLES.iter().enumerate() {
-                        if ui.button(tr(name)).on_hover_text(tr(what)).clicked() {
-                            ui.close();
-                            self.open_sample(k);
-                        }
-                    }
-                });
-                let recent = crate::prefs::recent();
-                ui.add_enabled_ui(!recent.is_empty(), |ui| {
-                    ui.menu_button(tr("Open recent"), |ui| {
-                        for p in recent {
-                            let name = p.file_name().map_or_else(
-                                || p.display().to_string(),
-                                |n| n.to_string_lossy().into_owned(),
-                            );
-                            let r = ui.button(name).on_hover_text(p.display().to_string());
-                            if r.clicked() {
-                                ui.close();
-                                self.open_project_path(&p);
-                            }
-                        }
-                    });
-                });
-                if ui.button(tr("Save  Ctrl+S")).clicked() {
-                    ui.close();
-                    self.save();
-                }
-                if ui.button(tr("Save as…")).clicked() {
-                    ui.close();
-                    self.save_as();
-                }
-                if ui.button(tr("Revisions…")).clicked() {
-                    ui.close();
-                    self.revisions_open = true;
-                }
-                ui.separator();
-                if ui.button(tr("New")).clicked() {
-                    let before = self.bodies.clone();
-                    self.bodies.clear();
-                    self.selected = None;
-                    self.upload_pending = true;
-                    self.push_undo(before);
-                    ui.close();
-                }
-                if ui.button(tr("Import STEP / IGES / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG…")).clicked() {
-                    ui.close();
-                    self.import();
-                }
-                ui.separator();
-                if ui.button(tr("Export STEP…")).clicked() {
-                    ui.close();
-                    self.export_cad(false);
-                }
-                if ui.button(tr("Export IGES…")).clicked() {
-                    ui.close();
-                    self.export_cad(true);
-                }
-                if ui.button(tr("Export STL…")).clicked() {
-                    ui.close();
-                    self.export(false);
-                }
-                if ui.button(tr("Export OBJ…")).clicked() {
-                    ui.close();
-                    self.export(true);
-                }
-                if ui.button(tr("Export 3MF…")).clicked() {
-                    ui.close();
-                    self.export_3mf();
-                }
-                if ui.button(tr("Export glTF (.glb)…")).clicked() {
-                    ui.close();
-                    self.export_glb();
-                }
-                if ui.button(tr("Export 3D PDF…")).clicked() {
-                    ui.close();
-                    self.export_pdf3d();
-                }
-                ui.separator();
-                if ui.button(tr("Export drawing (PDF / SVG / DXF)…")).clicked() {
-                    ui.close();
-                    self.drawing_open = true;
-                }
+    /// The right side panel: Properties (or the sketch's page) and a tab for each tool open.
+    /// Folded away it comes out for a tool.
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{dock, icons::Icon};
+        let tools = dock::begin(ui.ctx());
+        let mut open = self.props_open || tools || self.sketch.is_some();
+        let was = open;
+        egui::Panel::right("props")
+            .default_size(310.0)
+            .size_range(240.0..=640.0)
+            .show_collapsible(ui, &mut open, |ui| match &mut self.sketch {
+                Some(sk) => dock::panel(ui, tr("Sketch"), Icon::Sketch, |ui| sk.side_panel(ui)),
+                None => dock::panel(ui, tr("Properties"), Icon::Parameters, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.properties_ui(ui));
+                }),
             });
-            ui.menu_button(tr("Edit"), |ui| {
-                if ui
-                    .add_enabled(!self.undo.is_empty(), egui::Button::new(tr("Undo  Ctrl+Z")))
-                    .clicked()
-                {
-                    self.do_undo();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        !self.redo.is_empty(),
-                        egui::Button::new(tr("Redo  Ctrl+Shift+Z")),
-                    )
-                    .clicked()
-                {
-                    self.do_redo();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.selected.is_some(),
-                        egui::Button::new(tr("Duplicate  Ctrl+D")),
-                    )
-                    .clicked()
-                {
-                    self.duplicate_selected();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Delete  Del")))
-                    .clicked()
-                {
-                    self.delete_selected();
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button(tr("Parameters…")).clicked() {
-                    self.params_open = true;
-                    ui.close();
-                }
-            });
-            ui.menu_button(tr("Create"), |ui| {
-                let items: [(&str, Geometry); 5] = [
-                    (
-                        "Box",
-                        Geometry::Box {
-                            sx: 2.0,
-                            sy: 2.0,
-                            sz: 2.0,
-                        },
-                    ),
-                    ("Cylinder", Geometry::Cylinder { r: 1.0, h: 2.0 }),
-                    ("Sphere", Geometry::Sphere { r: 1.0 }),
-                    ("Cone", Geometry::Cone { r: 1.0, h: 2.0 }),
-                    (
-                        "Torus",
-                        Geometry::Torus {
-                            major: 2.0,
-                            minor: 0.5,
-                        },
-                    ),
-                ];
-                for (label, g) in items {
-                    if ui.button(tr(label)).clicked() {
-                        let before = self.bodies.clone();
-                        self.add(g, [0.0; 3]);
-                        self.push_undo(before);
-                        ui.close();
-                    }
-                }
-                if ui
-                    .button(tr("Relief from image…"))
-                    .on_hover_text(tr(
-                        "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
-                    ))
-                    .clicked()
-                {
-                    self.relief.open = true;
-                    ui.close();
-                }
-                ui.separator();
-                self.surface_menu(ui);
-                ui.menu_button(tr("Sketch on plane"), |ui| {
-                    let mut planes: Vec<(String, SketchPlane)> = SketchPlane::ALL
-                        .iter()
-                        .map(|p| (p.label().to_string(), *p))
-                        .collect();
-                    planes.extend(self.settings.references.iter().filter_map(|r| {
-                        r.kind.sketch_plane().map(|p| (r.name.clone(), p))
-                    }));
-                    for (label, plane) in planes {
-                        if ui.button(tr(&label)).clicked() {
-                            self.sketch = Some(SketchSession::new(SketchData::new(plane), None, SketchOp::Extrude { depth: 5.0 }));
-                            self.status = tr("Sketch: draw with Line / Rectangle / Circle, add constraints, then Finish").into();
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.button(tr("Reference geometry…")).clicked() {
-                    self.open_references();
-                    ui.close();
-                }
-                if ui
-                    .button(tr("Standard part…"))
-                    .on_hover_text(
-                        tr("an ISO bolt, socket screw, nut or washer; pick a hole's wall (F2) to \
-                         seat it in that hole and the ones like it"),
-                    )
-                    .clicked()
-                {
-                    self.open_standard_part();
-                    ui.close();
-                }
-                if ui
-                    .button(tr("Sheet metal"))
-                    .on_hover_text(tr(
-                        "a flat base with flanges bent from its edges; sizes, bends and the flat pattern in Properties",
-                    ))
-                    .clicked()
-                {
-                    let before = self.bodies.clone();
-                    self.add(
-                        Geometry::SheetMetal(nurbix_brep::sheet::SheetMetal::default()),
-                        [0.0; 3],
-                    );
-                    self.push_undo(before);
-                    ui.close();
-                }
-                let sketch_selected = self.selected.is_some_and(|id| {
-                    self.bodies
-                        .iter()
-                        .any(|b| b.id == id && matches!(b.geom, Geometry::Sketch { .. }))
-                });
-                if ui
-                    .add_enabled(sketch_selected, egui::Button::new(tr("Sheet metal from sketch")))
-                    .on_hover_text(tr(
-                        "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
-                    ))
-                    .clicked()
-                {
-                    self.sheet_from_sketch();
-                    ui.close();
-                }
-            });
-            ui.menu_button(tr("Modify"), |ui| {
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Pattern…")))
-                    .on_hover_text(tr("copies of the whole selected body, as new bodies"))
-                    .clicked()
-                {
-                    self.pattern = Some(PatternDialog::default());
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Feature pattern…")))
-                    .on_hover_text(
-                        tr("a cut, boss or hole of the selected body repeated in a row, a grid or \
-                         a circle, or mirrored, as one step of its history"),
-                    )
-                    .clicked()
-                {
-                    self.open_feature_pattern();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Shell…")))
-                    .on_disabled_hover_text(
-                        tr("Select a solid with planar faces (optionally pick a face with F2 to open)"),
-                    )
-                    .clicked()
-                {
-                    self.shell_dialog = Some(1.0);
-                    ui.close();
-                }
-                let can_round = self.selected_edge.is_some();
-                if ui
-                    .add_enabled(can_round, egui::Button::new(tr("Fillet edge…")))
-                    .on_disabled_hover_text(tr("Enable View > Select edges and click an edge"))
-                    .clicked()
-                {
-                    self.round = Some((false, 1.0));
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(can_round, egui::Button::new(tr("Chamfer edge…")))
-                    .clicked()
-                {
-                    self.round = Some((true, 1.0));
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(can_round, egui::Button::new(tr("Thread")))
-                    .on_hover_text(tr(
-                        "a modelled ISO metric thread cut from the picked circular edge into its shaft (at the major diameter) or hole (at the tap drill); size and length in Properties",
-                    ))
-                    .clicked()
-                {
-                    self.apply_thread();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.selected_corner.is_some(),
-                        egui::Button::new(tr("Round corner…")),
-                    )
-                    .on_disabled_hover_text(
-                        tr("Select edges, then click an edge close to the corner you want"),
-                    )
-                    .clicked()
-                {
-                    self.round_corner = true;
-                    self.round = Some((false, 1.0));
-                    ui.close();
-                }
-                ui.separator();
-                let face_ok = self.selected_face.and_then(|(id, f)| {
-                    let b = self.bodies.iter().find(|b| b.id == id)?;
-                    face_plane(b, self.cache.get(id)?, f)
-                });
-                if ui
-                    .add_enabled(
-                        face_ok.is_some(),
-                        egui::Button::new(tr("Sketch on face (cut)…")),
-                    )
-                    .on_disabled_hover_text(tr("View > Select faces, then click a planar face"))
-                    .clicked()
-                {
-                    if let (Some(plane), Some((id, _))) = (face_ok, self.selected_face) {
-                        self.sketch = Some(
-                            SketchSession::new(
-                                SketchData::new(plane),
-                                None,
-                                SketchOp::Extrude { depth: -5.0 },
-                            )
-                            .on_target(id, Join::Cut),
-                        );
-                        self.status =
-                            tr("Sketch on face: draw a closed profile, pick Cut or Boss, then Finish")
-                                .into();
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        face_ok.is_some(),
-                        egui::Button::new(tr("Sketch on face (boss)…")),
-                    )
-                    .clicked()
-                {
-                    if let (Some(plane), Some((id, _))) = (face_ok, self.selected_face) {
-                        self.sketch = Some(
-                            SketchSession::new(
-                                SketchData::new(plane),
-                                None,
-                                SketchOp::Extrude { depth: 5.0 },
-                            )
-                            .on_target(id, Join::Boss),
-                        );
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(face_ok.is_some(), egui::Button::new(tr("Hole…")))
-                    .on_hover_text(
-                        tr("a simple, counterbored, countersunk or tapped ISO metric hole into the \
-                         selected planar face"),
-                    )
-                    .on_disabled_hover_text(tr("View > Select faces, then click a planar face"))
-                    .clicked()
-                {
-                    self.open_hole();
-                    ui.close();
-                }
-                ui.separator();
-                let face_geom = |plane: Option<SketchPlane>| match plane {
-                    Some(SketchPlane::Custom { origin, normal, .. }) => Some((
-                        nurbix_nurbs::Vec3::new(origin[0], origin[1], origin[2]),
-                        nurbix_nurbs::Vec3::new(normal[0], normal[1], normal[2]),
-                    )),
-                    _ => None,
-                };
-                if ui
-                    .add_enabled(face_ok.is_some(), egui::Button::new(tr("Mate: use face as anchor")))
-                    .on_hover_text(tr("remember the selected planar face; other bodies can be put on it"))
-                    .on_disabled_hover_text(tr("View > Select faces, then click a planar face"))
-                    .clicked()
-                {
-                    self.mate_anchor = self
-                        .selected_face
-                        .zip(face_geom(face_ok))
-                        .map(|((id, _), (o, n))| (id, o, n));
-                    self.status = tr("Mate anchor set: select a face of another body, then Mate: put on anchor").into();
-                    ui.close();
-                }
-                let can_mate = face_ok.is_some()
-                    && self
-                        .mate_anchor
-                        .zip(self.selected_face)
-                        .is_some_and(|((a, _, _), (id, _))| a != id);
-                if ui
-                    .add_enabled(can_mate, egui::Button::new(tr("Mate: put selected face on anchor")))
-                    .on_hover_text(tr("moves the selected face's body so its face touches the anchor face"))
-                    .on_disabled_hover_text(tr("set an anchor on one body, then select a planar face of another"))
-                    .clicked()
-                {
-                    if let (Some((o, n)), Some((anchor, to_o, to_n)), Some((id, _))) =
-                        (face_geom(face_ok), self.mate_anchor, self.selected_face)
-                    {
-                        let before = self.bodies.clone();
-                        let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                        if let (Some(i), Some(other)) =
-                            (self.bodies.iter().position(|b| b.id == id), other)
-                        {
-                            let mate = self.bodies[i].mate_to(
-                                MateKind::Face,
-                                (o, n),
-                                &other,
-                                (to_o, to_n),
-                            );
-                            let placed = self.bodies[i].mated_to(o, n, to_o, to_n);
-                            let mut mate = mate;
-                            // alone, the face goes onto the anchor's and keeps its turn there
-                            if !self.bodies[i].has_mates() {
-                                mate.twist = Some(mate.twist_of(&placed, &other));
-                            }
-                            self.give_mate(i, mate, Some(placed));
-                            self.push_undo(before);
-                            self.upload_pending = true;
-                            self.status = tr("Faces mated").into();
-                        }
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(can_mate, egui::Button::new(tr("Mate: set angle to anchor face")))
-                    .on_hover_text(tr("keeps the angle between the two faces' normals (edit it in Properties); position stays"))
-                    .on_disabled_hover_text(tr("set an anchor on one body, then select a planar face of another"))
-                    .clicked()
-                {
-                    if let (Some((o, n)), Some((anchor, to_o, to_n)), Some((id, _))) =
-                        (face_geom(face_ok), self.mate_anchor, self.selected_face)
-                    {
-                        let before = self.bodies.clone();
-                        let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                        if let (Some(i), Some(other)) =
-                            (self.bodies.iter().position(|b| b.id == id), other)
-                        {
-                            let mut mate = self.bodies[i].mate_to(
-                                MateKind::Angle,
-                                (o, n),
-                                &other,
-                                (to_o, to_n),
-                            );
-                            let cos = n.dot(to_n) / (n.length() * to_n.length()).max(1e-300);
-                            mate.gap = cos.clamp(-1.0, 1.0).acos().to_degrees().round();
-                            self.give_mate(i, mate, None);
-                            self.push_undo(before);
-                            self.upload_pending = true;
-                            self.status = tr("Angle mate set (edit the angle in Properties)").into();
-                        }
-                    }
-                    ui.close();
-                }
-                let axis_ok = self.selected_face.and_then(|(id, f)| {
-                    let b = self.bodies.iter().find(|b| b.id == id)?;
-                    face_axis(b, self.cache.get(id)?, f)
-                });
-                if ui
-                    .add_enabled(axis_ok.is_some(), egui::Button::new(tr("Mate: use axis as anchor")))
-                    .on_hover_text(tr("remember the axis of the selected cylindrical / conical face"))
-                    .on_disabled_hover_text(tr("View > Select faces, then click a cylinder or cone"))
-                    .clicked()
-                {
-                    self.axis_anchor = self
-                        .selected_face
-                        .zip(axis_ok)
-                        .map(|((id, _), (p, d))| (id, p, d));
-                    self.axis_anchor_radius = self.selected_face.and_then(|(id, f)| {
-                        let b = self.bodies.iter().find(|b| b.id == id)?;
-                        crate::model::face_radius(b, self.cache.get(id)?, f)
-                    });
-                    self.status = tr("Axis anchor set: select a cylinder of another body, then Mate: align axis").into();
-                    ui.close();
-                }
-                let can_align = axis_ok.is_some()
-                    && self
-                        .axis_anchor
-                        .zip(self.selected_face)
-                        .is_some_and(|((a, _, _), (id, _))| a != id);
-                if ui
-                    .add_enabled(can_align, egui::Button::new(tr("Mate: align axis to anchor")))
-                    .on_hover_text(tr("moves the selected face's body so its axis lies on the anchor axis"))
-                    .on_disabled_hover_text(tr("set an axis anchor on one body, then select a cylinder of another"))
-                    .clicked()
-                {
-                    if let (Some((p, d)), Some((anchor, to_p, to_d)), Some((id, _))) =
-                        (axis_ok, self.axis_anchor, self.selected_face)
-                    {
-                        let before = self.bodies.clone();
-                        let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                        if let (Some(i), Some(other)) =
-                            (self.bodies.iter().position(|b| b.id == id), other)
-                        {
-                            let mate = self.bodies[i].mate_to(
-                                MateKind::Axis,
-                                (p, d),
-                                &other,
-                                (to_p, to_d),
-                            );
-                            let placed = self.bodies[i].aligned_axis(p, d, to_p, to_d, Vec3::ZERO);
-                            self.give_mate(i, mate, Some(placed));
-                            self.push_undo(before);
-                            self.upload_pending = true;
-                            self.status = tr("Axes aligned").into();
-                        }
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(can_align, egui::Button::new(tr("Mate: slide along anchor axis")))
-                    .on_hover_text(tr("puts the selected cylinder's axis on the anchor axis and holds its turn: the body only slides along the axis (Slide in Properties)"))
-                    .on_disabled_hover_text(tr("set an axis anchor on one body, then select a cylinder of another"))
-                    .clicked()
-                {
-                    if let (Some((p, d)), Some((anchor, to_p, to_d)), Some((id, _))) =
-                        (axis_ok, self.axis_anchor, self.selected_face)
-                    {
-                        let before = self.bodies.clone();
-                        let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                        if let (Some(i), Some(other)) =
-                            (self.bodies.iter().position(|b| b.id == id), other)
-                        {
-                            let slid = slider_mated(&self.bodies[i], (p, d), &other, (to_p, to_d));
-                            if let Some(mate) = slid.mates.first().cloned() {
-                                self.give_mate(i, mate, Some(slid));
-                            }
-                            self.push_undo(before);
-                            self.upload_pending = true;
-                            self.status = tr("Slider set: edit Slide in Properties").into();
-                        }
-                    }
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(can_align, egui::Button::new(tr("Mate: hinge on anchor axis")))
-                    .on_hover_text(tr("puts the selected cylinder's axis on the anchor axis and holds its place along it: the body only turns about the axis (Turn in Properties, all the way round; couple it to gears, a belt, a rack or a screw)"))
-                    .on_disabled_hover_text(tr("set an axis anchor on one body, then select a cylinder of another"))
-                    .clicked()
-                {
-                    if let (Some((p, d)), Some((anchor, to_p, to_d)), Some((id, _))) =
-                        (axis_ok, self.axis_anchor, self.selected_face)
-                    {
-                        let before = self.bodies.clone();
-                        let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                        if let (Some(i), Some(other)) =
-                            (self.bodies.iter().position(|b| b.id == id), other)
-                        {
-                            let hinged = hinge_mated(&self.bodies[i], (p, d), &other, (to_p, to_d));
-                            if let Some(mate) = hinged.mates.first().cloned() {
-                                self.give_mate(i, mate, Some(hinged));
-                            }
-                            self.push_undo(before);
-                            self.upload_pending = true;
-                            self.status = tr("Hinge set: edit Turn in Properties").into();
-                        }
-                    }
-                    ui.close();
-                }
-                // ball joints: a sphere's centre on another sphere's
-                let centre_ok = self.selected_face.and_then(|(id, f)| {
-                    let b = self.bodies.iter().find(|b| b.id == id)?;
-                    face_centre(b, self.cache.get(id)?, f)
-                });
-                if ui
-                    .add_enabled(centre_ok.is_some(), egui::Button::new(tr("Mate: use sphere centre as anchor")))
-                    .on_hover_text(tr("remember the centre of the selected spherical face (a ball joint's socket)"))
-                    .on_disabled_hover_text(tr("View > Select faces, then click a sphere"))
-                    .clicked()
-                {
-                    self.ball_anchor = self.selected_face.zip(centre_ok).map(|((id, _), c)| (id, c));
-                    self.status = tr("Ball anchor set: select a sphere of another body, then Mate: ball joint").into();
-                    ui.close();
-                }
-                let can_ball = centre_ok.is_some()
-                    && self
-                        .ball_anchor
-                        .zip(self.selected_face)
-                        .is_some_and(|((a, _), (id, _))| a != id);
-                if ui
-                    .add_enabled(can_ball, egui::Button::new(tr("Mate: ball joint on anchor")))
-                    .on_hover_text(tr("the selected sphere's centre held on the anchor's: the body turns freely about it"))
-                    .on_disabled_hover_text(tr("set a sphere anchor on one body, then select a sphere of another"))
-                    .clicked()
-                {
-                    if let (Some(c), Some((anchor, to)), Some((id, _))) =
-                        (centre_ok, self.ball_anchor, self.selected_face)
-                    {
-                        let before = self.bodies.clone();
-                        let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                        if let (Some(i), Some(other)) =
-                            (self.bodies.iter().position(|b| b.id == id), other)
-                        {
-                            let held = ball_mated(&self.bodies[i], c, &other, to);
-                            if let Some(mate) = held.mates.first().cloned() {
-                                self.give_mate(i, mate, Some(held));
-                            }
-                            self.push_undo(before);
-                            self.upload_pending = true;
-                            self.status = tr("Ball joint set").into();
-                        }
-                    }
-                    ui.close();
-                }
-                // the mates that hold less: several of them place a body together
-                for (label, kind, tip) in [
-                    (
-                        "Mate: flush with anchor face",
-                        MateKind::Flush,
-                        "the selected face goes into the anchor face's plane, both facing the same way (an offset in Properties)",
-                    ),
-                    (
-                        "Mate: parallel to anchor face",
-                        MateKind::Parallel,
-                        "the selected face is kept parallel to the anchor face; the body stays free to move",
-                    ),
-                    (
-                        "Mate: perpendicular to anchor face",
-                        MateKind::Perpendicular,
-                        "the selected face is kept square to the anchor face; the body stays free to move",
-                    ),
-                ] {
-                    if ui
-                        .add_enabled(can_mate, egui::Button::new(tr(label)))
-                        .on_hover_text(tr(tip))
-                        .on_disabled_hover_text(tr("set an anchor on one body, then select a planar face of another"))
-                        .clicked()
-                    {
-                        if let (Some((o, n)), Some((anchor, to_o, to_n)), Some((id, _))) =
-                            (face_geom(face_ok), self.mate_anchor, self.selected_face)
-                        {
-                            let before = self.bodies.clone();
-                            let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                            if let (Some(i), Some(other)) =
-                                (self.bodies.iter().position(|b| b.id == id), other)
-                            {
-                                let mate =
-                                    self.bodies[i].mate_to(kind, (o, n), &other, (to_o, to_n));
-                                self.give_mate(i, mate, None);
-                                self.push_undo(before);
-                                self.upload_pending = true;
-                                self.status = tr("Mate added").into();
-                            }
-                        }
-                        ui.close();
-                    }
-                }
-                // tangent: a cylinder on the anchor face, or a face on the anchor cylinder
-                let own_radius = self.selected_face.and_then(|(id, f)| {
-                    let b = self.bodies.iter().find(|b| b.id == id)?;
-                    crate::model::face_radius(b, self.cache.get(id)?, f)
-                });
-                let on_plane = axis_ok
-                    .zip(own_radius)
-                    .zip(self.mate_anchor)
-                    .zip(self.selected_face)
-                    .filter(|((_, (a, _, _)), (id, _))| a != id)
-                    .map(|((((p, d), r), (a, to_o, to_n)), (id, _))| {
-                        (id, MateKind::Tangent, (p, d), a, (to_o, to_n), r)
-                    });
-                let on_cylinder = face_geom(face_ok)
-                    .zip(self.axis_anchor)
-                    .zip(self.axis_anchor_radius)
-                    .zip(self.selected_face)
-                    .filter(|(((_, (a, _, _)), _), (id, _))| a != id)
-                    .map(|((((o, n), (a, to_p, to_d)), r), (id, _))| {
-                        (id, MateKind::TangentPlane, (o, n), a, (to_p, to_d), r)
-                    });
-                let tangent = on_plane.or(on_cylinder);
-                if ui
-                    .add_enabled(tangent.is_some(), egui::Button::new(tr("Mate: tangent to anchor")))
-                    .on_hover_text(tr("the selected cylinder lies on the anchor face, or the selected face on the anchor cylinder"))
-                    .on_disabled_hover_text(tr("a cylinder with a face anchor on another body, or a planar face with an axis anchor"))
-                    .clicked()
-                {
-                    if let Some((id, kind, own, anchor, to, radius)) = tangent {
-                        let before = self.bodies.clone();
-                        let other = self.bodies.iter().find(|b| b.id == anchor).cloned();
-                        if let (Some(i), Some(other)) =
-                            (self.bodies.iter().position(|b| b.id == id), other)
-                        {
-                            let mut mate = self.bodies[i].mate_to(kind, own, &other, to);
-                            mate.gap = radius;
-                            self.give_mate(i, mate, None);
-                            self.push_undo(before);
-                            self.upload_pending = true;
-                            self.status = tr("Mate added").into();
-                        }
-                    }
-                    ui.close();
-                }
-                // direct edits of the face picked
-                let picked = self.selected_face.is_some();
-                for (label, tip, what) in [
-                    (
-                        "Move face…",
-                        "the picked face moved along its direction or by a vector: the faces round it follow; a hole is resized or moved",
-                        0,
-                    ),
-                    (
-                        "Draft faces…",
-                        "planar faces tilted about a neutral plane so the part releases along a pull direction",
-                        1,
-                    ),
-                    (
-                        "Delete face",
-                        "the hole, pocket, boss, chamfer or round the picked face belongs to taken away",
-                        2,
-                    ),
-                ] {
-                    if ui
-                        .add_enabled(picked, egui::Button::new(tr(label)))
-                        .on_hover_text(tr(tip))
-                        .on_disabled_hover_text(tr("View > Select faces, then click a face"))
-                        .clicked()
-                    {
-                        match what {
-                            0 => self.open_face_tool(faces::FaceToolKind::Move),
-                            1 => self.open_face_tool(faces::FaceToolKind::Draft),
-                            _ => self.delete_picked_face(),
-                        }
-                        ui.close();
-                    }
-                }
-                if ui
-                    .add_enabled(picked, egui::Button::new(tr("Boss…")))
-                    .on_hover_text(tr("a screw boss standing on the picked face: a post with a hole and ribs, its draft"))
-                    .clicked()
-                {
-                    self.open_boss();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(picked, egui::Button::new(tr("Lip / groove…")))
-                    .on_hover_text(tr("a lip raised from, or a groove cut into, the picked rim of a shelled body"))
-                    .clicked()
-                {
-                    self.open_lip();
-                    ui.close();
-                }
-                ui.separator();
-                let has_mate = self
-                    .selected
-                    .and_then(|id| self.bodies.iter().find(|b| b.id == id))
-                    .is_some_and(|b| b.has_mates());
-                if ui
-                    .add_enabled(has_mate, egui::Button::new(tr("Mate: release selected body")))
-                    .on_hover_text(tr("the body stops following the face / axis it was mated to"))
-                    .clicked()
-                {
-                    let before = self.bodies.clone();
-                    if let Some(b) = self
-                        .bodies
-                        .iter_mut()
-                        .find(|b| Some(b.id) == self.selected)
-                    {
-                        b.mates.clear();
-                    }
-                    self.push_undo(before);
-                    self.status = tr("Mate released").into();
-                    ui.close();
-                }
-                ui.separator();
-                ui.menu_button(tr("Mirror copy"), |ui| {
-                    for (label, n) in [
-                        ("across YZ (flip X)", [1.0, 0.0, 0.0]),
-                        ("across XZ (flip Y)", [0.0, 1.0, 0.0]),
-                        ("across XY (flip Z)", [0.0, 0.0, 1.0]),
-                    ] {
-                        if ui
-                            .add_enabled(self.selected.is_some(), egui::Button::new(label))
-                            .clicked()
-                        {
-                            self.mirror_selected(n);
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.button(tr("Boolean…")).clicked() {
-                    self.bool_dialog = Some((self.selected, None, BoolOp::Subtract));
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Split body…")))
-                    .on_disabled_hover_text(tr("Select a body first"))
-                    .clicked()
-                {
-                    self.open_split();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.selected.is_some(),
-                        egui::Button::new(tr("Merge faces on one surface")),
-                    )
-                    .on_hover_text(tr(
-                        "neighbouring faces of one plane, cylinder or cone made one face, and \
-                         edges of one line or circle one edge",
-                    ))
-                    .on_disabled_hover_text(tr("Select a body first"))
-                    .clicked()
-                {
-                    self.unify_selected();
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Mesh to solid")))
-                    .on_hover_text(tr(
-                        "a closed mesh (STL, OBJ, 3MF, JT) made a solid: its planes, cylinders, \
-                         cones, spheres and tori exact faces, the rest facets",
-                    ))
-                    .on_disabled_hover_text(tr("Select a body first"))
-                    .clicked()
-                {
-                    self.mesh_to_solid();
-                    ui.close();
-                }
-                if ui
-                    .button(tr("Minkowski sum…"))
-                    .on_hover_text(tr("a body swept over a convex one: rounded by a ball, grown by a box"))
-                    .clicked()
-                {
-                    self.minkowski_dialog = Some((self.selected, None));
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Repair mesh")))
-                    .on_hover_text(tr(
-                        "the selected mesh checked and healed: points welded, degenerate and \
-                         repeated triangles dropped, turned one way and outward, holes filled",
-                    ))
-                    .on_disabled_hover_text(tr("Select a body first"))
-                    .clicked()
-                {
-                    self.repair_mesh(false);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Smooth mesh")))
-                    .on_hover_text(tr(
-                        "the selected mesh smoothed (Taubin: bumps out, its size kept; open edges stay)",
-                    ))
-                    .on_disabled_hover_text(tr("Select a body first"))
-                    .clicked()
-                {
-                    self.repair_mesh(true);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new(tr("Mold…")))
-                    .on_disabled_hover_text(tr("Select a body first"))
-                    .clicked()
-                {
-                    self.open_mold();
-                    ui.close();
-                }
-                if ui
-                    .button(tr("Knit surfaces…"))
-                    .on_hover_text(
-                        tr("surface bodies sewn where their edges meet: a solid when they close a \
-                         volume"),
-                    )
-                    .clicked()
-                {
-                    self.open_knit();
-                    ui.close();
-                }
-            });
-            ui.menu_button("CAM", |ui| {
-                if ui.button(tr("2.5D roughing…")).clicked() {
-                    ui.close();
-                    self.cam.open = true;
-                    if self.cam.op == cam::CamOp::Finish {
-                        self.cam.op = cam::CamOp::Rough;
-                    }
-                }
-                if ui.button(tr("2.5D finishing…")).clicked() {
-                    ui.close();
-                    self.cam.open = true;
-                    self.cam.op = cam::CamOp::Finish;
-                }
-                if ui.button(tr("3-axis finishing…")).clicked() {
-                    ui.close();
-                    self.cam.finish_open = true;
-                }
-                if ui.button(tr("Drilling…")).clicked() {
-                    ui.close();
-                    self.cam.drill_open = true;
-                    self.drill_find();
-                }
-                if ui
-                    .button(tr("2D cutting (router, laser, plasma, knife)…"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.cut2d.open = true;
-                }
-                if ui.button(tr("V-carve…")).clicked() {
-                    ui.close();
-                    self.cut2d.v_open = true;
-                }
-                if ui
-                    .button(tr("Open G-code…"))
-                    .on_hover_text(tr(
-                        "Read a program back (any CAM system's): preview, report, time, stock",
-                    ))
-                    .clicked()
-                {
-                    ui.close();
-                    self.gview.open = true;
-                    self.gcode_open_file();
-                }
-                ui.separator();
-                if ui
-                    .button(tr("Tool library…"))
-                    .on_hover_text(tr("your tools and their cutting data, put into the CAM windows with one click"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.tools.open = true;
-                }
-                if ui
-                    .button(tr("Save job G-code…"))
-                    .on_hover_text(tr(
-                        "the 2.5D paths, the 3-axis finish and the drilling made so far in one program, changing tools between them",
-                    ))
-                    .clicked()
-                {
-                    ui.close();
-                    self.save_job();
-                }
-                if ui
-                    .button(tr("Simulate stock…"))
-                    .on_hover_text(tr(
-                        "the paths made so far cut a block of stock: material left, gouges, rapids through stock, cuts above the flutes",
-                    ))
-                    .clicked()
-                {
-                    ui.close();
-                    self.sim_run();
-                }
-            });
-            ui.menu_button(tr("Plugins"), |ui| {
-                if ui.button(tr("Plugin manager…")).clicked() {
-                    ui.close();
-                    self.plugins_open = true;
-                }
-                let found = crate::plugins::folder()
-                    .map(|d| crate::plugins::discover(&d).0)
-                    .unwrap_or_default();
-                if !found.is_empty() {
-                    ui.separator();
-                }
-                for p in found.into_iter().filter(|p| p.enabled) {
-                    let busy = self.plugin_job.is_some();
-                    if ui
-                        .add_enabled(!busy, egui::Button::new(&p.name))
-                        .on_hover_text(&p.description)
-                        .clicked()
-                    {
-                        ui.close();
-                        self.run_plugin(p);
-                    }
-                }
-            });
-            ui.menu_button("FEA", |ui| {
-                if ui.button(tr("Static analysis…")).clicked() {
-                    ui.close();
-                    self.fea_open();
-                }
-                if ui.button(tr("Modal analysis…")).clicked() {
-                    ui.close();
-                    self.fea_open();
-                }
-            });
-            ui.menu_button(tr("View"), |ui| {
-                if ui.button(tr("Fit all  F")).clicked() {
-                    self.fit_view();
-                    ui.close();
-                }
-                if ui.button(tr("Isometric  0")).clicked() {
-                    self.camera.set_iso();
-                    ui.close();
-                }
-                if ui.button(tr("Front  1")).clicked() {
-                    self.camera.set_front();
-                    ui.close();
-                }
-                if ui.button(tr("Right  3")).clicked() {
-                    self.camera.set_right();
-                    ui.close();
-                }
-                if ui.button(tr("Top  7")).clicked() {
-                    self.camera.set_top();
-                    ui.close();
-                }
-                ui.checkbox(&mut self.camera.ortho, tr("Orthographic"));
-                ui.separator();
-                ui.checkbox(&mut self.show_faces, tr("Shaded faces"));
-                ui.checkbox(&mut self.show_edges, tr("Edges"));
-                ui.checkbox(&mut self.show_grid, tr("Grid"));
-                ui.checkbox(&mut self.show_pmi, tr("PMI (annotations)"));
-                ui.checkbox(&mut self.lod, tr("Level of detail and culling"))
-                    .on_hover_text(tr(
-                        "Bodies under 48 pixels on screen drawn coarse, out of view or under a \
-                         pixel not drawn (bodies shown as they are)",
-                    ));
-                ui.checkbox(&mut self.pmi_open, tr("PMI list"));
-                // the saved views of the bodies with PMI, in the order of the bodies
-                let views: Vec<(u64, usize, String)> = self
-                    .bodies
-                    .iter()
-                    .filter_map(|b| Some((b, self.pmi.get(&b.id)?)))
-                    .flat_map(|(b, p)| {
-                        p.views
-                            .iter()
-                            .enumerate()
-                            .map(move |(vi, v)| (b.id, vi, format!("{}: {}", b.name, v.name)))
-                    })
-                    .collect();
-                if !views.is_empty() {
-                    ui.menu_button(tr("Saved views"), |ui| {
-                        if ui
-                            .radio(self.pmi_view.is_none(), tr("All annotations"))
-                            .clicked()
-                        {
-                            self.set_saved_view(None);
-                            ui.close();
-                        }
-                        for (id, vi, label) in views {
-                            if ui
-                                .radio(self.pmi_view == Some((id, vi)), label)
-                                .clicked()
-                            {
-                                self.show_pmi = true;
-                                self.set_saved_view(Some((id, vi)));
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-                ui.checkbox(&mut self.bom_open, tr("Bill of materials"));
-                if ui
-                    .checkbox(&mut self.interference_open, tr("Interference check"))
-                    .changed()
-                {
-                    self.upload_pending = true;
-                }
-                if ui.checkbox(&mut self.explode_open, tr("Exploded view")).changed() {
-                    if self.explode_open && self.explode == 0.0 {
-                        self.explode = 0.5;
-                    }
-                    if !self.explode_open {
-                        self.explode = 0.0;
-                    }
-                    self.upload_pending = true;
-                }
-                if ui.button(tr("Render…")).clicked() {
-                    ui.close();
-                    self.render.open = true;
-                }
-                ui.checkbox(&mut self.zebra, tr("Zebra stripes"));
-                ui.menu_button(tr("Surface analysis"), |ui| {
-                    for (label, a) in [
-                        ("Off", Analysis::Off),
-                        ("Gaussian curvature", Analysis::Gaussian),
-                        ("Mean curvature", Analysis::Mean),
-                        ("Draft", Analysis::Draft),
-                        ("FEA von Mises stress", Analysis::Stress),
-                        ("FEA mode shape", Analysis::Mode),
-                        ("FEA temperature", Analysis::Temperature),
-                    ] {
-                        if ui.radio_value(&mut self.analysis, a, tr(label)).clicked() {
-                            self.upload_pending = true;
-                            ui.close();
-                        }
-                    }
-                });
-                if ui
-                    .button(tr("Deviation from a scan…"))
-                    .on_hover_text(tr(
-                        "a point cloud or mesh (XYZ, PCD, PLY, STL, OBJ) coloured by its distance to the selected body",
-                    ))
-                    .clicked()
-                {
-                    self.deviation.open = true;
-                    ui.close();
-                }
-                ui.separator();
-                let mut on = self.section.is_some();
-                if ui.checkbox(&mut on, tr("Section plane")).changed() {
-                    self.section = on.then(|| {
-                        let (lo, hi) = world_bounds(&self.bodies, &self.cache, true)
-                            .unwrap_or((nurbix_nurbs::Vec3::ZERO, nurbix_nurbs::Vec3::ZERO));
-                        (2, 0.5 * (lo.z + hi.z), false)
-                    });
-                }
-                if ui
-                    .checkbox(&mut self.face_mode, tr("Select faces  F2"))
-                    .changed()
-                {
-                    self.selected_face = None;
-                    self.upload_pending = true;
-                }
-                if ui.checkbox(&mut self.measure_mode, tr("Measure  M")).changed() {
-                    self.measure.clear();
-                }
-                if ui
-                    .checkbox(&mut self.edge_mode, tr("Select edges  E"))
-                    .changed()
-                {
-                    self.selected_edge = None;
-                    self.selected_corner = None;
-                    self.upload_pending = true;
-                }
-            });
-            ui.menu_button(tr("Help"), |ui| {
-                if ui.button(tr("User guide")).clicked() {
-                    ui.close();
-                    self.help.guide_open = true;
-                }
-                if ui.button(tr("Keyboard shortcuts")).clicked() {
-                    ui.close();
-                    self.help.shortcuts_open = true;
-                }
-                if ui.button(tr("Report a problem…")).clicked() {
-                    ui.close();
-                    self.help.report_open = true;
-                }
-                if let Some(site) = crate::links::SITE {
-                    if ui.button(tr("Web site")).clicked() {
-                        ui.close();
-                        crate::links::open(site);
-                    }
-                }
-                if ui
-                    .add_enabled(self.update_rx.is_none(), egui::Button::new(tr("Check for updates")))
-                    .clicked()
-                {
-                    ui.close();
-                    self.update_note = None;
-                    self.update_rx = crate::update::start(true);
-                    self.about_open = true;
-                }
-                ui.separator();
-                ui.menu_button(tr("Language"), |ui| {
-                    let now = crate::i18n::lang();
-                    for (l, name) in [
-                        (crate::i18n::Lang::En, "English"),
-                        (crate::i18n::Lang::Tr, "Türkçe"),
-                    ] {
-                        if ui.radio(now == l, name).clicked() && now != l {
-                            // kept for the next start; every text follows from the next frame
-                            crate::i18n::set_lang(l);
-                            crate::i18n::save_lang(l);
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.button(tr("About Nurbix")).clicked() {
-                    ui.close();
-                    self.about_open = true;
-                }
-            });
-        });
+        if was != open {
+            self.props_open = open;
+        }
     }
 
     fn duplicate_selected(&mut self) {
@@ -5690,139 +4294,17 @@ impl NurbixApp {
     }
 
     fn delete_selected(&mut self) {
-        if let Some(id) = self.selected.take() {
-            let before = self.bodies.clone();
-            self.bodies.retain(|b| b.id != id);
-            self.push_undo(before);
-            self.upload_pending = true;
+        let ids = self.picked_bodies();
+        if ids.is_empty() {
+            return;
         }
-    }
-
-    fn tree_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Model"));
-        ui.separator();
-        let mut action: Option<TreeAction> = None;
-        ui.horizontal(|ui| {
-            if ui.small_button(tr("Show all")).clicked() {
-                action = Some(TreeAction::ShowAll);
-            }
-            ui.weak(tf!("{} bodies", self.bodies.len()));
-        });
-        if !self.settings.references.is_empty() {
-            let mut gone = None;
-            let mut changed = false;
-            egui::CollapsingHeader::new(tf!("References ({})", self.settings.references.len()))
-                .default_open(true)
-                .show(ui, |ui| {
-                    for (k, r) in self.settings.references.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut r.visible, &r.name).changed();
-                            if ui.small_button("×").on_hover_text(tr("delete")).clicked() {
-                                gone = Some(k);
-                            }
-                        });
-                    }
-                });
-            if let Some(k) = gone {
-                self.settings.references.remove(k);
-                changed = true;
-            }
-            if changed {
-                self.dirty = true;
-                self.upload_pending = true;
-            }
-        }
-        let tree = AssemblyGroup::of(self.bodies.iter().map(|b| b.name.as_str()));
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let mut toggled = false;
-            tree_rows(
-                ui,
-                &tree,
-                &mut self.bodies,
-                (self.selected, &self.cache),
-                &mut action,
-                &mut toggled,
-            );
-            if toggled {
-                self.upload_pending = true;
-                self.edit_started = true;
-            }
-            if self.bodies.is_empty() {
-                ui.weak(tr("Empty. Use Create > or File > Import."));
-            }
-        });
-        match action {
-            Some(TreeAction::Select(id)) => {
-                self.selected = Some(id);
-                self.upload_pending = true;
-            }
-            Some(TreeAction::Roll(id, keep)) => {
-                let before = self.bodies.clone();
-                let rev = self.rev();
-                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
-                    if crate::model::roll_to(b, keep) {
-                        b.rev = rev;
-                        let back = b.tail.len();
-                        self.push_undo(before);
-                        self.selected_face = None;
-                        self.selected_edge = None;
-                        self.upload_pending = true;
-                        self.status = if back == 0 {
-                            tr("Rolled forward: every feature is in force").into()
-                        } else {
-                            tf!("Rolled back: {} feature(s) set aside", back)
-                        };
-                    }
-                }
-            }
-            Some(TreeAction::Rename(id)) => {
-                // the name field in the properties panel is the editor: just select the body
-                self.selected = Some(id);
-                self.status = tr("Rename in the Properties panel").into();
-                self.upload_pending = true;
-            }
-            Some(TreeAction::Isolate(ids)) => {
-                let before = self.bodies.clone();
-                for b in &mut self.bodies {
-                    b.visible = ids.contains(&b.id);
-                }
-                if let [id] = ids[..] {
-                    self.selected = Some(id);
-                }
-                self.push_undo(before);
-                self.upload_pending = true;
-            }
-            Some(TreeAction::Show(ids, on)) => {
-                let before = self.bodies.clone();
-                for b in self.bodies.iter_mut().filter(|b| ids.contains(&b.id)) {
-                    b.visible = on;
-                }
-                self.push_undo(before);
-                self.upload_pending = true;
-            }
-            Some(TreeAction::ShowAll) => {
-                let before = self.bodies.clone();
-                for b in &mut self.bodies {
-                    b.visible = true;
-                }
-                self.push_undo(before);
-                self.upload_pending = true;
-            }
-            Some(TreeAction::Duplicate(id)) => {
-                self.selected = Some(id);
-                self.duplicate_selected();
-            }
-            Some(TreeAction::Delete(id)) => {
-                self.selected = Some(id);
-                self.delete_selected();
-            }
-            None => {}
-        }
+        let before = self.bodies.clone();
+        self.bodies.retain(|b| !ids.contains(&b.id));
+        self.pick_bodies(&[]);
+        self.push_undo(before);
     }
 
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Properties"));
-        ui.separator();
         let Some(id) = self.selected else {
             ui.weak(tr("Select a body."));
             return;
@@ -5849,7 +4331,7 @@ impl NurbixApp {
         let b = &mut self.bodies[idx];
         let r = ui.text_edit_singleline(&mut b.name);
         track(&r, &mut look_changed);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr("Color"));
             let r = ui.color_edit_button_rgb(&mut b.color);
             track(&r, &mut look_changed);
@@ -6098,7 +4580,7 @@ impl NurbixApp {
                             dv(ui, "End scale", scale, 0.05, &mut geom_changed);
                             if !data.edge_path.is_empty() {
                                 ui.label(tr("Edge path"));
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(tf!(
                                         "{} points, {} corners",
                                         data.edge_path.len(),
@@ -6189,7 +4671,7 @@ impl NurbixApp {
                             dv(ui, "Angle (°)", angle, 1.0, &mut geom_changed);
                             ui.label(tr("Axis"));
                             let mut a = *axis;
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.selectable_value(&mut a, nurbix_brep::ProfileAxis::X, "X");
                                 ui.selectable_value(&mut a, nurbix_brep::ProfileAxis::Y, "Y");
                             });
@@ -6273,7 +4755,7 @@ impl NurbixApp {
                     continue;
                 };
                 for bend in &mut f.bends {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_space(18.0);
                         let r = ui
                             .add(
@@ -6295,7 +4777,7 @@ impl NurbixApp {
                         track(&r, &mut geom_changed);
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add_space(18.0);
                     if ui.small_button(tr("+ bend")).clicked() {
                         f.bends.push(Bend {
@@ -6323,7 +4805,7 @@ impl NurbixApp {
                     }
                 });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(tr("Flat pattern as a body"))
                     .on_hover_text(tr(
@@ -6342,7 +4824,7 @@ impl NurbixApp {
         let stood = (b.pos, b.rot);
         if crate::ui::section(ui, tr("Placement")) {
             ui.label(egui::RichText::new(tr("Position")).small().weak());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (axis, v) in ["X", "Y", "Z"].iter().zip(b.pos.iter_mut()) {
                     ui.label(*axis);
                     let r = ui.add(crate::units::len(v).speed(0.05));
@@ -6350,7 +4832,7 @@ impl NurbixApp {
                 }
             });
             ui.label(egui::RichText::new(tr("Rotation (°)")).small().weak());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (axis, v) in ["X", "Y", "Z"].iter().zip(b.rot.iter_mut()) {
                     ui.label(*axis);
                     let r = ui.add(crate::units::turn(v).speed(0.5));
@@ -6363,61 +4845,10 @@ impl NurbixApp {
             self.group_moved = Some((b.id, stood.0, stood.1));
         }
 
-        let steps = crate::model::history(&b.geom);
-        if steps.len() > 1 && crate::ui::section(ui, tr("History")) {
-            let mut remove = None;
-            let mut raise = None;
-            for (i, s) in steps.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}. {}", i + 1, crate::i18n::tr_lead(s)));
-                    if i > 1
-                        && ui
-                            .small_button(tr("up"))
-                            .on_hover_text(tr("Move earlier"))
-                            .clicked()
-                    {
-                        raise = Some(i);
-                    }
-                    if i > 0
-                        && ui
-                            .small_button("×")
-                            .on_hover_text(tr("Remove this feature"))
-                            .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                });
-            }
-            // history entry i is place i up the main line: bound values move with their features
-            if let Some(k) = raise {
-                if let Some(g) = crate::model::move_feature_up(&b.geom, k) {
-                    b.geom = g;
-                    geom_changed = true;
-                    let k = k as u32;
-                    crate::params::remap(&mut self.settings.bindings, body_id, |i| {
-                        Some(match i {
-                            _ if i == k => k - 1,
-                            _ if i == k - 1 => k,
-                            _ => i,
-                        })
-                    });
-                }
-            }
-            if let Some(k) = remove {
-                if let Some(g) = crate::model::remove_feature(&b.geom, k) {
-                    b.geom = g;
-                    geom_changed = true;
-                    let k = k as u32;
-                    crate::params::remap(&mut self.settings.bindings, body_id, |i| {
-                        (i != k).then_some(if i > k { i - 1 } else { i })
-                    });
-                }
-            }
-        }
         let rounds = crate::model::round_sizes_mut(&mut b.geom);
         if !rounds.is_empty() && crate::ui::section(ui, tr("Edit features")) {
             for (i, (name, size)) in rounds.into_iter().enumerate() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     // numbered by its step in History
                     let step = round_at.get(i).map_or(i + 1, |(at, _)| at[0] as usize + 1);
                     ui.label(format!("{} · {step}", tr(name)));
@@ -6450,7 +4881,7 @@ impl NurbixApp {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(tr("Threads")).strong());
             for (k, t) in threads.into_iter().enumerate() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(format!("#{}", k + 1));
                     let kind = if t.external {
                         tr("external")
@@ -6493,7 +4924,7 @@ impl NurbixApp {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(tr("Sketch tools")).strong());
             for k in 0..tools {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(format!("#{}", k + 1));
                     let at = tool_at.get(k).cloned().unwrap_or_default();
                     let tool = sketch_tool_mut(&mut b.geom, k);
@@ -6641,7 +5072,6 @@ impl NurbixApp {
     fn viewport_ui(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
-        crate::ui::set_viewport_rect(ui.ctx(), rect);
         let aspect = rect.width() / rect.height().max(1.0);
         self.view_aspect = aspect as f64;
 
@@ -6821,7 +5251,7 @@ impl NurbixApp {
             let mut scene = assemble_scene(
                 &self.shown_bodies(),
                 &self.cache,
-                self.selected,
+                &self.picked_bodies(),
                 picked.as_ref().map(|(id, v)| (*id, v.as_slice())),
                 self.selected_face,
                 self.analysis,
@@ -7058,34 +5488,31 @@ impl NurbixApp {
                 .map_or("— choose —".to_string(), |n| n.1.clone())
         };
         let (mut apply, mut close) = (false, false);
-        crate::ui::task_window(ctx, tr("Boolean"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                for (label, slot) in [("Target (A)", &mut a), ("Tool (B)", &mut b)] {
-                    egui::ComboBox::from_label(tr(label))
-                        .selected_text(name_of(*slot))
-                        .show_ui(ui, |ui| {
-                            for (id, n) in &names {
-                                ui.selectable_value(slot, Some(*id), n);
-                            }
-                        });
-                }
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut op, BoolOp::Union, tr("Union"));
-                    ui.radio_value(&mut op, BoolOp::Subtract, tr("Subtract (A − B)"));
-                    ui.radio_value(&mut op, BoolOp::Intersect, tr("Intersect"));
-                });
-                ui.horizontal(|ui| {
-                    apply = ui
-                        .add_enabled(
-                            a.is_some() && b.is_some() && a != b,
-                            egui::Button::new(tr("Apply")),
-                        )
-                        .clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+        crate::ui::task_window(tr("Boolean")).show(ctx, |ui| {
+            for (label, slot) in [("Target (A)", &mut a), ("Tool (B)", &mut b)] {
+                egui::ComboBox::from_label(tr(label))
+                    .selected_text(name_of(*slot))
+                    .show_ui(ui, |ui| {
+                        for (id, n) in &names {
+                            ui.selectable_value(slot, Some(*id), n);
+                        }
+                    });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut op, BoolOp::Union, tr("Union"));
+                ui.radio_value(&mut op, BoolOp::Subtract, tr("Subtract (A − B)"));
+                ui.radio_value(&mut op, BoolOp::Intersect, tr("Intersect"));
             });
+            ui.horizontal_wrapped(|ui| {
+                apply = ui
+                    .add_enabled(
+                        a.is_some() && b.is_some() && a != b,
+                        egui::Button::new(tr("Apply")),
+                    )
+                    .clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         self.bool_dialog = if close { None } else { Some((a, b, op)) };
         if apply {
             if let (Some(a), Some(b)) = (a, b) {
@@ -7394,54 +5821,51 @@ impl NurbixApp {
         }
         let (mut close, mut show) = (false, None);
         let n = st.steps.len();
-        crate::ui::task_window(ctx, tr("Motion study"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label(tf!(
-                    "{} steps from {:.3} to {:.3}",
-                    n,
-                    st.steps[0].value,
-                    st.steps[n - 1].value
-                ));
-                if pairs.is_empty() {
-                    ui.label(tr("No overlaps at any step."));
+        crate::ui::task_window(tr("Motion study")).show(ctx, |ui| {
+            ui.label(tf!(
+                "{} steps from {:.3} to {:.3}",
+                n,
+                st.steps[0].value,
+                st.steps[n - 1].value
+            ));
+            if pairs.is_empty() {
+                ui.label(tr("No overlaps at any step."));
+            }
+            for ((a, b), count, from, to) in &pairs {
+                let text = if *count == n {
+                    tf!(
+                        "{} and {}: overlap at every step (a fit?)",
+                        name(*a),
+                        name(*b)
+                    )
+                } else {
+                    tf!(
+                        "{} and {}: collide at {} steps, {:.3} to {:.3}",
+                        name(*a),
+                        name(*b),
+                        count,
+                        from,
+                        to
+                    )
+                };
+                ui.label(text);
+            }
+            let mut k = st.shown;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Step"));
+                if ui.add(egui::Slider::new(&mut k, 0..=n - 1)).changed() {
+                    show = Some(k);
                 }
-                for ((a, b), count, from, to) in &pairs {
-                    let text = if *count == n {
-                        tf!(
-                            "{} and {}: overlap at every step (a fit?)",
-                            name(*a),
-                            name(*b)
-                        )
-                    } else {
-                        tf!(
-                            "{} and {}: collide at {} steps, {:.3} to {:.3}",
-                            name(*a),
-                            name(*b),
-                            count,
-                            from,
-                            to
-                        )
-                    };
-                    ui.label(text);
-                }
-                let mut k = st.shown;
-                ui.horizontal(|ui| {
-                    ui.label(tr("Step"));
-                    if ui.add(egui::Slider::new(&mut k, 0..=n - 1)).changed() {
-                        show = Some(k);
-                    }
-                });
-                let s = &st.steps[st.shown];
-                ui.weak(tf!(
-                    "value {:.3}; {} overlapping pairs, {:.3} mm³ in all",
-                    s.value,
-                    s.clashes.len(),
-                    s.clashes.iter().map(|c| c.2).sum::<f64>()
-                ));
-                close = ui.button(tr("Close")).clicked();
             });
+            let s = &st.steps[st.shown];
+            ui.weak(tf!(
+                "value {:.3}; {} overlapping pairs, {:.3} mm³ in all",
+                s.value,
+                s.clashes.len(),
+                s.clashes.iter().map(|c| c.2).sum::<f64>()
+            ));
+            close = ui.button(tr("Close")).clicked();
+        });
         if let Some(k) = show {
             st.shown = k;
             let value = st.steps[k].value;
@@ -7549,9 +5973,8 @@ impl NurbixApp {
         let face = self.picked_face_plane();
         let mut open = true;
         let mut apply = false;
-        crate::ui::task_window(ctx, tr("Split body"))
+        crate::ui::task_window(tr("Split body"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 let names = [
                     "across X (YZ plane)",
@@ -7808,9 +6231,8 @@ impl NurbixApp {
         let mut activate: Option<Option<usize>> = None;
         let mut gone_config = None;
         let mut resuppress = false;
-        crate::ui::task_window(ctx, tr("Parameters"))
+        crate::ui::task_window(tr("Parameters"))
             .open(&mut open)
-            .default_width(440.0)
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "Each row may use the rows above it: + − * / ^, ( ), sin cos tan (degrees), \
@@ -7914,7 +6336,7 @@ impl NurbixApp {
                                 .map(|t| tf!(" · sketch tool #{}", t + 1))
                                 .unwrap_or_default(),
                         };
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(format!(
                                 "{}{place} · {} = {}",
                                 body.name,
@@ -7932,7 +6354,7 @@ impl NurbixApp {
                 }
                 ui.separator();
                 ui.strong(tr("Configurations"));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .radio(self.settings.active.is_none(), tr("as the table is"))
                         .clicked()
@@ -7941,7 +6363,7 @@ impl NurbixApp {
                     }
                 });
                 for (k, c) in self.settings.configurations.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.radio(self.settings.active == Some(k), "").clicked() {
                             activate = Some(Some(k));
                         }
@@ -8237,9 +6659,8 @@ impl NurbixApp {
         let face_axis = self.picked_face_axis();
         let mut open = true;
         let mut create = false;
-        crate::ui::task_window(ctx, tr("Reference geometry"))
+        crate::ui::task_window(tr("Reference geometry"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 let kinds = [
                     "Plane: offset from a plane",
@@ -8389,9 +6810,8 @@ impl NurbixApp {
         }
         let (before, axes) = (self.explode, self.explode_axes);
         let mut open = true;
-        crate::ui::task_window(ctx, tr("Exploded view"))
+        crate::ui::task_window(tr("Exploded view"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 ui.add(
                     egui::Slider::new(&mut self.explode, 0.0..=3.0)
@@ -8399,7 +6819,7 @@ impl NurbixApp {
                         .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
                 )
                 .on_hover_text(tr("how far each body moves out from the middle, as a share of its distance from it"));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Along"));
                     ui.checkbox(&mut self.explode_axes[0], "X");
                     ui.checkbox(&mut self.explode_axes[1], "Y");
@@ -8450,11 +6870,10 @@ impl NurbixApp {
         let mut open = true;
         let mut check = false;
         let mut pick = self.clash_pick;
-        crate::ui::task_window(ctx, tr("Interference"))
+        crate::ui::task_window(tr("Interference"))
             .open(&mut open)
-            .default_width(380.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("Check")).clicked() {
                         check = true;
                     }
@@ -8560,9 +6979,8 @@ impl NurbixApp {
         let total = areas.iter().sum::<f64>().max(1e-300);
         let (mut pull, mut min) = (self.draft_pull, self.draft_min);
         let mut open = true;
-        crate::ui::task_window(ctx, tr("Draft analysis"))
+        crate::ui::task_window(tr("Draft analysis"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 egui::Grid::new("draft_params")
                     .num_columns(2)
@@ -8591,7 +7009,7 @@ impl NurbixApp {
                     .iter()
                     .enumerate()
                 {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
                         let [r, g, b] = DRAFT_COLORS[i].map(|c| (c * 255.0) as u8);
@@ -8620,9 +7038,9 @@ impl NurbixApp {
         let lines = bom_lines(&self.bodies, |b| self.body_mass(b));
         let mut open = true;
         let mut save = false;
-        crate::ui::task_window(ctx, tr("Bill of materials"))
+        crate::ui::task_window(tr("Bill of materials"))
             .open(&mut open)
-            .default_width(420.0)
+            .floating(620.0, 360.0)
             .show(ctx, |ui| {
                 egui::Grid::new("bom").striped(true).show(ui, |ui| {
                     for h in ["#", "Name", "Qty", "Material", "Unit mass", "Total"] {
@@ -8634,13 +7052,13 @@ impl NurbixApp {
                         ui.label((i + 1).to_string());
                         ui.label(&l.name);
                         ui.label(l.qty.to_string());
-                        ui.label(material_name(l.density));
+                        ui.label(tr(material_name(l.density)));
                         ui.label(num(l.unit_mass));
                         ui.label(num(l.total_mass()));
                         ui.end_row();
                     }
                 });
-                let total: f64 = lines.iter().filter_map(BomLine::total_mass).sum();
+                let total: f64 = lines.iter().filter_map(BomLine::total_mass).sum::<f64>() + 0.0;
                 ui.separator();
                 ui.label(tf!(
                     "{} parts, total mass {:.4}",
@@ -8815,11 +7233,10 @@ impl NurbixApp {
         let mut open = true;
         let mut export = None;
         let mut to_sketch = false;
-        crate::ui::task_window(ctx, tr("Section plane"))
+        crate::ui::task_window(tr("Section plane"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
                         ui.selectable_value(&mut axis, i, *n);
                     }
@@ -8832,7 +7249,7 @@ impl NurbixApp {
                 };
                 ui.add(egui::Slider::new(&mut offset, a..=b.max(a + 1e-6)).text(tr("offset")));
                 ui.label(tf!("Section area  {:.4}", area));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("Export SVG…")).clicked() {
                         export = Some(false);
                     }
@@ -8862,20 +7279,15 @@ impl NurbixApp {
             return;
         };
         let (mut apply, mut close) = (false, false);
-        crate::ui::task_window(
-            ctx,
-            if self.round_corner {
-                tr("Round corner")
-            } else if chamfer {
-                tr("Chamfer edge")
-            } else {
-                tr("Fillet edge")
-            },
-        )
-        .collapsible(false)
-        .resizable(false)
+        crate::ui::task_window(if self.round_corner {
+            tr("Round corner")
+        } else if chamfer {
+            tr("Chamfer edge")
+        } else {
+            tr("Fillet edge")
+        })
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(if chamfer {
                     tr("Distance")
                 } else {
@@ -8892,7 +7304,7 @@ impl NurbixApp {
                     self.round_end = variable.then_some(size);
                 }
                 if let Some(end) = self.round_end.as_mut() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("End size"));
                         ui.add(crate::units::len(end).speed(0.05).range(1e-4..=1e6));
                     });
@@ -8911,7 +7323,7 @@ impl NurbixApp {
                     }
                 }
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 apply = ui.button(tr("Apply")).clicked();
                 close = ui.button(tr("Close")).clicked();
             });
@@ -9296,23 +7708,20 @@ impl NurbixApp {
             return;
         };
         let (mut apply, mut close) = (false, false);
-        crate::ui::task_window(ctx, tr("Shell"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Wall thickness"));
-                    ui.add(crate::units::len(&mut t).speed(0.05).range(1e-4..=1e6));
-                });
-                ui.weak(match self.selected_face {
-                    Some(_) => "The selected face is removed (open).",
-                    None => "No face selected: the cavity stays closed.",
-                });
-                ui.horizontal(|ui| {
-                    apply = ui.button(tr("Apply")).clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+        crate::ui::task_window(tr("Shell")).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Wall thickness"));
+                ui.add(crate::units::len(&mut t).speed(0.05).range(1e-4..=1e6));
             });
+            ui.weak(match self.selected_face {
+                Some(_) => "The selected face is removed (open).",
+                None => "No face selected: the cavity stays closed.",
+            });
+            ui.horizontal_wrapped(|ui| {
+                apply = ui.button(tr("Apply")).clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         self.shell_dialog = if close || apply { None } else { Some(t) };
         if apply {
             self.start_shell(t);
@@ -9434,46 +7843,43 @@ impl NurbixApp {
     fn pattern_dialog_ui(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.pattern else { return };
         let (mut apply, mut close) = (false, false);
-        crate::ui::task_window(ctx, tr("Pattern"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut d.circular, false, tr("Linear"));
-                    ui.radio_value(&mut d.circular, true, tr("Circular"));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Count"));
-                    ui.add(egui::DragValue::new(&mut d.count).range(2..=500));
-                });
-                if d.circular {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Axis"));
-                        for v in &mut d.axis {
-                            ui.add(crate::units::len(v).speed(0.1));
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Total angle (°)"));
-                        ui.add(
-                            egui::DragValue::new(&mut d.angle)
-                                .speed(1.0)
-                                .range(1.0..=360.0),
-                        );
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Step"));
-                        for v in &mut d.offset {
-                            ui.add(crate::units::len(v).speed(0.1));
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    apply = ui.button(tr("Apply")).clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+        crate::ui::task_window(tr("Pattern")).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut d.circular, false, tr("Linear"));
+                ui.radio_value(&mut d.circular, true, tr("Circular"));
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Count"));
+                ui.add(egui::DragValue::new(&mut d.count).range(2..=500));
+            });
+            if d.circular {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Axis"));
+                    for v in &mut d.axis {
+                        ui.add(crate::units::len(v).speed(0.1));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Total angle (°)"));
+                    ui.add(
+                        egui::DragValue::new(&mut d.angle)
+                            .speed(1.0)
+                            .range(1.0..=360.0),
+                    );
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Step"));
+                    for v in &mut d.offset {
+                        ui.add(crate::units::len(v).speed(0.1));
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                apply = ui.button(tr("Apply")).clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         self.pattern = if close || apply { None } else { Some(d) };
         if apply {
             self.apply_pattern(d);
@@ -9555,6 +7961,7 @@ impl NurbixApp {
         for x in &mut self.bodies {
             if x.id == a || x.id == b {
                 x.visible = false;
+                x.used = true;
             }
         }
         if let Some(x) = self.bodies.iter_mut().find(|x| x.id == id) {
@@ -9758,11 +8165,11 @@ impl NurbixApp {
             SketchOp::Roof { .. } => "roofed",
         };
         self.status = if matches!(op, SketchOp::Pipe { .. } | SketchOp::Sweep { .. }) {
-            tf!("Sketch {} along its path", verb)
+            tf!("Sketch {} along its path", tr(verb))
         } else if let SketchOp::Weldment { .. } = op {
-            tf!("Sketch {}: {} members", verb, lines)
+            tf!("Sketch {}: {} members", tr(verb), lines)
         } else {
-            tf!("Sketch {}: {} region(s)", verb, regions.len())
+            tf!("Sketch {}: {} region(s)", tr(verb), regions.len())
         };
     }
 
@@ -10169,6 +8576,20 @@ impl NurbixApp {
 }
 
 impl eframe::App for NurbixApp {
+    /// A screenshot is taken as if the mouse were elsewhere: nothing lit under it.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shot.is_some() {
+            raw.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::PointerButton { .. }
+                )
+            });
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         let started = std::time::Instant::now();
@@ -10219,12 +8640,15 @@ impl eframe::App for NurbixApp {
             self.panels_fit = Some(fit);
             (self.tree_open, self.props_open) = fit;
         }
-        let mut open = self.tree_open;
+        // (the drawing's sheet takes the model tree's room)
+        let mut open = self.tree_open && !self.drawing_open;
         egui::Panel::left("tree")
-            .default_size(230.0)
+            .default_size(240.0)
             .size_range(170.0..=420.0)
             .show_collapsible(ui, &mut open, |ui| self.tree_ui(ui));
-        self.tree_open = open;
+        if !self.drawing_open {
+            self.tree_open = open;
+        }
         self.poll_shell(ctx);
         self.poll_imports(ctx);
         self.poll_builds(ctx);
@@ -10257,6 +8681,18 @@ impl eframe::App for NurbixApp {
         if solve_mates(&mut self.bodies) {
             self.upload_pending = true;
         }
+        if self
+            .sketch
+            .as_ref()
+            .is_some_and(|sk| matches!(sk.op, SketchOp::Sweep { .. }))
+        {
+            let hints = self.sweep_edge_hints();
+            if let Some(sk) = &mut self.sketch {
+                sk.edge_hints = hints;
+            }
+        }
+        self.side_panel(ui);
+        // the tools draw themselves into the side panel's tabs (or a window of their own)
         self.boolean_dialog_ui(ctx);
         self.pattern_dialog_ui(ctx);
         self.shell_dialog_ui(ctx);
@@ -10298,6 +8734,7 @@ impl eframe::App for NurbixApp {
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.knit_ui(ctx);
+        self.mate_ui(ctx);
         if self.about_open {
             let mut open = true;
             egui::Window::new(tr("About Nurbix"))
@@ -10305,7 +8742,7 @@ impl eframe::App for NurbixApp {
                 .resizable(false)
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         crate::ui::brand::logo_image(ui, 48.0);
                         ui.heading("Nurbix");
                         crate::ui::badge(ui, tr("Beta"));
@@ -10319,7 +8756,7 @@ impl eframe::App for NurbixApp {
                     ui.label(tr("Free software: you may use, study, share and change it under the GNU General Public License, version 3 or (at your option) any later version. It comes with ABSOLUTELY NO WARRANTY. Terms: LICENSE · components: THIRD-PARTY-NOTICES.txt"));
                     ui.label(tr("Reference: docs/MANUAL.md · command line: nurbix --help"));
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let asking = self.update_rx.is_some();
                         if ui
                             .add_enabled(!asking, egui::Button::new(tr("Check for updates")))
@@ -10342,29 +8779,11 @@ impl eframe::App for NurbixApp {
         self.pmi_ui(ctx);
         self.round_dialog_ui(ctx);
         let mut outcome = Outcome::Continue;
-        if self
-            .sketch
-            .as_ref()
-            .is_some_and(|sk| matches!(sk.op, SketchOp::Sweep { .. }))
-        {
-            let hints = self.sweep_edge_hints();
-            if let Some(sk) = &mut self.sketch {
-                sk.edge_hints = hints;
-            }
-        }
-        let mut open = self.props_open;
-        egui::Panel::right("props")
-            .default_size(250.0)
-            .size_range(200.0..=460.0)
-            .show_collapsible(ui, &mut open, |ui| match &mut self.sketch {
-                Some(sk) => sk.constraints_ui(ui),
-                None => self.properties_ui(ui),
-            });
-        self.props_open = open;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(crate::ui::palette(ctx).view_bottom))
             .show(ui, |ui| match &mut self.sketch {
                 Some(sk) => outcome = sk.canvas(ui),
+                None if self.drawing_open => self.drawing_sheet_ui(ui),
                 None => self.viewport_ui(ui),
             });
         match outcome {
@@ -10483,7 +8902,7 @@ fn coupling_ui(
             tf!("body {}, mate {} ({})", b, k + 1, tr(mk.label()))
         }
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(tr("Follows"));
         let current = choices
             .iter()
@@ -10513,7 +8932,7 @@ fn coupling_ui(
         .iter()
         .find(|c| (c.0, c.1) == (f.body, f.mate))
         .copied();
-    ui.horizontal(|ui| match f.kind {
+    ui.horizontal_wrapped(|ui| match f.kind {
         Coupling::Gear => {
             ui.label(tr("Teeth"));
             ui.add(

@@ -33,6 +33,7 @@ fn body(id: u64, geom: Geometry, xf: Xform) -> Body {
         visible: true,
         rev: 0,
         tail: Default::default(),
+        used: false,
     }
 }
 
@@ -69,7 +70,7 @@ fn measure(name: &str, bodies: Vec<Body>, open_s: f64, mem0: f64) -> Row {
     let scene = assemble_scene(
         &bodies,
         &cache,
-        None,
+        &[],
         None,
         None,
         Analysis::Off,

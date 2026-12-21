@@ -789,6 +789,7 @@ impl Session {
             visible: true,
             rev: id,
             tail: Default::default(),
+            used: false,
         });
         name
     }

@@ -70,9 +70,8 @@ impl NurbixApp {
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
-        crate::ui::task_window(ctx, tr("Knit surfaces"))
+        crate::ui::task_window(tr("Knit surfaces"))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 ui.label(tr("Surface bodies to sew together:"));
                 egui::ScrollArea::vertical()
@@ -82,7 +81,7 @@ impl NurbixApp {
                             ui.checkbox(take, name.as_str());
                         }
                     });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Tolerance"));
                     let speed = d.tol * 0.05;
                     ui.add(
@@ -97,7 +96,7 @@ impl NurbixApp {
                     "Each connected piece becomes one body: a solid when it closes a volume.",
                 ));
                 let any = d.picks.iter().any(|p| p.2);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(any, egui::Button::new(tr("Knit"))).clicked() {
                         apply = true;
                     }

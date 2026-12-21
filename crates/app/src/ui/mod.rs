@@ -1,9 +1,13 @@
 //! The interface's building blocks: the theme ([`theme`]) and the icons ([`icons`]).
 
 pub mod brand;
+pub mod dock;
 pub mod icons;
+mod sketch_icons;
+pub mod strip;
 pub mod theme;
 
+pub use dock::task_window;
 use eframe::egui;
 
 /// The palette of the theme in force (kept in the context's memory by [`set_theme`]).
@@ -82,29 +86,6 @@ pub fn section(ui: &mut egui::Ui, title: &str) -> bool {
         ui.data_mut(|d| d.insert_persisted(id, open));
     }
     open
-}
-
-/// Where the viewport lies this frame (kept by the viewport for [`task_window`]).
-pub fn set_viewport_rect(ctx: &egui::Context, rect: egui::Rect) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("nurbix-viewport"), rect));
-}
-
-/// A tool's window, opened where every tool's opens: at the viewport's top left, over the
-/// model's corner and clear of the panels (a window moved stays where it was put). The caller
-/// adds what else it needs (width, resizing).
-pub fn task_window<'a>(
-    ctx: &egui::Context,
-    title: impl Into<egui::WidgetText>,
-) -> egui::Window<'a> {
-    let at = ctx
-        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("nurbix-viewport")))
-        .map_or(egui::pos2(260.0, 140.0), |r| {
-            r.left_top() + egui::vec2(16.0, 16.0)
-        });
-    egui::Window::new(title)
-        .default_pos(at)
-        .pivot(egui::Align2::LEFT_TOP)
-        .default_width(320.0)
 }
 
 /// A small rounded label in the accent colour ("Beta").

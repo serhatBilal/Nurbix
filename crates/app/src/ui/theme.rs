@@ -64,6 +64,8 @@ pub struct Palette {
     /// The viewport's backdrop, top and bottom.
     pub view_top: Color32,
     pub view_bottom: Color32,
+    /// The sketch's paper.
+    pub canvas: Color32,
 }
 
 impl Palette {
@@ -86,6 +88,7 @@ impl Palette {
                 warn: Color32::from_rgb(240, 180, 70),
                 view_top: Color32::from_rgb(52, 57, 66),
                 view_bottom: Color32::from_rgb(24, 26, 31),
+                canvas: Color32::from_rgb(24, 26, 31),
             },
             Mode::Light => Palette {
                 base: Color32::from_rgb(232, 235, 239),
@@ -103,6 +106,7 @@ impl Palette {
                 warn: Color32::from_rgb(196, 132, 20),
                 view_top: Color32::from_rgb(236, 239, 243),
                 view_bottom: Color32::from_rgb(196, 203, 213),
+                canvas: Color32::from_rgb(251, 252, 253),
             },
         }
     }

@@ -99,9 +99,7 @@ impl NurbixApp {
         } else {
             tr("Lip / groove")
         };
-        crate::ui::task_window(ctx, title)
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::task_window(title)
             .show(ctx, |ui| {
                 egui::Grid::new("plastic").num_columns(2).show(ui, |ui| {
                     let row = |ui: &mut egui::Ui, label: &str, v: &mut f64, min: f64| {
@@ -153,7 +151,7 @@ impl NurbixApp {
                     Some(_) => tr("Stands on the picked face at the last measured point (M) or where the face was clicked; the hole is 0 for none, its depth 0 for the whole height."),
                     None => tr("On the planar rim of a shelled body: a band along its opening (or its outer edge), raised as a lip or cut as a groove widened and deepened by the gap."),
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     apply = ui.button(tr("Apply")).clicked();
                     if ui.button(tr("Cancel")).clicked() {
                         keep = false;

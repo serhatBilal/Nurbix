@@ -8,14 +8,14 @@ Bu kılavuz programı ilk açılıştan bitmiş dosyalara kadar anlatır. Menü 
 Nurbix özgür ve açık kaynak bir yazılımdır, beta aşamasındadır. Bir şey çalışmazsa **Yardım ▸ Sorun bildir…** sizin için bir rapor hazırlar.
 
 ## Pencere
-- **Menü çubuğu** en üstte: Dosya, Düzen, Oluştur, Değiştir, CAM, Eklentiler, FEA, Görünüm, Yardım.
-- **Şerit** onun altında: komutlar sekmelerde düğme olarak (Model, Ağ, Analiz, Teknik resim, CAM, Görünüm). Geniş pencerede her düğmenin altında adı yazar; dar pencerede ad, üzerine gelince görünür. Şeridin sağında: geri al, yinele, panel düğmeleri, komut arama ve açık/koyu tema düğmesi.
-- **Model ağacı** solda: her gövde; göz simgesiyle gösterilir ya da gizlenir, sağ tıkta menü açılır (Yeniden adlandır, Yalıt, Çoğalt, Sil). Seçili gövdenin özellikleri altında listelenir.
-- **Özellikler** sağda: seçili gövdenin ölçüleri, yerleşimi, geçmişi, ölçümleri ve malzemesi; katlanabilen bölümlerde.
+- **Menü çubuğu** en üstte: Dosya, Düzen, Oluştur, Değiştir, Montaj, CAM, Analiz, Eklentiler, Görünüm, Yardım. Sağında: komut arama, açık/koyu tema düğmesi ve iki yan panelin düğmeleri.
+- **Şerit** onun altında: komutlar sekmelerde düğme olarak (Model, Montaj, Yüzey, Ağ, Analiz, Teknik resim, CAM, Görünüm), her birinin altında adı yazar; dar pencerede son gruplar birer düğmeye katlanır. Ne yaptığını ve neye gerek duyduğunu okumak için düğmenin üstüne gelin. Şeridin sağında: yeni, aç, kaydet, içe aktar, dışa aktar, geri al ve yinele. Sketch çizerken şeritte sketch araçları durur.
+- **Model ağacı** solda: her gövde; göz simgesiyle gösterilir ya da gizlenir, sağ tıkta menü açılır (Yeniden adlandır, Yalıt, Çoğalt, Sil); Ctrl+tık birkaçını seçer. Seçili gövdenin özellikleri altında listelenir. Boolean ile kullanılmış gövdeler en altta katlanmış durur.
+- **Özellikler** sağda: seçili gövdenin ölçüleri, yerleşimi, ölçümleri ve malzemesi; katlanabilen bölümlerde. Açtığınız araç (delik, desen, takım yolu…) yanında bir sekme olarak gelir, model görünür kalır.
 - **Görünüm alanı** ortada: model. Sağ üstteki **görünüm küpü** bakışı çevirir — bir yüzüne, kenarına ya da köşesine tıklayın. Alttaki **görünüm çubuğu**: sığdır, gölgeleme, kenarlar, ızgara, izdüşüm, kesit, ölçüm, yüz ve kenar seçimi.
 - **Durum çubuğu** en altta: az önce ne olduğu, gövde ve üçgen sayısı.
 
-Dar pencerede yan paneller kendiliğinden katlanır; şeridin sağındaki iki panel düğmesiyle ya da kenarlarını sürükleyerek geri getirilir.
+Dar pencerede yan paneller kendiliğinden katlanır; menü çubuğunun sağındaki iki panel düğmesiyle ya da kenarlarını sürükleyerek geri getirilir.
 
 ### Gezinme
 | Yapın | Ne olur |
@@ -29,19 +29,19 @@ Dar pencerede yan paneller kendiliğinden katlanır; şeridin sağındaki iki pa
 **Yardım ▸ Klavye kısayolları** bütün kısayolları listeler.
 
 ### Ayarlar
-**Görünüm ▸ Ayarlar…** temayı (koyu ya da açık), vurgu rengini, arayüz ölçeğini, dili (English ya da Türkçe) ve açılışta yeni sürüm çıktığında haber verilip verilmeyeceğini seçer. Seçimler bir sonraki açılış için saklanır.
+**Düzen ▸ Ayarlar…** temayı (koyu ya da açık), vurgu rengini, arayüz ölçeğini, dili (English ya da Türkçe) ve açılışta yeni sürüm çıktığında haber verilip verilmeyeceğini seçer. Seçimler bir sonraki açılış için saklanır.
 
 ## İlk parçanız
 Delikli ve köşeleri yuvarlatılmış bir plaka:
 
 1. **Oluştur ▸ Düzlemde sketch ▸ XY (üst)**. Sketch tuvali açılır.
-2. **Dikdörtgen**'i seçip bir köşeden öbürüne sürükleyin.
-3. Ölçü verin: alt çizgiyi seçin, **Ölçü**'ye basın ve `80` yazın; bir yan çizgiyi seçin, **Ölçü**, `50`. Sketch tam tanımlanınca yeşile döner.
-4. **Daire**'yi seçip ortaya tıklayın ve bir daire açın; ona `12` **Ölçü** verin.
-5. Üstten **Ekstrüzyon**'u seçin ve **Derinlik**'i `8` yapın.
+2. **Dikdörtgen**'i seçip karşılıklı iki köşeye tıklayın.
+3. Ölçü verin: **Esc**'e basıp alt çizgiyi seçin, **D**'ye (Ölçü) basın, `80` yazıp Enter'layın; bir yan çizgiyi seçin, **D**, `50`. Bir ölçüyü sonradan değiştirmek için çift tıklayın. Hâlâ oynayabilen çizgiler mavidir; tam tanımlananlar yazı rengine döner.
+4. **Daire**'yi seçip ortaya, sonra büyüklüğü için bir daha tıklayın; daireyi seçip `6` **Ölçü** verin (yarıçap).
+5. Sağdaki panelde **Ekstrüzyon** kalsın, **Derinlik**'i `8` yapın.
 6. **Sketch'i bitir**'e basın. Plaka belirir; daire delik oldu.
 7. **E**'ye basın (ya da **Görünüm ▸ Kenar seç**) ve dört düşey köşe kenarından birine tıklayın. Sonra **Değiştir ▸ Kenara radyus…**, yarıçap `4`, uygulayın. Öbür köşeler için de aynısını yapın.
-8. **Dosya ▸ Kaydet** (Ctrl+S) bir `.nbx` projesi yazar. **Dosya ▸ STEP dışa aktar…** her CAD programının açtığı bir dosya yazar.
+8. **Dosya ▸ Kaydet** (Ctrl+S) bir `.nbx` projesi yazar. **Dosya ▸ Dışa aktar ▸ STEP dışa aktar…** her CAD programının açtığı bir dosya yazar.
 
 Karşılama kartındaki (ve **Dosya ▸ Örnek aç**'taki) **örnek projeler**, incelenip parçalarına ayrılabilecek hazır modellerdir.
 
@@ -49,7 +49,9 @@ Karşılama kartındaki (ve **Dosya ▸ Örnek aç**'taki) **örnek projeler**, 
 Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler) başlatılır.
 
 - **Araçlar:** Çizgi, Dikdörtgen, Daire, Yay, Çokgen, Kanal, Spline, Elips, Yazı, Kırp, Ofset, Ayna, Desen, köşede Radyus ve Pah.
-- **Kısıtlar** (sağ panel): yatay, düşey, çakışık, dik, paralel, teğet, eşit, simetrik, doğrusal ve daha fazlası. **Ölçü** bir uzunluğu, yarıçapı, açıyı ya da uzaklığı sabitler. Değer, parametrelerden bir ifade olabilir (bkz. Parametreler).
+- **Seçme:** tıklayın, eklemek için Shift+tık, ya da kutu çizin: sağa doğru, tümü içinde kalanları; sola doğru, değdiği her şeyi seçer.
+- **Çizme:** yataya ya da düşeye yakın çizgi oturur ve öyle kalır; başlangıç noktasına ya da başka bir noktaya yakın nokta onun üstüne düşer. Esc önce çizgiyi, sonra aracı bitirir.
+- **Kısıtlar** (şeritte; seçilene uyanlar etkin olur, işaretleri çizimin üstünde durur, tıklayınca seçilir, Delete siler): yatay, düşey, çakışık, dik, paralel, teğet, eşit, simetrik, doğrusal ve daha fazlası. **Ölçü** bir uzunluğu, yarıçapı, açıyı ya da uzaklığı sabitler. Değer, parametrelerden bir ifade olabilir (bkz. Parametreler).
 - **İnşa** düğmesi çizgileri yardımcı (inşa geometrisi) yapar: kısıtları taşır ama katıya girmez.
 - **Model kenarlarını kullan**, bir yüzün dış hattını ve seçili kenarları sketch'e getirir.
 
@@ -68,7 +70,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 
 ## Düzenleme
 - Bir gövde seçince ölçüleri **Özellikler ▸ Parametreler**'de görünür; değiştirince gövde yeniden kurulur.
-- **Geçmiş** özellikleri sırayla listeler: birini kaldırın, öne alın ya da **Özellikleri düzenle** altında bir radyusun ya da pahın ölçüsünü değiştirin. Model ağacında bir özelliğe tıklamak gövdeyi o özelliğin hemen sonrasına geri sarar.
+- **Model ağacı** seçili gövdenin özelliklerini sırayla listeler; birine sağ tıklayıp gövdeyi oraya geri sarabilir, özelliği öne alabilir ya da kaldırabilirsiniz. Radyus ya da pah ölçüsü **Özellikler ▸ Özellikleri düzenle** altında değişir.
 - **Düzen ▸ Parametreler…** adlı değerleri ve denklemleri tutar (`genislik = 80`, `delik = genislik / 6`). Özellikler'deki bir değere sağ tıklayıp bir ifadeye bağlayabilirsiniz.
 - **Geri al** (Ctrl+Z) ve **Yinele** (Ctrl+Shift+Z) her yerde çalışır.
 
@@ -84,14 +86,14 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 ## Montajlar
 Bir projedeki gövdeler bir montaj oluşturur. Eşleşmeler onları yerleştirir:
 
-1. Yerinde kalacak parçanın bir yüzünü seçin (**F2**) ve **Değiştir ▸ Eşleme: yüzü çapa yap**'ı seçin.
-2. Yerleştirilecek parçanın bir yüzünü seçin ve **Eşleme: seçili yüzü çapaya koy**'u seçin (ya da ekseni hizalayın, menteşe, kayma, açı, küresel mafsal…).
-3. **Eşleme: seçili gövdeyi serbest bırak** onu yeniden serbest yapar.
+1. **Montaj ▸ Eşle…**'yi seçin; yerinde kalacak parçanın bir yüzüne, sonra yerleştirilecek parçanın bir yüzüne tıklayın.
+2. Panel o iki yüzün izin verdiği eşlemeleri sunar: yüz yüze, aynı düzlemde, paralel, açılı; yuvarlak yüzler için menteşe, kızak ya da ortak eksen; küreler için küresel mafsal. Birini seçin.
+3. **Montaj ▸ Eşlemeleri çöz** seçili gövdeyi yeniden serbest bırakır.
 
-**Görünüm ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Görünüm ▸ Malzeme listesi** parçaları gösterir; hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.
+**Montaj ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Montaj ▸ Malzeme listesi** parçaları gösterir; hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.
 
 ## Teknik resim
-**Dosya ▸ Teknik resim dışa aktar (PDF / SVG / DXF)…** teknik resmi açar: ölçülü ön, üst, yan ve izometrik görünüşler, antet, kesitler (kademeli ve açılı da), detay ve yardımcı görünüşler, GD&T. Toleranslar orada girilir ve projeyle saklanır. Teknik resim PDF, SVG ya da DXF olarak kaydedilir.
+**Dosya ▸ Teknik resim dışa aktar (PDF / SVG / DXF)…** teknik resmi modelin yerinde açar, ayarları sağdaki panelde durur: ölçülü ön, üst, yan ve izometrik görünüşler, antet, kesitler (kademeli ve açılı da), detay ve yardımcı görünüşler, GD&T. Toleranslar orada girilir ve projeyle saklanır. Teknik resim PDF, SVG ya da DXF olarak kaydedilir.
 
 ## CAM
 - Cepler ve dış hatlar için **CAM ▸ 2,5 eksen kaba işleme…** ve **2,5 eksen bitirme…**; eğri yüzeyler için **3 eksen bitirme…**; **Delme…** delikleri kendisi bulur.

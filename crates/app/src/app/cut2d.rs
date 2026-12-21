@@ -142,9 +142,7 @@ impl NurbixApp {
         let (mut generate, mut save, mut close) = (false, false, false);
         let planned = self.cut2d.plan.is_some();
         let (st, post) = (&mut self.cut2d, &mut self.cam.post);
-        crate::ui::task_window(ctx, tr("2D cutting"))
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::task_window(tr("2D cutting"))
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "The visible bodies cut out of a sheet along their outline and holes (their \
@@ -164,7 +162,7 @@ impl NurbixApp {
                     *p = Cut2dParams::new(p.machine);
                 }
                 let m = p.machine;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Side"));
                     ui.radio_value(&mut p.side, Side::Outside, tr("Outside (parts keep size)"));
                     ui.radio_value(&mut p.side, Side::Inside, tr("Inside (openings)"));
@@ -248,7 +246,7 @@ impl NurbixApp {
                         ));
                 }
                 if m == Machine::Plasma {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut p.probe, tr("Initial height sensing (G38.2)"));
                         if p.probe {
                             ui.label(tr("Switch offset (mm)"));
@@ -261,7 +259,7 @@ impl NurbixApp {
                     });
                 }
                 super::cam::post_ui(ui, post);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     generate = ui.button(tr("Generate")).clicked();
                     save = ui
                         .add_enabled(planned, egui::Button::new(tr("Save G-code…")))
@@ -316,56 +314,49 @@ impl NurbixApp {
         let (mut generate, mut save, mut close) = (false, false, false);
         let planned = self.cut2d.v_plan.is_some();
         let (p, post) = (&mut self.cut2d.v_params, &mut self.cam.post);
-        crate::ui::task_window(ctx, tr("V-carve"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.weak(tr(
-                    "A V cutter along the middle of the visible bodies' outline (their section \
+        crate::ui::task_window(tr("V-carve")).show(ctx, |ui| {
+            ui.weak(tr(
+                "A V cutter along the middle of the visible bodies' outline (their section \
                      halfway up), as deep as the shape is wide, into their top.",
-                ));
-                egui::Grid::new("vcarve").num_columns(2).show(ui, |ui| {
-                    let row = |ui: &mut egui::Ui,
-                               label: &str,
-                               v: &mut f64,
-                               speed: f64,
-                               lo: f64,
-                               hi: f64| {
+            ));
+            egui::Grid::new("vcarve").num_columns(2).show(ui, |ui| {
+                let row =
+                    |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, lo: f64, hi: f64| {
                         ui.label(tr(label));
                         ui.add(egui::DragValue::new(v).speed(speed).range(lo..=hi));
                         ui.end_row();
                     };
-                    row(ui, "Cutter angle (°)", &mut p.angle, 1.0, 10.0, 170.0);
-                    row(ui, "Deepest (mm)", &mut p.max_depth, 0.1, 0.0, 100.0);
-                    row(
-                        ui,
-                        "Outline sampled every (mm)",
-                        &mut p.spacing,
-                        0.01,
-                        0.01,
-                        5.0,
-                    );
-                    row(ui, "Feed (mm/min)", &mut p.feed, 10.0, 1.0, 1e5);
-                    row(
-                        ui,
-                        "Plunge feed (mm/min)",
-                        &mut p.plunge_feed,
-                        10.0,
-                        1.0,
-                        1e5,
-                    );
-                    row(ui, "Spindle (rpm)", &mut p.spindle, 100.0, 0.0, 1e5);
-                    row(ui, "Clearance (mm)", &mut p.clearance, 0.5, 0.5, 200.0);
-                });
-                super::cam::post_ui(ui, post);
-                ui.horizontal(|ui| {
-                    generate = ui.button(tr("Generate")).clicked();
-                    save = ui
-                        .add_enabled(planned, egui::Button::new(tr("Save G-code…")))
-                        .clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+                row(ui, "Cutter angle (°)", &mut p.angle, 1.0, 10.0, 170.0);
+                row(ui, "Deepest (mm)", &mut p.max_depth, 0.1, 0.0, 100.0);
+                row(
+                    ui,
+                    "Outline sampled every (mm)",
+                    &mut p.spacing,
+                    0.01,
+                    0.01,
+                    5.0,
+                );
+                row(ui, "Feed (mm/min)", &mut p.feed, 10.0, 1.0, 1e5);
+                row(
+                    ui,
+                    "Plunge feed (mm/min)",
+                    &mut p.plunge_feed,
+                    10.0,
+                    1.0,
+                    1e5,
+                );
+                row(ui, "Spindle (rpm)", &mut p.spindle, 100.0, 0.0, 1e5);
+                row(ui, "Clearance (mm)", &mut p.clearance, 0.5, 0.5, 200.0);
             });
+            super::cam::post_ui(ui, post);
+            ui.horizontal_wrapped(|ui| {
+                generate = ui.button(tr("Generate")).clicked();
+                save = ui
+                    .add_enabled(planned, egui::Button::new(tr("Save G-code…")))
+                    .clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         if generate {
             self.vcarve_generate();
         }

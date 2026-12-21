@@ -1,0 +1,537 @@
+//! The menu bar. Every entry is a command ([`super::palette::Cmd`]): its name, help and
+//! whether it can run come from the command's own tables, the same for the ribbon, the menus,
+//! the right-click menu and the command search.
+
+use super::palette::{Cmd, COMMANDS};
+use super::NurbixApp;
+use crate::i18n::{tr, tr_path};
+use crate::model::Analysis;
+use crate::sketch::{SketchData, SketchOp, SketchPlane};
+use crate::sketcher::SketchSession;
+use crate::ui::icons::{self, Icon};
+use eframe::egui;
+
+/// What a command does, for its tooltip ("" where the name says it).
+pub(super) fn help(c: Cmd) -> &'static str {
+    match c {
+        Cmd::Pattern => "copies of the whole selected body, as new bodies",
+        Cmd::FeaturePattern => "a cut, boss or hole of the selected body repeated in a row, a grid or a circle, or mirrored, as one step of its history",
+        Cmd::Thread => "a modelled ISO metric thread cut from the picked circular edge into its shaft (at the major diameter) or hole (at the tap drill); size and length in Properties",
+        Cmd::Hole => "a simple, counterbored, countersunk or tapped ISO metric hole into the selected planar face",
+        Cmd::StandardPart => "an ISO bolt, socket screw, nut or washer; pick a hole's wall (F2) to seat it in that hole and the ones like it",
+        Cmd::SheetMetal => "a flat base with flanges bent from its edges; sizes, bends and the flat pattern in Properties",
+        Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
+        Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
+        Cmd::Unify => "neighbouring faces of one plane, cylinder or cone made one face, and edges of one line or circle one edge",
+        Cmd::MeshToSolid => "a closed mesh (STL, OBJ, 3MF, JT) made a solid: its planes, cylinders, cones, spheres and tori exact faces, the rest facets",
+        Cmd::Minkowski => "a body swept over a convex one: rounded by a ball, grown by a box",
+        Cmd::RepairMesh => "the selected mesh checked and healed: points welded, degenerate and repeated triangles dropped, turned one way and outward, holes filled",
+        Cmd::SmoothMesh => "the selected mesh smoothed (Taubin: bumps out, its size kept; open edges stay)",
+        Cmd::Knit => "surface bodies sewn where their edges meet: a solid when they close a volume",
+        Cmd::OpenGcode => "Read a program back (any CAM system's): preview, report, time, stock",
+        Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
+        Cmd::SaveJob => "the 2.5D paths, the 3-axis finish and the drilling made so far in one program, changing tools between them",
+        Cmd::SimulateStock => "the paths made so far cut a block of stock: material left, gouges, rapids through stock, cuts above the flutes",
+        Cmd::Deviation => "a point cloud or mesh (XYZ, PCD, PLY, STL, OBJ) coloured by its distance to the selected body",
+        Cmd::LevelOfDetail => "Bodies under 48 pixels on screen drawn coarse, out of view or under a pixel not drawn (bodies shown as they are)",
+        Cmd::Mate => "places a body on another by a face, an axis or a sphere of each: pick the two, then how they hold together",
+        Cmd::ReleaseMate => "the body stops following the face / axis it was mated to",
+        Cmd::MoveFace => "the picked face moved along its direction or by a vector: the faces round it follow; a hole is resized or moved",
+        Cmd::DraftFaces => "planar faces tilted about a neutral plane so the part releases along a pull direction",
+        Cmd::DeleteFace => "the hole, pocket, boss, chamfer or round the picked face belongs to taken away",
+        Cmd::Boss => "a screw boss standing on the picked face: a post with a hole and ribs, its draft",
+        Cmd::Lip => "a lip raised from, or a groove cut into, the picked rim of a shelled body",
+        Cmd::SurfOffset => "the selected surface body's parallel at a distance, as a new body",
+        Cmd::SurfThicken => "the selected surface body made a solid of a thickness",
+        Cmd::SurfExtend => "the surface carried on past the edge picked (E), tangent to it",
+        Cmd::SurfTrim => "the selected surface body without what lies inside a solid (or only that)",
+        Cmd::SurfIntersect => "the exact curves in which the selected body's faces meet another body's, added to the picked curves",
+        Cmd::SurfFill => "a surface filling the closed loop of the picked curves, whatever their number: a patch per corner, meeting in the middle",
+        Cmd::SurfSkin => "a surface through the picked curves, in the order picked (Shift+click edges in edge mode)",
+        Cmd::SurfCoons => "a surface between four picked curves that close a loop",
+        Cmd::SurfGordon => "a surface through a net of picked curves running two ways",
+        Cmd::SurfBlend => "a surface joining two picked edges, tangent or curvature continuous to both",
+        Cmd::SurfMatch => "the first picked surface edge moved onto the second, with its tangent or curvature",
+        _ => "",
+    }
+}
+
+/// What a command waits for, told on its greyed button.
+pub(super) fn needs(c: Cmd) -> &'static str {
+    match c {
+        Cmd::Shell => "Select a solid with planar faces (optionally pick a face with F2 to open)",
+        Cmd::Fillet | Cmd::Chamfer | Cmd::Thread => "Enable View > Select edges and click an edge",
+        Cmd::RoundCorner => "Select edges, then click an edge close to the corner you want",
+        Cmd::SketchCut | Cmd::SketchBoss | Cmd::Hole => {
+            "View > Select faces, then click a planar face"
+        }
+        Cmd::MoveFace | Cmd::DraftFaces | Cmd::DeleteFace | Cmd::Boss | Cmd::Lip => {
+            "View > Select faces, then click a face"
+        }
+        Cmd::SurfOffset
+        | Cmd::SurfThicken
+        | Cmd::SurfExtend
+        | Cmd::SurfTrim
+        | Cmd::SurfIntersect => "select a surface body (an edge of it for Extend) first",
+        Cmd::SurfSkin
+        | Cmd::SurfCoons
+        | Cmd::SurfGordon
+        | Cmd::SurfFill
+        | Cmd::SurfBlend
+        | Cmd::SurfMatch
+        | Cmd::ClearCurves => "Shift+click edges in edge mode (E) to pick the curves first",
+        Cmd::SheetFromSketch => "Select a sketch's body first",
+        Cmd::ReleaseMate => "Select a mated body first",
+        Cmd::Undo | Cmd::Redo => "",
+        _ => "Select a body first",
+    }
+}
+
+/// A command's name in a menu: the last part of its place in the menus, and its keys.
+pub(super) fn name_and_keys(c: Cmd) -> (String, String) {
+    let path = COMMANDS
+        .iter()
+        .find(|e| e.0 == c)
+        .map_or_else(String::new, |e| tr_path(e.1));
+    let last = path.rsplit(" > ").next().unwrap_or("").to_string();
+    match last.split_once("  ") {
+        Some((name, keys)) => (name.to_string(), keys.trim().to_string()),
+        None => (last, String::new()),
+    }
+}
+
+/// A submenu's name, in line with the entries that have an icon.
+fn sub(name: &str) -> String {
+    format!("      {}", tr(name))
+}
+
+impl NurbixApp {
+    /// `resp` with the command's tooltip: its name and keys, what it does, and, where it
+    /// cannot run, what it waits for.
+    pub(super) fn cmd_tip(&self, c: Cmd, resp: egui::Response) -> egui::Response {
+        let enabled = self.cmd_enabled(c);
+        let tip = |ui: &mut egui::Ui| {
+            ui.set_max_width(320.0);
+            let (name, keys) = name_and_keys(c);
+            ui.horizontal(|ui| {
+                ui.strong(name);
+                if !keys.is_empty() {
+                    ui.weak(keys);
+                }
+            });
+            if !help(c).is_empty() {
+                ui.label(tr(help(c)));
+            }
+            if !enabled && !needs(c).is_empty() {
+                let pal = crate::ui::palette(ui.ctx());
+                ui.colored_label(pal.warn, tr(needs(c)));
+            }
+        };
+        if resp.enabled() {
+            resp.on_hover_ui(tip)
+        } else {
+            resp.on_disabled_hover_ui(tip)
+        }
+    }
+
+    /// Menu entries for `cmds`, each run when clicked.
+    pub(super) fn items(&mut self, ui: &mut egui::Ui, cmds: &[Cmd]) {
+        for &c in cmds {
+            self.item(ui, c, None);
+        }
+    }
+
+    /// A menu entry: icon (or a tick where the command is a switch that is on), name, keys.
+    pub(super) fn item(&mut self, ui: &mut egui::Ui, c: Cmd, icon: Option<Icon>) {
+        let (name, keys) = name_and_keys(c);
+        let enabled = self.cmd_enabled(c);
+        let on = self.cmd_on(c);
+        let pal = crate::ui::palette(ui.ctx());
+        let resp = ui.add_enabled(
+            enabled,
+            egui::Button::new(format!("      {name}"))
+                .shortcut_text(keys)
+                .min_size(egui::vec2(210.0, 24.0)),
+        );
+        let at = egui::Rect::from_center_size(
+            egui::pos2(resp.rect.left() + 14.0, resp.rect.center().y),
+            egui::vec2(16.0, 16.0),
+        );
+        let mark = if on { Some(Icon::Check) } else { icon };
+        if let Some(i) = mark {
+            let color = if !enabled {
+                pal.text_faint.gamma_multiply(0.6)
+            } else if on {
+                pal.accent
+            } else {
+                pal.text
+            };
+            icons::paint(ui.painter(), at, i, color);
+        }
+        let resp = self.cmd_tip(c, resp);
+        if resp.clicked() {
+            ui.close();
+            self.run_cmd(c);
+        }
+    }
+
+    /// Starts a sketch on `plane`.
+    pub(super) fn sketch_on(&mut self, plane: SketchPlane) {
+        self.sketch = Some(SketchSession::new(
+            SketchData::new(plane),
+            None,
+            SketchOp::Extrude { depth: 5.0 },
+        ));
+        self.status =
+            tr("Sketch: draw with Line / Rectangle / Circle, add constraints, then Finish").into();
+    }
+
+    /// The planes a sketch can lie on: the three main ones, and the reference planes.
+    pub(super) fn sketch_planes_menu(&mut self, ui: &mut egui::Ui) {
+        self.item(ui, Cmd::SketchXy, Some(Icon::SketchXy));
+        self.item(ui, Cmd::SketchXz, Some(Icon::SketchXz));
+        self.item(ui, Cmd::SketchYz, Some(Icon::SketchYz));
+        let planes: Vec<(String, SketchPlane)> = self
+            .settings
+            .references
+            .iter()
+            .filter_map(|r| r.kind.sketch_plane().map(|p| (r.name.clone(), p)))
+            .collect();
+        if !planes.is_empty() {
+            ui.separator();
+        }
+        for (name, plane) in planes {
+            if ui.button(format!("      {name}")).clicked() {
+                self.sketch_on(plane);
+                ui.close();
+            }
+        }
+    }
+
+    pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button(tr("File"), |ui| {
+                self.items(ui, &[Cmd::New, Cmd::OpenProject]);
+                self.sample_and_recent_menus(ui);
+                self.items(ui, &[Cmd::Save, Cmd::SaveAs, Cmd::Revisions]);
+                ui.separator();
+                self.items(ui, &[Cmd::Import]);
+                ui.menu_button(sub("Export"), |ui| {
+                    self.items(
+                        ui,
+                        &[
+                            Cmd::ExportStep,
+                            Cmd::ExportIges,
+                            Cmd::ExportStl,
+                            Cmd::Export3mf,
+                            Cmd::ExportObj,
+                            Cmd::ExportGlb,
+                            Cmd::ExportPdf3d,
+                        ],
+                    );
+                });
+                ui.separator();
+                self.items(ui, &[Cmd::ExportDrawing]);
+            });
+            ui.menu_button(tr("Edit"), |ui| {
+                self.items(ui, &[Cmd::Undo, Cmd::Redo]);
+                ui.separator();
+                self.items(ui, &[Cmd::Duplicate, Cmd::Delete]);
+                ui.separator();
+                self.items(ui, &[Cmd::Parameters, Cmd::Settings]);
+            });
+            ui.menu_button(tr("Create"), |ui| {
+                ui.menu_button(sub("Sketch on plane"), |ui| self.sketch_planes_menu(ui));
+                self.items(ui, &[Cmd::Reference]);
+                ui.separator();
+                for (c, i) in [
+                    (Cmd::AddBox, Icon::Box),
+                    (Cmd::AddCylinder, Icon::Cylinder),
+                    (Cmd::AddSphere, Icon::Sphere),
+                    (Cmd::AddCone, Icon::Cone),
+                    (Cmd::AddTorus, Icon::Torus),
+                ] {
+                    self.item(ui, c, Some(i));
+                }
+                ui.separator();
+                self.items(
+                    ui,
+                    &[
+                        Cmd::StandardPart,
+                        Cmd::SheetMetal,
+                        Cmd::SheetFromSketch,
+                        Cmd::Relief,
+                    ],
+                );
+                ui.separator();
+                ui.menu_button(sub("Surface from curves"), |ui| {
+                    self.surface_curves_menu(ui);
+                });
+                ui.menu_button(sub("Surface tools"), |ui| {
+                    self.items(
+                        ui,
+                        &[
+                            Cmd::SurfOffset,
+                            Cmd::SurfThicken,
+                            Cmd::SurfExtend,
+                            Cmd::SurfTrim,
+                            Cmd::SurfIntersect,
+                            Cmd::Knit,
+                        ],
+                    );
+                });
+            });
+            ui.menu_button(tr("Modify"), |ui| {
+                for (c, i) in [(Cmd::Fillet, Icon::Fillet), (Cmd::Chamfer, Icon::Chamfer)] {
+                    self.item(ui, c, Some(i));
+                }
+                self.items(ui, &[Cmd::RoundCorner]);
+                for (c, i) in [
+                    (Cmd::Shell, Icon::Shell),
+                    (Cmd::Hole, Icon::Hole),
+                    (Cmd::Thread, Icon::Thread),
+                ] {
+                    self.item(ui, c, Some(i));
+                }
+                self.items(ui, &[Cmd::SketchCut, Cmd::SketchBoss]);
+                ui.separator();
+                self.items(ui, &[Cmd::MoveFace, Cmd::DraftFaces, Cmd::DeleteFace]);
+                self.items(ui, &[Cmd::Boss, Cmd::Lip]);
+                ui.separator();
+                self.items(ui, &[Cmd::Pattern, Cmd::FeaturePattern]);
+                ui.menu_button(sub("Mirror copy"), |ui| {
+                    self.items(ui, &[Cmd::MirrorX, Cmd::MirrorY, Cmd::MirrorZ]);
+                });
+                ui.separator();
+                self.item(ui, Cmd::Boolean, Some(Icon::Boolean));
+                self.items(ui, &[Cmd::Split, Cmd::Unify, Cmd::Mold]);
+                ui.separator();
+                self.items(
+                    ui,
+                    &[
+                        Cmd::MeshToSolid,
+                        Cmd::RepairMesh,
+                        Cmd::SmoothMesh,
+                        Cmd::Minkowski,
+                    ],
+                );
+            });
+            ui.menu_button(tr("Assembly"), |ui| {
+                self.items(ui, &[Cmd::Mate, Cmd::ReleaseMate]);
+                ui.separator();
+                self.items(ui, &[Cmd::StandardPart]);
+                ui.separator();
+                self.items(ui, &[Cmd::Interference, Cmd::Explode, Cmd::Bom]);
+            });
+            ui.menu_button("CAM", |ui| {
+                self.items(
+                    ui,
+                    &[
+                        Cmd::Roughing,
+                        Cmd::Finishing25,
+                        Cmd::Finishing,
+                        Cmd::Drilling,
+                        Cmd::Cut2d,
+                        Cmd::VCarve,
+                    ],
+                );
+                ui.separator();
+                self.items(
+                    ui,
+                    &[
+                        Cmd::ToolLibrary,
+                        Cmd::SimulateStock,
+                        Cmd::SaveJob,
+                        Cmd::OpenGcode,
+                    ],
+                );
+            });
+            ui.menu_button(tr("Analysis"), |ui| {
+                self.items(ui, &[Cmd::Fea]);
+                ui.separator();
+                self.items(
+                    ui,
+                    &[
+                        Cmd::Measure,
+                        Cmd::Section,
+                        Cmd::Interference,
+                        Cmd::Deviation,
+                    ],
+                );
+                ui.separator();
+                self.items(ui, &[Cmd::Zebra]);
+                ui.menu_button(sub("Surface analysis"), |ui| self.analysis_menu(ui));
+            });
+            ui.menu_button(tr("Plugins"), |ui| self.plugins_menu(ui));
+            ui.menu_button(tr("View"), |ui| {
+                self.items(
+                    ui,
+                    &[
+                        Cmd::FitAll,
+                        Cmd::Isometric,
+                        Cmd::Front,
+                        Cmd::Right,
+                        Cmd::Top,
+                        Cmd::Orthographic,
+                    ],
+                );
+                ui.separator();
+                self.items(
+                    ui,
+                    &[
+                        Cmd::ShadedFaces,
+                        Cmd::Edges,
+                        Cmd::Grid,
+                        Cmd::Pmi,
+                        Cmd::PmiList,
+                    ],
+                );
+                self.saved_views_menu(ui);
+                self.items(ui, &[Cmd::LevelOfDetail]);
+                ui.separator();
+                self.items(ui, &[Cmd::SelectFaces, Cmd::SelectEdges]);
+                ui.separator();
+                self.items(ui, &[Cmd::Explode, Cmd::Render]);
+                ui.separator();
+                self.items(ui, &[Cmd::ToggleTree, Cmd::ToggleProps, Cmd::ToggleTheme]);
+            });
+            ui.menu_button(tr("Help"), |ui| self.help_menu(ui));
+            self.bar_buttons(ui);
+        });
+    }
+
+    fn sample_and_recent_menus(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(sub("Open sample"), |ui| {
+            for (k, &(name, what, _)) in super::samples::SAMPLES.iter().enumerate() {
+                if ui.button(tr(name)).on_hover_text(tr(what)).clicked() {
+                    ui.close();
+                    self.open_sample(k);
+                }
+            }
+        });
+        let recent = crate::prefs::recent();
+        ui.add_enabled_ui(!recent.is_empty(), |ui| {
+            ui.menu_button(sub("Open recent"), |ui| {
+                for p in recent {
+                    let name = p.file_name().map_or_else(
+                        || p.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    let r = ui.button(name).on_hover_text(p.display().to_string());
+                    if r.clicked() {
+                        ui.close();
+                        self.open_project_path(&p);
+                    }
+                }
+            });
+        });
+    }
+
+    fn analysis_menu(&mut self, ui: &mut egui::Ui) {
+        for (label, a) in [
+            ("Off", Analysis::Off),
+            ("Gaussian curvature", Analysis::Gaussian),
+            ("Mean curvature", Analysis::Mean),
+            ("Draft", Analysis::Draft),
+            ("FEA von Mises stress", Analysis::Stress),
+            ("FEA mode shape", Analysis::Mode),
+            ("FEA temperature", Analysis::Temperature),
+        ] {
+            if ui.radio_value(&mut self.analysis, a, tr(label)).clicked() {
+                self.upload_pending = true;
+                ui.close();
+            }
+        }
+    }
+
+    fn plugins_menu(&mut self, ui: &mut egui::Ui) {
+        self.items(ui, &[Cmd::Plugins]);
+        let found = crate::plugins::folder()
+            .map(|d| crate::plugins::discover(&d).0)
+            .unwrap_or_default();
+        if !found.is_empty() {
+            ui.separator();
+        }
+        for p in found.into_iter().filter(|p| p.enabled) {
+            let busy = self.plugin_job.is_some();
+            if ui
+                .add_enabled(!busy, egui::Button::new(&p.name))
+                .on_hover_text(&p.description)
+                .clicked()
+            {
+                ui.close();
+                self.run_plugin(p);
+            }
+        }
+    }
+
+    /// The saved views of the bodies with PMI, in the order of the bodies.
+    fn saved_views_menu(&mut self, ui: &mut egui::Ui) {
+        let views: Vec<(u64, usize, String)> = self
+            .bodies
+            .iter()
+            .filter_map(|b| Some((b, self.pmi.get(&b.id)?)))
+            .flat_map(|(b, p)| {
+                p.views
+                    .iter()
+                    .enumerate()
+                    .map(move |(vi, v)| (b.id, vi, format!("{}: {}", b.name, v.name)))
+            })
+            .collect();
+        if views.is_empty() {
+            return;
+        }
+        ui.menu_button(sub("Saved views"), |ui| {
+            if ui
+                .radio(self.pmi_view.is_none(), tr("All annotations"))
+                .clicked()
+            {
+                self.set_saved_view(None);
+                ui.close();
+            }
+            for (id, vi, label) in views {
+                if ui.radio(self.pmi_view == Some((id, vi)), label).clicked() {
+                    self.show_pmi = true;
+                    self.set_saved_view(Some((id, vi)));
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    fn help_menu(&mut self, ui: &mut egui::Ui) {
+        self.items(ui, &[Cmd::Guide, Cmd::Shortcuts, Cmd::Report]);
+        if let Some(site) = crate::links::SITE {
+            if ui.button(sub("Web site")).clicked() {
+                ui.close();
+                crate::links::open(site);
+            }
+        }
+        if ui
+            .add_enabled(
+                self.update_rx.is_none(),
+                egui::Button::new(sub("Check for updates")),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.update_note = None;
+            self.update_rx = crate::update::start(true);
+            self.about_open = true;
+        }
+        ui.separator();
+        ui.menu_button(sub("Language"), |ui| {
+            use crate::i18n::Lang;
+            let now = crate::i18n::lang();
+            for (l, name) in [(Lang::En, "English"), (Lang::Tr, "Türkçe")] {
+                if ui.radio(now == l, name).clicked() && now != l {
+                    // kept for the next start; every text follows from the next frame
+                    crate::i18n::set_lang(l);
+                    crate::i18n::save_lang(l);
+                    ui.close();
+                }
+            }
+        });
+        self.items(ui, &[Cmd::About]);
+    }
+}

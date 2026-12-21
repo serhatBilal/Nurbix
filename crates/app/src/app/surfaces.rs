@@ -1,6 +1,7 @@
 //! Surfaces from picked curves: edges collected with Shift+click in edge mode are skinned,
 //! made into a Coons patch or a Gordon surface, and added as open surface bodies.
 
+use super::palette::Cmd;
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
 use crate::model::{refresh_cache, Geometry};
@@ -235,61 +236,31 @@ impl NurbixApp {
         }
     }
 
-    /// The Create ▸ Surface tools menu: each opens the tool's window for the selected body.
-    fn surface_tools_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tr("Surface tools"), |ui| {
-            let body = self.selected.is_some();
-            let edge = self.selected_edge.is_some();
-            for (label, kind, ok, tip) in [
-                (
-                    "Offset surface…",
-                    ToolKind::Offset,
-                    body,
-                    "the selected surface body's parallel at a distance, as a new body",
-                ),
-                (
-                    "Thicken…",
-                    ToolKind::Thicken,
-                    body,
-                    "the selected surface body made a solid of a thickness",
-                ),
-                (
-                    "Extend at selected edge…",
-                    ToolKind::Extend,
-                    edge,
-                    "the surface carried on past the edge picked (E), tangent to it",
-                ),
-                (
-                    "Trim with body…",
-                    ToolKind::Trim,
-                    body,
-                    "the selected surface body without what lies inside a solid (or only that)",
-                ),
-                (
-                    "Intersection curves with body…",
-                    ToolKind::Intersect,
-                    body,
-                    "the exact curves in which the selected body's faces meet another body's, added to the picked curves",
-                ),
-            ] {
-                if ui
-                    .add_enabled(ok, egui::Button::new(tr(label)))
-                    .on_hover_text(tr(tip))
-                    .on_disabled_hover_text(tr(
-                        "select a surface body (an edge of it for Extend) first",
-                    ))
-                    .clicked()
-                {
-                    ui.close();
-                    self.surface_tool = Some(SurfaceTool {
-                        kind,
-                        value: if kind == ToolKind::Extend { 5.0 } else { 1.0 },
-                        tool: None,
-                        inside: false,
-                    });
-                }
-            }
-        });
+    /// Runs one of the surface commands.
+    pub(super) fn surface_cmd(&mut self, c: Cmd) {
+        let tool = |kind: ToolKind, value: f64| {
+            Some(SurfaceTool {
+                kind,
+                value,
+                tool: None,
+                inside: false,
+            })
+        };
+        match c {
+            Cmd::SurfOffset => self.surface_tool = tool(ToolKind::Offset, 1.0),
+            Cmd::SurfThicken => self.surface_tool = tool(ToolKind::Thicken, 1.0),
+            Cmd::SurfExtend => self.surface_tool = tool(ToolKind::Extend, 5.0),
+            Cmd::SurfTrim => self.surface_tool = tool(ToolKind::Trim, 1.0),
+            Cmd::SurfIntersect => self.surface_tool = tool(ToolKind::Intersect, 1.0),
+            Cmd::SurfFill => self.surface_tool = tool(ToolKind::Fill, 0.0),
+            Cmd::SurfSkin => self.make_surface(Kind::Skin),
+            Cmd::SurfCoons => self.make_surface(Kind::Coons),
+            Cmd::SurfGordon => self.make_surface(Kind::Gordon),
+            Cmd::SurfBlend => self.continuity_dialog = Some(ContinuityDialog::new(false)),
+            Cmd::SurfMatch => self.continuity_dialog = Some(ContinuityDialog::new(true)),
+            Cmd::ClearCurves => self.curves.clear(),
+            _ => {}
+        }
     }
 
     /// The window of the surface tool open: its value, then Apply.
@@ -325,9 +296,8 @@ impl NurbixApp {
             })
             .map(|b| (b.id, b.name.clone()))
             .collect();
-        crate::ui::task_window(ctx, tr(title))
+        crate::ui::task_window(tr(title))
             .open(&mut open)
-            .resizable(false)
             .show(ctx, |ui| {
                 match d.kind {
                     ToolKind::Trim => {
@@ -366,7 +336,7 @@ impl NurbixApp {
                     }
                     ToolKind::Fill => {
                         ui.label(tf!("{} curves picked", self.curves.len()));
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(tr("Bulge"));
                             ui.add(
                                 egui::DragValue::new(&mut d.value)
@@ -379,7 +349,7 @@ impl NurbixApp {
                         });
                     }
                     _ => {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(tr(if d.kind == ToolKind::Thicken {
                                 "Thickness"
                             } else {
@@ -392,7 +362,7 @@ impl NurbixApp {
                         }
                     }
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let ready = !matches!(d.kind, ToolKind::Trim | ToolKind::Intersect)
                         || d.tool.is_some();
                     if ui
@@ -522,71 +492,23 @@ impl NurbixApp {
         }
     }
 
-    /// The Create ▸ Surface from curves menu.
-    pub(super) fn surface_menu(&mut self, ui: &mut egui::Ui) {
-        self.surface_tools_menu(ui);
-        ui.menu_button(tr("Surface from curves"), |ui| {
-            ui.label(tf!(
-                "{} curves picked (Shift+click edges in edge mode, E)",
-                self.curves.len()
-            ));
-            let n = self.curves.len();
-            for (label, kind, ok) in [
-                ("Skin through curves (in order)", Kind::Skin, n >= 2),
-                ("Coons patch (4 boundary curves)", Kind::Coons, n == 4),
-                ("Gordon surface (curve network)", Kind::Gordon, n >= 4),
-            ] {
-                if ui.add_enabled(ok, egui::Button::new(tr(label))).clicked() {
-                    ui.close();
-                    self.make_surface(kind);
-                }
-            }
-            if ui
-                .add_enabled(n >= 1, egui::Button::new(tr("Fill a loop of curves…")))
-                .on_hover_text(tr(
-                    "a surface filling the closed loop of the picked curves, whatever their number: a patch per corner, meeting in the middle",
-                ))
-                .clicked()
-            {
-                ui.close();
-                self.surface_tool = Some(SurfaceTool {
-                    kind: ToolKind::Fill,
-                    value: 0.0,
-                    tool: None,
-                    inside: false,
-                });
-            }
-            ui.separator();
-            let sourced = self.curves.iter().all(|c| c.source.is_some());
-            if ui
-                .add_enabled(
-                    n == 2 && sourced,
-                    egui::Button::new(tr("Blend between 2 picked edges…")),
-                )
-                .clicked()
-            {
-                ui.close();
-                self.continuity_dialog = Some(ContinuityDialog::new(false));
-            }
-            if ui
-                .add_enabled(
-                    n == 2 && sourced,
-                    egui::Button::new(tr("Match 1st picked surface edge to the 2nd…")),
-                )
-                .clicked()
-            {
-                ui.close();
-                self.continuity_dialog = Some(ContinuityDialog::new(true));
-            }
-            ui.separator();
-            if ui
-                .add_enabled(n > 0, egui::Button::new(tr("Clear picked curves")))
-                .clicked()
-            {
-                self.curves.clear();
-                ui.close();
-            }
-        });
+    /// The surfaces made from the picked curves.
+    pub(super) fn surface_curves_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(tf!(
+            "{} curves picked (Shift+click edges in edge mode, E)",
+            self.curves.len()
+        ));
+        self.items(
+            ui,
+            &[
+                Cmd::SurfSkin,
+                Cmd::SurfCoons,
+                Cmd::SurfGordon,
+                Cmd::SurfFill,
+            ],
+        );
+        ui.separator();
+        self.items(ui, &[Cmd::SurfBlend, Cmd::SurfMatch, Cmd::ClearCurves]);
     }
 
     /// The picked curves, numbered in picking order.
@@ -758,12 +680,10 @@ impl NurbixApp {
         } else {
             "Blend surface"
         };
-        crate::ui::task_window(ctx, tr(title))
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::task_window(tr(title))
             .show(ctx, |ui| {
                 let pick = |ui: &mut egui::Ui, label: &str, c: &mut Continuity| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr(label));
                         for (name, v) in [
                             ("G0", Continuity::G0),
@@ -781,7 +701,7 @@ impl NurbixApp {
                 } else {
                     ui.weak(tr("A new surface bridging the two picked edges."));
                     pick(ui, "At edge 1", &mut d.first);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Tension 1"));
                         ui.add(
                             egui::DragValue::new(&mut d.tension_first)
@@ -790,7 +710,7 @@ impl NurbixApp {
                         );
                     });
                     pick(ui, "At edge 2", &mut d.second);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Tension 2"));
                         ui.add(
                             egui::DragValue::new(&mut d.tension_second)
@@ -799,7 +719,7 @@ impl NurbixApp {
                         );
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     apply = ui.button(tr("Apply")).clicked();
                     close = ui.button(tr("Close")).clicked();
                 });

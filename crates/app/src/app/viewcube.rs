@@ -263,7 +263,7 @@ impl NurbixApp {
                     self.cmd_on(cmd),
                     self.cmd_enabled(cmd),
                 )
-                .on_hover_text(super::ribbon::tooltip(cmd));
+                .on_hover_text(super::menus::name_and_keys(cmd).0);
                 if resp.clicked() {
                     self.run_cmd(cmd);
                 }

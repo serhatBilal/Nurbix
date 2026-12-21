@@ -116,141 +116,133 @@ impl NurbixApp {
             .as_ref()
             .map(|l| estimate(&l.program, &self.gview.limits));
         let v = &mut self.gview;
-        crate::ui::task_window(ctx, tr("G-code"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                match &v.loaded {
-                    Some(l) => {
-                        let r = &l.report;
-                        ui.label(egui::RichText::new(&l.name).strong());
-                        if let Some(title) = l.program.notes.first() {
-                            ui.weak(title);
-                        }
-                        ui.label(tf!(
-                            "{} lines · {} moves{}",
-                            r.lines,
-                            l.program.moves.len(),
-                            if r.inch { tr(" · read in inches") } else { "" }
-                        ));
-                        if !r.tools.is_empty() {
-                            let t: Vec<String> = r.tools.iter().map(|t| format!("T{t}")).collect();
-                            ui.label(tf!("Tools: {}", t.join(", ")));
-                        }
-                        if let Some((lo, hi)) = r.bounds {
-                            ui.label(tf!(
-                                "Cuts within X {} … {}, Y {} … {}, Z {} … {}",
-                                format!("{:.2}", lo[0]),
-                                format!("{:.2}", hi[0]),
-                                format!("{:.2}", lo[1]),
-                                format!("{:.2}", hi[1]),
-                                format!("{:.2}", lo[2]),
-                                format!("{:.2}", hi[2])
-                            ));
-                        }
-                        ui.label(tf!(
-                            "Cutting {} mm, rapids {} mm",
-                            format!("{:.0}", r.cut_length),
-                            format!("{:.0}", r.rapid_length)
-                        ));
-                        if let Some(t) = &timing {
-                            ui.label(
-                                egui::RichText::new(tf!("Time: {}", duration(t.total))).strong(),
-                            );
-                            ui.weak(tf!(
-                                "cutting {}, rapids {}, waits {}, tool changes {}; at feed alone {}",
-                                duration(t.cutting),
-                                duration(t.rapid),
-                                duration(t.waiting),
-                                duration(t.tool_changes),
-                                duration(t.at_feed)
-                            ));
-                        }
-                        if !r.warnings.is_empty() {
-                            ui.separator();
-                            ui.label(tr("Not followed:"));
-                            for (w, n) in r.warnings.iter().take(12) {
-                                ui.colored_label(
-                                    Color32::from_rgb(235, 175, 70),
-                                    format!("{w} ×{n}"),
-                                );
-                            }
-                        }
+        crate::ui::task_window(tr("G-code")).show(ctx, |ui| {
+            match &v.loaded {
+                Some(l) => {
+                    let r = &l.report;
+                    ui.label(egui::RichText::new(&l.name).strong());
+                    if let Some(title) = l.program.notes.first() {
+                        ui.weak(title);
                     }
-                    None => {
-                        ui.label(tr("No program read yet."));
+                    ui.label(tf!(
+                        "{} lines · {} moves{}",
+                        r.lines,
+                        l.program.moves.len(),
+                        if r.inch { tr(" · read in inches") } else { "" }
+                    ));
+                    if !r.tools.is_empty() {
+                        let t: Vec<String> = r.tools.iter().map(|t| format!("T{t}")).collect();
+                        ui.label(tf!("Tools: {}", t.join(", ")));
+                    }
+                    if let Some((lo, hi)) = r.bounds {
+                        ui.label(tf!(
+                            "Cuts within X {} … {}, Y {} … {}, Z {} … {}",
+                            format!("{:.2}", lo[0]),
+                            format!("{:.2}", hi[0]),
+                            format!("{:.2}", lo[1]),
+                            format!("{:.2}", hi[1]),
+                            format!("{:.2}", lo[2]),
+                            format!("{:.2}", hi[2])
+                        ));
+                    }
+                    ui.label(tf!(
+                        "Cutting {} mm, rapids {} mm",
+                        format!("{:.0}", r.cut_length),
+                        format!("{:.0}", r.rapid_length)
+                    ));
+                    if let Some(t) = &timing {
+                        ui.label(egui::RichText::new(tf!("Time: {}", duration(t.total))).strong());
+                        ui.weak(tf!(
+                            "cutting {}, rapids {}, waits {}, tool changes {}; at feed alone {}",
+                            duration(t.cutting),
+                            duration(t.rapid),
+                            duration(t.waiting),
+                            duration(t.tool_changes),
+                            duration(t.at_feed)
+                        ));
+                    }
+                    if !r.warnings.is_empty() {
+                        ui.separator();
+                        ui.label(tr("Not followed:"));
+                        for (w, n) in r.warnings.iter().take(12) {
+                            ui.colored_label(Color32::from_rgb(235, 175, 70), format!("{w} ×{n}"));
+                        }
                     }
                 }
-                egui::CollapsingHeader::new(tr("Machine limits"))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        egui::Grid::new("limits").num_columns(4).show(ui, |ui| {
-                            let lim = &mut v.limits;
-                            ui.label("");
-                            ui.label("X");
-                            ui.label("Y");
-                            ui.label("Z");
-                            ui.end_row();
-                            let rows: [(&str, &mut [f64; 3], f64); 3] = [
-                                ("Rapid (mm/min)", &mut lim.rapid, 50.0),
-                                ("Fastest feed (mm/min)", &mut lim.max_feed, 50.0),
-                                ("Acceleration (mm/s²)", &mut lim.accel, 5.0),
-                            ];
-                            for (label, vals, speed) in rows {
-                                ui.label(tr(label));
-                                for v in vals.iter_mut() {
-                                    ui.add(egui::DragValue::new(v).speed(speed).range(1.0..=1e6));
-                                }
-                                ui.end_row();
+                None => {
+                    ui.label(tr("No program read yet."));
+                }
+            }
+            egui::CollapsingHeader::new(tr("Machine limits"))
+                .default_open(false)
+                .show(ui, |ui| {
+                    egui::Grid::new("limits").num_columns(4).show(ui, |ui| {
+                        let lim = &mut v.limits;
+                        ui.label("");
+                        ui.label("X");
+                        ui.label("Y");
+                        ui.label("Z");
+                        ui.end_row();
+                        let rows: [(&str, &mut [f64; 3], f64); 3] = [
+                            ("Rapid (mm/min)", &mut lim.rapid, 50.0),
+                            ("Fastest feed (mm/min)", &mut lim.max_feed, 50.0),
+                            ("Acceleration (mm/s²)", &mut lim.accel, 5.0),
+                        ];
+                        for (label, vals, speed) in rows {
+                            ui.label(tr(label));
+                            for v in vals.iter_mut() {
+                                ui.add(egui::DragValue::new(v).speed(speed).range(1.0..=1e6));
                             }
-                            ui.label(tr("Corner deviation (mm)"));
-                            ui.add(
-                                egui::DragValue::new(&mut lim.deviation)
-                                    .speed(0.001)
-                                    .range(0.0..=5.0),
-                            );
                             ui.end_row();
-                            ui.label(tr("Tool change (s)"));
-                            ui.add(
-                                egui::DragValue::new(&mut lim.tool_change)
-                                    .speed(0.5)
-                                    .range(0.0..=600.0),
-                            );
-                            ui.end_row();
-                        });
+                        }
+                        ui.label(tr("Corner deviation (mm)"));
+                        ui.add(
+                            egui::DragValue::new(&mut lim.deviation)
+                                .speed(0.001)
+                                .range(0.0..=5.0),
+                        );
+                        ui.end_row();
+                        ui.label(tr("Tool change (s)"));
+                        ui.add(
+                            egui::DragValue::new(&mut lim.tool_change)
+                                .speed(0.5)
+                                .range(0.0..=600.0),
+                        );
+                        ui.end_row();
                     });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Simulated with"));
-                    egui::ComboBox::from_id_salt("gview_tool")
-                        .selected_text(match v.shape {
-                            Shape::Ball => tr("ball"),
-                            Shape::Bull(_) => tr("bull nose"),
-                            _ => tr("flat"),
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut v.shape, Shape::Flat, tr("flat"));
-                            ui.selectable_value(&mut v.shape, Shape::Ball, tr("ball"));
-                            ui.selectable_value(
-                                &mut v.shape,
-                                Shape::Bull(0.1 * v.diameter),
-                                tr("bull nose"),
-                            );
-                        });
-                    ui.label("D");
-                    ui.add(
-                        egui::DragValue::new(&mut v.diameter)
-                            .speed(0.1)
-                            .range(0.1..=100.0),
-                    );
                 });
-                ui.horizontal(|ui| {
-                    open_file = ui.button(tr("Open G-code…")).clicked();
-                    simulate = ui
-                        .add_enabled(v.loaded.is_some(), egui::Button::new(tr("Simulate stock…")))
-                        .clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Simulated with"));
+                egui::ComboBox::from_id_salt("gview_tool")
+                    .selected_text(match v.shape {
+                        Shape::Ball => tr("ball"),
+                        Shape::Bull(_) => tr("bull nose"),
+                        _ => tr("flat"),
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut v.shape, Shape::Flat, tr("flat"));
+                        ui.selectable_value(&mut v.shape, Shape::Ball, tr("ball"));
+                        ui.selectable_value(
+                            &mut v.shape,
+                            Shape::Bull(0.1 * v.diameter),
+                            tr("bull nose"),
+                        );
+                    });
+                ui.label("D");
+                ui.add(
+                    egui::DragValue::new(&mut v.diameter)
+                        .speed(0.1)
+                        .range(0.1..=100.0),
+                );
             });
+            ui.horizontal_wrapped(|ui| {
+                open_file = ui.button(tr("Open G-code…")).clicked();
+                simulate = ui
+                    .add_enabled(v.loaded.is_some(), egui::Button::new(tr("Simulate stock…")))
+                    .clicked();
+                close = ui.button(tr("Close")).clicked();
+            });
+        });
         if open_file {
             self.gcode_open_file();
         }
