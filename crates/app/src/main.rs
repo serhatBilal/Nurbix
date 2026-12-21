@@ -26,6 +26,7 @@ mod mcp_more;
 mod model;
 #[cfg(test)]
 mod naming_measure;
+mod nav;
 mod params;
 mod pattern;
 mod plugins;
@@ -37,6 +38,7 @@ mod sketcher;
 mod text;
 mod thread;
 mod ui;
+mod units;
 mod update;
 
 use eframe::egui;
@@ -84,6 +86,8 @@ fn main() -> eframe::Result {
         }
     }
     i18n::set_lang(i18n::startup_lang(language.as_deref()));
+    units::load();
+    nav::load();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         depth_buffer: 32,

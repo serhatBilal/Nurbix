@@ -173,13 +173,13 @@ impl NurbixApp {
                             ui.horizontal(|ui| {
                                 for (axis, v) in ["X", "Y", "Z"].iter().zip(d.shift.iter_mut()) {
                                     ui.label(*axis);
-                                    ui.add(egui::DragValue::new(v).speed(0.05));
+                                    ui.add(crate::units::len(v).speed(0.05));
                                 }
                             });
                         } else {
                             ui.horizontal(|ui| {
                                 ui.label(tr("Distance"));
-                                ui.add(egui::DragValue::new(&mut d.distance).speed(0.05));
+                                ui.add(crate::units::len(&mut d.distance).speed(0.05));
                             });
                             ui.weak(tr(
                                 "Along the face's outward direction; a hole's wall changes its radius.",
@@ -203,7 +203,7 @@ impl NurbixApp {
                             });
                             ui.end_row();
                             ui.label(tr("Neutral plane at"));
-                            ui.add(egui::DragValue::new(&mut d.neutral).speed(0.1))
+                            ui.add(crate::units::len(&mut d.neutral).speed(0.1))
                                 .on_hover_text(tr(
                                     "where along the pull direction the faces keep their place",
                                 ));

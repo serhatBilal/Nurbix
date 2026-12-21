@@ -106,11 +106,12 @@ impl Session {
             return Err(format!("'{name}' could not be built"));
         }
         let k = b.xf.s;
-        let volume = built.volume * k * k * k;
+        let m = built.measures();
+        let volume = m.volume * k * k * k;
         let wx = b.world_xform();
-        let centre = built.centroid.map(|c| arr3(wx.point(c)));
+        let centre = m.centroid.map(|c| arr3(wx.point(c)));
         // moments scale with the fifth power of the size and with the density (g·mm2 → kg·mm2)
-        let moments = built
+        let moments = m
             .moments
             .map(|m| m.map(|x| round(x * k.powi(5) * density * 1e-3)));
         Ok(text(

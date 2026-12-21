@@ -6,8 +6,28 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- Inches: lengths can be shown and typed in inches (Settings ▸ Units); files stay in
+  millimetres. A length field also takes units and sums: `12mm`, `1/2in`, `3*4 + 0.5in`.
+- Mouse: the view turned and moved as in SolidWorks, Fusion, Onshape, Blender or Rhino
+  (Settings ▸ Mouse).
+- Mates have their own section in Properties, apart from the measurements.
 
 ### Changed
+- Editing is far quicker on parts with a long history: the solids of the steps are kept, so a
+  change computes only what follows it (the last of 40 holes: 2.3 s before, 0.12 s now).
+- Volume, area, centre of mass and inertia come from the surfaces themselves, not from the
+  triangles shown: within one part in 100,000 on the reference parts, and one in 10,000 where
+  they have free-form faces (it was up to one in a thousand). They are shown with their
+  units, and masses once a material is chosen.
+- The wheel zooms towards the cursor.
+- The colour scale of FEA results stands at the left on its own card, with steps between its
+  ends; the solver's report is translated.
+
+### Fixed
+- A failure inside the kernel while a body was built was tried again for ever, or closed the
+  program; the body now says that it could not be built.
+- Saving writes a new file and puts it in place of the old one, so a crash or a power cut
+  while saving leaves the project whole.
 
 ## 0.1.0-beta.2 (2026-12-20)
 

@@ -310,7 +310,7 @@ fn info(args: &[String]) -> Result<String, String> {
         }
         tris += built.mesh.triangles.len();
         let wx = b.world_xform();
-        volume += built.volume * wx.s.powi(3);
+        volume += built.measures().volume * wx.s.powi(3);
         let (a, c) = built.bounds;
         for corner in 0..8 {
             let q = nurbix_nurbs::Vec3::new(

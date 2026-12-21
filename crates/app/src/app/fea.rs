@@ -363,12 +363,14 @@ fn run(part: &Part, h: f64, material: Material, bcs: &[Bc]) -> Result<FeaResult,
             )
         })
         .collect();
-    let report = format!(
-        "{} nodes, {} C3D10 elements (dihedral {lo:.0}°–{hi:.0}°), {} solver iterations, {:.1?}",
+    let report = tf!(
+        "{} nodes, {} C3D10 elements (dihedral {:.0}°–{:.0}°), {} solver iterations, {:.1} s",
         mesh.nodes.len(),
         mesh.elems.len(),
+        lo,
+        hi,
         solution.iterations,
-        clock.elapsed()
+        clock.elapsed().as_secs_f64()
     );
     Ok(FeaResult {
         body: 0,
@@ -455,13 +457,14 @@ fn run_bonded(
     };
     let nodes: usize = prepared.iter().map(|p| p.mesh.nodes.len()).sum();
     let elems: usize = prepared.iter().map(|p| p.mesh.elems.len()).sum();
-    let report = format!(
-        "{} bodies {joined}, {} nodes, {} C3D10 elements, {} solver iterations, {:.1?}",
+    let report = tf!(
+        "{} bodies {}, {} nodes, {} C3D10 elements, {} solver iterations, {:.1} s",
         parts.len(),
+        joined,
         nodes,
         elems,
         s.iterations,
-        clock.elapsed()
+        clock.elapsed().as_secs_f64()
     );
     let mut solution = s.parts[0].clone();
     solution.max_displacement = s.max_displacement;
@@ -508,12 +511,12 @@ fn run_modes(
         .collect();
     edges.sort_unstable();
     edges.dedup();
-    let report = format!(
-        "{} nodes, {} C3D10 elements, {} iterations, {:.1?}",
+    let report = tf!(
+        "{} nodes, {} C3D10 elements, {} iterations, {:.1} s",
         p.mesh.nodes.len(),
         p.mesh.elems.len(),
         found.iterations,
-        clock.elapsed()
+        clock.elapsed().as_secs_f64()
     );
     Ok(ModalResult {
         body: 0,
@@ -553,12 +556,12 @@ fn run_buckling(
         .collect();
     edges.sort_unstable();
     edges.dedup();
-    let report = format!(
-        "{} nodes, {} C3D10 elements, {} iterations, {:.1?}",
+    let report = tf!(
+        "{} nodes, {} C3D10 elements, {} iterations, {:.1} s",
         p.mesh.nodes.len(),
         p.mesh.elems.len(),
         found.iterations,
-        clock.elapsed()
+        clock.elapsed().as_secs_f64()
     );
     Ok(ModalResult {
         body: 0,
@@ -646,12 +649,12 @@ fn run_thermal(
             )
         })
         .collect();
-    let report = format!(
-        "{} nodes, {} elements, {} iterations, {:.1?}",
+    let report = tf!(
+        "{} nodes, {} elements, {} iterations, {:.1} s",
         p.mesh.nodes.len(),
         p.mesh.elems.len(),
         solution.iterations,
-        clock.elapsed()
+        clock.elapsed().as_secs_f64()
     );
     Ok(ThermalResult {
         body: 0,
@@ -1156,8 +1159,26 @@ impl NurbixApp {
             }
             _ => return,
         };
+        // at the left, clear of the view cube, on a card so it reads over any model
+        let pal = crate::ui::palette(ui.ctx());
         let painter = ui.painter_at(rect);
-        let (x, y0, w, hgt) = (rect.right() - 70.0, rect.top() + 60.0, 18.0, 200.0);
+        let font = egui::FontId::proportional(12.0);
+        let heading = painter.layout_no_wrap(title, font.clone(), pal.text);
+        let hgt = (rect.height() - 180.0).clamp(80.0, 200.0);
+        let at = rect.left_top() + egui::vec2(16.0, 16.0);
+        let card = Rect::from_min_size(
+            at,
+            egui::vec2(heading.size().x.max(90.0) + 20.0, hgt + 46.0),
+        );
+        painter.rect(
+            card,
+            8.0,
+            pal.panel.gamma_multiply(0.92),
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(at + egui::vec2(10.0, 8.0), heading, pal.text);
+        let (x, y0, w) = (at.x + 10.0, at.y + 32.0, 14.0);
         let n = 40;
         for i in 0..n {
             let t0 = i as f32 / n as f32;
@@ -1175,35 +1196,36 @@ impl NurbixApp {
                 ),
             );
         }
-        painter.rect_stroke(
-            Rect::from_min_size(Pos2::new(x, y0), egui::vec2(w, hgt)),
-            0.0,
-            Stroke::new(1.0, Color32::GRAY),
-            egui::StrokeKind::Outside,
-        );
-        let col = Color32::from_gray(220);
-        let font = egui::FontId::proportional(12.0);
-        painter.text(
-            Pos2::new(x - 4.0, y0),
-            egui::Align2::RIGHT_TOP,
-            top,
-            font.clone(),
-            col,
-        );
-        painter.text(
-            Pos2::new(x - 4.0, y0 + hgt),
-            egui::Align2::RIGHT_BOTTOM,
-            bottom,
-            font.clone(),
-            col,
-        );
-        painter.text(
-            Pos2::new(x + w, y0 - 6.0),
-            egui::Align2::RIGHT_BOTTOM,
-            title,
-            font,
-            col,
-        );
+        // the ends, and even steps between them
+        let ends = (top.parse::<f64>(), bottom.parse::<f64>());
+        for k in 0..=4 {
+            let t = k as f32 / 4.0;
+            let text = match (k, &ends) {
+                (0, _) => top.clone(),
+                (4, _) => bottom.clone(),
+                (_, (Ok(a), Ok(b))) => {
+                    let v = a + (b - a) * t as f64;
+                    if (a - b).abs() < 5.0 {
+                        format!("{v:.2}")
+                    } else {
+                        format!("{v:.1}")
+                    }
+                }
+                _ => continue,
+            };
+            let y = y0 + t * hgt;
+            painter.line_segment(
+                [Pos2::new(x + w, y), Pos2::new(x + w + 4.0, y)],
+                Stroke::new(1.0, pal.text_dim),
+            );
+            painter.text(
+                Pos2::new(x + w + 8.0, y),
+                egui::Align2::LEFT_CENTER,
+                text,
+                font.clone(),
+                pal.text,
+            );
+        }
     }
 
     pub(super) fn fea_dialog_ui(&mut self, ctx: &egui::Context) {

@@ -1101,6 +1101,76 @@ fn reference_parts_match_their_closed_forms() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// The same parts measured from the coarse mesh the program shows, through the surfaces
+/// ([`nurbix_brep::mass_props`]): what the Properties panel writes.
+fn measured_as_shown(case: &Case) -> Option<(&'static str, [Option<f64>; 3])> {
+    let part = (case.build)().ok()?;
+    let want = (case.want)();
+    let (mesh, tags, _) = nurbix_brep::tessellate_part_healed(&part, &TessParams::for_part(&part));
+    let m = nurbix_brep::mass_props(&part, &mesh, &tags);
+    let (lo, hi) = part.bounds()?;
+    let size = (hi - lo).length();
+    let c = m.centroid?;
+    Some((
+        case.name,
+        [
+            want.volume.map(|w| (m.volume - w).abs() / w),
+            want.area.map(|w| (m.area - w).abs() / w),
+            want.centre
+                .map(|w| (c - v(w[0], w[1], w[2])).length() / size),
+        ],
+    ))
+}
+
+#[test]
+fn what_the_program_shows_is_the_closed_form_too() {
+    let mut bad = Vec::new();
+    for case in cases().iter().filter(|c| c.known.is_none()) {
+        let (name, e) = measured_as_shown(case).expect(case.name);
+        eprintln!(
+            "{name:28} V {:>8} A {:>8} c {:>8}",
+            cell(e[0]),
+            cell(e[1]),
+            cell(e[2])
+        );
+        // (free-form faces are followed by their normals, not by a search for the closest point)
+        let free = [
+            "10-tapered-extrude",
+            "13-helix-coil",
+            "13b-helix-three-turns",
+        ];
+        let limit = if free.contains(&name) { 1e-4 } else { 1e-5 };
+        if e.iter().flatten().any(|e| *e > limit) {
+            bad.push(name);
+        }
+    }
+    assert!(bad.is_empty(), "further off than allowed: {bad:?}");
+}
+
+#[test]
+fn inertia_is_the_closed_form() {
+    let shown = |p: &Part| {
+        let (mesh, tags, _) = nurbix_brep::tessellate_part_healed(p, &TessParams::for_part(p));
+        nurbix_brep::mass_props(p, &mesh, &tags).inertia.unwrap()
+    };
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-5 * want, "{got} for {want}");
+    // a box away from the origin
+    let (a, b, c) = (30.0, 20.0, 10.0);
+    let t = shown(&moved(box_part(a, b, c), 100.0, -50.0, 7.0));
+    near(t[0][0], a * b * c * (b * b + c * c) / 12.0);
+    near(t[1][1], a * b * c * (a * a + c * c) / 12.0);
+    near(t[2][2], a * b * c * (a * a + b * b) / 12.0);
+    assert!(t[0][1].abs() + t[1][2].abs() + t[0][2].abs() < 1e-6 * t[0][0]);
+    // a cylinder and a sphere
+    let (r, h) = (12.0, 40.0);
+    let vol = PI * r * r * h;
+    let t = shown(&cylinder_part(r, h));
+    near(t[2][2], 0.5 * vol * r * r);
+    near(t[0][0], vol * (3.0 * r * r + h * h) / 12.0);
+    let t = shown(&moved(sphere_part(r), 5.0, 6.0, 7.0));
+    near(t[1][1], 0.4 * (4.0 / 3.0 * PI * r.powi(3)) * r * r);
+}
+
 /// The cases side by side on scoped threads (each builds and meshes its own part).
 mod rayon_free {
     pub fn par_map<T: Sync, R: Send>(items: &[T], f: fn(&T) -> R) -> Vec<R> {

@@ -161,7 +161,7 @@ impl NurbixApp {
                                 ui.end_row();
                                 ui.label(tr("Spacing, count"));
                                 ui.horizontal(|ui| {
-                                    ui.add(egui::DragValue::new(&mut d.step[r]).speed(0.1));
+                                    ui.add(crate::units::len(&mut d.step[r]).speed(0.1));
                                     ui.add(
                                         egui::DragValue::new(&mut d.count[r])
                                             .speed(0.05)
@@ -185,7 +185,7 @@ impl NurbixApp {
                                 ui.label(tr("Through X Y Z"));
                                 ui.horizontal(|ui| {
                                     for v in &mut d.through {
-                                        ui.add(egui::DragValue::new(v).speed(0.1));
+                                        ui.add(crate::units::len(v).speed(0.1));
                                     }
                                 });
                                 ui.end_row();
@@ -220,7 +220,7 @@ impl NurbixApp {
                             ui.end_row();
                             ui.label(tr("Spacing, count"));
                             ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut d.step[0]).speed(0.1).range(0.0..=1e9));
+                                ui.add(crate::units::len(&mut d.step[0]).speed(0.1).range(0.0..=1e9));
                                 ui.add(
                                     egui::DragValue::new(&mut d.count[0])
                                         .speed(0.05)
@@ -240,7 +240,7 @@ impl NurbixApp {
                             ui.end_row();
                             if d.plane < 3 {
                                 ui.label(tr("At (along its normal)"));
-                                ui.add(egui::DragValue::new(&mut d.offset).speed(0.1));
+                                ui.add(crate::units::len(&mut d.offset).speed(0.1));
                                 ui.end_row();
                             }
                         }

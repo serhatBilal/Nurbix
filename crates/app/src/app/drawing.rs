@@ -226,8 +226,11 @@ fn parts_list(
     mesh_of: &[usize],
 ) -> Vec<nurbix_mesh::drawing::PartRow> {
     let (lines, of) = crate::model::bom_groups(bodies, |b| {
+        if b.density == super::properties::UNSET {
+            return None;
+        }
         let built = cache.get(b.id)?;
-        Some(built.volume * b.xf.s.powi(3) * b.density)
+        Some(built.measures().volume * b.xf.s.powi(3) * b.density)
     });
     let iso = standard_views()[3];
     let dir = iso.dir * (1.0 / iso.dir.length());
@@ -279,7 +282,7 @@ fn parts_list(
                 item: i + 1,
                 qty: l.qty,
                 name: l.name.clone(),
-                material: super::material_name(l.density).to_string(),
+                material: super::properties::material_name(l.density).to_string(),
                 anchor,
             }
         })

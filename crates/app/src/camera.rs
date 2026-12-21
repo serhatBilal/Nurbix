@@ -121,6 +121,22 @@ impl Camera {
         self.dist = (self.dist * (-scroll * 0.0015).exp()).clamp(1e-4, 1e7);
     }
 
+    /// [`Camera::zoom`] that keeps the world point `at` where it is on the screen.
+    pub fn zoom_at(&mut self, scroll: f64, at: Vec3) {
+        let before = self.dist;
+        self.zoom(scroll);
+        // the whole camera drawn towards the point: its target by the share its distance was
+        self.target = at + (self.target - at) * (self.dist / before);
+    }
+
+    /// The point under normalised device coordinates in the plane through the target square to
+    /// the line of sight.
+    pub fn on_target_plane(&self, ndc_x: f64, ndc_y: f64, aspect: f64) -> Vec3 {
+        let (o, d) = self.ray(ndc_x, ndc_y, aspect);
+        let (f, _, _) = self.basis();
+        o + d * ((self.target - o).dot(f) / d.dot(f))
+    }
+
     pub fn fit(&mut self, lo: Vec3, hi: Vec3) {
         self.target = (lo + hi) * 0.5;
         let radius = ((hi - lo).length() * 0.5).max(1e-3);
@@ -216,6 +232,27 @@ mod tests {
         assert!((clip[0] / clip[3]).abs() < 1e-5 && (clip[1] / clip[3]).abs() < 1e-5);
         let z = clip[2] / clip[3];
         assert!((0.0..1.0).contains(&z));
+    }
+
+    #[test]
+    fn zooming_at_a_point_keeps_it_under_the_cursor() {
+        for ortho in [false, true] {
+            let mut c = Camera {
+                ortho,
+                ..Default::default()
+            };
+            let (_, r, u) = c.basis();
+            let p = c.target + r * 2.0 + u * 1.5 + Vec3::new(0.3, -0.2, 0.4);
+            let before = c.project(p, 1200.0, 800.0).unwrap();
+            c.zoom_at(400.0, p);
+            let after = c.project(p, 1200.0, 800.0).unwrap();
+            assert!(c.dist < 6.0);
+            assert!((before[0] - after[0]).abs() < 0.05 && (before[1] - after[1]).abs() < 0.05);
+        }
+        let c = Camera::default();
+        let q = c.on_target_plane(0.4, -0.3, 1.5);
+        let s = c.project(q, 1500.0, 1000.0).unwrap();
+        assert!((s[0] - 1050.0).abs() < 0.1 && (s[1] - 650.0).abs() < 0.1);
     }
 
     #[test]

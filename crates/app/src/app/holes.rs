@@ -195,7 +195,7 @@ impl NurbixApp {
                                 "depth "
                             };
                             ui.add(
-                                egui::DragValue::new(&mut d.depth)
+                                crate::units::len(&mut d.depth)
                                     .speed(0.1)
                                     .range(0.01..=1e5)
                                     .prefix(what),
@@ -214,7 +214,7 @@ impl NurbixApp {
                     .num_columns(2)
                     .show(ui, |ui| {
                         let num = |ui: &mut egui::Ui, v: &mut f64| {
-                            ui.add(egui::DragValue::new(v).speed(0.05).range(0.01..=1e5));
+                            ui.add(crate::units::len(v).speed(0.05).range(0.01..=1e5));
                         };
                         ui.label(if d.kind == HoleKind::Tapped {
                             tr("Tap drill Ø")
@@ -260,7 +260,7 @@ impl NurbixApp {
                         ui.label(tr("Position X Y Z"));
                         ui.horizontal(|ui| {
                             for v in &mut d.at {
-                                ui.add(egui::DragValue::new(v).speed(0.1));
+                                ui.add(crate::units::len(v).speed(0.1));
                             }
                         });
                         ui.end_row();

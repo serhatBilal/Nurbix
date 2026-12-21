@@ -132,16 +132,13 @@ impl NurbixApp {
                 });
                 egui::Grid::new("mold").num_columns(2).show(ui, |ui| {
                     ui.label(tr("Parting plane at"));
-                    if ui
-                        .add(egui::DragValue::new(&mut st.at).speed(0.1))
-                        .changed()
-                    {
+                    if ui.add(crate::units::len(&mut st.at).speed(0.1)).changed() {
                         st.undercuts = None;
                     }
                     ui.end_row();
                     ui.label(tr("Block margin"));
                     ui.add(
-                        egui::DragValue::new(&mut st.margin)
+                        crate::units::len(&mut st.margin)
                             .speed(0.1)
                             .range(0.1..=1e4),
                     );

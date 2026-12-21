@@ -426,7 +426,7 @@ impl Geometry {
             Geometry::SheetMetal(ref s) => base(s.part().ok()?),
             Geometry::Boolean { ref a, ref b, op } => {
                 // exact B-Rep result when both operands are B-Reps
-                let (pa, pb) = (a.geom.part()?, b.geom.part()?);
+                let (pa, pb) = (evaluated(a)?, evaluated(b)?);
                 let (pa, pb) = (pa.transformed(&a.xf), pb.transformed(&b.xf));
                 // the faces a boolean leaves split on one surface made one again
                 let out = nurbix_brep::unify(&nurbix_brep::boolean(&pa, &pb, op).ok()?);
@@ -445,7 +445,7 @@ impl Geometry {
                 chamfer,
                 chain,
             } => {
-                let part = base.geom.part()?.transformed(&base.xf);
+                let part = evaluated(base)?.transformed(&base.xf);
                 let out = if chain && size_end.is_none() {
                     nurbix_brep::fillet_ref_chain(&part, &edge, size, chamfer)
                 } else {
@@ -459,7 +459,7 @@ impl Geometry {
                 thickness,
                 ref open,
             } => {
-                let part = base.geom.part()?.transformed(&base.xf);
+                let part = evaluated(base)?.transformed(&base.xf);
                 let faces: Vec<usize> = open.iter().filter_map(|r| r.resolve(&part)).collect();
                 onto(
                     nurbix_brep::shell_body(&part, thickness, &faces).ok()?,
@@ -468,7 +468,7 @@ impl Geometry {
                 )
             }
             Geometry::FaceEdit { ref base, ref edit } => {
-                let part = base.geom.part()?.transformed(&base.xf);
+                let part = evaluated(base)?.transformed(&base.xf);
                 let mut out = edit.apply(&part).ok()?;
                 // faces moved or tilted are the faces they were: same number, same order
                 if out.faces.len() == part.faces.len() && part.names.len() == part.faces.len() {
@@ -482,7 +482,7 @@ impl Geometry {
                 vertex,
                 size,
             } => {
-                let part = base.geom.part()?.transformed(&base.xf);
+                let part = evaluated(base)?.transformed(&base.xf);
                 // follow the corner if upstream edits moved it: closest edge end point
                 let want = Vec3::new(vertex[0], vertex[1], vertex[2]);
                 let v = part
@@ -1013,6 +1013,93 @@ pub fn history(g: &Geometry) -> Vec<String> {
 pub struct Operand {
     pub geom: Geometry,
     pub xf: Xform,
+}
+
+/// The solids of the history's steps, kept so a change recomputes only what follows it.
+///
+/// Keyed by the step's place in memory, which an outstanding [`std::sync::Weak`] keeps true:
+/// `Arc::make_mut` on a step remembered here moves it to a new place instead of changing it
+/// where it is, so an edited step is never taken for the old one.
+#[derive(Default)]
+struct Steps {
+    parts: HashMap<usize, KeptStep>,
+    faces: usize,
+    clock: u64,
+}
+
+struct KeptStep {
+    of: std::sync::Weak<Operand>,
+    part: Option<Arc<Part>>,
+    used: u64,
+}
+
+impl KeptStep {
+    fn faces(&self) -> usize {
+        1 + self.part.as_ref().map_or(0, |p| p.faces.len())
+    }
+}
+
+impl Steps {
+    /// Faces kept in all, over which the least recently used steps are let go.
+    const MOST: usize = 200_000;
+
+    fn get(&mut self, o: &Arc<Operand>) -> Option<Option<Arc<Part>>> {
+        self.clock += 1;
+        let s = self.parts.get_mut(&(Arc::as_ptr(o) as usize))?;
+        // (the address of a step let go may be another's by now)
+        if !std::ptr::eq(s.of.as_ptr(), Arc::as_ptr(o)) || s.of.strong_count() == 0 {
+            return None;
+        }
+        s.used = self.clock;
+        Some(s.part.clone())
+    }
+
+    fn put(&mut self, o: &Arc<Operand>, part: Option<Arc<Part>>) {
+        let step = KeptStep {
+            of: Arc::downgrade(o),
+            part,
+            used: self.clock,
+        };
+        self.faces += step.faces();
+        if let Some(old) = self.parts.insert(Arc::as_ptr(o) as usize, step) {
+            self.faces -= old.faces();
+        }
+        if self.faces > Self::MOST {
+            self.parts.retain(|_, s| s.of.strong_count() > 0);
+            let mut by_use: Vec<(u64, usize, usize)> = self
+                .parts
+                .iter()
+                .map(|(k, s)| (s.used, *k, s.faces()))
+                .collect();
+            by_use.sort_unstable();
+            self.faces = by_use.iter().map(|x| x.2).sum();
+            for (_, k, n) in by_use {
+                if self.faces <= Self::MOST / 2 {
+                    break;
+                }
+                self.parts.remove(&k);
+                self.faces -= n;
+            }
+        }
+    }
+}
+
+/// The solid of a step of a body's history (in its own coordinates), computed once.
+pub fn evaluated(o: &Arc<Operand>) -> Option<Arc<Part>> {
+    static STEPS: std::sync::OnceLock<std::sync::Mutex<Steps>> = std::sync::OnceLock::new();
+    // solids that cost nothing to have are not kept
+    if matches!(o.geom, Geometry::Brep(_) | Geometry::Mesh(_)) {
+        return o.geom.part();
+    }
+    let steps = STEPS.get_or_init(Default::default);
+    let lock = || steps.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = lock().get(o) {
+        return known;
+    }
+    // (computed with the store open: two threads may both do it, neither waits)
+    let part = o.geom.part();
+    lock().put(o, part.clone());
+    part
 }
 
 impl Operand {
@@ -2363,7 +2450,21 @@ impl Body {
     }
 }
 
-/// Tessellation and derived data for one geometry (in local coordinates).
+/// What a body measures (density 1, local coordinates).
+#[derive(Clone, Copy, Debug)]
+pub struct Measures {
+    pub volume: f64,
+    pub area: f64,
+    /// Centre of mass.
+    pub centroid: Option<Vec3>,
+    /// Principal moments of inertia about the centre of mass, ascending.
+    pub moments: Option<[f64; 3]>,
+    /// Inertia tensor about the centre of mass in the body's axes.
+    pub inertia: Option<[[f64; 3]; 3]>,
+}
+
+/// Tessellation and derived data for one geometry (in local coordinates). The volume, area,
+/// centre and inertia here are those of the triangles: [`Built::measures`] has the solid's.
 pub struct Built {
     pub mesh: Arc<TriMesh>,
     pub edges: Vec<[Vec3; 2]>,
@@ -2389,9 +2490,70 @@ pub struct Built {
     pub vertex_colors: Option<Vec<[f32; 3]>>,
     /// Why the body has no solid, when its construction chain failed.
     pub error: Option<String>,
+    measured: std::sync::OnceLock<Measures>,
+    measuring: std::sync::atomic::AtomicBool,
 }
 
 impl Built {
+    /// Volume, area, centre and inertia from the part's surfaces instead of the triangles
+    /// (an open part has only its area); worked out at the first call.
+    pub fn measures(&self) -> Measures {
+        *self.measured.get_or_init(|| {
+            let mut out = self.rough_measures();
+            let Some(part) = self.part.as_ref().filter(|_| self.failed_faces == 0) else {
+                return out;
+            };
+            let m = nurbix_brep::mass_props(part, &self.mesh, &self.tri_face);
+            // the triangles are within the display's fineness of the surfaces: anything
+            // further off is a surface that could not be followed, and the triangles' word
+            // stands
+            let near = |got: f64, seen: f64| (got - seen).abs() <= 0.05 * seen.abs();
+            if near(m.area, self.area) {
+                out.area = m.area;
+            }
+            if !is_open(part) && near(m.volume.abs(), self.volume) {
+                out.volume = m.volume.abs();
+                out.centroid = m.centroid;
+                out.moments = m.inertia.map(nurbix_mesh::mesh::principal);
+                out.inertia = m.inertia;
+            }
+            out
+        })
+    }
+
+    /// The measures of the triangles, at hand at once.
+    fn rough_measures(&self) -> Measures {
+        Measures {
+            volume: self.volume,
+            area: self.area,
+            centroid: self.centroid,
+            moments: self.moments,
+            inertia: self.inertia,
+        }
+    }
+
+    /// [`Built::measures`] without waiting: what is known now and whether it is final. The
+    /// first call sets a thread to work, which calls `done` when it has them.
+    pub fn measures_soon(
+        self: &Arc<Self>,
+        done: impl FnOnce() + Send + 'static,
+    ) -> (Measures, bool) {
+        if let Some(m) = self.measured.get() {
+            return (*m, true);
+        }
+        if !self
+            .measuring
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let built = self.clone();
+            std::thread::spawn(move || {
+                built.measures();
+                done();
+            });
+        }
+        (self.rough_measures(), false)
+    }
+
     fn empty() -> Built {
         Built {
             mesh: Arc::new(TriMesh::default()),
@@ -2410,6 +2572,8 @@ impl Built {
             face_ranges: Vec::new(),
             vertex_colors: None,
             error: None,
+            measured: Default::default(),
+            measuring: Default::default(),
         }
     }
 }
@@ -2424,7 +2588,7 @@ pub fn explain_failure(geom: &Geometry) -> String {
             size_end,
             chamfer,
             chain,
-        } => match base.geom.part() {
+        } => match evaluated(base) {
             None => format!("previous feature failed: {}", explain_failure(&base.geom)),
             Some(part) => {
                 let part = part.transformed(&base.xf);
@@ -2439,7 +2603,7 @@ pub fn explain_failure(geom: &Geometry) -> String {
                 }
             }
         },
-        Geometry::FaceEdit { base, edit } => match base.geom.part() {
+        Geometry::FaceEdit { base, edit } => match evaluated(base) {
             None => format!("previous feature failed: {}", explain_failure(&base.geom)),
             Some(part) => match edit.apply(&part.transformed(&base.xf)) {
                 Err(e) => format!("{} failed: {e}", edit.label().to_lowercase()),
@@ -2448,14 +2612,14 @@ pub fn explain_failure(geom: &Geometry) -> String {
         },
         Geometry::Shell {
             base, thickness, ..
-        } => match base.geom.part() {
+        } => match evaluated(base) {
             None => format!("previous feature failed: {}", explain_failure(&base.geom)),
             Some(part) => match nurbix_brep::shell_body(&part.transformed(&base.xf), *thickness, &[]) {
                 Err(e) => format!("shell failed: {e}"),
                 Ok(_) => "shell failed: an open face is no longer found".to_string(),
             },
         },
-        Geometry::FilletCorner { base, .. } => match base.geom.part() {
+        Geometry::FilletCorner { base, .. } => match evaluated(base) {
             None => format!("previous feature failed: {}", explain_failure(&base.geom)),
             Some(_) => {
                 "corner blend failed: the corner is gone or not a convex corner of three planar faces"
@@ -2463,9 +2627,9 @@ pub fn explain_failure(geom: &Geometry) -> String {
             }
         },
         Geometry::Boolean { a, b, .. } => {
-            if a.geom.part().is_none() {
+            if evaluated(a).is_none() {
                 format!("first operand failed: {}", explain_failure(&a.geom))
-            } else if b.geom.part().is_none() {
+            } else if evaluated(b).is_none() {
                 format!("second operand failed: {}", explain_failure(&b.geom))
             } else {
                 "boolean failed (the operands may only touch or coincide)".to_string()
@@ -2477,7 +2641,8 @@ pub fn explain_failure(geom: &Geometry) -> String {
 }
 
 pub fn build(geom: &Geometry) -> Built {
-    if let (Geometry::Boolean { a, b, op }, None) = (geom, geom.part()) {
+    let part = geom.part();
+    if let (Geometry::Boolean { a, b, op }, None) = (geom, &part) {
         let mesh = nurbix_mesh::csg::boolean(&a.world_mesh(), &b.world_mesh(), *op);
         let diag = mesh
             .bounds()
@@ -2486,7 +2651,7 @@ pub fn build(geom: &Geometry) -> Built {
         let edges = mesh.crease_edges(30.0, diag * 1e-7);
         return finish(mesh, edges, false, 0);
     }
-    let (mesh, edges, flat, failed) = match geom.part() {
+    let (mesh, edges, flat, failed) = match part {
         Some(part) => {
             let params = TessParams::for_part(&part);
             let (mesh, tags, rep) = nurbix_brep::tessellate_part_healed(&part, &params);
@@ -2580,6 +2745,8 @@ fn finish_colored(
         face_ranges: Vec::new(),
         vertex_colors,
         error: None,
+        measured: Default::default(),
+        measuring: Default::default(),
         mesh: Arc::new(mesh),
     }
 }
@@ -2666,6 +2833,17 @@ impl BuiltCache {
     }
 }
 
+/// [`build`], a failure inside the kernel told as the body's error: without this the job would
+/// end without an answer and be started again for ever.
+fn build_safely(geom: &Geometry) -> Built {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(geom))).unwrap_or_else(|_| {
+        let mut b = Built::empty();
+        b.error =
+            Some("internal error while building this body (see Help ▸ Report a problem)".into());
+        b
+    })
+}
+
 /// Tessellate `jobs` in parallel; imported parts that several bodies instance are built once.
 pub fn run_jobs(jobs: Vec<BuildJob>, known: HashMap<usize, Arc<Built>>) -> Vec<BuildResult> {
     use rayon::prelude::*;
@@ -2685,7 +2863,7 @@ pub fn run_jobs(jobs: Vec<BuildJob>, known: HashMap<usize, Arc<Built>>) -> Vec<B
     let mut shared: HashMap<usize, Arc<Built>> = known;
     let built: Vec<(usize, Arc<Built>)> = unique
         .into_par_iter()
-        .map(|(k, g)| (k, Arc::new(build(&g))))
+        .map(|(k, g)| (k, Arc::new(build_safely(&g))))
         .collect();
     shared.extend(built);
     jobs.into_par_iter()
@@ -2699,7 +2877,7 @@ pub fn run_jobs(jobs: Vec<BuildJob>, known: HashMap<usize, Arc<Built>>) -> Vec<B
             _ => BuildResult {
                 id: j.id,
                 rev: j.rev,
-                built: Arc::new(build(&j.geom)),
+                built: Arc::new(build_safely(&j.geom)),
                 part: None,
             },
         })
@@ -4024,6 +4202,70 @@ pub fn export_mesh(bodies: &[Body], cache: &BuiltCache) -> TriMesh {
 
 #[cfg(test)]
 mod tests {
+    /// A plate with `n` holes, each a step of its history.
+    fn drilled_plate(n: usize) -> Geometry {
+        let mut g = Geometry::Box {
+            sx: 200.0,
+            sy: 100.0,
+            sz: 20.0,
+        };
+        for i in 0..n {
+            let (x, y) = (10.0 + 20.0 * (i % 10) as f64, 12.0 + 25.0 * (i / 10) as f64);
+            g = Geometry::Boolean {
+                a: Arc::new(Operand {
+                    geom: g,
+                    xf: Xform::IDENTITY,
+                }),
+                b: Arc::new(Operand {
+                    geom: Geometry::Cylinder { r: 4.0, h: 40.0 },
+                    xf: Xform::translation(Vec3::new(x, y, -5.0)),
+                }),
+                op: nurbix_mesh::csg::BoolOp::Subtract,
+            };
+        }
+        g
+    }
+
+    #[test]
+    fn an_edited_step_is_computed_anew_and_the_others_are_kept() {
+        let mut g = drilled_plate(6);
+        let hole = std::f64::consts::PI * 16.0 * 20.0;
+        let volume = |g: &Geometry| build(g).measures().volume;
+        let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-5 * want, "{got} {want}");
+        near(volume(&g), 400_000.0 - 6.0 * hole);
+        // the first hole, deep in the history, edited where it is (its steps not shared)
+        let mut at = &mut g;
+        for _ in 0..5 {
+            let Geometry::Boolean { a, .. } = at else {
+                unreachable!()
+            };
+            at = &mut Arc::make_mut(a).geom;
+        }
+        let Geometry::Boolean { b, .. } = at else {
+            unreachable!()
+        };
+        Arc::make_mut(b).geom = Geometry::Cylinder { r: 8.0, h: 40.0 };
+        near(volume(&g), 400_000.0 - 9.0 * hole);
+        // unchanged steps are the very same solids
+        let Geometry::Boolean { a, .. } = &g else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(&evaluated(a).unwrap(), &evaluated(a).unwrap()));
+    }
+
+    #[test]
+    fn a_body_that_cannot_be_built_says_so_once() {
+        // (a mesh whose triangle names a corner that is not there: the mesher panics)
+        let broken = Geometry::Mesh(Arc::new(TriMesh {
+            vertices: vec![Vec3::ZERO],
+            normals: Vec::new(),
+            triangles: vec![[0, 7, 9]],
+        }));
+        let built = build_safely(&broken);
+        assert!(built.error.is_some());
+        assert!(built.mesh.triangles.is_empty());
+    }
+
     use super::*;
 
     fn body(id: u64, geom: Geometry, pos: [f64; 3]) -> Body {

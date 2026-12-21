@@ -436,6 +436,40 @@ impl NurbixApp {
                             }
                         });
                         ui.end_row();
+                        ui.label(tr("Units"));
+                        ui.horizontal(|ui| {
+                            let mut inch = crate::units::inches();
+                            ui.selectable_value(&mut inch, false, tr("Millimetres"));
+                            ui.selectable_value(&mut inch, true, tr("Inches"))
+                                .on_hover_text(tr(
+                                    "Shown and typed in inches; files stay in millimetres",
+                                ));
+                            if inch != crate::units::inches() {
+                                crate::units::choose(inch);
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr("Mouse"));
+                        let now = crate::nav::style();
+                        let shown = crate::nav::STYLES.iter().find(|s| s.0 == now);
+                        ui.vertical(|ui| {
+                            egui::ComboBox::from_id_salt("mouse")
+                                .width(220.0)
+                                .selected_text(tr(shown.map_or("", |s| s.2)))
+                                .show_ui(ui, |ui| {
+                                    for (s, _, name, how) in crate::nav::STYLES {
+                                        if ui
+                                            .selectable_label(s == now, tr(name))
+                                            .on_hover_text(tr(how))
+                                            .clicked()
+                                        {
+                                            crate::nav::choose(s);
+                                        }
+                                    }
+                                });
+                            ui.small(tr(shown.map_or("", |s| s.3)));
+                        });
+                        ui.end_row();
                         ui.label(tr("Updates"));
                         let mut on = crate::update::enabled();
                         if ui

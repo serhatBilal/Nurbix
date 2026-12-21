@@ -258,7 +258,7 @@ fn next_down(g: &Geometry) -> Option<&Operand> {
 
 /// The seed: the boolean step `seed` up the main line of `g`; its tool, the tool's placement
 /// in the coordinates of `g`, and whether it cuts or adds.
-pub fn seed_of(g: &Geometry, seed: u32) -> Option<(&Operand, Xform, BoolOp)> {
+pub fn seed_of(g: &Geometry, seed: u32) -> Option<(&Arc<Operand>, Xform, BoolOp)> {
     let n = crate::params::line_len(g);
     let mut node = g;
     let mut xf = Xform::IDENTITY;
@@ -363,7 +363,7 @@ pub fn copies(base: &Geometry, seed: u32, kind: &PatternKind) -> Option<Vec<(Geo
         PatternKind::Path { .. } => {
             // along an edge of the body as it is before the pattern, from the seed's middle
             let part = base.part()?;
-            let seed = tool.geom.part()?.transformed(&place);
+            let seed = crate::model::evaluated(tool)?.transformed(&place);
             let (lo, hi) = seed.bounds()?;
             kind.path_motions(&part, (lo + hi) * 0.5)?
                 .iter()
@@ -379,8 +379,8 @@ pub fn copies(base: &Geometry, seed: u32, kind: &PatternKind) -> Option<Vec<(Geo
 }
 
 /// The solid of a pattern: `base` with each copy of its seed cut or added as the seed is.
-pub fn build(base: &Operand, seed: u32, kind: &PatternKind) -> Option<Part> {
-    let mut part = (*base.geom.part()?).clone();
+pub fn build(base: &Arc<Operand>, seed: u32, kind: &PatternKind) -> Option<Part> {
+    let mut part = (*crate::model::evaluated(base)?).clone();
     let (_, _, op) = seed_of(&base.geom, seed)?;
     for (geom, place) in copies(&base.geom, seed, kind)? {
         let copy = geom.part()?.transformed(&place);

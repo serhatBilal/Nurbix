@@ -61,11 +61,37 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Writes `text` to `path` through a file beside it, so a crash mid-write leaves the old file.
-fn write_whole(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
+/// Writes `text` to `path` through a file beside it, so a crash or a power cut mid-write
+/// leaves the old file whole.
+pub fn write_whole(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    // (a link is written through, not replaced by a file)
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let written = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(old) = fs::metadata(path) {
+            let _ = fs::set_permissions(&tmp, old.permissions());
+        }
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    match written {
+        // a folder that takes no new files still lets the file itself be written
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let _ = fs::remove_file(&tmp);
+            fs::write(path, text)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+        Ok(()) => Ok(()),
+    }
 }
 
 /// What an autosave says about itself.

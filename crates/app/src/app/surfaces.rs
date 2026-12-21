@@ -385,7 +385,7 @@ impl NurbixApp {
                             } else {
                                 "Distance"
                             }));
-                            ui.add(egui::DragValue::new(&mut d.value).speed(0.05));
+                            ui.add(crate::units::len(&mut d.value).speed(0.05));
                         });
                         if d.kind != ToolKind::Extend {
                             ui.weak(tr("Negative goes to the other side of the surface."));

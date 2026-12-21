@@ -9,6 +9,40 @@ pub struct TriMesh {
     pub triangles: Vec<[u32; 3]>,
 }
 
+/// The principal moments of an inertia tensor, ascending.
+pub fn principal(mut inertia: [[f64; 3]; 3]) -> [f64; 3] {
+    let tr = inertia[0][0] + inertia[1][1] + inertia[2][2];
+    // Jacobi sweeps for the symmetric 3x3 eigenvalues
+    for _ in 0..30 {
+        let (mut pi, mut qi, mut big) = (0, 1, 0.0);
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            if inertia[i][j].abs() > big {
+                (pi, qi, big) = (i, j, inertia[i][j].abs());
+            }
+        }
+        if big < 1e-14 * (tr.abs() + 1e-300) {
+            break;
+        }
+        let theta = (inertia[qi][qi] - inertia[pi][pi]) / (2.0 * inertia[pi][qi]);
+        let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
+        let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
+        let (co, si) = (1.0 / (t * t + 1.0).sqrt(), t / (t * t + 1.0).sqrt());
+        for row in &mut inertia {
+            let (x, y) = (row[pi], row[qi]);
+            row[pi] = co * x - si * y;
+            row[qi] = si * x + co * y;
+        }
+        let (rp, rq) = (inertia[pi], inertia[qi]);
+        for k in 0..3 {
+            inertia[pi][k] = co * rp[k] - si * rq[k];
+            inertia[qi][k] = si * rp[k] + co * rq[k];
+        }
+    }
+    let mut w = [inertia[0][0], inertia[1][1], inertia[2][2]];
+    w.sort_by(f64::total_cmp);
+    w
+}
+
 impl TriMesh {
     pub fn triangle_vertices(&self, t: usize) -> [Vec3; 3] {
         let [a, b, c] = self.triangles[t];
@@ -186,37 +220,7 @@ impl TriMesh {
     /// Principal moments of inertia about the centre of mass (uniform density 1), ascending;
     /// `None` if the volume vanishes.
     pub fn principal_moments(&self) -> Option<[f64; 3]> {
-        let mut inertia = self.inertia_tensor()?;
-        let tr = inertia[0][0] + inertia[1][1] + inertia[2][2];
-        // Jacobi sweeps for the symmetric 3x3 eigenvalues
-        for _ in 0..30 {
-            let (mut pi, mut qi, mut big) = (0, 1, 0.0);
-            for (i, j) in [(0, 1), (0, 2), (1, 2)] {
-                if inertia[i][j].abs() > big {
-                    (pi, qi, big) = (i, j, inertia[i][j].abs());
-                }
-            }
-            if big < 1e-14 * (tr.abs() + 1e-300) {
-                break;
-            }
-            let theta = (inertia[qi][qi] - inertia[pi][pi]) / (2.0 * inertia[pi][qi]);
-            let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
-            let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
-            let (co, si) = (1.0 / (t * t + 1.0).sqrt(), t / (t * t + 1.0).sqrt());
-            for row in &mut inertia {
-                let (x, y) = (row[pi], row[qi]);
-                row[pi] = co * x - si * y;
-                row[qi] = si * x + co * y;
-            }
-            let (rp, rq) = (inertia[pi], inertia[qi]);
-            for k in 0..3 {
-                inertia[pi][k] = co * rp[k] - si * rq[k];
-                inertia[qi][k] = si * rp[k] + co * rq[k];
-            }
-        }
-        let mut w = [inertia[0][0], inertia[1][1], inertia[2][2]];
-        w.sort_by(f64::total_cmp);
-        Some(w)
+        self.inertia_tensor().map(principal)
     }
 
     /// Area of the cross-section of the closed mesh with the plane `n·x = offset` (`n` a unit

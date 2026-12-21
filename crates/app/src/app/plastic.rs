@@ -106,7 +106,12 @@ impl NurbixApp {
                 egui::Grid::new("plastic").num_columns(2).show(ui, |ui| {
                     let row = |ui: &mut egui::Ui, label: &str, v: &mut f64, min: f64| {
                         ui.label(tr(label));
-                        ui.add(egui::DragValue::new(v).speed(0.05).range(min..=1e5));
+                        let drag = if label.contains('°') {
+                            egui::DragValue::new(v)
+                        } else {
+                            crate::units::len(v)
+                        };
+                        ui.add(drag.speed(0.05).range(min..=1e5));
                         ui.end_row();
                     };
                     match &mut d.boss {

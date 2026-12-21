@@ -103,7 +103,7 @@ impl Edge {
     }
 
     /// The box round the edge's points as [`Part::bounds`] samples them.
-    fn extent(&self) -> (Vec3, Vec3) {
+    pub(crate) fn extent(&self) -> (Vec3, Vec3) {
         *self.extent.0.get_or_init(|| {
             let pts = self.polyline(1e-3 * (self.end - self.start).length().max(1e-3));
             pts.iter().fold((pts[0], pts[0]), |(lo, hi), v| {

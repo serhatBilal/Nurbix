@@ -1,5 +1,6 @@
 //! Application shell: menus, feature tree, properties and the 3D viewport.
 
+use self::properties::material_name;
 use crate::camera::Camera;
 use crate::gpu::{GpuResources, SceneCpu, Uniforms, ViewCallback};
 use crate::i18n::{tf, tr, tr_lead};
@@ -27,6 +28,7 @@ mod mold;
 mod palette;
 mod patterns;
 mod plastic;
+mod properties;
 mod relief;
 mod render;
 mod ribbon;
@@ -93,18 +95,6 @@ struct PatternDialog {
     axis: [f64; 3],
     angle: f64,
 }
-
-/// Common materials as (name, density in g/mm³): with the model in millimetres the mass
-/// comes out in grams.
-const MATERIALS: [(&str, f64); 7] = [
-    ("Steel", 7.85e-3),
-    ("Stainless steel", 8.0e-3),
-    ("Aluminium", 2.70e-3),
-    ("Copper", 8.96e-3),
-    ("Brass", 8.5e-3),
-    ("Titanium", 4.51e-3),
-    ("ABS plastic", 1.04e-3),
-];
 
 /// What Properties knows of the values of a body bound to expressions of the parameters.
 struct BindCtx<'a> {
@@ -224,14 +214,6 @@ fn thread_ring(h: &crate::hole::HoleNote) -> Vec<crate::gpu::LineVertex> {
     (0..48).flat_map(|k| [at(k), at(k + 1)]).collect()
 }
 
-/// The preset whose density matches, else "Custom".
-fn material_name(density: f64) -> &'static str {
-    MATERIALS
-        .iter()
-        .find(|(_, d)| (d - density).abs() <= 1e-9 * d.max(1.0) + 1e-12)
-        .map_or("Custom", |(n, _)| n)
-}
-
 /// The measurement as plain text: the distance and deltas of the first segment, the length of
 /// the second and the angle between them when there are three points.
 fn measure_text(pts: &[nurbix_nurbs::Vec3]) -> String {
@@ -240,14 +222,14 @@ fn measure_text(pts: &[nurbix_nurbs::Vec3]) -> String {
         let d = w[1] - w[0];
         if i == 0 {
             out += &tf!(
-                "distance {:.6} (dx {:.6}, dy {:.6}, dz {:.6})",
-                d.length(),
-                d.x,
-                d.y,
-                d.z
+                "distance {} (dx {}, dy {}, dz {})",
+                crate::units::length(d.length()),
+                crate::units::place(d.x),
+                crate::units::place(d.y),
+                crate::units::place(d.z)
             );
         } else {
-            out += &tf!("\nsecond distance {:.6}", d.length());
+            out += &tf!("\nsecond distance {}", crate::units::length(d.length()));
         }
     }
     if let [a, b, c] = pts[..] {
@@ -3638,10 +3620,8 @@ impl NurbixApp {
     }
 
     fn save_to(&mut self, path: PathBuf) {
-        match std::fs::write(
-            &path,
-            crate::doc::save_project(&self.bodies, &self.settings),
-        ) {
+        let text = crate::doc::save_project(&self.bodies, &self.settings);
+        match crate::autosave::write_whole(&path, &text) {
             Ok(()) => {
                 self.status = tf!("Saved {}", path.display());
                 self.remember_file(&path);
@@ -5908,7 +5888,15 @@ impl NurbixApp {
                 |ui: &mut egui::Ui, label: &str, v: &mut f64, min: f64, flag: &mut bool| {
                     ui.label(tr(label));
                     let now = *v;
-                    let drag = egui::DragValue::new(v)
+                    // (angles and counts go by their own numbers)
+                    let plain = label.contains('°')
+                        || matches!(label, "Ribs" | "Count" | "Count 2" | "Turns" | "End scale");
+                    let drag = if plain {
+                        egui::DragValue::new(v)
+                    } else {
+                        crate::units::len(v)
+                    };
+                    let drag = drag
                         .speed(0.05)
                         .range(min..=1e6)
                         .clamp_existing_to_range(false);
@@ -5949,7 +5937,7 @@ impl NurbixApp {
                     crate::model::FaceEdit::Move { shift, .. } => {
                         for (axis, v) in ["X", "Y", "Z"].iter().zip(shift.iter_mut()) {
                             ui.label(*axis);
-                            let r = ui.add(egui::DragValue::new(v).speed(0.05));
+                            let r = ui.add(crate::units::len(v).speed(0.05));
                             track(&r, &mut geom_changed);
                             ui.end_row();
                         }
@@ -6298,7 +6286,7 @@ impl NurbixApp {
                         track(&r, &mut geom_changed);
                         let r = ui
                             .add(
-                                egui::DragValue::new(&mut bend.length)
+                                crate::units::len(&mut bend.length)
                                     .speed(0.25)
                                     .range(0.0..=f64::MAX)
                                     .prefix("L "),
@@ -6325,7 +6313,7 @@ impl NurbixApp {
                     for inset in &mut f.inset {
                         let r = ui
                             .add(
-                                egui::DragValue::new(inset)
+                                crate::units::len(inset)
                                     .speed(0.25)
                                     .range(0.0..=f64::MAX)
                                     .prefix("|< "),
@@ -6357,7 +6345,7 @@ impl NurbixApp {
             ui.horizontal(|ui| {
                 for (axis, v) in ["X", "Y", "Z"].iter().zip(b.pos.iter_mut()) {
                     ui.label(*axis);
-                    let r = ui.add(egui::DragValue::new(v).speed(0.05));
+                    let r = ui.add(crate::units::len(v).speed(0.05));
                     track(&r, &mut look_changed);
                 }
             });
@@ -6365,7 +6353,7 @@ impl NurbixApp {
             ui.horizontal(|ui| {
                 for (axis, v) in ["X", "Y", "Z"].iter().zip(b.rot.iter_mut()) {
                     ui.label(*axis);
-                    let r = ui.add(egui::DragValue::new(v).speed(0.5));
+                    let r = ui.add(crate::units::turn(v).speed(0.5));
                     track(&r, &mut look_changed);
                 }
             });
@@ -6434,7 +6422,7 @@ impl NurbixApp {
                     let step = round_at.get(i).map_or(i + 1, |(at, _)| at[0] as usize + 1);
                     ui.label(format!("{} · {step}", tr(name)));
                     let now = *size;
-                    let drag = egui::DragValue::new(size).speed(0.05).range(1e-4..=1e6);
+                    let drag = crate::units::len(size).speed(0.05).range(1e-4..=1e6);
                     let r = match round_at.get(i) {
                         Some((at, field)) => {
                             bindable(ui, now, drag, (at, field), &bind, &mut binds)
@@ -6485,7 +6473,7 @@ impl NurbixApp {
                             }
                         });
                     let r = ui.add(
-                        egui::DragValue::new(&mut t.length)
+                        crate::units::len(&mut t.length)
                             .speed(0.25)
                             .range(0.1..=1e5)
                             .prefix(tr("length ")),
@@ -6516,7 +6504,7 @@ impl NurbixApp {
                             let d = Arc::make_mut(data);
                             if let Some(depth) = d.hole.as_mut().and_then(|h| h.depth.as_mut()) {
                                 let now = *depth;
-                                let drag = egui::DragValue::new(depth)
+                                let drag = crate::units::len(depth)
                                     .speed(0.1)
                                     .range(1e-3..=1e6)
                                     .prefix(tr("depth "));
@@ -6539,7 +6527,12 @@ impl NurbixApp {
                                        field: &str,
                                        make: &dyn Fn(egui::DragValue) -> egui::DragValue| {
                             let now = *v;
-                            let drag = make(egui::DragValue::new(v));
+                            let plain = field.contains('°') || matches!(field, "Turns" | "End scale");
+                            let drag = make(if plain {
+                                egui::DragValue::new(v)
+                            } else {
+                                crate::units::len(v)
+                            });
                             let r = bindable(ui, now, drag, (&at, field), &bind, &mut binds);
                             track(&r, &mut geom_changed);
                         };
@@ -6641,351 +6634,8 @@ impl NurbixApp {
             self.upload_pending = true;
         }
 
-        // (the section's header shown only for a built body)
-        let built = self.cache.get(id).cloned();
-        if let Some(built) = built.filter(|_| crate::ui::section(ui, tr("Measurements"))) {
-            let k = self
-                .bodies
-                .iter()
-                .find(|b| b.id == id)
-                .map_or(1.0, |b| b.xf.s);
-            ui.label(tf!("Volume   {:.4}", built.volume * k * k * k));
-            ui.label(tf!("Area     {:.4}", built.area * k * k));
-            let mut density = self
-                .bodies
-                .iter()
-                .find(|b| b.id == id)
-                .map_or(1.0, |b| b.density);
-            let before = density;
-            ui.horizontal(|ui| {
-                ui.label(tr("Material"));
-                let current = material_name(density);
-                egui::ComboBox::from_id_salt("material")
-                    .selected_text(tr(current))
-                    .show_ui(ui, |ui| {
-                        for (name, d) in MATERIALS {
-                            if ui.selectable_label(name == current, tr(name)).clicked() {
-                                density = d;
-                            }
-                        }
-                    });
-            });
-            ui.horizontal(|ui| {
-                ui.label(tr("Density"));
-                ui.add(
-                    egui::DragValue::new(&mut density)
-                        .speed(0.01)
-                        .range(0.0..=1e6),
-                );
-            });
-            if density != before {
-                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
-                    b.density = density;
-                }
-                self.edit_started = true;
-            }
-            if let Some(why) = mate_problem(&self.bodies, id) {
-                ui.colored_label(egui::Color32::LIGHT_RED, tf!("Mate problem: {}", tr(why)));
-            }
-            let mut stop_motion = false;
-            let mut released = None;
-            let mut study = None;
-            let count = self
-                .bodies
-                .iter()
-                .find(|b| b.id == id)
-                .map_or(0, |b| b.mates.len());
-            // the mates others can follow: (body, mate, kind, value)
-            let leaders: Vec<(u64, usize, MateKind, f64)> = self
-                .bodies
-                .iter()
-                .flat_map(|b| {
-                    b.mates
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, m)| matches!(m.kind, MateKind::Slider | MateKind::Revolute))
-                        .map(move |(k, m)| (b.id, k, m.kind, m.held_gap()))
-                })
-                .collect();
-            for mi in 0..count {
-                let Some(m) = self
-                    .bodies
-                    .iter_mut()
-                    .find(|b| b.id == id)
-                    .and_then(|b| b.mates.get_mut(mi))
-                else {
-                    break;
-                };
-                let before = (m.gap, m.twist, m.limits, m.along, m.follow.clone());
-                let alone = count == 1;
-                let face = m.kind == MateKind::Face;
-                let angle = m.kind == MateKind::Angle;
-                let slider = m.kind == MateKind::Slider;
-                let hinge = m.kind == MateKind::Revolute;
-                // a coupled mate's value is set by the mate it follows
-                let coupled = m.follow.as_ref().is_some_and(|f| !f.sets_along(m.kind));
-                ui.horizontal(|ui| {
-                    ui.label(tf!("Mated to body {} ({})", m.to, tr(m.kind.label())));
-                    if ui
-                        .small_button("×")
-                        .on_hover_text(tr("release this mate"))
-                        .clicked()
-                    {
-                        released = Some(mi);
-                    }
-                });
-                // what the mate holds as a number, if any
-                let value = match m.kind {
-                    MateKind::Face => Some("Mate gap"),
-                    MateKind::Axis => Some("Axis offset"),
-                    MateKind::Angle => Some("Face angle"),
-                    MateKind::Slider => Some("Slide"),
-                    MateKind::Flush => Some("Offset"),
-                    MateKind::Tangent | MateKind::TangentPlane => Some("Radius"),
-                    MateKind::Revolute => Some("Turn"),
-                    MateKind::Parallel | MateKind::Perpendicular | MateKind::Ball => None,
-                };
-                let Some(value) = value else {
-                    continue;
-                };
-                ui.horizontal(|ui| {
-                    ui.label(tr(value));
-                    let turn = angle || hinge;
-                    let drag = egui::DragValue::new(&mut m.gap).speed(if turn { 0.5 } else { 0.05 });
-                    let drag = if angle {
-                        drag.range(0.0..=180.0).suffix("°")
-                    } else if hinge {
-                        drag.suffix("°")
-                    } else {
-                        drag
-                    };
-                    ui.add_enabled(!coupled, drag)
-                        .on_hover_text(if hinge {
-                            tr("turn about the anchor axis, relative to the anchor (all the way round)")
-                        } else if angle {
-                            tr("angle between the two face normals (180° = faces looking at each other, 0° = same direction)")
-                        } else if face {
-                            tr("distance left between the mated faces (negative sinks into the anchor)")
-                        } else if slider {
-                            tr("position along the anchor axis, from the anchor's axis point")
-                        } else if m.kind == MateKind::Axis {
-                            tr("distance between the two parallel axes")
-                        } else if m.kind == MateKind::Flush {
-                            tr("how far the face stands above the anchor face's plane")
-                        } else {
-                            tr("the radius of the cylinder lying on the face")
-                        });
-                });
-                if slider && alone {
-                    let mut t = m.twist.unwrap_or(0.0);
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Slider turn"));
-                        ui.add(egui::DragValue::new(&mut t).speed(0.5).suffix("°"))
-                            .on_hover_text(tr(
-                                "turn about the axis, relative to the anchor (held while sliding)",
-                            ));
-                    });
-                    m.twist = Some(t);
-                } else if face && alone {
-                    if let Some(t) = m.twist.as_mut() {
-                        ui.horizontal(|ui| {
-                            ui.label(tr("Mate twist"));
-                            ui.add(egui::DragValue::new(t).speed(0.5).suffix("°"))
-                                .on_hover_text(tr(
-                                    "turn about the face normal, relative to the anchor",
-                                ));
-                        });
-                    }
-                } else if m.kind == MateKind::Axis && alone && m.gap != 0.0 {
-                    let mut t = m.twist.unwrap_or(0.0);
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Offset angle"));
-                        ui.add(egui::DragValue::new(&mut t).speed(0.5).suffix("°"))
-                            .on_hover_text(tr("direction of the offset around the anchor axis"));
-                    });
-                    m.twist = Some(t);
-                }
-                if hinge && alone {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Along axis"));
-                        ui.add_enabled(
-                            !m.follow.as_ref().is_some_and(|f| f.sets_along(m.kind)),
-                            egui::DragValue::new(&mut m.along).speed(0.05),
-                        )
-                        .on_hover_text(tr(
-                            "position along the anchor axis, from the anchor's axis point",
-                        ));
-                    });
-                }
-                if slider || angle || hinge {
-                    let mut on = m.limits.is_some();
-                    let unit = if angle || hinge { "°" } else { "" };
-                    let speed = if angle || hinge { 0.5 } else { 0.05 };
-                    ui.horizontal(|ui| {
-                        if ui
-                            .checkbox(&mut on, tr("Limits"))
-                            .on_hover_text(if angle {
-                                tr("hold the angle within a range")
-                            } else {
-                                tr("hold the slide within a range")
-                            })
-                            .changed()
-                        {
-                            m.limits = on.then(|| {
-                                if angle {
-                                    [(m.gap - 30.0).max(0.0), (m.gap + 30.0).min(180.0)]
-                                } else if hinge {
-                                    [m.gap, m.gap + 360.0]
-                                } else {
-                                    [m.gap - 10.0, m.gap + 10.0]
-                                }
-                            });
-                        }
-                        if let Some(l) = m.limits.as_mut() {
-                            ui.add(
-                                egui::DragValue::new(&mut l[0])
-                                    .speed(speed)
-                                    .prefix(tr("min "))
-                                    .suffix(unit),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut l[1])
-                                    .speed(speed)
-                                    .prefix(tr("max "))
-                                    .suffix(unit),
-                            );
-                            if angle {
-                                *l = l.map(|v| v.clamp(0.0, 180.0));
-                            }
-                            if l[0] > l[1] {
-                                l.swap(0, 1);
-                            }
-                        }
-                    });
-                    if let Some([lo, hi]) = m.limits {
-                        m.gap = m.gap.clamp(lo, hi);
-                        let mut moving = self.mate_motion.is_some_and(|(b, ..)| b == id);
-                        if ui
-                            .checkbox(&mut moving, tr("Move between limits"))
-                            .on_hover_text(tr(
-                                "run the mate back and forth between its limits (view only)",
-                            ))
-                            .changed()
-                        {
-                            self.mate_motion = moving.then(|| {
-                                // start where it stands: the phase whose position is the gap
-                                let x = if hi > lo {
-                                    (m.gap - lo) / (hi - lo)
-                                } else {
-                                    0.0
-                                };
-                                let phase = (1.0 - 2.0 * x).clamp(-1.0f64, 1.0).acos();
-                                let now = ui.ctx().input(|i| i.time);
-                                (id, now - phase / std::f64::consts::TAU * MATE_PERIOD, m.gap)
-                            });
-                            if !moving {
-                                stop_motion = true;
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button(tr("Motion study"))
-                                .on_hover_text(tr(
-                                    "drive the mate from limit to limit in steps: overlaps of the \
-                                     visible bodies at each step, and the paths of their middles",
-                                ))
-                                .clicked()
-                            {
-                                study = Some(mi);
-                            }
-                            ui.add(
-                                egui::DragValue::new(&mut self.motion_steps)
-                                    .range(2..=500)
-                                    .suffix(tr(" steps")),
-                            );
-                        });
-                    }
-                }
-                if slider || hinge {
-                    coupling_ui(ui, mi, (id, m), &leaders);
-                }
-                if (m.gap, m.twist, m.limits, m.along, m.follow.clone()) != before
-                    && self.mate_motion.is_none()
-                {
-                    self.edit_started = true;
-                    self.upload_pending = true;
-                }
-            }
-            if let Some(mi) = released {
-                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
-                    b.mates.remove(mi);
-                }
-                self.edit_started = true;
-                self.upload_pending = true;
-            }
-            if stop_motion {
-                self.stop_mate_motion();
-            }
-            if let Some(mi) = study {
-                self.run_motion_study(id, mi);
-            }
-            ui.label(tf!("Mass     {:.4}", built.volume * k * k * k * density))
-            .on_hover_text(tr("volume x density; grams when the model is in mm and the density in g/mm³ (the material presets)"));
-            let size = (built.bounds.1 - built.bounds.0) * k;
-            ui.label(tf!(
-                "Size     {:.3} × {:.3} × {:.3}",
-                size.x,
-                size.y,
-                size.z
-            ));
-            if let (Some(c), Some(b)) = (built.centroid, self.bodies.iter().find(|b| b.id == id)) {
-                let w = b.world_xform().point(c);
-                ui.label(tf!("Centroid  {:.3}, {:.3}, {:.3}", w.x, w.y, w.z));
-            }
-            if let Some(m) = built.moments {
-                // mass x length²: the size factor enters to the fifth power
-                let f = k.powi(5) * density;
-                ui.label(tf!(
-                    "Inertia   {:.4}, {:.4}, {:.4}",
-                    m[0] * f,
-                    m[1] * f,
-                    m[2] * f
-                ))
-                .on_hover_text(tr("principal moments about the centre of mass"));
-            }
-            if let (Some(t), Some(b)) = (built.inertia, self.bodies.iter().find(|b| b.id == id)) {
-                // I_world = R I Rᵀ (the rotation of the body's placement)
-                let r = b.world_xform().r;
-                let f = k.powi(5) * density;
-                let mut w = [[0.0f64; 3]; 3];
-                for (i, row) in w.iter_mut().enumerate() {
-                    for (j, e) in row.iter_mut().enumerate() {
-                        for a in 0..3 {
-                            for c in 0..3 {
-                                *e += r[i][a] * t[a][c] * r[j][c];
-                            }
-                        }
-                        *e *= f;
-                    }
-                }
-                ui.label(format!(
-                    "I xx {:.4}  yy {:.4}  zz {:.4}",
-                    w[0][0], w[1][1], w[2][2]
-                ))
-                .on_hover_text(tr("inertia tensor about the centre of mass, world axes"));
-                ui.label(format!(
-                    "I xy {:.4}  xz {:.4}  yz {:.4}",
-                    w[0][1], w[0][2], w[1][2]
-                ));
-            }
-            ui.label(tf!("Triangles {}", built.mesh.triangles.len()));
-            if built.failed_faces > 0 {
-                ui.colored_label(
-                    Color32::from_rgb(230, 160, 60),
-                    tf!("{} faces could not be meshed", built.failed_faces),
-                );
-            }
-        }
+        self.mates_ui(ui, id);
+        self.measurements_ui(ui, id);
     }
 
     fn viewport_ui(&mut self, ui: &mut egui::Ui) {
@@ -6997,21 +6647,42 @@ impl NurbixApp {
 
         // --- navigation ---
         self.step_view_turn(ui, resp.dragged());
-        let shift = ui.input(|i| i.modifiers.shift);
+        let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
-        if resp.dragged_by(PointerButton::Middle)
-            || resp.dragged_by(PointerButton::Secondary)
-            || (resp.dragged_by(PointerButton::Primary) && shift)
-        {
-            self.camera
-                .pan(d.x as f64, d.y as f64, rect.height() as f64);
-        } else if resp.dragged_by(PointerButton::Primary) {
-            self.camera.orbit(d.x as f64, d.y as f64);
+        let drag = [
+            PointerButton::Primary,
+            PointerButton::Middle,
+            PointerButton::Secondary,
+        ]
+        .into_iter()
+        .filter(|b| resp.dragged_by(*b))
+        .find_map(|b| crate::nav::drag(crate::nav::style(), b, mods));
+        match drag {
+            Some(crate::nav::Move::Pan) => {
+                self.camera
+                    .pan(d.x as f64, d.y as f64, rect.height() as f64);
+            }
+            Some(crate::nav::Move::Orbit) => self.camera.orbit(d.x as f64, d.y as f64),
+            Some(crate::nav::Move::Zoom) => self.camera.zoom(-3.0 * d.y as f64),
+            None => {}
         }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
-                self.camera.zoom(scroll as f64);
+                // towards what is under the cursor (the plane of the target where nothing is)
+                match ui.input(|i| i.pointer.hover_pos()) {
+                    Some(p) => {
+                        let nx = ((p.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
+                        let ny = (1.0 - (p.y - rect.top()) / rect.height() * 2.0) as f64;
+                        let (o, dir) = self.camera.ray(nx, ny, aspect as f64);
+                        let at = pick_hit(&self.shown_bodies(), &self.cache, o, dir).map_or_else(
+                            || self.camera.on_target_plane(nx, ny, aspect as f64),
+                            |(_, at)| at,
+                        );
+                        self.camera.zoom_at(scroll as f64, at);
+                    }
+                    None => self.camera.zoom(scroll as f64),
+                }
             }
         }
 
@@ -7293,15 +6964,16 @@ impl NurbixApp {
                         painter.line_segment([pa, pb], Stroke::new(1.5_f32, col));
                         let d = b - a;
                         let text = if i == 0 {
+                            use crate::units::{length, place};
                             format!(
-                                "{:.3}  (Δx {:.3}, Δy {:.3}, Δz {:.3})",
-                                d.length(),
-                                d.x,
-                                d.y,
-                                d.z
+                                "{}  (Δx {}, Δy {}, Δz {})",
+                                length(d.length()),
+                                place(d.x),
+                                place(d.y),
+                                place(d.z)
                             )
                         } else {
-                            format!("{:.3}", d.length())
+                            crate::units::length(d.length())
                         };
                         let mid = Pos2::new((pa.x + pb.x) * 0.5, (pa.y + pb.y) * 0.5 - 14.0);
                         label(&painter, mid, text);
@@ -7523,9 +7195,12 @@ impl NurbixApp {
 
     /// Mass of a body in the model's units (volume × density), if it is built.
     fn body_mass(&self, b: &Body) -> Option<f64> {
+        if b.density == self::properties::UNSET {
+            return None;
+        }
         let built = self.cache.get(b.id)?;
         let k = b.xf.s;
-        Some(built.volume * k * k * k * b.density)
+        Some(built.measures().volume * k * k * k * b.density)
     }
 
     /// Moves the mate run between its limits to where it is now in its period.
@@ -7895,7 +7570,7 @@ impl NurbixApp {
                     });
                 if d.plane < 3 {
                     ui.add(
-                        egui::DragValue::new(&mut d.at)
+                        crate::units::len(&mut d.at)
                             .speed(0.1)
                             .prefix(["x = ", "y = ", "z = "][d.plane]),
                     );
@@ -8594,7 +8269,7 @@ impl NurbixApp {
                 }
                 if d.kind == 0 {
                     ui.add(
-                        egui::DragValue::new(&mut d.dist)
+                        crate::units::len(&mut d.dist)
                             .speed(0.1)
                             .prefix(tr("distance ")),
                     );
@@ -9206,11 +8881,7 @@ impl NurbixApp {
                 } else {
                     tr("Radius")
                 });
-                ui.add(
-                    egui::DragValue::new(&mut size)
-                        .speed(0.05)
-                        .range(1e-4..=1e6),
-                );
+                ui.add(crate::units::len(&mut size).speed(0.05).range(1e-4..=1e6));
             });
             if !self.round_corner {
                 let mut variable = self.round_end.is_some();
@@ -9223,7 +8894,7 @@ impl NurbixApp {
                 if let Some(end) = self.round_end.as_mut() {
                     ui.horizontal(|ui| {
                         ui.label(tr("End size"));
-                        ui.add(egui::DragValue::new(end).speed(0.05).range(1e-4..=1e6));
+                        ui.add(crate::units::len(end).speed(0.05).range(1e-4..=1e6));
                     });
                 }
                 ui.add_enabled(
@@ -9631,7 +9302,7 @@ impl NurbixApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tr("Wall thickness"));
-                    ui.add(egui::DragValue::new(&mut t).speed(0.05).range(1e-4..=1e6));
+                    ui.add(crate::units::len(&mut t).speed(0.05).range(1e-4..=1e6));
                 });
                 ui.weak(match self.selected_face {
                     Some(_) => "The selected face is removed (open).",
@@ -9779,7 +9450,7 @@ impl NurbixApp {
                     ui.horizontal(|ui| {
                         ui.label(tr("Axis"));
                         for v in &mut d.axis {
-                            ui.add(egui::DragValue::new(v).speed(0.1));
+                            ui.add(crate::units::len(v).speed(0.1));
                         }
                     });
                     ui.horizontal(|ui| {
@@ -9794,7 +9465,7 @@ impl NurbixApp {
                     ui.horizontal(|ui| {
                         ui.label(tr("Step"));
                         for v in &mut d.offset {
-                            ui.add(egui::DragValue::new(v).speed(0.1));
+                            ui.add(crate::units::len(v).speed(0.1));
                         }
                     });
                 }
@@ -10168,7 +9839,7 @@ impl NurbixApp {
                     self.cache.prune(&self.bodies);
                     for b in &self.bodies {
                         if let Some(e) = self.cache.get(b.id).and_then(|c| c.error.as_ref()) {
-                            self.status = format!("{}: {e}", b.name);
+                            self.status = format!("{}: {}", b.name, tr(e));
                         }
                     }
                     self.build_rx = None;
@@ -10949,8 +10620,8 @@ mod tests {
         let o = Vec3::new(0.0, 0.0, 0.0);
         let pts = [Vec3::new(3.0, 4.0, 0.0), o, Vec3::new(0.0, 0.0, 2.0)];
         let text = measure_text(&pts);
-        assert!(text.starts_with("distance 5.000000 (dx -3.000000, dy -4.000000"));
-        assert!(text.contains("second distance 2.000000"));
+        assert!(text.starts_with("distance 5 mm (dx -3, dy -4"));
+        assert!(text.contains("second distance 2 mm"));
         assert!(text.ends_with("angle 90.0000°"));
         assert_eq!(measure_text(&pts[..2]).lines().count(), 1);
     }
@@ -10959,6 +10630,7 @@ mod tests {
     fn a_density_is_named_after_its_material_or_custom() {
         assert_eq!(material_name(2.70e-3), "Aluminium");
         assert_eq!(material_name(7.85e-3), "Steel");
-        assert_eq!(material_name(1.0), "Custom");
+        assert_eq!(material_name(1.0), "Not set");
+        assert_eq!(material_name(1.23e-3), "Custom");
     }
 }

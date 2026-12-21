@@ -123,3 +123,12 @@ pub fn badge(ui: &mut egui::Ui, text: &str) -> egui::Response {
         .galley(rect.center() - galley.size() * 0.5, galley, pal.accent);
     resp
 }
+
+/// Rows of a name and a value, the names dimmed and the values lined up.
+pub fn rows(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .min_col_width(84.0)
+        .spacing([10.0, 6.0])
+        .show(ui, add);
+}

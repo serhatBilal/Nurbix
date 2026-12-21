@@ -102,7 +102,7 @@ pub fn path3_editor(ui: &mut egui::Ui, pts: &mut Vec<[f64; 3]>) -> bool {
             ui.label(format!("{}", i + 1));
             for (k, name) in ["x ", "y ", "z "].iter().enumerate() {
                 changed |= ui
-                    .add(egui::DragValue::new(&mut p[k]).speed(0.1).prefix(*name))
+                    .add(crate::units::len(&mut p[k]).speed(0.1).prefix(*name))
                     .changed();
             }
             if ui.small_button("×").clicked() {
@@ -1144,7 +1144,7 @@ impl SketchSession {
                 ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(120.0))
                     .on_hover_text(tr("the text: click where its baseline starts"));
                 ui.add(
-                    egui::DragValue::new(&mut self.text_height)
+                    crate::units::len(&mut self.text_height)
                         .speed(0.1)
                         .range(1e-3..=1e6)
                         .prefix("h "),
@@ -1169,7 +1169,7 @@ impl SketchSession {
                     .prefix(tr("sides ")),
             );
             ui.add(
-                egui::DragValue::new(&mut self.corner)
+                crate::units::len(&mut self.corner)
                     .speed(0.1)
                     .range(1e-6..=1e9)
                     .prefix("r "),
@@ -1207,7 +1207,7 @@ impl SketchSession {
                 }
             }
             ui.add(
-                egui::DragValue::new(&mut self.offset)
+                crate::units::len(&mut self.offset)
                     .speed(0.05)
                     .prefix("d "),
             );
@@ -1222,7 +1222,7 @@ impl SketchSession {
                 self.offset_selection();
             }
             ui.add(
-                egui::DragValue::new(&mut self.gap)
+                crate::units::len(&mut self.gap)
                     .speed(0.005)
                     .range(0.0..=100.0)
                     .prefix(tr("gap ")),
@@ -1267,12 +1267,12 @@ impl SketchSession {
                 );
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut self.pat_step[0])
+                        crate::units::len(&mut self.pat_step[0])
                             .speed(0.1)
                             .prefix("dx "),
                     );
                     ui.add(
-                        egui::DragValue::new(&mut self.pat_step[1])
+                        crate::units::len(&mut self.pat_step[1])
                             .speed(0.1)
                             .prefix("dy "),
                     );
@@ -1448,24 +1448,20 @@ impl SketchSession {
             match &mut self.op {
                 SketchOp::Extrude { depth } => {
                     ui.label(tr("Depth"));
-                    ui.add(egui::DragValue::new(depth).speed(0.1));
+                    ui.add(crate::units::len(depth).speed(0.1));
                 }
                 SketchOp::Rib { thickness } => {
                     ui.label(tr("Thickness"));
-                    ui.add(
-                        egui::DragValue::new(thickness)
-                            .speed(0.05)
-                            .range(1e-3..=1e6),
-                    )
-                    .on_hover_text(tr(
-                        "the rib fills from the open line to the selected body's walls, \
+                    ui.add(crate::units::len(thickness).speed(0.05).range(1e-3..=1e6))
+                        .on_hover_text(tr(
+                            "the rib fills from the open line to the selected body's walls, \
                              this thick about the sketch plane",
-                    ));
+                        ));
                 }
                 SketchOp::Sweep { twist, scale, rise } => {
                     ui.label(tr("Closed loops sweep along the open path"));
                     ui.label(tr("Rise (climb along the plane normal)"));
-                    ui.add(egui::DragValue::new(rise).speed(0.1));
+                    ui.add(crate::units::len(rise).speed(0.1));
                     ui.label(tr("Twist"));
                     ui.add(egui::DragValue::new(twist).speed(0.5).suffix("°"));
                     ui.label(tr("End scale"));
@@ -1560,7 +1556,7 @@ impl SketchSession {
                 }
                 SketchOp::Helix { pitch, turns } => {
                     ui.label(tr("Pitch"));
-                    ui.add(egui::DragValue::new(pitch).speed(0.05).range(0.01..=1e6));
+                    ui.add(crate::units::len(pitch).speed(0.05).range(0.01..=1e6));
                     ui.label(tr("Turns"));
                     ui.add(egui::DragValue::new(turns).speed(0.05).range(0.05..=500.0));
                     ui.label(tr("(axis = sketch Y, x = radius)"));
@@ -1576,7 +1572,7 @@ impl SketchSession {
                 }
                 SketchOp::Draft { depth, angle } => {
                     ui.label(tr("Depth"));
-                    ui.add(egui::DragValue::new(depth).speed(0.1));
+                    ui.add(crate::units::len(depth).speed(0.1));
                     ui.label(tr("Draft"));
                     ui.add(
                         egui::DragValue::new(angle)
@@ -1587,9 +1583,9 @@ impl SketchSession {
                 }
                 SketchOp::Pipe { radius, wall } => {
                     ui.label(tr("Radius"));
-                    ui.add(egui::DragValue::new(radius).speed(0.05).range(0.01..=1e6));
+                    ui.add(crate::units::len(radius).speed(0.05).range(0.01..=1e6));
                     ui.label(tr("Wall (0 = solid)"));
-                    ui.add(egui::DragValue::new(wall).speed(0.05).range(0.0..=1e6));
+                    ui.add(crate::units::len(wall).speed(0.05).range(0.0..=1e6));
                 }
                 SketchOp::Weldment { section } => {
                     ui.label(tr("Section"));
@@ -1597,11 +1593,11 @@ impl SketchSession {
                 }
                 SketchOp::Shell { depth, wall, floor } => {
                     ui.label(tr("Depth"));
-                    ui.add(egui::DragValue::new(depth).speed(0.1));
+                    ui.add(crate::units::len(depth).speed(0.1));
                     ui.label(tr("Wall"));
-                    ui.add(egui::DragValue::new(wall).speed(0.05).range(0.01..=1e6));
+                    ui.add(crate::units::len(wall).speed(0.05).range(0.01..=1e6));
                     ui.label(tr("Floor"));
-                    ui.add(egui::DragValue::new(floor).speed(0.05).range(0.0..=1e6));
+                    ui.add(crate::units::len(floor).speed(0.05).range(0.0..=1e6));
                 }
                 SketchOp::Loft {
                     depth,
@@ -1609,7 +1605,7 @@ impl SketchSession {
                     twist,
                 } => {
                     ui.label(tr("Depth"));
-                    ui.add(egui::DragValue::new(depth).speed(0.1));
+                    ui.add(crate::units::len(depth).speed(0.1));
                     ui.label(tr("End scale"));
                     ui.add(egui::DragValue::new(scale).speed(0.01).range(0.01..=20.0));
                     ui.label(tr("Twist"));
@@ -3067,23 +3063,23 @@ impl SketchSession {
                     let free = self.data.sk.expr(i).is_none() && !reference;
                     let edited = match c {
                         Constraint::Distance(a, b, mut d) => ui
-                            .add_enabled(free, egui::DragValue::new(&mut d).speed(0.05))
+                            .add_enabled(free, crate::units::len(&mut d).speed(0.05))
                             .changed()
                             .then_some(Constraint::Distance(a, b, d)),
                         Constraint::HorizontalDistance(a, b, mut d) => ui
-                            .add_enabled(free, egui::DragValue::new(&mut d).speed(0.05))
+                            .add_enabled(free, crate::units::len(&mut d).speed(0.05))
                             .changed()
                             .then_some(Constraint::HorizontalDistance(a, b, d)),
                         Constraint::VerticalDistance(a, b, mut d) => ui
-                            .add_enabled(free, egui::DragValue::new(&mut d).speed(0.05))
+                            .add_enabled(free, crate::units::len(&mut d).speed(0.05))
                             .changed()
                             .then_some(Constraint::VerticalDistance(a, b, d)),
                         Constraint::ArcRadius(k, mut r) => ui
-                            .add_enabled(free, egui::DragValue::new(&mut r).speed(0.05).range(1e-6..=1e9))
+                            .add_enabled(free, crate::units::len(&mut r).speed(0.05).range(1e-6..=1e9))
                             .changed()
                             .then_some(Constraint::ArcRadius(k, r)),
                         Constraint::Radius(k, mut r) => ui
-                            .add_enabled(free, egui::DragValue::new(&mut r).speed(0.05).range(1e-6..=1e9))
+                            .add_enabled(free, crate::units::len(&mut r).speed(0.05).range(1e-6..=1e9))
                             .changed()
                             .then_some(Constraint::Radius(k, r)),
                         Constraint::Angle(a, b, t) => {
@@ -3095,12 +3091,12 @@ impl SketchSession {
                         // the distance is shown and typed without its sign (the side it keeps)
                         Constraint::PointLineDistance(p, l, d) => {
                             let mut v = d.abs();
-                            ui.add_enabled(free, egui::DragValue::new(&mut v).speed(0.05).range(0.0..=1e9))
+                            ui.add_enabled(free, crate::units::len(&mut v).speed(0.05).range(0.0..=1e9))
                                 .changed()
                                 .then_some(Constraint::PointLineDistance(p, l, if d < 0.0 { -v } else { v }))
                         }
                         Constraint::ArcLength(k, mut v) => ui
-                            .add_enabled(free, egui::DragValue::new(&mut v).speed(0.05).range(1e-6..=1e9))
+                            .add_enabled(free, crate::units::len(&mut v).speed(0.05).range(1e-6..=1e9))
                             .changed()
                             .then_some(Constraint::ArcLength(k, v)),
                         _ => None,
