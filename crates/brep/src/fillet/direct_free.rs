@@ -193,6 +193,50 @@ fn ball(
     Some((c, [q1, q2], convex))
 }
 
+/// A chamfer's section at the point `e` of the edge (tangent `t`): the points of the two faces
+/// `w` away from it square to the edge, and a point on the solid's side of the line between
+/// them on a convex edge (on the side away from the edge on a concave one), as the ball's
+/// centre is for a round.
+fn bevel(
+    part: &Part,
+    faces: [usize; 2],
+    e: Vec3,
+    t: Vec3,
+    fw: [bool; 2],
+    w: f64,
+    hints: &mut [Option<(f64, f64)>; 2],
+) -> Option<(Vec3, [Vec3; 2], bool)> {
+    let (_, n1) = foot(part, faces[0], e, &mut hints[0]);
+    let (_, n2) = foot(part, faces[1], e, &mut hints[1]);
+    let along = |f: bool| if f { t } else { t * -1.0 };
+    let convex = n1.cross(n2).dot(along(fw[0])) > 0.0;
+    let into = [unit(n1.cross(along(fw[0]))), unit(n2.cross(along(fw[1])))];
+    if into[0].cross(into[1]).length() < 0.02 {
+        return None;
+    }
+    let mut q = [Vec3::ZERO; 2];
+    for k in 0..2 {
+        let mut x = e + into[k] * w;
+        let mut settled = false;
+        for _ in 0..100 {
+            let (p, _) = foot(part, faces[k], x, &mut hints[k]);
+            let d = p - e;
+            let next = e + unit(d - t * d.dot(t)) * w;
+            settled = (next - x).length() < 1e-12 * w.max(1.0);
+            x = next;
+            if settled {
+                break;
+            }
+        }
+        let (p, _) = foot(part, faces[k], x, &mut hints[k]);
+        if !settled || (p - x).length() > 1e-6 * w || (x - e).dot(into[k]) <= 0.0 {
+            return None;
+        }
+        q[k] = x;
+    }
+    Some((q[0] + q[1] - e, q, convex))
+}
+
 /// The arc of the ball about `c` from `a` to `b` (the short way), a rational quadratic.
 fn arc(c: Vec3, a: Vec3, b: Vec3) -> Option<NurbsCurve> {
     let (da, db) = (a - c, b - c);
@@ -229,7 +273,7 @@ fn param_in(e: &Edge, p: Vec3) -> f64 {
 }
 
 /// The piece of `e` from `q` (a point of it) to its end away from `v`.
-fn trimmed(e: &Arc<Edge>, v: Vec3, q: Vec3, tol: f64) -> Option<Arc<Edge>> {
+pub(super) fn trimmed(e: &Arc<Edge>, v: Vec3, q: Vec3, tol: f64) -> Option<Arc<Edge>> {
     let (ta, tb) = e.range();
     let t = param_in(e, q);
     let at = e.curve.point(t);
@@ -352,7 +396,7 @@ fn run_on_of(edge: &Edge, ext: f64) -> impl Fn(Vec3, Vec3, f64, Vec3) -> (Vec3, 
 }
 
 /// An end of the edge being rounded.
-enum End {
+pub(super) enum End {
     /// A corner where a third face meets the two: that face, and its edges with each.
     Corner(usize, [Arc<Edge>; 2]),
     /// The edge runs on smoothly into the next edge between the same two faces (a rim split
@@ -362,7 +406,7 @@ enum End {
 
 /// What the end `v` of `edge` (between `faces`) is: see [`End`] (a smooth end only with
 /// `smooth`); `None` for anything else.
-fn end_kind(
+pub(super) fn end_kind(
     part: &Part,
     v: Vec3,
     faces: [usize; 2],
@@ -412,8 +456,8 @@ fn end_kind(
     (along(edge).dot(along(next)).abs() > 1.0 - 1e-6).then_some(End::Smooth)
 }
 
-/// Round the edge `edge_index` of `part` with radius `r` by editing its faces (see the
-/// module). `None` where this does not apply or the result is not sound. With `smooth_ends`
+/// Round the edge `edge_index` of `part` with radius `r`, or chamfer it `r` wide on both
+/// faces, by editing its faces (see the module). `None` where this does not apply or the result is not sound. With `smooth_ends`
 /// an end where the edge runs on smoothly into the next is closed by a flat cap (an edge
 /// rounded alone); without, such an end is left to the cutter (a link of a tangent chain,
 /// whose round runs on into the next link's).
@@ -421,6 +465,7 @@ pub(super) fn free_direct(
     part: &Part,
     edge_index: usize,
     r: f64,
+    chamfer: bool,
     smooth_ends: bool,
 ) -> Option<Part> {
     let edges = part.edges();
@@ -497,8 +542,12 @@ pub(super) fn free_direct(
         let past = (pre > 0 && k <= pre) || (post > 0 && k + post + 1 >= points.len());
         let slack = if past { 2e-2 } else { 1e-6 };
         let (c, q, cx) = need!(
-            ball(part, [f1, f2], e, t, [fw1, fw2], r, slack, &mut hints),
-            "no ball at a station"
+            if chamfer {
+                bevel(part, [f1, f2], e, t, [fw1, fw2], r, &mut hints)
+            } else {
+                ball(part, [f1, f2], e, t, [fw1, fw2], r, slack, &mut hints)
+            },
+            "no section at a station"
         );
         if convex.is_some_and(|x| x != cx) {
             return None;
@@ -510,7 +559,11 @@ pub(super) fn free_direct(
     let sections: Vec<NurbsCurve> = need!(
         balls
             .iter()
-            .map(|(c, q)| arc(*c, q[0], q[1]))
+            .map(|(c, q)| if chamfer {
+                NurbsCurve::new_bspline(1, vec![0.0, 0.0, 1.0, 1.0], q).ok()
+            } else {
+                arc(*c, q[0], q[1])
+            })
             .collect::<Option<_>>(),
         "an arc too flat or too wide"
     );
@@ -642,6 +695,96 @@ pub(super) fn free_direct(
     );
     let k1e = Arc::new(Edge::spanning(c1.clone(), q10, q11, s10, s11));
     let k2e = Arc::new(Edge::spanning(c2.clone(), q20, q21, s20, s21));
+    // (the middle of one station's own arc, against that station's centre)
+    let mid = balls.len() / 2;
+    let p = sections[mid].point_at(0.5);
+    let out = splice(
+        part,
+        &Band {
+            edge: &edge,
+            faces: [f1, f2],
+            forward: fw1,
+            ends: [&end0, &end1],
+            along: [t0, tn],
+            contacts: [&k1e, &k2e],
+            across: [&a0, &a1],
+            surface: &round,
+            out: (
+                p,
+                if convex {
+                    p - balls[mid].0
+                } else {
+                    balls[mid].0 - p
+                },
+            ),
+            convex,
+            tol,
+        },
+    )?;
+    // On the round's side: at every station on the edge the middle of the arc lies in the
+    // solid on a convex edge (the round cuts the corner off) and outside it on a concave one
+    // (it fills the corner in), against both faces' tangent planes where the ball touches.
+    // (A volume taken from the triangles cannot tell: their own error is far larger than a
+    // small round.)
+    let mut hints = [None, None];
+    for k in k0..=k1 {
+        let (_, q) = balls[k];
+        let m = sections[k].point_at(0.5);
+        for (side, f) in [(0, f1), (1, f2)] {
+            let (_, n) = foot(part, f, q[side], &mut hints[side]);
+            let into = (m - q[side]).dot(n);
+            let wrong = if convex {
+                into > 1e-9 * r
+            } else {
+                into < -1e-9 * r
+            };
+            need!(
+                (!wrong).then_some(()),
+                "the round is on the wrong side of a face"
+            );
+        }
+    }
+    if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+        eprintln!(
+            "free_direct: done, {:.3?} -> {:.3?}, ends {} / {}",
+            v0,
+            v1,
+            if pre > 0 { "corner" } else { "smooth" },
+            if post > 0 { "corner" } else { "smooth" }
+        );
+    }
+    Some(out)
+}
+
+/// A face put in an edge's place: what [`splice`] needs to know of it.
+pub(super) struct Band<'a> {
+    pub edge: &'a Arc<Edge>,
+    /// The two faces at the edge, and how the first uses it.
+    pub faces: [usize; 2],
+    pub forward: bool,
+    /// The edge's ends, and its direction at each.
+    pub ends: [&'a End; 2],
+    pub along: [Vec3; 2],
+    /// The new face's borders with the two faces, run from the edge's start to its end.
+    pub contacts: [&'a Arc<Edge>; 2],
+    /// Its borders at the edge's start and end, run from the first face to the second.
+    pub across: [&'a Arc<Edge>; 2],
+    pub surface: &'a Surface,
+    /// A point of the face and the direction out of the solid there.
+    pub out: (Vec3, Vec3),
+    pub convex: bool,
+    pub tol: f64,
+}
+
+/// `part` with the edge replaced by the face `band`: the two faces cut back to its borders,
+/// the end faces' corners cut off along its ends (or filled out to them), a flat cap at a
+/// smooth end. `None` unless every edge comes out used once each way and the result closes.
+pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
+    let (edge, [f1, f2], fw1, tol) = (band.edge, band.faces, band.forward, band.tol);
+    let ([end0, end1], [t0, tn]) = (band.ends, band.along);
+    let ([k1e, k2e], [a0, a1]) = (band.contacts, band.across);
+    let (round, convex) = (band.surface, band.convex);
+    let (v0, v1) = (edge.start, edge.end);
     // the side edges cut back to the corners (at a corner end), and the cap's sides (at a
     // smooth end): from the corner on each face straight to the end, where the plane square to
     // the edge meets that face (a face's line there: a plane's, a cylinder's or a cone's
@@ -656,17 +799,35 @@ pub(super) fn free_direct(
             (foot(part, f, p, &mut hint).0 - p).length() < tol
         })
     };
-    for (j, (end, v, qa, qb)) in [(&end0, v0, q10, q20), (&end1, v1, q11, q21)]
-        .into_iter()
-        .enumerate()
+    for (j, (end, v, qa, qb)) in [
+        (end0, v0, k1e.start, k2e.start),
+        (end1, v1, k1e.end, k2e.end),
+    ]
+    .into_iter()
+    .enumerate()
     {
         match end {
             End::Corner(_, sides) => {
-                let a = need!(trimmed(&sides[0], v, qa, tol), "side edge not cut");
-                let b = need!(trimmed(&sides[1], v, qb, tol), "side edge not cut");
-                cut.push((sides[0].clone(), a.clone()));
-                cut.push((sides[1].clone(), b.clone()));
-                cut_at[j] = Some([a, b]);
+                let mut left = sides.clone();
+                for (k, q) in [qa, qb].into_iter().enumerate() {
+                    // (one edge may leave the corners at both ends: a hole through the side
+                    // of a boss. It is cut at both)
+                    let whole = cut
+                        .iter()
+                        .find(|(from, _)| Arc::ptr_eq(from, &sides[k]))
+                        .map_or(&sides[k], |(_, to)| to)
+                        .clone();
+                    let piece = need!(trimmed(&whole, v, q, tol), "side edge not cut");
+                    cut.retain(|(from, _)| !Arc::ptr_eq(from, &sides[k]));
+                    cut.push((sides[k].clone(), piece.clone()));
+                    if let (1, Some(first)) = (j, &mut cut_at[0]) {
+                        for e in first.iter_mut().filter(|e| Arc::ptr_eq(e, &whole)) {
+                            *e = piece.clone();
+                        }
+                    }
+                    left[k] = piece;
+                }
+                cut_at[j] = Some(left);
             }
             End::Smooth => {
                 need!(
@@ -698,11 +859,11 @@ pub(super) fn free_direct(
     }
     // the two faces: the edge becomes their contact curve (run the way the edge was), with
     // a cap's side between it and a smooth end
-    for (side, f, k) in [(0, f1, &k1e), (1, f2, &k2e)] {
+    for (side, f, k) in [(0, f1, k1e), (1, f2, k2e)] {
         let at_start = caps[0].as_ref().map(|c| c[side].clone());
         let at_end = caps[1].as_ref().map(|c| c[side].clone());
         for l in out.faces[f].loops.iter_mut() {
-            while let Some(i) = l.coedges.iter().position(|c| Arc::ptr_eq(&c.edge, &edge)) {
+            while let Some(i) = l.coedges.iter().position(|c| Arc::ptr_eq(&c.edge, edge)) {
                 let use_ = |edge: &Arc<Edge>, forward: bool| CoEdge {
                     edge: edge.clone(),
                     forward,
@@ -728,7 +889,7 @@ pub(super) fn free_direct(
         }
     }
     // the end faces: the corner between the two cut edges replaced by the end curve
-    for (end, cut, a) in [(&end0, &cut_at[0], &a0), (&end1, &cut_at[1], &a1)] {
+    for (end, cut, a) in [(end0, &cut_at[0], a0), (end1, &cut_at[1], a1)] {
         let (End::Corner(end, _), Some(s)) = (end, cut) else {
             continue;
         };
@@ -813,20 +974,11 @@ pub(super) fn free_direct(
             },
         ]
     };
-    // facing out of the solid: away from the ball's centre on a convex edge, towards it on
-    // a concave one
-    // (the middle of one station's own arc, against that station's centre)
-    let mid = balls.len() / 2;
-    let p = sections[mid].point_at(0.5);
+    let (p, out_dir) = band.out;
     let (u, v) = round.inverse(p, None);
-    let out_dir = if convex {
-        p - balls[mid].0
-    } else {
-        balls[mid].0 - p
-    };
     let same_sense = round.normal(u, v).dot(out_dir) > 0.0;
     out.faces.push(Face {
-        surface: round,
+        surface: round.clone(),
         same_sense,
         loops: vec![Loop { coedges: ring }],
     });
@@ -834,7 +986,7 @@ pub(super) fn free_direct(
     // and the two faces' sides; each edge the other way from its use by its neighbour,
     // facing back along the edge on a convex edge (the corner past the end is kept) and on
     // past the end on a concave one
-    for (cap, arc_edge, v, inward) in [(&caps[0], &a0, v0, t0), (&caps[1], &a1, v1, tn * -1.0)] {
+    for (cap, arc_edge, v, inward) in [(&caps[0], a0, v0, t0), (&caps[1], a1, v1, tn * -1.0)] {
         let Some([s1, s2]) = cap else {
             continue;
         };
@@ -895,40 +1047,8 @@ pub(super) fn free_direct(
         rim_result_is_sound(&out).then_some(()),
         "result does not tessellate closed"
     );
-    // On the round's side: at every station on the edge the middle of the arc lies in the
-    // solid on a convex edge (the round cuts the corner off) and outside it on a concave one
-    // (it fills the corner in), against both faces' tangent planes where the ball touches.
-    // (A volume taken from the triangles cannot tell: their own error is far larger than a
-    // small round.)
-    let mut hints = [None, None];
-    for k in k0..=k1 {
-        let (_, q) = balls[k];
-        let m = sections[k].point_at(0.5);
-        for (side, f) in [(0, f1), (1, f2)] {
-            let (_, n) = foot(part, f, q[side], &mut hints[side]);
-            let into = (m - q[side]).dot(n);
-            let wrong = if convex {
-                into > 1e-9 * r
-            } else {
-                into < -1e-9 * r
-            };
-            need!(
-                (!wrong).then_some(()),
-                "the round is on the wrong side of a face"
-            );
-        }
-    }
     out.name = part.name.clone();
     out.color = part.color;
-    if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
-        eprintln!(
-            "free_direct: done, {:.3?} -> {:.3?}, ends {} / {}",
-            v0,
-            v1,
-            if pre > 0 { "corner" } else { "smooth" },
-            if post > 0 { "corner" } else { "smooth" }
-        );
-    }
     Some(out)
 }
 
@@ -1091,7 +1211,7 @@ mod tests {
                 ((e.end - e.start).length() - l).abs() < 1e-9
             })
             .unwrap();
-        let out = free_direct(&b, k, r, true).expect("rounded");
+        let out = free_direct(&b, k, r, false, true).expect("rounded");
         let lost = volume(&b) - volume(&out);
         let want = (1.0 - std::f64::consts::FRAC_PI_4) * r * r * l;
         assert!((lost - want).abs() < 2e-3 * want, "{lost} vs {want}");
@@ -1168,7 +1288,7 @@ mod tests {
             .iter()
             .position(|e| Arc::ptr_eq(e, &arcs[1]))
             .unwrap();
-        let out = free_direct(&c, k, r, true).expect("rounded");
+        let out = free_direct(&c, k, r, false, true).expect("rounded");
         // the round and two caps
         assert_eq!(out.faces.len(), c.faces.len() + 3);
         let lost = volume(&c) - volume(&out);
@@ -1201,7 +1321,7 @@ mod tests {
             .iter()
             .position(|e| Arc::ptr_eq(e, &arcs[1]))
             .unwrap();
-        let out = free_direct(&u, k, r, true).expect("rounded");
+        let out = free_direct(&u, k, r, false, true).expect("rounded");
         assert_eq!(out.faces.len(), u.faces.len() + 3);
         let gained = volume(&out) - volume(&u);
         let (area, inset) = corner_section(r);
@@ -1239,7 +1359,7 @@ mod tests {
             .expect("the hole's arc on the top");
         let e = &edges[k];
         let (ta, tb) = e.range();
-        let out = free_direct(&cut, k, r, true).expect("rounded");
+        let out = free_direct(&cut, k, r, false, true).expect("rounded");
         let lost = volume(&cut) - volume(&out);
         let (area, inset) = corner_section(r);
         let want = area * (tb - ta).abs() * (hole + inset);
@@ -1263,7 +1383,7 @@ mod tests {
         let before = volume(&p);
         let mut done = 0;
         for k in 0..p.edges().len() {
-            let Some(out) = free_direct(&p, k, 0.25, true) else {
+            let Some(out) = free_direct(&p, k, 0.25, false, true) else {
                 continue;
             };
             done += 1;

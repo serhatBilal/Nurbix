@@ -15,6 +15,7 @@ use std::sync::Arc;
 mod chain;
 mod direct_free;
 mod free;
+mod rim_arc;
 
 pub use chain::{fillet_chain, fillet_chain_edges, fillet_ref_chain, tangent_chain};
 
@@ -41,10 +42,10 @@ impl std::fmt::Display for FilletError {
             FilletError::NoSuchEdge => write!(f, "edge not found"),
             FilletError::NotStraight => write!(
                 f,
-                "only straight edges and complete circular rims between planes, cylinders, cones or spheres can be rounded"
+                "this edge cannot be rounded or chamfered: a face beside it or at its end is too small for the size, or is of a kind not handled"
             ),
             FilletError::NotBetweenPlanes => {
-                write!(f, "the edge must lie between two planar faces")
+                write!(f, "the edge must lie between two faces that meet at an angle")
             }
             FilletError::Degenerate => write!(f, "the two faces are coplanar or degenerate here"),
             FilletError::BadSize => write!(f, "size must be positive and fit the edges"),
@@ -89,6 +90,8 @@ struct CircularSection {
     radial: Vec3,
     axis: Vec3,
     curves: [Curve2; 2],
+    /// The way each face lies from the edge.
+    inward: [[f64; 2]; 2],
     convex: bool,
 }
 
@@ -103,13 +106,6 @@ fn circular_section(
     let tol = 1e-7 * diag_of(part);
     let p0 = edge.start;
     let radial = (p0 - cf.o) / radius;
-    // meridian coordinates relative to the edge point: (r - R, z)
-    let meridian = |p: Vec3| {
-        let d = p - cf.o;
-        let z = d.dot(axis);
-        let r = (d - axis * z).length();
-        [r - radius, z]
-    };
     let on_axis = |q: Vec3| (q - cf.o).cross(axis).length() < tol.max(1e-9);
     let mut curves = Vec::new();
     let mut inward = Vec::new();
@@ -151,31 +147,18 @@ fn circular_section(
                 n: [n3.dot(radial), n3.dot(axis)],
             },
         });
-        // direction along the face away from the edge: towards its farthest boundary point
-        let mut best = ([0.0, 0.0], 0.0);
-        for l in &face.loops {
-            for q in l.polyline(radius * 1e-2) {
-                let m = meridian(q);
-                let dist = m[0] * m[0] + m[1] * m[1];
-                if dist > best.1 {
-                    best = (m, dist);
-                }
-            }
-        }
-        if best.1.sqrt() < 1e-6 * radius {
-            // a face bounded by the rim alone (a disk: every boundary point is the rim's): into
-            // the face from the edge, which the face keeps on its left seen from outside
-            let forward = face
-                .loops
-                .iter()
-                .flat_map(|l| &l.coedges)
-                .find(|c| Arc::ptr_eq(&c.edge, edge))
-                .is_none_or(|c| c.forward);
-            let (t0, _) = edge.end_tangents();
-            let d = n3.cross(if forward { t0 } else { t0 * -1.0 });
-            best.0 = [d.dot(radial), d.dot(axis)];
-        }
-        inward.push(best.0);
+        // into the face from the edge: a face lies on the left of its edges seen from outside
+        // (where its other borders lie does not tell: past an arc's ends a face may lie on
+        // both sides of the circle)
+        let forward = face
+            .loops
+            .iter()
+            .flat_map(|l| &l.coedges)
+            .find(|c| Arc::ptr_eq(&c.edge, edge))
+            .is_none_or(|c| c.forward);
+        let (t0, _) = edge.end_tangents();
+        let d = n3.cross(if forward { t0 } else { t0 * -1.0 });
+        inward.push([d.dot(radial), d.dot(axis)]);
     }
     // convex when the other face lies behind this face's plane
     let n1 = match curves[0] {
@@ -191,6 +174,7 @@ fn circular_section(
         radial,
         axis,
         curves: [curves[0], curves[1]],
+        inward: [inward[0], inward[1]],
         convex,
     })
 }
@@ -365,7 +349,13 @@ fn dense_points(e: &Edge, defl: f64, step: f64) -> Vec<(Vec3, bool)> {
     out
 }
 
-fn direct_circular_fillet(part: &Part, edge_index: usize, size: f64) -> Option<Part> {
+/// Round (or chamfer) a rim that goes all the way round, exactly, by editing the faces along it.
+fn direct_circular_fillet(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    chamfer: bool,
+) -> Option<Part> {
     use crate::topo::{CoEdge, Face, Loop};
     use std::collections::HashMap;
     let edges = part.edges();
@@ -402,7 +392,7 @@ fn direct_circular_fillet(part: &Part, edge_index: usize, size: f64) -> Option<P
             }
     };
     let Some(rim) = rim_edges(part, edge, &belongs) else {
-        return partial_arc_fillet(part, edge_index, size);
+        return (!chamfer).then(|| partial_arc_fillet(part, edge_index, size))?;
     };
     // every face along the rim, by side
     let mut groups: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
@@ -414,19 +404,15 @@ fn direct_circular_fillet(part: &Part, edge_index: usize, size: f64) -> Option<P
             }
         }
     }
-    let sec = circular_section(part, edge, cf, radius, faces).ok()?;
-    let sgn = if sec.convex { 1.0 } else { -1.0 };
-    let (c, p1, p2) = fillet_feet(&sec.curves[0], &sec.curves[1], sgn, size).ok()?;
+    let section = rim_arc::Section::new(part, edge, faces, size, chamfer)?;
+    let sec = &section.sec;
+    let [p1, p2] = section.feet;
     let axis = sec.axis;
     let o = cf.o;
     // meridian (x, y) relative to the edge point → radius and height about the circle plane
     let rz = |m: [f64; 2]| (radius + m[0], m[1]);
     let (r1, z1) = rz(p1);
     let (r2, z2) = rz(p2);
-    let (rc, zc) = rz(c);
-    if r1 < 1e-6 * radius || r2 < 1e-6 * radius || rc < 1e-6 * radius {
-        return None;
-    }
     let is_rim = |e: &Arc<Edge>| rim.iter().any(|r| Arc::ptr_eq(r, e));
     // the tangent points must stay on the faces: closer to the edge than any other boundary
     let meridian = |q: Vec3| {
@@ -552,8 +538,6 @@ fn direct_circular_fillet(part: &Part, edge_index: usize, size: f64) -> Option<P
             }
         }
     }
-    // the torus: tube centre (rc, zc), minor radius `size`
-    let tf = Frame::new(o + axis * zc, axis, sec.radial);
     let ring = |k: usize| -> Option<Loop> {
         let arcs: Vec<Arc<Edge>> = rim
             .iter()
@@ -584,14 +568,10 @@ fn direct_circular_fillet(part: &Part, edge_index: usize, size: f64) -> Option<P
         }
         Some(Loop { coedges })
     };
-    let torus_face = Face {
-        surface: Surface::Torus {
-            frame: tf,
-            major: rc,
-            minor: size,
-        },
-        // the toroidal face's own normal points away from the tube axis
-        same_sense: sec.convex,
+    let surface = section.surface(cf, radius);
+    let rim_face = Face {
+        same_sense: section.same_sense(&surface, cf, radius),
+        surface,
         loops: vec![ring(0)?, ring(1)?],
     };
     let mut out_faces: Vec<Face> = Vec::with_capacity(part.faces.len() + 1);
@@ -627,7 +607,7 @@ fn direct_circular_fillet(part: &Part, edge_index: usize, size: f64) -> Option<P
                 .collect(),
         });
     }
-    out_faces.push(torus_face);
+    out_faces.push(rim_face);
     let mut face_colors = part.face_colors.clone();
     if !face_colors.is_empty() {
         face_colors.push(None);
@@ -2333,10 +2313,17 @@ fn fillet_with_retries(
     let circled = crate::circles::exact_circles(part);
     let part = circled.as_ref().unwrap_or(part);
     // circular rims are edited exactly, without a boolean
-    if size_end.is_none() && !chamfer {
-        if let Some(done) = direct_circular_fillet(part, edge_index, size) {
+    if size_end.is_none() {
+        if let Some(done) = direct_circular_fillet(part, edge_index, size, chamfer) {
+            if !chamfer || rim_result_is_sound(&done) {
+                return Ok(done);
+            }
+        }
+        if let Some(done) = rim_arc::rim_arc(part, edge_index, size, chamfer, points) {
             return Ok(done);
         }
+    }
+    if size_end.is_none() && !chamfer {
         if let Some(done) = free::closed_rim_fillet(part, edge_index, size) {
             if rim_result_is_sound(&done) {
                 return Ok(done);
@@ -2394,9 +2381,15 @@ fn fillet_with_retries(
         .edges()
         .get(edge_index)
         .is_some_and(|e| !matches!(e.curve, Curve::Line { .. }));
-    if (fragile || curved) && size_end.is_none() && !chamfer {
+    // (a chamfer's cutter knows straight edges between planes and whole rims only)
+    let round_side = part.edges().get(edge_index).is_some_and(|e| {
+        faces_of(part, e)
+            .iter()
+            .any(|(f, _)| !matches!(part.faces[*f].surface, Surface::Plane(_)))
+    });
+    if (fragile || curved || round_side && chamfer) && size_end.is_none() {
         // (an edge rounded alone closes its round at smooth ends; a chain's link runs on)
-        if let Some(done) = direct_free::free_direct(part, edge_index, size, points) {
+        if let Some(done) = direct_free::free_direct(part, edge_index, size, chamfer, points) {
             return Ok(done);
         }
     }
@@ -3624,7 +3617,7 @@ mod chained {
     }
 
     #[test]
-    fn circular_rims_are_edited_exactly_with_one_torus_face() {
+    fn circular_rims_are_edited_exactly_with_one_rim_face() {
         let cyl = cylinder_part(3.0, 5.0);
         let top = cyl
             .edges()

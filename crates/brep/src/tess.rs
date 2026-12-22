@@ -1938,7 +1938,7 @@ fn band_poly(
 }
 
 /// Whether the segments a0-a1 and b0-b1 of the plane cross each other inside both.
-fn segments_cross(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> bool {
+pub(crate) fn segments_cross(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> bool {
     let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
         (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
     };

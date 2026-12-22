@@ -15,7 +15,7 @@
 //! pipe of radius `t` around the edge, a ball of radius `t` around the vertex.
 #![allow(clippy::needless_range_loop)]
 
-use crate::boolean::{rebuild_tagged, Refine};
+use crate::boolean::{rebuild_tagged, Along, Refine};
 use crate::geom::{Curve, Frame, Surface};
 use crate::shell::{Offsetable, ShellError};
 use crate::tess::{tessellate_face_uv, tessellate_part, TessParams};
@@ -2563,22 +2563,33 @@ impl<'a> Field<'a> {
                         }
                     }
                 }
-                (vs, ts)
+                // each point once in the block (a corner is in up to 24 of its tetrahedra)
+                let mut index: HashMap<Key, u32> = HashMap::with_capacity(vs.len() / 4);
+                let mut own: Vec<(Key, Vec3)> = Vec::with_capacity(vs.len() / 4);
+                for (k, p) in vs {
+                    index.entry(k).or_insert_with(|| {
+                        own.push((k, p));
+                        (own.len() - 1) as u32
+                    });
+                }
+                let ts = ts.into_iter().map(|t3| t3.map(|k| index[&k])).collect();
+                (own, ts)
             })
             .collect();
         let mut index: HashMap<Key, u32> = HashMap::new();
         let mut verts: Vec<Vec3> = Vec::new();
         let mut tris: Vec<[u32; 3]> = Vec::new();
         for (vs, ts) in pieces {
-            for (k, p) in vs {
-                index.entry(k).or_insert_with(|| {
-                    verts.push(p);
-                    (verts.len() - 1) as u32
-                });
-            }
-            for t3 in ts {
-                tris.push(t3.map(|k| index[&k]));
-            }
+            let all: Vec<u32> = vs
+                .into_iter()
+                .map(|(k, p)| {
+                    *index.entry(k).or_insert_with(|| {
+                        verts.push(p);
+                        (verts.len() - 1) as u32
+                    })
+                })
+                .collect();
+            tris.extend(ts.into_iter().map(|t3| t3.map(|k| all[k as usize])));
         }
         (verts, tris)
     }
@@ -2838,7 +2849,7 @@ fn merge_junctions(
 type Key = (u64, u64);
 
 /// The level set in one block of the grid: vertices and triangles by grid edge.
-type BlockMesh = (Vec<(Key, Vec3)>, Vec<[Key; 3]>);
+type BlockMesh = (Vec<(Key, Vec3)>, Vec<[u32; 3]>);
 
 /// One triangle of the level set split along element changes: the new vertices inside it and
 /// the pieces with their elements.
@@ -3199,21 +3210,14 @@ impl Field<'_> {
         // a triangle two of whose neighbours agree on another element takes theirs: the
         // borders lose their single-triangle teeth (which fold back on themselves once
         // moved onto the exact border)
-        let mut by_edge: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-        for (i, t3) in tris.iter().enumerate() {
-            for k in 0..3 {
-                by_edge
-                    .entry(ekey(t3[k], t3[(k + 1) % 3]))
-                    .or_default()
-                    .push(i as u32);
-            }
-        }
+        let along = Along::new(verts.len(), &tris);
         for _ in 0..8 {
             let mut changed = 0;
             for (i, t3) in tris.iter().enumerate() {
                 let mut around: Vec<Gen> = Vec::with_capacity(3);
                 for k in 0..3 {
-                    for &o in &by_edge[&ekey(t3[k], t3[(k + 1) % 3])] {
+                    let (a, b) = (t3[k], t3[(k + 1) % 3]);
+                    for o in along.from(a, b).chain(along.from(b, a)) {
                         if o as usize != i {
                             around.push(gens[o as usize]);
                         }

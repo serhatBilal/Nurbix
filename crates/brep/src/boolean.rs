@@ -13,6 +13,7 @@ use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_mesh::csg::{boolean_tagged_within, BoolOp};
 use nurbix_mesh::repair::conform;
 use nurbix_nurbs::Vec3;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1167,6 +1168,48 @@ pub(crate) enum Refine<'a> {
     With(&'a PlaceChain<'a>),
 }
 
+/// The triangles along each directed edge of a mesh, found by the edge's first vertex: for the
+/// millions of triangles of a level set, where a hash table of lists is most of the work.
+pub(crate) struct Along {
+    /// Where the edges leaving each vertex start in `out`.
+    start: Vec<u32>,
+    /// (the edge's other end, the triangle), in the triangles' order.
+    out: Vec<(u32, u32)>,
+}
+
+impl Along {
+    pub(crate) fn new(vertices: usize, tris: &[[u32; 3]]) -> Along {
+        let mut start = vec![0u32; vertices + 1];
+        for t in tris {
+            for &v in t {
+                start[v as usize + 1] += 1;
+            }
+        }
+        for v in 0..vertices {
+            start[v + 1] += start[v];
+        }
+        let mut next = start.clone();
+        let mut out = vec![(0, 0); 3 * tris.len()];
+        for (i, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                let at = &mut next[t[k] as usize];
+                out[*at as usize] = (t[(k + 1) % 3], i as u32);
+                *at += 1;
+            }
+        }
+        Along { start, out }
+    }
+
+    /// The triangles that run from `u` to `v`.
+    pub(crate) fn from(&self, u: u32, v: u32) -> impl Iterator<Item = u32> + '_ {
+        let range = self.start[u as usize] as usize..self.start[u as usize + 1] as usize;
+        self.out[range]
+            .iter()
+            .filter(move |x| x.0 == v)
+            .map(|x| x.1)
+    }
+}
+
 /// Rebuild B-Rep faces from a closed, edge-manifold triangle mesh whose triangles carry tags:
 /// every connected set of equally tagged triangles becomes a face on `surfaces[tag]` (its sense
 /// voted by the triangle normals), and the borders between such sets become edges shared by the
@@ -1190,24 +1233,15 @@ pub(crate) fn rebuild_tagged(
     let nt = tris.len();
 
     // directed edge → triangles using it
-    let mut dir: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-    for (i, t) in tris.iter().enumerate() {
-        for k in 0..3 {
-            dir.entry((t[k], t[(k + 1) % 3]))
-                .or_default()
-                .push(i as u32);
-        }
-    }
+    let dir = Along::new(mesh.vertices.len(), &tris);
 
     // ---- connected components of equally labelled triangles ----
     let mut dsu = Dsu((0..nt as u32).collect());
     for (i, t) in tris.iter().enumerate() {
         for k in 0..3 {
-            if let Some(opp) = dir.get(&(t[(k + 1) % 3], t[k])) {
-                for &o in opp {
-                    if tags[o as usize] == tags[i] {
-                        dsu.union(i as u32, o);
-                    }
+            for o in dir.from(t[(k + 1) % 3], t[k]) {
+                if tags[o as usize] == tags[i] {
+                    dsu.union(i as u32, o);
                 }
             }
         }
@@ -1218,14 +1252,15 @@ pub(crate) fn rebuild_tagged(
 
     // numerically tiny fragments are absorbed by their largest neighbour
     for _ in 0..6 {
-        let mut garea: HashMap<u32, f64> = HashMap::new();
+        // (a group goes by the number of one of its triangles)
+        let mut garea = vec![0.0f64; nt];
         for i in 0..nt {
-            *garea.entry(group[i]).or_default() += areas[i];
+            garea[group[i] as usize] += areas[i];
         }
-        let tiny: HashSet<u32> = garea
+        let tiny: HashSet<u32> = group
             .iter()
-            .filter(|(_, &a)| a < (1e-8 * total).max(min_area))
-            .map(|(&g, _)| g)
+            .filter(|&&g| garea[g as usize] < (1e-8 * total).max(min_area))
+            .copied()
             .collect();
         if tiny.is_empty() {
             break;
@@ -1237,14 +1272,12 @@ pub(crate) fn rebuild_tagged(
             }
             let t = tris[i];
             for k in 0..3 {
-                if let Some(opp) = dir.get(&(t[(k + 1) % 3], t[k])) {
-                    for &o in opp {
-                        let og = group[o as usize];
-                        if og != group[i] && !tiny.contains(&og) {
-                            let best = target.entry(group[i]).or_insert(og);
-                            if garea[&og] > garea[best] {
-                                *best = og;
-                            }
+                for o in dir.from(t[(k + 1) % 3], t[k]) {
+                    let og = group[o as usize];
+                    if og != group[i] && !tiny.contains(&og) {
+                        let best = target.entry(group[i]).or_insert(og);
+                        if garea[og as usize] > garea[*best as usize] {
+                            *best = og;
                         }
                     }
                 }
@@ -1280,24 +1313,29 @@ pub(crate) fn rebuild_tagged(
         for k in 0..3 {
             let (u, v) = (t[k], t[(k + 1) % 3]);
             let other = dir
-                .get(&(v, u))
-                .and_then(|o| o.first())
-                .map_or(u32::MAX, |&o| group[o as usize]);
+                .from(v, u)
+                .next()
+                .map_or(u32::MAX, |o| group[o as usize]);
             if other != group[i] {
                 half.push((group[i], u, v, other));
             }
         }
     }
+    let mut cnt: HashMap<u32, u32> = HashMap::new();
+    let mut on_border = vec![false; mesh.vertices.len()];
+    for &(_, u, v, _) in &half {
+        for x in [u, v] {
+            *cnt.entry(x).or_default() += 1;
+            on_border[x as usize] = true;
+        }
+    }
     let mut groups_at: HashMap<u32, HashSet<u32>> = HashMap::new();
     for (i, t) in tris.iter().enumerate() {
         for &v in t {
-            groups_at.entry(v).or_default().insert(group[i]);
+            if on_border[v as usize] {
+                groups_at.entry(v).or_default().insert(group[i]);
+            }
         }
-    }
-    let mut cnt: HashMap<u32, u32> = HashMap::new();
-    for &(_, u, v, _) in &half {
-        *cnt.entry(u).or_default() += 1;
-        *cnt.entry(v).or_default() += 1;
     }
     let pass = |v: u32| groups_at[&v].len() == 2 && cnt.get(&v).copied() == Some(4);
 
@@ -1384,8 +1422,7 @@ pub(crate) fn rebuild_tagged(
     let pos = |v: u32| mesh.vertices[v as usize];
 
     // edges (shared between the two groups they separate)
-    let mut edges: Vec<Arc<Edge>> = Vec::with_capacity(chains.len());
-    for c in &chains {
+    let edge_of = |c: &Vec<u32>| -> Arc<Edge> {
         let raw: Vec<Vec3> = c.iter().map(|&v| pos(v)).collect();
         let owners = (
             dir_owner.get(&(c[0], c[1])).copied(),
@@ -1397,13 +1434,7 @@ pub(crate) fn rebuild_tagged(
         };
         if on_mesh(owners.0) || on_mesh(owners.1) {
             let (s, e) = (raw[0], raw[raw.len() - 1]);
-            edges.push(Arc::new(Edge::new(
-                Curve::Polyline(Arc::new(raw)),
-                s,
-                e,
-                true,
-            )));
-            continue;
+            return Arc::new(Edge::new(Curve::Polyline(Arc::new(raw)), s, e, true));
         }
         // a caller that knows the exact border between two tags puts the chain on it first
         let pts = match (&refine, owners) {
@@ -1443,8 +1474,9 @@ pub(crate) fn rebuild_tagged(
             };
             Curve::Polyline(Arc::new(kept))
         };
-        edges.push(Arc::new(Edge::new(curve, s, e, true)));
-    }
+        Arc::new(Edge::new(curve, s, e, true))
+    };
+    let edges: Vec<Arc<Edge>> = chains.par_iter().map(edge_of).collect();
 
     // pieces per group: (chain index, forward?)
     let mut pieces: BTreeMap<u32, Vec<(usize, bool)>> = BTreeMap::new();

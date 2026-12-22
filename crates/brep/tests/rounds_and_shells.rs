@@ -1,7 +1,7 @@
 //! Rounds, chamfers and shells of solids thrown together by a random number generator, checked
 //! by what must hold whatever the solid: the result is closed; a round or a chamfer takes off
-//! (or, in a hollow edge, fills in) no more than its size allows, and both do the same of the
-//! two; a thin wall's volume is near the area times its thickness.
+//! (or, in a hollow edge, fills in) the volume its section has along the edge; a thin
+//! wall's volume is near the area times its thickness.
 //!
 //! `NURBIX_STRESS=rounds:0..300` or `shells:0..300[:scale]` surveys a range and prints what
 //! is wrong and what was refused.
@@ -122,6 +122,64 @@ struct Found {
     times: Vec<(f64, String)>,
 }
 
+/// What a round (radius `size`) or a chamfer (`size` wide) of an edge should add to the volume:
+/// the corner's section at each place along the edge, by the angle between the faces there.
+/// With it, how far off curved faces and the edge's ends may put that.
+fn expected(part: &Part, edge: usize, size: f64, chamfer: bool) -> Option<(f64, f64)> {
+    let edges = part.edges();
+    let e = &edges[edge];
+    let users: Vec<(&nurbix_brep::Face, bool)> = part
+        .faces
+        .iter()
+        .flat_map(|f| f.loops.iter().map(move |l| (f, l)))
+        .flat_map(|(f, l)| l.coedges.iter().map(move |c| (f, c)))
+        .filter(|(_, c)| std::sync::Arc::ptr_eq(&c.edge, e))
+        .map(|(f, c)| (f, c.forward))
+        .collect();
+    let [(f1, fw1), (f2, fw2)] = users[..] else {
+        return None;
+    };
+    let unit = |v: Vec3| v * (1.0 / v.length().max(1e-300));
+    let normal = |f: &nurbix_brep::Face, p: Vec3| {
+        let (u, v) = f.surface.inverse(p, None);
+        f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 }
+    };
+    let pts = e.polyline(1e-3 * size);
+    let (mut volume, mut most) = (0.0, 0.0f64);
+    for w in pts.windows(2) {
+        let (p, t) = ((w[0] + w[1]) * 0.5, unit(w[1] - w[0]));
+        let (n1, n2) = (normal(f1, p), normal(f2, p));
+        let into = |n: Vec3, fw: bool| unit(n.cross(if fw { t } else { t * -1.0 }));
+        let (d1, d2) = (into(n1, fw1), into(n2, fw2));
+        let angle = d1.dot(d2).clamp(-1.0, 1.0).acos();
+        let section = if chamfer {
+            0.5 * angle.sin()
+        } else {
+            1.0 / (0.5 * angle).tan() - 0.5 * (std::f64::consts::PI - angle)
+        };
+        let convex = d1.dot(n2) < 0.0;
+        let ds = (w[1] - w[0]).length();
+        volume += if convex { -1.0 } else { 1.0 } * section * size * size * ds;
+        // how far along the faces the section reaches
+        most = most.max(if chamfer {
+            1.0
+        } else {
+            1.0 / (0.5 * angle).tan()
+        });
+    }
+    let reach = most * size;
+    // (the curved features here have radii from 3 up; a cone narrows to its tip)
+    let bend = pts
+        .windows(3)
+        .map(|w| {
+            let (a, b) = (w[1] - w[0], w[2] - w[1]);
+            unit(a).cross(unit(b)).length() / (0.5 * (a.length() + b.length()))
+        })
+        .fold(0.0, f64::max);
+    let loose = (0.05 + 0.8 * reach * bend) * volume.abs() + 1.5 * reach * reach * size;
+    Some((volume, loose))
+}
+
 fn rounds(seed: u64, scale: f64) -> Found {
     let mut f = Found::default();
     let Some((part, name)) = solid(seed, scale) else {
@@ -139,8 +197,6 @@ fn rounds(seed: u64, scale: f64) -> Found {
     for _ in 0..3 {
         let e = r.below(edges.len() as u64) as usize;
         let size = scale * [0.5, 1.0, 2.0][r.below(3) as usize];
-        let pts = edges[e].polyline(0.01 * scale);
-        let length: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
         let mut change = [0.0; 2];
         for (k, chamfer) in [false, true].into_iter().enumerate() {
             let what = format!(
@@ -158,14 +214,15 @@ fn rounds(seed: u64, scale: f64) -> Found {
                         Err(why) => f.wrong.push(format!("{what}: {why}")),
                         Ok((v, _)) => {
                             change[k] = v - whole;
-                            // at most the corner between the two faces, a size along each
-                            if change[k].abs() > 0.75 * size * size * (length + 4.0 * size) {
+                            let Some((want, loose)) = expected(&part, e, size, chamfer) else {
+                                continue;
+                            };
+                            // (what goes to the mesh keeps its borders to 1 in 50,000)
+                            if (change[k] - want).abs() > loose + 2e-5 * whole {
                                 f.wrong.push(format!(
-                                    "{what}: the volume changes by {:.4}, edge {length:.3} long",
+                                    "{what}: the volume changes by {:.4}, not {want:.4} (give or take {loose:.4})",
                                     change[k]
                                 ));
-                            } else if change[k].abs() < 1e-3 * size * size * length {
-                                f.wrong.push(format!("{what}: nothing changed"));
                             }
                         }
                     }
@@ -326,5 +383,42 @@ fn a_shell_opens_through_the_floor_or_a_side_of_a_pocket() {
         let (v, _) = measure(&out).expect(&name);
         let (closed, _) = measure(&shell_body(&part, 0.5, &[]).unwrap()).unwrap();
         assert!(v < closed && v > 0.9 * closed, "{name}: {v} of {closed}");
+    }
+}
+
+/// The arc a hole leaves of a boss's rim, its two ends on one edge of the hole; and a hole's
+/// rim all the way round: rounded and chamfered on exact surfaces.
+#[test]
+fn arcs_and_whole_rims_are_rounded_and_chamfered_exactly() {
+    let boss = boolean(
+        &box_part(40.0, 40.0, 10.0),
+        &cylinder_part(8.0, 12.0).transformed(&Xform::translation(Vec3::new(20.0, 20.0, 8.0))),
+        BoolOp::Union,
+    )
+    .unwrap();
+    let hole = cylinder_part(5.0, 40.0);
+    let cut = |x: f64| {
+        let tool = hole.transformed(&Xform::translation(Vec3::new(x, 20.0, -5.0)));
+        boolean(&boss, &tool, BoolOp::Subtract).unwrap()
+    };
+    for (part, radius) in [(cut(28.0), 8.0), (cut(20.0), 5.0)] {
+        let rim = |e: &std::sync::Arc<nurbix_brep::Edge>| {
+            matches!(&e.curve, nurbix_brep::Curve::Circle { frame, radius: r }
+                if (r - radius).abs() < 1e-9 && (frame.o.z - 20.0).abs() < 1e-9)
+        };
+        let edge = part.edges().iter().position(rim).expect("the rim");
+        let (whole, _) = measure(&part).unwrap();
+        for chamfer in [false, true] {
+            let out = fillet_edge(&part, edge, 1.0, chamfer).unwrap();
+            assert_eq!(out.faces.len(), part.faces.len() + 1);
+            assert!(out.faces.iter().any(|f| match f.surface {
+                nurbix_brep::Surface::Torus { minor, .. } => !chamfer && minor == 1.0,
+                nurbix_brep::Surface::Cone { .. } => chamfer,
+                _ => false,
+            }));
+            let (v, _) = measure(&out).unwrap();
+            let (want, loose) = expected(&part, edge, 1.0, chamfer).unwrap();
+            assert!((v - whole - want).abs() < loose, "{} for {want}", v - whole);
+        }
     }
 }

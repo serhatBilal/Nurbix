@@ -1443,12 +1443,17 @@ fn shell_offset(
                 same_sense: !f.same_sense,
                 loops: inner_loops.clone(),
             });
-            loops.extend(inner_loops);
-            faces.push(Face {
-                surface: f.surface.clone(),
-                same_sense: f.same_sense,
-                loops,
-            });
+            match rims(f, &inner_loops, diag) {
+                Some(rims) => faces.extend(rims),
+                None => {
+                    loops.extend(inner_loops);
+                    faces.push(Face {
+                        surface: f.surface.clone(),
+                        same_sense: f.same_sense,
+                        loops,
+                    });
+                }
+            }
         } else {
             faces.push(f.clone());
             let moved = surfs[fi].moved(f, thickness).ok_or(ShellError::TooThick)?;
@@ -1536,6 +1541,114 @@ fn shell_offset(
             .ok_or(ShellError::TooThick);
     }
     Ok(Attempt::Done(out))
+}
+
+/// What is left of a planar open face: the ends of the walls about it, a ring for each of its
+/// outlines and that outline moved in. Where the walls stand outside the face (the floor of a
+/// pocket, a boss on the face) the outline is moved the other way and the ring looks the other
+/// way. `None` where the rings cross or overlap (walls that run into each other, an outline
+/// with both hollow and sharp edges) or the face is not planar.
+fn rims(f: &Face, inner: &[Loop], diag: f64) -> Option<Vec<Face>> {
+    let Surface::Plane(frame) = &f.surface else {
+        return None;
+    };
+    type Poly = Vec<[f64; 2]>;
+    let flat = |l: &Loop| -> Poly {
+        l.polyline(diag * 1e-4)
+            .into_iter()
+            .map(|p| {
+                let d = p - frame.o;
+                [d.dot(frame.x), d.dot(frame.y)]
+            })
+            .collect()
+    };
+    let area = |p: &Poly| -> f64 {
+        let n = p.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % n]);
+                0.5 * (a[0] * b[1] - a[1] * b[0])
+            })
+            .sum()
+    };
+    let holds = |poly: &Poly, q: [f64; 2]| -> bool {
+        let n = poly.len();
+        let mut odd = false;
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            if (a[1] > q[1]) != (b[1] > q[1])
+                && q[0] < a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+            {
+                odd = !odd;
+            }
+        }
+        odd
+    };
+    if inner.len() != f.loops.len() || inner.iter().any(|l| l.coedges.is_empty()) {
+        return None;
+    }
+    let polys: Vec<[Poly; 2]> = f
+        .loops
+        .iter()
+        .zip(inner)
+        .map(|(a, b)| [flat(a), flat(b)])
+        .collect();
+    let all: Vec<&Poly> = polys.iter().flatten().collect();
+    if all.iter().any(|p| p.len() < 3) {
+        return None;
+    }
+    let bounds = |p: &Poly| {
+        p.iter().fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |b: [f64; 4], q| {
+                [
+                    b[0].min(q[0]),
+                    b[1].min(q[1]),
+                    b[2].max(q[0]),
+                    b[3].max(q[1]),
+                ]
+            },
+        )
+    };
+    for (i, p) in all.iter().enumerate() {
+        let bp = bounds(p);
+        for q in &all[i + 1..] {
+            let bq = bounds(q);
+            if bp[0] > bq[2] || bq[0] > bp[2] || bp[1] > bq[3] || bq[1] > bp[3] {
+                continue;
+            }
+            let cross = (0..p.len()).any(|a| {
+                let (a0, a1) = (p[a], p[(a + 1) % p.len()]);
+                (0..q.len())
+                    .any(|b| crate::tess::segments_cross(a0, a1, q[b], q[(b + 1) % q.len()]))
+            });
+            if cross {
+                return None;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(polys.len());
+    for (k, [old, new]) in polys.iter().enumerate() {
+        let shrunk = area(new).abs() < area(old).abs();
+        let (big, small) = if shrunk { (old, new) } else { (new, old) };
+        let within = |q: [f64; 2]| holds(big, q) && !holds(small, q);
+        let apart = polys
+            .iter()
+            .enumerate()
+            .all(|(j, other)| j == k || other.iter().all(|p| !within(p[0])));
+        if !holds(big, small[0]) || !apart {
+            return None;
+        }
+        // (seen from outside, the face lies on the left of its outlines)
+        let outline = (area(old) > 0.0) == f.same_sense;
+        let (a, b) = (f.loops[k].clone(), inner[k].clone());
+        out.push(Face {
+            surface: f.surface.clone(),
+            same_sense: f.same_sense == (outline == shrunk),
+            loops: if shrunk { vec![a, b] } else { vec![b, a] },
+        });
+    }
+    Some(out)
 }
 
 /// The shell where an open face has a hollow edge (the floor or a side of a pocket, the bottom
