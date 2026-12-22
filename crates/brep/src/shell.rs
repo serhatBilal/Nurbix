@@ -1365,6 +1365,8 @@ fn shell_offset(
         }
     }
     let mut faces: Vec<Face> = Vec::new();
+    // the open faces' inner outlines, in the faces' own planes
+    let mut mouths: Vec<Face> = Vec::new();
     // (original face, its inner copy in `faces`)
     let mut inner_of: Vec<(usize, usize)> = Vec::new();
     for (fi, f) in part.faces.iter().enumerate() {
@@ -1436,6 +1438,11 @@ fn shell_offset(
         if open.contains(&fi) {
             // the open face keeps its outline and gains the inner outline as a hole
             let mut loops = f.loops.clone();
+            mouths.push(Face {
+                surface: f.surface.clone(),
+                same_sense: !f.same_sense,
+                loops: inner_loops.clone(),
+            });
             loops.extend(inner_loops);
             faces.push(Face {
                 surface: f.surface.clone(),
@@ -1521,10 +1528,64 @@ fn shell_offset(
         .any(|o| matches!(o, Offsetable::Nurbs { .. } | Offsetable::Swept { .. }));
     m.weld(if freeform { 3e-4 } else { 1e-6 } * diag);
     let (m0, _) = crate::tess::tessellate_part(part, &crate::tess::TessParams::for_part(part));
-    if rep.failed_faces > 0 || !m.is_watertight() || vol <= 0.0 || vol >= m0.signed_volume() {
-        return Err(ShellError::TooThick);
+    let whole = m0.signed_volume();
+    if rep.failed_faces > 0 || !m.is_watertight() || vol <= 0.0 || vol >= whole {
+        let inner = inner_faces.iter().map(|&i| &out.faces[i]);
+        return through_open_faces(part, inner.chain(&mouths), whole)
+            .map(Attempt::Done)
+            .ok_or(ShellError::TooThick);
     }
     Ok(Attempt::Done(out))
+}
+
+/// The shell where an open face has a hollow edge (the floor or a side of a pocket, the bottom
+/// of a blind hole): the walls beside it lie outside its outline there, so the outline moved in
+/// is no hole in the face. The inner faces (turned into the cavity) and the open faces' moved
+/// outlines close up into the cavity itself, which is taken from the solid. `None` where the
+/// cavity does not close or the cut needs the mesh.
+fn through_open_faces<'a>(
+    part: &Part,
+    inner: impl Iterator<Item = &'a Face>,
+    whole: f64,
+) -> Option<Part> {
+    let faces: Vec<Face> = inner
+        .map(|f| Face {
+            surface: f.surface.clone(),
+            same_sense: !f.same_sense,
+            loops: f
+                .loops
+                .iter()
+                .map(|l| Loop {
+                    coedges: l
+                        .coedges
+                        .iter()
+                        .rev()
+                        .map(|ce| CoEdge {
+                            edge: ce.edge.clone(),
+                            forward: !ce.forward,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect();
+    let cavity = Part {
+        faces,
+        ..Part::default()
+    };
+    let volume = |p: &Part| -> Option<f64> {
+        let params = crate::tess::TessParams::for_part(p);
+        let (mut m, rep) = crate::tess::tessellate_part(p, &params);
+        let v = m.signed_volume();
+        m.weld(1e-6 * p.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length()));
+        (rep.failed_faces == 0 && m.is_watertight() && v > 0.0).then_some(v)
+    };
+    let hollow = volume(&cavity)?;
+    let out =
+        crate::exact::boolean_exact(part, &cavity, nurbix_mesh::csg::BoolOp::Subtract).ok()?;
+    // all of the cavity lies in the solid
+    let v = volume(&out)?;
+    ((whole - hollow - v).abs() < 0.01 * whole).then_some(out)
 }
 
 /// Drop interior points of polyline edges that fold a face outline over itself in the face's

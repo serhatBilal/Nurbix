@@ -56,6 +56,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   wrong or missing results on tangent, touching and flush solids are mended.
 - Parts of tens of metres: cylinders could not be drawn or cut. Size and distance from the
   origin no longer matter.
+- Shells opened through the floor of a hole or the floor or side of a pocket have exact walls
+  and take well under a second in most cases (they fell back on a method that took up to half
+  a minute, or found none).
 - The exact volume of a face with a straight edge across an arc.
 - Drawings: datum signs and dimension values keep clear of each other and of a section's
   cutting line.

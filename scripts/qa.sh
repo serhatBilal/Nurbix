@@ -17,8 +17,11 @@ corpus=${NURBIX_CORPUS:-$HOME/Projects/nurbix_probes/corpus}
 rm -rf "$out"; mkdir -p "$out/shots"
 fail=$out/failures.txt; : > "$fail"
 
-demos=$(grep -o 'Some("[a-z0-9-]*")' "$repo/crates/app/src/app.rs" | sed 's/Some("//;s/")//' | sort -u)
-n=0
+demos=$(grep -o '(_, Some("[a-z0-9-]*"))' "$repo/crates/app/src/app/demos.rs" | sed 's/.*Some("//;s/"))//' | sort -u)
+found=$(echo "$demos" | wc -w)
+[ "$found" -ge 50 ] || echo "only $found demo scenes found in the source: is the list elsewhere now?" >> "$fail"
+# at once: a scene is drawn mostly on the graphics card, a file read on one core
+views=3; readers=6
 run() { # demo lang theme [extra args...]
     d=$1; lang=$2; theme=$3; shift 3
     prefs=$out/prefs-$d-$lang; mkdir -p "$prefs"
@@ -31,13 +34,17 @@ run() { # demo lang theme [extra args...]
     if [ -f "$prefs/logs/nurbix.log" ] && grep -q " ERROR " "$prefs/logs/nurbix.log"; then
         echo "demo $d ($lang, $theme): $(grep -m1 ' ERROR ' "$prefs/logs/nurbix.log")" >> "$fail"
     fi
-    n=$((n + 1))
 }
+batch() { # how many at once: waits while that many run
+    k=$((k + 1)); [ $((k % $1)) -eq 0 ] && wait
+}
+k=0
 for d in $demos; do
-    run "$d" tr dark
-    run "$d" en light
+    run "$d" tr dark & batch $views
+    run "$d" en light & batch $views
 done
-echo "demos: $n runs"
+wait
+echo "demos: $(ls "$out/shots" | wc -l) pictures of $((2 * found))"
 
 # contact sheets, 12 shots each
 python3 - "$out/shots" "$out" <<'EOF'
@@ -62,14 +69,16 @@ EOF
 m=0
 if [ -d "$corpus" ]; then
     find "$corpus" -type f \( -iname '*.step' -o -iname '*.stp' -o -iname '*.igs' -o -iname '*.iges' \) | sort > "$out/corpus.txt"
-    while IFS= read -r f; do
-        timeout 300 "$bin" info "$f" > /dev/null 2> "$out/info-err.txt"
+    export bin out fail
+    tr '\n' '\0' < "$out/corpus.txt" | xargs -0 -P $readers -I{} sh -c '
+        err=$(mktemp "$out/info.XXXXXX")
+        timeout 300 "$bin" info "$1" > /dev/null 2> "$err"
         code=$?
-        if [ $code -ge 124 ] || grep -q panicked "$out/info-err.txt"; then
-            echo "info $(basename "$f"): exit $code $(grep -m1 -A1 panicked "$out/info-err.txt" | tr '\n' ' ')" >> "$fail"
+        if [ $code -ge 124 ] || grep -q panicked "$err"; then
+            echo "info $(basename "$1"): exit $code $(grep -m1 -A1 panicked "$err" | tr "\n" " ")" >> "$fail"
         fi
-        m=$((m + 1))
-    done < "$out/corpus.txt"
+        rm -f "$err"' sh {}
+    m=$(wc -l < "$out/corpus.txt")
 fi
 echo "corpus: $m files"
 

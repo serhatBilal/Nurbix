@@ -13,7 +13,7 @@ Nurbix is free and open source software, in beta. If something does not work, **
 - **Model tree** on the left: every body, with an eye to show or hide it and a menu on right click (rename, isolate, duplicate, delete); Ctrl+click picks several. The selected body lists its features under it. Bodies used up by a boolean are folded away at the bottom.
 - **Properties** on the right: the selected body's sizes, placement, measurements and material, in sections that fold away. A tool you open (a hole, a pattern, a toolpath…) comes as a tab beside it, so the model stays in view.
 - **Viewport** in the middle: the model. The **view cube** at the top right turns the view — click a face, an edge or a corner. The **view bar** at the bottom: fit, shading, edges, grid, projection, section, measure, and face and edge picking.
-- **Status bar** at the bottom: what just happened, and the number of bodies and triangles.
+- **Status bar** at the bottom: what just happened, and the number of bodies and triangles. Work that takes a while (building bodies, exports, toolpaths, drawings, analyses, renders…) goes on in the background and is shown here with its time and progress; **Cancel** stops it. Cancelling the building of a change takes the change back.
 
 On a narrow window the side panels fold away by themselves; bring them back with the two panel buttons at the menu bar's right or by dragging their edge.
 

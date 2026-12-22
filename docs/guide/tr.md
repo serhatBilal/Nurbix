@@ -13,7 +13,7 @@ Nurbix özgür ve açık kaynak bir yazılımdır, beta aşamasındadır. Bir ş
 - **Model ağacı** solda: her gövde; göz simgesiyle gösterilir ya da gizlenir, sağ tıkta menü açılır (Yeniden adlandır, Yalıt, Çoğalt, Sil); Ctrl+tık birkaçını seçer. Seçili gövdenin özellikleri altında listelenir. Boolean ile kullanılmış gövdeler en altta katlanmış durur.
 - **Özellikler** sağda: seçili gövdenin ölçüleri, yerleşimi, ölçümleri ve malzemesi; katlanabilen bölümlerde. Açtığınız araç (delik, desen, takım yolu…) yanında bir sekme olarak gelir, model görünür kalır.
 - **Görünüm alanı** ortada: model. Sağ üstteki **görünüm küpü** bakışı çevirir — bir yüzüne, kenarına ya da köşesine tıklayın. Alttaki **görünüm çubuğu**: sığdır, gölgeleme, kenarlar, ızgara, izdüşüm, kesit, ölçüm, yüz ve kenar seçimi.
-- **Durum çubuğu** en altta: az önce ne olduğu, gövde ve üçgen sayısı.
+- **Durum çubuğu** en altta: az önce ne olduğu, gövde ve üçgen sayısı. Uzun süren işler (gövdelerin hesabı, dışa aktarma, takım yolları, teknik resim, analiz, render…) arka planda sürer ve burada süresi ve ilerlemesiyle görünür; **İptal** durdurur. Bir değişikliğin hesabını iptal etmek o değişikliği geri alır.
 
 Dar pencerede yan paneller kendiliğinden katlanır; menü çubuğunun sağındaki iki panel düğmesiyle ya da kenarlarını sürükleyerek geri getirilir.
 
