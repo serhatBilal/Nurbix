@@ -155,6 +155,69 @@ pub fn closed_cubic(
     Ok((knots_of(3, params, &mult), out))
 }
 
+/// The knots and the control points of the cubic splines through the values at `params`
+/// (rising) that leave the first and arrive at the last with the slopes `ends`: `rows[i * m +
+/// c]` is value `c` at `params[i]`, and so are the control points ordered.
+pub fn clamped_cubic(
+    params: &[f64],
+    rows: &[Vec4],
+    m: usize,
+    ends: &[Vec<Vec4>; 2],
+) -> Result<(Vec<f64>, Vec<Vec4>), Error> {
+    let k = params.len();
+    if k < 2 || rows.len() != k * m || ends.iter().any(|e| e.len() != m) {
+        return Err(Error::Invalid("too few places for a curve"));
+    }
+    let h: Vec<f64> = params.windows(2).map(|w| w[1] - w[0]).collect();
+    if h.iter().any(|h| h.is_nan() || *h <= 0.0) {
+        return Err(Error::Invalid("the parameters do not rise"));
+    }
+    // the slopes that give one second derivative at every place between: a tridiagonal system
+    let mut over = vec![0.0; k];
+    let mut d = vec![Vec4::ZERO; k * m];
+    d[..m].copy_from_slice(&ends[0]);
+    d[(k - 1) * m..].copy_from_slice(&ends[1]);
+    for i in 1..k - 1 {
+        let (a, b) = (1.0 / h[i - 1], 1.0 / h[i]);
+        let pivot = 2.0 * (a + b) - a * over[i - 1];
+        over[i] = b / pivot;
+        for c in 0..m {
+            let (p, q, r) = (
+                rows[(i - 1) * m + c],
+                rows[i * m + c],
+                rows[(i + 1) * m + c],
+            );
+            let rhs = (q - p) * (3.0 * a * a) + (r - q) * (3.0 * b * b);
+            d[i * m + c] = (rhs - d[(i - 1) * m + c] * a) * (1.0 / pivot);
+        }
+    }
+    for i in (1..k - 1).rev() {
+        for c in 0..m {
+            let next = d[(i + 1) * m + c];
+            d[i * m + c] = d[i * m + c] - next * over[i];
+        }
+    }
+    let mut out = Vec::with_capacity((k + 2) * m);
+    out.extend_from_slice(&rows[..m]);
+    for i in 0..k {
+        let before = if i > 0 { h[i - 1] } else { 0.0 };
+        let after = if i + 1 < k { h[i] } else { 0.0 };
+        for c in 0..m {
+            let (p, s) = (rows[i * m + c], d[i * m + c]);
+            // the blossom of the piece at the place and the ones beside it
+            let mut x = p + s * ((after - before) / 3.0);
+            if before > 0.0 && after > 0.0 {
+                let chord = (rows[(i + 1) * m + c] - p) * (6.0 / after);
+                let bend = (chord - s * 4.0 - d[(i + 1) * m + c] * 2.0) * (1.0 / after);
+                x = x - bend * (before * after / 6.0);
+            }
+            out.push(x);
+        }
+    }
+    out.extend_from_slice(&rows[(k - 1) * m..]);
+    Ok((knots_of(3, params, &vec![1; k]), out))
+}
+
 /// The surface through the rows of control points `rows` (each `n` long, over the knots
 /// `knots_u` of degree `p`) at `params`, closed across them: the last row is the first again.
 pub fn skin_closed(
@@ -269,6 +332,24 @@ impl Rising {
 mod tests {
     use super::*;
     use crate::NurbsCurve;
+
+    #[test]
+    fn a_clamped_spline_gives_a_cubic_back() {
+        let f = |x: f64| Vec4::new(x * x * x - x, 2.0 * x * x, 1.0 - x, 1.0);
+        let d = |x: f64| Vec4::new(3.0 * x * x - 1.0, 4.0 * x, -1.0, 0.0);
+        let x = [0.0, 0.1, 0.35, 0.5, 0.9, 1.0];
+        let rows: Vec<Vec4> = x.iter().map(|x| f(*x)).collect();
+        let (knots, ctrl) = clamped_cubic(&x, &rows, 1, &[vec![d(0.0)], vec![d(1.0)]]).unwrap();
+        let c = nurbs_curve(knots, ctrl);
+        for k in 0..=20 {
+            let t = k as f64 / 20.0;
+            assert!((c.point_at(t) - f(t).project()).length() < 1e-12);
+        }
+    }
+
+    fn nurbs_curve(knots: Vec<f64>, ctrl: Vec<Vec4>) -> crate::NurbsCurve {
+        crate::NurbsCurve::from_homogeneous(3, knots, ctrl).unwrap()
+    }
 
     #[test]
     fn pieces_that_join_smoothly_become_one_spline() {

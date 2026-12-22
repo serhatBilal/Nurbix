@@ -360,6 +360,27 @@ impl NurbixApp {
                             }
                             ui.end_row();
                         }
+                        M::Sweep(s) => {
+                            use super::sweeps::law_ui;
+                            ui.label(tr("Size"));
+                            ui.vertical(|ui| geom_changed |= law_ui(ui, "size", &mut s.size, 0.01));
+                            ui.end_row();
+                            ui.label(tr("Turn (°)"));
+                            ui.vertical(|ui| geom_changed |= law_ui(ui, "turn", &mut s.turn, 1.0));
+                            ui.end_row();
+                            for (k, d) in s.dims.iter_mut().enumerate() {
+                                ui.label(tr(&d.what));
+                                ui.vertical(|ui| {
+                                    geom_changed |= law_ui(ui, ("dim", k), &mut d.law, 0.1);
+                                });
+                                ui.end_row();
+                            }
+                            ui.label("");
+                            if ui.button(tr("Section and path…")).clicked() {
+                                self.sweep_wanted = Some(id);
+                            }
+                            ui.end_row();
+                        }
                         M::Wires(w) => {
                             use crate::derived::Wires as W;
                             match w {

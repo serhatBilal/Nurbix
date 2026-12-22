@@ -8,13 +8,16 @@
 //! [`Geometry::Linked`] is a body made of sources alone (a mirror image, a parallel surface, a
 //! surface through edges, a sewn body, a mold half, a flat pattern) by a [`Make`].
 
+use crate::law::{Driven, Law, Sections};
 use crate::model::{evaluated, Body, FaceRef, Geometry, Operand};
 use crate::place::Base;
 use crate::sketch::SketchData;
 use nurbix_brep::continuity::{
     blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
 };
-use nurbix_brep::sections::{loft_sections, Guide, LoftHow, Section};
+use nurbix_brep::sections::{
+    loft_sections, sweep_along, Along, AlongError, Guide, Hold, LoftHow, Section, Shape,
+};
 use nurbix_brep::{wire, Edge, EdgeRef, Part, Xform};
 use nurbix_nurbs::construct::{coons, gordon, skin};
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3, Vec4};
@@ -228,6 +231,37 @@ pub enum Make {
         /// Curves that lead its sides from section to section.
         guides: Vec<Curve>,
     },
+    /// A section carried along a smooth curve.
+    Sweep(Box<Sweep>),
+}
+
+/// What a sweep carries: a flat face of a source (a solid), or curves (a surface).
+#[derive(Clone, Debug)]
+pub enum Carried {
+    Face(usize, FaceRef),
+    Curves(Vec<Curve>),
+}
+
+/// A section carried along a smooth curve, its size, its turn and the dimensions of its sketch
+/// by laws.
+#[derive(Clone, Debug)]
+pub struct Sweep {
+    pub section: Carried,
+    /// The path: curves that make one chain, run from the end nearest to the section (or,
+    /// `back`, from the other).
+    pub path: Vec<Curve>,
+    pub back: bool,
+    /// The direction kept up; none: it turns as little as it can.
+    pub up: Option<[f64; 3]>,
+    /// Curves beside the path the section keeps looking at.
+    pub guide: Vec<Curve>,
+    /// Whether it grows with how far the guide is.
+    pub grows: bool,
+    /// Its size against what is drawn, and its turn about the path (degrees).
+    pub size: Law,
+    pub turn: Law,
+    /// Dimensions of the section's sketch that change along the way.
+    pub dims: Vec<Driven>,
 }
 
 fn v3(a: [f64; 3]) -> Vec3 {
@@ -259,6 +293,7 @@ impl Make {
             Make::Mold { .. } => "Mold cavity",
             Make::Flat => "Flat pattern",
             Make::Loft { .. } => "Loft",
+            Make::Sweep(_) => "Sweep",
         }
     }
 
@@ -325,6 +360,7 @@ impl Make {
                     .collect::<Result<_, _>>()?;
                 loft_sections(&sections, how, &guides).map_err(|e| e.to_string())
             }
+            Make::Sweep(s) => s.part(from),
             Make::Flat => {
                 let of = &first()?.of;
                 let sheet = sheet_of(&of.geom).ok_or("not a sheet metal part")?;
@@ -339,6 +375,97 @@ impl Make {
                 .transformed(&of.xf))
             }
         }
+    }
+}
+
+impl Sweep {
+    /// The one chain curves make, those of a curve body that run smoothly on among them.
+    fn chain(curves: &[Curve], from: &[Source], parts: &[Part]) -> Result<Vec<Edge>, String> {
+        let mut edges: Vec<Arc<Edge>> = Vec::new();
+        for c in curves {
+            for e in guide_of(c, from, parts)?.edges {
+                // (two picked of one run)
+                let mid = |e: &Edge| e.curve.point(0.5 * (e.range().0 + e.range().1));
+                let same = |o: &Arc<Edge>| (mid(o) - mid(&e)).length() < 1e-9;
+                if !edges.iter().any(same) {
+                    edges.push(Arc::new(e));
+                }
+            }
+        }
+        let mut chains = wire::chains(&edges);
+        match chains.len() {
+            1 => Ok(chains.swap_remove(0)),
+            _ => Err(AlongError::Path.to_string()),
+        }
+    }
+
+    fn part(&self, from: &[Source]) -> Result<Part, String> {
+        let parts: Vec<Part> = from.iter().map(Source::part).collect::<Result<_, _>>()?;
+        let mut path = Sweep::chain(&self.path, from, &parts)?;
+        let guide = match &self.guide[..] {
+            [] => None,
+            g => Some(Sweep::chain(g, from, &parts)?),
+        };
+        self.size.check()?;
+        self.turn.check()?;
+        let shape_of = |part: &Part, face: usize| -> Result<Shape, String> {
+            Section::of_face(part, face)
+                .map(Shape::from)
+                .map_err(|e| e.to_string())
+        };
+        let (drawn, of) = match &self.section {
+            Carried::Face(k, face) => {
+                let part = parts.get(*k).ok_or("a section's body is missing")?;
+                let i = face.resolve(part).ok_or("a section is no longer found")?;
+                (shape_of(part, i)?, Some((*k, i)))
+            }
+            Carried::Curves(c) => {
+                let loops = wire::chains(&edges_of(c, from)?);
+                (Shape { loops, plane: None }, None)
+            }
+        };
+        // from the end nearest to the section
+        let points: Vec<Vec3> = drawn.loops.iter().flatten().map(|e| e.start).collect();
+        let middle = points.iter().fold(Vec3::ZERO, |a, b| a + *b);
+        let middle = middle * (1.0 / points.len().max(1) as f64);
+        let far = |p: Vec3| (p - middle).length();
+        let ends = path.first().zip(path.last());
+        let turned = ends.is_some_and(|(a, b)| far(b.end) < far(a.start) * (1.0 - 1e-9));
+        if turned != self.back {
+            path = path.iter().rev().map(wire::reversed).collect();
+        }
+        // a sketch whose dimensions follow laws is another along the way
+        let sections = match (of, &self.dims[..]) {
+            (_, []) => None,
+            (Some((k, i)), dims) => {
+                let Geometry::Sketch { data, op } = &from[k].of.geom else {
+                    return Err("only the dimensions of a sketch can follow laws".into());
+                };
+                Some((Sections::new(&data.sk, dims)?, data, *op, &from[k].of.xf, i))
+            }
+            _ => return Err("only the dimensions of a sketch can follow laws".into()),
+        };
+        let section = |s: f64| -> Result<Shape, String> {
+            let Some((at, data, op, xf, face)) = &sections else {
+                return Ok(drawn.clone());
+            };
+            let data = crate::sketch::SketchData {
+                sk: at.at(s)?,
+                ..crate::sketch::SketchData::clone(data)
+            };
+            let part = crate::sketch::build_sketch(&data, *op);
+            let part = part.ok_or("the section closes no outline")?;
+            shape_of(&part.transformed(xf), *face)
+        };
+        let how = Along {
+            path: &path,
+            hold: self.up.map_or(Hold::Least, |u| Hold::Up(v3(u))),
+            guide: guide.as_deref().map(|g| (g, self.grows)),
+            scale: &|s| self.size.at(s).unwrap_or(f64::NAN),
+            twist: &|s| self.turn.at(s).unwrap_or(f64::NAN).to_radians(),
+            adaptive: sections.is_some(),
+        };
+        sweep_along(&section, &how).map_err(|e| e.to_string())
     }
 }
 
@@ -1395,6 +1522,104 @@ mod tests {
         back[2].rev = 1500;
         assert!(update(&mut back, 2000));
         assert!((reach(&back[3]).0 - 13.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn a_sweep_follows_its_laws_its_path_and_its_sketch() {
+        use crate::sketch::{SketchData, SketchOp, SketchPlane};
+        use nurbix_solver::Constraint as K;
+        let disc = |r: f64| {
+            let mut d = SketchData::new(SketchPlane::Xy);
+            let c = d.sk.add_point(0.0, 0.0);
+            d.sk.add_constraint(K::Fixed(c, [0.0, 0.0]));
+            let circle = d.sk.add_circle(c, r);
+            d.sk.add_constraint(K::Radius(circle, r));
+            assert!(d.sk.solve().is_solved());
+            let (data, op) = (Arc::new(d), SketchOp::Flat);
+            Geometry::Sketch { data, op }
+        };
+        let path = |top: f64| {
+            let make = Make::Wires(Wires::Through {
+                points: vec![[0.0; 3], [0.0, 0.0, 0.5 * top], [0.0, 0.0, top]],
+                closed: false,
+                ends: [None; 2],
+            });
+            let from = Vec::new();
+            Geometry::Linked { from, make }
+        };
+        let mut bodies = vec![body(1, disc(5.0)), body(2, path(30.0))];
+        let from: Vec<Source> = bodies
+            .iter()
+            .map(|b| Source::new(b, Xform::IDENTITY))
+            .collect();
+        let Geometry::Sketch { data, .. } = &bodies[0].geom else {
+            unreachable!()
+        };
+        let dims = crate::law::dimensions(&data.sk);
+        let [(at, "Radius", _)] = dims[..] else {
+            panic!("one radius: {dims:?}")
+        };
+        let sweep = Sweep {
+            section: Carried::Face(0, FaceRef::of(&from[0].part().unwrap(), 0).unwrap()),
+            path: vec![Curve::Edge {
+                from: 1,
+                edge: EdgeRef::index(0),
+            }],
+            back: false,
+            up: None,
+            guide: Vec::new(),
+            grows: false,
+            size: Law::Constant(1.0),
+            turn: Law::Linear(0.0, 90.0),
+            dims: vec![Driven {
+                at,
+                what: "Radius".into(),
+                law: Law::Linear(5.0, 10.0),
+            }],
+        };
+        let make = Make::Sweep(Box::new(sweep));
+        bodies.push(body(3, Geometry::Linked { from, make }));
+        let volume = |b: &Body| {
+            let part = evaluated(&op(b.geom.clone())).expect("a sweep");
+            let (m, tags, _) =
+                nurbix_brep::tessellate_part_tagged(&part, &TessParams::for_part(&part));
+            nurbix_brep::mass_props(&part, &m, &tags).volume
+        };
+        let frustum =
+            |h: f64, a: f64, b: f64| std::f64::consts::PI * h / 3.0 * (a * a + a * b + b * b);
+        let near = |v: f64, w: f64| assert!((v / w - 1.0).abs() < 1e-5, "{v} for {w}");
+        near(volume(&bodies[2]), frustum(30.0, 5.0, 10.0));
+        // a longer path; and from a file, a law changed there
+        bodies[1].geom = path(60.0);
+        bodies[1].rev += 1;
+        assert!(update(&mut bodies, 100));
+        near(volume(&bodies[2]), frustum(60.0, 5.0, 10.0));
+        let text = crate::doc::save_string(&bodies);
+        let mut back = crate::doc::load_string(&text, 1000).unwrap();
+        near(volume(&back[2]), frustum(60.0, 5.0, 10.0));
+        let Geometry::Linked {
+            make: Make::Sweep(s),
+            ..
+        } = &mut back[2].geom
+        else {
+            panic!("still a sweep")
+        };
+        s.dims[0].law = Law::Constant(5.0);
+        s.size = Law::Linear(1.0, 3.0);
+        near(volume(&back[2]), frustum(60.0, 5.0, 15.0));
+        // the dimension taken out of the sketch
+        s_gone(&mut back[2]);
+        assert!(evaluated(&op(back[2].geom.clone())).is_none());
+    }
+
+    fn s_gone(b: &mut Body) {
+        if let Geometry::Linked {
+            make: Make::Sweep(s),
+            ..
+        } = &mut b.geom
+        {
+            s.dims[0].at = 0;
+        }
     }
 
     #[test]

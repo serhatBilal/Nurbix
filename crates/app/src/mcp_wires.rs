@@ -1,7 +1,8 @@
 //! The MCP server's tools for curves in space and what is made through them (`curve`,
 //! `surface`, `loft`), and for how surfaces meet (`blend`, `match_edge`, `joins`). Split from `mcp.rs`, whose `Session` they extend.
 
-use crate::derived::{Curve, Make, Net, Source, Wires};
+use crate::derived::{Carried, Curve, Make, Net, Source, Sweep, Wires};
+use crate::law::Law;
 use crate::mcp::{num, plane_xform, profile, string, text, vec3, Session};
 use crate::model::{FaceRef, Geometry, Operand};
 use nurbix_brep::continuity::{self, Continuity, ContinuityReport};
@@ -42,6 +43,12 @@ pub(crate) fn tools() -> Vec<Value> {
                 "kind": {"type": "string", "enum": ["skin", "coons", "gordon", "fill", "extrude"]},
                 "curves": names, "direction": point, "from": {"type": "number"},
                 "to": {"type": "number"}, "name": name}, "required": ["kind", "curves"]}}),
+        json!({"name": "sweep", "description": "A section carried along the curves of the curve bodies `path` (one smooth run, open or closed; also {\"body\", \"edges\": [numbers]} for edges of a body). `section`: {\"profile\", \"at\", \"plane\" or \"normal\"} or {\"body\", \"face\"} for a solid, {\"curves\": name} for a surface; drawn where the path starts, square to it. It turns with the path as little as it can, or keeps `up` up, or looks at the curves `guide` (`grows`: and grows with how far they are). `size` (1: as drawn) and `turn` (degrees) are a number or a law along the path: {\"linear\": [from, to]}, {\"smooth\": [from, to]}, {\"through\": [[share 0..1, value], ...]} or {\"formula\": \"1 + 0.5*s^2\"} with s the share run.",
+            "inputSchema": {"type": "object", "properties": {
+                "section": {"type": "object"}, "path": {"type": ["array", "object"]}, "up": point,
+                "guide": names, "grows": {"type": "boolean"},
+                "size": {"type": ["number", "object"]}, "turn": {"type": ["number", "object"]},
+                "name": name}, "required": ["section", "path"]}}),
         json!({"name": "loft", "description": "A solid through flat sections one after another, each {\"profile\": ..., \"at\": [x, y, z], \"plane\": \"xy\" or \"normal\": [x, y, z]} or {\"body\": name, \"face\": number}. `guides`: curve bodies, every one of whose curves meets each section's outline and leads the sides between them. `ring`: from the last on to the first again. `ruled`: straight between sections. `square` [first, last]: how strongly the sides leave the end sections square to them (0: free).",
             "inputSchema": {"type": "object", "properties": {
                 "sections": {"type": "array", "items": {"type": "object"}}, "guides": names,
@@ -81,6 +88,36 @@ fn told(r: &ContinuityReport) -> Value {
     let few = |x: f64| format!("{x:.3e}").parse::<f64>().unwrap_or(x);
     json!({"reached": reached, "gap": few(r.gap), "angle": few(r.angle_deg),
            "curvature": few(r.curvature), "rate": few(r.rate)})
+}
+
+/// A law an argument gives: a number, or an object of one kind.
+fn law(args: &Value, key: &str, plain: f64) -> Result<Law, String> {
+    let Some(v) = args.get(key) else {
+        return Ok(Law::Constant(plain));
+    };
+    let bad = || format!("'{key}' is a number, or one of linear, smooth, through, formula");
+    if let Some(v) = v.as_f64() {
+        return Ok(Law::Constant(v));
+    }
+    let two = |v: &Value| -> Option<[f64; 2]> {
+        let a = v.as_array().filter(|a| a.len() == 2)?;
+        Some([a[0].as_f64()?, a[1].as_f64()?])
+    };
+    let of = v.as_object().filter(|o| o.len() == 1).ok_or_else(bad)?;
+    let (kind, v) = of.iter().next().ok_or_else(bad)?;
+    let law = match kind.as_str() {
+        "linear" => two(v).map(|[a, b]| Law::Linear(a, b)),
+        "smooth" => two(v).map(|[a, b]| Law::Smooth(a, b)),
+        "through" => {
+            let points = v.as_array().map(|a| a.iter().map(two).collect());
+            points.and_then(|p: Option<Vec<_>>| p).map(Law::Through)
+        }
+        "formula" => v.as_str().map(|f| Law::Formula(f.into())),
+        _ => None,
+    };
+    let law = law.ok_or_else(bad)?;
+    law.check()?;
+    Ok(law)
 }
 
 /// The profile `v` as a flat face on the ground.
@@ -311,6 +348,81 @@ impl Session {
         self.linked(args, "surface", from, make)
     }
 
+    /// A flat face as an argument names it: of a body, or a profile where it is drawn.
+    fn flat_of(&self, s: &Value) -> Result<(Source, FaceRef), String> {
+        let (source, part, face) = match s.get("body").and_then(Value::as_str) {
+            Some(body) => {
+                let (source, part) = self.source(body)?;
+                let face = s.get("face").and_then(Value::as_u64).unwrap_or(0) as usize;
+                (source, part, face)
+            }
+            None => {
+                let p = s.get("profile");
+                let p = p.ok_or("a section needs a profile or a body")?;
+                let part = sheet_of(p)?.transformed(&placed(s)?);
+                let of = Arc::new(Operand {
+                    geom: Geometry::Brep(Arc::new(part.clone())),
+                    xf: Xform::IDENTITY,
+                });
+                (Source::saved(None, Some(of), Xform::IDENTITY), part, 0)
+            }
+        };
+        let face = FaceRef::of(&part, face).ok_or("a section's face is not there")?;
+        Ok((source, face))
+    }
+
+    pub(crate) fn sweep(&mut self, args: &Value) -> Result<Value, String> {
+        let (mut from, path) = match args.get("path") {
+            Some(v) if v.is_object() => {
+                let (s, part) = self.source(string(v, "body")?)?;
+                let edges = crate::mcp::indices(v, "edges")?;
+                let n = part.edges().len();
+                if let Some(bad) = edges.iter().find(|e| **e >= n) {
+                    return Err(format!("no edge {bad}: the body has {n}"));
+                }
+                let of = |e: &usize| Curve::Edge {
+                    from: 0,
+                    edge: EdgeRef::of(&part, *e),
+                };
+                (vec![s], edges.iter().map(of).collect())
+            }
+            _ => self.curves(&list(args, "path")?, false)?,
+        };
+        let mut more = |(s, c): (Vec<Source>, Vec<Curve>)| {
+            let first = from.len();
+            from.extend(s);
+            let on = |c: Curve| match c {
+                Curve::Edge { from, edge } => Curve::Edge {
+                    from: first + from,
+                    edge,
+                },
+                fixed => fixed,
+            };
+            c.into_iter().map(on).collect::<Vec<Curve>>()
+        };
+        let guide = more(self.curves(&list(args, "guide")?, false)?);
+        let section = args.get("section").ok_or("'section' is needed")?;
+        let section = if section.get("curves").is_some() {
+            Carried::Curves(more(self.curves(&[string(section, "curves")?], false)?))
+        } else {
+            let (s, face) = self.flat_of(section)?;
+            from.push(s);
+            Carried::Face(from.len() - 1, face)
+        };
+        let sweep = Sweep {
+            section,
+            path,
+            back: false,
+            up: vec3(args.get("up"), "up")?.map(arr),
+            guide,
+            grows: flag(args, "grows"),
+            size: law(args, "size", 1.0)?,
+            turn: law(args, "turn", 0.0)?,
+            dims: Vec::new(),
+        };
+        self.linked(args, "sweep", from, Make::Sweep(Box::new(sweep)))
+    }
+
     pub(crate) fn loft(&mut self, args: &Value) -> Result<Value, String> {
         let sections = args.get("sections").and_then(Value::as_array);
         let sections = sections.ok_or("'sections' is needed")?;
@@ -318,25 +430,7 @@ impl Session {
         let (mut from, guides) = self.curves(&list(args, "guides")?, true)?;
         let mut faces = Vec::with_capacity(sections.len());
         for s in sections {
-            let (source, part, face) = match s.get("body").and_then(Value::as_str) {
-                Some(body) => {
-                    let (source, part) = self.source(body)?;
-                    let face = s.get("face").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    (source, part, face)
-                }
-                None => {
-                    let p = s
-                        .get("profile")
-                        .ok_or("a section needs a profile or a body")?;
-                    let part = sheet_of(p)?.transformed(&placed(s)?);
-                    let of = Arc::new(Operand {
-                        geom: Geometry::Brep(Arc::new(part.clone())),
-                        xf: Xform::IDENTITY,
-                    });
-                    (Source::saved(None, Some(of), Xform::IDENTITY), part, 0)
-                }
-            };
-            let face = FaceRef::of(&part, face).ok_or("a section's face is not there")?;
+            let (source, face) = self.flat_of(s)?;
             faces.push((from.len(), face));
             from.push(source);
         }
@@ -362,6 +456,40 @@ mod tests {
         let said = out["result"]["content"][0]["text"].as_str().unwrap_or("");
         let failed = out["result"]["isError"].as_bool().unwrap_or(false);
         format!("{}{said}", if failed { "error: " } else { "" })
+    }
+
+    #[test]
+    fn a_section_is_swept_by_laws() {
+        let mut s = Session::default();
+        let points = [[0, 0, 0], [0, 0, 15], [0, 0, 30]];
+        run(&mut s, "curve", json!({"through": points, "name": "way"}));
+        let args = json!({"section": {"profile": {"circle": 5}}, "path": ["way"],
+            "size": {"linear": [1, 2]}, "name": "horn"});
+        let said = run(&mut s, "sweep", args);
+        assert!(said.starts_with("horn: 3 faces, volume 54"), "{said}");
+        let args = json!({"section": {"profile": {"circle": 5}}, "path": ["way"],
+            "turn": {"formula": "360 * t"}});
+        let said = run(&mut s, "sweep", args);
+        assert!(said.starts_with("error"), "{said}");
+        // along edges of a body: round the rim of a cylinder
+        run(
+            &mut s,
+            "create",
+            json!({"shape": "cylinder", "size": [20, 10], "name": "can"}),
+        );
+        let list: Value =
+            serde_json::from_str(&run(&mut s, "edges", json!({"body": "can"}))).unwrap();
+        let rim = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "circle" && e["start"][2].as_f64() == Some(10.0));
+        let rim = rim.unwrap();
+        let start = &rim["start"];
+        let args = json!({"section": {"profile": {"circle": 2}, "at": start, "plane": "xz"},
+            "path": {"body": "can", "edges": [rim["index"]]}, "name": "bead"});
+        let said = run(&mut s, "sweep", args);
+        assert!(said.starts_with("bead: 2 faces, volume"), "{said}");
     }
 
     #[test]

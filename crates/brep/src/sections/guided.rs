@@ -18,7 +18,7 @@ const NEAR: f64 = 1e-7;
 const MEET: f64 = 1e-3;
 
 /// Place, direction and curvature of a curve by the length run along it.
-type At = [Vec3; 3];
+pub(super) type At = [Vec3; 3];
 
 /// A curve that leads the loft: its edges end to end.
 #[derive(Clone, Debug)]
@@ -29,7 +29,7 @@ pub struct Guide {
 impl Outline {
     /// Place, direction and curvature at the length `s`; at a joint those `after` it, or
     /// before it. `closed`: any length, round and round.
-    fn runs_at(&self, s: f64, after: bool, closed: bool) -> At {
+    pub(super) fn runs_at(&self, s: f64, after: bool, closed: bool) -> At {
         let (n, near) = (self.edges.len(), 1e-9 * self.len());
         let s = if closed {
             s.rem_euclid(self.len())
@@ -67,7 +67,7 @@ impl Outline {
 
     /// The lengths at which it may bend or turn at once: its joints, and those within its
     /// splines.
-    fn joints(&self) -> Vec<f64> {
+    pub(super) fn joints(&self) -> Vec<f64> {
         let mut out = self.at.clone();
         for (i, e) in self.edges.iter().enumerate() {
             let Curve::Nurbs(c) = &e.curve else {

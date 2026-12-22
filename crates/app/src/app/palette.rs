@@ -56,6 +56,7 @@ pub(super) enum Cmd {
     StandardPart,
     Knit,
     Loft,
+    Sweep,
     Component,
     InsertPart,
     EditInPlace,
@@ -321,6 +322,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::MeshToSolid,
         "Modify > Mesh to solid",
         "ağ stl katı dönüştür düzlem silindir tanı",
+    ),
+    (
+        Cmd::Sweep,
+        "Create > Sweep along a curve…",
+        "süpür yol boyunca kesit yasa adaptive sweep law",
     ),
     (
         Cmd::Loft,
@@ -728,6 +734,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::Unify
             | Cmd::Knit
             | Cmd::Loft
+            | Cmd::Sweep
             | Cmd::Mold
             | Cmd::Thread
             | Cmd::Boss
@@ -972,6 +979,7 @@ impl NurbixApp {
             Cmd::MeshToSolid => self.mesh_to_solid(),
             Cmd::Knit => self.open_knit(),
             Cmd::Loft => self.open_loft(),
+            Cmd::Sweep => self.open_sweep(),
             Cmd::Component => self.make_component(),
             Cmd::InsertPart => self.insert_part_file(),
             Cmd::EditInPlace => self.toggle_open_component(),

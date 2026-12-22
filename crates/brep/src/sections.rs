@@ -7,8 +7,10 @@
 //! that); through several they run smoothly, or from each to the next (ruled), and they may
 //! leave the first section and arrive at the last square to it.
 
+mod along;
 mod guided;
 
+pub use along::{sweep_along, Along, AlongError, Hold, Shape};
 pub use guided::Guide;
 
 use crate::geom::{Curve, Frame, Surface};

@@ -27,6 +27,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Minkowski => "a body swept over a convex one: rounded by a ball, grown by a box",
         Cmd::RepairMesh => "the selected mesh checked and healed: points welded, degenerate and repeated triangles dropped, turned one way and outward, holes filled",
         Cmd::SmoothMesh => "the selected mesh smoothed (Taubin: bumps out, its size kept; open edges stay)",
+        Cmd::Sweep => "a flat face, a sketch or curves carried along a smooth curve in space; size, turn and the sketch's dimensions may change along the way by a law",
         Cmd::Loft => "a solid through flat faces one after another (sketches made flat faces, faces of bodies), of any shapes; it follows them",
         Cmd::Component => "the picked bodies made one part: it moves as one, and every copy of it changes with it",
         Cmd::InsertPart => "a project put in as a component: when its file changes, so does it",
@@ -265,6 +266,7 @@ impl NurbixApp {
                 ui.menu_button(sub("Sketch on plane"), |ui| self.sketch_planes_menu(ui));
                 self.items(ui, &[Cmd::Reference]);
                 self.item(ui, Cmd::Loft, Some(Icon::Loft));
+                self.item(ui, Cmd::Sweep, Some(Icon::Sweep));
                 ui.separator();
                 for (c, i) in [
                     (Cmd::AddBox, Icon::Box),

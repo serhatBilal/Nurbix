@@ -25,6 +25,7 @@ mod i18n;
 mod linkage;
 mod links;
 
+mod law;
 mod mating;
 mod mcp;
 mod mcp_more;

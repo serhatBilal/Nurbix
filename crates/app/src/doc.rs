@@ -1,6 +1,8 @@
 //! Native project file (`.nbx`): JSON with parametric definitions; B-Rep solids are embedded as STEP.
 
 use crate::assembly::{Assembly, Comp, Def, Joint, Member, Model, Piece, Place};
+use crate::derived::Carried;
+use crate::law::Law;
 use crate::model::{Body, Coupling, Follow, Geometry, Mate, MateKind, Operand};
 use crate::sketch::{SketchData, SketchOp, SketchPlane};
 use nurbix_brep::continuity::Continuity;
@@ -318,6 +320,7 @@ enum MakeDto {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         guides: Vec<CurveDto>,
     },
+    Sweep(Box<SweepDto>),
     Wires(WiresDto),
     Sheet {
         curves: Vec<CurveDto>,
@@ -326,6 +329,63 @@ enum MakeDto {
         from: f64,
         to: f64,
     },
+}
+
+/// A sweep (see `crate::derived::Sweep`): of a face, else of curves.
+#[derive(Serialize, Deserialize)]
+struct SweepDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    face: Option<(usize, FaceDto)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    curves: Vec<CurveDto>,
+    path: Vec<CurveDto>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    back: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    up: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guide: Vec<CurveDto>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grows: bool,
+    size: LawDto,
+    turn: LawDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dims: Vec<(usize, String, LawDto)>,
+}
+
+/// A law (see `crate::law::Law`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LawDto {
+    Constant(f64),
+    Linear(f64, f64),
+    Smooth(f64, f64),
+    Through(Vec<[f64; 2]>),
+    Formula(String),
+}
+
+impl From<&Law> for LawDto {
+    fn from(l: &Law) -> LawDto {
+        match l.clone() {
+            Law::Constant(v) => LawDto::Constant(v),
+            Law::Linear(a, b) => LawDto::Linear(a, b),
+            Law::Smooth(a, b) => LawDto::Smooth(a, b),
+            Law::Through(p) => LawDto::Through(p),
+            Law::Formula(f) => LawDto::Formula(f),
+        }
+    }
+}
+
+impl From<LawDto> for Law {
+    fn from(l: LawDto) -> Law {
+        match l {
+            LawDto::Constant(v) => Law::Constant(v),
+            LawDto::Linear(a, b) => Law::Linear(a, b),
+            LawDto::Smooth(a, b) => Law::Smooth(a, b),
+            LawDto::Through(p) => Law::Through(p),
+            LawDto::Formula(f) => Law::Formula(f),
+        }
+    }
 }
 
 /// Curves in space (see `crate::derived::Wires`).
@@ -402,6 +462,27 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             ring: how.ring,
             guides: curves(guides),
         },
+        M::Sweep(s) => {
+            let (face, of) = match &s.section {
+                Carried::Face(k, f) => (Some((*k, face_to(f))), Vec::new()),
+                Carried::Curves(c) => (None, curves(c)),
+            };
+            let dims = s.dims.iter();
+            MakeDto::Sweep(Box::new(SweepDto {
+                face,
+                curves: of,
+                path: curves(&s.path),
+                back: s.back,
+                up: s.up,
+                guide: curves(&s.guide),
+                grows: s.grows,
+                size: (&s.size).into(),
+                turn: (&s.turn).into(),
+                dims: dims
+                    .map(|d| (d.at, d.what.clone(), (&d.law).into()))
+                    .collect(),
+            }))
+        }
         M::Wires(w) => MakeDto::Wires(match w {
             Wires::Through {
                 points,
@@ -538,6 +619,28 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             },
             guides: curves(guides)?,
         },
+        MakeDto::Sweep(s) => M::Sweep(Box::new(crate::derived::Sweep {
+            section: match s.face {
+                Some((k, f)) => Carried::Face(k, face_from(f)),
+                None => Carried::Curves(curves(s.curves)?),
+            },
+            path: curves(s.path)?,
+            back: s.back,
+            up: s.up,
+            guide: curves(s.guide)?,
+            grows: s.grows,
+            size: s.size.into(),
+            turn: s.turn.into(),
+            dims: s
+                .dims
+                .into_iter()
+                .map(|(at, what, law)| crate::law::Driven {
+                    at,
+                    what,
+                    law: law.into(),
+                })
+                .collect(),
+        })),
         MakeDto::Wires(w) => M::Wires(match w {
             WiresDto::Through {
                 points,

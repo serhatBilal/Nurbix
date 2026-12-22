@@ -75,6 +75,7 @@ pub enum Icon {
     Unify,
     Knit,
     Loft,
+    Sweep,
     Component,
     StandardPart,
     PanelLeft,
@@ -777,6 +778,26 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 thin_line(&[(0.44, y), (0.56, y)]);
             }
         }
+        Icon::Sweep => {
+            // two sections with the bent sides between them
+            closed(&[(0.10, 0.62), (0.34, 0.62), (0.34, 0.90), (0.10, 0.90)]);
+            closed(&[(0.70, 0.10), (0.90, 0.22), (0.90, 0.46), (0.70, 0.34)]);
+            line(&[
+                (0.10, 0.62),
+                (0.14, 0.40),
+                (0.26, 0.22),
+                (0.46, 0.12),
+                (0.70, 0.10),
+            ]);
+            line(&[
+                (0.34, 0.90),
+                (0.40, 0.68),
+                (0.52, 0.54),
+                (0.70, 0.47),
+                (0.90, 0.46),
+            ]);
+            thin_line(&[(0.34, 0.62), (0.40, 0.48), (0.52, 0.38), (0.70, 0.34)]);
+        }
         Icon::Loft => {
             // a small section over a large one, the sides between them
             closed(&[(0.36, 0.22), (0.50, 0.14), (0.64, 0.22), (0.50, 0.30)]);
@@ -1053,7 +1074,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 130] = [
+pub const ALL: [Icon; 131] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1123,6 +1144,7 @@ pub const ALL: [Icon; 130] = [
     Icon::Unify,
     Icon::Knit,
     Icon::Loft,
+    Icon::Sweep,
     Icon::Component,
     Icon::StandardPart,
     Icon::PanelLeft,

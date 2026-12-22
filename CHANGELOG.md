@@ -36,11 +36,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   laid onto a body, the curves in which two bodies meet, two views combined into one curve, lines
   of a face, and sketches left as curves. They are bodies that follow what they are made from,
   and go out to STEP and come in from it. **Extrude curves…** draws a surface out of them.
+- **Create ▸ Sweep along a curve…**: a flat face, a sketch or curves carried along a smooth curve
+  in space, open or closed. The section turns as little as it can, keeps a direction up, or looks
+  at a guide curve. Its size, its turn and the dimensions of its sketch follow **laws** along the
+  way: constant, linear, a smooth step, through points, or a formula. It follows its section and
+  its path.
 - Blends and matched surfaces go up to **G3**: the rate at which the curvature changes across the
   edge agrees as well.
 - **Curvature comb** on picked curves, on the lines of a face and on curves in space.
 - **Check joins…** grades how faces meet (gap, G0 to G3), with the numbers and where it is worst.
-- MCP tools `curve`, `surface`, `loft`, `blend`, `match_edge` and `joins`.
+- MCP tools `curve`, `surface`, `loft`, `sweep`, `blend`, `match_edge` and `joins`.
 
 - **Components (Assembly ▸ Make a component)**: a part or a sub-assembly that is in the model any
   number of times. Duplicate and Pattern put in more of it; a change to one changes all, and it

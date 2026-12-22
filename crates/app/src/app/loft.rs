@@ -13,20 +13,20 @@ use std::sync::Arc;
 
 /// A section: a flat face of a body, that body's source where it is in the loft already.
 #[derive(Clone)]
-struct Pick {
+pub(super) struct Pick {
     /// The body the face is of; none once it is gone (the loft holds what it last was).
-    body: Option<u64>,
+    pub(super) body: Option<u64>,
     /// Where the body is gone: the source the loft has.
-    kept: Option<Source>,
-    face: FaceRef,
-    name: String,
+    pub(super) kept: Option<Source>,
+    pub(super) face: FaceRef,
+    pub(super) name: String,
 }
 
 /// A curve that leads the loft: an edge of a body (found in the loft's own coordinates), or a
 /// curve of its own in the world.
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)] // (a few of them, in a window)
-enum Led {
+pub(super) enum Led {
     Edge {
         body: Option<u64>,
         kept: Option<Source>,
@@ -36,9 +36,9 @@ enum Led {
 }
 
 #[derive(Clone)]
-struct GuidePick {
-    of: Led,
-    name: String,
+pub(super) struct GuidePick {
+    pub(super) of: Led,
+    pub(super) name: String,
 }
 
 /// The Loft window: the sections in order, how it goes through them, and the loft changed.
@@ -103,13 +103,13 @@ pub(super) fn how_rows(ui: &mut egui::Ui, how: &mut LoftHow, weights: bool) -> b
 
 impl NurbixApp {
     /// From the world into the coordinates of the loft being changed (the world for a new one).
-    fn loft_space(&self, edit: Option<u64>) -> Xform {
+    pub(super) fn loft_space(&self, edit: Option<u64>) -> Xform {
         edit.and_then(|id| self.bodies.iter().find(|b| b.id == id))
             .map_or(Xform::IDENTITY, |b| b.world_xform().inverse())
     }
 
     /// Face `face` of body `id` as a section of a loft in the space `to` leads to.
-    fn loft_pick(&self, id: u64, face: usize, to: &Xform) -> Option<Pick> {
+    pub(super) fn loft_pick(&self, id: u64, face: usize, to: &Xform) -> Option<Pick> {
         let part = self.world_part(id)?.transformed(to);
         let b = self.bodies.iter().find(|b| b.id == id)?;
         is_flat(&part, face).then_some(())?;
@@ -153,7 +153,7 @@ impl NurbixApp {
     }
 
     /// The curves picked, as guides of a loft in the space `to` leads to.
-    fn picked_guides(&mut self, to: &Xform) -> Vec<GuidePick> {
+    pub(super) fn picked_guides(&mut self, to: &Xform) -> Vec<GuidePick> {
         let picked = std::mem::take(&mut self.curves);
         picked
             .into_iter()
@@ -189,22 +189,44 @@ impl NurbixApp {
         else {
             return;
         };
-        let pick = |(k, face): &(usize, FaceRef)| {
-            let s = from.get(*k)?;
-            let of = s
-                .body
-                .and_then(|id| self.bodies.iter().find(|b| b.id == id));
-            Some(Pick {
-                body: of.map(|b| b.id),
-                kept: of.is_none().then(|| s.clone()),
-                face: *face,
-                name: of.map_or(tr("(deleted body)").into(), |b| b.name.clone()),
-            })
-        };
         let wx = b.world_xform();
-        let guide = |c: &Curve| match c {
+        let guides = self.guide_picks(guides, from, &wx);
+        let picks = faces
+            .iter()
+            .filter_map(|(k, f)| self.face_pick(*k, f, from));
+        let picks = picks.collect();
+        self.loft_dialog = Some(LoftDialog {
+            guides,
+            picks,
+            how: *how,
+            edit: Some(id),
+        });
+    }
+
+    /// Face `face` of source `k` of a feature, to be put among others in its window.
+    pub(super) fn face_pick(&self, k: usize, face: &FaceRef, from: &[Source]) -> Option<Pick> {
+        let s = from.get(k)?;
+        let of = s
+            .body
+            .and_then(|id| self.bodies.iter().find(|b| b.id == id));
+        Some(Pick {
+            body: of.map(|b| b.id),
+            kept: of.is_none().then(|| s.clone()),
+            face: *face,
+            name: of.map_or(tr("(deleted body)").into(), |b| b.name.clone()),
+        })
+    }
+
+    /// The curves of a feature that lies at `wx`, for its window.
+    pub(super) fn guide_picks(
+        &self,
+        curves: &[Curve],
+        from: &[Source],
+        wx: &Xform,
+    ) -> Vec<GuidePick> {
+        let one = |c: &Curve| match c {
             Curve::Fixed(c) => Some(GuidePick {
-                of: Led::Fixed(Arc::new(placed_curve(c, &wx).ok()?)),
+                of: Led::Fixed(Arc::new(placed_curve(c, wx).ok()?)),
                 name: tr("curve").into(),
             }),
             Curve::Edge { from: k, edge } => {
@@ -222,12 +244,28 @@ impl NurbixApp {
                 })
             }
         };
-        self.loft_dialog = Some(LoftDialog {
-            guides: guides.iter().filter_map(guide).collect(),
-            picks: faces.iter().filter_map(pick).collect(),
-            how: *how,
-            edit: Some(id),
-        });
+        curves.iter().filter_map(one).collect()
+    }
+
+    /// The curves of a window as those of a feature, their bodies put to its sources.
+    pub(super) fn led_curves(
+        &self,
+        from: &mut Vec<Source>,
+        picks: &[GuidePick],
+        edit: Option<u64>,
+        to: Xform,
+    ) -> Result<Vec<Curve>, String> {
+        picks
+            .iter()
+            .filter_map(|g| match &g.of {
+                Led::Fixed(c) => Some(placed_curve(c, &to).map(|c| Curve::Fixed(Arc::new(c)))),
+                Led::Edge { body, kept, edge } => {
+                    let k = self.loft_source(from, *body, kept, edit, to);
+                    let curve = |from| Curve::Edge { from, edge: *edge };
+                    k.map(|k| k.map(curve)).transpose()
+                }
+            })
+            .collect()
     }
 
     pub(super) fn loft_ui(&mut self, ctx: &egui::Context) {
@@ -354,18 +392,7 @@ impl NurbixApp {
                 k.map(|k| k.map(|k| (k, p.face))).transpose()
             })
             .collect();
-        let guides: Result<Vec<Curve>, String> = d
-            .guides
-            .iter()
-            .filter_map(|g| match &g.of {
-                Led::Fixed(c) => Some(placed_curve(c, &to).map(|c| Curve::Fixed(Arc::new(c)))),
-                Led::Edge { body, kept, edge } => {
-                    let k = self.loft_source(&mut from, *body, kept, d.edit, to);
-                    let curve = |from| Curve::Edge { from, edge: *edge };
-                    k.map(|k| k.map(curve)).transpose()
-                }
-            })
-            .collect();
+        let guides = self.led_curves(&mut from, &d.guides, d.edit, to);
         let (faces, guides) = match (faces, guides) {
             (Ok(f), Ok(g)) => (f, g),
             (Err(e), _) | (_, Err(e)) => {
@@ -391,7 +418,7 @@ impl NurbixApp {
 
     /// Which of the sources `from` body `body` is (or `kept`, where the body is gone), put to
     /// them if it is not among them. None where it is nowhere any more.
-    fn loft_source(
+    pub(super) fn loft_source(
         &self,
         from: &mut Vec<Source>,
         body: Option<u64>,
@@ -424,8 +451,16 @@ impl NurbixApp {
     }
 
     fn loft_take(&mut self, geom: Geometry, d: &LoftDialog) {
+        let sheets: Vec<u64> = d.picks.iter().filter_map(|p| p.body).collect();
+        self.take_made(geom, d.edit, &sheets);
+        self.status = tf!("Loft through {} sections", d.picks.len());
+    }
+
+    /// Puts a body made of others into the model (in the place of `edit`, if given), and hides
+    /// the flat `sheets` it went through.
+    pub(super) fn take_made(&mut self, geom: Geometry, edit: Option<u64>, sheets: &[u64]) {
         let before = self.bodies.clone();
-        let id = match d.edit {
+        let id = match edit {
             Some(id) => {
                 let rev = self.rev();
                 if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
@@ -436,10 +471,10 @@ impl NurbixApp {
             None => self.add(geom, [0.0; 3]),
         };
         // the sheets it goes through have done their work
-        for p in &d.picks {
-            let part = p.body.and_then(|id| self.cache.get(id)?.part.as_ref());
+        for sheet in sheets {
+            let part = self.cache.get(*sheet).and_then(|c| c.part.as_ref());
             if part.is_some_and(|p| is_open(p)) {
-                if let Some(b) = self.bodies.iter_mut().find(|b| Some(b.id) == p.body) {
+                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == *sheet) {
                     b.visible = false;
                 }
             }
@@ -448,6 +483,5 @@ impl NurbixApp {
         (self.selected_face, self.selected_edge) = (None, None);
         self.push_undo(before);
         self.upload_pending = true;
-        self.status = tf!("Loft through {} sections", d.picks.len());
     }
 }

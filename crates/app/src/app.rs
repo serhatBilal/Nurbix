@@ -56,6 +56,7 @@ mod shots;
 mod sketching;
 mod solids;
 mod surfaces;
+mod sweeps;
 mod tools;
 mod tree;
 mod viewcube;
@@ -463,6 +464,8 @@ pub struct NurbixApp {
     loft_dialog: Option<loft::LoftDialog>,
     /// The loft whose sections are to be changed (asked for in Properties).
     loft_wanted: Option<u64>,
+    sweep_dialog: Option<sweeps::SweepDialog>,
+    sweep_wanted: Option<u64>,
     mirror_dialog: Option<mirror::MirrorDialog>,
     /// A face a demo keeps picked.
     demo_face: Option<(u64, usize)>,
@@ -731,6 +734,8 @@ impl NurbixApp {
             knit_dialog: None,
             loft_dialog: None,
             loft_wanted: None,
+            sweep_dialog: None,
+            sweep_wanted: None,
             mirror_dialog: None,
             demo_face: None,
             face_hit: None,
@@ -1313,6 +1318,7 @@ impl eframe::App for NurbixApp {
         self.standard_part_ui(ctx);
         self.knit_ui(ctx);
         self.loft_ui(ctx);
+        self.sweep_ui(ctx);
         self.mirror_ui(ctx);
         self.mate_ui(ctx);
         if self.about_open {
