@@ -375,7 +375,9 @@ impl NurbixApp {
         let (m, exact) = built.measures_soon(move || ctx.request_repaint());
         // (until the surfaces are measured, the triangles' word, marked as near)
         let near = |t: String| if exact { t } else { format!("≈ {t}") };
-        let weighed = density != UNSET;
+        // (a surface with a border holds nothing)
+        let holds = !built.part.as_ref().is_some_and(|p| p.is_sheet());
+        let weighed = density != UNSET && holds;
         let mass = m.volume * k * k * k * density;
         let size = (built.bounds.1 - built.bounds.0) * k;
         let of_mass = |x: f64| x * k.powi(5) * density;
@@ -399,8 +401,13 @@ impl NurbixApp {
                 ),
                 "",
             );
-            row("Volume", near(units::volume(m.volume * k * k * k)), "");
+            if holds {
+                row("Volume", near(units::volume(m.volume * k * k * k)), "");
+            }
             row("Area", near(units::area(m.area * k * k)), "");
+            if !holds {
+                return;
+            }
             row(
                 "Mass",
                 if weighed {

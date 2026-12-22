@@ -566,7 +566,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (
         Cmd::SurfTrim,
         "Create > Surface tools > Trim with body…",
-        "yüzey kırp",
+        "yüzey kırp trim split cut join yüzeyle eğriyle kes böl",
     ),
     (
         Cmd::SurfIntersect,

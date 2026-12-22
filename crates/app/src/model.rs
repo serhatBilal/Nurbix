@@ -239,7 +239,8 @@ pub enum FaceEdit {
     Thicken { d: f64 },
     /// A surface run on past its free edge `edge`.
     Extend { edge: nurbix_brep::EdgeRef, d: f64 },
-    /// A surface with what lies inside another solid cut away (or only that kept).
+    /// A surface with what lies inside another solid cut away (or only that kept); by a
+    /// surface or by curves laid on it, with what lies behind them (or ahead) cut away.
     Trim {
         tool: crate::derived::Source,
         inside: bool,
@@ -338,8 +339,7 @@ impl FaceEdit {
                 return nurbix_brep::surfacing::extend(part, i, *d).map_err(|e| e.to_string());
             }
             FaceEdit::Trim { tool, inside } => {
-                return nurbix_brep::trim_by_solid(part, &tool.part()?, *inside)
-                    .map_err(|e| format!("{e:?}"))
+                return crate::derived::trimmed(part, &tool.part()?, !*inside)
             }
             FaceEdit::Match {
                 edge,

@@ -561,14 +561,19 @@ mod tests {
         let drill =
             cylinder_part(2.0, 10.0).transformed(&Xform::translation(Vec3::new(5.0, 3.0, 0.0)));
         let holed = crate::trim_by_solid(&sheet, &drill, false).unwrap();
-        let (_, a, _) = measured(&holed);
-        // (the cut's border is a polyline within the tessellation's chord error)
-        assert!((a - (60.0 - PI * 4.0)).abs() < 0.08, "{a}");
+        // (through the surfaces, not on their triangles)
+        let through = |p: &Part| {
+            let params = crate::tess::TessParams::for_part(p);
+            let (m, tags, _) = crate::tess::tessellate_part_tagged(p, &params);
+            crate::massprops::mass_props(p, &m, &tags).area
+        };
+        let a = through(&holed);
+        assert!((a - (60.0 - PI * 4.0)).abs() < 1e-3, "{a}");
         assert_eq!(holed.faces.len(), 1);
         assert_eq!(holed.faces[0].loops.len(), 2);
         let disc = crate::trim_by_solid(&sheet, &drill, true).unwrap();
-        let (_, a, _) = measured(&disc);
-        assert!((a - PI * 4.0).abs() < 0.08, "{a}");
+        let a = through(&disc);
+        assert!((a - PI * 4.0).abs() < 1e-3, "{a}");
         // nothing of the sheet inside a solid elsewhere
         let far =
             cylinder_part(1.0, 1.0).transformed(&Xform::translation(Vec3::new(50.0, 0.0, 0.0)));

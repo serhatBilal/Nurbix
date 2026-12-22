@@ -15,6 +15,7 @@ use crate::sketch::SketchData;
 use nurbix_brep::continuity::{
     blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
 };
+use nurbix_brep::exact::split;
 use nurbix_brep::sections::{
     loft_sections, sweep_along, Along, AlongError, Guide, Hold, LoftHow, Section, Shape,
 };
@@ -233,6 +234,10 @@ pub enum Make {
     },
     /// A section carried along a smooth curve.
     Sweep(Box<Sweep>),
+    /// The first source's surface cut by the second (a surface, a solid, or curves laid on it)
+    /// with the side ahead of it kept, or behind; and with `other` the second cut by the first
+    /// likewise, the two joined along the cut.
+    Trim { ahead: bool, other: Option<bool> },
 }
 
 /// What a sweep carries: a flat face of a source (a solid), or curves (a surface).
@@ -294,6 +299,7 @@ impl Make {
             Make::Flat => "Flat pattern",
             Make::Loft { .. } => "Loft",
             Make::Sweep(_) => "Sweep",
+            Make::Trim { .. } => "Trim surface",
         }
     }
 
@@ -361,6 +367,18 @@ impl Make {
                 loft_sections(&sections, how, &guides).map_err(|e| e.to_string())
             }
             Make::Sweep(s) => s.part(from),
+            Make::Trim { ahead, other } => {
+                let [of, by] = from else {
+                    return Err("two surfaces are needed".into());
+                };
+                let (of, by) = (of.part()?, by.part()?);
+                let Some(other) = other else {
+                    return trimmed(&of, &by, *ahead);
+                };
+                let cut = split(&of, &by).map_err(|e| e.to_string())?;
+                cut.part(Some(*ahead), Some(*other))
+                    .map_err(|e| e.to_string())
+            }
             Make::Flat => {
                 let of = &first()?.of;
                 let sheet = sheet_of(&of.geom).ok_or("not a sheet metal part")?;
@@ -376,6 +394,21 @@ impl Make {
             }
         }
     }
+}
+
+/// `part` cut by `tool` (a solid, a surface, or curves laid on it), with the side ahead of it
+/// kept (of a solid: outside it) or the one behind.
+pub fn trimmed(part: &Part, tool: &Part, ahead: bool) -> Result<Part, String> {
+    if !tool.is_wire() && !tool.is_sheet() {
+        return nurbix_brep::trim_by_solid(part, tool, !ahead).map_err(|e| e.to_string());
+    }
+    let cut = split(part, tool).and_then(|s| s.part(Some(ahead), None));
+    let cut = cut.map_err(|e| e.to_string())?;
+    Ok(Part {
+        name: part.name.clone(),
+        color: part.color,
+        ..cut
+    })
 }
 
 impl Sweep {

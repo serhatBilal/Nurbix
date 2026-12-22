@@ -177,7 +177,7 @@ impl NurbixApp {
                         dv(ui, "Distance", d, 1e-4, &mut geom_changed);
                     }
                     crate::model::FaceEdit::Trim { inside, .. } => {
-                        ui.label(tr("keep what lies inside it"));
+                        ui.label(tr("Keep the other side"));
                         geom_changed |= ui.checkbox(inside, "").changed();
                         ui.end_row();
                     }
@@ -359,6 +359,20 @@ impl NurbixApp {
                                 self.loft_wanted = Some(id);
                             }
                             ui.end_row();
+                        }
+                        M::Trim { ahead, other } => {
+                            ui.label(tr("Keep the other side"));
+                            let mut back = !*ahead;
+                            geom_changed |= ui.checkbox(&mut back, "").changed();
+                            *ahead = !back;
+                            ui.end_row();
+                            if let Some(other) = other {
+                                ui.label(tr("Keep the other side of the second"));
+                                let mut back = !*other;
+                                geom_changed |= ui.checkbox(&mut back, "").changed();
+                                *other = !back;
+                                ui.end_row();
+                            }
                         }
                         M::Sweep(s) => {
                             use super::sweeps::law_ui;

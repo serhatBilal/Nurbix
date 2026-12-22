@@ -79,7 +79,10 @@ pub struct SurfaceTool {
     kind: ToolKind,
     value: f64,
     tool: Option<u64>,
+    /// Trimming: the side behind the cutting body is kept, or inside it.
     inside: bool,
+    /// Trimming: the cutting surface is cut too and joined, its side behind kept.
+    both: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -207,13 +210,22 @@ impl NurbixApp {
                 value,
                 tool: None,
                 inside: false,
+                both: None,
             })
         };
         match c {
             Cmd::SurfOffset => self.surface_tool = tool(ToolKind::Offset, 1.0),
             Cmd::SurfThicken => self.surface_tool = tool(ToolKind::Thicken, 1.0),
             Cmd::SurfExtend => self.surface_tool = tool(ToolKind::Extend, 5.0),
-            Cmd::SurfTrim => self.surface_tool = tool(ToolKind::Trim, 1.0),
+            Cmd::SurfTrim => {
+                self.surface_tool = tool(ToolKind::Trim, 1.0).map(|d| SurfaceTool {
+                    tool: self
+                        .picked_bodies()
+                        .into_iter()
+                        .find(|id| Some(*id) != self.selected),
+                    ..d
+                })
+            }
             Cmd::SurfFill => self.surface_tool = tool(ToolKind::Fill, 0.0),
             Cmd::SurfSkin => self.make_surface(Net::Skin),
             Cmd::SurfCoons => self.make_surface(Net::Coons),
@@ -238,17 +250,20 @@ impl NurbixApp {
             ToolKind::Trim => "Trim surface",
             ToolKind::Fill => "Fill",
         };
-        let solids: Vec<(u64, String)> = self
+        // what can cut: solids, surfaces and curves (0, 1, 2)
+        let cutters: Vec<(u64, String, u8)> = self
             .bodies
             .iter()
             .filter(|b| Some(b.id) != self.selected && b.visible)
-            .filter(|b| {
-                self.cache
-                    .get(b.id)
-                    .and_then(|c| c.part.as_ref())
-                    .is_some_and(|p| !crate::model::is_open(p))
+            .filter_map(|b| {
+                let part = self.cache.get(b.id)?.part.as_ref()?;
+                let kind = match (part.is_wire(), crate::model::is_open(part)) {
+                    (true, _) => 2,
+                    (_, true) => 1,
+                    _ => 0,
+                };
+                Some((b.id, b.name.clone(), kind))
             })
-            .map(|b| (b.id, b.name.clone()))
             .collect();
         crate::ui::task_window(tr(title))
             .open(&mut open)
@@ -256,19 +271,37 @@ impl NurbixApp {
                 match d.kind {
                     ToolKind::Trim => {
                         let name = |id: Option<u64>| {
-                            solids
+                            cutters
                                 .iter()
-                                .find(|(i, _)| Some(*i) == id)
-                                .map_or(tr("(pick a solid)").to_string(), |(_, n)| n.clone())
+                                .find(|c| Some(c.0) == id)
+                                .map_or(tr("(pick a body)").to_string(), |c| c.1.clone())
                         };
-                        egui::ComboBox::from_label(tr("Cutting solid"))
+                        egui::ComboBox::from_label(tr("Cutting body"))
                             .selected_text(name(d.tool))
                             .show_ui(ui, |ui| {
-                                for (id, n) in &solids {
+                                for (id, n, _) in &cutters {
                                     ui.selectable_value(&mut d.tool, Some(*id), n);
                                 }
                             });
-                        ui.checkbox(&mut d.inside, tr("keep what lies inside it"));
+                        let kind = cutters.iter().find(|c| Some(c.0) == d.tool).map(|c| c.2);
+                        ui.checkbox(
+                            &mut d.inside,
+                            tr(match kind {
+                                Some(0) => "keep what lies inside it",
+                                _ => "Keep the other side",
+                            }),
+                        );
+                        if kind == Some(1) {
+                            let mut both = d.both.is_some();
+                            ui.checkbox(&mut both, tr("Cut both and join them"));
+                            d.both = both.then(|| d.both.unwrap_or(false));
+                            if let Some(back) = &mut d.both {
+                                ui.checkbox(back, tr("Keep the other side of the second"));
+                            }
+                        } else {
+                            d.both = None;
+                        }
+                        ui.weak(tr("The side the cutting surface faces is kept, or left of a curve along its way; the other with the tick."));
                     }
                     ToolKind::Fill => {
                         ui.label(tf!("{} curves picked", self.curves.len()));
@@ -385,7 +418,38 @@ impl NurbixApp {
                 d: d.value,
             },
             ToolKind::Trim => {
-                let Some(tool) = d.tool.and_then(|t| self.source_for(id, t)) else {
+                let Some(other) = d.tool else { return };
+                // both cut, or by curves that lie on the surface since they were laid on it: a
+                // body of its own that follows the two
+                if d.both.is_some() || crate::derived::depends(&self.bodies, other, id) {
+                    let find = |id: u64| self.bodies.iter().find(|b| b.id == id);
+                    let from: Option<Vec<Source>> = [id, other]
+                        .map(|id| find(id).map(|b| Source::new(b, Xform::IDENTITY)))
+                        .into_iter()
+                        .collect();
+                    let Some(from) = from else { return };
+                    let make = Make::Trim {
+                        ahead: !d.inside,
+                        other: d.both.map(|back| !back),
+                    };
+                    let hide = [Some(id), d.both.map(|_| other)];
+                    self.add_linked(
+                        from,
+                        make,
+                        |e| tf!("Surface tool: {}", crate::i18n::tr_said(&e)),
+                        move |app, new, _| {
+                            for b in app.bodies.iter_mut() {
+                                b.visible &= !hide.contains(&Some(b.id));
+                            }
+                            app.selected = Some(new);
+                            app.selected_edge = None;
+                            app.surface_tool = None;
+                            app.status = tr("Surface trimmed").into();
+                        },
+                    );
+                    return;
+                }
+                let Some(tool) = self.source_for(id, other) else {
                     return;
                 };
                 FaceEdit::Trim {
@@ -730,6 +794,7 @@ impl NurbixApp {
             value: 3.0,
             tool: None,
             inside: false,
+            both: None,
         };
         self.apply_surface_tool(&tool);
         self.surface_tool = Some(tool);
@@ -737,6 +802,94 @@ impl NurbixApp {
         self.camera.target = Vec3::new(45.0, 45.0, 0.0);
         self.camera.dist = 230.0;
         self.camera.set_view(-60.0, 40.0);
+    }
+
+    /// `--demo trim-both`, `trim-both-ui`: a crowned surface and a wall round it cut by each
+    /// other and joined, and a surface parted along a curve laid on it.
+    pub(super) fn demo_trim(&mut self, open: bool) {
+        use crate::derived::Wires;
+        let crown = |x0: f64| {
+            let mut pts = Vec::new();
+            for i in 0..=6 {
+                for j in 0..=6 {
+                    let (x, y) = (15.0 * i as f64 - 45.0, 10.0 * j as f64 - 30.0);
+                    let z = 26.0 - 0.006 * x * x - 0.012 * y * y + 0.05 * x;
+                    pts.push(Vec3::new(x0 + x, y, z));
+                }
+            }
+            let s = nurbix_nurbs::fit::interpolate_surface(&pts, 7, 7, 3, 3).unwrap();
+            Geometry::Brep(Arc::new(nurbix_brep::primitives::surface_part(s, "crown")))
+        };
+        let ring = |x0: f64, points: &[[f64; 2]], closed: bool| Geometry::Linked {
+            from: Vec::new(),
+            make: Make::Wires(Wires::Through {
+                points: points.iter().map(|p| [x0 + p[0], p[1], 0.0]).collect(),
+                closed,
+                ends: [None; 2],
+            }),
+        };
+        let sides = [
+            [38.0, 0.0],
+            [26.0, 19.0],
+            [0.0, 21.0],
+            [-26.0, 20.0],
+            [-37.0, 0.0],
+            [-26.0, -20.0],
+            [0.0, -21.0],
+            [26.0, -19.0],
+        ];
+        let top = self.add(crown(0.0), [0.0; 3]);
+        let foot = self.add(ring(0.0, &sides, true), [0.0; 3]);
+        let source = |app: &Self, id: u64| {
+            let b = app.bodies.iter().find(|b| b.id == id).unwrap();
+            Source::new(b, Xform::IDENTITY)
+        };
+        let edge = |from: usize| Curve::Edge {
+            from,
+            edge: EdgeRef::index(0),
+        };
+        let from = vec![source(self, foot)];
+        let make = Make::Sheet {
+            curves: vec![edge(0)],
+            dir: Some([0.0, 0.0, 1.0]),
+            from: 0.0,
+            to: 45.0,
+        };
+        let wall = self.add(Geometry::Linked { from, make }, [0.0; 3]);
+        // the second: a curve laid on the crown parts it
+        let other = self.add(crown(110.0), [0.0; 3]);
+        let wave = [[-50.0, -8.0], [-15.0, 12.0], [15.0, -12.0], [50.0, 8.0]];
+        let wave = self.add(ring(110.0, &wave, false), [0.0; 3]);
+        let from = vec![source(self, wave), source(self, other)];
+        let make = Make::Wires(Wires::Project {
+            curves: vec![edge(0)],
+            onto: 1,
+            dir: Some([0.0, 0.0, 1.0]),
+            all: false,
+        });
+        let laid = self.add(Geometry::Linked { from, make }, [0.0; 3]);
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = Some(other);
+        let tool = |tool: u64, inside: bool, both: Option<bool>| SurfaceTool {
+            kind: ToolKind::Trim,
+            value: 0.0,
+            tool: Some(tool),
+            inside,
+            both,
+        };
+        self.apply_surface_tool(&tool(laid, false, None));
+        self.selected = Some(top);
+        let both = tool(wall, true, Some(true));
+        if open {
+            self.surface_tool = Some(both);
+        } else {
+            self.apply_surface_tool(&both);
+        }
+        for b in self.bodies.iter_mut() {
+            b.visible &= !b.geom.is_curves();
+        }
+        self.camera.set_view(-55.0, 28.0);
+        self.fit_view();
     }
 
     /// The curves in which the faces of the parts `a` and `b` (in world space) meet, added

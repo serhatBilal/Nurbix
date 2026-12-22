@@ -52,7 +52,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SurfOffset => "the selected surface body's parallel at a distance, as a body that follows it",
         Cmd::SurfThicken => "the selected surface body made a solid of a thickness, as a step of its history",
         Cmd::SurfExtend => "the surface carried on past the edge picked (E), tangent to it",
-        Cmd::SurfTrim => "the selected surface body without what lies inside a solid (or only that)",
+        Cmd::SurfTrim => "the selected surface body cut exactly by a surface, a solid or curves laid on it, one side kept; or both surfaces cut and joined",
         Cmd::SurfIntersect => "the exact curves in which the selected body's faces meet another body's, as a body of curves that follows both",
         Cmd::CurvePoints => "a smooth curve in space through points clicked or typed, open or closed: a guide for a loft, the border of a surface",
         Cmd::CurveProject => "the picked curves laid onto the selected body along a direction; they follow both",

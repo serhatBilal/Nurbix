@@ -45,7 +45,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   edge agrees as well.
 - **Curvature comb** on picked curves, on the lines of a face and on curves in space.
 - **Check joins…** grades how faces meet (gap, G0 to G3), with the numbers and where it is worst.
-- MCP tools `curve`, `surface`, `loft`, `sweep`, `blend`, `match_edge` and `joins`.
+- **Trim with body…** cuts exactly: the new border is the curve in which the two meet, traced on
+  the surfaces themselves. A surface can be cut by another surface and by curves laid on it, not
+  only by a solid, and two surfaces can be cut by each other and joined in one step.
+- MCP tools `curve`, `surface`, `loft`, `sweep`, `trim`, `blend`, `match_edge` and `joins`.
 
 - **Components (Assembly ▸ Make a component)**: a part or a sub-assembly that is in the model any
   number of times. Duplicate and Pattern put in more of it; a change to one changes all, and it

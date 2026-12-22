@@ -321,6 +321,11 @@ enum MakeDto {
         guides: Vec<CurveDto>,
     },
     Sweep(Box<SweepDto>),
+    Trim {
+        ahead: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other: Option<bool>,
+    },
     Wires(WiresDto),
     Sheet {
         curves: Vec<CurveDto>,
@@ -443,6 +448,10 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             face: p.face.as_ref().map(face_to),
         },
         M::Offset { d } => MakeDto::Offset { d: *d },
+        M::Trim { ahead, other } => MakeDto::Trim {
+            ahead: *ahead,
+            other: *other,
+        },
         M::Net { kind, curves: c } => MakeDto::Net {
             kind: kind.name().into(),
             curves: curves(c),
@@ -589,6 +598,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             face,
         } => M::Mirror(mirror_from(point, normal, face)),
         MakeDto::Offset { d } => M::Offset { d },
+        MakeDto::Trim { ahead, other } => M::Trim { ahead, other },
         MakeDto::Net { kind, curves: c } => M::Net {
             kind: Net::ALL
                 .into_iter()

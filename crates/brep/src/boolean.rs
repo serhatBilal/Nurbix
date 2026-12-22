@@ -530,8 +530,22 @@ pub(crate) fn shown_closed(p: &Part) -> bool {
 
 /// A surface body (or any part) trimmed by the solid `tool`: what of its faces lies outside
 /// the solid, or with `keep_inside` what lies inside it. The faces keep their surfaces; where
-/// they are cut their borders follow the cut (as polylines on the surface).
+/// they are cut their borders are the exact curves in which the two meet
+/// ([`crate::exact::split`]), or where that is not taken on follow the cut as polylines on the
+/// surface.
 pub fn trim_by_solid(part: &Part, tool: &Part, keep_inside: bool) -> Result<Part, BoolError> {
+    use crate::exact::{split, SplitError};
+    match split(part, tool).and_then(|s| s.part(Some(!keep_inside), None)) {
+        Ok(p) => {
+            return Ok(Part {
+                name: part.name.clone(),
+                color: part.color,
+                ..p
+            })
+        }
+        Err(SplitError::Nothing) => return Err(BoolError::EmptyResult),
+        Err(_) => {}
+    }
     let bounds = union_bounds(part.bounds(), tool.bounds());
     let diag = bounds.map_or(1.0, |(lo, hi)| (hi - lo).length()).max(1e-6);
     let params = TessParams {

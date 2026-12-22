@@ -49,6 +49,12 @@ pub(crate) fn tools() -> Vec<Value> {
                 "guide": names, "grows": {"type": "boolean"},
                 "size": {"type": ["number", "object"]}, "turn": {"type": ["number", "object"]},
                 "name": name}, "required": ["section", "path"]}}),
+        json!({"name": "trim", "description": "The surface `body` cut by the body `by` (a surface, a solid, or curves laid on it with `curve` project) with one side kept, as a new body; the cut is the exact curve in which the two meet. `keep`: ahead (default: the side the cutting surface faces, outside a solid, left of a curve) or behind. `join` (ahead or behind): the cutting surface is cut by the first as well, that side of it kept, and the two joined along the cut.",
+            "inputSchema": {"type": "object", "properties": {
+                "body": {"type": "string"}, "by": {"type": "string"},
+                "keep": {"type": "string", "enum": ["ahead", "behind"]},
+                "join": {"type": "string", "enum": ["ahead", "behind"]}, "name": name},
+                "required": ["body", "by"]}}),
         json!({"name": "loft", "description": "A solid through flat sections one after another, each {\"profile\": ..., \"at\": [x, y, z], \"plane\": \"xy\" or \"normal\": [x, y, z]} or {\"body\": name, \"face\": number}. `guides`: curve bodies, every one of whose curves meets each section's outline and leads the sides between them. `ring`: from the last on to the first again. `ruled`: straight between sections. `square` [first, last]: how strongly the sides leave the end sections square to them (0: free).",
             "inputSchema": {"type": "object", "properties": {
                 "sections": {"type": "array", "items": {"type": "object"}}, "guides": names,
@@ -423,6 +429,22 @@ impl Session {
         self.linked(args, "sweep", from, Make::Sweep(Box::new(sweep)))
     }
 
+    pub(crate) fn trim(&mut self, args: &Value) -> Result<Value, String> {
+        let side = |key: &str| match args.get(key).and_then(Value::as_str) {
+            None => Ok(None),
+            Some("ahead") => Ok(Some(true)),
+            Some("behind") => Ok(Some(false)),
+            Some(_) => Err(format!("'{key}' is ahead or behind")),
+        };
+        let make = Make::Trim {
+            ahead: side("keep")?.unwrap_or(true),
+            other: side("join")?,
+        };
+        let from = ["body", "by"].map(|k| Ok(self.source(string(args, k)?)?.0));
+        let from: Vec<Source> = from.into_iter().collect::<Result<_, String>>()?;
+        self.linked(args, "trim", from, make)
+    }
+
     pub(crate) fn loft(&mut self, args: &Value) -> Result<Value, String> {
         let sections = args.get("sections").and_then(Value::as_array);
         let sections = sections.ok_or("'sections' is needed")?;
@@ -456,6 +478,46 @@ mod tests {
         let said = out["result"]["content"][0]["text"].as_str().unwrap_or("");
         let failed = out["result"]["isError"].as_bool().unwrap_or(false);
         format!("{}{said}", if failed { "error: " } else { "" })
+    }
+
+    #[test]
+    fn surfaces_are_cut_by_each_other_and_by_curves() {
+        let mut s = Session::default();
+        let line = |s: &mut Session, name: &str, pts: Value| {
+            run(s, "curve", json!({"through": pts, "name": name}));
+        };
+        line(&mut s, "a", json!([[0, 0, 0], [20, 0, 0]]));
+        line(&mut s, "b", json!([[5, 0, -5], [5, 10, -5]]));
+        let sheet = |s: &mut Session, of: &str, dir: Value, name: &str| {
+            let args = json!({"kind": "extrude", "curves": [of], "direction": dir, "to": 10, "name": name});
+            run(s, "surface", args)
+        };
+        sheet(&mut s, "a", json!([0, 1, 0]), "floor");
+        sheet(&mut s, "b", json!([0, 0, 1]), "wall");
+        let mut left = 0.0;
+        for keep in ["ahead", "behind"] {
+            let args = json!({"body": "floor", "by": "wall", "keep": keep, "name": keep});
+            let said = run(&mut s, "trim", args);
+            let area = said.split("area ").nth(1).and_then(|a| a.split(' ').next());
+            left += area.expect(&said).parse::<f64>().expect(&said);
+        }
+        assert!((left - 200.0).abs() < 1e-6, "{left}");
+        let args = json!({"body": "floor", "by": "wall", "join": "behind", "name": "step"});
+        let said = run(&mut s, "trim", args);
+        assert!(said.starts_with("step: 2 faces"), "{said}");
+        // by a curve laid on it
+        line(&mut s, "c", json!([[-5, 2, 9], [10, 6, 9], [25, 3, 9]]));
+        let args =
+            json!({"project": "c", "onto": "floor", "direction": [0, 0, -1], "name": "laid"});
+        run(&mut s, "curve", args);
+        let said = run(
+            &mut s,
+            "trim",
+            json!({"body": "floor", "by": "laid", "name": "cut"}),
+        );
+        assert!(said.starts_with("cut: 1 faces"), "{said}");
+        let args = json!({"body": "floor", "by": "a", "name": "none"});
+        assert!(run(&mut s, "trim", args).starts_with("error"));
     }
 
     #[test]

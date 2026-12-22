@@ -137,7 +137,7 @@ impl NurbixApp {
             let tried = edit.apply(&part).map(|_| ()).map_err(|e| e.to_string());
             Box::new(move |app| {
                 if let Err(why) = tried {
-                    app.status = tf!("{} failed: {}", label, why);
+                    app.status = tf!("{} failed: {}", label, crate::i18n::tr_said(&why));
                     return;
                 }
                 let before = app.bodies.clone();

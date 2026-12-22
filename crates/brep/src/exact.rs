@@ -49,6 +49,9 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+mod split;
+pub use split::{split, Split, SplitError};
+
 /// Why the faces themselves gave no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exact {
@@ -72,6 +75,15 @@ fn face_normal(f: &Face, p: Vec3) -> Vec3 {
         n
     } else {
         n * -1.0
+    }
+}
+
+/// A curve laid on the face `f`, through `p` with the direction `dir`, as if a wall stood on
+/// it: what lies left of it, seen from outside, is ahead.
+fn beside(f: &Face, p: Vec3, dir: Vec3) -> Shape {
+    Shape::Face {
+        face: 0,
+        n: unit(face_normal(f, p).cross(dir)),
     }
 }
 
@@ -416,7 +428,15 @@ impl Work<'_> {
                 n: face_normal(&part.faces[*face], mid),
             }),
             (_, Some((key, rev))) => {
-                let Some([(f0, w0), (f1, w1)]) = self.uses[k].get(&key).map(Vec::as_slice) else {
+                let used = self.uses[k].get(&key).map(Vec::as_slice);
+                // (a sheet's border: the sheet, as if it went on)
+                if let Some([(face, _)]) = used {
+                    return Ok(Shape::Face {
+                        face: *face,
+                        n: face_normal(&part.faces[*face], mid),
+                    });
+                }
+                let Some([(f0, w0), (f1, w1)]) = used else {
                     return Err(Exact::Unfit("an edge not between two faces"));
                 };
                 let along = if rev { dir * -1.0 } else { dir };
@@ -1355,7 +1375,10 @@ impl Work<'_> {
                         dir,
                         shape: [
                             self.shape(0, &[], Some((first.0, false)), mid, dir)?,
-                            self.shape(1, &[], Some((second.0, rev)), mid, dir)?,
+                            match parts[1].is_wire() {
+                                true => beside(face, mid, if rev { dir * -1.0 } else { dir }),
+                                false => self.shape(1, &[], Some((second.0, rev)), mid, dir)?,
+                            },
                         ],
                     };
                     self.cuts.push(cut);
@@ -1405,7 +1428,10 @@ impl Work<'_> {
                 let mut on = [vec![fi], vec![fi]];
                 on[k] = own;
                 let (own_shape, face_shape) = (
-                    self.shape(k, &[], Some((key, false)), mid, dir)?,
+                    match parts[k].is_wire() {
+                        true => beside(face, mid, dir),
+                        false => self.shape(k, &[], Some((key, false)), mid, dir)?,
+                    },
                     self.shape(1 - k, &[fi], None, mid, dir)?,
                 );
                 let shape = if k == 0 {
@@ -2114,16 +2140,30 @@ fn join_edges(faces: &mut [Face], mut cuts: std::collections::HashSet<Key>, size
                 })
                 .sum::<usize>()
         };
+        let uses = |e: &Arc<Edge>| {
+            let all = faces.iter().flat_map(|f| &f.loops);
+            all.flat_map(|l| &l.coedges)
+                .filter(|ce| Arc::ptr_eq(&ce.edge, e))
+                .count()
+        };
         // a pair walked forwards one after the other, and backwards in another ring
         let mut found: Option<(Arc<Edge>, Arc<Edge>)> = None;
         'search: for l in faces.iter().flat_map(|f| &f.loops) {
             let n = l.coedges.len();
             for i in 0..n {
                 let (c1, c2) = (&l.coedges[i], &l.coedges[(i + 1) % n]);
-                if !(c1.forward && c2.forward) || Arc::ptr_eq(&c1.edge, &c2.edge) {
+                if c1.forward != c2.forward || Arc::ptr_eq(&c1.edge, &c2.edge) {
                     continue;
                 }
-                let (e1, e2) = (&c1.edge, &c2.edge);
+                // (walked backwards: found in the ring on the other side, if there is one)
+                if !c1.forward && uses(&c1.edge) != 1 {
+                    continue;
+                }
+                let (e1, e2) = if c1.forward {
+                    (&c1.edge, &c2.edge)
+                } else {
+                    (&c2.edge, &c1.edge)
+                };
                 if cuts.contains(&Arc::as_ptr(e1))
                     && cuts.contains(&Arc::as_ptr(e2))
                     && e1.same_sense()
@@ -2145,6 +2185,7 @@ fn join_edges(faces: &mut [Face], mut cuts: std::collections::HashSet<Key>, size
         let Some((e1, e2)) = found else {
             return;
         };
+        let wanted = uses(&e1);
         let (t1, t2) = (e1.range(), e2.range());
         let joined = Arc::new(match (&e1.curve, &e2.curve) {
             (crate::geom::Curve::Line { .. }, _) => {
@@ -2199,9 +2240,9 @@ fn join_edges(faces: &mut [Face], mut cuts: std::collections::HashSet<Key>, size
             }
         }
         cuts.insert(Arc::as_ptr(&joined));
-        if replaced != 2 {
-            // (not walked as a pair on both sides: left as it was — cannot be, on a
-            // closed solid; guards the loop)
+        if replaced != wanted {
+            // (not walked as a pair on both sides: left as it was — cannot be; guards
+            // the loop)
             return;
         }
     }
@@ -2328,32 +2369,109 @@ fn sound(faces: &[Face], size: f64) -> Option<f64> {
     (report.failed_faces == 0 && mesh.is_watertight() && volume > 0.0).then_some(volume)
 }
 
-/// The boolean of two closed solids on their faces themselves; `Err` where that is not
-/// taken on (see the module).
-pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
-    let parts = [a, b];
-    if parts
+/// The side every ring of the solid `k` lies on: sides pass across the solid's own edges; a
+/// set no cut reaches is asked of `probe`, by points of it.
+fn sides(
+    k: usize,
+    all: &mut [Vec<Ring>],
+    probe: &mut dyn FnMut(&[Vec3]) -> Result<Side, Exact>,
+) -> Result<(), Exact> {
+    let flat: Vec<(usize, usize)> = all
         .iter()
-        .flat_map(|p| &p.faces)
-        .any(|f| matches!(f.surface, Surface::Mesh(_)))
-    {
-        return Err(Exact::Unfit("a face of triangles"));
+        .enumerate()
+        .flat_map(|(f, rs)| (0..rs.len()).map(move |r| (f, r)))
+        .collect();
+    let mut group: Vec<usize> = (0..flat.len()).collect();
+    fn find(g: &mut [usize], mut x: usize) -> usize {
+        while g[x] != x {
+            g[x] = g[g[x]];
+            x = g[x];
+        }
+        x
     }
-    // closed by shared edges: every edge walked twice
-    let mut uses: [Uses; 2] = [HashMap::new(), HashMap::new()];
-    for (k, part) in parts.iter().enumerate() {
-        for (fi, f) in part.faces.iter().enumerate() {
-            for ce in f.loops.iter().flat_map(|l| &l.coedges) {
-                uses[k]
-                    .entry(Arc::as_ptr(&ce.edge))
-                    .or_default()
-                    .push((fi, ce.forward));
+    let mut owner: HashMap<Key, usize> = HashMap::new();
+    for (id, (f, r)) in flat.iter().enumerate() {
+        for key in &all[*f][*r].own {
+            match owner.get(key) {
+                Some(&o) => {
+                    let (x, y) = (find(&mut group, o), find(&mut group, id));
+                    group[x.max(y)] = x.min(y);
+                }
+                None => {
+                    owner.insert(*key, id);
+                }
             }
         }
-        if part.faces.is_empty() || uses[k].values().any(|u| u.len() != 2) {
-            return Err(Exact::Unfit("an operand's faces do not share their edges"));
+    }
+    // (a piece on the other solid's boundary has no edge that is not: nothing passes
+    // from it)
+    let mut side: HashMap<usize, Side> = HashMap::new();
+    for (id, (f, r)) in flat.iter().enumerate() {
+        let ring = &all[*f][*r];
+        match ring.inside {
+            Some(Side::OnSame | Side::OnOpposed) => {
+                if !ring.own.is_empty() {
+                    if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
+                        eprintln!("exact: a ring of face {f} of solid {k} on the other's boundary with edges of its own");
+                    }
+                    return Err(Exact::Unfit("a piece on both sides of the other solid"));
+                }
+            }
+            Some(inside) => {
+                let g = find(&mut group, id);
+                if side.insert(g, inside).is_some_and(|s| s != inside) {
+                    if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
+                        eprintln!("exact: pieces of solid {k} joined over edges on both sides (face {f}: {inside:?})");
+                    }
+                    return Err(Exact::Unfit("a piece on both sides of the other solid"));
+                }
+            }
+            None => {}
         }
     }
+    for (id, (f, r)) in flat.iter().enumerate() {
+        if all[*f][*r].inside.is_some() {
+            continue;
+        }
+        let g = find(&mut group, id);
+        let inside = match side.get(&g) {
+            Some(s) => *s,
+            None => {
+                // points all over the piece, not of this ring alone: a whole ring may lie
+                // just where the solids touch
+                let own: Vec<&Ring> = flat
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| find(&mut group, *other) == g)
+                    .map(|(_, (f, r))| &all[*f][*r])
+                    .collect();
+                let step = own.len().div_ceil(8);
+                let samples: Vec<Vec3> = own
+                    .iter()
+                    .step_by(step.max(1))
+                    .flat_map(|ring| ring.samples.iter().copied())
+                    .collect();
+                if samples.is_empty() {
+                    return Err(Exact::Unfit("a face without edges"));
+                }
+                let inside = probe(&samples)?;
+                side.insert(g, inside);
+                inside
+            }
+        };
+        all[*f][*r].inside = Some(inside);
+    }
+    Ok(())
+}
+
+/// The two parts' faces and edges cut where they meet: the cuts, and every edge in pieces
+/// between the vertices put on it.
+fn cut_up<'a>(
+    a: &'a Part,
+    b: &'a Part,
+    uses: [Uses; 2],
+) -> Result<(Work<'a>, HashMap<Key, Vec<Sub>>), Exact> {
+    let parts = [a, b];
     let boxes = [a.bounds(), b.bounds()];
     let (Some((alo, ahi)), Some((blo, bhi))) = (boxes[0], boxes[1]) else {
         return Err(Exact::Unfit("an operand without extent"));
@@ -2364,7 +2482,8 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
     let mut work = Work {
         parts,
         tol: 2e-6 * size,
-        on: 5e-6 * size,
+        // (a curve laid onto a surface lies on it as nearly as it was fitted)
+        on: if b.is_wire() { 2e-5 } else { 5e-6 } * size,
         size,
         uses,
         vertices: Vec::new(),
@@ -2495,6 +2614,37 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
     }
     work.complete_splits()?;
     let subs = work.subs()?;
+    Ok((work, subs))
+}
+
+/// The boolean of two closed solids on their faces themselves; `Err` where that is not
+/// taken on (see the module).
+pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
+    let parts = [a, b];
+    if parts
+        .iter()
+        .flat_map(|p| &p.faces)
+        .any(|f| matches!(f.surface, Surface::Mesh(_)))
+    {
+        return Err(Exact::Unfit("a face of triangles"));
+    }
+    // closed by shared edges: every edge walked twice
+    let mut uses: [Uses; 2] = [HashMap::new(), HashMap::new()];
+    for (k, part) in parts.iter().enumerate() {
+        for (fi, f) in part.faces.iter().enumerate() {
+            for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+                uses[k]
+                    .entry(Arc::as_ptr(&ce.edge))
+                    .or_default()
+                    .push((fi, ce.forward));
+            }
+        }
+        if part.faces.is_empty() || uses[k].values().any(|u| u.len() != 2) {
+            return Err(Exact::Unfit("an operand's faces do not share their edges"));
+        }
+    }
+    let (work, subs) = cut_up(a, b, uses)?;
+    let size = work.size;
     // every face's rings: the cuts inside each face (walked both ways on it), and the faces
     // any cut lies on
     let mut on_face: [HashMap<usize, Vec<usize>>; 2] = [HashMap::new(), HashMap::new()];
@@ -2518,126 +2668,45 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
     // sides pass across the solids' own edges; a set no cut reaches asks the other solid
     let mut meshes: [Option<nurbix_mesh::TriMesh>; 2] = [None, None];
     for k in 0..2 {
-        let flat: Vec<(usize, usize)> = all[k]
-            .iter()
-            .enumerate()
-            .flat_map(|(f, rs)| (0..rs.len()).map(move |r| (f, r)))
-            .collect();
-        let mut group: Vec<usize> = (0..flat.len()).collect();
-        fn find(g: &mut [usize], mut x: usize) -> usize {
-            while g[x] != x {
-                g[x] = g[g[x]];
-                x = g[x];
-            }
-            x
-        }
-        let mut owner: HashMap<Key, usize> = HashMap::new();
-        for (id, (f, r)) in flat.iter().enumerate() {
-            for key in &all[k][*f][*r].own {
-                match owner.get(key) {
-                    Some(&o) => {
-                        let (x, y) = (find(&mut group, o), find(&mut group, id));
-                        group[x.max(y)] = x.min(y);
-                    }
-                    None => {
-                        owner.insert(*key, id);
-                    }
+        let mut probe = |samples: &[Vec3]| -> Result<Side, Exact> {
+            if meshes[1 - k].is_none() {
+                let other = parts[1 - k];
+                let params = TessParams {
+                    refine: false,
+                    ..TessParams::for_part(other)
+                };
+                let (mesh, report) = tessellate_part(other, &params);
+                if report.failed_faces > 0 {
+                    return Err(Exact::Unfit("an operand could not be tessellated"));
                 }
+                meshes[1 - k] = Some(mesh);
             }
-        }
-        // (a piece on the other solid's boundary has no edge that is not: nothing passes
-        // from it)
-        let mut side: HashMap<usize, Side> = HashMap::new();
-        for (id, (f, r)) in flat.iter().enumerate() {
-            let ring = &all[k][*f][*r];
-            match ring.inside {
-                Some(Side::OnSame | Side::OnOpposed) => {
-                    if !ring.own.is_empty() {
-                        if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
-                            eprintln!("exact: a ring of face {f} of solid {k} on the other's boundary with edges of its own");
-                        }
-                        return Err(Exact::Unfit("a piece on both sides of the other solid"));
-                    }
-                }
-                Some(inside) => {
-                    let g = find(&mut group, id);
-                    if side.insert(g, inside).is_some_and(|s| s != inside) {
-                        if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
-                            eprintln!("exact: pieces of solid {k} joined over edges on both sides (face {f}: {inside:?})");
-                        }
-                        return Err(Exact::Unfit("a piece on both sides of the other solid"));
-                    }
-                }
-                None => {}
-            }
-        }
-        for (id, (f, r)) in flat.iter().enumerate() {
-            if all[k][*f][*r].inside.is_some() {
-                continue;
-            }
-            let g = find(&mut group, id);
-            let inside = match side.get(&g) {
-                Some(s) => *s,
-                None => {
-                    // points all over the piece, not of this ring alone: a whole ring may lie
-                    // just where the solids touch
-                    let own: Vec<&Ring> = flat
-                        .iter()
-                        .enumerate()
-                        .filter(|(other, _)| find(&mut group, *other) == g)
-                        .map(|(_, (f, r))| &all[k][*f][*r])
-                        .collect();
-                    let step = own.len().div_ceil(8);
-                    let samples: Vec<Vec3> = own
-                        .iter()
-                        .step_by(step.max(1))
-                        .flat_map(|ring| ring.samples.iter().copied())
-                        .collect();
-                    if samples.is_empty() {
-                        return Err(Exact::Unfit("a face without edges"));
-                    }
-                    if meshes[1 - k].is_none() {
-                        let other = parts[1 - k];
-                        let params = TessParams {
-                            refine: false,
-                            ..TessParams::for_part(other)
-                        };
-                        let (mesh, report) = tessellate_part(other, &params);
-                        if report.failed_faces > 0 {
-                            return Err(Exact::Unfit("an operand could not be tessellated"));
-                        }
-                        meshes[1 - k] = Some(mesh);
-                    }
-                    // the points furthest from the other's surface have the say
-                    let other = meshes[1 - k].as_ref().unwrap();
-                    let mut far: Vec<(f64, Vec3)> = samples
-                        .iter()
-                        .map(|p| {
-                            let near = (0..other.triangles.len()).map(|t| {
-                                let [a, b, c] = other.triangle_vertices(t);
-                                let q = nurbix_mesh::deviation::closest_on_triangle(*p, a, b, c).0;
-                                (*p - q).length()
-                            });
-                            (near.fold(f64::MAX, f64::min), *p)
-                        })
-                        .collect();
-                    far.sort_by(|x, y| y.0.total_cmp(&x.0));
-                    far.truncate(3);
-                    let within = far
-                        .iter()
-                        .filter(|(_, p)| crate::features::inside(other, *p))
-                        .count();
-                    let inside = if 2 * within > far.len() {
-                        Side::In
-                    } else {
-                        Side::Out
-                    };
-                    side.insert(g, inside);
-                    inside
-                }
-            };
-            all[k][*f][*r].inside = Some(inside);
-        }
+            // the points furthest from the other's surface have the say
+            let other = meshes[1 - k].as_ref().unwrap();
+            let mut far: Vec<(f64, Vec3)> = samples
+                .iter()
+                .map(|p| {
+                    let near = (0..other.triangles.len()).map(|t| {
+                        let [a, b, c] = other.triangle_vertices(t);
+                        let q = nurbix_mesh::deviation::closest_on_triangle(*p, a, b, c).0;
+                        (*p - q).length()
+                    });
+                    (near.fold(f64::MAX, f64::min), *p)
+                })
+                .collect();
+            far.sort_by(|x, y| y.0.total_cmp(&x.0));
+            far.truncate(3);
+            let within = far
+                .iter()
+                .filter(|(_, p)| crate::features::inside(other, *p))
+                .count();
+            Ok(if 2 * within > far.len() {
+                Side::In
+            } else {
+                Side::Out
+            })
+        };
+        sides(k, &mut all[k], &mut probe)?;
     }
     // the pieces wanted
     // (where faces of the two lie on one another the first solid's is the one kept: both
@@ -2746,6 +2815,9 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
     if faces.is_empty() {
         // (nothing is left of the first solid only where it lies in the second)
         let slack = 1e-3 * size;
+        let (Some((alo, ahi)), Some((blo, bhi))) = (a.bounds(), b.bounds()) else {
+            return Err(Exact::Unfit("an operand without extent"));
+        };
         let within = alo.x >= blo.x - slack
             && alo.y >= blo.y - slack
             && alo.z >= blo.z - slack
