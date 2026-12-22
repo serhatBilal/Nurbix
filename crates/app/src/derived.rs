@@ -958,7 +958,7 @@ pub fn matched(
 }
 
 /// The operands of one step of a history.
-fn operands(g: &Geometry) -> Vec<&Arc<Operand>> {
+pub fn operands(g: &Geometry) -> Vec<&Arc<Operand>> {
     match g {
         Geometry::Boolean { a, b, .. } => vec![a, b],
         Geometry::Fillet { base, .. }
@@ -970,7 +970,7 @@ fn operands(g: &Geometry) -> Vec<&Arc<Operand>> {
     }
 }
 
-fn operands_mut(g: &mut Geometry) -> Vec<&mut Arc<Operand>> {
+pub fn operands_mut(g: &mut Geometry) -> Vec<&mut Arc<Operand>> {
     match g {
         Geometry::Boolean { a, b, .. } => vec![a, b],
         Geometry::Fillet { base, .. }
@@ -1055,7 +1055,7 @@ fn lain_on(g: &Geometry) -> Vec<u64> {
 
 /// `g` with its steps changed as `f` says, each after those under it; `None` when it changes
 /// none. Steps under a change are the very ones they were, so their solids stay known.
-fn mapped(g: &Geometry, f: &dyn Fn(&Geometry) -> Option<Geometry>) -> Option<Geometry> {
+pub fn mapped(g: &Geometry, f: &dyn Fn(&Geometry) -> Option<Geometry>) -> Option<Geometry> {
     let mut out: Option<Geometry> = None;
     for (k, o) in operands(g).into_iter().enumerate() {
         if let Some(geom) = mapped(&o.geom, f) {

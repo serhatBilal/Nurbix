@@ -2361,4 +2361,7 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("A post for a circuit board, its hole for a screw that cuts its own thread", "Devre kartı için ayak; deliği kendi dişini açan bir vidaya göre"),
     ("A keyhole through a wall, to hang it on a screw: the head goes in, the shank along Y", "Bir duvarda, vidaya asmak için anahtar deliği: baş girer, gövde Y boyunca kayar"),
     ("A groove in a flat face for an O-ring pressed from inside: 25% squeeze, the ring lying at the outer wall", "Düz yüzde, içten basınçla çalışan O-ring için kanal: %25 ezme, halka dış duvara yaslanır"),
+    ("Left out", "Dışarıda bırakıldı"),
+    ("left out", "dışarıda"),
+    ("edges", "kenar"),
 ];

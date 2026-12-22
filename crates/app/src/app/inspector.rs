@@ -218,6 +218,11 @@ impl NurbixApp {
                         open_own |= ui.button(tr("Place, size…")).clicked();
                         ui.end_row();
                     }
+                    crate::model::FaceEdit::LeftOut { .. } => {
+                        ui.label(tr("Operation"));
+                        ui.label(tr("Left out"));
+                        ui.end_row();
+                    }
                     crate::model::FaceEdit::Mirror(_) => {
                         ui.label(tr("Operation"));
                         ui.label(tr("Mirror and join"));
@@ -837,6 +842,9 @@ impl NurbixApp {
                 crate::params::remap(&mut self.settings.bindings, body_id, |i| {
                     (i != last).then_some(i)
                 });
+                for c in &mut self.settings.configurations {
+                    c.suppressed.retain(|x| *x != (body_id, last as usize));
+                }
             }
         }
 
@@ -899,6 +907,19 @@ impl NurbixApp {
                         if let Some(name) = data.hole.as_ref().map(|h| h.name()) {
                             ui.label(name);
                             let d = Arc::make_mut(data);
+                            if let Some(h) = d.hole.as_mut() {
+                                let now = h.diameter;
+                                let drag = crate::units::len(&mut h.diameter)
+                                    .speed(0.05)
+                                    .range(1e-3..=1e6)
+                                    .prefix("Ø ");
+                                let on = (&at[..], "Hole diameter");
+                                let r = bindable(ui, now, drag, on, &bind, &mut binds);
+                                if r.changed() {
+                                    crate::hole::refresh(d);
+                                }
+                                track(&r, &mut geom_changed);
+                            }
                             if let Some(depth) = d.hole.as_mut().and_then(|h| h.depth.as_mut()) {
                                 let now = *depth;
                                 let drag = crate::units::len(depth)

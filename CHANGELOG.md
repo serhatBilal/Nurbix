@@ -128,6 +128,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   in the view before it is made, it follows its face and can be repeated in a pattern. **Edit ▸
   Make a feature…** makes a project one. A standoff, a keyhole and an O-ring groove come along.
   MCP: `feature`.
+- **MCP models keep their history**: what `create`, `extrude`, `revolve`, `roof`, `boolean`,
+  `hole`, `fillet`, `chamfer` and `shell` make are steps that open in the program with their
+  sketches, dimensions and values, instead of fixed shapes. Numbers may be expressions over the
+  project's parameters; `extrude` and `revolve` draw on a face of a body, adding to it or cutting
+  into it; `hole` makes holes to a standard; a `mirror` image follows its body; `steps` lists the
+  history, changes its values and takes steps out.
+- One fillet or chamfer step holds several edges (made through MCP).
+- The diameter of a hole can be changed, and bound to a parameter, in Properties.
 - `nurbix check <project>` tells of a project's rules and fails when one is broken; MCP: `rules`.
 - Undo takes back changes of the part family table, the rules and the drawing as well.
 - MCP: `parameters` (named values, and what they drive), `family` (the table, the member shown,
@@ -135,6 +143,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Sample project: a family of hexagon bolts, M5 to M20.
 
 ### Changed
+- MCP: a blind `hole` ends in the point of the drill below its depth, as holes made in the program
+  do, and `center` is the middle of a `slot`.
 - **Intersection curves** are a body of curves that follows both bodies; they used to join the
   picked curves and stay as they were.
 - STEP files say what is in them: an open surface goes out as a surface, not as a solid.
@@ -149,6 +159,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- A feature that a family member or a configuration leaves out keeps its place in the history. The
+  values of the features after it went by the wrong step before, and what held to their faces lost
+  its hold.
+- Taking a feature out of a body's history, or moving it, no longer loses the faces that later
+  features, dimensions, tolerances and other bodies hold to, nor what families leave out; a body
+  moved before it was combined stays where it is.
 - An assembly read from STEP and saved as a project could not be opened again ("its component has
   no shape for it"). Projects saved so open now.
 - File ▸ New kept the old project's file, parameters and drawing, so that saving wrote the new

@@ -6,6 +6,7 @@ use super::NurbixApp;
 use crate::assembly::Comp;
 use crate::i18n::{tf, tr, tr_lead};
 use crate::model::{feature_tree, leaf_name, AssemblyGroup, Body};
+use crate::steps::How;
 use crate::ui::icons::{self, Icon};
 use eframe::egui::{self, pos2, vec2, Rect, Sense};
 use std::collections::{HashMap, HashSet};
@@ -625,9 +626,13 @@ impl Rows<'_> {
                 depth,
                 fold: None,
                 icon: feature_icon(name),
-                text: &tr_lead(name),
+                text: &match name.strip_suffix(" (left out)") {
+                    Some(step) => format!("{} ({})", tr_lead(step), tr("left out")),
+                    None => tr_lead(name),
+                }
+                .replace(" edges)", &format!(" {})", tr("edges"))),
                 selected: false,
-                faint: k >= active,
+                faint: k >= active || name.ends_with("(left out)"),
                 bad: false,
                 eye: None,
                 signs: &[],
@@ -963,7 +968,7 @@ impl NurbixApp {
             }
             TreeAction::Roll(id, keep) => self.roll_body(id, keep),
             TreeAction::Release(id) => {
-                self.change_history(id, |b, _| match crate::derived::released(&b.geom) {
+                self.change_history(id, |b| match crate::derived::released(&b.geom) {
                     Some(g) => {
                         b.geom = g;
                         true
@@ -1006,49 +1011,32 @@ impl NurbixApp {
                 }
                 self.run_cmd(c);
             }
-            TreeAction::Remove(id, k) => self.change_history(id, |b, bindings| {
-                let Some(g) = crate::model::remove_feature(&b.geom, k) else {
-                    return false;
-                };
-                b.geom = g;
-                let k = k as u32;
-                crate::params::remap(bindings, id, |i| {
-                    (i != k).then_some(if i > k { i - 1 } else { i })
-                });
-                true
-            }),
-            TreeAction::Raise(id, k) => self.change_history(id, |b, bindings| {
-                let Some(g) = crate::model::move_feature_up(&b.geom, k) else {
-                    return false;
-                };
-                b.geom = g;
-                let k = k as u32;
-                crate::params::remap(bindings, id, |i| {
-                    Some(match i {
-                        _ if i == k => k - 1,
-                        _ if i == k - 1 => k,
-                        _ => i,
-                    })
-                });
-                true
-            }),
+            TreeAction::Remove(id, k) => self.change_steps(id, How::Remove(k)),
+            TreeAction::Raise(id, k) => self.change_steps(id, How::Raise(k)),
         }
         self.upload_pending = true;
     }
 
     /// Changes a body's history as one undo step; `f` tells whether it changed anything.
-    fn change_history(
-        &mut self,
-        id: u64,
-        f: impl FnOnce(&mut Body, &mut Vec<crate::doc::Binding>) -> bool,
-    ) {
+    fn change_history(&mut self, id: u64, f: impl FnOnce(&mut Body) -> bool) {
         let (before, params) = (self.bodies.clone(), self.param_state());
         let rev = self.rev();
         let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) else {
             return;
         };
-        if f(b, &mut self.settings.bindings) {
+        if f(b) {
             b.rev = rev;
+            self.selected_face = None;
+            self.selected_edge = None;
+            self.push_undo_with(before, params);
+        }
+    }
+
+    /// A step taken out of a body's history or moved, as one undo step.
+    fn change_steps(&mut self, id: u64, how: How) {
+        let (before, params) = (self.bodies.clone(), self.param_state());
+        let rev = self.rev();
+        if crate::steps::change(&mut self.bodies, &mut self.settings, id, rev, how) {
             self.selected_face = None;
             self.selected_edge = None;
             self.push_undo_with(before, params);

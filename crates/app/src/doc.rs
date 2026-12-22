@@ -727,6 +727,11 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
 /// A direct edit of faces (see `crate::model::FaceEdit`).
 #[derive(Serialize, Deserialize)]
 enum FaceEditDto {
+    /// A step left out for good, or of a body used up in another.
+    LeftOut {
+        step: Box<GeomDto>,
+        for_good: bool,
+    },
     /// A feature of one's own: its name and project, the size and values, the face it stands
     /// on (with a point and the normal of its plane), its place and where its X points.
     Placed {
@@ -933,6 +938,9 @@ enum GeomDto {
         /// The edges that run on smoothly from `edge` are rounded too.
         #[serde(default)]
         chain: bool,
+        /// More edges rounded in the same step.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<EdgeDto>,
     },
     Shell {
         base: Box<OperandDto>,
@@ -2082,6 +2090,15 @@ impl Settings {
         out
     }
 
+    /// Body `to`, made from `from` by more steps, does without the same ones in every member.
+    pub fn carry_left_out(&mut self, from: u64, to: u64) {
+        for c in &mut self.configurations {
+            let mine = c.suppressed.iter().filter(|(b, _)| *b == from);
+            let mine: Vec<(u64, usize)> = mine.map(|(_, k)| (to, *k)).collect();
+            c.suppressed.extend(mine);
+        }
+    }
+
     /// The features the active configuration leaves out of body `id`.
     pub fn suppressed_of(&self, id: u64) -> Vec<usize> {
         self.active
@@ -2246,6 +2263,10 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         normal: p.normal,
                         face: p.face.as_ref().map(face_to),
                     },
+                    E::LeftOut { step, for_good } => FaceEditDto::LeftOut {
+                        step: Box::new(geom_dto(&step.0, live)),
+                        for_good: *for_good,
+                    },
                     E::Placed(p) => FaceEditDto::Placed {
                         feature: p.feature.name.clone(),
                         project: p.feature.text.clone(),
@@ -2317,6 +2338,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             size_end,
             chamfer,
             chain,
+            more,
         } => GeomDto::Fillet {
             base: Box::new(op_to(base, live)),
             edge: edge.index,
@@ -2326,6 +2348,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             size_end: *size_end,
             chamfer: *chamfer,
             chain: *chain,
+            more: more.iter().map(edge_to).collect(),
         },
         Geometry::Boolean { a, b, op } => GeomDto::Boolean {
             a: Box::new(op_to(a, live)),
@@ -2457,6 +2480,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             size_end,
             chamfer,
             chain,
+            more,
         } => Geometry::Fillet {
             base: op_from(*base)?,
             edge: nurbix_brep::EdgeRef {
@@ -2468,6 +2492,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             size_end,
             chamfer,
             chain,
+            more: more.into_iter().map(edge_from).collect(),
         },
         GeomDto::Shell {
             base,
@@ -2604,6 +2629,10 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         normal,
                         face,
                     } => E::Mirror(mirror_from(point, normal, face)),
+                    FaceEditDto::LeftOut { step, for_good } => E::LeftOut {
+                        step: crate::model::Aside(Arc::new(geom_from(*step)?)),
+                        for_good,
+                    },
                     FaceEditDto::Placed {
                         feature,
                         project,
@@ -3386,6 +3415,7 @@ mod tests {
                     size_end: Some(2.5),
                     chamfer: false,
                     chain: false,
+                    more: Vec::new(),
                 },
             ),
             body(
@@ -3551,6 +3581,7 @@ mod tests {
                     size_end: Some(1.5),
                     chamfer: true,
                     chain: true,
+                    more: Vec::new(),
                 },
             ),
             body(
@@ -3634,16 +3665,14 @@ mod tests {
             ..Default::default()
         };
         crate::model::suppress(&mut b, &settings.suppressed_of(1));
-        assert_eq!(crate::model::history(&b.geom).len(), 1);
+        assert_eq!(crate::steps::out_of(&b.geom), [1]);
         let text = save_project(&[b], &settings);
         let (bodies, back) = load_project(&text, 1).unwrap();
         assert_eq!(back, settings);
         // the file keeps the whole history; the configuration in force leaves the shell out
-        assert_eq!(crate::model::history(&bodies[0].geom).len(), 1);
-        assert_eq!(
-            crate::model::history(&crate::model::whole_geometry(&bodies[0])).len(),
-            2
-        );
+        assert_eq!(crate::steps::out_of(&bodies[0].geom), [1]);
+        let whole = crate::model::whole_geometry(&bodies[0]);
+        assert!(crate::steps::out_of(&whole).is_empty());
         assert_eq!(back.effective_parameters()[0], ("w".into(), "10".into()));
         assert_eq!(back.effective_parameters()[1], ("h".into(), "w / 2".into()));
         // a file of an older version reads without configurations
@@ -3697,6 +3726,7 @@ mod tests {
             size_end: Some(1.25),
             chamfer: false,
             chain: true,
+            more: Vec::new(),
         };
         let json = serde_json::to_string(&geom_to(&g)).unwrap();
         let Geometry::Fillet {

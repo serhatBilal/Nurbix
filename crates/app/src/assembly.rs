@@ -381,7 +381,9 @@ fn taken_whole(b: &mut Body, f: &dyn Fn(u64) -> Taken) {
 /// The history of `b` in place of what it had, as far rolled back and with the same steps
 /// left out.
 pub(crate) fn put_whole(b: &mut Body, geom: Geometry) {
-    let (left_out, back) = (b.tail.suppressed(), b.tail.len());
+    let back = b.tail.len();
+    crate::model::roll_to(b, usize::MAX);
+    let left_out = crate::steps::out_of(&b.geom);
     b.geom = geom;
     b.tail = Default::default();
     if !left_out.is_empty() {

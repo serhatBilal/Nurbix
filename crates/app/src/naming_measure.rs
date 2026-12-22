@@ -40,6 +40,7 @@ fn fillet(base: Geometry, edge: EdgeRef, size: f64) -> Geometry {
         size_end: None,
         chamfer: false,
         chain: false,
+        more: Vec::new(),
     }
 }
 

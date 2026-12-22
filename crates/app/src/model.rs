@@ -59,6 +59,9 @@ pub enum Geometry {
         chamfer: bool,
         /// Round the edges that run on smoothly from `edge` too (its tangent chain).
         chain: bool,
+        /// More edges rounded in the same step, all of one size: three that meet at a corner
+        /// of planes then blend in a ball.
+        more: Vec<nurbix_brep::EdgeRef>,
     },
     /// Spherical blend of a convex corner of three planar faces (also rounds its three edges).
     FilletCorner {
@@ -225,6 +228,16 @@ impl FaceRef {
     }
 }
 
+/// A step set aside (see [`FaceEdit::LeftOut`]): one is another only as the very same.
+#[derive(Clone, Debug)]
+pub struct Aside(pub Arc<Geometry>);
+
+impl PartialEq for Aside {
+    fn eq(&self, o: &Aside) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
 /// A direct edit of faces, kept as a step of the body's history (`nurbix_brep::direct`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FaceEdit {
@@ -278,6 +291,9 @@ pub enum FaceEdit {
     Mirror(crate::derived::MirrorPlane),
     /// A feature of one's own placed on a face.
     Placed(Arc<crate::own::Placed>),
+    /// A step a member of the family does without: `step`, made on nothing, in its place in
+    /// the history. `for_good` when no table puts it back.
+    LeftOut { step: Aside, for_good: bool },
 }
 
 impl FaceEdit {
@@ -328,6 +344,7 @@ impl FaceEdit {
             FaceEdit::Sculpt { .. } => "Shape by control points",
             FaceEdit::Mirror(_) => "Mirror and join",
             FaceEdit::Placed(_) => "Own feature",
+            FaceEdit::LeftOut { .. } => "Left out",
         }
     }
 
@@ -393,6 +410,7 @@ impl FaceEdit {
                 return Ok(nurbix_brep::unify(&both));
             }
             FaceEdit::Placed(p) => return p.apply(part, 0),
+            FaceEdit::LeftOut { .. } => return Ok(part.clone()),
         }
         .map_err(|e| e.to_string())
     }
@@ -422,6 +440,9 @@ impl FaceEdit {
                 Some(size) => format!("{} {size}", p.feature.name),
                 None => p.feature.name.clone(),
             },
+            FaceEdit::LeftOut { step, .. } => {
+                format!("{} (left out)", history(&step.0).pop().unwrap_or_default())
+            }
             FaceEdit::Thicken { d } => format!("Thicken {d:.3}"),
             FaceEdit::Extend { d, .. } => format!("Extend surface {d:.3}"),
             FaceEdit::Match { continuity, .. } => format!("Match surface {continuity:?}"),
@@ -638,9 +659,13 @@ impl Geometry {
                 size_end,
                 chamfer,
                 chain,
+                ref more,
             } => {
                 let part = evaluated(base)?.transformed(&base.xf);
-                let out = if chain && size_end.is_none() {
+                let out = if !more.is_empty() {
+                    let edges: Vec<_> = std::iter::once(edge).chain(more.iter().copied()).collect();
+                    round_edges(&part, &edges, size, chamfer)
+                } else if chain && size_end.is_none() {
                     nurbix_brep::fillet_ref_chain(&part, &edge, size, chamfer)
                 } else {
                     nurbix_brep::fillet_ref_var(&part, &edge, size, size_end, chamfer)
@@ -889,6 +914,7 @@ enum Step {
         size_end: Option<f64>,
         chamfer: bool,
         chain: bool,
+        more: Vec<nurbix_brep::EdgeRef>,
     },
     Corner {
         vertex: [f64; 3],
@@ -899,6 +925,8 @@ enum Step {
         open: Vec<PlaneRef>,
     },
     Edit(Box<FaceEdit>),
+    /// A step left out, and whether for good; `Edit` holds none of these.
+    Out(Box<Step>, bool),
     Boolean {
         tool: Arc<Operand>,
         op: nurbix_mesh::csg::BoolOp,
@@ -920,6 +948,7 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
             size_end,
             chamfer,
             chain,
+            more,
         } => {
             let (b, mut steps) = unchain(&base.geom);
             steps.push(Step::Fillet {
@@ -928,6 +957,7 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
                 size_end: *size_end,
                 chamfer: *chamfer,
                 chain: *chain,
+                more: more.clone(),
             });
             (b, steps)
         }
@@ -949,6 +979,15 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
                 thickness: *thickness,
                 open: open.clone(),
             });
+            (b, steps)
+        }
+        Geometry::FaceEdit {
+            base,
+            edit: FaceEdit::LeftOut { step, for_good },
+        } => {
+            let (b, mut steps) = unchain(&base.geom);
+            let own = unchain(&step.0).1.pop();
+            steps.extend(own.map(|s| Step::Out(Box::new(s), *for_good)));
             (b, steps)
         }
         Geometry::FaceEdit { base, edit } => {
@@ -990,6 +1029,7 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 size_end,
                 chamfer,
                 chain,
+                more,
             } => Geometry::Fillet {
                 base: inner,
                 edge: *edge,
@@ -997,6 +1037,7 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 size_end: *size_end,
                 chamfer: *chamfer,
                 chain: *chain,
+                more: more.clone(),
             },
             Step::Corner { vertex, size } => Geometry::FilletCorner {
                 base: inner,
@@ -1008,6 +1049,10 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 thickness: *thickness,
                 open: open.clone(),
             },
+            Step::Out(step, for_good) => {
+                let one = rechain(inner.geom.clone(), std::slice::from_ref(step));
+                crate::steps::left_out(&one, *for_good).unwrap_or(one)
+            }
             Step::Edit(edit) => Geometry::FaceEdit {
                 base: inner,
                 edit: (**edit).clone(),
@@ -1057,95 +1102,34 @@ pub fn move_feature_up(g: &Geometry, k: usize) -> Option<Geometry> {
     Some(rechain(base, &steps))
 }
 
-/// The geometry with history entry `k` (1-based after the base solid, see [`history`]) removed.
-/// Later features stay; their edge / corner references re-resolve against the new shape.
+/// The geometry with history entry `k` (1-based after the base solid, see [`history`]) removed,
+/// as [`crate::steps::change`] does it for a body.
+#[cfg(test)]
 pub fn remove_feature(g: &Geometry, k: usize) -> Option<Geometry> {
-    if k == 0 {
-        return None;
+    crate::steps::without(g, k).map(|w| w.geom)
+}
+
+/// `edges` of `part` rounded (or bevelled) by `size`, those that run on smoothly from them too.
+pub fn round_edges(
+    part: &Part,
+    edges: &[nurbix_brep::EdgeRef],
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, nurbix_brep::FilletError> {
+    if !chamfer {
+        let at: Option<Vec<usize>> = edges.iter().map(|e| e.resolve(part)).collect();
+        let at = at.ok_or(nurbix_brep::FilletError::NoSuchEdge)?;
+        return nurbix_brep::fillet_edges(part, &at, size);
     }
-    let top = history(g).len() - 1;
-    let rebuilt = |inner: &Operand| -> Option<Arc<Operand>> {
-        Some(Arc::new(Operand {
-            geom: remove_feature(&inner.geom, k)?,
-            xf: inner.xf,
-        }))
-    };
-    match g {
-        Geometry::Boolean { a, b, op } => Some(if k == top {
-            a.geom.clone()
-        } else {
-            Geometry::Boolean {
-                a: rebuilt(a)?,
-                b: b.clone(),
-                op: *op,
-            }
-        }),
-        Geometry::Fillet {
-            base,
-            edge,
-            size,
-            size_end,
-            chamfer,
-            chain,
-        } => Some(if k == top {
-            base.geom.clone()
-        } else {
-            Geometry::Fillet {
-                base: rebuilt(base)?,
-                edge: *edge,
-                size: *size,
-                size_end: *size_end,
-                chamfer: *chamfer,
-                chain: *chain,
-            }
-        }),
-        Geometry::FilletCorner { base, vertex, size } => Some(if k == top {
-            base.geom.clone()
-        } else {
-            Geometry::FilletCorner {
-                base: rebuilt(base)?,
-                vertex: *vertex,
-                size: *size,
-            }
-        }),
-        Geometry::Shell {
-            base,
-            thickness,
-            open,
-        } => Some(if k == top {
-            base.geom.clone()
-        } else {
-            Geometry::Shell {
-                base: rebuilt(base)?,
-                thickness: *thickness,
-                open: open.clone(),
-            }
-        }),
-        Geometry::FaceEdit { base, edit } => Some(if k == top {
-            base.geom.clone()
-        } else {
-            Geometry::FaceEdit {
-                base: rebuilt(base)?,
-                edit: edit.clone(),
-            }
-        }),
-        // a pattern goes with its seed; a step under the seed lowers it
-        Geometry::Pattern { base, seed, kind } => {
-            let s = *seed as usize;
-            if k == top {
-                Some(base.geom.clone())
-            } else if k == s {
-                remove_feature(&base.geom, k)
-            } else {
-                Some(Geometry::Pattern {
-                    base: rebuilt(base)?,
-                    seed: if k < s { seed - 1 } else { *seed },
-                    kind: *kind,
-                })
-            }
+    let mut cur = part.clone();
+    for (k, r) in edges.iter().enumerate() {
+        // (gone with the chain of one before it)
+        if k > 0 && r.sig.is_some() && r.resolve(&cur).is_none() {
+            continue;
         }
-        _ => None,
+        cur = nurbix_brep::fillet_ref_chain(&cur, r, size, true)?;
     }
+    Ok(cur)
 }
 
 /// Human-readable construction history of a body, oldest feature first.
@@ -1174,6 +1158,7 @@ pub fn history(g: &Geometry) -> Vec<String> {
             size_end,
             chamfer,
             chain,
+            more,
             ..
         } => {
             let mut h = history(&base.geom);
@@ -1184,10 +1169,10 @@ pub fn history(g: &Geometry) -> Vec<String> {
             h.push(format!(
                 "{} {sizes}{}",
                 if *chamfer { "Chamfer" } else { "Fillet" },
-                if *chain && size_end.is_none() {
-                    " (chain)"
-                } else {
-                    ""
+                match more.len() {
+                    0 if *chain && size_end.is_none() => " (chain)".to_string(),
+                    0 => String::new(),
+                    n => format!(" ({} edges)", n + 1),
                 }
             ));
             h
@@ -2688,22 +2673,15 @@ pub struct Body {
     pub member: Option<crate::assembly::Member>,
 }
 
-/// The features of a body that are rolled back (see [`roll_to`]), oldest first, and those a
-/// configuration leaves out (see [`suppress`]), each with its place in the whole history.
+/// The features of a body that are rolled back (see [`roll_to`]), oldest first.
 #[derive(Clone, Default)]
 pub struct Tail {
     rolled: Vec<Step>,
-    suppressed: Vec<(usize, Step)>,
 }
 
 impl std::fmt::Debug for Tail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Tail({} features, {} suppressed)",
-            self.rolled.len(),
-            self.suppressed.len()
-        )
+        write!(f, "Tail({} features)", self.rolled.len())
     }
 }
 
@@ -2716,60 +2694,45 @@ impl Tail {
     pub fn is_empty(&self) -> bool {
         self.rolled.is_empty()
     }
-
-    /// The places (in the whole history, the base solid 0) of the features left out.
-    pub fn suppressed(&self) -> Vec<usize> {
-        self.suppressed.iter().map(|(k, _)| *k).collect()
-    }
 }
 
-/// The body's whole geometry: what is built now with the features rolled back put on again.
+/// The body's whole geometry: what is built now with the features rolled back put on again,
+/// and those a configuration leaves out put back.
 pub fn whole_geometry(b: &Body) -> Geometry {
-    if b.tail.is_empty() && b.tail.suppressed.is_empty() {
-        return b.geom.clone();
+    let all = unrolled(b);
+    let all = all.as_ref().unwrap_or(&b.geom);
+    crate::steps::leave_out(all, &[]).unwrap_or_else(|| all.clone())
+}
+
+/// The body's geometry with the features rolled back put on again, when there are any.
+fn unrolled(b: &Body) -> Option<Geometry> {
+    if b.tail.is_empty() {
+        return None;
     }
     let (base, mut steps) = unchain(&b.geom);
     steps.extend(b.tail.rolled.iter().cloned());
-    // the features left out, back in their places (oldest first)
-    let mut out = b.tail.suppressed.clone();
-    out.sort_by_key(|(k, _)| *k);
-    for (k, step) in out {
-        let at = k.saturating_sub(1).min(steps.len());
-        steps.insert(at, step);
-    }
-    rechain(base, &steps)
+    Some(rechain(base, &steps))
 }
 
 /// The features a configuration leaves out of the body are gone for good: for a body that goes
-/// where the configuration does not.
+/// where the configuration does not. (They keep their places, by which faces are named.)
 pub fn forget_suppressed(b: &mut Body) {
-    b.tail.suppressed.clear();
+    if let Some(g) = crate::steps::sealed(&b.geom) {
+        b.geom = g;
+    }
 }
 
 /// Leaves the features at the places `skip` of the body's whole history (the base solid, 0,
 /// always stays) out of the body, after putting back those left out before; features rolled
 /// back come forward. Returns whether anything changed.
 pub fn suppress(b: &mut Body, skip: &[usize]) -> bool {
-    let mut want: Vec<usize> = skip.iter().copied().filter(|k| *k > 0).collect();
-    want.sort_unstable();
-    want.dedup();
-    if b.tail.rolled.is_empty() && b.tail.suppressed() == want {
+    let all = unrolled(b);
+    let now = crate::steps::leave_out(all.as_ref().unwrap_or(&b.geom), skip).or(all);
+    let Some(now) = now else {
         return false;
-    }
-    let (base, steps) = unchain(&whole_geometry(b));
-    let (mut kept, mut out) = (Vec::new(), Vec::new());
-    for (k, step) in steps.into_iter().enumerate() {
-        if want.contains(&(k + 1)) {
-            out.push((k + 1, step));
-        } else {
-            kept.push(step);
-        }
-    }
-    b.geom = rechain(base, &kept);
-    b.tail = Tail {
-        rolled: Vec::new(),
-        suppressed: out,
     };
+    b.geom = now;
+    b.tail = Tail::default();
     true
 }
 
@@ -2777,13 +2740,8 @@ pub fn suppress(b: &mut Body, skip: &[usize]) -> bool {
 /// are in force (the rest are rolled back).
 pub fn feature_tree(b: &Body) -> (Vec<String>, usize) {
     let active = history(&b.geom).len();
-    // (the features a configuration leaves out are not in the tree)
-    if b.tail.rolled.is_empty() {
-        return (history(&b.geom), active);
-    }
-    let (base, mut steps) = unchain(&b.geom);
-    steps.extend(b.tail.rolled.iter().cloned());
-    (history(&rechain(base, &steps)), active)
+    let all = unrolled(b);
+    (history(all.as_ref().unwrap_or(&b.geom)), active)
 }
 
 /// Roll the body back or forward so that its first `keep` history entries are in force (the
@@ -3090,11 +3048,15 @@ pub fn explain_failure(geom: &Geometry) -> String {
             size_end,
             chamfer,
             chain,
+            more,
         } => match evaluated(base) {
             None => format!("previous feature failed: {}", explain_failure(&base.geom)),
             Some(part) => {
                 let part = part.transformed(&base.xf);
-                let outcome = if *chain && size_end.is_none() {
+                let outcome = if !more.is_empty() {
+                    let edges: Vec<_> = std::iter::once(edge).chain(more).copied().collect();
+                    round_edges(&part, &edges, *size, *chamfer)
+                } else if *chain && size_end.is_none() {
                     nurbix_brep::fillet_ref_chain(&part, edge, *size, *chamfer)
                 } else {
                     nurbix_brep::fillet_ref_var(&part, edge, *size, *size_end, *chamfer)
@@ -6720,6 +6682,7 @@ mod tests {
                 size_end: None,
                 chamfer: false,
                 chain: false,
+                more: Vec::new(),
             })
             .volume
         };
@@ -6740,6 +6703,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         });
         assert_eq!(bad.mesh.triangles.len(), 0);
     }
@@ -6778,6 +6742,7 @@ mod tests {
                 size_end: None,
                 chamfer: false,
                 chain: false,
+                more: Vec::new(),
             })
             .volume
         };
@@ -6844,6 +6809,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         let v1 = build(&g).volume;
         {
@@ -6961,6 +6927,7 @@ mod tests {
             size_end: end,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         let (uniform, ramp) = (build(&g(None)), build(&g(Some(3.0))));
         assert!(ramp.error.is_none(), "{:?}", ramp.error);
@@ -6997,6 +6964,7 @@ mod tests {
                 size_end: None,
                 chamfer: false,
                 chain: false,
+                more: Vec::new(),
             };
         }
         let part = geom.part().unwrap();
@@ -7019,6 +6987,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain,
+            more: Vec::new(),
         };
         let (one, all) = (build(&rounded(false)), build(&rounded(true)));
         assert!(all.error.is_none(), "{:?}", all.error);
@@ -7071,6 +7040,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         let swapped = move_feature_up(&rounded, 2).unwrap();
         assert_eq!(history(&swapped), ["Box", "Fillet 1.000", "Cut Cylinder"]);
@@ -7121,6 +7091,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         assert_eq!(history(&rounded).len(), 3);
         // drop the middle feature (the bore): the fillet stays
@@ -7151,6 +7122,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         let built = build(&bad);
         assert!(built.mesh.triangles.is_empty());
@@ -7167,6 +7139,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         assert!(build(&chained)
             .error
@@ -7208,6 +7181,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         let mut b = body(1, rounded, [0.0; 3]);
         let whole = build(&b.geom).volume;
@@ -7299,6 +7273,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         let shelled = |sy: f64| Geometry::Shell {
             base: op(block(sy)),
@@ -7370,6 +7345,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         };
         let shelled = Geometry::Shell {
             base: op(filleted),
@@ -7381,19 +7357,32 @@ mod tests {
         assert_eq!(all.len(), 3);
         // the fillet left out: the shell sits on the box
         assert!(suppress(&mut b, &[1]));
-        assert_eq!(history(&b.geom), [all[0].clone(), all[2].clone()]);
+        let out = |s: &String| format!("{s} (left out)");
+        let volume = |b: &Body| build(&b.geom).volume;
+        let shell = |sx: f64, sy: f64, sz: f64| sx * sy * sz - (sx - 2.0) * (sy - 2.0) * (sz - 2.0);
+        assert!((volume(&b) - shell(10.0, 8.0, 6.0)).abs() < 1e-6);
+        assert_eq!(
+            history(&b.geom),
+            [all[0].clone(), out(&all[1]), all[2].clone()]
+        );
         assert_eq!(history(&whole_geometry(&b)), all);
-        assert_eq!(b.tail.suppressed(), [1]);
-        // the tree shows what is built; the base can not be left out
-        assert_eq!(feature_tree(&b).0.len(), 2);
+        assert_eq!(crate::steps::out_of(&b.geom), [1]);
+        // the tree says which are out; the base can not be left out
+        assert_eq!(feature_tree(&b).0.len(), 3);
         assert!(!suppress(&mut b, &[1, 0]));
         // another configuration: the shell out, the fillet back
         assert!(suppress(&mut b, &[2]));
-        assert_eq!(history(&b.geom), [all[0].clone(), all[1].clone()]);
+        assert_eq!(
+            history(&b.geom),
+            [all[0].clone(), all[1].clone(), out(&all[2])]
+        );
+        // rolled back and forward it is still out
+        assert!(roll_to(&mut b, 1) && roll_to(&mut b, 3));
+        assert_eq!(crate::steps::out_of(&b.geom), [2]);
         // none: everything back as it was
         assert!(suppress(&mut b, &[]));
         assert_eq!(history(&b.geom), all);
-        assert!(b.tail.suppressed().is_empty());
+        assert!(crate::steps::out_of(&b.geom).is_empty());
     }
 
     #[test]
@@ -7423,6 +7412,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         });
         assert_eq!(h, ["Box", "Cut Cylinder", "Fillet 0.500"]);
     }

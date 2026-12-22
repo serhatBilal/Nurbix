@@ -582,6 +582,7 @@ impl NurbixApp {
             size_end,
             chamfer,
             chain,
+            more: Vec::new(),
         };
         let label = tr(if chamfer { "Chamfer" } else { "Fillet" });
         // worked out once up front so a failure can be told instead of emptying the body
@@ -900,6 +901,7 @@ impl NurbixApp {
         );
         crate::params::carry(&mut self.settings.bindings, a, id, &[]);
         crate::params::carry(&mut self.settings.bindings, b, id, &under_b);
+        self.settings.carry_left_out(a, id);
         for x in &mut self.bodies {
             if x.id == a || x.id == b {
                 x.visible = false;

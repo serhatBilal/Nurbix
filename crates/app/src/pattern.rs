@@ -480,6 +480,16 @@ fn copies_of(
 pub fn build(base: &Arc<Operand>, seed: u32, kind: &PatternKind) -> Option<Part> {
     let first = crate::model::evaluated(base)?;
     let mut part = (*first).clone();
+    // (nothing to copy of a step left out)
+    let out = crate::params::node_at(&base.geom, &[seed]).is_some_and(|g| {
+        let Geometry::FaceEdit { edit, .. } = g else {
+            return false;
+        };
+        matches!(edit, crate::model::FaceEdit::LeftOut { .. })
+    });
+    if out {
+        return Some(part);
+    }
     // a feature of one's own is copied with all its solids
     let placed = placed_seed(&base.geom, seed);
     let mut all = Vec::new();

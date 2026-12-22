@@ -105,9 +105,13 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
             "End size" => size_end.as_mut(),
             _ => None,
         },
-        // a hole's depth: its sketch is made again from it (`drive`)
-        Geometry::Sketch { data, .. } if field == "Hole depth" => {
-            Arc::make_mut(data).hole.as_mut()?.depth.as_mut()
+        // a hole's values: its sketch is made again from it (`drive`)
+        Geometry::Sketch { data, .. } if ["Hole depth", "Hole diameter"].contains(&field) => {
+            let hole = Arc::make_mut(data).hole.as_mut()?;
+            match field {
+                "Hole depth" => hole.depth.as_mut(),
+                _ => Some(&mut hole.diameter),
+            }
         }
         Geometry::Sketch { op, .. } => match (op, field) {
             (O::Extrude { depth }, "Depth")
@@ -251,6 +255,7 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Angle (°)",
         "Corner radius",
         "End size",
+        "Hole diameter",
         "Hole depth",
         "Depth",
         "Pitch",
@@ -371,7 +376,6 @@ pub fn round_places(g: &Geometry) -> Vec<(Vec<u32>, &'static str)> {
     out
 }
 
-/// The places of every sketch in `g`, wherever it is.
 /// Takes the expressions off the dimensions of the sketches in `g`, which keep the values they
 /// have; whether there were any.
 pub fn free_sketches(g: &mut Geometry) -> bool {
@@ -391,7 +395,8 @@ pub fn free_sketches(g: &mut Geometry) -> bool {
     any
 }
 
-fn sketch_places(g: &Geometry) -> Vec<Vec<u32>> {
+/// The places of every sketch in `g`, wherever it is.
+pub fn sketch_places(g: &Geometry) -> Vec<Vec<u32>> {
     fn walk(g: &Geometry, prefix: &[u32], out: &mut Vec<Vec<u32>>) {
         let mut node = g;
         let mut k = line_len(g) as u32 - 1;
@@ -658,6 +663,7 @@ mod tests {
             size_end: None,
             chamfer: false,
             chain: false,
+            more: Vec::new(),
         }
     }
 

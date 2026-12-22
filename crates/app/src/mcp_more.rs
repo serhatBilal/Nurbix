@@ -3,10 +3,9 @@
 //! a thin layer over what the program itself uses. Split from `mcp.rs`, whose `Session` they
 //! extend.
 
-use crate::mcp::{arr3, plane_xform, profile, round, string, text, vec3, Session};
+use crate::mcp::{arr3, round, string, text, vec3, Session};
 use crate::model::Geometry;
 use nurbix_brep::Xform;
-use nurbix_nurbs::Vec3;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -395,27 +394,17 @@ impl Session {
 
     /// `roof`: a hipped roof over a profile (as the sketch's roof operation makes it).
     pub(crate) fn roof(&mut self, args: &Value) -> Result<Value, String> {
-        let p = profile(args.get("profile").ok_or("'profile' is needed")?)?;
+        let sk = self.sketched(args.get("profile").ok_or("'profile' is needed")?)?;
         let angle = args.get("angle").and_then(Value::as_f64).unwrap_or(30.0);
         if !(angle > 0.0 && angle < 90.0) {
             return Err("the angle is between 0 and 90 degrees".into());
         }
-        let outer = p.outer.polyline_points();
-        let holes: Vec<Vec<[f64; 2]>> = p.holes.iter().map(|h| h.polyline_points()).collect();
-        let mesh = nurbix_mesh::skeleton::roof(&outer, &holes, angle)
-            .ok_or("no roof fits this profile")?;
-        let size = mesh
-            .bounds()
-            .map_or(1.0, |(lo, hi)| (hi - lo).length())
-            .max(1e-9);
-        let (part, _) =
-            nurbix_brep::mesh_to_brep(&mesh.vertices, &mesh.triangles, "roof", 1e-7 * size);
-        let plane = args.get("plane").and_then(Value::as_str).unwrap_or("xy");
-        let at = vec3(args.get("at"), "at")?.unwrap_or(Vec3::ZERO);
-        let part = part.transformed(&plane_xform(plane, at)?);
-        let want = args.get("name").and_then(Value::as_str).unwrap_or("roof");
-        let name = self.push(want, Geometry::Brep(Arc::new(part)), Xform::IDENTITY, None);
-        self.refresh();
-        Ok(text(self.summary(&name)))
+        self.on_plane(
+            args,
+            "roof",
+            sk,
+            crate::sketch::SketchOp::Roof { angle },
+            Vec::new(),
+        )
     }
 }
