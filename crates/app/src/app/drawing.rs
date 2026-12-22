@@ -1,15 +1,14 @@
-//! File ▸ Export drawing: first-angle technical drawing of the visible bodies (SVG, DXF or PDF),
-//! dimensioned from their exact faces, with datums and geometric tolerances for a single part.
-//! The tolerance values are the project's (saved with it), set in the Drawing window.
+//! File ▸ Export drawing: technical drawing of the bodies on any number of sheets (SVG, DXF or
+//! PDF), dimensioned from their exact faces, with datums and geometric tolerances for a single
+//! part. The sheets are the project's (saved with it), set in the Drawing window.
 
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
 use crate::model::{refresh_cache, BuiltCache};
 use eframe::egui;
 use nurbix_mesh::drawing::{
-    add_broken, add_views, layout_annotated, standard_views, to_dxf, to_pdf, to_svg, Annotations,
-    Body, Broken, Detail, DimStyle, Edit, Kind, Removal, Section, Setup, Sheet, Symbol, SymbolKind,
-    Tolerances, View, ViewSpec, WeldKind,
+    compose, layout_annotated, to_dxf, to_pdf_pages, to_svg, Annotations, Body, DimStyle, Drawing,
+    Edit, Kind, Removal, Setup, Sheet, Side, Symbol, SymbolKind, Tolerances, View, WeldKind,
 };
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -40,27 +39,55 @@ impl DrawingFormat {
     }
 }
 
-/// The drawing file (`format`) of the visible bodies made with `setup` (tolerance values,
-/// section and detail views); `None` when nothing is shown. `cache` must be up to date.
-pub(crate) fn drawing_file_of(
+/// The files (`format`) of the drawing's sheets, or of the one `only`: a PDF holds them all, an
+/// SVG or a DXF one each. Sheets with nothing on them are left out; no file when that leaves
+/// none. `cache` must be up to date.
+pub(crate) fn drawing_files_of(
     bodies: &[crate::model::Body],
     cache: &BuiltCache,
-    setup: &Setup,
+    drawing: &Drawing,
+    only: Option<usize>,
     title: &str,
     format: DrawingFormat,
-) -> Option<Vec<u8>> {
-    let (views, ann) = drawing_views_of(bodies, cache, setup)?;
-    let sheet = sheet_of(&views, &ann, setup, title);
-    Some(match format {
-        DrawingFormat::Svg => to_svg(&sheet).into_bytes(),
-        DrawingFormat::Dxf => to_dxf(&sheet).into_bytes(),
-        DrawingFormat::Pdf => to_pdf(&sheet, title),
-    })
+) -> Vec<Vec<u8>> {
+    let sheets: Vec<Sheet> = (0..drawing.sheets.len())
+        .filter(|k| only.is_none_or(|o| o == *k))
+        .filter_map(|k| {
+            let (views, ann) = drawing_views_of(bodies, cache, drawing, k)?;
+            Some(sheet_of(&views, &ann, drawing, k, title))
+        })
+        .collect();
+    if sheets.is_empty() {
+        return Vec::new();
+    }
+    match format {
+        DrawingFormat::Svg => sheets.iter().map(|s| to_svg(s).into_bytes()).collect(),
+        DrawingFormat::Dxf => sheets.iter().map(|s| to_dxf(s).into_bytes()).collect(),
+        DrawingFormat::Pdf => vec![to_pdf_pages(&sheets, title)],
+    }
 }
 
-/// The sheet of `views` with what was changed by hand: the title block's fields, the views
+/// The file of the `n`-th sheet beside the first one's: `plate.svg`, `plate-2.svg`.
+pub(crate) fn sheet_path(first: &std::path::Path, n: usize) -> std::path::PathBuf {
+    let part = |p: Option<&std::ffi::OsStr>| {
+        p.map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (stem, ext) = (part(first.file_stem()), part(first.extension()));
+    first.with_file_name(format!("{stem}-{n}.{ext}"))
+}
+
+/// The sheet `k` of `views` with what was changed by hand: the title block's fields, the views
 /// moved, the dimensions and callouts hidden or moved.
-pub(crate) fn sheet_of(views: &[View], ann: &Annotations, setup: &Setup, title: &str) -> Sheet {
+pub(crate) fn sheet_of(
+    views: &[View],
+    ann: &Annotations,
+    drawing: &Drawing,
+    k: usize,
+    title: &str,
+) -> Sheet {
+    let setup = &drawing.sheets[k];
+    let many = drawing.sheets.len();
     let ann = Annotations {
         tolerances: setup.tolerances.clone(),
         title: setup.title.clone(),
@@ -68,35 +95,45 @@ pub(crate) fn sheet_of(views: &[View], ann: &Annotations, setup: &Setup, title: 
         edits: setup.edits.clone(),
         dim_style: setup.dim_style,
         symbols: setup.symbols.clone(),
+        format: setup.format,
+        page: (many > 1).then_some([k + 1, many]),
         ..ann.clone()
     };
     layout_annotated(views, &ann, title)
 }
 
-/// The views of the visible bodies (the standard ones, the section and the detail asked for)
-/// with what they are annotated with; `None` when nothing is shown. This is the slow part of
-/// a drawing: lines are sorted into visible and hidden.
+/// Whether the sheet `setup` draws the body `b`: one it names, else any visible.
+pub(crate) fn draws(setup: &Setup, b: &crate::model::Body) -> bool {
+    match &setup.bodies {
+        Some(ids) => ids.contains(&b.id),
+        None => b.visible,
+    }
+}
+
+/// The views of the drawing's sheet `k` with what they are annotated with; `None` when no body
+/// is on it. This is the slow part of a drawing: lines are sorted into visible and hidden.
 pub(crate) fn drawing_views_of(
     bodies: &[crate::model::Body],
     cache: &BuiltCache,
-    setup: &Setup,
+    drawing: &Drawing,
+    k: usize,
 ) -> Option<(Vec<View>, Annotations)> {
+    let setup = drawing.sheets.get(k)?;
     let mut meshes: Vec<(TriMesh, Vec<Vec<Vec3>>)> = Vec::new();
     // the exact boundary of each, where it has one (in world coordinates)
     let mut parts: Vec<Option<nurbix_brep::topo::Part>> = Vec::new();
     // the body each mesh is of
     let mut mesh_of: Vec<usize> = Vec::new();
-    let mut ann = Annotations::default();
-    for (bi, b) in bodies.iter().enumerate().filter(|(_, b)| b.visible) {
+    let (mut features, mut holes) = (Vec::new(), Vec::new());
+    for (bi, b) in bodies.iter().enumerate().filter(|(_, b)| draws(setup, b)) {
         let Some(built) = cache.get(b.id) else {
             continue;
         };
         let wx = b.world_xform();
         if let Some(part) = &built.part {
-            ann.features
-                .extend(nurbix_brep::drawing_features(part, &built.mesh, &wx));
+            features.extend(nurbix_brep::drawing_features(part, &built.mesh, &wx));
         }
-        ann.holes.extend(crate::hole::notes(&b.geom, &wx));
+        holes.extend(crate::hole::notes(&b.geom, &wx));
         let mesh = TriMesh {
             vertices: built.mesh.vertices.iter().map(|v| wx.point(*v)).collect(),
             normals: Vec::new(),
@@ -118,8 +155,8 @@ pub(crate) fn drawing_views_of(
         .iter()
         .map(|(m, e)| Body { mesh: m, edges: e })
         .collect();
-    // the standard views exactly: the boundaries' edges and outlines; bodies with none by
-    // their triangles
+    // the views that cut nothing exactly: the boundaries' edges and outlines; bodies with
+    // none by their triangles
     let hlr_bodies: Vec<nurbix_brep::hlr::HlrBody> = meshes
         .iter()
         .zip(&parts)
@@ -129,44 +166,16 @@ pub(crate) fn drawing_views_of(
         })
         .collect();
     let scene = nurbix_brep::hlr::prepare(&hlr_bodies);
-    let mut views: Vec<_> = standard_views()
-        .iter()
-        .map(|s| nurbix_brep::hlr::view(&scene, s))
-        .collect();
-    add_views(
-        &views_of,
-        &mut views,
-        &mut ann,
-        setup.section.as_ref(),
-        setup.detail.as_ref(),
-    );
-    // an auxiliary view, exact, looking square onto an inclined face
-    if let Some(d) = setup.auxiliary {
-        let dir = Vec3::new(d[0], d[1], d[2]);
-        if dir.length() > 1e-9 {
-            let dir = dir * (1.0 / dir.length());
-            let up = if dir.z.abs() > 0.99 {
-                Vec3::new(0.0, 1.0, 0.0)
-            } else {
-                Vec3::new(0.0, 0.0, 1.0)
-            };
-            let spec = ViewSpec {
-                name: "Auxiliary C",
-                dir,
-                up,
-            };
-            views.push(nurbix_brep::hlr::view(&scene, &spec));
-        }
-    }
-    if let Some(b) = &setup.broken {
-        add_broken(&mut views, b);
-    }
+    let (views, mut ann) = compose(&views_of, &drawing.sheets, k, &|spec| {
+        nurbix_brep::hlr::view(&scene, spec)
+    });
     // one part gets its features dimensioned and toleranced; several, as an assembly
     // drawing, only their overall sizes
     ann.gdt = meshes.len() == 1;
-    if !ann.gdt {
-        ann.features.clear();
-        ann.holes.clear();
+    if ann.gdt {
+        (ann.features, ann.holes) = (features, holes);
+    } else if setup.view(Side::Isometric.name()).is_some() {
+        // (the list belongs beside the view its balloons stand in)
         ann.parts = parts_list(bodies, cache, &meshes, &mesh_of);
     }
     Some((views, ann))
@@ -179,9 +188,11 @@ pub(crate) struct Preview {
     /// What the views were made of: the visible bodies as they stood, the section and detail.
     made_of: String,
     views: Option<(Vec<View>, Annotations)>,
-    /// The setup the sheet was laid out with.
-    laid: Option<Setup>,
+    /// The sheet as it was laid out, and which of how many it is.
+    laid: Option<(Setup, usize, usize)>,
     sheet: Sheet,
+    /// The sheet open in the window.
+    pub(super) at: usize,
     /// The item picked: its view and key.
     picked: Option<(String, String)>,
     /// What is being dragged: a view (its name and offset at the start) or an item (its
@@ -236,7 +247,7 @@ fn parts_list(
         let built = cache.get(b.id)?;
         Some(built.measures().volume * b.xf.s.powi(3) * b.density)
     });
-    let iso = standard_views()[3];
+    let iso = Side::Isometric.spec();
     let dir = iso.dir * (1.0 / iso.dir.length());
     let right = dir.cross(iso.up);
     let right = right * (1.0 / right.length());
@@ -557,19 +568,15 @@ impl Preview {
 }
 
 impl NurbixApp {
-    /// The drawing file (`format`) of the visible bodies; `None` when nothing is shown.
-    pub(super) fn drawing_file(&mut self, title: &str, format: DrawingFormat) -> Option<Vec<u8>> {
+    /// The files (`format`) of the drawing's sheets; none when nothing is shown.
+    pub(super) fn drawing_files(&mut self, title: &str, format: DrawingFormat) -> Vec<Vec<u8>> {
         refresh_cache(&self.bodies, &mut self.cache);
-        drawing_file_of(
-            &self.bodies,
-            &self.cache,
-            &self.settings.drawing,
-            title,
-            format,
-        )
+        let drawing = &self.settings.drawing;
+        drawing_files_of(&self.bodies, &self.cache, drawing, None, title, format)
     }
 
-    /// The Drawing window: the tolerance values written on the drawing, then the file.
+    /// The Drawing window: the sheets, the views of the open one and what is written on it, then
+    /// the file.
     pub(super) fn drawing_ui(&mut self, ctx: &egui::Context) {
         if !self.drawing_open {
             return;
@@ -579,6 +586,13 @@ impl NurbixApp {
         let before = self.settings.drawing.clone();
         self.refresh_preview();
         let mut preview = std::mem::take(&mut self.drawing_preview);
+        let chosen = self.picked_bodies();
+        let drawn: Vec<(u64, String)> =
+            self.bodies.iter().map(|b| (b.id, b.name.clone())).collect();
+        let camera = {
+            let (f, _, u) = self.camera.basis();
+            ([f.x, f.y, f.z], [u.x, u.y, u.z])
+        };
         // the direction looking square onto the selected planar face, for an auxiliary view
         let face_dir = self.selected_face.and_then(|(id, f)| {
             let b = self.bodies.iter().find(|b| b.id == id)?;
@@ -587,21 +601,30 @@ impl NurbixApp {
                 _ => None,
             }
         });
-        let Setup {
-            tolerances: t,
-            section,
-            detail,
-            title,
-            offsets,
-            edits,
-            auxiliary,
-            broken,
-            dim_style,
-            symbols,
-        } = &mut self.settings.drawing;
+        let look = super::sheets::Look { face_dir, camera };
+        let overfull = preview.sheet.overfull;
+        let drawing = &mut self.settings.drawing;
         crate::ui::task_window(tr("Drawing"))
             .open(&mut open)
             .show(ctx, |ui| {
+                super::sheets::sheet_tabs(ui, drawing, &mut preview.at);
+                super::sheets::format_ui(ui, drawing, preview.at, &chosen, &drawn, overfull);
+                super::sheets::views_ui(ui, drawing, preview.at, &look);
+                let views: Vec<String> = drawing.sheets[preview.at]
+                    .views
+                    .iter()
+                    .map(|v| v.name())
+                    .collect();
+                let Setup {
+                    tolerances: t,
+                    title,
+                    offsets,
+                    edits,
+                    dim_style,
+                    symbols,
+                    ..
+                } = &mut drawing.sheets[preview.at];
+                ui.separator();
                 ui.label(tr(
                     "Tolerances written on the drawing of a single part (mm):",
                 ));
@@ -646,173 +669,6 @@ impl NurbixApp {
                         ui.end_row();
                     });
                 ui.separator();
-                // a section: the model cut along a line of the front view
-                let mut on = section.is_some();
-                ui.checkbox(&mut on, tr("Section view A-A"))
-                    .on_hover_text(tr(
-                        "the model cut by a plane square to the front view, the cut faces hatched",
-                    ));
-                if on != section.is_some() {
-                    *section = on.then_some(Section {
-                        horizontal: false,
-                        at: None,
-                        flip: false,
-                        step: None,
-                        bend: None,
-                    });
-                }
-                if let Some(s) = section {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.radio_value(&mut s.horizontal, false, tr("vertical cut"));
-                        ui.radio_value(&mut s.horizontal, true, tr("horizontal cut"));
-                        ui.checkbox(&mut s.flip, tr("other side"));
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        let mut middle = s.at.is_none();
-                        ui.checkbox(&mut middle, tr("through the middle"));
-                        if middle {
-                            s.at = None;
-                        } else {
-                            let at = s.at.get_or_insert(0.0);
-                            ui.label(if s.horizontal { "Z" } else { "X" });
-                            ui.add(egui::DragValue::new(at).speed(0.5).max_decimals(3));
-                        }
-                    });
-                    // a stepped (offset) cut: the plane moves at a point along the line
-                    let mut stepped = s.step.is_some();
-                    ui.checkbox(&mut stepped, tr("stepped"))
-                        .on_hover_text(tr(
-                            "the cutting plane steps across at a point along the line, to pass through features not in one plane",
-                        ));
-                    if stepped != s.step.is_some() {
-                        s.step = stepped.then(|| [0.0, s.at.unwrap_or(0.0)]);
-                    }
-                    // an aligned cut: the line bends at a point, the arm past it turned back
-                    let mut bent = s.bend.is_some();
-                    ui.add_enabled_ui(s.step.is_none(), |ui| {
-                        ui.checkbox(&mut bent, tr("aligned"))
-                            .on_hover_text(tr(
-                                "the cutting line bends at a point (through a hub, say) and the arm past it is turned into the plane of the first",
-                            ));
-                    });
-                    if bent != s.bend.is_some() {
-                        s.bend = bent.then_some([0.0, 30.0]);
-                    }
-                    if let (Some(bd), None) = (s.bend.as_mut(), s.step) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(tr("bends at"));
-                            ui.label(if s.horizontal { "X" } else { "Z" });
-                            ui.add(egui::DragValue::new(&mut bd[0]).speed(0.5).max_decimals(3));
-                            ui.label(tr("by"));
-                            ui.add(egui::DragValue::new(&mut bd[1]).speed(0.5).range(-80.0..=80.0).suffix("°"));
-                        });
-                    }
-                    if let Some(st) = s.step.as_mut() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(tr("steps at"));
-                            ui.label(if s.horizontal { "X" } else { "Z" });
-                            ui.add(egui::DragValue::new(&mut st[0]).speed(0.5).max_decimals(3));
-                            ui.label(tr("then at"));
-                            ui.label(if s.horizontal { "Z" } else { "X" });
-                            ui.add(egui::DragValue::new(&mut st[1]).speed(0.5).max_decimals(3));
-                        });
-                    }
-                }
-                // a detail: a round piece of a view, larger
-                let mut on = detail.is_some();
-                ui.checkbox(&mut on, tr("Detail view B"))
-                    .on_hover_text(tr("a round piece of a view drawn larger"));
-                if on != detail.is_some() {
-                    *detail = on.then(Detail::default);
-                }
-                if let Some(d) = detail {
-                    egui::Grid::new("drawing_detail")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            ui.label(tr("Of the view"));
-                            ui.horizontal(|ui| {
-                                for (k, name) in ["Front", "Top", "Left"].iter().enumerate() {
-                                    ui.radio_value(&mut d.view, k, tr(name));
-                                }
-                            });
-                            ui.end_row();
-                            ui.label(tr("Centre (% of width, height)"));
-                            ui.horizontal(|ui| {
-                                for c in &mut d.centre {
-                                    let mut pct = *c * 100.0;
-                                    ui.add(
-                                        egui::DragValue::new(&mut pct)
-                                            .speed(0.5)
-                                            .range(0.0..=100.0)
-                                            .max_decimals(1),
-                                    );
-                                    *c = pct / 100.0;
-                                }
-                            });
-                            ui.end_row();
-                            ui.label(tr("Radius (% of the view)"));
-                            let mut pct = d.radius * 100.0;
-                            ui.add(
-                                egui::DragValue::new(&mut pct)
-                                    .speed(0.25)
-                                    .range(2.0..=60.0)
-                                    .max_decimals(1),
-                            );
-                            d.radius = pct / 100.0;
-                            ui.end_row();
-                            ui.label(tr("Times larger"));
-                            ui.horizontal(|ui| {
-                                for f in [2.0, 4.0, 5.0, 10.0] {
-                                    ui.radio_value(&mut d.factor, f, format!("{f}×"));
-                                }
-                            });
-                            ui.end_row();
-                        });
-                }
-                // an auxiliary view, square onto an inclined face
-                let mut on = auxiliary.is_some();
-                ui.checkbox(&mut on, tr("Auxiliary view C"))
-                    .on_hover_text(tr("a view looking square onto an inclined face, its true shape"));
-                if on != auxiliary.is_some() {
-                    *auxiliary = on.then(|| face_dir.unwrap_or([0.0, std::f64::consts::FRAC_1_SQRT_2, -std::f64::consts::FRAC_1_SQRT_2]));
-                }
-                if let Some(d) = auxiliary {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(tr("Looking along"));
-                        for v in d.iter_mut() {
-                            ui.add(egui::DragValue::new(v).speed(0.01).range(-1.0..=1.0).max_decimals(4));
-                        }
-                    });
-                    if ui
-                        .add_enabled(face_dir.is_some(), egui::Button::new(tr("Square to the selected face")))
-                        .on_disabled_hover_text(tr("View > Select faces, then click a planar face"))
-                        .clicked()
-                    {
-                        if let Some(f) = face_dir {
-                            *d = f;
-                        }
-                    }
-                }
-                // a broken view: a long part drawn shorter
-                let mut on = broken.is_some();
-                ui.checkbox(&mut on, tr("Broken view D"))
-                    .on_hover_text(tr(
-                        "the front view with a band of its length taken out, its overall length still as it is",
-                    ));
-                if on != broken.is_some() {
-                    *broken = on.then(Broken::default);
-                }
-                if let Some(b) = broken {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(tr("Taken out from (% of length)"));
-                        for v in [&mut b.from, &mut b.to] {
-                            let mut pct = *v * 100.0;
-                            ui.add(egui::DragValue::new(&mut pct).speed(0.5).range(0.0..=100.0).max_decimals(1));
-                            *v = pct / 100.0;
-                        }
-                    });
-                }
-                ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Locating dimensions"));
                     for (label, st) in [
@@ -830,11 +686,12 @@ impl NurbixApp {
                 for (k, sym) in symbols.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {
                         egui::ComboBox::from_id_salt(("sym-view", k))
-                            .selected_text(tr(&sym.view))
+                            .selected_text(super::sheets::said(&sym.view))
                             .width(60.0)
                             .show_ui(ui, |ui| {
-                                for name in ["Front", "Top", "Left"] {
-                                    ui.selectable_value(&mut sym.view, name.to_string(), tr(name));
+                                for name in &views {
+                                    let said = super::sheets::said(name);
+                                    ui.selectable_value(&mut sym.view, name.clone(), said);
                                 }
                             });
                         for v in &mut sym.at {
@@ -892,17 +749,18 @@ impl NurbixApp {
                 if let Some(k) = gone {
                     symbols.remove(k);
                 }
-                ui.horizontal_wrapped(|ui| {
+                let on = views.first().cloned().unwrap_or_default();
+                ui.add_enabled_ui(!views.is_empty(), |ui| ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("+ Roughness")).clicked() {
                         symbols.push(Symbol {
-                            view: "Front".into(),
+                            view: on.clone(),
                             at: [0.5, 1.0],
                             kind: SymbolKind::Roughness { ra: 3.2, removal: Removal::Required },
                         });
                     }
                     if ui.button(tr("+ Weld")).clicked() {
                         symbols.push(Symbol {
-                            view: "Front".into(),
+                            view: on.clone(),
                             at: [0.5, 0.5],
                             kind: SymbolKind::Weld {
                                 kind: WeldKind::Fillet,
@@ -912,7 +770,7 @@ impl NurbixApp {
                             },
                         });
                     }
-                });
+                }));
                 ui.separator();
                 ui.label(tr("Title block"));
                 egui::Grid::new("drawing_title").num_columns(2).show(ui, |ui| {
@@ -935,7 +793,7 @@ impl NurbixApp {
                 ));
                 if let Some((v, key)) = preview.picked.clone() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("{} · {}", tr(&v), key.split('#').next().unwrap_or("")));
+                        ui.label(format!("{} · {}", super::sheets::said(&v), key.split('#').next().unwrap_or("")));
                         if ui.button(tr("Hide")).clicked() {
                             edits.retain(|e| !(e.view == v && e.key == key));
                             edits.push(Edit {
@@ -992,7 +850,8 @@ impl NurbixApp {
         let before = self.settings.drawing.clone();
         let mut preview = std::mem::take(&mut self.drawing_preview);
         egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
-            let setup = &mut self.settings.drawing;
+            let at = preview.at.min(self.settings.drawing.sheets.len() - 1);
+            let setup = &mut self.settings.drawing.sheets[at];
             ui.centered_and_justified(|ui| {
                 preview.show(ui, &mut setup.offsets, &mut setup.edits);
             });
@@ -1011,18 +870,25 @@ impl NurbixApp {
             refresh_cache(&self.bodies, &mut self.cache);
         }
         let title = self.drawing_title();
-        let setup = &self.settings.drawing;
+        let drawing = &self.settings.drawing;
+        let p = &mut self.drawing_preview;
+        p.at = p.at.min(drawing.sheets.len() - 1);
+        let k = p.at;
+        let setup = &drawing.sheets[k];
+        // the views of the other sheets are marked on this one's
         let made_of = format!(
-            "{:?} {:?} {:?}",
+            "{k} {:?} {:?}",
             self.bodies
                 .iter()
-                .filter(|b| b.visible)
+                .filter(|b| draws(setup, b))
                 .map(|b| (b.id, b.rev, b.world_xform()))
                 .collect::<Vec<_>>(),
-            setup.section,
-            setup.detail
-        ) + &format!("{:?} {:?}", setup.auxiliary, setup.broken);
-        let p = &mut self.drawing_preview;
+            drawing
+                .sheets
+                .iter()
+                .map(|s| (&s.bodies, &s.views))
+                .collect::<Vec<_>>(),
+        );
         // the views in the background, the sheet of before shown until they are there
         if let Some((of, rx)) = &p.job {
             use std::sync::mpsc::TryRecvError;
@@ -1049,27 +915,28 @@ impl NurbixApp {
         }
         if p.made_of != made_of && p.job.is_none() && built {
             if self.work.inline {
-                p.views = drawing_views_of(&self.bodies, &self.cache, setup);
+                p.views = drawing_views_of(&self.bodies, &self.cache, drawing, k);
                 p.made_of = made_of;
                 p.laid = None;
             } else {
                 let (bodies, cache) = (self.bodies.clone(), self.cache.clone());
-                let setup = setup.clone();
+                let drawing = drawing.clone();
                 let rx = self.work.spawn(
                     super::work::SHEET,
                     tr("Drawing").into(),
-                    move |_| drawing_views_of(&bodies, &cache, &setup),
+                    move |_| drawing_views_of(&bodies, &cache, &drawing, k),
                     || None,
                 );
                 p.job = Some((made_of, rx));
             }
         }
-        if p.laid.as_ref() != Some(setup) {
+        let laid = (setup.clone(), k, drawing.sheets.len());
+        if p.laid.as_ref() != Some(&laid) {
             p.sheet = match &p.views {
-                Some((views, ann)) => sheet_of(views, ann, setup, &title),
+                Some((views, ann)) => sheet_of(views, ann, drawing, k, &title),
                 None => Sheet::default(),
             };
-            p.laid = Some(setup.clone());
+            p.laid = Some(laid);
         }
     }
 
@@ -1095,13 +962,17 @@ impl NurbixApp {
         let format = DrawingFormat::of_path(&path);
         self.when_built(move |app| {
             let (bodies, cache) = app.model_copy();
-            let setup = app.settings.drawing.clone();
+            let drawing = app.settings.drawing.clone();
+            // a PDF holds every sheet, an SVG or a DXF the one open
+            let only = (format != DrawingFormat::Pdf).then_some(app.drawing_preview.at);
             app.export_task(path, move |path| {
                 let title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "drawing".into());
-                let bytes = drawing_file_of(&bodies, &cache, &setup, &title, format)?;
+                let bytes = drawing_files_of(&bodies, &cache, &drawing, only, &title, format)
+                    .into_iter()
+                    .next()?;
                 Some((bytes, tf!("Drawing written to {}", path.display())))
             });
         });
@@ -1112,6 +983,33 @@ impl NurbixApp {
 mod tests {
     use super::*;
     use crate::model::{Body as ModelBody, Geometry};
+    use nurbix_mesh::drawing::{Broken, Detail, Drawn, Paper, Section, Shown};
+
+    /// The first file of the drawing of one sheet made with `setup`.
+    fn drawing_file_of(
+        bodies: &[ModelBody],
+        cache: &BuiltCache,
+        setup: &Setup,
+        title: &str,
+        format: DrawingFormat,
+    ) -> Option<Vec<u8>> {
+        let drawing = Drawing {
+            sheets: vec![setup.clone()],
+        };
+        drawing_files_of(bodies, cache, &drawing, None, title, format)
+            .into_iter()
+            .next()
+    }
+
+    /// The usual sheet with `more` views, lettered from A.
+    fn with_views(more: Vec<Drawn>) -> Setup {
+        let mut d = Drawing::default();
+        for m in more {
+            let letter = d.free_letter();
+            d.sheets[0].views.push(Shown::new(&letter, m));
+        }
+        d.sheets.remove(0)
+    }
 
     fn block() -> (Vec<ModelBody>, BuiltCache) {
         let bodies = vec![ModelBody {
@@ -1227,17 +1125,13 @@ mod tests {
         let pdf = drawing_file_of(&bodies, &cache, &with(&tol), "d", DrawingFormat::Pdf).unwrap();
         // a section and a detail are drawn when asked for
         assert!(!plain.contains("SECTION") && !plain.contains("DETAIL"));
-        let more = Setup {
-            section: Some(Section {
-                horizontal: false,
+        let more = with_views(vec![
+            Drawn::Section(Section {
                 at: Some(10.0),
-                flip: false,
-                step: None,
-                bend: None,
+                ..Section::default()
             }),
-            detail: Some(Detail::default()),
-            ..Setup::default()
-        };
+            Drawn::Detail(Detail::default()),
+        ]);
         let svg = String::from_utf8(
             drawing_file_of(&bodies, &cache, &more, "d", DrawingFormat::Svg).unwrap(),
         )
@@ -1246,27 +1140,24 @@ mod tests {
         assert!(svg.contains("SECTION A-A") && svg.contains("DETAIL B (4:1)"));
         assert!(pdf.starts_with(b"%PDF-1.4") && pdf.ends_with(b"%%EOF\n"));
         // an auxiliary view, a broken view and a stepped section
-        let views = Setup {
-            section: Some(Section {
-                horizontal: false,
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let views = with_views(vec![
+            Drawn::Section(Section {
                 at: Some(10.0),
-                flip: false,
                 step: Some([10.0, 30.0]),
-                bend: None,
+                ..Section::default()
             }),
-            auxiliary: Some([
-                0.0,
-                std::f64::consts::FRAC_1_SQRT_2,
-                -std::f64::consts::FRAC_1_SQRT_2,
-            ]),
-            broken: Some(Broken::default()),
-            ..Setup::default()
-        };
+            Drawn::Auxiliary {
+                dir: [0.0, k, -k],
+                up: None,
+            },
+            Drawn::Broken(Broken::default()),
+        ]);
         let svg = String::from_utf8(
             drawing_file_of(&bodies, &cache, &views, "d", DrawingFormat::Svg).unwrap(),
         )
         .unwrap();
-        for want in ["SECTION A-A", "AUXILIARY C", "BROKEN D"] {
+        for want in ["SECTION A-A", "AUXILIARY B", "BROKEN C"] {
             assert!(svg.contains(want), "{want} missing");
         }
         let of = |p: &str| DrawingFormat::of_path(std::path::Path::new(p));
@@ -1279,5 +1170,49 @@ mod tests {
                 DrawingFormat::Svg
             )
         );
+    }
+
+    #[test]
+    fn sheets_become_the_pages_of_one_pdf_or_files_of_their_own() {
+        // two blocks: the first sheet an assembly drawing, the second one block alone
+        let mut bodies = block().0;
+        bodies.push(ModelBody {
+            id: 2,
+            name: "Pin".into(),
+            geom: Geometry::Cylinder { r: 4.0, h: 25.0 },
+            pos: [60.0, 0.0, 0.0],
+            ..bodies[0].clone()
+        });
+        let mut cache = BuiltCache::default();
+        refresh_cache(&bodies, &mut cache);
+        let mut drawing = Drawing::default();
+        let k = drawing.add_sheet(0);
+        drawing.sheets[k].bodies = Some(vec![2]);
+        drawing.sheets[k].format.paper = Paper::A4;
+        drawing.sheets[k].views = vec![Shown::side(Side::Front), Shown::side(Side::Top)];
+        let files = |only, f| drawing_files_of(&bodies, &cache, &drawing, only, "t", f);
+        let svg: Vec<String> = files(None, DrawingFormat::Svg)
+            .into_iter()
+            .map(|b| String::from_utf8(b).unwrap())
+            .collect();
+        assert_eq!(svg.len(), 2);
+        assert!(svg[0].contains("Sheet 1 / 2") && svg[0].contains(">ITEM<"));
+        // the part's own sheet: its diameter and tolerances, no list
+        assert!(svg[1].contains("Sheet 2 / 2") && !svg[1].contains(">ITEM<"));
+        let (one, two) = (svg[0].contains(">Ø8<"), svg[1].contains(">Ø8<"));
+        assert!(two && !one, "{}", svg[1]);
+        assert_eq!(files(Some(1), DrawingFormat::Svg).len(), 1);
+        // one PDF, a page of A3 and one of A4
+        let pdf = files(None, DrawingFormat::Pdf);
+        assert_eq!(pdf.len(), 1);
+        let text = String::from_utf8_lossy(&pdf[0]).into_owned();
+        assert!(text.contains("/Count 2"));
+        assert!(text.contains("[0 0 1190.55 841.89]") && text.contains("[0 0 841.89 595.28]"));
+        // a sheet of a body that is gone is left out
+        drawing.sheets[k].bodies = Some(vec![9]);
+        let left = drawing_files_of(&bodies, &cache, &drawing, None, "t", DrawingFormat::Svg);
+        assert_eq!(left.len(), 1);
+        let path = sheet_path(std::path::Path::new("out/plate.svg"), 2);
+        assert_eq!(path, std::path::Path::new("out/plate-2.svg"));
     }
 }

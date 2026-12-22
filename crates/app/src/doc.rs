@@ -1177,6 +1177,9 @@ struct FileDto {
     /// Written only when not the defaults (files without it read as the defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     drawing: Option<DrawingDto>,
+    /// The drawing's sheets after the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sheets: Vec<DrawingDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     references: Vec<RefDto>,
     /// Parameters: name and expression, in order.
@@ -1214,16 +1217,34 @@ fn yes() -> bool {
     true
 }
 
+/// A sheet of the drawing (see `nurbix_mesh::drawing::Setup`).
 #[derive(Serialize, Deserialize)]
 struct DrawingDto {
     position: f64,
     flatness: f64,
     perpendicularity: f64,
     general: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<FormatDto>,
+    /// The bodies drawn; those visible when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bodies: Option<Vec<u64>>,
+    /// The views; when absent the front, top, left and isometric ones, with those of the four
+    /// fields after this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    views: Option<Vec<ShownDto>>,
+    /// Section A, detail B, auxiliary C and broken D, as files had them before they had
+    /// `views` (read only).
+    #[serde(default, skip_serializing)]
     section: Option<SectionDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     detail: Option<DetailDto>,
+    #[serde(default, skip_serializing)]
+    auxiliary: Option<[f64; 3]>,
+    #[serde(default, skip_serializing)]
+    broken: Option<[f64; 2]>,
     /// The title block's fields, when any is filled in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<TitleDto>,
@@ -1233,17 +1254,284 @@ struct DrawingDto {
     /// Dimensions and callouts hidden or moved by hand.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     edits: Vec<EditDto>,
-    /// The direction an auxiliary view looks along.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    auxiliary: Option<[f64; 3]>,
-    /// A broken view: the band taken out of the front view (shares of its width).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    broken: Option<[f64; 2]>,
     /// "chain" or "ordinate"; baseline when absent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     dim_style: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     symbols: Vec<SymbolDto>,
+}
+
+/// The paper of a sheet, its scale and its projection.
+#[derive(Serialize, Deserialize)]
+struct FormatDto {
+    /// "A4" … "A0", "ANSI A" … "ANSI E"
+    paper: String,
+    #[serde(default)]
+    portrait: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale: Option<f64>,
+    #[serde(default)]
+    third_angle: bool,
+}
+
+/// A view on a sheet: what kind it is ("front" … "isometric", "section", "detail",
+/// "auxiliary", "broken") and what that kind has.
+#[derive(Serialize, Deserialize, Default)]
+struct ShownDto {
+    kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    letter: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale: Option<f64>,
+    /// The name of the view it is taken from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    of: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    section: Option<SectionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<DetailDto>,
+    /// The direction an auxiliary view looks along, and the one it has upwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dir: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    up: Option<[f64; 3]>,
+    /// A broken view's band (shares of the width).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    band: Option<[f64; 2]>,
+}
+
+fn finite(v: &[f64]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+fn shown_dto(v: &nurbix_mesh::drawing::Shown) -> ShownDto {
+    use nurbix_mesh::drawing::Drawn;
+    let mut dto = ShownDto {
+        letter: v.letter.clone(),
+        scale: v.scale,
+        of: v.parent().unwrap_or_default(),
+        ..ShownDto::default()
+    };
+    let kind = match &v.drawn {
+        Drawn::Side(s) => s.name(),
+        Drawn::Section(s) => {
+            dto.section = Some(SectionDto {
+                horizontal: s.horizontal,
+                at: s.at,
+                flip: s.flip,
+                step: s.step,
+                bend: s.bend,
+            });
+            "section"
+        }
+        Drawn::Detail(d) => {
+            dto.detail = Some(DetailDto {
+                view: 0,
+                centre: d.centre,
+                radius: d.radius,
+                factor: d.factor,
+            });
+            "detail"
+        }
+        Drawn::Auxiliary { dir, up } => {
+            (dto.dir, dto.up) = (Some(*dir), *up);
+            "auxiliary"
+        }
+        Drawn::Broken(b) => {
+            dto.band = Some([b.from, b.to]);
+            "broken"
+        }
+    };
+    dto.kind = kind.to_ascii_lowercase();
+    dto
+}
+
+fn section_of(s: SectionDto, of: nurbix_mesh::drawing::Side) -> nurbix_mesh::drawing::Section {
+    nurbix_mesh::drawing::Section {
+        of,
+        horizontal: s.horizontal,
+        at: s.at.filter(|x| x.is_finite()),
+        flip: s.flip,
+        step: s.step.filter(|v| finite(v)),
+        bend: s.bend.filter(|v| finite(v)),
+    }
+}
+
+fn detail_of(d: DetailDto, of: String) -> Option<nurbix_mesh::drawing::Detail> {
+    finite(&[d.centre[0], d.centre[1], d.radius, d.factor]).then_some(
+        nurbix_mesh::drawing::Detail {
+            of,
+            centre: d.centre,
+            radius: d.radius,
+            factor: d.factor,
+        },
+    )
+}
+
+fn direction(d: &[f64; 3]) -> bool {
+    finite(d) && d.iter().any(|x| *x != 0.0)
+}
+
+fn shown_of(v: ShownDto) -> Option<nurbix_mesh::drawing::Shown> {
+    use nurbix_mesh::drawing::{Broken, Drawn, Shown, Side};
+    let side = Side::of_name(&v.of).filter(|s| s.flat());
+    let drawn = match v.kind.as_str() {
+        "section" => Drawn::Section(section_of(v.section?, side?)),
+        "detail" => Drawn::Detail(detail_of(v.detail?, v.of)?),
+        "auxiliary" => Drawn::Auxiliary {
+            dir: v.dir.filter(direction)?,
+            up: v.up.filter(direction),
+        },
+        "broken" => {
+            let [from, to] = v.band.filter(|b| finite(b))?;
+            Drawn::Broken(Broken {
+                of: side?,
+                from,
+                to,
+            })
+        }
+        k => Drawn::Side(
+            Side::ALL
+                .into_iter()
+                .find(|s| s.name().eq_ignore_ascii_case(k))?,
+        ),
+    };
+    let main = matches!(drawn, Drawn::Side(_));
+    Some(Shown {
+        letter: if main { String::new() } else { v.letter },
+        drawn,
+        scale: v.scale.filter(|s| s.is_finite() && *s > 0.0),
+    })
+}
+
+fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
+    use nurbix_mesh::drawing::{DimStyle, Setup};
+    let (t, f, usual) = (&d.tolerances, &d.format, Setup::default());
+    DrawingDto {
+        position: t.position,
+        flatness: t.flatness,
+        perpendicularity: t.perpendicularity,
+        general: t.general.clone(),
+        name: d.name.clone(),
+        format: (*f != usual.format).then(|| FormatDto {
+            paper: f.paper.name().into(),
+            portrait: f.portrait,
+            scale: f.scale,
+            third_angle: f.third_angle,
+        }),
+        bodies: d.bodies.clone(),
+        views: (d.views != usual.views).then(|| d.views.iter().map(shown_dto).collect()),
+        section: None,
+        detail: None,
+        auxiliary: None,
+        broken: None,
+        title: (d.title != Default::default()).then(|| TitleDto {
+            title: d.title.title.clone(),
+            drawn_by: d.title.drawn_by.clone(),
+            date: d.title.date.clone(),
+            material: d.title.material.clone(),
+            number: d.title.number.clone(),
+            revision: d.title.revision.clone(),
+        }),
+        offsets: d.offsets.clone(),
+        edits: d
+            .edits
+            .iter()
+            .map(|e| EditDto {
+                view: e.view.clone(),
+                key: e.key.clone(),
+                hidden: e.hidden,
+                shift: e.shift,
+            })
+            .collect(),
+        dim_style: match d.dim_style {
+            DimStyle::Baseline => String::new(),
+            DimStyle::Chain => "chain".into(),
+            DimStyle::Ordinate => "ordinate".into(),
+        },
+        symbols: d.symbols.iter().map(symbol_dto).collect(),
+    }
+}
+
+fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
+    use nurbix_mesh::drawing::{
+        Broken, DimStyle, Drawn, Edit, Format, Paper, Setup, Shown, Side, TitleBlock, Tolerances,
+    };
+    let mut views = match d.views {
+        Some(v) => v.into_iter().filter_map(shown_of).collect(),
+        None => {
+            // a file from before a sheet had any number of views
+            let mut views = Setup::default().views;
+            let old = [
+                d.section
+                    .map(|s| ("A", Drawn::Section(section_of(s, Side::Front)))),
+                d.detail.and_then(|v| {
+                    let of = [Side::Front, Side::Top, Side::Left][v.view.min(2)];
+                    Some(("B", Drawn::Detail(detail_of(v, of.name().into())?)))
+                }),
+                d.auxiliary
+                    .filter(direction)
+                    .map(|dir| ("C", Drawn::Auxiliary { dir, up: None })),
+                d.broken.filter(|b| finite(b)).map(|[from, to]| {
+                    let of = Side::Front;
+                    ("D", Drawn::Broken(Broken { of, from, to }))
+                }),
+            ];
+            views.extend(old.into_iter().flatten().map(|(l, v)| Shown::new(l, v)));
+            views
+        }
+    };
+    // (a view is known by its name: each once)
+    let mut names: Vec<String> = Vec::new();
+    views.retain(|v: &Shown| {
+        let name = v.name();
+        let new = !names.contains(&name);
+        names.push(name);
+        new
+    });
+    Setup {
+        name: d.name,
+        format: d.format.map_or_else(Format::default, |f| Format {
+            paper: Paper::of_name(&f.paper).unwrap_or_default(),
+            portrait: f.portrait,
+            scale: f.scale.filter(|s| s.is_finite() && *s > 0.0),
+            third_angle: f.third_angle,
+        }),
+        bodies: d.bodies,
+        views,
+        tolerances: Tolerances {
+            position: d.position,
+            flatness: d.flatness,
+            perpendicularity: d.perpendicularity,
+            general: d.general,
+        },
+        title: d.title.map_or_else(Default::default, |t| TitleBlock {
+            title: t.title,
+            drawn_by: t.drawn_by,
+            date: t.date,
+            material: t.material,
+            number: t.number,
+            revision: t.revision,
+        }),
+        offsets: d.offsets.into_iter().filter(|(_, o)| finite(o)).collect(),
+        edits: d
+            .edits
+            .into_iter()
+            .filter(|e| e.shift.is_finite())
+            .map(|e| Edit {
+                view: e.view,
+                key: e.key,
+                hidden: e.hidden,
+                shift: e.shift,
+            })
+            .collect(),
+        dim_style: match d.dim_style.as_str() {
+            "chain" => DimStyle::Chain,
+            "ordinate" => DimStyle::Ordinate,
+            _ => DimStyle::Baseline,
+        },
+        symbols: d.symbols.into_iter().filter_map(symbol_of).collect(),
+    }
 }
 
 /// A surface texture or weld symbol on a drawing view (see `nurbix_mesh::drawing::Symbol`).
@@ -1390,6 +1678,8 @@ struct SectionDto {
 /// A detail view of the drawing (see `nurbix_mesh::drawing::Detail`).
 #[derive(Serialize, Deserialize)]
 struct DetailDto {
+    /// (in files from before a sheet had any number of views: 0 front, 1 top, 2 left)
+    #[serde(default, skip_serializing)]
     view: usize,
     centre: [f64; 2],
     radius: f64,
@@ -1409,8 +1699,8 @@ pub struct Binding {
 /// What a project keeps besides its bodies.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
-    /// What the technical drawing is made with: tolerance values, section and detail views.
-    pub drawing: nurbix_mesh::drawing::Setup,
+    /// The technical drawing's sheets.
+    pub drawing: nurbix_mesh::drawing::Drawing,
     /// Reference planes, axes and points.
     pub references: Vec<crate::model::RefGeom>,
     /// Parameters (name, expression), each seeing those before it.
@@ -2470,54 +2760,10 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
             same && crate::assembly::within(&crate::model::whole_geometry(b), beside)
         })
     };
-    let d = &settings.drawing;
-    let t = &d.tolerances;
-    let drawing = (*d != nurbix_mesh::drawing::Setup::default()).then(|| DrawingDto {
-        position: t.position,
-        flatness: t.flatness,
-        perpendicularity: t.perpendicularity,
-        general: t.general.clone(),
-        section: d.section.as_ref().map(|s| SectionDto {
-            horizontal: s.horizontal,
-            at: s.at,
-            flip: s.flip,
-            step: s.step,
-            bend: s.bend,
-        }),
-        detail: d.detail.as_ref().map(|v| DetailDto {
-            view: v.view,
-            centre: v.centre,
-            radius: v.radius,
-            factor: v.factor,
-        }),
-        title: (d.title != Default::default()).then(|| TitleDto {
-            title: d.title.title.clone(),
-            drawn_by: d.title.drawn_by.clone(),
-            date: d.title.date.clone(),
-            material: d.title.material.clone(),
-            number: d.title.number.clone(),
-            revision: d.title.revision.clone(),
-        }),
-        offsets: d.offsets.clone(),
-        edits: d
-            .edits
-            .iter()
-            .map(|e| EditDto {
-                view: e.view.clone(),
-                key: e.key.clone(),
-                hidden: e.hidden,
-                shift: e.shift,
-            })
-            .collect(),
-        auxiliary: d.auxiliary,
-        broken: d.broken.as_ref().map(|b| [b.from, b.to]),
-        dim_style: match d.dim_style {
-            nurbix_mesh::drawing::DimStyle::Baseline => String::new(),
-            nurbix_mesh::drawing::DimStyle::Chain => "chain".into(),
-            nurbix_mesh::drawing::DimStyle::Ordinate => "ordinate".into(),
-        },
-        symbols: d.symbols.iter().map(symbol_dto).collect(),
-    });
+    let mut sheets = settings.drawing.sheets.iter();
+    let first = sheets.next().map(sheet_dto);
+    let drawing = first.filter(|_| settings.drawing != Default::default());
+    let sheets: Vec<DrawingDto> = sheets.map(sheet_dto).collect();
     let live: Live = bodies.iter().map(|b| b.id).collect();
     let dto = FileDto {
         format: "nurbix".into(),
@@ -2525,6 +2771,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         bodies: bodies.iter().map(|b| body_to(b, &live, thin(b))).collect(),
         assembly: assembly.map(assembly_to),
         drawing,
+        sheets,
         references: settings
             .references
             .iter()
@@ -2581,73 +2828,8 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
     }
     let settings = Settings {
         drawing: match dto.drawing {
-            Some(d) => nurbix_mesh::drawing::Setup {
-                tolerances: nurbix_mesh::drawing::Tolerances {
-                    position: d.position,
-                    flatness: d.flatness,
-                    perpendicularity: d.perpendicularity,
-                    general: d.general,
-                },
-                section: d.section.map(|s| nurbix_mesh::drawing::Section {
-                    horizontal: s.horizontal,
-                    at: s.at.filter(|x| x.is_finite()),
-                    flip: s.flip,
-                    step: s.step.filter(|v| v.iter().all(|x| x.is_finite())),
-                    bend: s.bend.filter(|v| v.iter().all(|x| x.is_finite())),
-                }),
-                detail: d
-                    .detail
-                    .filter(|v| {
-                        v.centre
-                            .iter()
-                            .chain([&v.radius, &v.factor])
-                            .all(|x| x.is_finite())
-                    })
-                    .map(|v| nurbix_mesh::drawing::Detail {
-                        view: v.view.min(2),
-                        centre: v.centre,
-                        radius: v.radius,
-                        factor: v.factor,
-                    }),
-                title: d.title.map_or_else(Default::default, |t| {
-                    nurbix_mesh::drawing::TitleBlock {
-                        title: t.title,
-                        drawn_by: t.drawn_by,
-                        date: t.date,
-                        material: t.material,
-                        number: t.number,
-                        revision: t.revision,
-                    }
-                }),
-                offsets: d
-                    .offsets
-                    .into_iter()
-                    .filter(|(_, o)| o.iter().all(|x| x.is_finite()))
-                    .collect(),
-                edits: d
-                    .edits
-                    .into_iter()
-                    .filter(|e| e.shift.is_finite())
-                    .map(|e| nurbix_mesh::drawing::Edit {
-                        view: e.view,
-                        key: e.key,
-                        hidden: e.hidden,
-                        shift: e.shift,
-                    })
-                    .collect(),
-                auxiliary: d
-                    .auxiliary
-                    .filter(|v| v.iter().all(|x| x.is_finite()) && v.iter().any(|x| *x != 0.0)),
-                broken: d
-                    .broken
-                    .filter(|b| b.iter().all(|x| x.is_finite()))
-                    .map(|[from, to]| nurbix_mesh::drawing::Broken { from, to }),
-                dim_style: match d.dim_style.as_str() {
-                    "chain" => nurbix_mesh::drawing::DimStyle::Chain,
-                    "ordinate" => nurbix_mesh::drawing::DimStyle::Ordinate,
-                    _ => nurbix_mesh::drawing::DimStyle::Baseline,
-                },
-                symbols: d.symbols.into_iter().filter_map(symbol_of).collect(),
+            Some(d) => nurbix_mesh::drawing::Drawing {
+                sheets: std::iter::once(d).chain(dto.sheets).map(setup_of).collect(),
             },
             None => Default::default(),
         },
@@ -3575,68 +3757,113 @@ mod tests {
         let plain = save_project(&bodies, &Settings::default());
         assert!(!plain.contains("drawing"), "{plain}");
         assert_eq!(load_project(&plain, 0).unwrap().1, Settings::default());
-        let set = Settings {
-            drawing: nurbix_mesh::drawing::Setup {
-                tolerances: nurbix_mesh::drawing::Tolerances {
-                    position: 0.25,
-                    flatness: 0.01,
-                    perpendicularity: 0.02,
-                    general: "ISO 2768-fH".into(),
-                },
-                section: Some(nurbix_mesh::drawing::Section {
+        use nurbix_mesh::drawing::{
+            Broken, Detail, Drawing, Drawn, Format, Paper, Section, Setup, Shown, Side,
+        };
+        // a second sheet with views of every kind
+        let views = vec![
+            Shown::side(Side::Back),
+            Shown {
+                scale: Some(2.0),
+                ..Shown::side(Side::Isometric)
+            },
+            Shown::new(
+                "A",
+                Drawn::Section(Section {
+                    of: Side::Top,
                     horizontal: true,
                     at: Some(7.5),
                     flip: true,
                     step: Some([12.0, 4.0]),
                     bend: Some([6.0, 30.0]),
                 }),
-                detail: Some(nurbix_mesh::drawing::Detail {
-                    view: 2,
+            ),
+            Shown::new(
+                "B",
+                Drawn::Detail(Detail {
+                    of: "Section A-A".into(),
                     centre: [0.25, 0.75],
                     radius: 0.1,
                     factor: 5.0,
                 }),
-                title: nurbix_mesh::drawing::TitleBlock {
-                    title: "Bracket".into(),
-                    number: "NX-7".into(),
-                    ..Default::default()
+            ),
+            Shown::new(
+                "C",
+                Drawn::Auxiliary {
+                    dir: [0.0, 0.6, 0.8],
+                    up: Some([1.0, 0.0, 0.0]),
                 },
-                offsets: vec![("Top".into(), [4.0, -2.5])],
-                edits: vec![
-                    nurbix_mesh::drawing::Edit {
-                        view: "Front".into(),
-                        key: "H40#0".into(),
-                        hidden: true,
-                        shift: 0.0,
-                    },
-                    nurbix_mesh::drawing::Edit {
-                        view: "Top".into(),
-                        key: "V30#0".into(),
-                        hidden: false,
-                        shift: 6.5,
-                    },
-                ],
-                auxiliary: Some([0.0, 0.6, 0.8]),
-                broken: Some(nurbix_mesh::drawing::Broken { from: 0.2, to: 0.6 }),
-                dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
-                symbols: vec![
-                    nurbix_mesh::drawing::Symbol {
-                        view: "Front".into(),
-                        at: [0.5, 1.0],
-                        kind: nurbix_mesh::drawing::SymbolKind::Roughness {
-                            ra: 1.6,
-                            removal: nurbix_mesh::drawing::Removal::Required,
+            ),
+            Shown::new(
+                "D",
+                Drawn::Broken(Broken {
+                    of: Side::Left,
+                    from: 0.2,
+                    to: 0.6,
+                }),
+            ),
+        ];
+        let set = Settings {
+            drawing: Drawing {
+                sheets: vec![
+                    Setup::default(),
+                    nurbix_mesh::drawing::Setup {
+                        tolerances: nurbix_mesh::drawing::Tolerances {
+                            position: 0.25,
+                            flatness: 0.01,
+                            perpendicularity: 0.02,
+                            general: "ISO 2768-fH".into(),
                         },
-                    },
-                    nurbix_mesh::drawing::Symbol {
-                        view: "Top".into(),
-                        at: [0.2, 0.3],
-                        kind: nurbix_mesh::drawing::SymbolKind::Weld {
-                            kind: nurbix_mesh::drawing::WeldKind::SingleV,
-                            size: 4.0,
-                            other_side: true,
-                            all_around: true,
+                        views,
+                        format: Format {
+                            paper: Paper::A2,
+                            portrait: true,
+                            scale: Some(0.5),
+                            third_angle: true,
                         },
+                        name: "Plate".into(),
+                        bodies: Some(vec![3]),
+                        title: nurbix_mesh::drawing::TitleBlock {
+                            title: "Bracket".into(),
+                            number: "NX-7".into(),
+                            ..Default::default()
+                        },
+                        offsets: vec![("Top".into(), [4.0, -2.5])],
+                        edits: vec![
+                            nurbix_mesh::drawing::Edit {
+                                view: "Front".into(),
+                                key: "H40#0".into(),
+                                hidden: true,
+                                shift: 0.0,
+                            },
+                            nurbix_mesh::drawing::Edit {
+                                view: "Top".into(),
+                                key: "V30#0".into(),
+                                hidden: false,
+                                shift: 6.5,
+                            },
+                        ],
+                        dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
+                        symbols: vec![
+                            nurbix_mesh::drawing::Symbol {
+                                view: "Front".into(),
+                                at: [0.5, 1.0],
+                                kind: nurbix_mesh::drawing::SymbolKind::Roughness {
+                                    ra: 1.6,
+                                    removal: nurbix_mesh::drawing::Removal::Required,
+                                },
+                            },
+                            nurbix_mesh::drawing::Symbol {
+                                view: "Top".into(),
+                                at: [0.2, 0.3],
+                                kind: nurbix_mesh::drawing::SymbolKind::Weld {
+                                    kind: nurbix_mesh::drawing::WeldKind::SingleV,
+                                    size: 4.0,
+                                    other_side: true,
+                                    all_around: true,
+                                },
+                            },
+                        ],
                     },
                 ],
             },
@@ -3696,5 +3923,23 @@ mod tests {
         // older files carry none: the defaults
         let old = "{\"format\":\"nurbix\",\"version\":1,\"bodies\":[]}";
         assert_eq!(load_project(old, 0).unwrap().1, Settings::default());
+        // a sheet from before it had any number of views: section A, detail B, auxiliary C and
+        // broken D after the usual four
+        let old = r#"{"format":"nurbix","version":1,"bodies":[],"drawing":{"position":0.1,
+            "flatness":0.05,"perpendicularity":0.05,"general":"ISO 2768-mK",
+            "section":{"horizontal":true,"at":7.5},
+            "detail":{"view":2,"centre":[0.25,0.75],"radius":0.1,"factor":5.0},
+            "auxiliary":[0.0,0.6,0.8],"broken":[0.2,0.6]}}"#;
+        let read = load_project(old, 0).unwrap().1.drawing;
+        assert_eq!(read.sheets.len(), 1);
+        let names: Vec<String> = read.sheets[0].views.iter().map(Shown::name).collect();
+        assert_eq!(
+            names[4..],
+            ["Section A-A", "Detail B", "Auxiliary C", "Broken D"]
+        );
+        assert!(matches!(&read.sheets[0].views[4].drawn,
+            Drawn::Section(s) if s.of == Side::Front && s.horizontal && s.at == Some(7.5)));
+        assert!(matches!(&read.sheets[0].views[5].drawn,
+            Drawn::Detail(d) if d.of == "Left" && d.factor == 5.0));
     }
 }

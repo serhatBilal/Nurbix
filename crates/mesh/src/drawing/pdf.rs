@@ -183,32 +183,50 @@ fn content(sheet: &Sheet) -> String {
 
 /// The sheet as a PDF file titled `title`.
 pub fn to_pdf(sheet: &Sheet, title: &str) -> Vec<u8> {
-    let stream = miniz_oxide::deflate::compress_to_vec_zlib(content(sheet).as_bytes(), 6);
+    to_pdf_pages(std::slice::from_ref(sheet), title)
+}
+
+/// The sheets as the pages of one PDF file titled `title`, each of its own size.
+pub fn to_pdf_pages(sheets: &[Sheet], title: &str) -> Vec<u8> {
     let (title, _) = pdf_string(title);
-    let page = format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] \
-         /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-        sheet.width * PT,
-        sheet.height * PT
-    );
-    let objects: [Vec<u8>; 6] = [
+    // 1 the catalogue, 2 the pages, 3 the font, 4 the title, then each page and its content
+    let page = |i: usize| 5 + 2 * i;
+    let kids: String = (0..sheets.len())
+        .map(|i| format!("{} 0 R ", page(i)))
+        .collect();
+    let mut objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        page.into_bytes(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.trim_end(),
+            sheets.len()
+        )
+        .into_bytes(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_vec(),
-        {
-            let mut o = format!(
-                "<< /Length {} /Filter /FlateDecode >>\nstream\n",
-                stream.len()
-            )
-            .into_bytes();
-            o.extend_from_slice(&stream);
-            o.extend_from_slice(b"\nendstream");
-            o
-        },
         format!("<< /Title {title} /Producer (Nurbix) >>").into_bytes(),
     ];
+    for (i, sheet) in sheets.iter().enumerate() {
+        let stream = miniz_oxide::deflate::compress_to_vec_zlib(content(sheet).as_bytes(), 6);
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                sheet.width * PT,
+                sheet.height * PT,
+                page(i) + 1
+            )
+            .into_bytes(),
+        );
+        let mut o = format!(
+            "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+            stream.len()
+        )
+        .into_bytes();
+        o.extend_from_slice(&stream);
+        o.extend_from_slice(b"\nendstream");
+        objects.push(o);
+    }
     let mut out = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut at = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -224,7 +242,7 @@ pub fn to_pdf(sheet: &Sheet, title: &str) -> Vec<u8> {
     }
     let _ = write!(
         tail,
-        "trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        "trailer\n<< /Size {} /Root 1 0 R /Info 4 0 R >>\nstartxref\n{xref}\n%%EOF\n",
         objects.len() + 1
     );
     out.extend_from_slice(tail.as_bytes());

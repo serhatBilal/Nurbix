@@ -1122,14 +1122,10 @@ impl NurbixApp {
                 app.selected = None;
                 app.drawing_open = true;
                 // a section through the hole, a filled title block, one dimension moved
-                let d = &mut app.settings.drawing;
-                d.section = Some(nurbix_mesh::drawing::Section {
-                    horizontal: false,
-                    at: None,
-                    flip: false,
-                    step: None,
-                    bend: None,
-                });
+                let d = &mut app.settings.drawing.sheets[0];
+                use nurbix_mesh::drawing::{Drawn, Section, Shown};
+                d.views
+                    .push(Shown::new("A", Drawn::Section(Section::default())));
                 d.title.title = "Plate".into();
                 d.title.drawn_by = "Nurbix".into();
                 d.title.number = "NX-001".into();
@@ -1167,19 +1163,82 @@ impl NurbixApp {
                 }
                 app.selected = None;
                 app.drawing_open = true;
-                app.settings.drawing.section = Some(nurbix_mesh::drawing::Section {
-                    horizontal: false,
+                use nurbix_mesh::drawing::{Drawn, Section, Shown};
+                let cut = Section {
                     at: Some(20.0),
-                    flip: false,
-                    step: None,
                     bend: Some([20.0, 30.0]),
-                });
+                    ..Section::default()
+                };
+                app.settings.drawing.sheets[0]
+                    .views
+                    .push(Shown::new("A", Drawn::Section(cut)));
+            }
+            (_, Some("drawing-sheets")) => {
+                // a plate with a boss and holes: a sheet of the whole, open beside it one of
+                // sections and details taken from the first
+                use nurbix_mesh::drawing::{Detail, Drawn, Section, Shown, Side};
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 120.0,
+                        sy: 70.0,
+                        sz: 14.0,
+                    },
+                    [0.0; 3],
+                );
+                let boss = app.add(Geometry::Cylinder { r: 20.0, h: 30.0 }, [60.0, 35.0, 10.0]);
+                app.apply_boolean(plate, boss, BoolOp::Union);
+                for (x, y, r) in [
+                    (60.0, 35.0, 11.0),
+                    (15.0, 15.0, 4.5),
+                    (105.0, 15.0, 4.5),
+                    (15.0, 55.0, 4.5),
+                    (105.0, 55.0, 4.5),
+                ] {
+                    let part = app.bodies.last().map_or(plate, |b| b.id);
+                    let hole = app.add(Geometry::Cylinder { r, h: 80.0 }, [x, y, -10.0]);
+                    app.apply_boolean(part, hole, BoolOp::Subtract);
+                }
+                app.selected = None;
+                app.drawing_open = true;
+                let d = &mut app.settings.drawing;
+                d.sheets[0].title.title = "Flange".into();
+                d.sheets[0].title.number = "NX-014".into();
+                let k = d.add_sheet(0);
+                d.sheets[k].name = "Sections".into();
+                for drawn in [
+                    Drawn::Section(Section {
+                        of: Side::Top,
+                        horizontal: true,
+                        ..Section::default()
+                    }),
+                    Drawn::Section(Section {
+                        of: Side::Top,
+                        at: Some(15.0),
+                        ..Section::default()
+                    }),
+                    Drawn::Detail(Detail {
+                        of: "Section A-A".into(),
+                        centre: [0.62, 0.35],
+                        radius: 0.13,
+                        ..Detail::default()
+                    }),
+                    Drawn::Detail(Detail {
+                        of: "Top".into(),
+                        centre: [0.125, 0.21],
+                        radius: 0.1,
+                        ..Detail::default()
+                    }),
+                ] {
+                    let letter = d.free_letter();
+                    d.sheets[k].views.push(Shown::new(&letter, drawn));
+                }
+                app.drawing_preview.at = k;
             }
             (_, Some("drawing-more")) => {
                 // a long bar with two holes: a stepped section through both, a broken view,
                 // an auxiliary view, ordinate dimensions, a roughness and a weld symbol
                 use nurbix_mesh::drawing::{
-                    Broken, DimStyle, Removal, Symbol, SymbolKind, WeldKind,
+                    Broken, DimStyle, Drawn, Removal, Section, Shown, Symbol, SymbolKind, WeldKind,
                 };
                 let mut bar = app.add(
                     Geometry::Box {
@@ -1197,23 +1256,36 @@ impl NurbixApp {
                 }
                 app.selected = None;
                 app.drawing_open = true;
-                let d = &mut app.settings.drawing;
-                d.section = Some(nurbix_mesh::drawing::Section {
-                    horizontal: true,
-                    at: Some(4.0),
-                    flip: false,
-                    step: Some([80.0, 8.0]),
-                    bend: None,
-                });
-                d.broken = Some(Broken {
-                    from: 0.35,
-                    to: 0.6,
-                });
-                d.auxiliary = Some([
-                    0.0,
-                    std::f64::consts::FRAC_1_SQRT_2,
-                    -std::f64::consts::FRAC_1_SQRT_2,
-                ]);
+                let d = &mut app.settings.drawing.sheets[0];
+                let k = std::f64::consts::FRAC_1_SQRT_2;
+                for (letter, drawn) in [
+                    (
+                        "A",
+                        Drawn::Section(Section {
+                            horizontal: true,
+                            at: Some(4.0),
+                            step: Some([80.0, 8.0]),
+                            ..Section::default()
+                        }),
+                    ),
+                    (
+                        "C",
+                        Drawn::Auxiliary {
+                            dir: [0.0, k, -k],
+                            up: None,
+                        },
+                    ),
+                    (
+                        "D",
+                        Drawn::Broken(Broken {
+                            from: 0.35,
+                            to: 0.6,
+                            ..Broken::default()
+                        }),
+                    ),
+                ] {
+                    d.views.push(Shown::new(letter, drawn));
+                }
                 d.dim_style = DimStyle::Ordinate;
                 d.symbols = vec![
                     Symbol {

@@ -10,8 +10,8 @@
 //! tolerance whose locating dimensions are theoretically exact, boxed (ISO 1101).
 
 use super::{
-    fmt_num, scale_label, DimStyle, Kind, Line, Removal, Sheet, Symbol, SymbolKind, Text, View,
-    WeldKind,
+    arrange, fmt_num, scale_label, DimStyle, Kind, Line, Removal, Sheet, Symbol, SymbolKind, Text,
+    View, WeldKind,
 };
 use nurbix_nurbs::Vec3;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -138,10 +138,16 @@ pub struct Annotations {
     /// Datums and geometric tolerances (for the drawing of a single part).
     pub gdt: bool,
     pub tolerances: Tolerances,
-    /// The cutting line of the section view, drawn on the front view.
-    pub section: Option<SectionMark>,
-    /// The circle of the detail view, drawn on the view it is of.
-    pub detail: Option<DetailMark>,
+    /// The cutting lines of section views.
+    pub sections: Vec<SectionMark>,
+    /// The circles of detail views.
+    pub details: Vec<DetailMark>,
+    /// The arrows of auxiliary views.
+    pub arrows: Vec<ArrowMark>,
+    /// The paper, the scale and the projection.
+    pub format: super::Format,
+    /// Which sheet of how many it is, when there are more than one.
+    pub page: Option<[usize; 2]>,
     /// The fields of the title block.
     pub title: super::TitleBlock,
     /// Views moved by hand: name and offset on the sheet (mm).
@@ -154,32 +160,41 @@ pub struct Annotations {
     pub symbols: Vec<Symbol>,
 }
 
-/// Where a section cuts the front view.
+/// Where a section cuts the view it is taken from, in that view's coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SectionMark {
-    /// Along a horizontal line of the front view (else a vertical one).
+    /// The name of that view.
+    pub view: String,
+    pub letter: String,
+    /// Along a horizontal line of the view (else a vertical one).
     pub horizontal: bool,
-    /// The line's place in the front view's coordinates (its y when horizontal, else its x).
+    /// The line's place in the view (its y when horizontal, else its x).
     pub at: f64,
-    /// The viewing direction along the front view's up (horizontal) or right: 1 or −1.
+    /// The viewing direction along the view's up (horizontal) or right: 1 or −1.
     pub towards: f64,
-    /// A stepped cut: where along the line it steps (the front view's x when horizontal,
-    /// else its y) and the line's place past the step.
+    /// A stepped cut: where along the line it steps (the view's x when horizontal, else its
+    /// y) and the line's place past the step.
     pub step: Option<[f64; 2]>,
     /// An aligned cut: where along the line it bends and by how many degrees.
     pub bend: Option<[f64; 2]>,
 }
 
-/// The round piece of a view a detail view shows.
+/// The round piece of a view a detail view shows, in that view's coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailMark {
-    /// 0 front, 1 top, 2 left.
-    pub view: usize,
-    /// In the view's coordinates.
+    pub view: String,
+    pub letter: String,
     pub centre: [f64; 2],
     pub radius: f64,
-    /// Times the scale of the other views.
-    pub factor: f64,
+}
+
+/// The direction an auxiliary view looks along, on a view that sees it in its true length.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrowMark {
+    pub view: String,
+    pub letter: String,
+    /// In the view's coordinates (length 1).
+    pub dir: [f64; 2],
 }
 
 /// Distance between hatch lines on the sheet (mm).
@@ -327,8 +342,8 @@ fn pick_datums(features: &[Feature], tol: &Tolerances) -> Vec<Datum> {
 
 /// What goes on which view, decided once for all scales.
 #[derive(Clone)]
-struct Ctx<'a> {
-    ann: &'a Annotations,
+pub(super) struct Ctx<'a> {
+    pub(super) ann: &'a Annotations,
     /// Per view: its right, up and viewing directions as world axes (principal views only).
     principal: Vec<Option<[(usize, f64); 3]>>,
     /// The model's extent along each world axis: the views' (from triangles) made exact where
@@ -377,7 +392,7 @@ impl<'a> Ctx<'a> {
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for &i in &order {
             let v = &views[i];
-            if v.lines.is_empty() {
+            if v.lines.is_empty() && v.arcs.is_empty() {
                 continue;
             }
             let [r, u, _] = principal[i].unwrap();
@@ -665,6 +680,89 @@ fn rect(sh: &mut Sheet, a: [f64; 2], b: [f64; 2]) {
     for i in 0..4 {
         line(sh, c[i], c[(i + 1) % 4], Kind::Thin);
     }
+}
+
+/// A thin circle as the arc it is.
+fn round(sh: &mut Sheet, c: [f64; 2], r: f64) {
+    sh.arcs.push(super::CircArc {
+        c,
+        r,
+        a0: 0.0,
+        a1: TAU,
+        kind: Kind::Thin,
+    });
+}
+
+/// The centre lines of the holes and bosses in a section or a detail `v`: along the axes in
+/// its cutting planes, and crosses on the circles seen in it.
+fn axes_in(v: &View, ctx: &Ctx, s: f64, map: &dyn Fn(Vec3) -> [f64; 2]) -> Sheet {
+    let mut sh = Sheet::default();
+    // the plane of a section at a place, and whether the place is past it
+    let depth = |p: Vec3| {
+        v.planes
+            .iter()
+            .find(|(across, [from, to], _)| (*from..=*to).contains(&p.dot(*across)))
+            .map(|(_, _, d)| p.dot(v.dir) - d)
+    };
+    // whether a line of the view passes the place
+    let drawn = |p: [f64; 2], tol: f64| {
+        let near = |l: &Line| {
+            let d = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+            let w = [p[0] - l.a[0], p[1] - l.a[1]];
+            let t = ((w[0] * d[0] + w[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-300))
+                .clamp(0.0, 1.0);
+            (w[0] - t * d[0]).hypot(w[1] - t * d[1]) < tol
+        };
+        let on = |a: &super::CircArc| ((p[0] - a.c[0]).hypot(p[1] - a.c[1]) - a.r).abs() < tol;
+        v.lines.iter().any(near) || v.arcs.iter().any(on)
+    };
+    for f in &ctx.ann.features {
+        let Feature::Cylinder {
+            a,
+            b,
+            radius,
+            sweep,
+            ..
+        } = f
+        else {
+            continue;
+        };
+        let l = (*b - *a).length();
+        if !full(*sweep) || l <= 0.0 {
+            continue;
+        }
+        let along = ((*b - *a) / l).dot(v.dir).abs();
+        if along > 1.0 - 1e-6 {
+            let c = [a.dot(v.right), a.dot(v.up)];
+            let seen = (0..4)
+                .filter(|k| {
+                    let t = TAU * (0.125 + 0.25 * *k as f64);
+                    let p = [c[0] + radius * t.cos(), c[1] + radius * t.sin()];
+                    drawn(p, 0.02 * radius)
+                })
+                .count();
+            if seen >= 3 {
+                centre_mark(&mut sh, map(*a), radius * s);
+            }
+        } else if along < 1e-6 {
+            let off = depth((*a + *b) * 0.5);
+            // (in a detail of a view that cuts nothing every axis, as in that view)
+            if off.map_or(!v.planes.is_empty(), |d| d.abs() > 1e-6 * (radius + l)) {
+                continue;
+            }
+            let (pa, pb) = (map(*a), map(*b));
+            let d = [pb[0] - pa[0], pb[1] - pa[1]];
+            let dl = d[0].hypot(d[1]).max(1e-12);
+            let u = [d[0] / dl * 2.5, d[1] / dl * 2.5];
+            line(
+                &mut sh,
+                [pa[0] - u[0], pa[1] - u[1]],
+                [pb[0] + u[0], pb[1] + u[1]],
+                Kind::Center,
+            );
+        }
+    }
+    sh
 }
 
 fn circle(sh: &mut Sheet, c: [f64; 2], r: f64) {
@@ -999,20 +1097,39 @@ fn marks_of(sh: &Sheet) -> Vec<[f64; 4]> {
     sh.texts.iter().map(text_box).chain(solids).collect()
 }
 
-/// The cutting line of the section taken from the view `v`, on a sheet of its own.
-fn section_mark(v: &View, ctx: &Ctx, s: f64, w: f64, h: f64) -> Option<Sheet> {
-    let m = ctx.ann.section.as_ref().filter(|_| v.name == "Front")?;
-    let (k, k2) = if m.horizontal { (1, 0) } else { (0, 1) };
-    let at = (m.at - v.min[k]) * s;
-    let step = m
-        .step
-        .map(|[split, second]| [(split - v.min[k2]) * s, (second - v.min[k]) * s]);
-    let bend = m
-        .bend
-        .map(|[pivot, angle]| [(pivot - v.min[k2]) * s, angle]);
+/// The cutting lines and arrows of the views taken from `v`, on a sheet of their own.
+fn marks_on(v: &View, ctx: &Ctx, s: f64, w: f64, h: f64) -> Option<Sheet> {
     let mut sh = Sheet::default();
-    section_line(&mut sh, m, at, step, bend, w, h);
-    Some(sh)
+    for m in ctx.ann.sections.iter().filter(|m| m.view == v.name) {
+        let (k, k2) = if m.horizontal { (1, 0) } else { (0, 1) };
+        let at = (m.at - v.min[k]) * s;
+        let step = m
+            .step
+            .map(|[split, second]| [(split - v.min[k2]) * s, (second - v.min[k]) * s]);
+        let bend = m
+            .bend
+            .map(|[pivot, angle]| [(pivot - v.min[k2]) * s, angle]);
+        section_line(&mut sh, m, at, step, bend, w, h);
+    }
+    for m in ctx.ann.arrows.iter().filter(|m| m.view == v.name) {
+        // outside the view on the side looked from, pointing at its middle
+        let [dx, dy] = m.dir;
+        let reach = |half: f64, d: f64| {
+            if d.abs() > 1e-9 {
+                half / d.abs()
+            } else {
+                f64::MAX
+            }
+        };
+        let out = reach(0.5 * w, dx).min(reach(0.5 * h, dy)) + 6.0;
+        let at = |t: f64| [0.5 * w - dx * t, 0.5 * h - dy * t];
+        let (tip, tail) = (at(out), at(out + 12.0));
+        line(&mut sh, tail, tip, Kind::Visible);
+        arrow(&mut sh, tip, tail);
+        let c = at(out + 15.5);
+        text(&mut sh, [c[0], c[1] - 1.2], &m.letter, true, 0.0);
+    }
+    (!sh.lines.is_empty()).then_some(sh)
 }
 
 /// A callout on a leader: the point it points at, where the leader turns up, its text and
@@ -1319,6 +1436,18 @@ fn hatch(sh: &mut Sheet, regions: &[Vec<Vec<[f64; 2]>>]) {
     }
 }
 
+/// Only what lies within the circle (centre and radius) of a sheet's lines, when there is one.
+fn within(sh: &mut Sheet, round: Option<([f64; 2], f64)>) {
+    let Some((c, r)) = round else { return };
+    sh.lines = std::mem::take(&mut sh.lines)
+        .into_iter()
+        .filter_map(|l| {
+            let (a, b) = super::inside_circle(l.a, l.b, c, r)?;
+            Some(Line { a, b, kind: l.kind })
+        })
+        .collect();
+}
+
 /// The cutting line of a section across a view `w` × `h` (sheet mm): a chain line with thick
 /// ends, arrows showing the viewing direction and the letter at both ends; a stepped one
 /// jogs at `step` (`[where along the line, its place past it]`, sheet mm), thick at the
@@ -1377,7 +1506,7 @@ fn section_line(
                 end[0] + t[0] * 4.5 - dir[0] * 4.0,
                 end[1] + t[1] * 4.5 - dir[1] * 4.0 - 1.2,
             ];
-            text(sh, letter, "A", true, 0.0);
+            text(sh, letter, &m.letter, true, 0.0);
         }
         return;
     }
@@ -1410,7 +1539,7 @@ fn section_line(
             end[0] + t[0] * 4.5 - unit[0] * 4.0 * sign,
             end[1] + t[1] * 4.5 - unit[1] * 4.0 * sign - 1.2,
         ];
-        text(sh, letter, "A", true, 0.0);
+        text(sh, letter, &m.letter, true, 0.0);
     }
 }
 
@@ -1569,7 +1698,14 @@ fn weld_symbol(
 
 /// A view with its annotations, in sheet millimetres with the view's lower left corner at the
 /// origin; `lines` adds the view's own lines (which stay within its box), `label` names it.
-fn annotate_view(v: &View, vi: usize, ctx: &Ctx, s: f64, lines: bool, label: &str) -> Sheet {
+pub(super) fn annotate_view(
+    v: &View,
+    vi: usize,
+    ctx: &Ctx,
+    s: f64,
+    lines: bool,
+    label: &str,
+) -> Sheet {
     // (changes by hand apply to the sheet drawn, not to the measuring that places the views:
     // hiding or moving a dimension leaves everything else where it was)
     let mut sh = Sheet {
@@ -1596,7 +1732,7 @@ fn annotate_view(v: &View, vi: usize, ctx: &Ctx, s: f64, lines: bool, label: &st
         // the box the lines fill, for measuring
         line(&mut sh, [0.0, 0.0], [w, h], Kind::Thin);
     }
-    if let Some(m) = section_mark(v, ctx, s, w, h) {
+    if let Some(m) = marks_on(v, ctx, s, w, h) {
         sh.clear = marks_of(&m);
         // (its thin arrows too, a little room about them)
         sh.clear.extend(m.lines.iter().map(|l| {
@@ -1608,7 +1744,7 @@ fn annotate_view(v: &View, vi: usize, ctx: &Ctx, s: f64, lines: bool, label: &st
             ]
         }));
     }
-    if ctx.principal[vi].is_some() && !v.lines.is_empty() {
+    if ctx.principal[vi].is_some() && !(v.lines.is_empty() && v.arcs.is_empty()) {
         annotate_principal(&mut sh, v, vi, ctx, s, w, h, &map);
     }
     if v.name == "Isometric" && !ctx.ann.parts.is_empty() {
@@ -1626,13 +1762,24 @@ fn annotate_view(v: &View, vi: usize, ctx: &Ctx, s: f64, lines: bool, label: &st
                     .collect()
             })
             .collect();
-        hatch(&mut sh, &regions);
+        let mut hatched = Sheet::default();
+        hatch(&mut hatched, &regions);
+        within(
+            &mut hatched,
+            v.round.map(|(c, r)| (mapv(c[0], c[1]), r * s)),
+        );
+        sh.lines.append(&mut hatched.lines);
+    }
+    if !v.planes.is_empty() || v.round.is_some() {
+        let mut axes = axes_in(v, ctx, s, &map);
+        within(&mut axes, v.round.map(|(c, r)| (mapv(c[0], c[1]), r * s)));
+        sh.lines.append(&mut axes.lines);
     }
     if let Some((c, r)) = v.round {
-        circle(&mut sh, mapv(c[0], c[1]), r * s);
+        round(&mut sh, mapv(c[0], c[1]), r * s);
     }
     // the marks of the views taken from this one
-    if let Some(m) = section_mark(v, ctx, s, w, h) {
+    if let Some(m) = marks_on(v, ctx, s, w, h) {
         sh.lines.extend(m.lines);
         sh.texts.extend(m.texts);
         sh.solids.extend(m.solids);
@@ -1664,20 +1811,15 @@ fn annotate_view(v: &View, vi: usize, ctx: &Ctx, s: f64, lines: bool, label: &st
             }
         }
     }
-    if let Some(d) = ctx
-        .ann
-        .detail
-        .as_ref()
-        .filter(|d| super::DETAIL_OF.get(d.view) == Some(&v.name.as_str()))
-    {
+    for d in ctx.ann.details.iter().filter(|d| d.view == v.name) {
         let c = mapv(d.centre[0], d.centre[1]);
         let r = d.radius * s;
-        circle(&mut sh, c, r);
+        round(&mut sh, c, r);
         let k = 0.5f64.sqrt();
         text(
             &mut sh,
             [c[0] + (r + 3.0) * k, c[1] + (r + 3.0) * k - 1.2],
-            "B",
+            &d.letter,
             true,
             0.0,
         );
@@ -2239,8 +2381,14 @@ fn rim_tip(
 
 /// The first-angle projection symbol (ISO 5456-2) centred at `c`: the frustum's view with its
 /// small end on the left, the view from that end on its right.
-fn projection_symbol(sh: &mut Sheet, c: [f64; 2]) {
-    let (x0, y) = (c[0] - 9.0, c[1]);
+fn projection_symbol(sh: &mut Sheet, c: [f64; 2], third: bool) {
+    let y = c[1];
+    // the cone left of its end view in first angle, right of it in third
+    let (x0, cx) = if third {
+        (c[0] + 1.0, c[0] - 5.5)
+    } else {
+        (c[0] - 9.0, c[0] + 5.5)
+    };
     let p = [
         [x0, y - 1.75],
         [x0 + 8.0, y - 3.5],
@@ -2250,7 +2398,7 @@ fn projection_symbol(sh: &mut Sheet, c: [f64; 2]) {
     for i in 0..4 {
         line(sh, p[i], p[(i + 1) % 4], Kind::Visible);
     }
-    let cc = [x0 + 14.5, y];
+    let cc = [cx, y];
     for r in [1.75, 3.5] {
         let n = 32;
         for i in 0..n {
@@ -2263,41 +2411,13 @@ fn projection_symbol(sh: &mut Sheet, c: [f64; 2]) {
             );
         }
     }
-    line(sh, [x0 - 1.5, y], [cc[0] + 5.0, y], Kind::Center);
+    line(
+        sh,
+        [x0.min(cx - 3.5) - 1.5, y],
+        [(x0 + 8.0).max(cx + 3.5) + 1.5, y],
+        Kind::Center,
+    );
     line(sh, [cc[0], y - 5.0], [cc[0], y + 5.0], Kind::Center);
-}
-
-/// Where the views go: the scale of the orthographic views and of the isometric one, and the
-/// sheet position of each view's lower left corner (front, top, left, isometric).
-struct Placement {
-    scale: f64,
-    iso_scale: f64,
-    origins: [[f64; 2]; SLOTS],
-}
-
-/// The places of a sheet: front, top, left, isometric, section, detail, auxiliary, broken.
-const SLOTS: usize = 8;
-
-/// The scale and the label of the view in place `k`.
-fn slot_scale(
-    views: &[View],
-    i: usize,
-    k: usize,
-    ctx: &Ctx,
-    scale: f64,
-    iso_scale: f64,
-) -> (f64, String) {
-    match k {
-        3 => (iso_scale, iso_label(&views[i], scale, iso_scale)),
-        5 => {
-            let s = scale * ctx.ann.detail.as_ref().map_or(1.0, |d| d.factor);
-            (
-                s,
-                format!("{} ({})", views[i].name.to_uppercase(), scale_label(s)),
-            )
-        }
-        _ => (scale, views[i].name.to_uppercase()),
-    }
 }
 
 /// Radius of a balloon and how far outside its view the balloons stand.
@@ -2479,211 +2599,27 @@ fn parts_list(sheet: &mut Sheet, parts: &[PartRow], x0: f64, x1: f64, y0: f64) {
     }
 }
 
-/// The drawing area for `ann`: above the parts list when there is one.
-fn area_for(ann: &Annotations) -> [f64; 4] {
-    let [x0, y0, x1, y1] = AREA;
-    if ann.parts.is_empty() {
-        return AREA;
-    }
-    let table = 42.0 + 6.0 * (ann.parts.len() + 1) as f64 + 5.0;
-    [x0, y0.max(table).min(y1 - 60.0), x1, y1]
-}
-
-/// The standard scales, largest first.
-const SCALES: [f64; 15] = [
-    50.0, 20.0, 10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001,
-];
-
-/// The drawing area on the sheet: inside the border, above the title block.
-const AREA: [f64; 4] = [15.0, 47.0, 405.0, 282.0];
-
-fn iso_label(v: &View, scale: f64, iso_scale: f64) -> String {
-    if iso_scale == scale {
-        v.name.to_uppercase()
-    } else {
-        format!("{} ({})", v.name.to_uppercase(), scale_label(iso_scale))
-    }
-}
-
-/// The largest scale (and the isometric view's, at most two steps smaller) at which the views
-/// with `ctx`'s annotations fit the drawing area.
-fn place(views: &[View], slots: &[Option<usize>; SLOTS], ctx: &Ctx) -> Option<Placement> {
-    let gap = 12.0;
-    for (si, &scale) in SCALES.iter().enumerate() {
-        for &iso_scale in SCALES[si..].iter().take(3) {
-            let parts: Vec<Option<[f64; 4]>> = slots
-                .iter()
-                .enumerate()
-                .map(|(k, o)| {
-                    o.map(|i| {
-                        let (s, label) = slot_scale(views, i, k, ctx, scale, iso_scale);
-                        bbox(&annotate_view(&views[i], i, ctx, s, false, &label))
-                    })
-                })
-                .collect();
-            let v = |k: usize| slots[k].map(|i| &views[i]);
-            // projection alignment: top under front (same x), left beside front (same y)
-            let dx_top = match (v(0), v(1)) {
-                (Some(f), Some(t)) => (t.min[0] - f.min[0]) * scale,
-                _ => 0.0,
-            };
-            let dy_left = match (v(0), v(2)) {
-                (Some(f), Some(l)) => (l.min[1] - f.min[1]) * scale,
-                _ => 0.0,
-            };
-            let dy_iso = match (v(1), v(3)) {
-                (Some(t), Some(i)) => {
-                    0.5 * ((t.max[1] - t.min[1]) * scale - (i.max[1] - i.min[1]) * iso_scale)
-                }
-                _ => 0.0,
-            };
-            let shift = [
-                [0.0, 0.0],
-                [dx_top, 0.0],
-                [0.0, dy_left],
-                [0.0, dy_iso],
-                [0.0; 2],
-                [0.0; 2],
-                [0.0; 2],
-                [0.0; 2],
-            ];
-            let union = |ks: &[usize]| {
-                let mut u: Option<[f64; 4]> = None;
-                for &k in ks {
-                    if let Some(b) = parts[k] {
-                        let b = [
-                            b[0] + shift[k][0],
-                            b[1] + shift[k][1],
-                            b[2] + shift[k][0],
-                            b[3] + shift[k][1],
-                        ];
-                        u = Some(u.map_or(b, |u| {
-                            [
-                                u[0].min(b[0]),
-                                u[1].min(b[1]),
-                                u[2].max(b[2]),
-                                u[3].max(b[3]),
-                            ]
-                        }));
-                    }
-                }
-                u
-            };
-            // the columns: front over top, left over isometric, then section over detail and
-            // auxiliary over broken
-            let cols = [
-                union(&[0, 1]),
-                union(&[2, 3]),
-                union(&[4, 5]),
-                union(&[6, 7]),
-            ];
-            let (row1, row2) = (union(&[0, 2, 4, 6]), union(&[1, 3, 5, 7]));
-            let size = |b: Option<[f64; 4]>, k: usize| b.map_or(0.0, |b| b[k + 2] - b[k]);
-            let present = cols.iter().filter(|c| c.is_some()).count();
-            let need_w = cols.iter().map(|c| size(*c, 0)).sum::<f64>()
-                + gap * present.saturating_sub(1) as f64;
-            let need_h = size(row1, 1)
-                + size(row2, 1)
-                + if row1.is_some() && row2.is_some() {
-                    gap
-                } else {
-                    0.0
-                };
-            let [ax0, ay0, ax1, ay1] = area_for(ctx.ann);
-            if need_w > ax1 - ax0 || need_h > ay1 - ay0 {
-                continue;
-            }
-            // centred in the drawing area, the columns from the left
-            let mut cursor = ax0 + 0.5 * ((ax1 - ax0) - need_w);
-            let mut xs = [0.0; 4];
-            for (x, c) in xs.iter_mut().zip(cols) {
-                *x = match c {
-                    Some(c) => {
-                        let x = cursor - c[0];
-                        cursor = x + c[2] + gap;
-                        x
-                    }
-                    None => cursor,
-                };
-            }
-            let top = ay1 - 0.5 * ((ay1 - ay0) - need_h);
-            let y1 = row1.map_or(top, |r| top - r[3]);
-            let y2 = match (row1, row2) {
-                (Some(r1), Some(r2)) => y1 + r1[1] - gap - r2[3],
-                (None, Some(r2)) => top - r2[3],
-                _ => y1,
-            };
-            let mut origins = [[0.0; 2]; SLOTS];
-            for (k, o) in origins.iter_mut().enumerate() {
-                let (x, y) = (xs[k / 2], if k % 2 == 0 { y1 } else { y2 });
-                *o = [x + shift[k][0], y + shift[k][1]];
-            }
-            return Some(Placement {
-                scale,
-                iso_scale,
-                origins,
-            });
-        }
-    }
-    None
-}
-
-/// The views laid out first-angle on an A3 sheet: front with the left view (seen from the
-/// left) right of it, the top view under it and the isometric view (at its own smaller scale
-/// when that lets the others be larger) under the left one, at the largest standard scale at
-/// which they fit with their annotations — fewer of them (steps, then locating dimensions,
-/// then all but the overall sizes) when they would make the views more than a step smaller —
-/// with a border and a title block holding the scale, the general tolerances and the
-/// projection symbol.
+/// The views laid out on the sheet `ann.format` asks for, in first- or third-angle
+/// projection: the views in line with the front one, the isometric view (at its own smaller
+/// scale when that lets the others be larger) and the rest where there is room, at the
+/// largest standard scale at which they fit with their annotations — fewer of them (steps,
+/// then locating dimensions, then all but the overall sizes) when they would make the views
+/// more than a step smaller — or at the scale given, with a border and a title block holding
+/// the scale, the general tolerances and the projection symbol.
 pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet {
     let full = Ctx::new(views, ann);
-    let find = |name: &str| views.iter().position(|v| v.name == name);
-    let starts = |name: &str| views.iter().position(|v| v.name.starts_with(name));
-    let slots = [
-        find("Front"),
-        find("Top"),
-        find("Left"),
-        find("Isometric"),
-        starts("Section"),
-        starts("Detail"),
-        starts("Auxiliary"),
-        starts("Broken"),
-    ];
     let levels: Vec<Ctx> = (0..4).map(|l| full.degraded(l)).collect();
-    let bare = place(views, &slots, &levels[3]);
-    let (ctx, placed) = levels
-        .iter()
-        .find_map(|c| {
-            let p = place(views, &slots, c)?;
-            bare.as_ref()
-                .is_none_or(|b| p.scale >= b.scale / 2.6)
-                .then_some((c, p))
-        })
-        .or_else(|| bare.map(|b| (&levels[3], b)))
-        .unwrap_or_else(|| {
-            // too large even bare: the smallest scale, from the top left
-            let s = SCALES[SCALES.len() - 1];
-            (
-                &levels[3],
-                Placement {
-                    scale: s,
-                    iso_scale: s,
-                    origins: [[area_for(ann)[0] + 20.0, area_for(ann)[3] - 60.0]; SLOTS],
-                },
-            )
-        });
+    let (ctx, placed, overfull) = arrange::arranged(views, &levels);
     let (scale, iso_scale) = (placed.scale, placed.iso_scale);
     let mut sheet = Sheet {
-        width: 420.0,
-        height: 297.0,
+        width: ann.format.size()[0],
+        height: ann.format.size()[1],
         scale,
+        overfull,
         ..Sheet::default()
     };
-    for (k, (slot, o)) in slots.iter().zip(placed.origins).enumerate() {
-        let Some(i) = *slot else {
-            continue;
-        };
-        let (s, label) = slot_scale(views, i, k, ctx, scale, iso_scale);
+    for (i, o) in placed.origins.into_iter().enumerate() {
+        let (s, label) = arrange::view_scale(&views[i], scale, iso_scale);
         let part = annotate_view(&views[i], i, ctx, s, true, &label);
         // where the layout puts it, then where it was moved by hand
         let by_hand = ann
@@ -2743,7 +2679,11 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     let rows = [
         (name.to_string(), 5.0, 34.5),
         (
-            format!("Scale {}   Dimensions in mm", scale_label(scale)),
+            if views.is_empty() {
+                "Dimensions in mm".to_string()
+            } else {
+                format!("Scale {}   Dimensions in mm", scale_label(scale))
+            },
             3.0,
             27.5,
         ),
@@ -2752,7 +2692,14 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
             3.0,
             21.5,
         ),
-        ("Nurbix".to_string(), 3.0, 14.0),
+        (
+            match ann.page {
+                Some([i, n]) => format!("Nurbix   Sheet {i} / {n}"),
+                None => "Nurbix".to_string(),
+            },
+            3.0,
+            14.0,
+        ),
     ];
     for (t, height, y) in rows {
         sheet.texts.push(Text {
@@ -2763,8 +2710,10 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
             angle: 0.0,
         });
     }
+    // (the block of fields stands on the title block where the paper is too narrow for both)
+    let above = arrange::fields_above(ann);
     if !ann.parts.is_empty() {
-        parts_list(&mut sheet, &ann.parts, tx0, tx1, ty1);
+        parts_list(&mut sheet, &ann.parts, tx0, tx1, ty1 + above);
     }
     // the fields filled in by hand: a block of cells left of the title block
     let t = &ann.title;
@@ -2773,13 +2722,17 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
         [("Material", &t.material), ("Drawing no.", &t.number)],
         [("Revision", &t.revision), ("", &t.revision)],
     ];
-    if cells.iter().flatten().any(|(_, v)| !v.trim().is_empty()) {
-        let (x0, x1) = (tx0 - 84.0, tx0);
-        let row = (ty1 - 10.0) / 3.0;
-        rect(&mut sheet, [x0, 10.0], [x1, ty1]);
+    if arrange::has_fields(ann) {
+        let (x0, x1, y0) = if above > 0.0 {
+            (tx0, tx1, ty1)
+        } else {
+            (tx0 - 84.0, tx0, 10.0)
+        };
+        let (row, ty1) = (arrange::FIELDS / 3.0, y0 + arrange::FIELDS);
+        rect(&mut sheet, [x0, y0], [x1, ty1]);
         line(
             &mut sheet,
-            [x0 + 42.0, 10.0 + row],
+            [x0 + 42.0, y0 + row],
             [x0 + 42.0, ty1],
             Kind::Thin,
         );
@@ -2810,11 +2763,12 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
             }
         }
     }
-    projection_symbol(&mut sheet, [tx1 - 18.0, 29.0]);
+    let third = ann.format.third_angle;
+    projection_symbol(&mut sheet, [tx1 - 18.0, 29.0], third);
     sheet.texts.push(Text {
         at: [tx1 - 18.0, 15.0],
         height: 2.5,
-        text: "First angle".into(),
+        text: if third { "Third angle" } else { "First angle" }.into(),
         centred: true,
         angle: 0.0,
     });

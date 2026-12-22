@@ -54,6 +54,7 @@ mod render;
 mod ribbon;
 mod samples;
 mod script;
+mod sheets;
 mod shots;
 mod sketching;
 mod solids;

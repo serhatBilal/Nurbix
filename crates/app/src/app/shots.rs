@@ -41,7 +41,7 @@ impl NurbixApp {
             // NURBIX_DRAWING=file.svg|file.dxf|file.pdf writes the technical drawing too
             if let Ok(out) = std::env::var("NURBIX_DRAWING") {
                 let format = drawing::DrawingFormat::of_path(std::path::Path::new(&out));
-                if let Some(bytes) = self.drawing_file("drawing", format) {
+                for bytes in self.drawing_files("drawing", format).into_iter().take(1) {
                     let _ = std::fs::write(&out, bytes);
                 }
             }

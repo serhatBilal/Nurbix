@@ -1,5 +1,5 @@
-//! The MCP server's tools for measuring, drawing, machining and meshes (`section`, `mass`,
-//! `drawing`, `cam`, `repair`, `smooth`, `deviation`, `relief`, `minkowski`, `roof`), each
+//! The MCP server's tools for measuring, machining and meshes (`section`, `mass`,
+//! `cam`, `repair`, `smooth`, `deviation`, `relief`, `minkowski`, `roof`), each
 //! a thin layer over what the program itself uses. Split from `mcp.rs`, whose `Session` they
 //! extend.
 
@@ -128,42 +128,6 @@ impl Session {
                    "principal_moments_kg_mm2": moments})
             .to_string(),
         ))
-    }
-
-    /// `drawing`: a technical drawing written to a file.
-    pub(crate) fn drawing(&mut self, args: &Value) -> Result<Value, String> {
-        use crate::app::drawing::{drawing_file_of, DrawingFormat};
-        let path = Path::new(string(args, "path")?);
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "pdf" | "svg" | "dxf") {
-            return Err("the drawing is written as .pdf, .svg or .dxf".into());
-        }
-        let bodies = self.chosen(args)?;
-        self.refresh();
-        let setup = crate::doc::Settings::default().drawing;
-        let title = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("drawing");
-        let bytes = drawing_file_of(
-            &bodies,
-            &self.cache,
-            &setup,
-            title,
-            DrawingFormat::of_path(path),
-        )
-        .ok_or("nothing to draw")?;
-        std::fs::write(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(text(format!(
-            "drawing of {} bodies written to {} ({} bytes)",
-            bodies.len(),
-            path.display(),
-            bytes.len()
-        )))
     }
 
     /// `cam`: roughing, finishing or drilling toolpaths as G-code.

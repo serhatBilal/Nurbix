@@ -9,11 +9,17 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 mod annotate;
+mod arrange;
 mod pdf;
+mod sheets;
 pub use annotate::{
-    layout_annotated, Annotations, DetailMark, Feature, HoleNote, PartRow, SectionMark, Tolerances,
+    layout_annotated, Annotations, ArrowMark, DetailMark, Feature, HoleNote, PartRow, SectionMark,
+    Tolerances,
 };
-pub use pdf::to_pdf;
+pub use pdf::{to_pdf, to_pdf_pages};
+pub use sheets::{
+    compose, Broken, Detail, Drawing, Drawn, Format, Paper, Section, Setup, Shown, Side,
+};
 
 /// One body to draw: its triangles and its model edges (polylines), in world coordinates.
 pub struct Body<'a> {
@@ -123,29 +129,7 @@ pub struct ViewSpec {
 /// The four views of a first-angle drawing: front, top (below it), left (right of it) and an
 /// isometric view.
 pub fn standard_views() -> [ViewSpec; 4] {
-    let iso = Vec3::new(-1.0, 1.0, -1.0) * (1.0 / 3f64.sqrt());
-    [
-        ViewSpec {
-            name: "Front",
-            dir: Vec3::new(0.0, 1.0, 0.0),
-            up: Vec3::new(0.0, 0.0, 1.0),
-        },
-        ViewSpec {
-            name: "Top",
-            dir: Vec3::new(0.0, 0.0, -1.0),
-            up: Vec3::new(0.0, 1.0, 0.0),
-        },
-        ViewSpec {
-            name: "Left",
-            dir: Vec3::new(1.0, 0.0, 0.0),
-            up: Vec3::new(0.0, 0.0, 1.0),
-        },
-        ViewSpec {
-            name: "Isometric",
-            dir: iso,
-            up: Vec3::new(0.0, 0.0, 1.0),
-        },
-    ]
+    [Side::Front, Side::Top, Side::Left, Side::Isometric].map(Side::spec)
 }
 
 /// The lines of one view in its own plane coordinates (model units): a point `p` is at
@@ -165,46 +149,29 @@ pub struct View {
     /// A section view's cut faces: per body the outlines of what the plane cuts of it (closed,
     /// holes among them), to be hatched.
     pub regions: Vec<Vec<Vec<[f64; 2]>>>,
+    /// The planes a section view is cut at: the direction along the cutting line, the piece of
+    /// the line (from, to along it) each stands on and its depth along the view.
+    pub planes: Vec<(Vec3, [f64; 2], f64)>,
     /// A detail view's boundary circle: centre and radius.
     pub round: Option<([f64; 2], f64)>,
     /// A broken view's gaps: the left and right edge of each (view x) and the length taken
     /// out there.
     pub breaks: Vec<[f64; 3]>,
+    /// The scale it is drawn at.
+    pub scaled: Scaled,
 }
 
-/// A section view asked for: the bodies cut by a plane square to the front view.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Section {
-    /// Cut along a horizontal line of the front view and seen from above; else along a
-    /// vertical one and seen from the left.
-    pub horizontal: bool,
-    /// Where the plane stands: the world x of a vertical cut, the world z of a horizontal
-    /// one; `None` for the middle of the model.
-    pub at: Option<f64>,
-    /// Seen from the other side (from the right, from below).
-    pub flip: bool,
-    /// A stepped (offset) cut: past `step[0]` along the cutting line (world z for a vertical
-    /// cut, world x for a horizontal one) the plane stands at `step[1]` instead of `at`.
-    pub step: Option<[f64; 2]>,
-    /// An aligned cut: past `bend[0]` along the cutting line it turns by `bend[1]` degrees
-    /// (towards +x for a vertical cut, +z for a horizontal one), and what that arm cuts is
-    /// turned back about the bend into the plane of the first (taken when there is no step).
-    pub bend: Option<[f64; 2]>,
-}
-
-/// A broken view asked for: the front view with a band across its length taken out, a long
-/// part drawn shorter (its overall length still written as it is).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Broken {
-    /// Where the band begins and ends, as shares of the front view's width.
-    pub from: f64,
-    pub to: f64,
-}
-
-impl Default for Broken {
-    fn default() -> Self {
-        Broken { from: 0.3, to: 0.7 }
-    }
+/// The scale of a view on its sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Scaled {
+    /// The sheet's (the isometric view a step or two smaller where that lets the others be
+    /// larger).
+    #[default]
+    Sheet,
+    /// So many times the sheet's.
+    Times(f64),
+    /// Its own: sheet millimetres per model millimetre.
+    Fixed(f64),
 }
 
 /// How the locating dimensions along each side of a view are drawn.
@@ -266,53 +233,6 @@ pub struct Symbol {
     pub at: [f64; 2],
     pub kind: SymbolKind,
 }
-
-/// A detail view asked for: a round piece of a view, larger.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Detail {
-    /// The view it is of: 0 front, 1 top, 2 left.
-    pub view: usize,
-    /// Its centre as shares of that view's width and height (0 left / bottom, 1 right / top).
-    pub centre: [f64; 2],
-    /// Its radius as a share of the view's larger side.
-    pub radius: f64,
-    /// How many times larger than the other views it is drawn.
-    pub factor: f64,
-}
-
-impl Default for Detail {
-    fn default() -> Self {
-        Detail {
-            view: 0,
-            centre: [0.8, 0.8],
-            radius: 0.15,
-            factor: 2.0,
-        }
-    }
-}
-
-/// What a drawing is made with besides the model: the tolerance values written on it and the
-/// views added to the standard ones.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Setup {
-    pub tolerances: Tolerances,
-    pub section: Option<Section>,
-    pub detail: Option<Detail>,
-    /// The fields of the title block.
-    pub title: TitleBlock,
-    /// Views moved by hand: name and offset on the sheet (mm).
-    pub offsets: Vec<(String, [f64; 2])>,
-    /// Dimensions and callouts hidden or moved by hand.
-    pub edits: Vec<Edit>,
-    /// An auxiliary view: the direction it looks along (square to an inclined face).
-    pub auxiliary: Option<[f64; 3]>,
-    pub broken: Option<Broken>,
-    pub dim_style: DimStyle,
-    pub symbols: Vec<Symbol>,
-}
-
-/// The names of the views a detail can be of.
-pub const DETAIL_OF: [&str; 3] = ["Front", "Top", "Left"];
 
 struct Frame {
     dir: Vec3,
@@ -585,34 +505,26 @@ pub fn stepped_section_view(
     project(bodies, spec, Some(&cut))
 }
 
-/// An aligned section view: the cutting line runs along the front view's x = `at` (a vertical
-/// cut) or z = `at` (a horizontal one) up to `pivot` along it, then turns by `angle` degrees;
-/// the arm past the bend is cut by its own plane and turned back about the bend (an axis along
-/// y) into the plane of the first, as aligned sections are drawn.
-#[allow(clippy::too_many_arguments)]
-fn aligned_section_view(
-    bodies: &[Body],
-    spec: &ViewSpec,
-    horizontal: bool,
-    at: f64,
-    pivot: f64,
-    angle: f64,
-    towards: f64,
-    across: Vec3,
-) -> View {
-    let near = stepped_section_view(
-        bodies,
-        spec,
-        across,
-        &[(f64::NEG_INFINITY, pivot, at * towards)],
-    );
-    // the bodies turned about the bend so that the arm's line lies along the first
-    let (px, pz) = if horizontal { (pivot, at) } else { (at, pivot) };
-    let phi = if horizontal { -angle } else { angle }.to_radians();
+/// An aligned section view, cut as `m` says: the cutting line runs along the view it is taken
+/// from at `m.at` up to the bend, then turns; the arm past the bend is cut by its own plane and
+/// turned back about the bend (an axis along that view's direction) into the plane of the
+/// first, as aligned sections are drawn. `across` is the line's direction.
+fn aligned_section_view(bodies: &[Body], spec: &ViewSpec, m: &SectionMark, across: Vec3) -> View {
+    let ([pivot, angle], depth) = (m.bend.unwrap_or_default(), m.at * m.towards);
+    let near = stepped_section_view(bodies, spec, across, &[(f64::NEG_INFINITY, pivot, depth)]);
+    // the bodies turned about the bend so that the arm's line lies along the first: `r` and
+    // `u` are the right and up of the view the section is taken from
+    let normal = spec.dir * m.towards;
+    let ((r, u), (pr, pu)) = if m.horizontal {
+        ((across, normal), (pivot, m.at))
+    } else {
+        ((normal, across), (m.at, pivot))
+    };
+    let phi = if m.horizontal { -angle } else { angle }.to_radians();
     let (sn, cs) = phi.sin_cos();
     let turn = |p: Vec3| {
-        let (x, z) = (p.x - px, p.z - pz);
-        Vec3::new(px + x * cs - z * sn, p.y, pz + x * sn + z * cs)
+        let (x, z) = (p.dot(r) - pr, p.dot(u) - pu);
+        p + r * (x * cs - z * sn - x) + u * (x * sn + z * cs - z)
     };
     let meshes: Vec<TriMesh> = bodies
         .iter()
@@ -636,12 +548,7 @@ fn aligned_section_view(
         .zip(&edges)
         .map(|(mesh, edges)| Body { mesh, edges })
         .collect();
-    let far = stepped_section_view(
-        &turned,
-        spec,
-        across,
-        &[(pivot, f64::INFINITY, at * towards)],
-    );
+    let far = stepped_section_view(&turned, spec, across, &[(pivot, f64::INFINITY, depth)]);
     // one view of the two: lines together, each body's cut faces together
     let mut v = near;
     if v.lines.is_empty() {
@@ -919,43 +826,50 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&Cut>) -> View {
         up: fr.up,
         dir: fr.dir,
         regions,
+        planes: cut.map_or_else(Vec::new, |c| {
+            let plane = |&(from, to, depth): &(f64, f64, f64)| (c.across, [from, to], depth);
+            c.bands.iter().map(plane).collect()
+        }),
         round: None,
         breaks: Vec::new(),
+        scaled: Scaled::Sheet,
     }
+}
+
+/// The piece of the segment from `a` to `b` within the circle of radius `r` about `c`.
+fn inside_circle(a: [f64; 2], b: [f64; 2], c: [f64; 2], r: f64) -> Option<([f64; 2], [f64; 2])> {
+    // the piece of a + t (b - a) inside the circle
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (fx, fy) = (a[0] - c[0], a[1] - c[1]);
+    let (qa, qb, qc) = (
+        dx * dx + dy * dy,
+        2.0 * (fx * dx + fy * dy),
+        fx * fx + fy * fy - r * r,
+    );
+    let disc = qb * qb - 4.0 * qa * qc;
+    if qa <= 0.0 || disc <= 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let (t0, t1) = (
+        ((-qb - root) / (2.0 * qa)).max(0.0),
+        ((-qb + root) / (2.0 * qa)).min(1.0),
+    );
+    let at = |t: f64| [a[0] + dx * t, a[1] + dy * t];
+    (t1 > t0).then(|| (at(t0), at(t1)))
 }
 
 /// The part of `parent` within the circle of `radius` about `centre` (in the view's own
 /// coordinates), as a view named `name`.
 pub fn detail_view(parent: &View, centre: [f64; 2], radius: f64, name: &str) -> View {
-    let mut lines = Vec::new();
-    for l in &parent.lines {
-        // the piece of the segment a + t (b - a) inside the circle
-        let (dx, dy) = (l.b[0] - l.a[0], l.b[1] - l.a[1]);
-        let (fx, fy) = (l.a[0] - centre[0], l.a[1] - centre[1]);
-        let (qa, qb, qc) = (
-            dx * dx + dy * dy,
-            2.0 * (fx * dx + fy * dy),
-            fx * fx + fy * fy - radius * radius,
-        );
-        let disc = qb * qb - 4.0 * qa * qc;
-        if qa <= 0.0 || disc <= 0.0 {
-            continue;
-        }
-        let root = disc.sqrt();
-        let (t0, t1) = (
-            ((-qb - root) / (2.0 * qa)).max(0.0),
-            ((-qb + root) / (2.0 * qa)).min(1.0),
-        );
-        if t1 <= t0 {
-            continue;
-        }
-        let at = |t: f64| [l.a[0] + dx * t, l.a[1] + dy * t];
-        lines.push(Line {
-            a: at(t0),
-            b: at(t1),
-            kind: l.kind,
-        });
-    }
+    let lines = parent
+        .lines
+        .iter()
+        .filter_map(|l| {
+            let (a, b) = inside_circle(l.a, l.b, centre, radius)?;
+            Some(Line { a, b, kind: l.kind })
+        })
+        .collect();
     let mut arcs = Vec::new();
     for a in &parent.arcs {
         for (lo, hi) in arc_inside_circle(a, centre, radius) {
@@ -975,9 +889,11 @@ pub fn detail_view(parent: &View, centre: [f64; 2], radius: f64, name: &str) -> 
         right: parent.right,
         up: parent.up,
         dir: parent.dir,
-        regions: Vec::new(),
+        regions: parent.regions.clone(),
+        planes: parent.planes.clone(),
         round: Some((centre, radius)),
         breaks: Vec::new(),
+        scaled: Scaled::Sheet,
     }
 }
 
@@ -1040,29 +956,11 @@ pub fn broken_view(parent: &View, from: f64, to: f64, gap: f64, name: &str) -> V
         up: parent.up,
         dir: parent.dir,
         regions: Vec::new(),
+        planes: Vec::new(),
         round: None,
         breaks: vec![[from, from + gap, shift]],
+        scaled: Scaled::Sheet,
     }
-}
-
-/// The broken view `b` of the front view among `views`, added to them.
-pub fn add_broken(views: &mut Vec<View>, b: &Broken) {
-    let Some(f) = views.iter().position(|v| v.name == "Front") else {
-        return;
-    };
-    let v = &views[f];
-    let w = v.max[0] - v.min[0];
-    let (from, to) = (
-        v.min[0] + w * b.from.clamp(0.0, 1.0).min(b.to.clamp(0.0, 1.0)),
-        v.min[0] + w * b.from.clamp(0.0, 1.0).max(b.to.clamp(0.0, 1.0)),
-    );
-    // a gap of a twentieth of what is left, the band at least that wide
-    let gap = 0.05 * (w - (to - from)).max(w * 0.1);
-    if to - from <= gap {
-        return;
-    }
-    let made = broken_view(v, from, to, gap, "Broken D");
-    views.push(made);
 }
 
 /// The angle ranges of the arc `a` that lie within the circle of `radius` about `centre`.
@@ -1101,133 +999,6 @@ fn arc_inside_circle(a: &CircArc, centre: [f64; 2], radius: f64) -> Vec<(f64, f6
     out
 }
 
-/// The section and detail views asked for, added to the standard `views` of `bodies`, with
-/// their marks (the cutting line, the detail's circle) put into `ann` for the views they are
-/// taken from.
-pub fn add_views(
-    bodies: &[Body],
-    views: &mut Vec<View>,
-    ann: &mut Annotations,
-    section: Option<&Section>,
-    detail: Option<&Detail>,
-) {
-    let front = views.iter().position(|v| v.name == "Front");
-    if let (Some(s), Some(f)) = (section, front) {
-        let (lo, hi) = (views[f].min, views[f].max);
-        // the front view's right is the world's x, its up the world's z
-        let k = if s.horizontal { 1 } else { 0 };
-        let at = s.at.unwrap_or(0.5 * (lo[k] + hi[k])).clamp(lo[k], hi[k]);
-        // a vertical cut is seen from the left (along +x), a horizontal one from above
-        let towards = if s.horizontal != s.flip { -1.0 } else { 1.0 };
-        let spec = if s.horizontal {
-            ViewSpec {
-                name: "Section A-A",
-                dir: Vec3::new(0.0, 0.0, towards),
-                up: Vec3::new(0.0, 1.0, 0.0),
-            }
-        } else {
-            ViewSpec {
-                name: "Section A-A",
-                dir: Vec3::new(towards, 0.0, 0.0),
-                up: Vec3::new(0.0, 0.0, 1.0),
-            }
-        };
-        let v = match (s.step, s.bend) {
-            (None, Some([pivot, angle])) => {
-                let k2 = 1 - k;
-                let pivot = pivot.clamp(lo[k2], hi[k2]);
-                let angle = angle.clamp(-80.0, 80.0);
-                let across = if s.horizontal {
-                    Vec3::new(1.0, 0.0, 0.0)
-                } else {
-                    Vec3::new(0.0, 0.0, 1.0)
-                };
-                let v = aligned_section_view(
-                    bodies,
-                    &spec,
-                    s.horizontal,
-                    at,
-                    pivot,
-                    angle,
-                    towards,
-                    across,
-                );
-                ann.section = Some(SectionMark {
-                    horizontal: s.horizontal,
-                    at,
-                    towards,
-                    step: None,
-                    bend: Some([pivot, angle]),
-                });
-                v
-            }
-            // along the cutting line: world z for a vertical cut, x for a horizontal one
-            (Some([split, second]), _) => {
-                let k2 = 1 - k;
-                let split = split.clamp(lo[k2], hi[k2]);
-                let second = second.clamp(lo[k], hi[k]);
-                let across = if s.horizontal {
-                    Vec3::new(1.0, 0.0, 0.0)
-                } else {
-                    Vec3::new(0.0, 0.0, 1.0)
-                };
-                let bands = [
-                    (f64::NEG_INFINITY, split, at * towards),
-                    (split, f64::INFINITY, second * towards),
-                ];
-                let v = stepped_section_view(bodies, &spec, across, &bands);
-                ann.section = Some(SectionMark {
-                    horizontal: s.horizontal,
-                    at,
-                    towards,
-                    step: Some([split, second]),
-                    bend: None,
-                });
-                v
-            }
-            (None, None) => {
-                ann.section = Some(SectionMark {
-                    horizontal: s.horizontal,
-                    at,
-                    towards,
-                    step: None,
-                    bend: None,
-                });
-                section_view(bodies, &spec, at * towards)
-            }
-        };
-        if v.lines.is_empty() {
-            ann.section = None;
-        } else {
-            views.push(v);
-        }
-    }
-    if let Some(d) = detail {
-        let parent = DETAIL_OF
-            .get(d.view)
-            .and_then(|name| views.iter().position(|v| v.name == *name));
-        if let Some(p) = parent {
-            let v = &views[p];
-            let (w, h) = (v.max[0] - v.min[0], v.max[1] - v.min[1]);
-            let centre = [
-                v.min[0] + w * d.centre[0].clamp(0.0, 1.0),
-                v.min[1] + h * d.centre[1].clamp(0.0, 1.0),
-            ];
-            let radius = d.radius.clamp(0.01, 1.0) * w.max(h);
-            let made = detail_view(v, centre, radius, "Detail B");
-            if !made.lines.is_empty() || !made.arcs.is_empty() {
-                views.push(made);
-                ann.detail = Some(DetailMark {
-                    view: d.view,
-                    centre,
-                    radius,
-                    factor: d.factor.clamp(1.0, 50.0),
-                });
-            }
-        }
-    }
-}
-
 /// A drawing sheet in millimetres (origin at the lower left corner).
 #[derive(Clone, Debug, Default)]
 pub struct Sheet {
@@ -1247,6 +1018,8 @@ pub struct Sheet {
     pub frames: Vec<ViewBox>,
     /// The changes made by hand to the view being drawn (see [`Edit`]).
     pub(crate) edits: Vec<Edit>,
+    /// The views do not fit the paper at the scale asked for.
+    pub overfull: bool,
     /// Room of the view being drawn that the dimensions' values keep clear of.
     pub(crate) clear: Vec<[f64; 4]>,
 }
@@ -1818,6 +1591,16 @@ mod section_tests {
         (mesh, edges)
     }
 
+    /// The standard views with `more`, lettered from A.
+    fn with(bodies: &[Body], more: Vec<Drawn>) -> (Vec<View>, Annotations) {
+        let mut d = Drawing::default();
+        for m in more {
+            let letter = d.free_letter();
+            d.sheets[0].views.push(Shown::new(&letter, m));
+        }
+        compose(bodies, &d.sheets, 0, &|s| view(bodies, s))
+    }
+
     fn area(loops: &[Vec<[f64; 2]>]) -> f64 {
         loops
             .iter()
@@ -1928,20 +1711,13 @@ mod section_tests {
             mesh: &part,
             edges: &edges,
         }];
-        let mut views: Vec<View> = standard_views().iter().map(|s| view(&bodies, s)).collect();
-        let mut ann = Annotations::default();
-        add_views(
+        let (views, ann) = with(
             &bodies,
-            &mut views,
-            &mut ann,
-            Some(&Section {
-                horizontal: false,
+            vec![Drawn::Section(Section {
                 at: Some(20.0),
-                flip: false,
-                step: None,
                 bend: Some([20.0, 30.0]),
-            }),
-            None,
+                ..Section::default()
+            })],
         );
         let v = views.iter().find(|v| v.name == "Section A-A").unwrap();
         // both holes cut through their axes: below the bend 30 × 20 less a strip 30 × 6, past
@@ -1962,7 +1738,7 @@ mod section_tests {
         assert!((top - (20.0 + arm)).abs() < 1e-6, "{top}");
         let corner = 20.0 + 20.0 * th.sin() + 20.0 * th.cos();
         assert!((v.max[1] - corner).abs() < 1e-6, "{:?}", v.max);
-        assert_eq!(ann.section.as_ref().unwrap().bend, Some([20.0, 30.0]));
+        assert_eq!(ann.sections[0].bend, Some([20.0, 30.0]));
         // the sheet draws the bent line and names the view
         let sheet = layout_annotated(&views, &ann, "t");
         assert!(sheet.texts.iter().filter(|t| t.text == "A").count() >= 2);
@@ -1976,16 +1752,16 @@ mod section_tests {
             mesh: &mesh,
             edges: &edges,
         }];
-        let mut views: Vec<View> = standard_views().iter().map(|s| view(&bodies, s)).collect();
-        add_broken(
-            &mut views,
-            &Broken {
+        let (views, _) = with(
+            &bodies,
+            vec![Drawn::Broken(Broken {
                 from: 0.25,
                 to: 0.75,
-            },
+                ..Broken::default()
+            })],
         );
         let b = views.last().unwrap();
-        assert_eq!(b.name, "Broken D");
+        assert_eq!(b.name, "Broken A");
         let [left, right, taken] = b.breaks[0];
         let front = &views[0];
         // 40 long, 10 to 30 taken out, a gap of a twentieth of what is left
@@ -2001,8 +1777,8 @@ mod section_tests {
         // the sheet writes its length as it is, with break lines
         let ann = Annotations::default();
         let sheet = layout_annotated(&views, &ann, "t");
-        assert!(sheet.texts.iter().any(|t| t.text == "BROKEN D"));
-        let frame = sheet.frames.iter().find(|f| f.name == "Broken D").unwrap();
+        assert!(sheet.texts.iter().any(|t| t.text == "BROKEN A"));
+        let frame = sheet.frames.iter().find(|f| f.name == "Broken A").unwrap();
         let below: Vec<&str> = sheet
             .texts
             .iter()
@@ -2067,33 +1843,26 @@ mod section_tests {
             mesh: &mesh,
             edges: &edges,
         }];
-        let mut views: Vec<View> = standard_views().iter().map(|s| view(&bodies, s)).collect();
-        let mut ann = Annotations::default();
-        let plain = layout_annotated(&views, &ann, "t");
-        add_views(
+        let (plain, bare) = with(&bodies, vec![]);
+        let plain = layout_annotated(&plain, &bare, "t");
+        let (views, ann) = with(
             &bodies,
-            &mut views,
-            &mut ann,
-            Some(&Section {
-                horizontal: false,
-                at: None,
-                flip: false,
-                step: None,
-                bend: None,
-            }),
-            Some(&Detail {
-                view: 1,
-                centre: [0.5, 0.5],
-                radius: 0.2,
-                factor: 2.0,
-            }),
+            vec![
+                Drawn::Section(Section::default()),
+                Drawn::Detail(Detail {
+                    of: "Top".into(),
+                    centre: [0.5, 0.5],
+                    radius: 0.2,
+                    factor: 2.0,
+                }),
+            ],
         );
         assert_eq!(views.len(), 6);
         // the cut through the middle (x = 20), seen along +x; the detail of the top view
-        let mark = ann.section.clone().unwrap();
+        let mark = ann.sections[0].clone();
         assert_eq!((mark.horizontal, mark.at, mark.towards), (false, 20.0, 1.0));
-        let d = ann.detail.clone().unwrap();
-        assert_eq!((d.view, d.radius), (1, 8.0));
+        let d = ann.details[0].clone();
+        assert_eq!((d.view.as_str(), d.radius), ("Top", 8.0));
         let detail = &views[5];
         let (c, r) = detail.round.unwrap();
         // every line of the detail lies within its circle; the hole's rim is in it

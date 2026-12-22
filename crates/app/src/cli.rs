@@ -265,12 +265,25 @@ fn convert(args: &[String]) -> Result<String, String> {
             )
         }
         "pdf" | "svg" | "dxf" => {
-            use crate::app::drawing::{drawing_file_of, DrawingFormat};
-            let setup = &loaded.settings.drawing;
-            let format = DrawingFormat::of_path(output);
-            let bytes = drawing_file_of(&loaded.bodies, &loaded.cache, setup, &stem, format)
-                .ok_or(NOTHING)?;
-            (bytes, format!("Drawing written to {}", output.display()))
+            use crate::app::drawing::{drawing_files_of, sheet_path, DrawingFormat};
+            let mut files = drawing_files_of(
+                &loaded.bodies,
+                &loaded.cache,
+                &loaded.settings.drawing,
+                None,
+                &stem,
+                DrawingFormat::of_path(output),
+            )
+            .into_iter();
+            let first = files.next().ok_or(NOTHING)?;
+            let mut done = format!("Drawing written to {}", output.display());
+            // (an SVG or a DXF is one sheet: the others in files beside it)
+            for (i, bytes) in files.enumerate() {
+                let path = sheet_path(output, i + 2);
+                std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                done += &format!(", {}", path.display());
+            }
+            (first, done)
         }
         "3mf" => {
             let objects = files::export_objects(&loaded.bodies, &loaded.cache);

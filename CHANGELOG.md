@@ -83,6 +83,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   bodies by their faces and drive mechanisms; STEP assemblies and projects keep their components.
 - The bill of materials lists the components with what each holds, or all parts counted.
 
+- **Drawings of several sheets**: each with its own paper (A4 to A0, ANSI A to E), scale,
+  first- or third-angle projection and bodies, so an assembly and the drawings of its parts fit
+  in one project. A PDF holds them all.
+- **Any number of views on a sheet**: all six sides, and as many sections, details, auxiliary and
+  broken views as wanted, taken from any view, also from one on another sheet, which is marked
+  there. Sections show centre lines, and details of sections are hatched.
+- MCP: the `sheets` tool sets up the drawing; `drawing` writes it.
+
 ### Changed
 - **Intersection curves** are a body of curves that follows both bodies; they used to join the
   picked curves and stay as they were.
@@ -98,6 +106,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- The drawing of a plain round part (a pin, a disc) gives its diameter: a view of nothing but
+  circles got no dimensions.
 - Deviation is measured to a body's faces themselves. In the MCP and Python tools it was measured to
   the triangles that show the body, which stand off a rounded face by up to 0.1 mm on a part of
   100 mm.

@@ -912,6 +912,11 @@ impl NurbixApp {
         // what was made from the first body is made from it as it is now
         crate::derived::hand_over(&mut self.bodies, a, id);
         crate::place::hand_over(&mut self.settings.references, a, id);
+        for sheet in &mut self.settings.drawing.sheets {
+            for x in sheet.bodies.iter_mut().flatten().filter(|x| **x == a) {
+                *x = id;
+            }
+        }
         true
     }
 }

@@ -196,8 +196,6 @@ fn tools() -> Value {
          "inputSchema": schema(json!({"body": body,
             "material": {"type": "string", "enum": ["steel", "stainless steel", "aluminium", "copper", "brass", "titanium", "abs"]},
             "density": {"type": "number", "description": "g/cm3"}}), &["body"])},
-        {"name": "drawing", "description": "Write a technical drawing of bodies (default all) to `path`: projected views with dimensions and a title block, as .pdf, .svg or .dxf by the extension.",
-         "inputSchema": schema(json!({"path": {"type": "string"}, "bodies": {"type": "array", "items": body}}), &["path"])},
         {"name": "cam", "description": "Toolpaths for bodies (default all, machined from above, +Z) written as G-code to `path`: rough (2.5D pockets and outlines, flat end mill), finish (3-axis ball-end raster) or drill (the round holes reachable from above). Check every program before running a machine.",
          "inputSchema": schema(json!({"operation": {"type": "string", "enum": ["rough", "finish", "drill"]},
             "path": {"type": "string"}, "bodies": {"type": "array", "items": body},
@@ -231,6 +229,7 @@ fn tools() -> Value {
     let all = list.as_array_mut().expect("a list");
     all.extend(crate::mcp_parts::tools());
     all.extend(crate::mcp_wires::tools());
+    all.extend(crate::mcp_sheets::tools());
     // what each tool does to the session, for the client to judge before calling it
     for t in list.as_array_mut().expect("a list") {
         let name = t["name"].as_str().unwrap_or("").to_string();
@@ -583,6 +582,7 @@ impl Session {
             "hole" => self.hole(args),
             "section" => self.section(args),
             "mass" => self.mass(args),
+            "sheets" => self.sheets(args),
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),

@@ -739,7 +739,7 @@ mod tests {
 
     #[test]
     fn datums_keep_clear_of_the_sizes_and_the_cutting_line_of_a_thin_plate() {
-        use nurbix_mesh::drawing::{add_views, Section, Text};
+        use nurbix_mesh::drawing::{compose, Drawn, Section, Setup, Shown, Text};
         let part = box_part(160.0, 30.0, 12.0);
         let (mesh, _) = tessellate_part(&part, &TessParams::for_part(&part));
         let edges: Vec<Vec<Vec3>> = part.edges().iter().map(|e| e.polyline(0.05)).collect();
@@ -747,22 +747,20 @@ mod tests {
             mesh: &mesh,
             edges: &edges,
         }];
-        let views: Vec<_> = standard_views().iter().map(|s| view(&bodies, s)).collect();
-        let ann = Annotations {
-            features: drawing_features(&part, &mesh, &Xform::IDENTITY),
-            gdt: true,
-            ..Annotations::default()
-        };
         for (horizontal, step) in [(true, Some([80.0, 8.0])), (false, None)] {
             let cut = Section {
                 horizontal,
-                at: None,
-                flip: false,
                 step,
-                bend: None,
+                ..Section::default()
             };
-            let (mut views, mut ann) = (views.clone(), ann.clone());
-            add_views(&bodies, &mut views, &mut ann, Some(&cut), None);
+            let mut setup = Setup::default();
+            setup.views.push(Shown::new("A", Drawn::Section(cut)));
+            let (views, marks) = compose(&bodies, &[setup], 0, &|s| view(&bodies, s));
+            let ann = Annotations {
+                features: drawing_features(&part, &mesh, &Xform::IDENTITY),
+                gdt: true,
+                ..marks
+            };
             let sheet = layout_annotated(&views, &ann, "plate");
             // (a letter about 0.6 of its height wide)
             let room = |t: &Text| {
