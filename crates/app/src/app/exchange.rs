@@ -1,0 +1,452 @@
+//! Files of other programs in and out, and plugins, which work through them.
+
+use super::*;
+
+impl NurbixApp {
+    /// Runs a plugin in the background with the visible bodies as its input.
+    pub(super) fn run_plugin(&mut self, plugin: crate::plugins::Plugin) {
+        let Some(python) = crate::plugins::python() else {
+            self.status = tr("No Python found (set NURBIX_PYTHON)").into();
+            return;
+        };
+        refresh_cache(&self.bodies, &mut self.cache);
+        let (bodies, cache) = self.model_copy();
+        let pmi = self.pmi.clone();
+        let work = std::env::temp_dir().join(format!(
+            "nurbix-plugin-{}-{}",
+            std::process::id(),
+            self.next_rev
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let name = plugin.name.clone();
+        std::thread::spawn(move || {
+            let input = crate::files::cad_file(&bodies, &cache, &pmi, "model", false)
+                .map(|f| f.text)
+                .unwrap_or_default();
+            let r = crate::plugins::run(&plugin, &work, &input, &python);
+            let _ = tx.send((name, r));
+        });
+        self.plugin_job = Some(rx);
+        self.status = tr("Running the plugin…").into();
+    }
+
+    /// Takes a finished plugin run: imports what it made, keeps what it printed.
+    pub(super) fn poll_plugin(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.plugin_job else { return };
+        match rx.try_recv() {
+            Ok((name, result)) => {
+                self.plugin_job = None;
+                match result {
+                    Ok(run) => {
+                        self.plugin_log = run.log.clone();
+                        for p in &run.outputs {
+                            self.import_path(p);
+                        }
+                        // the folder held a copy of the model
+                        let _ = std::fs::remove_dir_all(&run.work);
+                        self.status = if run.ok {
+                            tf!("{}: done, {} files imported", name, run.outputs.len())
+                        } else {
+                            tf!("{} failed (see the plugin manager's log)", name)
+                        };
+                    }
+                    Err(e) => self.status = tf!("{} failed: {}", name, e),
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.plugin_job = None,
+        }
+    }
+
+    /// Plugins ▸ Plugin manager: the plugins found, switched on or off and run, and the last log.
+    pub(super) fn plugins_ui(&mut self, ctx: &egui::Context) {
+        if !self.plugins_open {
+            return;
+        }
+        let dir = crate::plugins::folder();
+        let (found, bad) = dir
+            .as_deref()
+            .map(crate::plugins::discover)
+            .unwrap_or_default();
+        let (mut close, mut run, mut switch) = (false, None, None);
+        let busy = self.plugin_job.is_some();
+        crate::ui::task_window(tr("Plugin manager"))
+            .floating(620.0, 460.0)
+            .show(ctx, |ui| {
+                ui.weak(tr(
+                    "Python scripts run on their own: the visible bodies go in as NURBIX_INPUT \
+                     (STEP), models left in NURBIX_OUTPUT are imported.",
+                ));
+                if let Some(d) = &dir {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tf!("Folder: {}", d.display()));
+                        if !d.exists() && ui.small_button(tr("Make it")).clicked() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
+                    });
+                }
+                if found.is_empty() {
+                    ui.label(tr(
+                        "No plugins: each is a folder with plugin.json and its script.",
+                    ));
+                }
+                for (i, p) in found.iter().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut on = p.enabled;
+                        if ui.checkbox(&mut on, &p.name).changed() {
+                            switch = Some((i, on));
+                        }
+                        if ui
+                            .add_enabled(!busy && p.enabled, egui::Button::new(tr("Run")))
+                            .clicked()
+                        {
+                            run = Some(i);
+                        }
+                    });
+                    if !p.description.is_empty() {
+                        ui.weak(format!("    {}", p.description));
+                    }
+                }
+                for b in &bad {
+                    ui.colored_label(egui::Color32::LIGHT_RED, b);
+                }
+                if busy {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spinner();
+                        ui.label(tr("Running the plugin…"));
+                    });
+                }
+                if !self.plugin_log.is_empty() {
+                    ui.separator();
+                    ui.strong(tr("Last run's output"));
+                    egui::ScrollArea::vertical()
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            ui.monospace(&self.plugin_log);
+                        });
+                }
+                close = ui.button(tr("Close")).clicked();
+            });
+        if let Some((i, on)) = switch {
+            if let Err(e) = crate::plugins::set_enabled(&found[i], on) {
+                self.status = tf!("Plugin not switched: {}", e);
+            }
+        }
+        if let Some(i) = run {
+            let p = found[i].clone();
+            self.when_built(move |app| app.run_plugin(p));
+        }
+        if close {
+            self.plugins_open = false;
+        }
+    }
+
+    pub(super) fn import(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                tr("CAD and mesh files"),
+                &[
+                    "step", "stp", "igs", "iges", "x_t", "xmt_txt", "x_b", "xmt_bin", "jt", "stl",
+                    "obj", "3mf", "dxf", "dwg", "FCStd", "fcstd", "brep", "brp", "3dm",
+                ],
+            )
+            .set_title(tr("Import"))
+            .pick_file()
+        else {
+            return;
+        };
+        self.import_later(&path);
+    }
+
+    /// Files dropped on the window: a project is opened, anything else imported.
+    pub(super) fn take_dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        for p in paths {
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nbx")) {
+                self.open_project_path(&p);
+            } else {
+                self.import_later(&p);
+            }
+        }
+    }
+
+    pub fn import_path(&mut self, path: &std::path::Path) {
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dxf") || e.eq_ignore_ascii_case("dwg"))
+        {
+            self.import_dxf_sketch(path);
+            return;
+        }
+        let read = crate::files::import_file(path);
+        self.take_imported(path, read);
+    }
+
+    /// Read `path` in the background, the interface going on meanwhile, its bodies added when
+    /// it is read (a sketch from a drawing is read at once).
+    pub fn import_later(&mut self, path: &std::path::Path) {
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dxf") || e.eq_ignore_ascii_case("dwg"))
+        {
+            self.import_dxf_sketch(path);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owned = path.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::files::import_file(&owned));
+        });
+        self.imports.push((path.to_path_buf(), rx));
+        self.status = tf!(
+            "Reading {}…",
+            path.file_name()
+                .map_or(String::new(), |n| n.to_string_lossy().into_owned())
+        );
+    }
+
+    /// The files read in the background, taken in the order they were asked for.
+    pub(super) fn poll_imports(&mut self, ctx: &egui::Context) {
+        while let Some((_, rx)) = self.imports.first() {
+            let read = match rx.try_recv() {
+                Ok(read) => read,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err(tr("the reading stopped").to_string())
+                }
+            };
+            let (path, _) = self.imports.remove(0);
+            self.take_imported(&path, read);
+        }
+    }
+
+    /// Add the bodies read from `path` (an undo step), or tell why it could not be read.
+    pub(super) fn take_imported(
+        &mut self,
+        path: &std::path::Path,
+        read: Result<crate::files::Imported, String>,
+    ) {
+        let before = self.bodies.clone();
+        let mesh = path.extension().is_some_and(|e| {
+            let e = e.to_string_lossy().to_ascii_lowercase();
+            e == "stl" || e == "obj"
+        });
+        let result = read.map(|imported| {
+            // (pushed as they are: named from the file, not numbered as made ones are)
+            self.bodies.reserve(imported.bodies.len());
+            for nb in imported.bodies {
+                let id = self.next_id;
+                self.next_id += 1;
+                let rev = self.rev();
+                self.bodies.push(Body {
+                    id,
+                    name: nb.name,
+                    geom: nb.geom,
+                    xf: nb.xf,
+                    rot: [0.0; 3],
+                    pos: [0.0; 3],
+                    color: nb.color.unwrap_or(PALETTE[(id as usize) % PALETTE.len()]),
+                    density: 1.0,
+                    mates: Vec::new(),
+                    visible: true,
+                    rev,
+                    tail: Default::default(),
+                    used: false,
+                });
+                if let Some(p) = nb.pmi {
+                    self.pmi.insert(id, p);
+                }
+                self.selected = Some(id);
+                self.upload_pending = true;
+            }
+            // a mesh stays picked; a file of parts leaves nothing picked
+            if !mesh {
+                self.selected = None;
+            }
+            imported.summary
+        });
+        match result {
+            Ok(msg) => {
+                self.push_undo(before);
+                self.upload_pending = true;
+                self.fit_pending = true;
+                self.status = msg;
+            }
+            Err(e) => self.status = tf!("Import failed: {}", e),
+        }
+    }
+
+    /// STEP (AP214; AP242 with the bodies' graphical PMI) or, with `iges`, IGES 5.3 of the
+    /// visible bodies.
+    pub(super) fn export_cad(&mut self, iges: bool) {
+        let (name, exts, file) = if iges {
+            ("IGES", &["igs", "iges"][..], "model.igs")
+        } else {
+            ("STEP", &["step", "stp"][..], "model.step")
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(name, exts)
+            .set_file_name(file)
+            .save_file()
+        else {
+            return;
+        };
+        self.export_cad_to(&path, iges);
+    }
+
+    /// [`Self::export_cad`] to `path`.
+    pub(super) fn export_cad_to(&mut self, path: &std::path::Path, iges: bool) {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model".into());
+        let path = path.to_path_buf();
+        self.when_built(move |app| {
+            refresh_cache(&app.bodies, &mut app.cache);
+            let (bodies, cache) = app.model_copy();
+            let pmi = app.pmi.clone();
+            app.export_task(path, move |path| {
+                let file = crate::files::cad_file(&bodies, &cache, &pmi, &stem, iges)?;
+                let said = file.written(path);
+                Some((file.text.into_bytes(), said))
+            });
+        });
+    }
+
+    /// Writes a file in the background: `make` gives its bytes and what to say of it (`None`:
+    /// nothing to export).
+    pub(super) fn export_task(
+        &mut self,
+        path: PathBuf,
+        make: impl FnOnce(&std::path::Path) -> Option<(Vec<u8>, String)> + Send + 'static,
+    ) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.run_task(tf!("Export {}", name), &[], move || {
+            let said = match make(&path) {
+                None => tr("Nothing to export").into(),
+                Some((bytes, said)) => {
+                    // (cancelled by now: no file)
+                    nurbix_nurbs::work::checkpoint();
+                    match std::fs::write(&path, bytes) {
+                        Ok(()) => said,
+                        Err(e) => tf!("Export failed: {}", e),
+                    }
+                }
+            };
+            Box::new(move |app| app.status = said)
+        });
+    }
+
+    /// The file an export goes to, asked for when there is something to export.
+    pub(super) fn export_path(&mut self, kind: &str, ext: &str) -> Option<PathBuf> {
+        if !self.bodies.iter().any(|b| b.visible) {
+            self.status = tr("Nothing to export").into();
+            return None;
+        }
+        rfd::FileDialog::new()
+            .add_filter(kind, &[ext])
+            .set_file_name(format!("model.{ext}"))
+            .save_file()
+    }
+
+    /// Each visible body as its own named, coloured 3MF object.
+    pub(super) fn export_3mf(&mut self) {
+        let Some(path) = self.export_path("3MF", "3mf") else {
+            return;
+        };
+        let (bodies, cache) = self.model_copy();
+        self.export_task(path, move |path| {
+            let objects = crate::files::export_objects(&bodies, &cache);
+            if objects.is_empty() {
+                return None;
+            }
+            let tris: usize = objects.iter().map(|o| o.mesh.triangles.len()).sum();
+            Some((
+                nurbix_mesh::threemf::write_3mf(&objects),
+                tf!(
+                    "Exported {} ({} bodies, {} triangles)",
+                    path.display(),
+                    objects.len(),
+                    tris
+                ),
+            ))
+        });
+    }
+
+    pub(super) fn export(&mut self, obj: bool) {
+        let (ext, name) = if obj { ("obj", "OBJ") } else { ("stl", "STL") };
+        let Some(path) = self.export_path(name, ext) else {
+            return;
+        };
+        let (bodies, cache) = self.model_copy();
+        self.export_task(path, move |path| {
+            let (bytes, tris) = crate::files::mesh_file(&bodies, &cache, obj)?;
+            Some((
+                bytes,
+                tf!("Exported {} ({} triangles)", path.display(), tris),
+            ))
+        });
+    }
+
+    /// The visible bodies as one glTF 2.0 binary file (web viewers, presentations).
+    pub(super) fn export_glb(&mut self) {
+        let Some(path) = self.export_path(tr("glTF binary"), "glb") else {
+            return;
+        };
+        let (bodies, cache) = self.model_copy();
+        self.export_task(path, move |path| {
+            let (bytes, n) = crate::files::glb_file(&bodies, &cache)?;
+            Some((bytes, tf!("Exported {} ({} bodies)", path.display(), n)))
+        });
+    }
+
+    /// The visible bodies as a 3D PDF: the current view is its first view, and a rendered
+    /// picture of it stands in where a reader does not show 3D.
+    pub(super) fn export_pdf3d(&mut self) {
+        let Some(path) = self.export_path("PDF", "pdf") else {
+            return;
+        };
+        let (bodies, cache) = self.model_copy();
+        let (view, settings) = self.pdf3d_view();
+        self.export_task(path, move |path| {
+            let title = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (bytes, n) =
+                crate::files::pdf3d_file(&bodies, &cache, Some(view), &settings, &title)?;
+            Some((bytes, tf!("Exported {} ({} bodies)", path.display(), n)))
+        });
+    }
+
+    /// The current view and the settings of a 3D PDF's poster (the render size, at most 16
+    /// samples).
+    pub(super) fn pdf3d_view(&self) -> (nurbix_mesh::render::View, nurbix_mesh::render::Settings) {
+        let mut settings = self.render.settings();
+        settings.samples = settings.samples.min(16);
+        (self.render_view(), settings)
+    }
+
+    /// The 3D PDF of the visible bodies from the current view (its poster at the render
+    /// size, at most 16 samples).
+    pub(super) fn pdf3d_of_view(&mut self, title: &str) -> Option<(Vec<u8>, usize)> {
+        refresh_cache(&self.bodies, &mut self.cache);
+        let (view, settings) = self.pdf3d_view();
+        crate::files::pdf3d_file(&self.bodies, &self.cache, Some(view), &settings, title)
+    }
+}

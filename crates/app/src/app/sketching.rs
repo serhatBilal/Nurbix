@@ -1,0 +1,600 @@
+//! Sketches and the model: what a sketch takes from it, what a finished one makes.
+
+use super::*;
+
+impl NurbixApp {
+    /// Sweep paths along the picked edges (tangent chain, outline, the Ctrl+click set), made
+    /// from the edges' exact curves and kept while the selection stays.
+    pub(super) fn sweep_edge_hints(&mut self) -> crate::sketcher::EdgeHints {
+        use crate::sketcher::{edge_chain_order, edge_path, order_edges, EdgeHints};
+        use nurbix_nurbs::Vec3;
+        let Some((id, picks)) = self.picked_edges() else {
+            return EdgeHints::default();
+        };
+        let (Some(built), Some(body)) = (
+            self.cache.get(id).cloned(),
+            self.bodies.iter().find(|b| b.id == id),
+        ) else {
+            return EdgeHints::default();
+        };
+        let wx = body.world_xform();
+        let ei = self.selected_edge.map_or(0, |(_, ei)| ei);
+        let key = (id, picks.clone(), ei, Arc::as_ptr(&built) as usize, wx);
+        if let Some((k, hints)) = &self.edge_hints {
+            if *k == key {
+                return hints.clone();
+            }
+        }
+        let Some(part) = built.part.as_ref() else {
+            return EdgeHints::default();
+        };
+        let polys = &built.edge_polys;
+        // the ends of joining edges coincide up to a tiny fraction of the body size
+        let size = polys
+            .iter()
+            .flatten()
+            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+            .fold(1.0, f64::max);
+        let tol = 1e-6 * size;
+        let edges = part.edges();
+        let defl = nurbix_brep::TessParams::for_part(part).deflection * 0.25;
+        let ends: Vec<(Vec3, Vec3)> = polys
+            .iter()
+            .map(|p| {
+                let first = p.first().copied().unwrap_or(Vec3::ZERO);
+                (first, p.last().copied().unwrap_or(first))
+            })
+            .collect();
+        let path_of = |order: Vec<(usize, bool)>| {
+            let (&(a, a_back), &(b, b_back)) = (order.first()?, order.last()?);
+            let start = if a_back { ends[a].1 } else { ends[a].0 };
+            let end = if b_back { ends[b].0 } else { ends[b].1 };
+            let closed = (start - end).length() <= tol;
+            Some(edge_path(&edges, &order, closed, &wx, defl))
+        };
+        let hints = EdgeHints {
+            tangent: path_of(edge_chain_order(polys, ei, tol, false)),
+            outline: path_of(edge_chain_order(polys, ei, tol, true)),
+            picked: (picks.len() > 1).then(|| {
+                order_edges(&ends, &picks, tol)
+                    .map(|(order, closed)| edge_path(&edges, &order, closed, &wx, defl))
+            }),
+            count: picks.len(),
+        };
+        self.edge_hints = Some((key, hints.clone()));
+        hints
+    }
+
+    /// Starts a sketch on the XY plane holding the lines, arcs and circles of a DXF or DWG file.
+    pub(super) fn import_dxf_sketch(&mut self, path: &std::path::Path) {
+        let dwg = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                if dwg {
+                    nurbix_dwg::read_dwg(&bytes).map(|d| crate::dxfin::from_dwg(&d))
+                } else {
+                    crate::dxfin::read_dxf(&String::from_utf8_lossy(&bytes))
+                }
+            });
+        match result {
+            Ok(d) if d.lines + d.arcs + d.circles + d.ellipses + d.splines == 0 => {
+                self.status = tf!("{} — nothing to sketch", d.summary());
+            }
+            Ok(d) => {
+                self.status = tf!(
+                    "{}: pick a plane and an operation, then Finish sketch",
+                    d.summary()
+                );
+                self.sketch = Some(SketchSession::new(
+                    d.data,
+                    None,
+                    SketchOp::Extrude { depth: 5.0 },
+                ));
+            }
+            Err(e) => self.status = tf!("{} import failed: {}", if dwg { "DWG" } else { "DXF" }, e),
+        }
+    }
+
+    /// Starts a sketch on the section plane holding the cut outlines.
+    pub(super) fn sketch_from_section(&mut self, axis: usize, offset: f64) {
+        let loops = self.section_outlines(axis, offset);
+        if loops.is_empty() {
+            self.status = tr("The section plane cuts nothing").into();
+            return;
+        }
+        let data = crate::sectionio::to_sketch(
+            axis,
+            offset,
+            &crate::sectionio::project_loops(axis, &loops),
+        );
+        self.sketch = Some(SketchSession::new(
+            data,
+            None,
+            SketchOp::Extrude { depth: 5.0 },
+        ));
+        self.section = None;
+        self.status = tr("Sketch from section: edit the outlines, then Finish").into();
+    }
+
+    /// Writes the outlines of the current section plane as an SVG or DXF drawing.
+    pub(super) fn export_section(&mut self, axis: usize, offset: f64, dxf: bool) {
+        let loops = self.section_outlines(axis, offset);
+        if loops.is_empty() {
+            self.status = tr("The section plane cuts nothing").into();
+            return;
+        }
+        let loops = crate::sectionio::project_loops(axis, &loops);
+        let (ext, name) = if dxf { ("dxf", "DXF") } else { ("svg", "SVG") };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(name, &[ext])
+            .set_file_name(format!("section.{ext}"))
+            .save_file()
+        else {
+            return;
+        };
+        let text = if dxf {
+            crate::sectionio::to_dxf(&loops)
+        } else {
+            crate::sectionio::to_svg(&loops)
+        };
+        self.status = match std::fs::write(&path, text) {
+            Ok(()) => tf!("Exported {} outlines to {}", loops.len(), path.display()),
+            Err(e) => tf!("Export failed: {}", e),
+        };
+    }
+
+    /// Moves the mate run between its limits to where it is now in its period.
+    /// The flat pattern of sheet metal body `id`: a new body beside it, or a DXF of its
+    /// outline and bend lines.
+    pub(super) fn flat_pattern(&mut self, id: u64, as_body: bool) {
+        let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
+            return;
+        };
+        let Geometry::SheetMetal(s) = &b.geom else {
+            return;
+        };
+        let (s, name, pos, xf, rot) = (s.clone(), b.name.clone(), b.pos, b.xf, b.rot);
+        if as_body {
+            match s.flat_part() {
+                Ok(part) => {
+                    let before = self.bodies.clone();
+                    let (lo, hi) = part.bounds().unwrap_or((Vec3::ZERO, Vec3::ZERO));
+                    // beside the part, clear of its flanges (in the base's plane: a sheet made
+                    // on a sketch's plane keeps its flat pattern there)
+                    let shift = -(hi.y - lo.y) - 30.0 - lo.y;
+                    let plain = xf.is_identity() && rot == [0.0; 3];
+                    let at = if plain {
+                        [pos[0], pos[1] + shift, pos[2]]
+                    } else {
+                        pos
+                    };
+                    let new = self.add(Geometry::Brep(Arc::new(part)), at);
+                    if let Some(nb) = self.bodies.iter_mut().find(|x| x.id == new) {
+                        nb.name = format!("{name} flat");
+                        if !plain {
+                            nb.xf = nurbix_brep::Xform::translation(Vec3::new(0.0, shift, 0.0))
+                                .then(&xf);
+                            nb.rot = rot;
+                        }
+                    }
+                    self.push_undo(before);
+                    self.status = tf!("Flat pattern of {} added", name);
+                }
+                Err(e) => self.status = tf!("Flat pattern: {}", e),
+            }
+            return;
+        }
+        let flat = match s.flat() {
+            Ok(f) => f,
+            Err(e) => {
+                self.status = tf!("Flat pattern: {}", e);
+                return;
+            }
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("DXF", &["dxf"])
+            .set_file_name("flat.dxf")
+            .save_file()
+        else {
+            return;
+        };
+        self.status = match std::fs::write(&path, flat.to_dxf()) {
+            Ok(()) => tf!("Flat pattern written to {}", path.display()),
+            Err(e) => tf!("Export failed: {}", e),
+        };
+    }
+
+    /// Model edges a new sketch on `plane` can take in (Use model edges): the outline of the
+    /// picked face when it lies in that plane, and the picked edges, projected onto the plane,
+    /// in sketch coordinates.
+    pub(super) fn sketch_reference(&mut self, plane: SketchPlane) -> Vec<(Vec<[f64; 2]>, bool)> {
+        refresh_cache(&self.bodies, &mut self.cache);
+        let frame = plane.frame();
+        let to2 = |q: nurbix_nurbs::Vec3| {
+            let d = q - frame.o;
+            [d.dot(frame.x), d.dot(frame.y)]
+        };
+        let mut out = Vec::new();
+        if let Some((id, f)) = self.selected_face {
+            let face = self
+                .bodies
+                .iter()
+                .find(|b| b.id == id)
+                .zip(self.cache.get(id).and_then(|c| c.part.clone()));
+            if let Some((b, part)) = face {
+                let wx = b.world_xform();
+                if let Some(face) = part.faces.get(f) {
+                    let size = part
+                        .bounds()
+                        .map_or(1.0, |(lo, hi)| (hi - lo).length())
+                        .max(1e-9);
+                    for l in &face.loops {
+                        let pts: Vec<nurbix_nurbs::Vec3> = l
+                            .polyline(size * 1e-4)
+                            .into_iter()
+                            .map(|p| wx.point(p))
+                            .collect();
+                        let in_plane = pts
+                            .iter()
+                            .all(|p| (*p - frame.o).dot(frame.z).abs() <= 1e-6 * size);
+                        if in_plane && pts.len() >= 3 {
+                            out.push((pts.into_iter().map(to2).collect(), true));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((id, edges)) = self.picked_edges() {
+            let wx = self
+                .bodies
+                .iter()
+                .find(|b| b.id == id)
+                .map(|b| b.world_xform());
+            if let (Some(wx), Some(built)) = (wx, self.cache.get(id)) {
+                for e in edges {
+                    if let Some(poly) = built.edge_polys.get(e) {
+                        let pts: Vec<[f64; 2]> = poly.iter().map(|p| to2(wx.point(*p))).collect();
+                        if pts.len() >= 2 {
+                            out.push((pts, false));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A sheet metal part whose base is the selected sketch's largest closed region (its holes
+    /// too), on the sketch's plane; the sketch is hidden.
+    pub(super) fn sheet_from_sketch(&mut self) {
+        let Some(idx) = self
+            .selected
+            .and_then(|id| self.bodies.iter().position(|b| b.id == id))
+        else {
+            return;
+        };
+        let Geometry::Sketch { data, .. } = &self.bodies[idx].geom else {
+            self.status = tr("Sheet metal from sketch: select a sketch body").into();
+            return;
+        };
+        let (profiles, _) = crate::sketch::profiles(&data.sk);
+        let Some(base) = profiles
+            .into_iter()
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+        else {
+            self.status = tr("Sheet metal from sketch: the sketch has no closed outline").into();
+            return;
+        };
+        let f = data.plane.frame();
+        let on_plane = nurbix_brep::Xform {
+            r: [
+                [f.x.x, f.y.x, f.z.x],
+                [f.x.y, f.y.y, f.z.y],
+                [f.x.z, f.y.z, f.z.z],
+            ],
+            t: f.o,
+            s: 1.0,
+        };
+        let pts = base.outer.polyline_points();
+        let span = |k: usize| {
+            let (lo, hi) = pts
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
+            (hi - lo).max(1e-6)
+        };
+        let sheet = nurbix_brep::sheet::SheetMetal {
+            width: span(0),
+            length: span(1),
+            flanges: Vec::new(),
+            base: Some(base),
+            ..nurbix_brep::sheet::SheetMetal::default()
+        };
+        if let Err(e) = sheet.part() {
+            self.status = tf!("Sheet metal from sketch: {}", e);
+            return;
+        }
+        let before = self.bodies.clone();
+        let (xf, rot, pos) = {
+            let b = &self.bodies[idx];
+            (on_plane.then(&b.xf), b.rot, b.pos)
+        };
+        self.bodies[idx].visible = false;
+        let id = self.add(Geometry::SheetMetal(sheet), pos);
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+            b.xf = xf;
+            b.rot = rot;
+        }
+        self.selected = Some(id);
+        self.push_undo(before);
+        self.status =
+            tr("Sheet metal from sketch: add flanges to its straight edges in Properties").into();
+    }
+
+    pub(super) fn finish_sketch(&mut self) {
+        let Some(session) = self.sketch.take() else {
+            return;
+        };
+        let op = match session.op {
+            SketchOp::Extrude { depth } if depth.abs() < 1e-6 => SketchOp::Extrude { depth: 1.0 },
+            o => o,
+        };
+        if let SketchOp::Rib { thickness } = op {
+            self.finish_rib(session, thickness);
+            return;
+        }
+        let (regions, open) = crate::sketch::profiles(&session.data.sk);
+        let sweep = matches!(op, SketchOp::Sweep { .. });
+        let edge_sweep = sweep && !session.data.edge_path.is_empty();
+        let path3_sweep = sweep && !edge_sweep && !session.data.path3.is_empty();
+        if edge_sweep {
+            let SketchOp::Sweep { twist, scale, .. } = op else {
+                unreachable!()
+            };
+            let verdict = if regions.is_empty() {
+                Err("Sweep needs a closed profile loop around the path start".to_string())
+            } else {
+                regions
+                    .iter()
+                    .try_for_each(|p| {
+                        crate::sketch::sweep_profile_edges(&session.data, p, twist, scale)
+                            .map(|_| ())
+                    })
+                    .map_err(|e| tf!("Sweep: {}", e))
+            };
+            if let Err(msg) = verdict {
+                self.status = msg;
+                self.sketch = Some(session);
+                return;
+            }
+        } else if path3_sweep {
+            let SketchOp::Sweep { twist, scale, .. } = op else {
+                unreachable!()
+            };
+            let verdict = if regions.is_empty() {
+                Err("Sweep needs a closed profile loop around the path start".to_string())
+            } else if session.data.path3.len() < 2 {
+                Err("a 3D sweep path needs at least two points".to_string())
+            } else {
+                regions
+                    .iter()
+                    .try_for_each(|p| {
+                        crate::sketch::sweep_profile3(&session.data, p, twist, scale).map(|_| ())
+                    })
+                    .map_err(|e| tf!("Sweep: {}", e))
+            };
+            if let Err(msg) = verdict {
+                self.status = msg;
+                self.sketch = Some(session);
+                return;
+            }
+        } else if matches!(op, SketchOp::Sweep { .. })
+            && crate::sketch::spline_path(&session.data.sk).is_some()
+        {
+            // along a spline (with a guide, if a construction spline is drawn)
+            if regions.is_empty() {
+                self.status = tr("Sweep needs a closed profile loop besides the open path").into();
+                self.sketch = Some(session);
+                return;
+            }
+            if crate::sketch::build_sketch(&session.data, op).is_none() {
+                self.status = tr(
+                    "Sweep: the profile could not follow the spline (a guide must cross every section)",
+                )
+                .into();
+                self.sketch = Some(session);
+                return;
+            }
+        } else if matches!(op, SketchOp::Pipe { .. } | SketchOp::Sweep { .. }) {
+            let verdict = match crate::sketch::open_path(&session.data.sk) {
+                None => Err(
+                    "Pipe needs one open chain of lines/arcs (no branches, no closed loops)"
+                        .to_string(),
+                ),
+                Some(path) => match op {
+                    SketchOp::Pipe { radius, wall } => {
+                        nurbix_brep::pipe(&path, &session.data.plane.frame(), radius, wall)
+                            .map(|_| ())
+                            .map_err(|e| tf!("Pipe: {}", e))
+                    }
+                    SketchOp::Sweep { .. } if regions.is_empty() => {
+                        Err("Sweep needs a closed profile loop besides the open path".to_string())
+                    }
+                    SketchOp::Sweep { twist, scale, rise } => {
+                        let start = path[0].start();
+                        regions
+                            .iter()
+                            .try_for_each(|p| {
+                                crate::sketch::sweep_profile(
+                                    &path,
+                                    &p.translated([-start[0], -start[1]]),
+                                    &session.data.plane.frame(),
+                                    twist,
+                                    scale,
+                                    rise,
+                                )
+                                .map(|_| ())
+                            })
+                            .map_err(|e| tf!("Sweep: {}", e))
+                    }
+                    _ => Ok(()),
+                },
+            };
+            if let Err(msg) = verdict {
+                self.status = msg;
+                self.sketch = Some(session);
+                return;
+            }
+        } else if regions.is_empty() {
+            self.status = tf!(
+                "Sketch has no closed region{}",
+                if open > 0 {
+                    tr(" (open line chains found)")
+                } else {
+                    ""
+                }
+            );
+            self.sketch = Some(session);
+            return;
+        }
+        let before = self.bodies.clone();
+        let mut data = session.data;
+        // a hole's sketch changed by hand is a hole no longer
+        if data.hole.is_some() {
+            let mut made = data.clone();
+            crate::hole::refresh(&mut made);
+            if format!("{:?}", made.sk) != format!("{:?}", data.sk) {
+                data.hole = None;
+            }
+        }
+        // the members a weldment makes: its lines that are not construction geometry
+        let lines = (0..data.sk.num_lines())
+            .filter(|&i| {
+                !data
+                    .sk
+                    .is_construction(nurbix_solver::Geo::Line(nurbix_solver::Line(i)))
+            })
+            .count();
+        let geom = Geometry::Sketch {
+            data: Arc::new(data),
+            op,
+        };
+        match session.body {
+            Some(id) => {
+                let rev = self.rev();
+                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+                    match session
+                        .tool_index
+                        .and_then(|k| sketch_tool_mut(&mut b.geom, k))
+                    {
+                        Some(tool) => *tool = geom,
+                        None => b.geom = geom,
+                    }
+                    b.rev = rev;
+                }
+                self.selected = Some(id);
+            }
+            None => {
+                let tool = self.add(geom, [0.0; 3]);
+                // sketches drawn on a face cut into / build on that body
+                if let (Some(target), true) = (session.target, session.join != Join::New) {
+                    let op = if session.join == Join::Cut {
+                        BoolOp::Subtract
+                    } else {
+                        BoolOp::Union
+                    };
+                    self.combine(target, tool, op);
+                }
+            }
+        }
+        self.push_undo(before);
+        // the sketch's values bound to parameters (its depth, say) follow them again
+        self.apply_parameters();
+        self.selected_face = None;
+        self.upload_pending = true;
+        let verb = match op {
+            SketchOp::Extrude { .. } => "extruded",
+            SketchOp::Revolve { .. } => "revolved",
+            SketchOp::Loft { .. } => "lofted",
+            SketchOp::Shell { .. } => "shelled",
+            SketchOp::Pipe { .. } => "piped",
+            SketchOp::Draft { .. } => "extruded with draft",
+            SketchOp::Sweep { .. } => "swept",
+            SketchOp::Helix { .. } => "wound into a coil",
+            SketchOp::Rib { .. } => "made a rib",
+            SketchOp::Weldment { .. } => "made a weldment",
+            SketchOp::Roof { .. } => "roofed",
+        };
+        self.status = if matches!(op, SketchOp::Pipe { .. } | SketchOp::Sweep { .. }) {
+            tf!("Sketch {} along its path", tr(verb))
+        } else if let SketchOp::Weldment { .. } = op {
+            tf!("Sketch {}: {} members", tr(verb), lines)
+        } else {
+            tf!("Sketch {}: {} region(s)", tr(verb), regions.len())
+        };
+    }
+
+    /// Finishes a rib sketch: the open line fills up to the walls of the body it is drawn on
+    /// (the sketch's target, else the selected body), joined to that body.
+    pub(super) fn finish_rib(&mut self, session: SketchSession, thickness: f64) {
+        let target = session
+            .target
+            .or(self.selected)
+            .filter(|id| self.bodies.iter().any(|b| b.id == *id && b.visible));
+        let Some(target) = target else {
+            self.status = tr("Rib: select the body it stands on, then Finish sketch").into();
+            self.sketch = Some(session);
+            return;
+        };
+        refresh_cache(&self.bodies, &mut self.cache);
+        let frame = session.data.plane.frame();
+        let section: Vec<Vec<[f64; 2]>> = match (
+            self.bodies.iter().find(|b| b.id == target),
+            self.cache.get(target),
+        ) {
+            (Some(b), Some(built)) => {
+                let wx = b.world_xform();
+                built
+                    .mesh
+                    .section_loops(frame.z, frame.z.dot(frame.o), |p| wx.point(p))
+                    .into_iter()
+                    .map(|l| {
+                        l.into_iter()
+                            .map(|q| {
+                                let d = q - frame.o;
+                                [d.dot(frame.x), d.dot(frame.y)]
+                            })
+                            .collect()
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        match crate::sketch::rib_part(&session.data, thickness, &section) {
+            Err(e) => {
+                self.status = tf!("Rib: {}", e);
+                self.sketch = Some(session);
+            }
+            Ok(part) => {
+                let before = self.bodies.clone();
+                let name = self
+                    .bodies
+                    .iter()
+                    .find(|b| b.id == target)
+                    .map(|b| b.name.clone())
+                    .unwrap_or_default();
+                let rib = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
+                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == rib) {
+                    b.name = "Rib".into();
+                }
+                self.combine(target, rib, BoolOp::Union);
+                self.push_undo(before);
+                self.selected_face = None;
+                self.upload_pending = true;
+                self.status = tf!("Rib {} thick added to {}", thickness, name);
+            }
+        }
+    }
+}

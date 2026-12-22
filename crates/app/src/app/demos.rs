@@ -1,0 +1,2401 @@
+//! Scenes set up by name (`--demo`): for the guide's pictures and for checks.
+
+use super::*;
+
+impl NurbixApp {
+    /// The project `open`, the scene `demo`, or the scene a new window starts with.
+    pub(super) fn set_scene(&mut self, open: Option<PathBuf>, demo: Option<&str>) {
+        let app = self;
+        match (open, demo) {
+            (_, Some("welcome")) => {}
+            // a solid and its exact mirror image across YZ
+            (_, Some("mirror")) => {
+                app.open_sample(1);
+                app.selected = app.bodies.first().map(|b| b.id);
+                app.mirror_selected([1.0, 0.0, 0.0]);
+            }
+            // a built-in sample, by its place in the list (for pictures of it)
+            (_, Some(d)) if d.starts_with("sample-") => {
+                if let Ok(k) = d["sample-".len()..].parse::<usize>() {
+                    app.open_sample(k);
+                }
+            }
+            // the Help windows (for the guide's pictures)
+            (_, Some("help-guide")) => app.help.guide_open = true,
+            (_, Some("help-shortcuts")) => app.help.shortcuts_open = true,
+            (_, Some("help-report")) => {
+                app.demo_scene();
+                app.help.report_open = true;
+            }
+            (_, Some("boolean")) => app.demo_boolean(),
+            (_, Some("revolve")) => app.demo_revolve(),
+            (_, Some("loft")) => app.demo_loft(),
+            (_, Some("text")) => app.demo_text(),
+            (_, Some("surfaces")) => app.demo_surfaces(),
+            (_, Some("blend")) => app.demo_blend(),
+            (_, Some("fea")) => app.demo_fea(),
+            (_, Some("modal")) => app.demo_modal(),
+            (_, Some("thermal")) => app.demo_thermal(),
+            (_, Some("buckling")) => app.demo_buckling(),
+            (_, Some("bonded")) => app.demo_bonded(),
+            (_, Some("contact")) => app.demo_contact(),
+            (_, Some("weldment")) => app.demo_weldment(),
+            (_, Some("mold")) => {
+                // a cup open upwards: parted at its rim, the pocket's core goes with the cavity
+                let cup = app.add(
+                    Geometry::Box {
+                        sx: 60.0,
+                        sy: 40.0,
+                        sz: 30.0,
+                    },
+                    [0.0; 3],
+                );
+                let pocket = app.add(
+                    Geometry::Box {
+                        sx: 44.0,
+                        sy: 24.0,
+                        sz: 30.0,
+                    },
+                    [8.0, 8.0, 8.0],
+                );
+                app.combine(cup, pocket, BoolOp::Subtract);
+                app.selected = app.bodies.last().map(|b| b.id);
+                app.open_mold();
+                app.make_mold();
+                // the halves apart, to be seen
+                let n = app.bodies.len();
+                if n >= 2 {
+                    app.bodies[n - 2].pos[2] += 40.0;
+                    app.bodies[n - 1].pos[2] -= 40.0;
+                }
+                app.fit_view();
+            }
+            (_, Some("motion")) => {
+                app.demo_slider();
+                let collar = app.selected;
+                // a stop over the rail (clear of it) in the collar's way near the end of its
+                // travel
+                app.add(
+                    Geometry::Box {
+                        sx: 8.0,
+                        sy: 30.0,
+                        sz: 15.0,
+                    },
+                    [45.0, -15.0, 15.0],
+                );
+                app.selected = collar;
+                if let Some(id) = collar {
+                    app.run_motion_study(id, 0);
+                    if let Some(st) = &mut app.motion {
+                        st.shown = st.steps.len() - 1;
+                        let value = st.steps[st.shown].value;
+                        if let Some(m) = app
+                            .bodies
+                            .iter_mut()
+                            .find(|b| b.id == id)
+                            .and_then(|b| b.mates.first_mut())
+                        {
+                            m.gap = value;
+                        }
+                    }
+                }
+            }
+            (_, Some("finish")) => {
+                app.demo_boolean();
+                app.cam.finish_open = true;
+                app.cam.finish.tool_diameter = 4.0;
+                app.cam.finish.stepover = 1.0;
+                app.cam.finish.strategy = nurbix_mesh::finish::Strategy::Waterline;
+                app.cam.finish.z_step = 1.5;
+                app.finish_generate();
+            }
+            (_, Some("simulate")) => {
+                // roughing, then a ball finish, cut into a block; the stock added as a body
+                app.demo_boolean();
+                app.cam.params.tool_diameter = 4.0;
+                app.cam.params.allowance = 0.3;
+                app.cam_generate();
+                app.cam.finish.tool_diameter = 3.0;
+                app.cam.finish.stepover = 0.5;
+                app.finish_generate();
+                app.sim_run();
+                if let Some(r) = &app.cam.sim {
+                    let mesh = r.stock.mesh();
+                    let id = app.add(Geometry::Mesh(Arc::new(mesh)), [0.0; 3]);
+                    for b in app.bodies.iter_mut() {
+                        b.visible = b.id == id;
+                    }
+                }
+                app.fit_view();
+            }
+            (_, Some("drill")) => app.demo_drill(),
+            (_, Some("joints")) => {
+                // a plate with two arms hinged on it, the second geared to the first (20 teeth
+                // driving 40) and a rack driven by the first (a pinion of radius 10)
+                use nurbix_nurbs::Vec3;
+                let bar = |sx: f64| Geometry::Box {
+                    sx,
+                    sy: 6.0,
+                    sz: 4.0,
+                };
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 120.0,
+                        sy: 70.0,
+                        sz: 5.0,
+                    },
+                    [0.0; 3],
+                );
+                let a = app.add(bar(40.0), [27.0, 37.0, 5.0]);
+                let b = app.add(bar(28.0), [77.0, 37.0, 5.0]);
+                let rack = app.add(
+                    Geometry::Box {
+                        sx: 70.0,
+                        sy: 6.0,
+                        sz: 6.0,
+                    },
+                    [20.0, 8.0, 5.0],
+                );
+                let z = Vec3::new(0.0, 0.0, 1.0);
+                let find = |app: &NurbixApp, id: u64| app.bodies.iter().position(|b| b.id == id);
+                if let (Some(pi), Some(ai), Some(bi), Some(ri)) = (
+                    find(app, plate),
+                    find(app, a),
+                    find(app, b),
+                    find(app, rack),
+                ) {
+                    let plate_b = app.bodies[pi].clone();
+                    for (i, p) in [
+                        (ai, Vec3::new(30.0, 40.0, 5.0)),
+                        (bi, Vec3::new(80.0, 40.0, 5.0)),
+                    ] {
+                        app.bodies[i] = hinge_mated(&app.bodies[i], (p, z), &plate_b, (p, z));
+                    }
+                    let x = Vec3::new(1.0, 0.0, 0.0);
+                    let rp = Vec3::new(20.0, 11.0, 8.0);
+                    app.bodies[ri] = slider_mated(&app.bodies[ri], (rp, x), &plate_b, (rp, x));
+                    let lead = app.bodies[ai].mates[0].gap;
+                    let gb = app.bodies[bi].mates[0].gap;
+                    app.bodies[bi].mates[0].follow = Some(Follow {
+                        kind: Coupling::Gear,
+                        body: a,
+                        mate: 0,
+                        a: 20.0,
+                        b: 40.0,
+                        offset: gb + 0.5 * lead,
+                    });
+                    let slide = app.bodies[ri].mates[0].gap;
+                    app.bodies[ri].mates[0].follow = Some(Follow {
+                        kind: Coupling::RackPinion,
+                        body: a,
+                        mate: 0,
+                        a: 10.0,
+                        b: 0.0,
+                        offset: slide - 10.0 * lead.to_radians(),
+                    });
+                    app.bodies[ai].mates[0].limits = Some([lead, lead + 360.0]);
+                    app.bodies[ai].mates[0].gap = lead + 75.0;
+                    solve_mates(&mut app.bodies);
+                    app.selected = Some(b);
+                }
+                app.fit_view();
+            }
+            (_, Some("deviation")) => {
+                // a ball and a "scan" of it: noise of ±0.02, a dent and a bump
+                let id = app.add(Geometry::Sphere { r: 15.0 }, [0.0, 0.0, 0.0]);
+                app.selected = Some(id);
+                refresh_cache(&app.bodies, &mut app.cache);
+                let wx = app
+                    .bodies
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| b.world_xform());
+                let c = match (app.cache.get(id), wx) {
+                    (Some(b), Some(wx)) => wx.point((b.bounds.0 + b.bounds.1) * 0.5),
+                    _ => nurbix_nurbs::Vec3::ZERO,
+                };
+                let n = 30_000;
+                let mut seed = 11u64;
+                let points = (0..n)
+                    .map(|k| {
+                        // a Fibonacci sphere
+                        let z = 1.0 - 2.0 * (k as f64 + 0.5) / n as f64;
+                        let a = k as f64 * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+                        let d = nurbix_nurbs::Vec3::new(
+                            (1.0 - z * z).sqrt() * a.cos(),
+                            (1.0 - z * z).sqrt() * a.sin(),
+                            z,
+                        );
+                        seed = seed
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        let noise = ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.04;
+                        let bump = 0.3
+                            * (-(d - nurbix_nurbs::Vec3::new(0.0, -1.0, 0.3))
+                                .dot(d - nurbix_nurbs::Vec3::new(0.0, -1.0, 0.3))
+                                * 12.0)
+                                .exp()
+                            - 0.2
+                                * (-(d - nurbix_nurbs::Vec3::new(0.7, 0.0, 0.7))
+                                    .dot(d - nurbix_nurbs::Vec3::new(0.7, 0.0, 0.7))
+                                    * 20.0)
+                                    .exp();
+                        c + d * (15.0 + noise + bump)
+                    })
+                    .collect();
+                app.deviation.name = "demo scan".into();
+                app.deviation.points = points;
+                app.deviation.open = true;
+                app.deviation_compute();
+                app.fit_view();
+            }
+            (_, Some("vcarve")) => {
+                // raised letters, V-carved into their top
+                let mut data = SketchData::new(SketchPlane::Xy);
+                if let Some(font) = crate::text::fonts().first() {
+                    let made = crate::text::font_data(font).and_then(|d| {
+                        crate::text::outlines(&d, font.index, "NURBIX", 25.0, [0.0, 0.0])
+                    });
+                    if let Ok(contours) = made {
+                        crate::text::add_to_sketch(&mut data.sk, &contours, 0.02);
+                    }
+                }
+                let mut s = SketchSession::new(data, None, SketchOp::Extrude { depth: 4.0 });
+                s.set_status();
+                app.sketch = Some(s);
+                app.finish_sketch();
+                app.fit_view();
+                app.cut2d.v_params.max_depth = 2.0;
+                app.cut2d.v_params.spacing = 0.1;
+                app.cut2d.v_open = true;
+                app.vcarve_generate();
+            }
+            (_, Some("gcode")) => {
+                // a router program for a plate with a hole, written for a Fanuc with arcs,
+                // read back in the G-code window
+                use nurbix_mesh::cut2d::{plan, program, Cut2dParams, Machine};
+                let plate = vec![
+                    vec![[0.0, 0.0], [120.0, 0.0], [120.0, 70.0], [0.0, 70.0]],
+                    (0..96)
+                        .map(|k| {
+                            let t = std::f64::consts::TAU * k as f64 / 96.0;
+                            [90.0 + 15.0 * t.cos(), 35.0 + 15.0 * t.sin()]
+                        })
+                        .collect(),
+                ];
+                let p = Cut2dParams {
+                    top: 6.0,
+                    ..Cut2dParams::new(Machine::Router)
+                };
+                if let Ok(cut) = plan(&plate, &p) {
+                    let post = nurbix_mesh::post::Post {
+                        dialect: nurbix_mesh::post::Dialect::Fanuc,
+                        arc_tolerance: 0.01,
+                        ..Default::default()
+                    };
+                    let text = nurbix_mesh::post::write(&program(&cut, &p, "plate"), &post);
+                    app.gcode_load("plate.nc".into(), &text);
+                    app.camera.target = Vec3::new(60.0, 35.0, 3.0);
+                    app.camera.dist = 220.0;
+                }
+            }
+            (_, Some(d)) if d.starts_with("cut2d") => {
+                // a 6 mm plate with a slot, two holes and rounded corners, cut out by the
+                // machine named after "cut2d-" (router by default)
+                let mut data = SketchData::new(SketchPlane::Xy);
+                let sk = &mut data.sk;
+                let p = [
+                    sk.add_point(0.0, 0.0),
+                    sk.add_point(120.0, 0.0),
+                    sk.add_point(120.0, 70.0),
+                    sk.add_point(0.0, 70.0),
+                ];
+                for i in 0..4 {
+                    sk.add_line(p[i], p[(i + 1) % 4]);
+                }
+                for (x, y, r) in [(20.0, 20.0, 6.0), (20.0, 50.0, 6.0), (95.0, 35.0, 15.0)] {
+                    let c = sk.add_point(x, y);
+                    sk.add_circle(c, r);
+                }
+                let mut s = SketchSession::new(data, None, SketchOp::Extrude { depth: 6.0 });
+                s.set_status();
+                app.sketch = Some(s);
+                app.finish_sketch();
+                app.fit_view();
+                let machine = match d.strip_prefix("cut2d-") {
+                    Some("laser") => nurbix_mesh::cut2d::Machine::Laser,
+                    Some("plasma") => nurbix_mesh::cut2d::Machine::Plasma,
+                    Some("knife") => nurbix_mesh::cut2d::Machine::DragKnife,
+                    _ => nurbix_mesh::cut2d::Machine::Router,
+                };
+                app.cut2d.params = nurbix_mesh::cut2d::Cut2dParams::new(machine);
+                app.cut2d.open = true;
+                app.cut2d_generate();
+            }
+            (_, Some("cam")) | (_, Some("cam-adaptive")) => {
+                app.demo_boolean();
+                app.cam.open = true;
+                app.cam.params.tool_diameter = 4.0;
+                app.cam.params.ramp_angle = 3.0;
+                app.cam.params.adaptive = demo == Some("cam-adaptive");
+                if app.cam.params.adaptive {
+                    app.cam.params.stepover = 0.2;
+                }
+                app.cam_generate();
+            }
+            (_, Some("minkowski")) => {
+                // a plate rounded all over by a ball
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 40.0,
+                        sy: 25.0,
+                        sz: 6.0,
+                    },
+                    [0.0; 3],
+                );
+                let ball = app.add(Geometry::Sphere { r: 3.0 }, [0.0; 3]);
+                app.minkowski_apply(plate, ball);
+                app.fit_view();
+            }
+            (_, Some("tools")) => {
+                // the tool library, its 6 mm end mill put into the 2.5D window
+                app.demo_boolean();
+                app.tools.open = true;
+                app.tools.tools = Some(tools::default_library());
+            }
+            (_, Some("chain")) => app.demo_chain(),
+            (_, Some("keyway")) => app.demo_keyway(),
+            (_, Some("slider")) => app.demo_slider(),
+            (_, Some("corner")) => {
+                let id = app.add(
+                    Geometry::Box {
+                        sx: 40.0,
+                        sy: 30.0,
+                        sz: 20.0,
+                    },
+                    [0.0; 3],
+                );
+                if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                    b.geom = Geometry::FilletCorner {
+                        base: Arc::new(Operand {
+                            geom: b.geom.clone(),
+                            xf: nurbix_brep::Xform::IDENTITY,
+                        }),
+                        vertex: [40.0, 30.0, 20.0],
+                        size: 6.0,
+                    };
+                }
+                app.fit_view();
+            }
+            (_, Some("mates")) => app.demo_mates(),
+            (_, Some("curvature")) => {
+                app.add(
+                    Geometry::Torus {
+                        major: 30.0,
+                        minor: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                app.analysis = Analysis::Gaussian;
+                app.fit_view();
+            }
+            (_, Some("relief")) => {
+                // a lithophane of a made-up picture: rings round a dark middle
+                let (w, h) = (160usize, 120usize);
+                let gray: Vec<u8> = (0..h)
+                    .flat_map(|r| {
+                        (0..w).map(move |i| {
+                            let (x, y) = (i as f64 - 80.0, r as f64 - 60.0);
+                            let d = (x * x + y * y).sqrt();
+                            (127.5 + 127.5 * (d / 6.0).cos() * (-d / 70.0).exp().min(1.0)) as u8
+                        })
+                    })
+                    .collect();
+                app.relief.map = nurbix_mesh::relief::HeightMap::from_gray(w, h, &gray);
+                app.relief.name = "rings".into();
+                app.relief.params = nurbix_mesh::relief::ReliefParams {
+                    width: 100.0,
+                    base: 0.8,
+                    height: 2.4,
+                    invert: true,
+                };
+                app.relief.open = true;
+                app.relief_create();
+                app.camera.set_view(-70.0, 40.0);
+                app.fit_view();
+            }
+            (_, Some("roof")) => {
+                // an L-shaped house with a courtyard, roofed at 35°
+                let mut data = SketchData::new(SketchPlane::Xy);
+                let ring = |sk: &mut nurbix_solver::Sketch, pts: &[[f64; 2]]| {
+                    let ids: Vec<_> = pts.iter().map(|p| sk.add_point(p[0], p[1])).collect();
+                    for k in 0..ids.len() {
+                        sk.add_line(ids[k], ids[(k + 1) % ids.len()]);
+                    }
+                };
+                ring(
+                    &mut data.sk,
+                    &[
+                        [0.0, 0.0],
+                        [60.0, 0.0],
+                        [60.0, 24.0],
+                        [24.0, 24.0],
+                        [24.0, 50.0],
+                        [0.0, 50.0],
+                    ],
+                );
+                ring(
+                    &mut data.sk,
+                    &[[6.0, 6.0], [16.0, 6.0], [16.0, 16.0], [6.0, 16.0]],
+                );
+                let mut s = SketchSession::new(data, None, SketchOp::Roof { angle: 35.0 });
+                s.set_status();
+                app.sketch = Some(s);
+                app.finish_sketch();
+                app.camera.set_view(-60.0, 35.0);
+                app.fit_view();
+            }
+            (_, Some("draft")) => {
+                // walls with and without draft against +Z: a block, a cone, a ball
+                app.add(
+                    Geometry::Box {
+                        sx: 30.0,
+                        sy: 30.0,
+                        sz: 20.0,
+                    },
+                    [-50.0, -15.0, 0.0],
+                );
+                app.add(Geometry::Cone { r: 15.0, h: 25.0 }, [0.0, 0.0, 0.0]);
+                app.add(Geometry::Sphere { r: 15.0 }, [40.0, 0.0, 15.0]);
+                app.selected = None;
+                app.analysis = Analysis::Draft;
+                app.fit_view();
+            }
+            (_, Some("interference")) => {
+                // a pin 1 mm too thick for its hole, and a block sunk into the plate's edge
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 60.0,
+                        sy: 40.0,
+                        sz: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                let hole = app.add(Geometry::Cylinder { r: 5.0, h: 30.0 }, [30.0, 20.0, -10.0]);
+                app.apply_boolean(plate, hole, BoolOp::Subtract);
+                app.add(Geometry::Cylinder { r: 6.0, h: 30.0 }, [30.0, 20.0, -10.0]);
+                app.add(
+                    Geometry::Box {
+                        sx: 15.0,
+                        sy: 15.0,
+                        sz: 15.0,
+                    },
+                    [50.0, -5.0, 5.0],
+                );
+                app.selected = None;
+                app.interference_open = true;
+                refresh_cache(&app.bodies, &mut app.cache);
+                let report = interferences(&app.bodies, &app.cache);
+                app.clash = Some((app.bodies_fingerprint(), report));
+                app.camera.target = nurbix_nurbs::Vec3::new(35.0, 15.0, 5.0);
+                app.camera.dist = 150.0;
+                app.camera.set_view(-50.0, 30.0);
+            }
+            (_, Some("split")) => {
+                // a plate with a hole split across X through the hole, shown pulled apart
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 60.0,
+                        sy: 40.0,
+                        sz: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                let hole = app.add(Geometry::Cylinder { r: 6.0, h: 30.0 }, [30.0, 20.0, -10.0]);
+                app.apply_boolean(plate, hole, BoolOp::Subtract);
+                if let Some(id) = app.selected {
+                    let d = SplitDialog {
+                        plane: 0,
+                        at: 30.0,
+                        keep: 0,
+                    };
+                    app.apply_split(id, d, None);
+                }
+                app.selected = None;
+                app.explode_open = true;
+                app.explode = 0.4;
+                app.fit_view();
+            }
+            (_, Some("rib")) => {
+                // an L bracket 20 wide about the XZ plane, a rib across its inside corner
+                let base = app.add(
+                    Geometry::Box {
+                        sx: 40.0,
+                        sy: 20.0,
+                        sz: 5.0,
+                    },
+                    [0.0, -10.0, 0.0],
+                );
+                let wall = app.add(
+                    Geometry::Box {
+                        sx: 5.0,
+                        sy: 20.0,
+                        sz: 30.0,
+                    },
+                    [0.0, -10.0, 0.0],
+                );
+                app.apply_boolean(base, wall, BoolOp::Union);
+                let mut d = SketchData::new(SketchPlane::Xz);
+                let (p, q) = (d.sk.add_point(5.0, 25.0), d.sk.add_point(30.0, 5.0));
+                d.sk.add_line(p, q);
+                app.sketch = Some(SketchSession::new(
+                    d,
+                    None,
+                    SketchOp::Rib { thickness: 3.0 },
+                ));
+                app.finish_sketch();
+                app.selected = None;
+                app.camera.target = nurbix_nurbs::Vec3::new(18.0, 0.0, 12.0);
+                app.camera.dist = 110.0;
+                app.camera.set_view(-60.0, 25.0);
+            }
+            (_, Some("offset")) => {
+                // a plate with a hole: a sketch on its top face takes in the face's outline
+                // and offsets it 4 inwards
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 60.0,
+                        sy: 40.0,
+                        sz: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                let hole = app.add(Geometry::Cylinder { r: 6.0, h: 30.0 }, [30.0, 20.0, -10.0]);
+                app.apply_boolean(plate, hole, BoolOp::Subtract);
+                refresh_cache(&app.bodies, &mut app.cache);
+                let id = app.selected.unwrap_or(plate);
+                let top = app
+                    .cache
+                    .get(id)
+                    .and_then(|c| c.part.clone())
+                    .and_then(|p| {
+                        p.faces.iter().position(|f| match &f.surface {
+                            nurbix_brep::Surface::Plane(fr) => {
+                                (fr.o.z - 10.0).abs() < 1e-9 && fr.z.z.abs() > 0.99
+                            }
+                            _ => false,
+                        })
+                    });
+                if let Some(f) = top {
+                    app.selected_face = Some((id, f));
+                    let plane = app.picked_face_plane();
+                    if let Some(plane) = plane {
+                        let mut s = SketchSession::new(
+                            SketchData::new(plane),
+                            None,
+                            SketchOp::Extrude { depth: -3.0 },
+                        )
+                        .on_target(id, Join::Cut);
+                        s.reference = app.sketch_reference(plane);
+                        s.reference_asked = true;
+                        s.use_reference();
+                        s.select_curves(-4.0);
+                        s.offset_selection();
+                        app.sketch = Some(s);
+                    }
+                }
+            }
+            (_, Some(d)) if d.starts_with("sketch-diagnose") => {
+                // a rectangle held twice over (a parallel the horizontals already give) and,
+                // with "-conflict", given a second width that cannot hold; a hole whose height
+                // is not given stays free
+                use nurbix_solver::Constraint as K;
+                let mut data = SketchData::new(SketchPlane::Xy);
+                let sk = &mut data.sk;
+                let p = [
+                    sk.add_point(0.2, -0.1),
+                    sk.add_point(7.0, 0.3),
+                    sk.add_point(7.3, 4.0),
+                    sk.add_point(-0.2, 4.4),
+                ];
+                let l: Vec<nurbix_solver::Line> =
+                    (0..4).map(|i| sk.add_line(p[i], p[(i + 1) % 4])).collect();
+                sk.add_constraint(K::Fixed(p[0], [0.0, 0.0]));
+                sk.add_constraint(K::Horizontal(p[0], p[1]));
+                sk.add_constraint(K::Vertical(p[1], p[2]));
+                sk.add_constraint(K::Horizontal(p[2], p[3]));
+                sk.add_constraint(K::Vertical(p[3], p[0]));
+                sk.add_constraint(K::HorizontalDistance(p[0], p[1], 80.0));
+                sk.add_constraint(K::VerticalDistance(p[1], p[2], 50.0));
+                sk.add_constraint(K::Parallel(l[0], l[2]));
+                if d.ends_with("-conflict") {
+                    sk.add_constraint(K::Distance(p[2], p[3], 70.0));
+                }
+                if d.ends_with("-reference") {
+                    let r = sk.add_constraint(K::Distance(p[0], p[2], 0.0));
+                    sk.set_reference(r, true);
+                }
+                let c = sk.add_point(30.0, 25.0);
+                let hole = sk.add_circle(c, 8.0);
+                sk.add_constraint(K::Radius(hole, 8.0));
+                sk.add_constraint(K::HorizontalDistance(p[0], c, 30.0));
+                let _ = sk.solve();
+                let mut s = SketchSession::new(data, None, SketchOp::Extrude { depth: 12.0 });
+                s.set_status();
+                app.sketch = Some(s);
+            }
+            (_, Some("sketch-g2")) => {
+                // a line, a spline and an arc: the spline meeting both with the same tangent
+                // and curvature, its comb shown
+                use nurbix_solver::{Geo, SplineEnd};
+                let mut data = SketchData::new(SketchPlane::Xy);
+                let sk = &mut data.sk;
+                let (a, b) = (sk.add_point(0.0, 0.0), sk.add_point(30.0, 0.0));
+                let l = sk.add_line(a, b);
+                let (c0, s0, e0) = (
+                    sk.add_point(70.0, 30.0),
+                    sk.add_point(70.0, 15.0),
+                    sk.add_point(85.0, 30.0),
+                );
+                let arc = sk.add_arc(c0, s0, e0);
+                let (q1, q2) = (sk.add_point(45.0, 4.0), sk.add_point(58.0, 13.0));
+                let s = sk.add_spline(vec![b, q1, q2, s0]);
+                sk.set_spline_end(s, 0, SplineEnd::Curvature(Geo::Line(l)));
+                sk.set_spline_end(s, 1, SplineEnd::Curvature(Geo::Arc(arc)));
+                let mut s = SketchSession::new(data, None, SketchOp::Extrude { depth: 5.0 });
+                s.combs = true;
+                s.set_status();
+                app.sketch = Some(s);
+            }
+            (_, Some("sketch-pattern")) => {
+                // a flange sketch: six holes repeated round the centre, and a notch mirrored
+                // across a construction line
+                use crate::sketch::{mirror_entities, pattern_entities};
+                let mut d = SketchData::new(SketchPlane::Xy);
+                let sk = &mut d.sk;
+                let o = sk.add_point(0.0, 0.0);
+                sk.add_circle(o, 30.0);
+                let h = sk.add_point(22.0, 0.0);
+                let hole = sk.add_circle(h, 3.0);
+                let turn = |q: [f64; 2], k: usize| {
+                    let t = std::f64::consts::TAU * k as f64 / 6.0;
+                    [
+                        q[0] * t.cos() - q[1] * t.sin(),
+                        q[0] * t.sin() + q[1] * t.cos(),
+                    ]
+                };
+                let holes = crate::sketch::Curves {
+                    circles: vec![hole],
+                    ..Default::default()
+                };
+                let _ = pattern_entities(sk, &holes, 6, &turn);
+                let (a, b) = (sk.add_point(0.0, -36.0), sk.add_point(0.0, 36.0));
+                let axis = sk.add_line(a, b);
+                sk.set_construction(nurbix_solver::Geo::Line(axis), true);
+                let p: Vec<_> = [[4.0, 8.0], [12.0, 8.0], [8.0, 14.0]]
+                    .iter()
+                    .map(|q| sk.add_point(q[0], q[1]))
+                    .collect();
+                let notch: Vec<_> = (0..3).map(|i| sk.add_line(p[i], p[(i + 1) % 3])).collect();
+                let notch = crate::sketch::Curves {
+                    lines: notch,
+                    ..Default::default()
+                };
+                let _ = mirror_entities(sk, &notch, axis);
+                let _ = sk.solve();
+                app.sketch = Some(SketchSession::new(
+                    d,
+                    None,
+                    SketchOp::Extrude { depth: 6.0 },
+                ));
+            }
+            (_, Some(d)) if d == "spline" || d == "spline-ui" => {
+                // a cam: a closed spline through six points with an elliptic hole, extruded
+                let mut data = SketchData::new(SketchPlane::Xy);
+                let sk = &mut data.sk;
+                let p: Vec<_> = [
+                    [30.0, 0.0],
+                    [18.0, 16.0],
+                    [-4.0, 18.0],
+                    [-16.0, 6.0],
+                    [-14.0, -10.0],
+                    [10.0, -16.0],
+                ]
+                .iter()
+                .map(|q| sk.add_point(q[0], q[1]))
+                .collect();
+                let mut ring = p.clone();
+                ring.push(p[0]);
+                sk.add_spline(ring);
+                let (c, m) = (sk.add_point(2.0, 0.0), sk.add_point(10.0, 3.0));
+                sk.add_ellipse(c, m, 4.0);
+                let session = SketchSession::new(data, None, SketchOp::Extrude { depth: 8.0 });
+                app.sketch = Some(session);
+                if d == "spline" {
+                    app.finish_sketch();
+                    app.camera.dist = 110.0;
+                    app.camera.set_view(-60.0, 35.0);
+                }
+            }
+            (_, Some(d)) if d == "holes" || d == "holes-ui" => {
+                // a block with a hole of each kind: M6 clearance, M8 counterbored, M8
+                // countersunk (through), M8 tapped 10 deep; holes-ui opens the Hole window on
+                // the top face
+                use crate::hole::{Fit, HoleKind, HoleSpec, SIZES};
+                use nurbix_nurbs::Vec3;
+                let mut body = app.add(
+                    Geometry::Box {
+                        sx: 80.0,
+                        sy: 50.0,
+                        sz: 20.0,
+                    },
+                    [0.0; 3],
+                );
+                let k = |n: &str| SIZES.iter().position(|s| s.name == n).unwrap_or(0);
+                let holes = [
+                    (HoleKind::Simple, "M6", None, 12.0),
+                    (HoleKind::Counterbore, "M8", None, 30.0),
+                    (HoleKind::Countersink, "M8", None, 50.0),
+                    (HoleKind::Tapped, "M8", Some(10.0), 68.0),
+                ];
+                for (kind, size, depth, x) in holes {
+                    let h = HoleSpec::standard(kind, k(size), Fit::Normal, depth, 400.0);
+                    let data = h.sketch(
+                        Vec3::new(x, 25.0, 20.0),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        Vec3::new(1.0, 0.0, 0.0),
+                    );
+                    let tool = app.add(
+                        Geometry::Sketch {
+                            data: Arc::new(data),
+                            op: crate::hole::OP,
+                        },
+                        [0.0; 3],
+                    );
+                    app.combine(body, tool, BoolOp::Subtract);
+                    body = app.bodies.last().map_or(body, |b| b.id);
+                }
+                app.selected = Some(body);
+                app.camera.set_view(-50.0, 35.0);
+                app.fit_view();
+                if d == "holes-ui" {
+                    refresh_cache(&app.bodies, &mut app.cache);
+                    let top = app.bodies.iter().find(|b| b.id == body).and_then(|b| {
+                        let built = app.cache.get(body)?;
+                        let n = built.part.as_ref()?.faces.len();
+                        (0..n).find(|&f| {
+                            matches!(face_plane(b, built, f),
+                                Some(SketchPlane::Custom { origin, normal, .. })
+                                    if normal[2] > 0.99 && (origin[2] - 20.0).abs() < 1e-6)
+                        })
+                    });
+                    app.selected_face = top.map(|f| (body, f));
+                    app.face_hit = Some(Vec3::new(40.0, 10.0, 20.0));
+                    app.open_hole();
+                }
+            }
+            (_, Some(d))
+                if d == "feature-pattern"
+                    || d == "feature-pattern-ui"
+                    || d == "standard-parts"
+                    || d == "standard-parts-ui" =>
+            {
+                // a plate with an M6 hole repeated six times about its middle and a pocket
+                // mirrored across it; feature-pattern-ui opens the window
+                use crate::hole::{Fit, HoleKind, HoleSpec, SIZES};
+                use crate::pattern::PatternKind;
+                use nurbix_nurbs::Vec3;
+                let mut body = app.add(
+                    Geometry::Box {
+                        sx: 120.0,
+                        sy: 80.0,
+                        sz: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                let m6 = SIZES.iter().position(|s| s.name == "M6").unwrap_or(0);
+                let hole = HoleSpec::standard(HoleKind::Simple, m6, Fit::Normal, None, 200.0);
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                let x = Vec3::new(1.0, 0.0, 0.0);
+                let mut pocket = SketchData::new(SketchPlane::Custom {
+                    origin: [0.0, 0.0, 10.0],
+                    normal: [0.0, 0.0, 1.0],
+                    x: [1.0, 0.0, 0.0],
+                });
+                let p: Vec<_> = [[10.0, 30.0], [30.0, 30.0], [30.0, 50.0], [10.0, 50.0]]
+                    .iter()
+                    .map(|q| pocket.sk.add_point(q[0], q[1]))
+                    .collect();
+                for i in 0..4 {
+                    pocket.sk.add_line(p[i], p[(i + 1) % 4]);
+                }
+                let tools = [
+                    (
+                        hole.sketch(Vec3::new(85.0, 40.0, 10.0), up, x),
+                        crate::hole::OP,
+                    ),
+                    (pocket, SketchOp::Extrude { depth: -5.0 }),
+                ];
+                for (data, op) in tools {
+                    let tool = app.add(
+                        Geometry::Sketch {
+                            data: Arc::new(data),
+                            op,
+                        },
+                        [0.0; 3],
+                    );
+                    app.combine(body, tool, BoolOp::Subtract);
+                    body = app.bodies.last().map_or(body, |b| b.id);
+                }
+                let kinds = [
+                    (
+                        1,
+                        PatternKind::Circular {
+                            point: [60.0, 40.0, 0.0],
+                            dir: [0.0, 0.0, 1.0],
+                            angle: 360.0,
+                            count: 6.0,
+                        },
+                    ),
+                    (
+                        2,
+                        PatternKind::Mirror {
+                            point: [60.0, 0.0, 0.0],
+                            normal: [1.0, 0.0, 0.0],
+                        },
+                    ),
+                ];
+                for (seed, kind) in kinds {
+                    app.apply_feature_pattern(body, seed, kind);
+                }
+                app.selected = Some(body);
+                app.camera.set_view(-50.0, 40.0);
+                app.fit_view();
+                if d == "feature-pattern-ui" {
+                    app.open_feature_pattern();
+                }
+                if d == "standard-parts" || d == "standard-parts-ui" {
+                    // pick the wall of the first hole: an M6 bolt, washer and nut in all six
+                    refresh_cache(&app.bodies, &mut app.cache);
+                    let wall = app.cache.get(body).and_then(|c| {
+                        c.part.as_ref()?.faces.iter().position(|f| {
+                            matches!(f.surface, nurbix_brep::Surface::Cylinder { radius, .. }
+                                if (radius - 3.3).abs() < 1e-9)
+                        })
+                    });
+                    app.selected_face = wall.map(|f| (body, f));
+                    app.demo_face = app.selected_face;
+                    if d == "standard-parts" {
+                        use crate::fastener::FastenerKind as K;
+                        app.demo_fill_holes(&[K::Washer, K::HexBolt, K::HexNut]);
+                        app.camera.set_view(-35.0, -25.0);
+                        app.fit_view();
+                    } else {
+                        app.open_standard_part();
+                    }
+                }
+            }
+            (_, Some(d)) if d == "knit" || d == "knit-done" => {
+                // a box's six faces as surface bodies of their own: the Knit window, or knit
+                let cube = nurbix_brep::primitives::box_part(40.0, 30.0, 20.0);
+                for (i, f) in cube.faces.iter().enumerate() {
+                    let sheet = nurbix_brep::Part {
+                        name: tf!("Sheet {}", i + 1),
+                        faces: vec![f.clone()],
+                        ..Default::default()
+                    }
+                    .transformed(&nurbix_brep::Xform::IDENTITY);
+                    let id = app.add(Geometry::Brep(Arc::new(sheet)), [0.0; 3]);
+                    if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                        b.name = tf!("Sheet {}", i + 1);
+                    }
+                }
+                app.camera.set_view(-50.0, 30.0);
+                app.fit_view();
+                app.open_knit();
+                if d == "knit-done" {
+                    if let Some(k) = app.knit_dialog.take() {
+                        app.apply_knit(&k);
+                    }
+                }
+            }
+            (_, Some("parameters")) => {
+                // a plate w × d × t with a hole through its middle, all from Edit ▸ Parameters;
+                // NURBIX_W sets w
+                let w = std::env::var("NURBIX_W").unwrap_or_else(|_| "60".into());
+                app.settings.parameters = [
+                    ("w", w.as_str()),
+                    ("d", "w * 2 / 3"),
+                    ("t", "8"),
+                    ("hole", "w / 8"),
+                ]
+                .iter()
+                .map(|(n, e)| (n.to_string(), e.to_string()))
+                .collect();
+                let bind = |body: u64, field: &str, expr: &str| crate::doc::Binding {
+                    body,
+                    at: vec![0],
+                    field: field.into(),
+                    expr: expr.into(),
+                };
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 1.0,
+                        sy: 1.0,
+                        sz: 1.0,
+                    },
+                    [0.0; 3],
+                );
+                app.settings.bindings.extend([
+                    bind(plate, "Length X", "w"),
+                    bind(plate, "Length Y", "d"),
+                    bind(plate, "Length Z", "t"),
+                ]);
+                let mut d = SketchData::new(SketchPlane::Xy);
+                let o = d.sk.add_point(0.0, 0.0);
+                let c = d.sk.add_point(30.0, 20.0);
+                let circle = d.sk.add_circle(c, 5.0);
+                d.sk.add_constraint(nurbix_solver::Constraint::Fixed(o, [0.0, 0.0]));
+                for (k, e) in [
+                    (
+                        nurbix_solver::Constraint::HorizontalDistance(o, c, 30.0),
+                        "w / 2",
+                    ),
+                    (
+                        nurbix_solver::Constraint::VerticalDistance(o, c, 20.0),
+                        "d / 2",
+                    ),
+                    (nurbix_solver::Constraint::Radius(circle, 5.0), "hole"),
+                ] {
+                    let i = d.sk.add_constraint(k);
+                    d.sk.set_expr(i, Some(e.into()));
+                }
+                let tool = app.add(
+                    Geometry::Sketch {
+                        data: Arc::new(d),
+                        op: SketchOp::Extrude { depth: 10.0 },
+                    },
+                    [0.0, 0.0, -1.0],
+                );
+                app.settings.bindings.push(bind(tool, "Depth", "t + 2"));
+                app.combine(plate, tool, BoolOp::Subtract);
+                app.apply_parameters();
+                app.selected = app.bodies.last().map(|b| b.id);
+                app.params_open = true;
+                app.camera.set_view(-60.0, 30.0);
+                app.fit_view();
+            }
+            (_, Some("references")) => {
+                // a block, a plane 30 above XY with a disc sketched on it, a plane turned 45°
+                // about X and an axis
+                use nurbix_nurbs::Vec3;
+                app.add(
+                    Geometry::Box {
+                        sx: 40.0,
+                        sy: 30.0,
+                        sz: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+                let made = [
+                    ("Plane 1", RefKind::offset_plane(Vec3::ZERO, z, x, 30.0)),
+                    ("Plane 2", RefKind::turned_plane(z, x, Vec3::ZERO, x, 45.0)),
+                    (
+                        "Axis 1",
+                        RefKind::axis_through(
+                            Vec3::new(40.0, 0.0, 0.0),
+                            Vec3::new(40.0, 30.0, 0.0),
+                        ),
+                    ),
+                ];
+                for (name, kind) in made {
+                    if let Some(kind) = kind {
+                        app.settings.references.push(RefGeom {
+                            name: name.into(),
+                            kind,
+                            visible: true,
+                        });
+                    }
+                }
+                if let Some(plane) = app.settings.references[0].kind.sketch_plane() {
+                    let mut d = SketchData::new(plane);
+                    let c = d.sk.add_point(20.0, 15.0);
+                    d.sk.add_circle(c, 8.0);
+                    app.sketch = Some(SketchSession::new(
+                        d,
+                        None,
+                        SketchOp::Extrude { depth: 5.0 },
+                    ));
+                    app.finish_sketch();
+                }
+                app.selected = None;
+                app.camera.target = Vec3::new(20.0, 15.0, 15.0);
+                app.camera.dist = 160.0;
+                app.camera.set_view(-55.0, 25.0);
+            }
+            (_, Some("zebra")) => {
+                app.add(Geometry::Sphere { r: 20.0 }, [0.0; 3]);
+                app.add(
+                    Geometry::Torus {
+                        major: 30.0,
+                        minor: 8.0,
+                    },
+                    [70.0, 0.0, 0.0],
+                );
+                app.zebra = true;
+                app.fit_view();
+            }
+            (_, Some("mixedcorner")) => {
+                let base = app.add(
+                    Geometry::Box {
+                        sx: 20.0,
+                        sy: 20.0,
+                        sz: 8.0,
+                    },
+                    [0.0; 3],
+                );
+                let tower = app.add(
+                    Geometry::Box {
+                        sx: 8.0,
+                        sy: 8.0,
+                        sz: 8.0,
+                    },
+                    [4.0, 4.0, 8.0],
+                );
+                app.apply_boolean(base, tower, BoolOp::Union);
+                let id = app.selected.unwrap_or(base);
+                app.selected_corner = Some((id, [12.0, 4.0, 8.0]));
+                app.apply_corner(1.5);
+                app.selected = None;
+                app.selected_corner = None;
+                app.camera.target = nurbix_nurbs::Vec3::new(12.0, 4.0, 8.0);
+                app.camera.dist = 14.0;
+                app.camera.set_view(-60.0, 35.0);
+            }
+            (_, Some("drawing")) => {
+                // a plate with a hole and the Drawing window of its tolerance values
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 60.0,
+                        sy: 40.0,
+                        sz: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                let hole = app.add(Geometry::Cylinder { r: 6.0, h: 30.0 }, [30.0, 20.0, -10.0]);
+                app.apply_boolean(plate, hole, BoolOp::Subtract);
+                app.selected = None;
+                app.drawing_open = true;
+                // a section through the hole, a filled title block, one dimension moved
+                let d = &mut app.settings.drawing;
+                d.section = Some(nurbix_mesh::drawing::Section {
+                    horizontal: false,
+                    at: None,
+                    flip: false,
+                    step: None,
+                    bend: None,
+                });
+                d.title.title = "Plate".into();
+                d.title.drawn_by = "Nurbix".into();
+                d.title.number = "NX-001".into();
+                d.edits.push(nurbix_mesh::drawing::Edit {
+                    view: "Front".into(),
+                    key: "H60#0".into(),
+                    hidden: false,
+                    shift: -8.0,
+                });
+                app.camera.target = nurbix_nurbs::Vec3::new(30.0, 20.0, 5.0);
+                app.camera.dist = 140.0;
+                app.camera.set_view(-50.0, 30.0);
+            }
+            (_, Some("drawing-aligned")) => {
+                // a block with two cross holes, one on an arm 30° off: an aligned section
+                let mut block = app.add(
+                    Geometry::Box {
+                        sx: 40.0,
+                        sy: 30.0,
+                        sz: 40.0,
+                    },
+                    [0.0; 3],
+                );
+                let th = 30f64.to_radians();
+                for (x, z) in [
+                    (20.0, 8.0),
+                    (20.0 + 12.0 * th.sin(), 20.0 + 12.0 * th.cos()),
+                ] {
+                    let hole = app.add(Geometry::Cylinder { r: 3.0, h: 40.0 }, [x, 35.0, z]);
+                    if let Some(b) = app.bodies.iter_mut().find(|b| b.id == hole) {
+                        b.rot = [90.0, 0.0, 0.0];
+                    }
+                    app.apply_boolean(block, hole, BoolOp::Subtract);
+                    block = app.bodies.last().map_or(block, |b| b.id);
+                }
+                app.selected = None;
+                app.drawing_open = true;
+                app.settings.drawing.section = Some(nurbix_mesh::drawing::Section {
+                    horizontal: false,
+                    at: Some(20.0),
+                    flip: false,
+                    step: None,
+                    bend: Some([20.0, 30.0]),
+                });
+            }
+            (_, Some("drawing-more")) => {
+                // a long bar with two holes: a stepped section through both, a broken view,
+                // an auxiliary view, ordinate dimensions, a roughness and a weld symbol
+                use nurbix_mesh::drawing::{
+                    Broken, DimStyle, Removal, Symbol, SymbolKind, WeldKind,
+                };
+                let mut bar = app.add(
+                    Geometry::Box {
+                        sx: 160.0,
+                        sy: 30.0,
+                        sz: 12.0,
+                    },
+                    [0.0; 3],
+                );
+                for x in [30.0, 120.0] {
+                    let hole = app.add(Geometry::Cylinder { r: 5.0, h: 30.0 }, [x, 15.0, -10.0]);
+                    app.apply_boolean(bar, hole, BoolOp::Subtract);
+                    // (the result is a new body, the last)
+                    bar = app.bodies.last().map_or(bar, |b| b.id);
+                }
+                app.selected = None;
+                app.drawing_open = true;
+                let d = &mut app.settings.drawing;
+                d.section = Some(nurbix_mesh::drawing::Section {
+                    horizontal: true,
+                    at: Some(4.0),
+                    flip: false,
+                    step: Some([80.0, 8.0]),
+                    bend: None,
+                });
+                d.broken = Some(Broken {
+                    from: 0.35,
+                    to: 0.6,
+                });
+                d.auxiliary = Some([
+                    0.0,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    -std::f64::consts::FRAC_1_SQRT_2,
+                ]);
+                d.dim_style = DimStyle::Ordinate;
+                d.symbols = vec![
+                    Symbol {
+                        view: "Front".into(),
+                        at: [0.3, 1.0],
+                        kind: SymbolKind::Roughness {
+                            ra: 1.6,
+                            removal: Removal::Required,
+                        },
+                    },
+                    Symbol {
+                        view: "Top".into(),
+                        at: [0.9, 1.0],
+                        kind: SymbolKind::Weld {
+                            kind: WeldKind::Fillet,
+                            size: 4.0,
+                            other_side: false,
+                            all_around: true,
+                        },
+                    },
+                ];
+                d.title.title = "Bar".into();
+            }
+            (_, Some("sheet-metal")) => {
+                // a channel with a stepped flange on a third edge, and its flat pattern
+                use nurbix_brep::sheet::{Bend, Flange, SheetMetal};
+                let mut s = SheetMetal::default();
+                s.flanges.push(Flange {
+                    edge: 1,
+                    bends: vec![
+                        Bend {
+                            angle: 90.0,
+                            length: 12.0,
+                        },
+                        Bend {
+                            angle: -90.0,
+                            length: 8.0,
+                        },
+                    ],
+                    inset: [8.0, 8.0],
+                });
+                let id = app.add(Geometry::SheetMetal(s), [0.0; 3]);
+                app.flat_pattern(id, true);
+                app.selected = Some(id);
+                app.camera.target = nurbix_nurbs::Vec3::new(50.0, -20.0, 5.0);
+                app.camera.dist = 300.0;
+                app.camera.set_view(-55.0, 35.0);
+            }
+            (_, Some("sheet-sketch")) => app.demo_sheet_sketch(),
+            (_, Some("plastic")) => {
+                // an open box with walls of 2, a lip round its rim and two ribbed bosses inside
+                use nurbix_brep::plastic::{boss, lip, Boss, Lip};
+                use nurbix_brep::primitives::box_part;
+                let outer = box_part(60.0, 40.0, 20.0);
+                let cavity = box_part(56.0, 36.0, 20.0).transformed(
+                    &nurbix_brep::Xform::translation(nurbix_nurbs::Vec3::new(2.0, 2.0, 2.0)),
+                );
+                let mut part =
+                    nurbix_brep::boolean(&outer, &cavity, nurbix_mesh::csg::BoolOp::Subtract)
+                        .expect("shelled");
+                let rim = part
+                    .faces
+                    .iter()
+                    .position(|f| f.loops.len() == 2 && f.loops[0].coedges[0].edge.start.z > 19.9);
+                if let Some(rim) = rim {
+                    let spec = Lip {
+                        width: 1.0,
+                        height: 1.5,
+                        groove: false,
+                        gap: 0.0,
+                        outside: false,
+                    };
+                    if let Ok(p) = lip(&part, rim, &spec) {
+                        part = p;
+                    }
+                }
+                for x in [12.0, 48.0] {
+                    let b = Boss {
+                        at: nurbix_nurbs::Vec3::new(x, 20.0, 2.0),
+                        dir: nurbix_nurbs::Vec3::new(0.0, 0.0, 1.0),
+                        diameter: 6.0,
+                        height: 12.0,
+                        draft: 1.0,
+                        hole_diameter: 2.5,
+                        hole_depth: 0.0,
+                        ribs: 4,
+                        rib_thickness: 1.0,
+                        rib_length: 3.0,
+                        rib_offset: 3.0,
+                    };
+                    if let Ok(p) = boss(&part, &b) {
+                        part = p;
+                    }
+                }
+                let id = app.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
+                app.selected = Some(id);
+                app.camera.target = nurbix_nurbs::Vec3::new(30.0, 20.0, 8.0);
+                app.camera.dist = 120.0;
+                app.camera.set_view(-35.0, 40.0);
+            }
+            (_, Some("thread")) => {
+                // an M10 shaft threaded 15 from its top end
+                let id = app.add(Geometry::Cylinder { r: 5.0, h: 30.0 }, [0.0; 3]);
+                let top = app
+                    .bodies
+                    .iter()
+                    .find(|b| b.id == id)
+                    .and_then(|b| b.geom.part())
+                    .and_then(|p| {
+                        p.edges().iter().position(|e| {
+                            matches!(e.curve, nurbix_brep::Curve::Circle { .. }) && e.start.z > 29.0
+                        })
+                    });
+                if let Some(ei) = top {
+                    app.selected_edge = Some((id, ei));
+                    app.apply_thread();
+                }
+                if let Some(b) = app.bodies.iter_mut().find(|b| b.visible) {
+                    for t in crate::thread::threads_mut(&mut b.geom) {
+                        t.length = 15.0;
+                    }
+                    b.rev = b.rev.wrapping_add(1);
+                    app.selected = Some(b.id);
+                }
+                app.camera.target = nurbix_nurbs::Vec3::new(0.0, 0.0, 18.0);
+                app.camera.dist = 60.0;
+                app.camera.set_view(-50.0, 15.0);
+            }
+            (_, Some("surface-tools")) => app.demo_surface_tools(),
+            (_, Some("fill")) => app.demo_fill(),
+            (_, Some("intersect")) => app.demo_intersect(),
+            (_, Some("face-edits")) => app.demo_face_edits(),
+            (_, Some("bom")) => {
+                app.demo_mates();
+                app.bom_open = true;
+            }
+            (_, Some("pipe")) => app.demo_pipe(),
+            (_, Some("sweep")) => app.demo_sweep(),
+            (_, Some("sweep_edges")) => app.demo_sweep_edges(),
+            (_, Some("helix")) => app.demo_helix(),
+            (_, Some("qa")) => app.demo_qa(),
+            (_, Some("fillet")) => {
+                let id = app.add(
+                    Geometry::Box {
+                        sx: 40.0,
+                        sy: 30.0,
+                        sz: 20.0,
+                    },
+                    [0.0; 3],
+                );
+                // (axis of the edge, fixed coordinates it must have, chamfer?, size)
+                type Pred<'a> = &'a dyn Fn(nurbix_nurbs::Vec3) -> bool;
+                let on =
+                    |p: nurbix_nurbs::Vec3,
+                     q: nurbix_nurbs::Vec3,
+                     f: &dyn Fn(nurbix_nurbs::Vec3) -> bool| f(p) && f(q);
+                let steps: [(Pred, bool, f64); 3] = [
+                    (
+                        &|v| v.y.abs() < 1e-6 && (v.z - 20.0).abs() < 1e-6,
+                        false,
+                        4.0,
+                    ),
+                    (
+                        &|v| (v.x - 40.0).abs() < 1e-6 && (v.z - 20.0).abs() < 1e-6,
+                        false,
+                        4.0,
+                    ),
+                    (&|v| v.x.abs() < 1e-6 && v.y.abs() < 1e-6, true, 3.0),
+                ];
+                for (pred, chamfer, size) in steps {
+                    let part = app
+                        .bodies
+                        .iter()
+                        .find(|x| x.id == id)
+                        .and_then(|x| x.geom.part());
+                    let Some(part) = part else { break };
+                    let found = part.edges().iter().position(|e| on(e.start, e.end, pred));
+                    if let Some(ei) = found {
+                        app.selected_edge = Some((id, ei));
+                        app.apply_round(chamfer, size, None, false);
+                    }
+                }
+                app.selected_edge = None;
+                app.fit_view();
+            }
+            (_, Some("pocket")) => app.demo_pocket(),
+            (_, Some("restfinish")) => {
+                app.demo_boolean();
+                app.cam.finish_open = true;
+                app.cam.finish.tool_diameter = 8.0;
+                app.cam.finish.stepover = 1.0;
+                app.finish_generate();
+                app.cam.finish_rest = true;
+                app.cam.finish.tool_diameter = 3.0;
+                app.cam.finish.stepover = 0.5;
+                app.finish_generate();
+            }
+            (_, Some("finish25")) => {
+                app.demo_pocket();
+                app.cam.open = true;
+                app.cam.op = cam::CamOp::Finish;
+                app.cam.params.tool_diameter = 6.0;
+                app.cam.params.stepdown = 4.0;
+                app.cam_generate();
+            }
+            (_, Some("rest")) => {
+                app.demo_pocket();
+                app.cam.open = true;
+                app.cam.params.tool_diameter = 10.0;
+                app.cam.params.stepdown = 4.0;
+                app.cam_generate();
+                app.cam.op = cam::CamOp::Rest;
+                app.cam.params.tool_diameter = 4.0;
+                app.cam.params.stepdown = 2.0;
+                app.cam_generate();
+            }
+            (_, Some("measure")) => {
+                app.demo_boolean();
+                app.measure_mode = true;
+                app.measure = vec![
+                    nurbix_nurbs::Vec3::new(0.0, 0.0, 20.0),
+                    nurbix_nurbs::Vec3::new(40.0, 40.0, 20.0),
+                ];
+            }
+            (_, Some("section")) => {
+                app.demo_boolean();
+                app.section = Some((1, 20.0, false));
+            }
+            (_, Some("lod")) => {
+                // 30 x 30 spheres seen low along the rows: the near ones large, the far ones
+                // a few pixels, those behind the camera's sides out of view
+                for j in 0..30 {
+                    let id = app.add(Geometry::Sphere { r: 2.0 }, [0.0, 6.0 * j as f64, 0.0]);
+                    app.selected = Some(id);
+                    app.apply_pattern(PatternDialog {
+                        count: 30,
+                        offset: [6.0, 0.0, 0.0],
+                        ..Default::default()
+                    });
+                }
+                app.selected = None;
+                app.camera.target = nurbix_nurbs::Vec3::new(20.0, 40.0, 0.0);
+                app.camera.dist = 45.0;
+                app.camera.set_view(-60.0, 12.0);
+            }
+            (_, Some("pattern")) => {
+                let id = app.add(Geometry::Cone { r: 1.5, h: 5.0 }, [8.0, 0.0, 0.0]);
+                app.selected = Some(id);
+                app.apply_pattern(PatternDialog {
+                    circular: true,
+                    count: 8,
+                    angle: 360.0,
+                    ..Default::default()
+                });
+                let id = app.add(
+                    Geometry::Box {
+                        sx: 3.0,
+                        sy: 1.0,
+                        sz: 1.0,
+                    },
+                    [-1.5, -0.5, 0.0],
+                );
+                app.selected = Some(id);
+                app.apply_pattern(PatternDialog {
+                    count: 5,
+                    offset: [0.0, 0.0, 1.5],
+                    ..Default::default()
+                });
+                app.selected = None;
+                app.fit_view();
+            }
+            (_, Some(d)) => app.demo_sketch(d == "sketch-ui"),
+            (Some(path), _) if path.extension().is_some_and(|e| e == "nbx") => {
+                app.open_project_path(&path)
+            }
+            (Some(path), _) if app.shot.is_none() && std::env::var("NURBIX_SHELL").is_err() => {
+                app.import_later(&path)
+            }
+            (Some(path), _) => {
+                app.import_path(&path);
+                // NURBIX_SHELL=thickness hollows the first body (for screenshots)
+                if let Some(t) = std::env::var("NURBIX_SHELL")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                {
+                    app.selected = app.bodies.first().map(|b| b.id);
+                    // NURBIX_SHELL_OPEN=face leaves that face of it open
+                    app.selected_face = std::env::var("NURBIX_SHELL_OPEN")
+                        .ok()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .zip(app.selected)
+                        .map(|(f, id)| (id, f));
+                    app.apply_shell(t);
+                    app.selected = None;
+                }
+            }
+            // a start with nothing asked for is an empty model under the welcome card;
+            // screenshots without a demo show the sample scene
+            (None, None) if app.shot.is_some() => {
+                app.demo_scene();
+                app.selected = Some(2);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Build a dimensioned plate-with-hole sketch for screenshots; `ui` keeps the editor open.
+    pub(super) fn demo_sketch(&mut self, ui: bool) {
+        use nurbix_solver::Constraint as K;
+        let mut d = SketchData::new(SketchPlane::Xy);
+        let sk = &mut d.sk;
+        let p = [
+            sk.add_point(0.2, -0.1),
+            sk.add_point(7.0, 0.3),
+            sk.add_point(7.3, 4.0),
+            sk.add_point(-0.2, 4.4),
+        ];
+        for i in 0..4 {
+            sk.add_line(p[i], p[(i + 1) % 4]);
+        }
+        sk.add_constraint(K::Fixed(p[0], [0.0, 0.0]));
+        sk.add_constraint(K::Horizontal(p[0], p[1]));
+        sk.add_constraint(K::Vertical(p[1], p[2]));
+        sk.add_constraint(K::Horizontal(p[2], p[3]));
+        sk.add_constraint(K::Vertical(p[3], p[0]));
+        sk.add_constraint(K::HorizontalDistance(p[0], p[1], 80.0));
+        sk.add_constraint(K::VerticalDistance(p[1], p[2], 50.0));
+        let c = sk.add_point(30.0, 25.0);
+        let hole = sk.add_circle(c, 8.0);
+        sk.add_constraint(K::Radius(hole, 8.0));
+        sk.add_constraint(K::HorizontalDistance(p[0], c, 30.0));
+        sk.add_constraint(K::VerticalDistance(p[0], c, 25.0));
+        let c2 = sk.add_point(60.0, 25.0);
+        let h2 = sk.add_circle(c2, 5.0);
+        sk.add_constraint(K::EqualRadius(hole, h2));
+        sk.add_constraint(K::Horizontal(c, c2));
+        sk.add_constraint(K::HorizontalDistance(c, c2, 30.0));
+        // a construction centre line through both holes: no part of the profile
+        let (e0, e1) = (sk.add_point(-6.0, 25.0), sk.add_point(86.0, 25.0));
+        let axis = sk.add_line(e0, e1);
+        sk.set_construction(nurbix_solver::Geo::Line(axis), true);
+        sk.add_constraint(K::PointOnLine(c, axis));
+        sk.add_constraint(K::PointOnLine(c2, axis));
+        let _ = sk.solve();
+        let mut session = SketchSession::new(d, None, SketchOp::Extrude { depth: 12.0 });
+        if ui {
+            session.set_status();
+            self.sketch = Some(session);
+        } else {
+            self.sketch = Some(session);
+            self.finish_sketch();
+            self.fit_view();
+        }
+    }
+
+    /// Sheet metal on a sketched base, on the front (XZ) plane: a plate 90 × 60 whose top
+    /// right corner is rounded (r 15), with a hole; flanges on its bottom, left and right
+    /// edges, corner reliefs where they meet, and the flat pattern beside it.
+    pub(super) fn demo_sheet_sketch(&mut self) {
+        let mut d = SketchData::new(SketchPlane::Xz);
+        let sk = &mut d.sk;
+        let p = [
+            sk.add_point(0.0, 0.0),
+            sk.add_point(90.0, 0.0),
+            sk.add_point(90.0, 45.0),
+            sk.add_point(75.0, 60.0),
+            sk.add_point(0.0, 60.0),
+        ];
+        let centre = sk.add_point(75.0, 45.0);
+        sk.add_line(p[0], p[1]);
+        sk.add_line(p[1], p[2]);
+        sk.add_arc(centre, p[2], p[3]);
+        sk.add_line(p[3], p[4]);
+        sk.add_line(p[4], p[0]);
+        let c = sk.add_point(30.0, 30.0);
+        sk.add_circle(c, 8.0);
+        let before = self.bodies.len();
+        self.sketch = Some(SketchSession::new(
+            d,
+            None,
+            SketchOp::Extrude { depth: 2.0 },
+        ));
+        self.finish_sketch();
+        let Some(id) = self.bodies.get(before).map(|b| b.id) else {
+            return;
+        };
+        self.selected = Some(id);
+        self.sheet_from_sketch();
+        let Some(id) = self.selected else {
+            return;
+        };
+        if let Some(Geometry::SheetMetal(s)) = self
+            .bodies
+            .iter_mut()
+            .find(|b| b.id == id)
+            .map(|b| &mut b.geom)
+        {
+            use nurbix_brep::sheet::{Bend, Flange};
+            s.relief = 2.0;
+            // the straight edges with a flange: the bottom, the right side, the left side
+            let edges: Vec<usize> = s
+                .edges()
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.is_some())
+                .map(|(e, _)| e)
+                .collect();
+            for &e in [edges[0], edges[1], edges[edges.len() - 1]].iter() {
+                s.flanges.push(Flange {
+                    edge: e,
+                    bends: vec![Bend {
+                        angle: 90.0,
+                        length: 15.0,
+                    }],
+                    inset: [0.0; 2],
+                });
+            }
+        }
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+            b.rev = b.rev.wrapping_add(1);
+        }
+        self.flat_pattern(id, true);
+        self.selected = Some(id);
+        self.fit_view();
+    }
+
+    /// Quality-assurance scene: every edit command applied through the same code the menus use.
+    /// A plate with a block stood on it (face mate with a gap and twist) and a pin on an axis
+    /// mate with an offset; the block is selected so the mate rows show in Properties.
+    pub(super) fn demo_mates(&mut self) {
+        use nurbix_nurbs::Vec3;
+        let plate = self.add(
+            Geometry::Box {
+                sx: 80.0,
+                sy: 60.0,
+                sz: 10.0,
+            },
+            [0.0; 3],
+        );
+        let block = self.add(
+            Geometry::Box {
+                sx: 20.0,
+                sy: 20.0,
+                sz: 20.0,
+            },
+            [100.0, 40.0, 30.0],
+        );
+        let pin = self.add(Geometry::Cylinder { r: 4.0, h: 30.0 }, [-50.0, 10.0, 0.0]);
+        let get = |a: &Self, id: u64| a.bodies.iter().find(|b| b.id == id).cloned().unwrap();
+        // block bottom (z = 0, facing down) onto the plate top (z = 10, facing up)
+        let (pl, bl) = (get(self, plate), get(self, block));
+        let top = (
+            pl.world_xform().point(Vec3::new(40.0, 30.0, 10.0)),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let bottom = (
+            bl.world_xform().point(Vec3::new(10.0, 10.0, 0.0)),
+            Vec3::new(0.0, 0.0, -1.0),
+        );
+        let mut mate = bl.mate_to(MateKind::Face, bottom, &pl, top);
+        let placed = bl.mated_to(bottom.0, bottom.1, top.0, top.1);
+        mate.gap = 5.0;
+        mate.twist = Some(mate.twist_of(&placed, &pl) + 30.0);
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == block) {
+            b.mates = vec![mate];
+        }
+        // pin axis (through its base centre) beside the block's axis, 25 apart
+        let (bl, pi) = (get(self, block), get(self, pin));
+        let ax = Vec3::new(0.0, 0.0, 1.0);
+        let mut m = pi.mate_to(
+            MateKind::Axis,
+            (pi.world_xform().point(Vec3::ZERO), ax),
+            &bl,
+            (bl.world_xform().point(Vec3::new(10.0, 10.0, 0.0)), ax),
+        );
+        m.gap = 25.0;
+        m.twist = Some(45.0);
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == pin) {
+            b.mates = vec![m];
+        }
+        solve_mates(&mut self.bodies);
+        self.selected = Some(block);
+        self.fit_view();
+    }
+
+    pub(super) fn demo_qa(&mut self) {
+        use nurbix_nurbs::Vec3;
+        let cube = |app: &mut Self, x: f64| {
+            app.add(
+                Geometry::Box {
+                    sx: 20.0,
+                    sy: 20.0,
+                    sz: 20.0,
+                },
+                [x, 0.0, 0.0],
+            )
+        };
+        let part_of = |app: &Self, id: u64| {
+            app.bodies
+                .iter()
+                .find(|b| b.id == id)
+                .and_then(|b| b.geom.part())
+        };
+        // A: variable-radius fillet on a top edge
+        let a = cube(self, 0.0);
+        if let Some(part) = part_of(self, a) {
+            if let Some(ei) = part.edges().iter().position(|e| {
+                e.start.z == 20.0 && e.end.z == 20.0 && e.start.y == 0.0 && e.end.y == 0.0
+            }) {
+                self.selected_edge = Some((a, ei));
+                self.apply_round(false, 1.0, Some(6.0), false);
+            }
+        }
+        // B: corner blend
+        let b = cube(self, 40.0);
+        self.selected_corner = Some((b, [20.0, 20.0, 20.0]));
+        self.apply_corner(6.0);
+        // C: shell with the top face open
+        let c = cube(self, 80.0);
+        self.selected = Some(c);
+        if let Some(part) = part_of(self, c) {
+            if let Some(fi) = part.faces.iter().position(|f| {
+                matches!(&f.surface, nurbix_brep::Surface::Plane(fr)
+                    if (fr.z * if f.same_sense { 1.0 } else { -1.0 }).z > 0.99)
+            }) {
+                self.selected_face = Some((c, fi));
+            }
+        }
+        self.apply_shell(2.0);
+        // D: cylinder with a rounded rim
+        let d = self.add(Geometry::Cylinder { r: 10.0, h: 20.0 }, [130.0, 10.0, 0.0]);
+        if let Some(part) = part_of(self, d) {
+            if let Some(ei) = part.edges().iter().position(|e| {
+                matches!(e.curve, nurbix_brep::Curve::Circle { .. })
+                    && (e.start.z - 20.0).abs() < 1e-9
+            }) {
+                self.selected_edge = Some((d, ei));
+                self.apply_round(false, 3.0, None, false);
+            }
+        }
+        // E: plate with a bore, mouth rounded
+        let plate = self.add(
+            Geometry::Box {
+                sx: 40.0,
+                sy: 40.0,
+                sz: 10.0,
+            },
+            [170.0, 0.0, 0.0],
+        );
+        let bore = self.add(Geometry::Cylinder { r: 8.0, h: 14.0 }, [190.0, 20.0, -2.0]);
+        self.combine(plate, bore, BoolOp::Subtract);
+        // the result is a new body
+        let plate = self.bodies.last().map_or(plate, |b| b.id);
+        if let Some(part) = part_of(self, plate) {
+            if let Some(ei) = part.edges().iter().position(|e| {
+                matches!(e.curve, nurbix_brep::Curve::Circle { .. })
+                    && (e.start.z - 10.0).abs() < 1e-6
+            }) {
+                self.selected_edge = Some((plate, ei));
+                self.apply_round(false, 2.0, None, false);
+            }
+        }
+        // F: rectangular pocket in a block; round the pocket's floor corner
+        let block = self.add(
+            Geometry::Box {
+                sx: 40.0,
+                sy: 40.0,
+                sz: 20.0,
+            },
+            [0.0, 60.0, 0.0],
+        );
+        let tool = self.add(
+            Geometry::Box {
+                sx: 16.0,
+                sy: 16.0,
+                sz: 12.0,
+            },
+            [12.0, 72.0, 12.0],
+        );
+        self.combine(block, tool, BoolOp::Subtract);
+        let pocketed = self.bodies.last().map_or(block, |b| b.id);
+        self.selected_corner = Some((pocketed, [12.0, 72.0, 12.0]));
+        self.apply_corner(3.0);
+        eprintln!("qa pocket corner: {}", self.status);
+        // G: a lofted body has ruled NURBS faces: rounding it must fail politely
+        let lofted = self.add(
+            Geometry::Box {
+                sx: 10.0,
+                sy: 10.0,
+                sz: 10.0,
+            },
+            [60.0, 60.0, 0.0],
+        );
+        let _ = lofted;
+        let _ = Vec3::ZERO;
+        self.selected = None;
+        self.selected_edge = None;
+        self.selected_face = None;
+        self.selected_corner = None;
+        self.fit_view();
+    }
+
+    /// A round-wire spring: a circle of radius 2 at distance 20 from the axis, 4 turns.
+    /// A collar on a slider mate along a rail lying on a base plate; the collar is selected so
+    /// its Slide row shows in Properties.
+    pub(super) fn demo_slider(&mut self) {
+        use nurbix_nurbs::Vec3;
+        let base = self.add(
+            Geometry::Box {
+                sx: 120.0,
+                sy: 40.0,
+                sz: 6.0,
+            },
+            [-10.0, -20.0, -6.0],
+        );
+        // the rail: a cylinder turned to lie along X, on the base
+        let rail = self.add(Geometry::Cylinder { r: 4.0, h: 100.0 }, [0.0, 0.0, 10.0]);
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == rail) {
+            b.rot = [0.0, 90.0, 0.0];
+        }
+        let collar = self.add(Geometry::Cylinder { r: 9.0, h: 14.0 }, [30.0, 25.0, 40.0]);
+        let get = |a: &Self, id: u64| a.bodies.iter().find(|b| b.id == id).cloned();
+        if let (Some(r), Some(c)) = (get(self, rail), get(self, collar)) {
+            let axis = |b: &Body| {
+                let w = b.world_xform();
+                (w.point(Vec3::ZERO), w.dir(Vec3::new(0.0, 0.0, 1.0)))
+            };
+            let mut slid = slider_mated(&c, axis(&c), &r, axis(&r));
+            if let Some(m) = slid.mates.first_mut() {
+                m.gap = 35.0;
+            }
+            if let Some(b) = self.bodies.iter_mut().find(|b| b.id == collar) {
+                *b = slid;
+            }
+        }
+        // the collar may travel 0 to 40 along the shaft
+        if let Some(m) = self
+            .bodies
+            .iter_mut()
+            .find(|b| b.id == collar)
+            .and_then(|b| b.mates.first_mut())
+        {
+            m.limits = Some([0.0, 40.0]);
+        }
+        solve_mates(&mut self.bodies);
+        let _ = base;
+        self.selected = Some(collar);
+        self.fit_view();
+    }
+
+    /// Tangent chains rounded in one go: the top and foot outline of a boss on a plate, the rim
+    /// of a pocket (bevelled), and the top of a box whose vertical edges are rounded.
+    /// Two shafts, one with a keyway milled into its side and one with a key standing on it,
+    /// their rims (straight sides and the curves where the round ends meet the shaft) rounded
+    /// R2 as tangent chains, with zebra stripes over the fillets.
+    pub(super) fn demo_keyway(&mut self) {
+        use nurbix_brep::{Frame, Loop2, Profile, Seg2};
+        use std::f64::consts::PI;
+        let (r, half) = (4.0, 15.0);
+        let stadium = Profile {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: [-r, -half],
+                        b: [-r, half],
+                    },
+                    Seg2::Arc {
+                        center: [0.0, half],
+                        r,
+                        a0: PI,
+                        a1: 0.0,
+                    },
+                    Seg2::Line {
+                        a: [r, half],
+                        b: [r, -half],
+                    },
+                    Seg2::Arc {
+                        center: [0.0, -half],
+                        r,
+                        a0: 0.0,
+                        a1: -PI,
+                    },
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let plane = Frame::new(
+            Vec3::new(14.0, 0.0, 30.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        for (k, key) in [false, true].into_iter().enumerate() {
+            let shaft = nurbix_brep::primitives::cylinder_part(20.0, 60.0);
+            let depth = if key { 10.0 } else { 20.0 };
+            let op = if key { BoolOp::Union } else { BoolOp::Subtract };
+            let Some(part) = nurbix_brep::extrude(&stadium, &plane, depth)
+                .ok()
+                .and_then(|tool| nurbix_brep::boolean(&shaft, &tool, op).ok())
+            else {
+                continue;
+            };
+            // a straight side of the rim, on the shaft
+            let rim = part.edges().iter().position(|e| {
+                [e.start, e.end]
+                    .iter()
+                    .all(|p| (p.y - 4.0).abs() < 1e-9 && (p.x.hypot(p.y) - 20.0).abs() < 0.1)
+            });
+            let id = self.add(Geometry::Brep(Arc::new(part)), [0.0, 70.0 * k as f64, 0.0]);
+            if let Some(ei) = rim {
+                self.selected_edge = Some((id, ei));
+                self.apply_round(false, 2.0, None, true);
+                eprintln!("keyway demo: {}", self.status);
+            }
+        }
+        self.selected_edge = None;
+        self.zebra = true;
+        self.fit_view();
+    }
+
+    pub(super) fn demo_chain(&mut self) {
+        use nurbix_brep::{Frame, Profile};
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let ex = Vec3::new(1.0, 0.0, 0.0);
+        let rr = Profile::rounded_rectangle(30.0, 18.0, 5.0);
+        let plate = nurbix_brep::primitives::box_part(50.0, 38.0, 6.0);
+        let part = nurbix_brep::extrude(&rr, &Frame::new(Vec3::new(10.0, 10.0, 6.0), up, ex), 12.0)
+            .ok()
+            .and_then(|boss| nurbix_brep::boolean(&plate, &boss, BoolOp::Union).ok());
+        let block = nurbix_brep::primitives::box_part(50.0, 38.0, 16.0);
+        let pocket =
+            nurbix_brep::extrude(&rr, &Frame::new(Vec3::new(10.0, 10.0, 6.0), up, ex), 12.0)
+                .ok()
+                .and_then(|cut| nurbix_brep::boolean(&block, &cut, BoolOp::Subtract).ok());
+        let round = |app: &mut Self,
+                     id: u64,
+                     pick: &dyn Fn(Vec3, Vec3) -> bool,
+                     size: f64,
+                     chamfer: bool| {
+            let Some(part) = app
+                .bodies
+                .iter()
+                .find(|b| b.id == id)
+                .and_then(|b| b.geom.part())
+            else {
+                return;
+            };
+            if let Some(ei) = part.edges().iter().position(|e| pick(e.start, e.end)) {
+                app.selected_edge = Some((id, ei));
+                app.apply_round(chamfer, size, None, true);
+                eprintln!("chain demo: {}", app.status);
+            }
+        };
+        let front = |z: f64| {
+            move |a: Vec3, b: Vec3| {
+                [a, b]
+                    .iter()
+                    .all(|p| (p.z - z).abs() < 1e-6 && (p.y - 10.0).abs() < 1e-6)
+            }
+        };
+        if let Some(part) = part {
+            let id = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
+            round(self, id, &front(18.0), 3.0, false);
+            round(self, id, &front(6.0), 2.0, false);
+        }
+        if let Some(part) = pocket {
+            let id = self.add(Geometry::Brep(Arc::new(part)), [60.0, 0.0, 0.0]);
+            round(self, id, &front(16.0), 2.0, true);
+        }
+        let id = self.add(
+            Geometry::Box {
+                sx: 40.0,
+                sy: 30.0,
+                sz: 20.0,
+            },
+            [120.0, 0.0, 0.0],
+        );
+        for (x, y) in [(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)] {
+            let vertical = move |a: Vec3, b: Vec3| {
+                [a, b]
+                    .iter()
+                    .all(|p| (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6)
+            };
+            let Some(part) = self
+                .bodies
+                .iter()
+                .find(|b| b.id == id)
+                .and_then(|b| b.geom.part())
+            else {
+                break;
+            };
+            if let Some(ei) = part.edges().iter().position(|e| vertical(e.start, e.end)) {
+                self.selected_edge = Some((id, ei));
+                self.apply_round(false, 8.0, None, false);
+            }
+        }
+        round(
+            self,
+            id,
+            &|a: Vec3, b: Vec3| {
+                [a, b]
+                    .iter()
+                    .all(|p| (p.z - 20.0).abs() < 1e-6 && p.y.abs() < 1e-6)
+            },
+            3.0,
+            false,
+        );
+        self.selected_edge = None;
+        self.fit_view();
+    }
+
+    pub(super) fn demo_helix(&mut self) {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        let c = d.sk.add_point(20.0, 0.0);
+        d.sk.add_circle(c, 2.0);
+        let mut session = SketchSession::new(
+            d,
+            None,
+            SketchOp::Helix {
+                pitch: 7.0,
+                turns: 4.0,
+            },
+        );
+        session.set_status();
+        self.sketch = Some(session);
+        self.finish_sketch();
+        self.fit_view();
+    }
+
+    /// Sweeps along model edges picked together, as Ctrl+click picks them: a round bar laid
+    /// round the top of a plate (closed, every corner mitred) and a square bar along three
+    /// edges of a block that bend out of one plane.
+    pub(super) fn demo_sweep_edges(&mut self) {
+        let plate = nurbix_brep::primitives::box_part(60.0, 40.0, 10.0);
+        let top: Vec<usize> = plate
+            .edges()
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| (e.start.z - 10.0).abs() < 1e-9 && (e.end.z - 10.0).abs() < 1e-9)
+            .map(|(i, _)| i)
+            .collect();
+        let block = nurbix_brep::primitives::box_part(30.0, 30.0, 30.0);
+        let on = |e: &nurbix_brep::Edge, f: &dyn Fn(Vec3) -> bool| f(e.start) && f(e.end);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let bend: Vec<usize> = block
+            .edges()
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                on(e, &|p| near(p.y, 0.0) && near(p.z, 0.0))
+                    || on(e, &|p| near(p.x, 30.0) && near(p.y, 0.0))
+                    || on(e, &|p| near(p.x, 30.0) && near(p.z, 30.0))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.sweep_demo_edges(block, [0.0, 70.0, 0.0], &bend, false);
+        self.sweep_demo_edges(plate, [0.0; 3], &top, true);
+        self.edge_mode = true;
+        self.fit_view();
+    }
+
+    /// Add `part` at `offset` and sweep a round (or square) bar along its edges `picks`, joined
+    /// in order; the edges stay picked.
+    pub(super) fn sweep_demo_edges(
+        &mut self,
+        part: nurbix_brep::Part,
+        offset: [f64; 3],
+        picks: &[usize],
+        round: bool,
+    ) {
+        use crate::sketcher::{edge_path, order_edges};
+        let edges = part.edges();
+        let ends: Vec<_> = edges.iter().map(|e| (e.start, e.end)).collect();
+        let id = self.add(Geometry::Brep(Arc::new(part.clone())), offset);
+        let Ok((order, closed)) = order_edges(&ends, picks, 1e-6) else {
+            return;
+        };
+        let to_world = nurbix_brep::Xform::translation(Vec3::new(offset[0], offset[1], offset[2]));
+        let path = edge_path(&edges, &order, closed, &to_world, 0.02);
+        let mut d = SketchData::new(SketchPlane::Xy);
+        let s = [path.points[0].x, path.points[0].y];
+        let sk = &mut d.sk;
+        if round {
+            let c = sk.add_point(s[0], s[1]);
+            sk.add_circle(c, 2.0);
+        } else {
+            let q = [(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)]
+                .map(|(x, y)| sk.add_point(s[0] + x, s[1] + y));
+            for i in 0..4 {
+                sk.add_line(q[i], q[(i + 1) % 4]);
+            }
+        }
+        d.edge_path = path.points.iter().map(|p| [p.x, p.y, p.z]).collect();
+        d.edge_corners = path.corners;
+        let mut session = SketchSession::new(
+            d,
+            None,
+            SketchOp::Sweep {
+                twist: 0.0,
+                scale: 1.0,
+                rise: 0.0,
+            },
+        );
+        session.set_status();
+        self.sketch = Some(session);
+        self.finish_sketch();
+        eprintln!("sweep_edges demo: {}", self.status);
+        let rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
+        self.selected_edge = picks.last().map(|&e| (id, e));
+        self.edge_set = Some((id, rev, picks.to_vec()));
+    }
+
+    pub(super) fn demo_sweep(&mut self) {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        let sk = &mut d.sk;
+        let p = [
+            sk.add_point(0.0, 0.0),
+            sk.add_point(60.0, 0.0),
+            sk.add_point(90.0, 30.0),
+            sk.add_point(90.0, 80.0),
+        ];
+        let c = sk.add_point(60.0, 30.0);
+        sk.add_line(p[0], p[1]);
+        sk.add_arc(c, p[1], p[2]);
+        sk.add_line(p[2], p[3]);
+        let q = [
+            sk.add_point(-8.0, -5.0),
+            sk.add_point(8.0, -5.0),
+            sk.add_point(8.0, 5.0),
+            sk.add_point(-8.0, 5.0),
+        ];
+        for i in 0..4 {
+            sk.add_line(q[i], q[(i + 1) % 4]);
+        }
+        let hc = sk.add_point(0.0, 0.0);
+        sk.add_circle(hc, 3.0);
+        let mut session = SketchSession::new(
+            d,
+            None,
+            SketchOp::Sweep {
+                twist: 60.0,
+                scale: 0.7,
+                rise: 0.0,
+            },
+        );
+        session.set_status();
+        self.sketch = Some(session);
+        self.finish_sketch();
+        self.fit_view();
+    }
+
+    /// A hollow pipe along a line–arc–line path.
+    pub(super) fn demo_pipe(&mut self) {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        let sk = &mut d.sk;
+        let p = [
+            sk.add_point(0.0, 0.0),
+            sk.add_point(60.0, 0.0),
+            sk.add_point(100.0, 40.0),
+            sk.add_point(100.0, 100.0),
+        ];
+        let c = sk.add_point(60.0, 40.0);
+        sk.add_line(p[0], p[1]);
+        sk.add_arc(c, p[1], p[2]);
+        sk.add_line(p[2], p[3]);
+        let mut session = SketchSession::new(
+            d,
+            None,
+            SketchOp::Pipe {
+                radius: 8.0,
+                wall: 2.0,
+            },
+        );
+        session.set_status();
+        self.sketch = Some(session);
+        self.finish_sketch();
+        self.fit_view();
+    }
+
+    /// A twisted, tapered tower next to an open container, both from sketches.
+    pub(super) fn demo_loft(&mut self) {
+        let square = |x0: f64, y0: f64, w: f64, h: f64| {
+            let mut d = SketchData::new(SketchPlane::Xy);
+            let p = [
+                d.sk.add_point(x0, y0),
+                d.sk.add_point(x0 + w, y0),
+                d.sk.add_point(x0 + w, y0 + h),
+                d.sk.add_point(x0, y0 + h),
+            ];
+            for i in 0..4 {
+                d.sk.add_line(p[i], p[(i + 1) % 4]);
+            }
+            d
+        };
+        for (d, op) in [
+            (
+                square(-15.0, -15.0, 30.0, 30.0),
+                SketchOp::Loft {
+                    depth: 60.0,
+                    scale: 0.4,
+                    twist: 90.0,
+                },
+            ),
+            (
+                square(25.0, -20.0, 50.0, 40.0),
+                SketchOp::Shell {
+                    depth: 25.0,
+                    wall: 3.0,
+                    floor: 4.0,
+                },
+            ),
+        ] {
+            let mut session = SketchSession::new(d, None, op);
+            session.set_status();
+            self.sketch = Some(session);
+            self.finish_sketch();
+        }
+        self.fit_view();
+    }
+
+    /// Text in a sketch (the built-in font) extruded into letters.
+    pub(super) fn demo_text(&mut self) {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        if let Ok(data) = crate::text::font_data(&crate::text::fonts()[0]) {
+            if let Ok(contours) = crate::text::outlines(&data, 0, "Nurbix 8", 20.0, [0.0, 0.0]) {
+                crate::text::add_to_sketch(&mut d.sk, &contours, 1e-6);
+            }
+        }
+        let mut session = SketchSession::new(d, None, SketchOp::Extrude { depth: 4.0 });
+        session.set_status();
+        self.sketch = Some(session);
+        self.finish_sketch();
+        self.fit_view();
+    }
+
+    /// A vase: a profile of lines and arcs revolved about the Y axis.
+    pub(super) fn demo_revolve(&mut self) {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        let sk = &mut d.sk;
+        let p0 = sk.add_point(0.0, 0.0);
+        let p1 = sk.add_point(30.0, 0.0);
+        let p2 = sk.add_point(30.0, 8.0);
+        let top = sk.add_point(18.0, 100.0);
+        let rim = sk.add_point(0.0, 100.0);
+        sk.add_line(p0, p1);
+        sk.add_line(p1, p2);
+        // belly: arc centred at (-20, 54) through (30,8)… approximated with centre and end points
+        let ctr = sk.add_point(-10.0, 54.0);
+        let end = sk.add_point(26.0, 92.0);
+        sk.add_arc(ctr, p2, end);
+        sk.add_line(end, top);
+        sk.add_line(top, rim);
+        sk.add_line(rim, p0);
+        let mut session = SketchSession::new(
+            d,
+            None,
+            SketchOp::Revolve {
+                axis: nurbix_brep::ProfileAxis::Y,
+                angle: 360.0,
+            },
+        );
+        session.set_status();
+        self.sketch = Some(session);
+        self.finish_sketch();
+        self.fit_view();
+    }
+
+    /// A block with a square-cornered pocket and a round one cut from a sketch on its top.
+    /// A plate with four through holes Ø6 and two blind holes Ø4 8 deep, the drilling
+    /// dialog open on them.
+    pub(super) fn demo_drill(&mut self) {
+        let mut id = self.add(
+            Geometry::Box {
+                sx: 60.0,
+                sy: 40.0,
+                sz: 20.0,
+            },
+            [0.0; 3],
+        );
+        // (centres, radius, cut depth): through, then blind
+        let through = [(10.0, 10.0), (50.0, 10.0), (10.0, 30.0), (50.0, 30.0)];
+        let blind = [(30.0, 20.0), (22.0, 12.0)];
+        for (centres, r, depth) in [(&through[..], 3.0, -25.0), (&blind[..], 2.0, -8.0)] {
+            refresh_cache(&self.bodies, &mut self.cache);
+            let Some(body) = self.bodies.iter().find(|b| b.id == id).cloned() else {
+                return;
+            };
+            let top = self.cache.get(id).and_then(|b| {
+                (0..b.face_ranges.len())
+                    .find(|&f| {
+                        matches!(face_plane(&body, b, f),
+                            Some(crate::sketch::SketchPlane::Custom { normal, origin, .. })
+                                if normal[2] > 0.9 && origin[2] > 19.0)
+                    })
+                    .and_then(|f| face_plane(&body, b, f))
+            });
+            let Some(plane) = top else { return };
+            let mut d = SketchData::new(plane);
+            for &(x, y) in centres {
+                let c = d.sk.add_point(x, y);
+                d.sk.add_circle(c, r);
+            }
+            self.sketch = Some(
+                SketchSession::new(d, None, SketchOp::Extrude { depth }).on_target(id, Join::Cut),
+            );
+            self.finish_sketch();
+            id = self.bodies.last().map(|b| b.id).unwrap_or(id);
+        }
+        self.selected = Some(id);
+        self.fit_view();
+        self.cam.drill_open = true;
+        self.drill_find();
+    }
+
+    /// A welded 400 × 300 frame of 40 × 40 × 3 tube on XY, with its cut list.
+    pub(super) fn demo_weldment(&mut self) {
+        let mut d = SketchData::new(crate::sketch::SketchPlane::Xy);
+        let p = [
+            d.sk.add_point(0.0, 0.0),
+            d.sk.add_point(400.0, 0.0),
+            d.sk.add_point(400.0, 300.0),
+            d.sk.add_point(0.0, 300.0),
+        ];
+        for i in 0..4 {
+            d.sk.add_line(p[i], p[(i + 1) % 4]);
+        }
+        self.sketch = Some(SketchSession::new(
+            d,
+            None,
+            SketchOp::Weldment { section: 0 },
+        ));
+        self.finish_sketch();
+        self.selected = self.bodies.last().map(|b| b.id);
+        self.fit_view();
+    }
+
+    pub(super) fn demo_pocket(&mut self) {
+        let id = self.add(
+            Geometry::Box {
+                sx: 60.0,
+                sy: 40.0,
+                sz: 20.0,
+            },
+            [0.0; 3],
+        );
+        refresh_cache(&self.bodies, &mut self.cache);
+        let body = self.bodies.iter().find(|b| b.id == id).cloned().unwrap();
+        let top = self.cache.get(id).and_then(|b| (0..b.face_ranges.len()).find(|&f| matches!(face_plane(&body, b, f), Some(crate::sketch::SketchPlane::Custom { normal, .. }) if normal[2] > 0.9)).and_then(|f| face_plane(&body, b, f)));
+        if let Some(plane) = top {
+            let mut d = SketchData::new(plane);
+            let sk = &mut d.sk;
+            let p = [
+                sk.add_point(8.0, 8.0),
+                sk.add_point(30.0, 8.0),
+                sk.add_point(30.0, 32.0),
+                sk.add_point(8.0, 32.0),
+            ];
+            for i in 0..4 {
+                sk.add_line(p[i], p[(i + 1) % 4]);
+            }
+            let c = sk.add_point(45.0, 20.0);
+            sk.add_circle(c, 7.0);
+            self.sketch = Some(
+                SketchSession::new(d, None, SketchOp::Extrude { depth: -8.0 })
+                    .on_target(id, Join::Cut),
+            );
+            self.finish_sketch();
+        }
+        self.selected = self.bodies.last().map(|b| b.id);
+        self.fit_view();
+    }
+
+    pub(super) fn demo_boolean(&mut self) {
+        let block = self.add(
+            Geometry::Box {
+                sx: 40.0,
+                sy: 40.0,
+                sz: 20.0,
+            },
+            [0.0; 3],
+        );
+        let bore = self.add(Geometry::Cylinder { r: 8.0, h: 30.0 }, [20.0, 20.0, -5.0]);
+        let ball = self.add(Geometry::Sphere { r: 14.0 }, [20.0, 20.0, 20.0]);
+        let tube = self.add(Geometry::Cylinder { r: 5.0, h: 50.0 }, [5.0, 20.0, 10.0]);
+        if let Some(t) = self.bodies.iter_mut().find(|b| b.id == tube) {
+            t.rot = [0.0, 90.0, 0.0];
+            t.pos = [-5.0, 12.0, 10.0];
+        }
+        self.apply_boolean(block, bore, BoolOp::Subtract);
+        let r1 = self.selected.unwrap_or(block);
+        self.apply_boolean(r1, ball, BoolOp::Subtract);
+        let r2 = self.selected.unwrap_or(r1);
+        self.apply_boolean(r2, tube, BoolOp::Subtract);
+        self.fit_view();
+    }
+
+    pub(super) fn demo_scene(&mut self) {
+        self.add(
+            Geometry::Box {
+                sx: 3.0,
+                sy: 3.0,
+                sz: 2.0,
+            },
+            [-6.0, -1.5, 0.0],
+        );
+        self.add(Geometry::Cylinder { r: 1.2, h: 3.0 }, [-1.0, 0.0, 0.0]);
+        self.add(Geometry::Sphere { r: 1.5 }, [3.5, 0.0, 1.5]);
+        self.add(
+            Geometry::Torus {
+                major: 2.0,
+                minor: 0.6,
+            },
+            [8.0, 0.0, 0.6],
+        );
+        self.add(Geometry::Cone { r: 1.4, h: 3.0 }, [3.5, 5.0, 0.0]);
+        self.selected = None;
+        self.undo.clear();
+        self.fit_view();
+    }
+}

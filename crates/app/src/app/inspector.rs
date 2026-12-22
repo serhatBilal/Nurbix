@@ -1,0 +1,803 @@
+//! The side panel's Properties page: the selected body's values, place and measures.
+
+use super::*;
+
+impl NurbixApp {
+    /// The right side panel: Properties (or the sketch's page) and a tab for each tool open.
+    /// Folded away it comes out for a tool.
+    pub(super) fn side_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{dock, icons::Icon};
+        let tools = dock::begin(ui.ctx());
+        let mut open = self.props_open || tools || self.sketch.is_some();
+        let was = open;
+        egui::Panel::right("props")
+            .default_size(310.0)
+            .size_range(240.0..=640.0)
+            .show_collapsible(ui, &mut open, |ui| match &mut self.sketch {
+                Some(sk) => dock::panel(ui, tr("Sketch"), Icon::Sketch, |ui| sk.side_panel(ui)),
+                None => dock::panel(ui, tr("Properties"), Icon::Parameters, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.properties_ui(ui));
+                }),
+            });
+        if was != open {
+            self.props_open = open;
+        }
+    }
+
+    pub(super) fn properties_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.selected else {
+            ui.weak(tr("Select a body."));
+            return;
+        };
+        let rev = self.rev();
+        let Some(idx) = self.bodies.iter().position(|b| b.id == id) else {
+            return;
+        };
+        let mut edit = false;
+        let mut open_sketch = false;
+        let mut open_tool: Option<usize> = None;
+        let mut geom_changed = false;
+        let mut look_changed = false;
+
+        let mut track = |r: &egui::Response, flag: &mut bool| {
+            if r.drag_started() || (r.changed() && !r.dragged()) {
+                edit = true;
+            }
+            if r.changed() {
+                *flag = true;
+            }
+        };
+
+        let b = &mut self.bodies[idx];
+        let r = ui.text_edit_singleline(&mut b.name);
+        track(&r, &mut look_changed);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Color"));
+            let r = ui.color_edit_button_rgb(&mut b.color);
+            track(&r, &mut look_changed);
+        });
+
+        let params_open = crate::ui::section(ui, tr("Parameters"));
+        // values driven by expressions of the parameters (Edit ▸ Parameters): by their place in
+        // the body's geometry and their name; a right click binds or frees one
+        let body_id = b.id;
+        let bind = BindCtx {
+            body: body_id,
+            bound: self
+                .settings
+                .bindings
+                .iter()
+                .filter(|x| x.body == body_id)
+                .map(|x| ((x.at.clone(), x.field.clone()), x.expr.clone()))
+                .collect(),
+            vars: &self.param_values,
+        };
+        let mut binds = BindRequests::default();
+        let top_at = crate::params::top(&b.geom);
+        let round_at = crate::params::round_places(&b.geom);
+        let tool_at = crate::params::sketch_tool_places(&b.geom);
+        // a standard part named after itself keeps the name of what it becomes
+        let part_name = match &b.geom {
+            Geometry::Fastener(f) => Some(f.name()),
+            _ => None,
+        };
+        let mut part_resized = false;
+        if params_open {
+            egui::Grid::new("params").num_columns(2).show(ui, |ui| {
+            // values are held to the range only when edited: shown, a value outside it (a
+            // sweep's rise of 0, a downward extrusion) used to be clamped and the body rebuilt
+            let mut dv =
+                |ui: &mut egui::Ui, label: &str, v: &mut f64, min: f64, flag: &mut bool| {
+                    ui.label(tr(label));
+                    let now = *v;
+                    // (angles and counts go by their own numbers)
+                    let plain = label.contains('°')
+                        || matches!(label, "Ribs" | "Count" | "Count 2" | "Turns" | "End scale");
+                    let drag = if plain {
+                        egui::DragValue::new(v)
+                    } else {
+                        crate::units::len(v)
+                    };
+                    let drag = drag
+                        .speed(0.05)
+                        .range(min..=1e6)
+                        .clamp_existing_to_range(false);
+                    let r = bindable(ui, now, drag, (&top_at, label), &bind, &mut binds);
+                    track(&r, flag);
+                    ui.end_row();
+                };
+            match &mut b.geom {
+                Geometry::Box { sx, sy, sz } => {
+                    dv(ui, "Length X", sx, 1e-3, &mut geom_changed);
+                    dv(ui, "Length Y", sy, 1e-3, &mut geom_changed);
+                    dv(ui, "Length Z", sz, 1e-3, &mut geom_changed);
+                }
+                Geometry::Cylinder { r, h } | Geometry::Cone { r, h } => {
+                    dv(ui, "Radius", r, 1e-3, &mut geom_changed);
+                    dv(ui, "Height", h, 1e-3, &mut geom_changed);
+                }
+                Geometry::Sphere { r } => dv(ui, "Radius", r, 1e-3, &mut geom_changed),
+                Geometry::Torus { major, minor } => {
+                    dv(ui, "Major radius", major, 1e-3, &mut geom_changed);
+                    dv(ui, "Minor radius", minor, 1e-3, &mut geom_changed);
+                }
+                Geometry::Mesh(m) => {
+                    ui.label(tr("Triangles"));
+                    ui.label(m.triangles.len().to_string());
+                    ui.end_row();
+                }
+                Geometry::Shell { thickness, .. } => {
+                    dv(ui, "Wall", thickness, 1e-4, &mut geom_changed);
+                }
+                Geometry::FaceEdit { edit, .. } => match edit {
+                    crate::model::FaceEdit::Offset { d, .. } => {
+                        dv(ui, "Distance", d, f64::MIN, &mut geom_changed);
+                    }
+                    crate::model::FaceEdit::Draft { angle, .. } => {
+                        dv(ui, "Draft (°)", angle, -89.0, &mut geom_changed);
+                    }
+                    crate::model::FaceEdit::Move { shift, .. } => {
+                        for (axis, v) in ["X", "Y", "Z"].iter().zip(shift.iter_mut()) {
+                            ui.label(*axis);
+                            let r = ui.add(crate::units::len(v).speed(0.05));
+                            track(&r, &mut geom_changed);
+                            ui.end_row();
+                        }
+                    }
+                    crate::model::FaceEdit::Delete { .. } => {
+                        ui.label(tr("Operation"));
+                        ui.label(tr("Delete face"));
+                        ui.end_row();
+                    }
+                    crate::model::FaceEdit::Boss { boss } => {
+                        dv(ui, "Diameter", &mut boss.diameter, 1e-3, &mut geom_changed);
+                        dv(ui, "Height", &mut boss.height, 1e-3, &mut geom_changed);
+                        dv(ui, "Draft (°)", &mut boss.draft, 0.0, &mut geom_changed);
+                        dv(ui, "Hole diameter", &mut boss.hole_diameter, 0.0, &mut geom_changed);
+                        dv(ui, "Hole depth", &mut boss.hole_depth, 0.0, &mut geom_changed);
+                        let mut ribs = boss.ribs as f64;
+                        dv(ui, "Ribs", &mut ribs, 0.0, &mut geom_changed);
+                        boss.ribs = ribs.round().clamp(0.0, 64.0) as usize;
+                        dv(ui, "Rib thickness", &mut boss.rib_thickness, 1e-3, &mut geom_changed);
+                        dv(ui, "Rib length", &mut boss.rib_length, 1e-3, &mut geom_changed);
+                        dv(ui, "Rib offset", &mut boss.rib_offset, 0.0, &mut geom_changed);
+                    }
+                    crate::model::FaceEdit::Lip { lip, .. } => {
+                        dv(ui, "Width", &mut lip.width, 1e-3, &mut geom_changed);
+                        dv(ui, "Height", &mut lip.height, 1e-3, &mut geom_changed);
+                        if lip.groove {
+                            dv(ui, "Gap", &mut lip.gap, 0.0, &mut geom_changed);
+                        }
+                    }
+                },
+                Geometry::FilletCorner { size, .. } => {
+                    dv(ui, "Corner radius", size, 1e-4, &mut geom_changed);
+                }
+                Geometry::Fillet {
+                    size,
+                    size_end,
+                    chamfer,
+                    ..
+                } => {
+                    if let Some(end) = size_end {
+                        dv(ui, "End size", end, 1e-4, &mut geom_changed);
+                    }
+                    dv(
+                        ui,
+                        if *chamfer { "Distance" } else { "Radius" },
+                        size,
+                        1e-4,
+                        &mut geom_changed,
+                    );
+                }
+                Geometry::Boolean { op, .. } => {
+                    ui.label(tr("Operation"));
+                    ui.label(tr(&format!("{op:?}")));
+                    ui.end_row();
+                }
+                Geometry::SheetMetal(s) => {
+                    if s.base.is_none() {
+                        dv(ui, "Width", &mut s.width, 1.0, &mut geom_changed);
+                        dv(ui, "Length", &mut s.length, 1.0, &mut geom_changed);
+                    } else {
+                        ui.label(tr("Base"));
+                        ui.label(tf!("sketched outline, {} edges", s.edges().len()));
+                        ui.end_row();
+                    }
+                    dv(ui, "Thickness", &mut s.thickness, 0.1, &mut geom_changed);
+                    dv(ui, "Bend radius", &mut s.radius, 0.0, &mut geom_changed);
+                    dv(ui, "Corner relief", &mut s.relief, 0.0, &mut geom_changed);
+                    ui.label(tr("K-factor"));
+                    let r = ui.add(
+                        egui::DragValue::new(&mut s.k_factor)
+                            .speed(0.005)
+                            .range(0.0..=1.0)
+                            .max_decimals(3),
+                    );
+                    track(&r, &mut geom_changed);
+                    ui.end_row();
+                }
+                Geometry::Thread(t) => {
+                    ui.label(tr("Thread"));
+                    ui.label(t.name());
+                    ui.end_row();
+                    dv(ui, "Length", &mut t.length, 1e-3, &mut geom_changed);
+                }
+                Geometry::Fastener(f) => {
+                    ui.label(tr("Part"));
+                    ui.label(f.kind.name());
+                    ui.end_row();
+                    ui.label(tr("Size"));
+                    let mut size = f.size.clone();
+                    egui::ComboBox::from_id_salt("fastener_size")
+                        .selected_text(size.clone())
+                        .show_ui(ui, |ui| {
+                            for d in &crate::fastener::DIMS {
+                                ui.selectable_value(&mut size, d.name.to_string(), d.name);
+                            }
+                        });
+                    ui.end_row();
+                    if size != f.size {
+                        f.size = size;
+                        part_resized = true;
+                    }
+                    if f.kind.has_length() {
+                        dv(ui, "Length", &mut f.length, 1.0, &mut geom_changed);
+                    }
+                }
+                Geometry::Pattern { kind, .. } => {
+                    use crate::pattern::PatternKind as K;
+                    match kind {
+                        K::Linear {
+                            step,
+                            count,
+                            step2,
+                            count2,
+                            ..
+                        } => {
+                            dv(ui, "Count", count, 1.0, &mut geom_changed);
+                            dv(ui, "Spacing", step, -1e6, &mut geom_changed);
+                            dv(ui, "Count 2", count2, 1.0, &mut geom_changed);
+                            if crate::pattern::whole(*count2) > 1 {
+                                dv(ui, "Spacing 2", step2, -1e6, &mut geom_changed);
+                            }
+                        }
+                        K::Circular { count, angle, .. } => {
+                            dv(ui, "Count", count, 1.0, &mut geom_changed);
+                            dv(ui, "Angle (°)", angle, -360.0, &mut geom_changed);
+                        }
+                        K::Mirror { .. } => {
+                            ui.label(tr("Mirror"));
+                            ui.label(tr("across its plane"));
+                            ui.end_row();
+                        }
+                        K::Path {
+                            count,
+                            spacing,
+                            align,
+                            ..
+                        } => {
+                            dv(ui, "Count", count, 1.0, &mut geom_changed);
+                            dv(ui, "Spacing", spacing, 0.0, &mut geom_changed);
+                            ui.label(tr("Turn with the edge"));
+                            geom_changed |= ui.checkbox(align, "").changed();
+                            ui.end_row();
+                        }
+                    }
+                }
+                Geometry::Sketch { data, op } => {
+                    match op {
+                        SketchOp::Extrude { depth } => {
+                            dv(ui, "Depth", depth, 1e-3, &mut geom_changed)
+                        }
+                        SketchOp::Helix { pitch, turns } => {
+                            dv(ui, "Pitch", pitch, 1e-3, &mut geom_changed);
+                            dv(ui, "Turns", turns, 0.05, &mut geom_changed);
+                        }
+                        SketchOp::Sweep { twist, scale, rise } => {
+                            dv(ui, "Rise", rise, -1e6, &mut geom_changed);
+                            dv(ui, "Twist (°)", twist, -3600.0, &mut geom_changed);
+                            dv(ui, "End scale", scale, 0.05, &mut geom_changed);
+                            if !data.edge_path.is_empty() {
+                                ui.label(tr("Edge path"));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(tf!(
+                                        "{} points, {} corners",
+                                        data.edge_path.len(),
+                                        data.edge_corners.len()
+                                    ));
+                                    if ui.small_button(tr("clear")).clicked() {
+                                        let d = Arc::make_mut(data);
+                                        d.edge_path.clear();
+                                        d.edge_corners.clear();
+                                        geom_changed = true;
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                            ui.label(tr("3D path"));
+                            ui.vertical(|ui| {
+                                if crate::sketcher::path3_editor(ui, &mut Arc::make_mut(data).path3)
+                                {
+                                    geom_changed = true;
+                                }
+                            });
+                            ui.end_row();
+                        }
+                        SketchOp::Draft { depth, angle } => {
+                            dv(ui, "Depth", depth, 1e-3, &mut geom_changed);
+                            dv(ui, "Draft (°)", angle, -60.0, &mut geom_changed);
+                        }
+                        SketchOp::Roof { angle } => {
+                            dv(ui, "Slope (°)", angle, 1.0, &mut geom_changed);
+                            *angle = angle.min(89.0);
+                        }
+                        SketchOp::Pipe { radius, wall } => {
+                            dv(ui, "Radius", radius, 0.01, &mut geom_changed);
+                            dv(ui, "Wall", wall, 0.01, &mut geom_changed);
+                        }
+                        SketchOp::Weldment { section } => {
+                            ui.label(tr("Section"));
+                            if crate::sketcher::section_combo(ui, "prop-section", section) {
+                                geom_changed = true;
+                            }
+                            ui.end_row();
+                            // the cut list: count × length at the long edge, end cuts
+                            ui.label(tr("Cut list"));
+                            ui.vertical(|ui| {
+                                match crate::sketch::weldment_cut_list(data, *section) {
+                                    Ok((items, crowded, abuts)) => {
+                                    for c in items {
+                                        ui.label(format!(
+                                            "{} × {:.1} mm  ({:.1}°, {:.1}°)",
+                                            c.count, c.length, c.angles[0], c.angles[1]
+                                        ));
+                                    }
+                                    if abuts > 0 {
+                                        ui.weak(tf!("{} ends cut back to the member they meet", abuts));
+                                    }
+                                    if crowded > 0 {
+                                        ui.colored_label(
+                                            egui::Color32::LIGHT_RED,
+                                            tf!("{} ends where three or more meet: left square, fit by hand", crowded),
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                        ui.weak(e);
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
+                        SketchOp::Rib { thickness } => {
+                            dv(ui, "Thickness", thickness, 1e-3, &mut geom_changed)
+                        }
+                        SketchOp::Shell { depth, wall, floor } => {
+                            dv(ui, "Depth", depth, 1e-3, &mut geom_changed);
+                            dv(ui, "Wall", wall, 0.01, &mut geom_changed);
+                            dv(ui, "Floor", floor, 0.01, &mut geom_changed);
+                        }
+                        SketchOp::Loft {
+                            depth,
+                            scale,
+                            twist,
+                        } => {
+                            dv(ui, "Depth", depth, 1e-3, &mut geom_changed);
+                            dv(ui, "End scale", scale, 0.01, &mut geom_changed);
+                            dv(ui, "Twist (°)", twist, 1.0, &mut geom_changed);
+                        }
+                        SketchOp::Revolve { axis, angle } => {
+                            dv(ui, "Angle (°)", angle, 1.0, &mut geom_changed);
+                            ui.label(tr("Axis"));
+                            let mut a = *axis;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.selectable_value(&mut a, nurbix_brep::ProfileAxis::X, "X");
+                                ui.selectable_value(&mut a, nurbix_brep::ProfileAxis::Y, "Y");
+                            });
+                            if a != *axis {
+                                *axis = a;
+                                geom_changed = true;
+                            }
+                            ui.end_row();
+                        }
+                    }
+                    ui.label(tr("Plane"));
+                    ui.label(tr(data.plane.label()));
+                    ui.end_row();
+                    ui.label("");
+                    if ui.button(tr("Edit sketch…")).clicked() {
+                        open_sketch = true;
+                    }
+                    ui.end_row();
+                }
+                Geometry::Brep(p) => {
+                    ui.label(tr("Faces"));
+                    ui.label(p.faces.len().to_string());
+                    ui.end_row();
+                }
+            }
+        });
+        }
+
+        if part_resized {
+            geom_changed = true;
+            self.edit_started = true;
+        }
+        if let (Some(was), Geometry::Fastener(f)) = (&part_name, &b.geom) {
+            if *was == b.name && f.name() != *was {
+                b.name = f.name();
+            }
+        }
+        // sheet metal: the flange of each edge as its bends, and the flat pattern
+        if let Geometry::SheetMetal(s) = &mut b.geom {
+            use nurbix_brep::sheet::{Bend, Flange};
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(tr("Flanges")).strong());
+            // the rectangle's four edges by where they lie, a sketched outline's straight ones
+            // by number and length
+            let names: Vec<(usize, String)> = if s.base.is_none() {
+                [
+                    "Edge 1 (y = 0)",
+                    "Edge 2 (x = width)",
+                    "Edge 3 (y = length)",
+                    "Edge 4 (x = 0)",
+                ]
+                .iter()
+                .enumerate()
+                .map(|(e, n)| (e, tr(n).to_string()))
+                .collect()
+            } else {
+                s.edges()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(e, l)| l.map(|l| (e, tf!("Edge {} ({:.1} long)", e + 1, l))))
+                    .collect()
+            };
+            for (e, name) in names {
+                let mut on = s.flanges.iter().any(|f| f.edge == e);
+                if ui.checkbox(&mut on, name).changed() {
+                    s.flanges.retain(|f| f.edge != e);
+                    if on {
+                        s.flanges.push(Flange {
+                            edge: e,
+                            bends: vec![Bend {
+                                angle: 90.0,
+                                length: 20.0,
+                            }],
+                            inset: [0.0; 2],
+                        });
+                    }
+                    geom_changed = true;
+                    self.edit_started = true;
+                }
+                let Some(f) = s.flanges.iter_mut().find(|f| f.edge == e) else {
+                    continue;
+                };
+                for bend in &mut f.bends {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(18.0);
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(&mut bend.angle)
+                                    .speed(1.0)
+                                    .range(-180.0..=180.0)
+                                    .suffix("°"),
+                            )
+                            .on_hover_text(tr("bend angle: up when positive, down when negative"));
+                        track(&r, &mut geom_changed);
+                        let r = ui
+                            .add(
+                                crate::units::len(&mut bend.length)
+                                    .speed(0.25)
+                                    .range(0.0..=f64::MAX)
+                                    .prefix("L "),
+                            )
+                            .on_hover_text(tr("length of the straight piece after the bend"));
+                        track(&r, &mut geom_changed);
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(18.0);
+                    if ui.small_button(tr("+ bend")).clicked() {
+                        f.bends.push(Bend {
+                            angle: 90.0,
+                            length: 10.0,
+                        });
+                        geom_changed = true;
+                        self.edit_started = true;
+                    }
+                    if f.bends.len() > 1 && ui.small_button(tr("- bend")).clicked() {
+                        f.bends.pop();
+                        geom_changed = true;
+                        self.edit_started = true;
+                    }
+                    for inset in &mut f.inset {
+                        let r = ui
+                            .add(
+                                crate::units::len(inset)
+                                    .speed(0.25)
+                                    .range(0.0..=f64::MAX)
+                                    .prefix("|< "),
+                            )
+                            .on_hover_text(tr("how far the flange stays clear of the edge's end"));
+                        track(&r, &mut geom_changed);
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(tr("Flat pattern as a body"))
+                    .on_hover_text(tr(
+                        "the sheet unfolded: bends developed with the K-factor, as a new body",
+                    ))
+                    .clicked()
+                {
+                    self.sheet_flat = Some((b.id, true));
+                }
+                if ui.button(tr("Flat pattern (DXF)…")).clicked() {
+                    self.sheet_flat = Some((b.id, false));
+                }
+            });
+        }
+
+        let stood = (b.pos, b.rot);
+        if crate::ui::section(ui, tr("Placement")) {
+            ui.label(egui::RichText::new(tr("Position")).small().weak());
+            ui.horizontal_wrapped(|ui| {
+                for (axis, v) in ["X", "Y", "Z"].iter().zip(b.pos.iter_mut()) {
+                    ui.label(*axis);
+                    let r = ui.add(crate::units::len(v).speed(0.05));
+                    track(&r, &mut look_changed);
+                }
+            });
+            ui.label(egui::RichText::new(tr("Rotation (°)")).small().weak());
+            ui.horizontal_wrapped(|ui| {
+                for (axis, v) in ["X", "Y", "Z"].iter().zip(b.rot.iter_mut()) {
+                    ui.label(*axis);
+                    let r = ui.add(crate::units::turn(v).speed(0.5));
+                    track(&r, &mut look_changed);
+                }
+            });
+        }
+        // a body held by mates moved by hand takes the bodies joined to it along
+        if (b.pos, b.rot) != stood && b.has_mates() {
+            self.group_moved = Some((b.id, stood.0, stood.1));
+        }
+
+        let rounds = crate::model::round_sizes_mut(&mut b.geom);
+        if !rounds.is_empty() && crate::ui::section(ui, tr("Edit features")) {
+            for (i, (name, size)) in rounds.into_iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    // numbered by its step in History
+                    let step = round_at.get(i).map_or(i + 1, |(at, _)| at[0] as usize + 1);
+                    ui.label(format!("{} · {step}", tr(name)));
+                    let now = *size;
+                    let drag = crate::units::len(size).speed(0.05).range(1e-4..=1e6);
+                    let r = match round_at.get(i) {
+                        Some((at, field)) => {
+                            bindable(ui, now, drag, (at, field), &bind, &mut binds)
+                        }
+                        None => ui.add(drag),
+                    };
+                    track(&r, &mut geom_changed);
+                });
+            }
+        }
+        if let Some(prev) = crate::model::without_last_round(&b.geom) {
+            if ui.button(tr("Remove last fillet / blend")).clicked() {
+                let last = top_at[0];
+                b.geom = prev;
+                geom_changed = true;
+                crate::params::remap(&mut self.settings.bindings, body_id, |i| {
+                    (i != last).then_some(i)
+                });
+            }
+        }
+
+        // modelled threads: their size and length
+        let threads = crate::thread::threads_mut(&mut b.geom);
+        if !threads.is_empty() {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(tr("Threads")).strong());
+            for (k, t) in threads.into_iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("#{}", k + 1));
+                    let kind = if t.external {
+                        tr("external")
+                    } else {
+                        tr("internal")
+                    };
+                    egui::ComboBox::from_id_salt(("thread size", k))
+                        .selected_text(format!("{} {kind}", t.name()))
+                        .show_ui(ui, |ui| {
+                            for (d, p) in nurbix_brep::thread::ISO_COARSE {
+                                let label = format!("M{}x{}", d, p);
+                                if ui
+                                    .selectable_label(t.major == d && t.pitch == p, label)
+                                    .clicked()
+                                {
+                                    t.set_size(d);
+                                    geom_changed = true;
+                                    self.edit_started = true;
+                                }
+                            }
+                        });
+                    let r = ui.add(
+                        crate::units::len(&mut t.length)
+                            .speed(0.25)
+                            .range(0.1..=1e5)
+                            .prefix(tr("length ")),
+                    );
+                    track(&r, &mut geom_changed);
+                    if let Some(why) = t.problem() {
+                        ui.colored_label(egui::Color32::from_rgb(230, 80, 60), why);
+                    }
+                });
+            }
+        }
+
+        // sketch tools inside boolean / fillet chains stay editable
+        let mut edit_hole = None;
+        let tools = sketch_tool_count(&b.geom);
+        if tools > 0 {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(tr("Sketch tools")).strong());
+            for k in 0..tools {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("#{}", k + 1));
+                    let at = tool_at.get(k).cloned().unwrap_or_default();
+                    let tool = sketch_tool_mut(&mut b.geom, k);
+                    // a hole made to a standard: its name, its depth, and its own window
+                    if let Some(Geometry::Sketch { data, .. }) = tool {
+                        if let Some(name) = data.hole.as_ref().map(|h| h.name()) {
+                            ui.label(name);
+                            let d = Arc::make_mut(data);
+                            if let Some(depth) = d.hole.as_mut().and_then(|h| h.depth.as_mut()) {
+                                let now = *depth;
+                                let drag = crate::units::len(depth)
+                                    .speed(0.1)
+                                    .range(1e-3..=1e6)
+                                    .prefix(tr("depth "));
+                                let r =
+                                    bindable(ui, now, drag, (&at, "Hole depth"), &bind, &mut binds);
+                                if r.changed() {
+                                    crate::hole::refresh(d);
+                                }
+                                track(&r, &mut geom_changed);
+                            }
+                            if ui.button(tr("Edit hole…")).clicked() {
+                                edit_hole = Some(k);
+                            }
+                            return;
+                        }
+                    }
+                    if let Some(Geometry::Sketch { op, .. }) = sketch_tool_mut(&mut b.geom, k) {
+                        let mut val = |ui: &mut egui::Ui,
+                                       v: &mut f64,
+                                       field: &str,
+                                       make: &dyn Fn(egui::DragValue) -> egui::DragValue| {
+                            let now = *v;
+                            let plain = field.contains('°') || matches!(field, "Turns" | "End scale");
+                            let drag = make(if plain {
+                                egui::DragValue::new(v)
+                            } else {
+                                crate::units::len(v)
+                            });
+                            let r = bindable(ui, now, drag, (&at, field), &bind, &mut binds);
+                            track(&r, &mut geom_changed);
+                        };
+                        match op {
+                            SketchOp::Extrude { depth } => {
+                                val(ui, depth, "Depth", &|d| d.speed(0.1).prefix(tr("depth ")))
+                            }
+                            SketchOp::Helix { pitch, turns } => {
+                                val(ui, pitch, "Pitch", &|d| d.speed(0.05).prefix(tr("pitch ")));
+                                val(ui, turns, "Turns", &|d| d.speed(0.05).prefix(tr("turns ")));
+                            }
+                            SketchOp::Sweep { twist, scale, rise } => {
+                                val(ui, rise, "Rise", &|d| d.speed(0.1).prefix(tr("rise ")));
+                                val(ui, twist, "Twist (°)", &|d| {
+                                    d.speed(0.5).prefix(tr("twist "))
+                                });
+                                val(ui, scale, "End scale", &|d| d.speed(0.01).prefix("× "));
+                            }
+                            SketchOp::Draft { depth, angle } => {
+                                val(ui, depth, "Depth", &|d| d.speed(0.1).prefix(tr("depth ")));
+                                val(ui, angle, "Draft (°)", &|d| d.speed(0.2).suffix("°"));
+                            }
+                            SketchOp::Roof { angle } => {
+                                val(ui, angle, "Slope (°)", &|d| {
+                                    d.speed(0.5).range(1.0..=89.0).suffix("°")
+                                });
+                            }
+                            SketchOp::Pipe { radius, wall } => {
+                                val(ui, radius, "Radius", &|d| d.speed(0.05).prefix("r "));
+                                val(ui, wall, "Wall", &|d| d.speed(0.05).prefix(tr("wall ")));
+                            }
+                            SketchOp::Shell { depth, wall, .. } => {
+                                val(ui, depth, "Depth", &|d| d.speed(0.1).prefix(tr("depth ")));
+                                val(ui, wall, "Wall", &|d| d.speed(0.05).prefix(tr("wall ")));
+                            }
+                            SketchOp::Loft { depth, scale, .. } => {
+                                val(ui, depth, "Depth", &|d| d.speed(0.1).prefix(tr("depth ")));
+                                val(ui, scale, "End scale", &|d| d.speed(0.01).prefix("× "));
+                            }
+                            SketchOp::Revolve { angle, .. } => {
+                                val(ui, angle, "Angle (°)", &|d| d.speed(1.0).suffix("°"))
+                            }
+                            SketchOp::Rib { thickness } => val(ui, thickness, "Thickness", &|d| {
+                                d.speed(0.05).prefix(tr("rib "))
+                            }),
+                            SketchOp::Weldment { .. } => {}
+                        }
+                    }
+                    if ui.button(tr("Edit sketch…")).clicked() {
+                        open_tool = Some(k);
+                    }
+                });
+            }
+        }
+        if binds.open_window {
+            self.params_open = true;
+        }
+        if !binds.made.is_empty() {
+            for (at, field, e) in binds.made {
+                self.settings
+                    .bindings
+                    .retain(|x| !(x.body == body_id && x.at == at && x.field == field));
+                if let Some(expr) = e {
+                    self.settings.bindings.push(crate::doc::Binding {
+                        body: body_id,
+                        at,
+                        field,
+                        expr,
+                    });
+                }
+            }
+            self.dirty = true;
+            self.params_dirty = true;
+            self.edit_started = true;
+        }
+
+        if geom_changed {
+            b.rev = rev;
+        }
+        if let Some(k) = open_tool {
+            if let Some(Geometry::Sketch { data, op }) = sketch_tool_mut(&mut b.geom, k) {
+                let mut session = SketchSession::new((**data).clone(), Some(id), *op);
+                session.tool_index = Some(k);
+                self.sketch = Some(session);
+            }
+        }
+        if open_sketch {
+            if let Geometry::Sketch { data, op } = &b.geom {
+                self.sketch = Some(SketchSession::new((**data).clone(), Some(id), *op));
+            }
+        }
+        if let Some(k) = edit_hole {
+            self.open_hole_edit(id, k);
+        }
+        if edit {
+            self.edit_started = true;
+        }
+        if geom_changed || look_changed {
+            self.upload_pending = true;
+        }
+
+        self.mates_ui(ui, id);
+        self.measurements_ui(ui, id);
+    }
+
+    /// Mass of a body in the model's units (volume × density), if it is built.
+    pub(super) fn body_mass(&self, b: &Body) -> Option<f64> {
+        if b.density == self::properties::UNSET {
+            return None;
+        }
+        let built = self.cache.get(b.id)?;
+        let k = b.xf.s;
+        Some(built.measures().volume * k * k * k * b.density)
+    }
+}
