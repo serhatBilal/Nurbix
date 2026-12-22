@@ -577,6 +577,7 @@ impl Session {
             "loft" => self.loft(args),
             "sweep" => self.sweep(args),
             "trim" => self.trim(args),
+            "knit" => self.knit(args),
             "extrude" | "revolve" => self.sketch_solid(args, name == "revolve"),
             "hole" => self.hole(args),
             "section" => self.section(args),

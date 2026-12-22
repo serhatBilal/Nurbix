@@ -335,8 +335,8 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Knit,
-        "Create > Surface tools > Knit surfaces…",
-        "dik ör yüzey katı birleştir kapat",
+        "Create > Surface tools > Knit and heal…",
+        "onar iyileştir boşluk delik kapat heal gap sew repair dik ör yüzey katı birleştir kapat",
     ),
     (
         Cmd::Roughing,

@@ -215,7 +215,12 @@ pub enum Make {
         ends: [(Continuity, f64); 2],
     },
     /// One of the pieces the sources are sewn into.
-    Knit { tol: f64, piece: usize },
+    Knit {
+        tol: f64,
+        piece: usize,
+        /// The faces made to meet exactly, and holes with a border up to this length closed.
+        heal: Option<f64>,
+    },
     /// A mold half of the first source; `at` none parts it at its top along the pull.
     Mold {
         pull: [f64; 3],
@@ -331,9 +336,9 @@ impl Make {
                     .map_err(|e| e.to_string())
             }
             Make::Blend { edges, ends } => blended(from, edges, ends).map(|(p, _)| p),
-            Make::Knit { tol, piece } => {
+            Make::Knit { tol, piece, heal } => {
                 let parts: Vec<Part> = from.iter().map(Source::part).collect::<Result<_, _>>()?;
-                let mut pieces = crate::model::knit(&parts, *tol);
+                let mut pieces = crate::model::knit_of(&parts, *tol, *heal).0;
                 if *piece >= pieces.len() {
                     return Err("the surfaces no longer make this many pieces".into());
                 }

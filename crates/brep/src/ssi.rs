@@ -338,13 +338,64 @@ fn distance_to(pts: &[Vec3], q: Vec3) -> f64 {
         .fold(f64::MAX, f64::min)
 }
 
+/// The planes the crossing of two curved surfaces may lie in: square to the axis where both
+/// turn about one, and for two cylinders of one radius whose axes meet, the two planes that
+/// halve the angles between them (where the pipes cross in ellipses).
+fn flats(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Vec<Frame> {
+    let axis = |s: &Surface| match s {
+        Surface::Cylinder { frame, .. }
+        | Surface::Cone { frame, .. }
+        | Surface::Torus { frame, .. } => Some((frame.o, unit(frame.z))),
+        _ => None,
+    };
+    // a frame's origin off the line through `o` along `d`
+    let from = |p: Vec3, o: Vec3, d: Vec3| (p - o).cross(d).length();
+    let square = |o: Vec3, z: Vec3| Frame::new(pts[0], z, pts[0] - o);
+    match (a, b, axis(a), axis(b)) {
+        (Surface::Sphere { frame, .. }, _, None, Some((o, d)))
+        | (_, Surface::Sphere { frame, .. }, Some((o, d)), None) => {
+            match from(frame.o, o, d) <= 1e-9 * (1.0 + (frame.o - o).length()) {
+                true => vec![square(o, d)],
+                false => Vec::new(),
+            }
+        }
+        (_, _, Some((o, d)), Some((p, e))) => {
+            let across = d.cross(e);
+            if across.length() < 1e-9 {
+                return match from(p, o, d) <= 1e-9 * (1.0 + (p - o).length()) {
+                    true => vec![square(o, d)],
+                    false => Vec::new(),
+                };
+            }
+            let (Surface::Cylinder { radius: q, .. }, Surface::Cylinder { radius: r, .. }) = (a, b)
+            else {
+                return Vec::new();
+            };
+            if (q - r).abs() > tol || (p - o).dot(unit(across)).abs() > tol {
+                return Vec::new();
+            }
+            // where the axes meet
+            let t = (p - o).cross(e).dot(across) / across.dot(across);
+            let c = o + d * t;
+            [d + e, d - e]
+                .into_iter()
+                .map(|z| Frame::new(c, unit(z), across))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The exact line, circle or ellipse through the traced points, when the surfaces meet in
-/// one: two planes, a plane with a sphere or a cylinder, a plane square to the axis of a
+/// one: two equal cylinders whose axes meet, two surfaces about one axis, two planes, a plane with a sphere or a cylinder, a plane square to the axis of a
 /// cone or a torus, a plane through the axis of a torus.
 fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
     let (plane, other) = match (a, b) {
         (Surface::Plane(f), o) | (o, Surface::Plane(f)) => (f, o),
-        _ => return None,
+        _ => {
+            let on = |f: Frame| conic(pts, &Surface::Plane(f), a, tol);
+            return flats(pts, a, b, tol).into_iter().find_map(on);
+        }
     };
     let n = unit(plane.z);
     let fits = |c: &Curve| {

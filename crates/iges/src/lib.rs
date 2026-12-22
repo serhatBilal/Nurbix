@@ -6,7 +6,7 @@
 pub mod format;
 mod nurbs_util;
 pub mod reader;
-pub mod sew;
+pub use nurbix_brep::sew;
 pub mod writer;
 
 pub use writer::{write_iges, WriteReport};

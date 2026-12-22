@@ -55,6 +55,10 @@ pub(crate) fn tools() -> Vec<Value> {
                 "keep": {"type": "string", "enum": ["ahead", "behind"]},
                 "join": {"type": "string", "enum": ["ahead", "behind"]}, "name": name},
                 "required": ["body", "by"]}}),
+        json!({"name": "knit", "description": "The faces of the bodies `bodies` sewn where their borders lie within `tolerance` mm (default a ten-thousandth of their size), as one new body for each connected piece, a solid where it closes. `heal` (default true) also makes the faces meet exactly: edges become the curve the two surfaces cross in, surfaces that run on into each other are bent to meet, faces narrower than the tolerance go; `holes`: holes with a border up to that many mm are closed. Says the largest gap before and after and the free edges left.",
+            "inputSchema": {"type": "object", "properties": {
+                "bodies": names, "tolerance": {"type": "number"}, "heal": {"type": "boolean"},
+                "holes": {"type": "number"}, "name": name}, "required": ["bodies"]}}),
         json!({"name": "loft", "description": "A solid through flat sections one after another, each {\"profile\": ..., \"at\": [x, y, z], \"plane\": \"xy\" or \"normal\": [x, y, z]} or {\"body\": name, \"face\": number}. `guides`: curve bodies, every one of whose curves meets each section's outline and leads the sides between them. `ring`: from the last on to the first again. `ruled`: straight between sections. `square` [first, last]: how strongly the sides leave the end sections square to them (0: free).",
             "inputSchema": {"type": "object", "properties": {
                 "sections": {"type": "array", "items": {"type": "object"}}, "guides": names,
@@ -429,6 +433,43 @@ impl Session {
         self.linked(args, "sweep", from, Make::Sweep(Box::new(sweep)))
     }
 
+    pub(crate) fn knit(&mut self, args: &Value) -> Result<Value, String> {
+        let list = list(args, "bodies")?;
+        if list.is_empty() {
+            return Err("'bodies' names no body".into());
+        }
+        let found: Result<Vec<_>, String> = list.iter().map(|n| self.source(n)).collect();
+        let (from, parts): (Vec<Source>, Vec<Part>) = found?.into_iter().unzip();
+        let number = |key: &str| args.get(key).and_then(Value::as_f64);
+        let bounds = parts.iter().filter_map(Part::bounds);
+        let size = bounds
+            .map(|(lo, hi)| (hi - lo).length())
+            .fold(0.0, f64::max);
+        let tol = number("tolerance").unwrap_or(1e-4 * size);
+        if tol.is_nan() || tol <= 0.0 {
+            return Err("'tolerance' is above zero".into());
+        }
+        let on = args.get("heal").and_then(Value::as_bool).unwrap_or(true);
+        let heal = on.then(|| number("holes").unwrap_or(0.0));
+        let (pieces, said) = crate::model::knit_of(&parts, tol, heal);
+        let want = args.get("name").and_then(Value::as_str).unwrap_or("knit");
+        let mut out = Vec::new();
+        for (piece, (_, free, _)) in pieces.iter().enumerate() {
+            let (from, make) = (from.clone(), Make::Knit { tol, piece, heal });
+            let geom = Geometry::Linked { from, make };
+            let name = self.push(want, geom, Xform::IDENTITY, None);
+            self.refresh();
+            out.push(format!("{}; {free} free edges", self.summary(&name)));
+        }
+        if let Some(h) = said {
+            out.push(format!(
+                "largest gap {:.3e} mm, now {:.3e} mm; {} edges made exact, {} surfaces bent, {} slivers removed, {} holes closed",
+                h.gap, h.left, h.crossed, h.bent, h.slivers, h.filled
+            ));
+        }
+        Ok(text(out.join("\n")))
+    }
+
     pub(crate) fn trim(&mut self, args: &Value) -> Result<Value, String> {
         let side = |key: &str| match args.get(key).and_then(Value::as_str) {
             None => Ok(None),
@@ -518,6 +559,50 @@ mod tests {
         assert!(said.starts_with("cut: 1 faces"), "{said}");
         let args = json!({"body": "floor", "by": "a", "name": "none"});
         assert!(run(&mut s, "trim", args).starts_with("error"));
+    }
+
+    #[test]
+    fn loose_sheets_are_sewn_and_healed() {
+        let mut s = Session::default();
+        let mut names = Vec::new();
+        // the walls of a box, each a hundredth out of place, and no lid
+        for (i, (a, b)) in [
+            ([0, 0], [20, 0]),
+            ([20, 0], [20, 20]),
+            ([20, 20], [0, 20]),
+            ([0, 20], [0, 0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let d = 0.01 * i as f64;
+            let at = |p: [i32; 2]| json!([p[0] as f64 + d, p[1] as f64 - d, 0]);
+            let (line, wall) = (format!("line{i}"), format!("wall{i}"));
+            run(
+                &mut s,
+                "curve",
+                json!({"through": [at(a), at(b)], "name": line}),
+            );
+            run(
+                &mut s,
+                "surface",
+                json!({"kind": "extrude", "curves": [line],
+                "direction": [0, 0, 1], "to": 10, "name": wall}),
+            );
+            names.push(wall);
+        }
+        let args = json!({"bodies": names, "tolerance": 0.1, "holes": 90, "name": "box"});
+        let said = run(&mut s, "knit", args);
+        assert!(
+            said.starts_with("box: 6 faces, volume") && said.contains("; 0 free edges"),
+            "{said}"
+        );
+        assert!(said.contains("2 holes closed"), "{said}");
+        let now = said.split("now ").nth(1).and_then(|t| t.split(' ').next());
+        assert!(now.unwrap().parse::<f64>().unwrap() < 1e-4, "{said}");
+        let args = json!({"bodies": names, "tolerance": 0.1, "heal": false, "name": "tube"});
+        let said = run(&mut s, "knit", args);
+        assert!(said.starts_with("tube: 4 faces, open surface"), "{said}");
     }
 
     #[test]

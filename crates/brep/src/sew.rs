@@ -3,7 +3,7 @@
 //! they close a volume), loops run with the face on their left, and the faces fall apart into
 //! connected bodies.
 
-use nurbix_brep::{tess, CoEdge, Curve, Edge, Face, Part};
+use crate::{tess, CoEdge, Curve, Edge, Face, Part};
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -359,7 +359,7 @@ pub fn components(faces: &[Face]) -> Vec<Vec<usize>> {
     out
 }
 
-fn reverse_loop(l: &mut nurbix_brep::Loop) {
+fn reverse_loop(l: &mut crate::Loop) {
     l.coedges.reverse();
     for c in &mut l.coedges {
         c.forward = !c.forward;

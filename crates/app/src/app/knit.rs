@@ -1,26 +1,51 @@
-//! Modify ▸ Knit surfaces…: surface bodies (open shells: surfaces from curves, sheets from a
+//! Modify ▸ Knit and heal surfaces…: surface bodies (open shells: surfaces from curves, sheets from a
 //! file) sewn where their edges meet into one body per connected piece, a solid when the piece
-//! closes a volume.
+//! closes a volume; and healed: the faces made to meet exactly, small holes closed.
 
 use super::NurbixApp;
 use crate::derived::{Make, Source};
 use crate::i18n::{tf, tr};
-use crate::model::{is_open, knit_of, refresh_cache, Geometry};
+use crate::model::{is_open, knit_of, refresh_cache, Geometry, Piece};
 use eframe::egui;
+use nurbix_brep::heal::Healed;
 
 /// The Knit window: the surface bodies shown (id, name, taken), and the tolerance.
 #[derive(Clone)]
 pub(super) struct KnitDialog {
     picks: Vec<(u64, String, bool)>,
     tol: f64,
+    /// The faces made to meet exactly, and holes with a border up to this length closed.
+    heal: bool,
+    holes: f64,
+}
+
+/// What healing did, in words.
+fn told(h: &Healed) -> String {
+    let mm = |v: f64| match v < 5e-7 {
+        true => "0".to_string(),
+        false => crate::expr::show((v * 1e6).round() / 1e6),
+    };
+    let mut out = tf!("largest gap {} → {} mm", mm(h.gap), mm(h.left));
+    for (n, text) in [
+        (h.crossed, "{} edges made exact"),
+        (h.bent, "{} surfaces bent to meet"),
+        (h.slivers, "{} slivers removed"),
+        (h.filled, "{} holes closed"),
+    ] {
+        if n > 0 {
+            out += &format!(", {}", tr(text).replacen("{}", &n.to_string(), 1));
+        }
+    }
+    out
 }
 
 /// The pieces of a sewing as bodies that follow the surfaces each is made from (all of them
 /// where one surface went into several pieces).
 fn pieces(
-    knit: Vec<(nurbix_brep::Part, usize, Vec<usize>)>,
+    knit: Vec<Piece>,
     from: &[Source],
     tol: f64,
+    heal: Option<f64>,
 ) -> Vec<(Geometry, usize)> {
     (0..knit.len())
         .map(|k| {
@@ -32,13 +57,55 @@ fn pieces(
             } else {
                 (from.to_vec(), k)
             };
-            let make = Make::Knit { tol, piece };
+            let make = Make::Knit { tol, piece, heal };
             (Geometry::Linked { from, make }, knit[k].1)
         })
         .collect()
 }
 
 impl NurbixApp {
+    /// `--demo heal`, `heal-ui`: the faces of a block with a round boss, each a little out of
+    /// place, and one missing: sewn, healed and closed.
+    pub(super) fn demo_heal(&mut self, open: bool) {
+        use nurbix_brep::{primitives, Part, Xform};
+        let boss = primitives::cylinder_part(12.0, 24.0).transformed(&Xform::translation(
+            nurbix_nurbs::Vec3::new(30.0, 20.0, 6.0),
+        ));
+        let block = primitives::box_part(60.0, 40.0, 15.0);
+        let union = nurbix_mesh::csg::BoolOp::Union;
+        let Ok(whole) = nurbix_brep::boolean(&block, &boss, union) else {
+            return;
+        };
+        for (i, f) in whole.faces.iter().enumerate() {
+            let middle = nurbix_brep::naming::face_middle(f);
+            // (one side is not there)
+            if middle.x > 59.0 {
+                continue;
+            }
+            let way = |k: f64| (i as f64 * k).sin() * 0.03;
+            let d = nurbix_nurbs::Vec3::new(way(3.1), way(5.3), way(7.7));
+            let part = Part {
+                faces: vec![f.clone()],
+                ..Default::default()
+            };
+            let geom = Geometry::Brep(std::sync::Arc::new(
+                part.transformed(&Xform::translation(d)),
+            ));
+            self.add(geom, [0.0; 3]);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.open_knit();
+        if let Some(d) = &mut self.knit_dialog {
+            (d.tol, d.holes) = (0.2, 120.0);
+        }
+        if !open {
+            if let Some(d) = self.knit_dialog.take() {
+                self.apply_knit(&d);
+            }
+        }
+        self.fit_view();
+    }
+
     /// The visible bodies that are surfaces (some edge on one face only).
     fn surface_bodies(&self) -> Vec<u64> {
         self.bodies
@@ -57,7 +124,14 @@ impl NurbixApp {
     /// Opens Modify ▸ Knit surfaces… with every surface body shown taken.
     pub(super) fn open_knit(&mut self) {
         refresh_cache(&self.bodies, &mut self.cache);
-        let ids = self.surface_bodies();
+        let mut ids = self.surface_bodies();
+        // (a body picked may be closed and still have gaps in it)
+        for id in self.picked_bodies() {
+            let part = self.cache.get(id).and_then(|c| c.part.as_ref());
+            if !ids.contains(&id) && part.is_some_and(|p| !p.is_wire()) {
+                ids.push(id);
+            }
+        }
         if ids.is_empty() {
             self.status = tr("Knit: no surface bodies are shown").into();
             return;
@@ -84,7 +158,12 @@ impl NurbixApp {
             .filter_map(|id| self.bodies.iter().find(|b| b.id == *id))
             .map(|b| (b.id, b.name.clone(), true))
             .collect();
-        self.knit_dialog = Some(KnitDialog { picks, tol });
+        self.knit_dialog = Some(KnitDialog {
+            picks,
+            tol,
+            heal: true,
+            holes: 0.0,
+        });
     }
 
     pub(super) fn knit_ui(&mut self, ctx: &egui::Context) {
@@ -94,7 +173,7 @@ impl NurbixApp {
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
-        crate::ui::task_window(tr("Knit surfaces"))
+        crate::ui::task_window(tr("Knit and heal"))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(tr("Surface bodies to sew together:"));
@@ -116,6 +195,15 @@ impl NurbixApp {
                     )
                     .on_hover_text(tr("edges whose ends and middles lie this close become one"));
                 });
+                ui.checkbox(&mut d.heal, tr("Close the gaps between the faces (heal)"))
+                    .on_hover_text(tr("edges are made the curve the two surfaces cross in, and surfaces that run on into each other are bent to meet"));
+                if d.heal {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Close holes up to"));
+                        ui.add(crate::units::len(&mut d.holes).speed(0.5).range(0.0..=1e6))
+                            .on_hover_text(tr("the length of the border of the largest hole to close (0: none)"));
+                    });
+                }
                 ui.weak(tr(
                     "Each connected piece becomes one body: a solid when it closes a volume.",
                 ));
@@ -151,16 +239,24 @@ impl NurbixApp {
         if from.is_empty() {
             return;
         }
-        let tol = d.tol;
+        let (tol, heal) = (d.tol, d.heal.then_some(d.holes));
         let reads = taken.clone();
         self.run_task(tr("Knit").into(), &reads, move || {
             let made = from
                 .iter()
                 .map(Source::part)
                 .collect::<Result<Vec<_>, _>>()
-                .map(|parts| pieces(knit_of(&parts, tol), &from, tol));
+                .map(|parts| {
+                    let (knit, said) = knit_of(&parts, tol, heal);
+                    (pieces(knit, &from, tol, heal), said)
+                });
             Box::new(move |app| match made {
-                Ok(made) => app.knit_take(&taken, made),
+                Ok((made, said)) => {
+                    app.knit_take(&taken, made);
+                    if let Some(said) = said {
+                        app.status += &format!(" · {}", told(&said));
+                    }
+                }
                 Err(e) => app.status = format!("{}: {}", tr("Knit"), tr(&e)),
             })
         });

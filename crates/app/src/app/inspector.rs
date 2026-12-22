@@ -439,7 +439,13 @@ impl NurbixApp {
                             dv(ui, "From", from, f64::MIN, &mut geom_changed);
                             dv(ui, "To", to, f64::MIN, &mut geom_changed);
                         }
-                        M::Mirror(_) | M::Net { .. } | M::Knit { .. } | M::Flat => {}
+                        M::Knit { tol, heal, .. } => {
+                            dv(ui, "Tolerance", tol, 1e-9, &mut geom_changed);
+                            if let Some(holes) = heal {
+                                dv(ui, "Close holes up to", holes, 0.0, &mut geom_changed);
+                            }
+                        }
+                        M::Mirror(_) | M::Net { .. } | M::Flat => {}
                     }
                 }
                 Geometry::Pattern { kind, .. } => {

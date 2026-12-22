@@ -1342,6 +1342,7 @@ impl NurbixApp {
                 app.camera.dist = 60.0;
                 app.camera.set_view(-50.0, 15.0);
             }
+            (_, Some(d)) if d == "heal" || d == "heal-ui" => app.demo_heal(d == "heal-ui"),
             (_, Some(d)) if d.starts_with("trim-both") => app.demo_trim(d.ends_with("-ui")),
             (_, Some("surface-tools")) => app.demo_surface_tools(),
             (_, Some("fill")) => app.demo_fill(),

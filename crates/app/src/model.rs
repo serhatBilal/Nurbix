@@ -402,15 +402,25 @@ impl FaceEdit {
 /// coordinates) sewn where their boundaries meet within `tol`, turned to agree with each other
 /// (outwards when they close a volume), as one part per connected piece, with the number of
 /// its boundary edges that stay free (none: a closed solid).
+#[cfg(test)]
 pub fn knit(parts: &[Part], tol: f64) -> Vec<(Part, usize)> {
-    knit_of(parts, tol)
+    knit_of(parts, tol, None)
+        .0
         .into_iter()
         .map(|(part, free, _)| (part, free))
         .collect()
 }
 
-/// [`knit`], with the parts (by number) each piece is made from.
-pub fn knit_of(parts: &[Part], tol: f64) -> Vec<(Part, usize, Vec<usize>)> {
+/// A knitted piece: its part, its free edges and the parts (by number) it is made from.
+pub type Piece = (Part, usize, Vec<usize>);
+
+/// [`knit`], with the parts each piece is made from. With `heal` the faces are also made to
+/// meet exactly ([`nurbix_brep::heal`]) and holes with a border up to that length closed.
+pub fn knit_of(
+    parts: &[Part],
+    tol: f64,
+    heal: Option<f64>,
+) -> (Vec<Piece>, Option<nurbix_brep::heal::Healed>) {
     let of: Vec<usize> = parts
         .iter()
         .enumerate()
@@ -418,8 +428,18 @@ pub fn knit_of(parts: &[Part], tol: f64) -> Vec<(Part, usize, Vec<usize>)> {
         .collect();
     let mut faces: Vec<nurbix_brep::Face> =
         parts.iter().flat_map(|p| p.faces.iter().cloned()).collect();
-    nurbix_iges::sew::sew(&mut faces, tol);
-    nurbix_iges::sew::components(&faces)
+    let mut said = None;
+    let mut was: Vec<Option<usize>> = (0..faces.len()).map(Some).collect();
+    match heal {
+        Some(holes) => {
+            let (done, from) = nurbix_brep::heal::heal(&mut faces, tol, holes);
+            (said, was) = (Some(done), from);
+        }
+        None => {
+            nurbix_iges::sew::sew(&mut faces, tol);
+        }
+    }
+    let pieces = nurbix_iges::sew::components(&faces)
         .into_iter()
         .map(|group| {
             let mut part = Part {
@@ -429,12 +449,16 @@ pub fn knit_of(parts: &[Part], tol: f64) -> Vec<(Part, usize, Vec<usize>)> {
             };
             nurbix_iges::sew::orient(&mut part);
             let free = free_edges(&part);
-            let mut from: Vec<usize> = group.iter().map(|&i| of[i]).collect();
+            let mut from: Vec<usize> = group
+                .iter()
+                .filter_map(|&i| was[i].map(|i| of[i]))
+                .collect();
             from.sort_unstable();
             from.dedup();
             (part, free, from)
         })
-        .collect()
+        .collect();
+    (pieces, said)
 }
 
 /// How many edges of `p` only one face uses.

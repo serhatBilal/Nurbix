@@ -300,6 +300,8 @@ enum MakeDto {
     Knit {
         tol: f64,
         piece: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heal: Option<f64>,
     },
     Mold {
         pull: [f64; 3],
@@ -532,7 +534,8 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             from: *from,
             to: *to,
         },
-        M::Knit { tol, piece } => MakeDto::Knit {
+        M::Knit { tol, piece, heal } => MakeDto::Knit {
+            heal: *heal,
             tol: *tol,
             piece: *piece,
         },
@@ -691,7 +694,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             from,
             to,
         },
-        MakeDto::Knit { tol, piece } => M::Knit { tol, piece },
+        MakeDto::Knit { tol, piece, heal } => M::Knit { tol, piece, heal },
         MakeDto::Mold {
             pull,
             at,
