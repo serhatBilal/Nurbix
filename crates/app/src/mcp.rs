@@ -6,7 +6,8 @@
 //! Register it with a client, for example Claude Code: `claude mcp add nurbix -- nurbix mcp`.
 //! The tools read and write files where the client asks: run it where that is wanted.
 
-use crate::assembly::Model;
+use crate::assembly::{self, Model};
+use crate::doc::Settings;
 use crate::files::{self, PALETTE};
 use crate::model::{refresh_cache, Body, BuiltCache, Geometry, Pmi};
 use nurbix_brep::tess::{tessellate_part_tagged, TessParams};
@@ -27,10 +28,13 @@ const KNOWN: [&str; 4] = ["2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"
 pub struct Session {
     pub(crate) bodies: Model,
     pub(crate) cache: BuiltCache,
-    pmi: Pmi,
+    pub(crate) pmi: Pmi,
+    /// The last number given (to a body, a component or a shape).
     pub(crate) next_id: u64,
+    /// Those of the project it was opened as.
+    pub(crate) settings: Settings,
     /// The bodies before each change, the latest last (for `undo`).
-    undo: Vec<Model>,
+    undo: Vec<(Model, Settings)>,
 }
 
 /// Serves `input` until it ends, writing a reply to `output` for every request.
@@ -70,7 +74,7 @@ pub(crate) fn round(x: f64) -> f64 {
     }
 }
 
-fn num(args: &Value, key: &str) -> Result<f64, String> {
+pub(crate) fn num(args: &Value, key: &str) -> Result<f64, String> {
     args.get(key)
         .and_then(Value::as_f64)
         .filter(|x| x.is_finite())
@@ -91,7 +95,7 @@ pub(crate) fn vec3(v: Option<&Value>, key: &str) -> Result<Option<Vec3>, String>
     }
 }
 
-fn indices(args: &Value, key: &str) -> Result<Vec<usize>, String> {
+pub(crate) fn indices(args: &Value, key: &str) -> Result<Vec<usize>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(a)) => a
@@ -224,13 +228,15 @@ fn tools() -> Value {
         {"name": "undo", "description": "Take back the last change to the session's bodies (up to 50 back).",
          "inputSchema": schema(json!({}), &[])}
     ]);
+    let all = list.as_array_mut().expect("a list");
+    all.extend(crate::mcp_parts::tools());
     // what each tool does to the session, for the client to judge before calling it
     for t in list.as_array_mut().expect("a list") {
         let name = t["name"].as_str().unwrap_or("").to_string();
         let read_only = READ_ONLY.contains(&name.as_str());
         let destructive = matches!(
             name.as_str(),
-            "delete" | "boolean" | "export" | "drawing" | "cam"
+            "delete" | "boolean" | "export" | "drawing" | "cam" | "take_apart" | "release"
         );
         t["annotations"] = json!({
             "title": title(&name),
@@ -239,7 +245,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "export" | "drawing" | "cam" | "deviation" | "relief"
+                "open" | "insert" | "export" | "drawing" | "cam" | "deviation" | "relief"
             ),
         });
     }
@@ -247,8 +253,9 @@ fn tools() -> Value {
 }
 
 /// The tools that change nothing in the session.
-const READ_ONLY: [&str; 9] = [
+const READ_ONLY: [&str; 10] = [
     "list",
+    "tree",
     "edges",
     "faces",
     "measure",
@@ -264,6 +271,7 @@ const WRITES_ONLY: [&str; 3] = ["export", "drawing", "cam"];
 
 /// A tool's name as a title ("fillet" → "Fillet").
 fn title(name: &str) -> String {
+    let name = name.replace('_', " ");
     let mut c = name.chars();
     c.next()
         .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
@@ -491,18 +499,23 @@ impl Session {
             let Some(before) = self.undo.pop() else {
                 return Err("nothing to undo".into());
             };
-            self.bodies = before;
+            (self.bodies, self.settings) = before;
             self.refresh();
             return Ok(text(format!("undone; {} bodies", self.bodies.len())));
         }
         let before = (!READ_ONLY.contains(&name) && !WRITES_ONLY.contains(&name))
-            .then(|| self.bodies.clone());
+            .then(|| (self.bodies.clone(), self.settings.clone()));
         let out = self.run(name, args);
-        if let (Ok(_), Some(b)) = (&out, before) {
-            self.undo.push(b);
-            if self.undo.len() > 50 {
-                self.undo.remove(0);
+        match (&out, before) {
+            (Ok(_), Some(b)) => {
+                self.undo.push(b);
+                if self.undo.len() > 50 {
+                    self.undo.remove(0);
+                }
             }
+            // (nothing half done is left)
+            (Err(_), Some(b)) => (self.bodies, self.settings) = b,
+            _ => {}
         }
         out
     }
@@ -537,10 +550,23 @@ impl Session {
             "render" => self.render(args),
             "delete" => {
                 let name = string(args, "body")?;
-                let i = self.index(name)?;
-                self.bodies.remove(i);
+                match self.component(name) {
+                    Some(comp) => self.with_ids(|m, b, id| assembly::remove(m, b, id, comp)),
+                    None => {
+                        let i = self.index(name)?;
+                        self.bodies.remove(i);
+                    }
+                }
+                self.refresh();
                 Ok(text(format!("{name} removed")))
             }
+            "component" => self.make_component(args),
+            "insert" => self.insert_part(args),
+            "tree" => Ok(self.tree()),
+            "separate" | "take_apart" => self.part_component(args, name == "separate"),
+            "mate" => self.mate(args),
+            "drive" => self.drive(args),
+            "release" => self.release(args),
             "extrude" | "revolve" => self.sketch_solid(args, name == "revolve"),
             "hole" => self.hole(args),
             "section" => self.section(args),
@@ -578,8 +604,12 @@ impl Session {
             }
             "pattern" => self.pattern(args),
             "copy" => {
-                let b = self.bodies[self.index(string(args, "body")?)?].clone();
                 let t = vec3(args.get("translate"), "translate")?.unwrap_or(Vec3::ZERO);
+                if let Some(comp) = self.component(string(args, "body")?) {
+                    let made = self.more_of(comp, &[Xform::translation(t)])?;
+                    return Ok(text(format!("{} put in", made.join(", "))));
+                }
+                let b = self.bodies[self.index(string(args, "body")?)?].clone();
                 let want = args
                     .get("name")
                     .and_then(Value::as_str)
@@ -588,32 +618,48 @@ impl Session {
                 let name = self.push(
                     &want,
                     b.geom.clone(),
-                    b.xf.then(&Xform::translation(t)),
+                    b.world_xform().then(&Xform::translation(t)),
                     Some(b.color),
                 );
                 self.refresh();
                 Ok(text(self.summary(&name)))
             }
             "rename" => {
-                let i = self.index(string(args, "body")?)?;
                 let to = string(args, "to")?.trim();
                 if to.is_empty() {
                     return Err("the name is empty".into());
                 }
-                if self.bodies.iter().any(|b| b.name == to) {
+                let from = string(args, "body")?;
+                if let Some(comp) = self.component(from) {
+                    if self.bodies.assembly.defs.iter().any(|d| d.name == to) {
+                        return Err(format!("a part is named '{to}' already"));
+                    }
+                    assembly::rename(&mut self.bodies, comp, to);
+                    self.refresh();
+                    let now = self.names().comps.remove(&comp).unwrap_or_default();
+                    return Ok(text(format!("{from} is now {now}")));
+                }
+                let i = self.index(from)?;
+                // (a body of a component is told apart by the component's name)
+                let around = self.bodies[i].member.map(|p| p.comp);
+                let beside = |b: &&Body| b.member.map(|p| p.comp) == around;
+                if self.bodies.iter().filter(beside).any(|b| b.name == to) {
                     return Err(format!("a body is named '{to}' already"));
+                }
+                if around.is_some() {
+                    self.bodies[i].name = to.to_string();
+                    self.refresh();
+                    return Ok(text(format!("{from} is now {}", self.label(i))));
                 }
                 let was = std::mem::replace(&mut self.bodies[i].name, to.to_string());
                 Ok(text(format!("{was} is now {to}")))
             }
             "interference" => {
                 let r = crate::model::interferences(&self.bodies, &self.cache);
-                let name = |id: u64| {
-                    self.bodies
-                        .iter()
-                        .find(|b| b.id == id)
-                        .map_or_else(String::new, |b| b.name.clone())
-                };
+                let names = self.names().bodies;
+                let of: std::collections::HashMap<u64, &String> =
+                    self.bodies.iter().map(|b| b.id).zip(&names).collect();
+                let name = |id: u64| of.get(&id).map_or("", |n| n.as_str());
                 let mut lines: Vec<String> = r
                     .clashes
                     .iter()
@@ -693,7 +739,6 @@ impl Session {
 
     /// `pattern`: copies of a body along a line or round an axis.
     fn pattern(&mut self, args: &Value) -> Result<Value, String> {
-        let b = self.bodies[self.index(string(args, "body")?)?].clone();
         let count = args
             .get("count")
             .and_then(Value::as_u64)
@@ -727,37 +772,67 @@ impl Session {
                 _ => Err("give either 'step' (linear) or 'axis' (circular)".into()),
             }
         };
+        let places: Vec<Xform> = (1..count).map(place).collect::<Result<_, _>>()?;
+        if let Some(comp) = self.component(string(args, "body")?) {
+            let made = self.more_of(comp, &places)?;
+            return Ok(text(format!("{} more: {}", made.len(), made.join(", "))));
+        }
+        let b = self.bodies[self.index(string(args, "body")?)?].clone();
         let mut made = Vec::new();
-        for k in 1..count {
-            let x = place(k)?;
-            made.push(self.push(&b.name, b.geom.clone(), b.xf.then(&x), Some(b.color)));
+        for x in places {
+            let at = b.world_xform().then(&x);
+            made.push(self.push(&b.name, b.geom.clone(), at, Some(b.color)));
         }
         self.refresh();
         Ok(text(format!("{} copies: {}", made.len(), made.join(", "))))
     }
 
     pub(crate) fn index(&self, name: &str) -> Result<usize, String> {
-        self.bodies
-            .iter()
-            .position(|b| b.name == name)
-            .ok_or_else(|| {
-                let names: Vec<&str> = self.bodies.iter().map(|b| b.name.as_str()).collect();
-                format!("no body '{name}' (bodies: {})", names.join(", "))
-            })
+        // (most often one that is in no component)
+        let loose = |b: &Body| b.member.is_none() && b.name == name;
+        if let Some(i) = self.bodies.iter().position(loose) {
+            return Ok(i);
+        }
+        let names = self.names();
+        if let Some(i) = names.bodies.iter().position(|n| n == name) {
+            return Ok(i);
+        }
+        if names.comps.values().any(|n| n == name) {
+            let its = names.bodies.iter();
+            let its: Vec<&str> = its
+                .filter(|n| n.strip_prefix(name).is_some_and(|n| n.starts_with('/')))
+                .take(20)
+                .map(String::as_str)
+                .collect();
+            return Err(format!(
+                "'{name}' is a component: name one of its bodies ({})",
+                its.join(", ")
+            ));
+        }
+        let some: Vec<&str> = names.bodies.iter().take(50).map(String::as_str).collect();
+        let more = if names.bodies.len() > 50 { ", ..." } else { "" };
+        Err(format!(
+            "no body '{name}' (bodies: {}{more})",
+            some.join(", ")
+        ))
     }
 
     /// A body's name and its solid where it stands.
     fn part_of(&self, name: &str) -> Result<(String, Part), String> {
-        let b = &self.bodies[self.index(name)?];
+        let i = self.index(name)?;
+        let b = &self.bodies[i];
         let part = b
             .geom
             .part()
             .ok_or_else(|| format!("'{name}' is not a solid (a mesh or a failed body)"))?;
-        Ok((b.name.clone(), part.transformed(&b.xf)))
+        Ok((self.label(i), part.transformed(&b.world_xform())))
     }
 
-    fn unique(&self, want: &str) -> String {
-        let taken = |n: &str| self.bodies.iter().any(|b| b.name == n);
+    pub(crate) fn unique(&self, want: &str) -> String {
+        let taken = |n: &str| {
+            let mut loose = self.bodies.iter().filter(|b| b.member.is_none());
+            loose.any(|b| b.name == n)
+        };
         if !taken(want) {
             return want.to_string();
         }
@@ -797,66 +872,78 @@ impl Session {
     }
 
     pub(crate) fn refresh(&mut self) {
-        let next = &mut self.next_id;
-        crate::derived::relink(&mut self.bodies, |_| {
-            *next += 1;
-            *next
-        });
-        refresh_cache(&self.bodies, &mut self.cache);
-        // sketches lying on faces of other bodies, body after body
+        // mates, components, and sketches lying on faces of other bodies, body after body
         for _ in 0..16 {
+            let mut any = crate::model::solve_mates(&mut self.bodies);
+            any |= self.with_ids(assembly::settle);
             let next = &mut self.next_id;
             let mut rev = || {
                 *next += 1;
                 *next
             };
+            any |= crate::derived::relink(&mut self.bodies, |_| rev());
+            refresh_cache(&self.bodies, &mut self.cache);
+            let refs = &mut self.settings.references;
             let none = std::collections::HashMap::new();
-            if !crate::place::follow(&mut self.bodies, &mut [], &self.cache, &none, &mut rev) {
+            any |= crate::place::follow(&mut self.bodies, refs, &self.cache, &none, &mut rev);
+            if !any {
                 break;
             }
-            crate::derived::relink(&mut self.bodies, |_| rev());
-            refresh_cache(&self.bodies, &mut self.cache);
         }
     }
 
-    /// `body` replaced by the solid `part` (under the same name).
-    fn replace(&mut self, body: &str, part: Part) -> Result<Value, String> {
+    /// The shape of `body` replaced by the solid `part`, given where it stands: so in every
+    /// component of the part it is of.
+    pub(crate) fn replace(&mut self, body: &str, part: Part) -> Result<Value, String> {
         let i = self.index(body)?;
-        let old = self.bodies.remove(i);
-        self.pmi.remove(&old.id);
-        let name = self.push(
-            body,
-            Geometry::Brep(Arc::new(part)),
-            Xform::IDENTITY,
-            Some(old.color),
-        );
-        let last = self.bodies.pop().expect("pushed");
-        self.bodies.insert(i, last);
+        self.next_id += 1;
+        let b = &mut self.bodies[i];
+        let back = b.world_xform().inverse();
+        b.geom = Geometry::Brep(Arc::new(part.transformed(&back)));
+        b.rev = self.next_id;
+        b.tail = Default::default();
+        let id = b.id;
+        self.pmi.remove(&id);
+        self.settings.bindings.retain(|x| x.body != id);
         self.refresh();
-        Ok(text(self.summary(&name)))
+        let i = self.bodies.iter().position(|b| b.id == id);
+        let i = i.ok_or("the body is gone")?;
+        let mut said = self.summary_at(i, &self.label(i));
+        let alike = assembly::alike(&self.bodies, id).len();
+        if alike > 1 {
+            said += &format!("\nchanged in all {alike} components of its part");
+        }
+        Ok(text(said))
     }
 
     pub(crate) fn summary(&self, name: &str) -> String {
-        let Some(b) = self.bodies.iter().find(|b| b.name == name) else {
-            return name.into();
-        };
+        match self.index(name) {
+            Ok(i) => self.summary_at(i, name),
+            Err(_) => name.into(),
+        }
+    }
+
+    pub(crate) fn summary_at(&self, i: usize, name: &str) -> String {
+        let b = &self.bodies[i];
         let faces = b.geom.part().map_or(0, |p| p.faces.len());
+        let hidden = if b.visible { "" } else { " (hidden)" };
+        let name = format!("{name}{hidden}");
         match self.cache.get(b.id) {
             Some(c) if c.error.is_none() && !c.mesh.triangles.is_empty() => {
-                let (lo, hi) = (b.xf.point(c.bounds.0), b.xf.point(c.bounds.1));
+                let wx = b.world_xform();
+                let at = c.mesh.vertices.iter().map(|v| wx.point(*v));
+                let first = wx.point(c.mesh.vertices[0]);
+                let (lo, hi) = at.fold((first, first), |(l, h), p| {
+                    (
+                        Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)),
+                        Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
+                    )
+                });
                 format!(
                     "{name}: {faces} faces, volume {:.3} mm3, bounds {:?} to {:?}",
-                    c.volume,
-                    [
-                        round(lo.x.min(hi.x)),
-                        round(lo.y.min(hi.y)),
-                        round(lo.z.min(hi.z))
-                    ],
-                    [
-                        round(lo.x.max(hi.x)),
-                        round(lo.y.max(hi.y)),
-                        round(lo.z.max(hi.z))
-                    ],
+                    c.volume * wx.s.powi(3),
+                    [round(lo.x), round(lo.y), round(lo.z)],
+                    [round(hi.x), round(hi.y), round(hi.z)],
                 )
             }
             Some(c) => format!(
@@ -867,56 +954,13 @@ impl Session {
         }
     }
 
-    fn open(&mut self, path: &Path) -> Result<Value, String> {
-        let mut names = Vec::new();
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("nbx"))
-        {
-            let text =
-                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let (bodies, _) = crate::doc::load_project(&text, 1)?;
-            let mut new = std::collections::HashMap::new();
-            for b in bodies {
-                names.push(self.push(&b.name, b.geom, b.xf, Some(b.color)));
-                new.insert(b.id, self.bodies.last().expect("pushed").id);
-            }
-            for b in &mut self.bodies {
-                if new.values().any(|id| *id == b.id) {
-                    if let Some(g) = crate::derived::renumbered(&b.geom, &new) {
-                        b.geom = g;
-                    }
-                }
-            }
-        } else {
-            if !path.exists() {
-                return Err(format!("{}: no such file", path.display()));
-            }
-            let imported = files::import_file(path)?;
-            for nb in imported.bodies {
-                let name = self.push(&nb.name, nb.geom, nb.xf, nb.color);
-                if let Some(p) = nb.pmi {
-                    let id = self.bodies.last().expect("pushed").id;
-                    self.pmi.insert(id, p);
-                }
-                names.push(name);
-            }
-        }
-        self.refresh();
-        let lines: Vec<String> = names.iter().map(|n| self.summary(n)).collect();
-        Ok(text(format!(
-            "{} bodies read from {}\n{}",
-            names.len(),
-            path.display(),
-            lines.join("\n")
-        )))
-    }
-
     fn list(&self) -> Value {
         if self.bodies.is_empty() {
             return text("no bodies yet: open a file or create a solid");
         }
-        let lines: Vec<String> = self.bodies.iter().map(|b| self.summary(&b.name)).collect();
+        let names = self.names().bodies;
+        let lines = names.iter().enumerate();
+        let lines: Vec<String> = lines.map(|(i, n)| self.summary_at(i, n)).collect();
         text(lines.join("\n"))
     }
 
@@ -972,15 +1016,32 @@ impl Session {
             nurbix_brep::boolean(&pa, &pb, op).map_err(|e| format!("boolean failed: {e:?}"))?;
         let out = nurbix_brep::unify(&out);
         let keep = args.get("keep").and_then(Value::as_bool).unwrap_or(false);
-        let color = self.bodies[self.index(&a)?].color;
+        let (i, k) = (self.index(&a)?, self.index(&b)?);
+        let color = self.bodies[i].color;
+        let want = args.get("name").and_then(Value::as_str);
         if !keep {
-            self.bodies.retain(|x| x.name != a && x.name != b);
+            if self.bodies[k].member.is_some() {
+                return Err(format!(
+                    "'{b}' is in a component: give keep: true, or delete it afterwards"
+                ));
+            }
+            // in place of a, which may be in a component
+            let id = self.bodies[i].id;
+            self.bodies.remove(k);
+            if let Some(n) = want {
+                let around = self.bodies.iter().position(|x| x.id == id);
+                let i = around.ok_or("the body is gone")?;
+                let n = match self.bodies[i].member {
+                    None if self.bodies[i].name != n => self.unique(n),
+                    _ => n.to_string(),
+                };
+                self.bodies[i].name = n;
+            }
+            let i = self.bodies.iter().position(|x| x.id == id);
+            let name = self.label(i.ok_or("the body is gone")?);
+            return self.replace(&name, out);
         }
-        let want = args
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(&a)
-            .to_string();
+        let want = want.unwrap_or(&a).to_string();
         let name = self.push(
             &want,
             Geometry::Brep(Arc::new(out)),
@@ -992,7 +1053,6 @@ impl Session {
     }
 
     fn transform(&mut self, args: &Value) -> Result<Value, String> {
-        let (body, part) = self.part_of(string(args, "body")?)?;
         let mut x = Xform::IDENTITY;
         if let Some(f) = args.get("scale").and_then(Value::as_f64) {
             if !(f > 0.0 && f.is_finite()) {
@@ -1022,7 +1082,23 @@ impl Session {
         if let Some(t) = vec3(args.get("translate"), "translate")? {
             x = x.then(&Xform::translation(t));
         }
-        self.replace(&body, part.transformed(&x))
+        let name = string(args, "body")?;
+        if let Some(comp) = self.component(name) {
+            if x.s != 1.0 {
+                return Err("a component cannot be scaled: scale its bodies".into());
+            }
+            return self.move_component(comp, &x);
+        }
+        if x.s != 1.0 {
+            let (body, part) = self.part_of(name)?;
+            return self.replace(&body, part.transformed(&x));
+        }
+        let i = self.index(name)?;
+        let b = &mut self.bodies[i];
+        let to = assembly::placed(b).then(&x);
+        assembly::place(b, &to);
+        self.refresh();
+        Ok(text(self.summary(name)))
     }
 
     fn edges(&self, name: &str) -> Result<Value, String> {
@@ -1143,8 +1219,9 @@ impl Session {
             return Err(format!("'{name}' is not a mesh body"));
         };
         let mut mesh = (**m).clone();
+        let wx = b.world_xform();
         for v in &mut mesh.vertices {
-            *v = b.xf.point(*v);
+            *v = wx.point(*v);
         }
         let size = mesh
             .bounds()
@@ -1188,13 +1265,24 @@ impl Session {
     pub(crate) fn chosen(&self, args: &Value) -> Result<Vec<Body>, String> {
         match args.get("bodies").and_then(Value::as_array) {
             None => Ok(self.bodies.to_vec()),
-            Some(names) => names
-                .iter()
-                .map(|n| {
+            Some(names) => {
+                let mut out: Vec<Body> = Vec::new();
+                for n in names {
                     let n = n.as_str().ok_or("'bodies' must be names")?;
-                    Ok(self.bodies[self.index(n)?].clone())
-                })
-                .collect(),
+                    let ids = match self.component(n) {
+                        Some(comp) => self.bodies_under(comp),
+                        None => vec![self.bodies[self.index(n)?].id],
+                    };
+                    let new: Vec<Body> = self
+                        .bodies
+                        .iter()
+                        .filter(|b| ids.contains(&b.id) && out.iter().all(|o| o.id != b.id))
+                        .cloned()
+                        .collect();
+                    out.extend(new);
+                }
+                Ok(out)
+            }
         }
     }
 
@@ -1247,10 +1335,18 @@ impl Session {
                 let done = format!("Exported {} bodies to {}", objects.len(), path.display());
                 (nurbix_mesh::threemf::write_3mf(&objects), done)
             }
-            "nbx" => (
-                crate::doc::save_project(&bodies, &crate::doc::Settings::default()).into_bytes(),
-                format!("Saved {} bodies to {}", bodies.len(), path.display()),
-            ),
+            "nbx" => {
+                // some of the bodies go by themselves, all of them with what the session has
+                let text = if args.get("bodies").is_some() {
+                    let mut some = bodies.clone();
+                    some.iter_mut().for_each(|b| b.member = None);
+                    crate::doc::save_project(&some, &Settings::default())
+                } else {
+                    crate::partfile::text_at(&self.bodies, &self.settings, path)
+                };
+                let done = format!("Saved {} bodies to {}", bodies.len(), path.display());
+                (text.into_bytes(), done)
+            }
             _ => {
                 return Err(format!(
                     "cannot write '.{ext}' (step, iges, stl, obj, 3mf, glb, nbx)"

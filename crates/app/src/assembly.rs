@@ -1673,6 +1673,46 @@ pub fn dissolve(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, c
     settle(m, bindings, next_id);
 }
 
+/// Moves component `comp` by `x` with all in it. (A component is where its bodies are: its own
+/// place written alone would be taken back.)
+pub fn shift(m: &mut Model, comp: u64, x: &Xform) {
+    let all = m.assembly.under(comp);
+    for b in &mut m.list {
+        if b.member.is_some_and(|p| all.contains(&p.comp)) {
+            let to = placed(b).then(x);
+            place(b, &to);
+        }
+    }
+    let a = Arc::make_mut(&mut m.assembly);
+    for c in a.comps.iter_mut().filter(|c| all.contains(&c.id)) {
+        c.at = c.at.then(x);
+    }
+}
+
+/// Renames the part `comp` is of, and all of it by number.
+pub fn rename(m: &mut Model, comp: u64, name: &str) {
+    let Some(def) = m.assembly.comp(comp).map(|c| c.def) else {
+        return;
+    };
+    let a = Arc::make_mut(&mut m.assembly);
+    let Some(d) = a.defs.iter_mut().find(|d| d.id == def) else {
+        return;
+    };
+    let old = std::mem::replace(&mut d.name, name.to_string());
+    let new = |now: &str| match now.strip_prefix(&old) {
+        Some(n) if n.starts_with(':') => format!("{name}{n}"),
+        _ => now.to_string(),
+    };
+    for c in a.comps.iter_mut().filter(|c| c.def == def) {
+        c.name = new(&c.name);
+    }
+    for p in a.defs.iter_mut().flat_map(|d| &mut d.parts) {
+        if p.def == def {
+            p.name = new(&p.name);
+        }
+    }
+}
+
 /// Component `comp` is of its own from now on: what is changed in it is changed in no other.
 pub fn separate(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, comp: u64) {
     own_def(Arc::make_mut(&mut m.assembly), comp, next_id);

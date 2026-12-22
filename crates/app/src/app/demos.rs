@@ -1863,7 +1863,7 @@ impl NurbixApp {
             let made = hinge_mated(&own, (p, up), &other, (q, up));
             let mate: Option<Mate> = made.mates.last().cloned();
             if let Some(mate) = mate {
-                self.give_mate(i, mate, Some(made));
+                crate::mating::give(&mut self.bodies, i, mate, Some(made));
             }
         }
         if let Some(m) = self.bodies.iter_mut().find(|b| b.id == crank) {

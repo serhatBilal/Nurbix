@@ -3,23 +3,6 @@
 use super::*;
 
 impl NurbixApp {
-    /// Give body `i` the mate `mate`. A body with no other mate goes where the mate puts it
-    /// (`placed`: on the anchor's own point); one held by others settles with them all.
-    pub(super) fn give_mate(&mut self, i: usize, mate: Mate, placed: Option<Body>) {
-        let others = self.bodies[i]
-            .mates
-            .iter()
-            .any(|m| !(m.kind == mate.kind && m.to == mate.to));
-        if let Some(p) = placed.filter(|_| !others) {
-            self.bodies[i] = Body {
-                mates: Vec::new(),
-                ..p
-            };
-        }
-        self.bodies[i].add_mate(mate);
-        solve_mates(&mut self.bodies);
-    }
-
     pub(super) fn run_mate_motion(&mut self, ctx: &egui::Context) {
         let Some((id, t0, _)) = self.mate_motion else {
             return;

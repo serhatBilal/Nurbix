@@ -255,29 +255,7 @@ impl NurbixApp {
 
     /// Renames the part `comp` is of, and all of it by number.
     pub(super) fn rename_component(&mut self, comp: u64, name: &str) {
-        let Some(def) = self.bodies.assembly.comp(comp).map(|c| c.def) else {
-            return;
-        };
-        let name = name.to_string();
-        self.change_components(|app| {
-            let a: &mut Assembly = std::sync::Arc::make_mut(&mut app.bodies.assembly);
-            let Some(d) = a.defs.iter_mut().find(|d| d.id == def) else {
-                return;
-            };
-            let old = std::mem::replace(&mut d.name, name.clone());
-            let new = |now: &str| match now.strip_prefix(&old) {
-                Some(n) if n.starts_with(':') => format!("{name}{n}"),
-                _ => now.to_string(),
-            };
-            for c in a.comps.iter_mut().filter(|c| c.def == def) {
-                c.name = new(&c.name);
-            }
-            for p in a.defs.iter_mut().flat_map(|d| &mut d.parts) {
-                if p.def == def {
-                    p.name = new(&p.name);
-                }
-            }
-        });
+        self.change_components(|app| assembly::rename(&mut app.bodies, comp, name));
     }
 
     /// Assembly ▸ Insert a part file…: a project put in as a component that follows its file.
@@ -349,10 +327,7 @@ impl NurbixApp {
                 let its: Vec<Body> = its.cloned().collect();
                 if let Some((lo, h)) = world_bounds(&its, &app.cache, false) {
                     let step = Vec3::new(hi.x - lo.x + 0.2 * (h.x - lo.x) + 0.5, 0.0, 0.0);
-                    let a = std::sync::Arc::make_mut(&mut app.bodies.assembly);
-                    if let Some(c) = a.comps.iter_mut().find(|c| c.id == comp) {
-                        c.at = Xform::translation(step);
-                    }
+                    assembly::shift(&mut app.bodies, comp, &Xform::translation(step));
                     app.settle_components();
                 }
             }

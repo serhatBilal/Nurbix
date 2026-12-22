@@ -16,6 +16,10 @@ impl Session {
     pub(crate) fn world_mesh(&mut self, name: &str) -> Result<nurbix_mesh::TriMesh, String> {
         let i = self.index(name)?;
         self.refresh();
+        self.mesh_at(i, name)
+    }
+
+    fn mesh_at(&self, i: usize, name: &str) -> Result<nurbix_mesh::TriMesh, String> {
         let b = &self.bodies[i];
         let built = self
             .cache
@@ -37,13 +41,17 @@ impl Session {
 
     /// The bodies named in `args.bodies` (all when none are) as one mesh.
     fn chosen_mesh(&mut self, args: &Value) -> Result<nurbix_mesh::TriMesh, String> {
-        let names: Vec<String> = self.chosen(args)?.into_iter().map(|b| b.name).collect();
-        if names.is_empty() {
+        self.refresh();
+        let ids: std::collections::HashSet<u64> = self.chosen(args)?.iter().map(|b| b.id).collect();
+        if ids.is_empty() {
             return Err("no bodies".into());
         }
+        let names = self.names().bodies;
         let mut all = nurbix_mesh::TriMesh::default();
-        for n in names {
-            all.append(&self.world_mesh(&n)?);
+        for (i, name) in names.iter().enumerate() {
+            if ids.contains(&self.bodies[i].id) {
+                all.append(&self.mesh_at(i, name)?);
+            }
         }
         Ok(all)
     }

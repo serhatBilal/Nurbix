@@ -106,7 +106,8 @@ nurbix.write("plate.step", [plate])
 
 ### AI assistants
 `nurbix mcp` is a Model Context Protocol server: register it once (for example
-`claude mcp add nurbix -- nurbix mcp`) and an assistant can make, change, measure and export solids.
+`claude mcp add nurbix -- nurbix mcp`) and an assistant can make, change, measure and
+export solids, build assemblies of components, mate them and run mechanisms.
 
 ## How it is built
 | crate | role |

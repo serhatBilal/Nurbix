@@ -195,6 +195,8 @@ impl Lexer<'_> {
                     self.pos += 1;
                     break;
                 }
+                // a long string goes on in the next line: the break is not of it
+                Some(b'\r' | b'\n') => self.pos += 1,
                 Some(&c) => {
                     out.push(c);
                     self.pos += 1;
@@ -591,6 +593,16 @@ END-ISO-10303-21;
         );
         assert_eq!(w.params[1], Param::Null);
         assert_eq!(w.params[2], Param::Derived);
+    }
+
+    #[test]
+    fn a_string_broken_between_lines_is_one() {
+        let text = SAMPLE.replace("'it''s'", "'a long na\r\nme, brok\nen'");
+        let f = parse(&text).unwrap();
+        let Entity::Simple(r) = &f.entities[&1] else {
+            panic!("a point");
+        };
+        assert_eq!(r.params[0], Param::Str("a long name, broken".into()));
     }
 
     #[test]

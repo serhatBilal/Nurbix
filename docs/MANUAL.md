@@ -394,7 +394,11 @@ The tools work in a session of named bodies (lengths in mm):
 - **section** (the area, loop count and perimeter of a section with a plane), **mass** (mass with a material or density, centre of mass, principal moments of inertia), **deviation** (the distances of a scan's points from a body);
 - **drawing** (writes a technical drawing of bodies as PDF, SVG or DXF), **cam** (roughing, 3-axis finishing or drilling; a G-code file for GRBL, LinuxCNC, Mach3, Fanuc or Haas);
 - **repair** and **smooth** (repair or smooth a mesh body);
+- **component** (bodies made one component, a part that can be in the model many times), **insert** (a `.nbx` file as a component that follows it), **tree** (the components as they are nested, their places, and the mates with their values), **separate**, **take_apart**;
+- **mate** (a face of a body held to a face of another: touch, flush, parallel, perpendicular, angle, hinge, slider, coaxial, ball, tangent; with a value and limits), **drive** (a hinge turned, a slider moved: what hangs on it follows, closed linkages too), **release**;
 - **undo**: undoes the last change in the session (up to 50 steps; tools that only read or only write files do not count as steps).
+
+Assemblies stay assemblies: a STEP file or project with components opens with them and is written with them. A body in a component is named by the way to it (`Flange:1/Bolt:2/Head`); `transform`, `copy`, `pattern`, `rename`, `delete`, `export` and `render` take a component's name as well. A body changed in one component changes in all of the part, and the answer says how many. A tool that fails leaves the session as it was.
 
 Every tool declares with `annotations` what it does (read-only, destructive, touching the file system), so the client can decide whether to ask for approval.
 

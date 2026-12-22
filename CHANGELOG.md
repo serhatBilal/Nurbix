@@ -46,6 +46,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   cannot go on or a limit of another joint is met.
 - STEP assemblies open as components, nested as in the file, and components are written to STEP
   as an assembly, each part once: files get smaller and other systems show the tree.
+- **Assemblies for AI assistants (MCP)**: make components, insert part files, list the tree, mate
+  bodies by their faces and drive mechanisms; STEP assemblies and projects keep their components.
 - The bill of materials lists the components with what each holds, or all parts counted.
 
 ### Changed
@@ -58,6 +60,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- STEP: names that a file breaks between two lines no longer keep the line break.
+- MCP: a project's bodies that were moved or turned are where the project has them, sizes of turned
+  bodies are exact, and bodies hidden in a project stay hidden.
 - The colour button in Properties no longer rounds the colour of a body that is only looked at.
 - A new reference could get the name of one still there after another was deleted.
 - A skin through two opposite edges of a face crossed over itself: the curves are now turned to
