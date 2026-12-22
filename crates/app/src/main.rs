@@ -31,6 +31,7 @@ mod naming_measure;
 mod nav;
 mod params;
 mod pattern;
+mod place;
 mod plugins;
 mod prefs;
 mod revisions;

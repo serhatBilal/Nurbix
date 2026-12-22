@@ -46,7 +46,7 @@ A plate with a hole and rounded corners:
 The **samples** on the welcome card (and in **File ▸ Open sample**) are finished models to look at and take apart.
 
 ## Sketches
-A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it). A sketch on a face goes with it when the body changes.
+A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it). A sketch on a face or a reference plane goes with it when it moves; a plane can be made a distance from a face, and the distance can be a parameter.
 
 - **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Fillet and Chamfer at a corner.
 - **Selecting:** click, Shift+click for more, or drag a box: to the right it picks what lies wholly inside, to the left all it touches.

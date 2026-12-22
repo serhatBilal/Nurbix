@@ -453,7 +453,19 @@ impl NurbixApp {
             None => session.target.is_some() && session.join != Join::New,
         };
         if !on_body {
-            data.on = None;
+            // (drawn on a face, but a body of its own: it lies on the other's face)
+            let on = data.on.take();
+            let target = session
+                .target
+                .and_then(|id| self.bodies.iter().find(|b| b.id == id));
+            if let (Some(on), Some(b)) = (on, target) {
+                let at = b.world_xform();
+                data.base = Some(crate::place::Base::Face(crate::place::Face {
+                    body: Some(b.id),
+                    on: on.placed(&at.inverse()),
+                    at,
+                }));
+            }
         }
         use crate::seat::End;
         if !matches!(op, SketchOp::Extrude { .. })

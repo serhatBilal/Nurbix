@@ -749,6 +749,7 @@ impl SketchSession {
                         if r.changed() {
                             // (no longer on the face it was started on)
                             self.data.on = None;
+                            self.data.base = None;
                         }
                     }
                 });

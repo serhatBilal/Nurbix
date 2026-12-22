@@ -426,6 +426,7 @@ pub fn remap(bindings: &mut Vec<Binding>, body: u64, f: impl Fn(u32) -> Option<u
 pub fn rename(
     rows: &mut [(String, String)],
     bindings: &mut [Binding],
+    refs: &mut [crate::model::RefGeom],
     bodies: &mut [Body],
     old: &str,
     new: &str,
@@ -435,6 +436,9 @@ pub fn rename(
     }
     for b in bindings.iter_mut() {
         b.expr = crate::expr::rename(&b.expr, old, new);
+    }
+    for s in refs.iter_mut().filter_map(|r| r.from.as_mut()?.size_mut()) {
+        s.expr = crate::expr::rename(&s.expr, old, new);
     }
     let mut any = false;
     for b in bodies.iter_mut() {
@@ -723,7 +727,14 @@ mod tests {
             op: BoolOp::Subtract,
         };
         let mut bodies = vec![body(1, cut)];
-        assert!(rename(&mut rows, &mut bindings, &mut bodies, "w", "width"));
+        assert!(rename(
+            &mut rows,
+            &mut bindings,
+            &mut [],
+            &mut bodies,
+            "w",
+            "width"
+        ));
         assert_eq!(rows[1].1, "width*2");
         assert_eq!(bindings[0].expr, "width + 1");
         let Some(Geometry::Sketch { data, .. }) = node_at(&bodies[0].geom, &[1, 0]) else {

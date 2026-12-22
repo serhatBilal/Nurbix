@@ -801,6 +801,20 @@ impl Session {
             *next
         });
         refresh_cache(&self.bodies, &mut self.cache);
+        // sketches lying on faces of other bodies, body after body
+        for _ in 0..16 {
+            let next = &mut self.next_id;
+            let mut rev = || {
+                *next += 1;
+                *next
+            };
+            let none = std::collections::HashMap::new();
+            if !crate::place::follow(&mut self.bodies, &mut [], &self.cache, &none, &mut rev) {
+                break;
+            }
+            crate::derived::relink(&mut self.bodies, |_| rev());
+            refresh_cache(&self.bodies, &mut self.cache);
+        }
     }
 
     /// `body` replaced by the solid `part` (under the same name).

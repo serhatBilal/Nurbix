@@ -63,6 +63,9 @@ pub struct SketchData {
     pub hole: Option<crate::hole::HoleSpec>,
     /// The face it was drawn on, which it moves with.
     pub on: Option<crate::seat::On>,
+    /// What it lies on when that is not the body it is used on: a face of another body, a
+    /// reference plane.
+    pub base: Option<crate::place::Base>,
     /// Where its extrusion ends.
     pub end: crate::seat::End,
 }
@@ -77,6 +80,7 @@ impl SketchData {
             edge_corners: Vec::new(),
             hole: None,
             on: None,
+            base: None,
             end: Default::default(),
         }
     }

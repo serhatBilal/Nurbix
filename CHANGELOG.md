@@ -22,6 +22,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   face of the body (flat, slanted, cylindrical or a ball): the **Ends** choice in the sketch and
   in Properties ▸ Sketch tools.
 
+- Reference planes and axes follow the face, edge or reference they are made from, and their
+  distance or angle can be an expression of the parameters. They can be opened again and changed.
+- A sketch on a reference plane, and a body sketched on a face of another body, go with them.
+
 ### Changed
 - Thicken, Extend, Trim and Match surface are steps of the body's history like rounds are: their
   values can be changed later, bound to parameters, moved and removed. (They made a new body
@@ -30,6 +34,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- A new reference could get the name of one still there after another was deleted.
 - A skin through two opposite edges of a face crossed over itself: the curves are now turned to
   run one way.
 - A sketch of circles alone opened zoomed in on their centres, looking empty; Fit now takes in

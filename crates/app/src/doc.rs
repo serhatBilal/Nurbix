@@ -40,6 +40,125 @@ struct FaceDto {
     name: Option<u64>,
 }
 
+/// A flat face something lies on (see `crate::place::Face`).
+#[derive(Serialize, Deserialize)]
+struct LainDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<u64>,
+    face: FaceDto,
+    origin: [f64; 3],
+    normal: [f64; 3],
+    at: XformDto,
+}
+
+/// What a sketch lies on (see `crate::place::Base`).
+#[derive(Serialize, Deserialize)]
+enum BaseDto {
+    Face(LainDto),
+    Plane(u64, [[f64; 3]; 3]),
+}
+
+// (a handful of them in a project)
+#[allow(clippy::large_enum_variant)]
+#[derive(Serialize, Deserialize)]
+enum PlaneOfDto {
+    Main(usize),
+    Face(LainDto, [[f64; 3]; 3]),
+    Ref(u64),
+}
+
+#[derive(Serialize, Deserialize)]
+enum LineOfDto {
+    Main(usize),
+    Edge(Option<u64>, EdgeDto, [[f64; 3]; 2]),
+    Round(Option<u64>, FaceDto, [[f64; 3]; 2]),
+    Ref(u64),
+}
+
+/// What a reference is made from (see `crate::place::Recipe`); numbers with their expression.
+#[derive(Serialize, Deserialize)]
+enum RecipeDto {
+    Offset(PlaneOfDto, f64, String),
+    Turned(PlaneOfDto, LineOfDto, f64, String),
+    Axis(LineOfDto),
+}
+
+fn lain_to(f: &crate::place::Face, live: &Live) -> LainDto {
+    LainDto {
+        body: f.body.filter(|id| live.contains(id)),
+        face: face_to(&f.on.face),
+        origin: f.on.origin,
+        normal: f.on.normal,
+        at: xf_to(&f.at),
+    }
+}
+
+fn lain_from(f: LainDto) -> crate::place::Face {
+    crate::place::Face {
+        body: f.body,
+        on: crate::seat::On {
+            face: face_from(f.face),
+            origin: f.origin,
+            normal: f.normal,
+        },
+        at: xf_from(&f.at),
+    }
+}
+
+fn recipe_to(r: &crate::place::Recipe, live: &Live) -> RecipeDto {
+    use crate::place::{LineOf, PlaneOf, Recipe};
+    let plane = |p: &PlaneOf| match p {
+        PlaneOf::Main(k) => PlaneOfDto::Main(*k),
+        PlaneOf::Face(f, p) => PlaneOfDto::Face(lain_to(f, live), *p),
+        PlaneOf::Ref(id) => PlaneOfDto::Ref(*id),
+    };
+    let line = |l: &LineOf| match l {
+        LineOf::Main(k) => LineOfDto::Main(*k),
+        LineOf::Edge { body, edge, was } => {
+            LineOfDto::Edge(body.filter(|id| live.contains(id)), edge_to(edge), *was)
+        }
+        LineOf::Round { body, face, was } => {
+            LineOfDto::Round(body.filter(|id| live.contains(id)), face_to(face), *was)
+        }
+        LineOf::Ref(id) => LineOfDto::Ref(*id),
+    };
+    match r {
+        Recipe::Offset(p, s) => RecipeDto::Offset(plane(p), s.value, s.expr.clone()),
+        Recipe::Turned(p, l, s) => RecipeDto::Turned(plane(p), line(l), s.value, s.expr.clone()),
+        Recipe::Axis(l) => RecipeDto::Axis(line(l)),
+    }
+}
+
+fn recipe_from(r: RecipeDto) -> crate::place::Recipe {
+    use crate::place::{LineOf, PlaneOf, Recipe, Size};
+    let plane = |p| match p {
+        PlaneOfDto::Main(k) => PlaneOf::Main(k),
+        PlaneOfDto::Face(f, p) => PlaneOf::Face(lain_from(f), p),
+        PlaneOfDto::Ref(id) => PlaneOf::Ref(id),
+    };
+    let line = |l| match l {
+        LineOfDto::Main(k) => LineOf::Main(k),
+        LineOfDto::Edge(body, edge, was) => LineOf::Edge {
+            body,
+            edge: edge_from(edge),
+            was,
+        },
+        LineOfDto::Round(body, face, was) => LineOf::Round {
+            body,
+            face: face_from(face),
+            was,
+        },
+        LineOfDto::Ref(id) => LineOf::Ref(id),
+    };
+    match r {
+        RecipeDto::Offset(p, value, expr) => Recipe::Offset(plane(p), Size { value, expr }),
+        RecipeDto::Turned(p, l, value, expr) => {
+            Recipe::Turned(plane(p), line(l), Size { value, expr })
+        }
+        RecipeDto::Axis(l) => Recipe::Axis(line(l)),
+    }
+}
+
 /// Where an extrusion ends (see `crate::seat::End`).
 #[derive(Serialize, Deserialize, Default)]
 enum EndDto {
@@ -471,6 +590,9 @@ enum GeomDto {
         /// The face it lies on: the face, and a point and the normal of its plane.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<(FaceDto, [f64; 3], [f64; 3])>,
+        /// What it lies on when that is not the body it is used on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<BaseDto>,
         #[serde(default, skip_serializing_if = "EndDto::is_blind")]
         end: EndDto,
     },
@@ -715,6 +837,9 @@ struct FileDto {
 /// point (`a`).
 #[derive(Serialize, Deserialize)]
 struct RefDto {
+    /// (none in files written before references were followed)
+    #[serde(default)]
+    id: u64,
     name: String,
     kind: String,
     a: [f64; 3],
@@ -724,6 +849,8 @@ struct RefDto {
     c: [f64; 3],
     #[serde(default = "yes")]
     visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<RecipeDto>,
 }
 
 fn yes() -> bool {
@@ -1249,6 +1376,13 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 .on
                 .as_ref()
                 .map(|on| (face_to(&on.face), on.origin, on.normal)),
+            base: data.base.as_ref().and_then(|b| match b {
+                crate::place::Base::Face(f) => {
+                    let f = lain_to(f, live);
+                    f.body.is_some().then_some(BaseDto::Face(f))
+                }
+                crate::place::Base::Plane { id, was } => Some(BaseDto::Plane(*id, *was)),
+            }),
             end: match &data.end {
                 crate::seat::End::Blind => EndDto::Blind,
                 crate::seat::End::Symmetric => EndDto::Symmetric,
@@ -1525,6 +1659,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             helix,
             hole,
             on,
+            base,
             end,
         } => Geometry::Sketch {
             data: Arc::new(SketchData {
@@ -1538,6 +1673,10 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                     face: face_from(face),
                     origin,
                     normal,
+                }),
+                base: base.map(|b| match b {
+                    BaseDto::Face(f) => crate::place::Base::Face(lain_from(f)),
+                    BaseDto::Plane(id, was) => crate::place::Base::Plane { id, was },
                 }),
                 end: match end {
                     EndDto::Blind => crate::seat::End::Blind,
@@ -1735,12 +1874,14 @@ pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
                     RefKind::Point(p) => ("point", p, [0.0; 3], [0.0; 3]),
                 };
                 RefDto {
+                    id: r.id,
                     name: r.name.clone(),
                     kind: kind.into(),
                     a,
                     b,
                     c,
                     visible: r.visible,
+                    from: r.from.as_ref().map(|f| recipe_to(f, &live)),
                 }
             })
             .collect(),
@@ -1850,8 +1991,9 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings),
         },
         references: dto
             .references
-            .iter()
-            .filter_map(|r| {
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, r)| {
                 use crate::model::{RefGeom, RefKind};
                 let kind = match r.kind.as_str() {
                     "plane" => RefKind::Plane {
@@ -1867,9 +2009,11 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings),
                     _ => return None,
                 };
                 Some(RefGeom {
-                    name: r.name.clone(),
+                    id: if r.id == 0 { k as u64 + 1 } else { r.id },
+                    name: r.name,
                     kind,
                     visible: r.visible,
+                    from: r.from.map(recipe_from),
                 })
             })
             .collect(),
@@ -2863,6 +3007,15 @@ mod tests {
             },
             references: vec![
                 crate::model::RefGeom {
+                    id: 1,
+                    from: Some(crate::place::Recipe::Turned(
+                        crate::place::PlaneOf::Main(1),
+                        crate::place::LineOf::Ref(2),
+                        crate::place::Size {
+                            value: 30.0,
+                            expr: "h + 10".into(),
+                        },
+                    )),
                     name: "Plane 1".into(),
                     kind: crate::model::RefKind::Plane {
                         origin: [0.0, 0.0, 5.0],
@@ -2872,6 +3025,8 @@ mod tests {
                     visible: true,
                 },
                 crate::model::RefGeom {
+                    id: 2,
+                    from: None,
                     name: "Axis 1".into(),
                     kind: crate::model::RefKind::Axis {
                         point: [1.0, 2.0, 3.0],

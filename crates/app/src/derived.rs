@@ -9,6 +9,8 @@
 //! surface through edges, a sewn body, a mold half, a flat pattern) by a [`Make`].
 
 use crate::model::{evaluated, Body, FaceRef, Geometry, Operand};
+use crate::place::Base;
+use crate::sketch::SketchData;
 use nurbix_brep::continuity::{
     blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
 };
@@ -533,6 +535,7 @@ pub fn followed(g: &Geometry) -> Vec<u64> {
     let mut found = Vec::new();
     sources(g, &mut found);
     let mut out: Vec<u64> = found.iter().filter_map(|s| s.body).collect();
+    out.extend(lain_on(g));
     out.sort_unstable();
     out.dedup();
     out
@@ -554,22 +557,78 @@ pub fn depends(bodies: &[Body], id: u64, from: u64) -> bool {
     false
 }
 
-/// `g` with its sources changed as `f` says; `None` when it changes none. Steps under a
-/// change are the very ones they were, so their solids stay known.
-fn changed(g: &Geometry, f: &impl Fn(&Source) -> Option<Source>) -> Option<Geometry> {
+/// The bodies whose faces sketches of `g` lie on.
+fn lain_on(g: &Geometry) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut stack = vec![g];
+    while let Some(g) = stack.pop() {
+        if let Geometry::Sketch { data, .. } = g {
+            if let Some(Base::Face(f)) = data.base {
+                out.extend(f.body);
+            }
+        }
+        stack.extend(operands(g).into_iter().map(|o| &o.geom));
+    }
+    out
+}
+
+/// `g` with its steps changed as `f` says, each after those under it; `None` when it changes
+/// none. Steps under a change are the very ones they were, so their solids stay known.
+fn mapped(g: &Geometry, f: &dyn Fn(&Geometry) -> Option<Geometry>) -> Option<Geometry> {
     let mut out: Option<Geometry> = None;
     for (k, o) in operands(g).into_iter().enumerate() {
-        if let Some(geom) = changed(&o.geom, f) {
+        if let Some(geom) = mapped(&o.geom, f) {
             let g = out.get_or_insert_with(|| g.clone());
             *operands_mut(g)[k] = Arc::new(Operand { geom, xf: o.xf });
         }
     }
-    for (k, s) in own(g).iter().enumerate() {
-        if let Some(now) = f(s) {
-            own_mut(out.get_or_insert_with(|| g.clone()))[k] = now;
+    let own = f(out.as_ref().unwrap_or(g));
+    own.or(out)
+}
+
+/// `g` with its sources changed as `f` says; `None` when it changes none.
+fn changed(g: &Geometry, f: &impl Fn(&Source) -> Option<Source>) -> Option<Geometry> {
+    mapped(g, &|g| {
+        let mut out: Option<Geometry> = None;
+        for (k, s) in own(g).iter().enumerate() {
+            if let Some(now) = f(s) {
+                own_mut(out.get_or_insert_with(|| g.clone()))[k] = now;
+            }
         }
-    }
-    out
+        out
+    })
+}
+
+/// `g` with its sketches changed as `f` says; `None` when it changes none.
+pub fn reseated(g: &Geometry, f: &dyn Fn(&SketchData) -> Option<SketchData>) -> Option<Geometry> {
+    mapped(g, &|g| match g {
+        Geometry::Sketch { data, op } => Some(Geometry::Sketch {
+            data: Arc::new(f(data)?),
+            op: *op,
+        }),
+        _ => None,
+    })
+}
+
+/// `g` with what its sketches lie on changed as `f` says; `None` when it changes none.
+fn rebased(g: &Geometry, f: &dyn Fn(&Base) -> Option<Option<Base>>) -> Option<Geometry> {
+    reseated(g, &|d| {
+        let base = f(d.base.as_ref()?)?;
+        Some(SketchData { base, ..d.clone() })
+    })
+}
+
+/// The first body of a boolean is body `old`: a sketch in the second lying on a face of it
+/// lies on a face of the body it is used on.
+pub fn joined(g: &Geometry, old: u64) -> Option<Geometry> {
+    reseated(g, &|d| match d.base {
+        Some(Base::Face(f)) if f.body == Some(old) => Some(SketchData {
+            base: None,
+            on: Some(f.on.placed(&f.at)),
+            ..d.clone()
+        }),
+        _ => None,
+    })
 }
 
 /// Brings what follows other bodies up to date with them, those made from what was made from
@@ -656,23 +715,37 @@ pub fn relink(bodies: &mut [Body], mut rev: impl FnMut(&Body) -> u64) -> bool {
 
 /// `g` following no body any more: it stays as it is.
 pub fn released(g: &Geometry) -> Option<Geometry> {
-    changed(g, &|s| {
+    let own = changed(g, &|s| {
         s.body.is_some().then(|| Source {
             body: None,
             ..s.clone()
         })
-    })
+    });
+    rebased(own.as_ref().unwrap_or(g), &|_| Some(None)).or(own)
 }
 
 /// The sources of `g` follow the bodies under their new numbers.
 pub fn renumbered(g: &Geometry, new: &HashMap<u64, u64>) -> Option<Geometry> {
-    changed(g, &|s| {
+    let own = changed(g, &|s| {
         s.body.map(|id| Source {
             body: new.get(&id).copied(),
             seen: None,
             ..s.clone()
         })
-    })
+    });
+    let bases = rebased(own.as_ref().unwrap_or(g), &|b| {
+        let Base::Face(f) = b else {
+            return Some(None);
+        };
+        let body = new.get(&f.body?).copied();
+        Some(body.map(|id| {
+            Base::Face(crate::place::Face {
+                body: Some(id),
+                ..*f
+            })
+        }))
+    });
+    bases.or(own)
 }
 
 /// What followed body `old` follows body `new`, which `old` went into as its main line (a
@@ -692,6 +765,16 @@ pub fn hand_over(bodies: &mut [Body], old: u64, new: u64) {
                 seen: None,
                 ..s.clone()
             })
+        });
+        if let Some(geom) = geom {
+            b.geom = geom;
+        }
+        let geom = rebased(&b.geom, &|base| match base {
+            Base::Face(f) if f.body == Some(old) => Some(Some(Base::Face(crate::place::Face {
+                body: Some(new),
+                ..*f
+            }))),
+            _ => None,
         });
         if let Some(geom) = geom {
             b.geom = geom;

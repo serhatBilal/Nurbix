@@ -192,18 +192,22 @@ impl NurbixApp {
         self.item(ui, Cmd::SketchXy, Some(Icon::SketchXy));
         self.item(ui, Cmd::SketchXz, Some(Icon::SketchXz));
         self.item(ui, Cmd::SketchYz, Some(Icon::SketchYz));
-        let planes: Vec<(String, SketchPlane)> = self
+        let planes: Vec<(String, u64, SketchPlane)> = self
             .settings
             .references
             .iter()
-            .filter_map(|r| r.kind.sketch_plane().map(|p| (r.name.clone(), p)))
+            .filter_map(|r| r.kind.sketch_plane().map(|p| (r.name.clone(), r.id, p)))
             .collect();
         if !planes.is_empty() {
             ui.separator();
         }
-        for (name, plane) in planes {
+        for (name, id, plane) in planes {
             if ui.button(format!("      {name}")).clicked() {
                 self.sketch_on(plane);
+                if let Some(s) = &mut self.sketch {
+                    let was = crate::place::flat(&plane);
+                    s.data.base = Some(crate::place::Base::Plane { id, was });
+                }
                 ui.close();
             }
         }

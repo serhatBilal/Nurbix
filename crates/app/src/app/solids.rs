@@ -843,9 +843,13 @@ impl NurbixApp {
                 xf: x.world_xform(),
             })
         };
-        let (Some(oa), Some(ob)) = (operand(&self.bodies, a), operand(&self.bodies, b)) else {
+        let (Some(oa), Some(mut ob)) = (operand(&self.bodies, a), operand(&self.bodies, b)) else {
             return false;
         };
+        // a sketch on a face of the first body goes with that face in the result
+        if let Some(geom) = crate::derived::joined(&ob.geom, a) {
+            ob.geom = geom;
+        }
         let name = tr(&format!("{op:?}")).to_string();
         // values bound in either body stay bound in the result: the first body's geometry is
         // its main line, the second's sits under the boolean on top of it
@@ -871,6 +875,7 @@ impl NurbixApp {
         }
         // what was made from the first body is made from it as it is now
         crate::derived::hand_over(&mut self.bodies, a, id);
+        crate::place::hand_over(&mut self.settings.references, a, id);
         true
     }
 }

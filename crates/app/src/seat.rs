@@ -99,7 +99,7 @@ pub fn on_face(part: &Part, index: usize, to: &Xform) -> Option<On> {
 /// How the face a sketch lies on has moved since: the motion (in the sketch's coordinates)
 /// that takes the sketch along, and the face's plane now. None while it is where it was, and
 /// when it is not surely found.
-fn motion(on: &On, about: Vec3, place: &Xform, onto: &Part) -> Option<(Xform, Vec3, Vec3)> {
+pub fn motion(on: &On, about: Vec3, place: &Xform, onto: &Part) -> Option<(Xform, Vec3, Vec3)> {
     let i = naming::face_named(onto, on.face.name?)?;
     let (o, n) = plane_of(onto, i)?;
     let back = place.inverse();
@@ -131,17 +131,22 @@ fn motion(on: &On, about: Vec3, place: &Xform, onto: &Part) -> Option<(Xform, Ve
     Some((m, o, n))
 }
 
-/// `data` where the face it lies on is now; `None` when that is where it was.
-pub fn moved(data: &SketchData, place: &Xform, onto: &Part) -> Option<SketchData> {
-    let on = data.on.as_ref()?;
-    let f = data.plane.frame();
-    let (m, o, n) = motion(on, f.o, place, onto)?;
-    let mut d = data.clone();
-    d.plane = SketchPlane::Custom {
+/// The plane `p` taken along by `m`.
+pub fn carried(p: &SketchPlane, m: &Xform) -> SketchPlane {
+    let f = p.frame();
+    SketchPlane::Custom {
         origin: a3(m.point(f.o)),
         normal: a3(m.dir(f.z)),
         x: a3(m.dir(f.x)),
-    };
+    }
+}
+
+/// `data` where the face it lies on is now; `None` when that is where it was.
+pub fn moved(data: &SketchData, place: &Xform, onto: &Part) -> Option<SketchData> {
+    let on = data.on.as_ref()?;
+    let (m, o, n) = motion(on, data.plane.frame().o, place, onto)?;
+    let mut d = data.clone();
+    d.plane = carried(&d.plane, &m);
     d.on = Some(On {
         origin: a3(o),
         normal: a3(n),

@@ -336,6 +336,7 @@ pub fn mirrored(tool: &Operand, place: &Xform, point: Vec3, normal: Vec3) -> Opt
     let a = |v: Vec3| [v.x, v.y, v.z];
     let mut d = (**data).clone();
     d.on = None;
+    d.base = None;
     d.plane = SketchPlane::Custom {
         origin: a(o),
         normal: a(z),

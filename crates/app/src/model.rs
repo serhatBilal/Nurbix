@@ -3352,13 +3352,16 @@ pub enum RefKind {
     Point([f64; 3]),
 }
 
-/// Reference geometry: planes, axes and points to build and sketch on (fixed where they
-/// were made).
+/// Reference geometry: planes, axes and points to build and sketch on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefGeom {
+    /// Its number, by which sketches and other references lie on it.
+    pub id: u64,
     pub name: String,
     pub kind: RefKind,
     pub visible: bool,
+    /// What it is made from, and follows (none: it stays where it was made).
+    pub from: Option<crate::place::Recipe>,
 }
 
 fn v3(a: [f64; 3]) -> Vec3 {

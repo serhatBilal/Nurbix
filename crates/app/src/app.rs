@@ -79,13 +79,17 @@ const PULLS: [(&str, [f64; 3]); 6] = [
 /// cylinder or cone, 5 axis along the picked straight edge, 6 point at the last measured
 /// point), the base plane (0–2 XY/XZ/YZ, 3 the picked face, 4 + k reference plane k), the axis
 /// to turn about (0–2 X/Y/Z, 3 the picked edge, 4 + k reference axis k), distance and angle.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RefDialog {
     kind: usize,
     base: usize,
     axis: usize,
     dist: f64,
     angle: f64,
+    /// The distance or the angle as an expression of the parameters (empty: the number).
+    expr: String,
+    /// Changing this reference instead of making one, and what it was made from.
+    edit: Option<(u64, crate::place::Recipe)>,
 }
 
 /// A motion study run on a mate (see [`crate::model::motion_study`]).
@@ -508,6 +512,9 @@ pub struct NurbixApp {
     autosave: Option<crate::autosave::Session>,
     /// Edits made (undo steps, undos and redos), counted for the autosave.
     edits: u64,
+    /// How often what lies on faces and planes has been moved since the last edit (the edit's
+    /// number, the times).
+    followed: (u64, u32),
     /// `edits` when the autosave was last written (or the work saved), and when.
     autosaved: (u64, std::time::Instant),
     autosave_job: Option<std::thread::JoinHandle<std::io::Result<()>>>,
@@ -520,7 +527,11 @@ pub struct NurbixApp {
 type EdgeHintsKey = (u64, Vec<usize>, usize, usize, nurbix_brep::Xform);
 
 /// The parameters' rows (name, expression) and bindings, as an undo step keeps them.
-type ParamState = (Vec<(String, String)>, Vec<crate::doc::Binding>);
+type ParamState = (
+    Vec<(String, String)>,
+    Vec<crate::doc::Binding>,
+    Vec<crate::model::RefGeom>,
+);
 
 /// Which side panels a window `width` wide has room for: (tree, properties).
 fn panels_fit(width: f32) -> (bool, bool) {
@@ -734,6 +745,7 @@ impl NurbixApp {
             last_title: String::new(),
             autosave: None,
             edits: 0,
+            followed: (0, 0),
             autosaved: (0, std::time::Instant::now()),
             autosave_job: None,
             recover: Vec::new(),
@@ -831,18 +843,20 @@ impl NurbixApp {
         (
             self.settings.parameters.clone(),
             self.settings.bindings.clone(),
+            self.settings.references.clone(),
         )
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
     /// step.
     fn swap_step(&mut self, step: (Vec<Body>, ParamState)) -> (Vec<Body>, ParamState) {
-        let (bodies, (rows, bindings)) = step;
+        let (bodies, (rows, bindings, refs)) = step;
         let was = (
             std::mem::replace(&mut self.bodies, bodies),
             (
                 std::mem::replace(&mut self.settings.parameters, rows),
                 std::mem::replace(&mut self.settings.bindings, bindings),
+                std::mem::replace(&mut self.settings.references, refs),
             ),
         );
         self.evaluate_parameters();
@@ -1196,6 +1210,7 @@ impl eframe::App for NurbixApp {
                 *next
             });
             self.upload_pending |= moved;
+            self.follow_places();
         }
         if self
             .sketch

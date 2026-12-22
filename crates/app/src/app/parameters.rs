@@ -340,6 +340,7 @@ impl NurbixApp {
                 crate::params::rename(
                     &mut self.settings.parameters,
                     &mut self.settings.bindings,
+                    &mut self.settings.references,
                     &mut self.bodies,
                     &old,
                     &new,

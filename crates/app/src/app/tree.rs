@@ -596,6 +596,14 @@ impl NurbixApp {
                 }
             }
         }
+        for b in self.bodies.iter() {
+            for id in crate::place::planes_under(&b.geom) {
+                if let Some(r) = crate::place::reference(&self.settings.references, id) {
+                    let list = needs.entry(b.id).or_default();
+                    list.push((r.name.clone(), true));
+                }
+            }
+        }
         let tree = AssemblyGroup::of(self.bodies.iter().map(|b| b.name.as_str()));
         let mut rows = Rows {
             app: self,
@@ -604,6 +612,7 @@ impl NurbixApp {
             state,
         };
         let mut gone = None;
+        let mut change = None;
         let mut flip = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -627,7 +636,16 @@ impl NurbixApp {
                     if hit.eye {
                         flip = Some(k);
                     }
+                    if hit.resp.double_clicked() && r.from.is_some() {
+                        change = Some(r.id);
+                    }
                     hit.resp.context_menu(|ui| {
+                        if r.from.is_some()
+                            && icons::row(ui, Icon::Pencil, tr("Change…"), false).clicked()
+                        {
+                            change = Some(r.id);
+                            ui.close();
+                        }
                         if icons::row(ui, Icon::Trash, tr("Delete"), false).clicked() {
                             gone = Some(k);
                             ui.close();
@@ -707,7 +725,12 @@ impl NurbixApp {
             r.visible = !r.visible;
         }
         if let Some(k) = gone {
-            self.settings.references.remove(k);
+            self.push_undo(self.bodies.clone());
+            let id = self.settings.references[k].id;
+            crate::place::remove(&mut self.bodies, &mut self.settings.references, id);
+        }
+        if let Some(id) = change {
+            self.change_reference(id);
         }
         if flip.is_some() || gone.is_some() {
             self.dirty = true;

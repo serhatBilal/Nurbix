@@ -919,6 +919,9 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d)) if d == "on-plane" || d == "on-plane-ui" => {
+                app.demo_on_plane(d == "on-plane-ui")
+            }
             (_, Some(d)) if d == "on-face" || d == "on-face-ui" => {
                 app.demo_on_face(d == "on-face-ui")
             }
@@ -1018,6 +1021,8 @@ impl NurbixApp {
                 for (name, kind) in made {
                     if let Some(kind) = kind {
                         app.settings.references.push(RefGeom {
+                            id: crate::place::new_id(&app.settings.references),
+                            from: None,
                             name: name.into(),
                             kind,
                             visible: true,
@@ -2101,6 +2106,82 @@ impl NurbixApp {
         self.selected = Some(body);
         self.camera.set_view(-55.0, 30.0);
         self.fit_view();
+    }
+
+    /// A block, a plane a parameter's distance over its top and a body sketched on the plane,
+    /// and one sketched on the block's side; then the block is made larger. `open`: the plane
+    /// opened to be changed.
+    fn demo_on_plane(&mut self, open: bool) {
+        use crate::place::{Base, Face, PlaneOf, Recipe, Size};
+        let block = |x: f64, z: f64| Geometry::Box {
+            sx: x,
+            sy: 40.0,
+            sz: z,
+        };
+        self.settings.parameters = vec![("gap".into(), "12".into())];
+        let base = self.add(block(60.0, 10.0), [0.0; 3]);
+        refresh_cache(&self.bodies, &mut self.cache);
+        let face = |n: usize| {
+            let b = self.bodies.iter().find(|b| b.id == base)?;
+            let part = self.cache.get(base)?.part.as_ref()?;
+            (0..part.faces.len())
+                .filter_map(|i| Face::of(b, part, i))
+                .find(|f| f.on.normal[n] > 0.9)
+        };
+        let (Some(top), Some(side)) = (face(2), face(0)) else {
+            return;
+        };
+        let up = [[0.0, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let size = Size {
+            value: 0.0,
+            expr: "gap".into(),
+        };
+        let mut from = Recipe::Offset(PlaneOf::Face(top, up), size);
+        let vars = [("gap".to_string(), 12.0)].into();
+        let Some(kind) = from.first(&self.bodies, &self.cache, &[], &vars) else {
+            return;
+        };
+        let Some(plane) = kind.sketch_plane() else {
+            return;
+        };
+        self.settings.references.push(RefGeom {
+            id: 1,
+            name: "Plane 1".into(),
+            kind,
+            visible: true,
+            from: Some(from),
+        });
+        let was = crate::place::flat(&plane);
+        let out = SketchPlane::Custom {
+            origin: [60.0, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+            x: [0.0, 1.0, 0.0],
+        };
+        for (plane, at, r, base) in [
+            (plane, [30.0, 20.0], 14.0, Base::Plane { id: 1, was }),
+            (out, [20.0, 5.0], 4.0, Base::Face(side)),
+        ] {
+            let mut d = SketchData::new(plane);
+            let c = d.sk.add_point(at[0], at[1]);
+            d.sk.add_circle(c, r);
+            d.base = Some(base);
+            let op = SketchOp::Extrude { depth: 8.0 };
+            let data = Arc::new(d);
+            self.add(Geometry::Sketch { data, op }, [0.0; 3]);
+        }
+        let rev = self.rev();
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == base) {
+            (b.geom, b.rev) = (block(75.0, 22.0), rev);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.follow_places();
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = self.bodies.last().map(|b| b.id);
+        self.camera.set_view(-50.0, 28.0);
+        self.fit_view();
+        if open {
+            self.change_reference(1);
+        }
     }
 
     fn demo_linked(&mut self, mirror: bool) {
