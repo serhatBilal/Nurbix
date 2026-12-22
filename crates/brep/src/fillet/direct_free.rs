@@ -197,7 +197,7 @@ fn ball(
 /// `w` away from it square to the edge, and a point on the solid's side of the line between
 /// them on a convex edge (on the side away from the edge on a concave one), as the ball's
 /// centre is for a round.
-fn bevel(
+pub(super) fn bevel(
     part: &Part,
     faces: [usize; 2],
     e: Vec3,
@@ -315,15 +315,17 @@ fn crossing(c: &Curve, e: &Edge, guess: Vec3, tol: f64) -> Option<(Vec3, f64)> {
 }
 
 /// The faces at an end `v` of the edge besides its two: the third face, and its edges with
-/// each of the two that end at `v`.
+/// each of the two that end at `v`, taken on past vertices where only the two faces meet (a
+/// rim split in pieces).
 fn end_of(
     part: &Part,
     v: Vec3,
     faces: [usize; 2],
     edge: &Arc<Edge>,
     tol: f64,
-) -> Option<(usize, [Arc<Edge>; 2])> {
-    let touches = |e: &Arc<Edge>| (e.start - v).length() < tol || (e.end - v).length() < tol;
+) -> Option<(usize, [Vec<Arc<Edge>>; 2])> {
+    let at = |e: &Arc<Edge>, v: Vec3| (e.start - v).length() < tol || (e.end - v).length() < tol;
+    let touches = |e: &Arc<Edge>| at(e, v);
     let users = |e: &Arc<Edge>| -> Vec<usize> {
         (0..part.faces.len())
             .filter(|&i| {
@@ -360,7 +362,244 @@ fn end_of(
     let [Some(s1), Some(s2)] = sides else {
         return None;
     };
-    Some((third?, [s1, s2]))
+    let third = third?;
+    let all = part.edges();
+    let run = |first: Arc<Edge>, f: usize| -> Vec<Arc<Edge>> {
+        let mut run = vec![first];
+        let mut from = v;
+        while run.len() < 8 {
+            let last = run.last().expect("a first piece");
+            let to = far_end(last, from);
+            let there: Vec<&Arc<Edge>> = all
+                .iter()
+                .filter(|e| !e.is_degenerate() && at(e, to) && !Arc::ptr_eq(e, last))
+                .collect();
+            let [next] = there[..] else {
+                break;
+            };
+            if Arc::ptr_eq(next, edge) {
+                break;
+            }
+            let mut two = users(next);
+            two.sort_unstable();
+            if two != [f.min(third), f.max(third)] || run.iter().any(|e| Arc::ptr_eq(e, next)) {
+                break;
+            }
+            from = to;
+            run.push(next.clone());
+        }
+        run
+    };
+    Some((third, [run(s1, faces[0]), run(s2, faces[1])]))
+}
+
+/// The end of `e` away from its end at `v`.
+pub(super) fn far_end(e: &Edge, v: Vec3) -> Vec3 {
+    if (e.start - v).length() < (e.end - v).length() {
+        e.end
+    } else {
+        e.start
+    }
+}
+
+/// How the new face's border on one of the two faces ends at a corner.
+#[derive(Clone)]
+pub(super) enum Reach {
+    /// On this piece of the side edge (those before it go).
+    On(usize),
+    /// Past the corner: the face goes on round it, and the third face is taken on through it as
+    /// far as the border. The side edge made longer that much.
+    Longer(Arc<Edge>),
+    /// The same, with an edge of its own from the border to the corner.
+    More(Arc<Edge>),
+}
+
+/// The direction in which the side edge `e` leaves the corner `v`.
+fn leaving(e: &Edge, v: Vec3) -> Vec3 {
+    let t = unit(e.curve.tangent(e.curve.inverse(v)));
+    let (a, b) = e.range();
+    let from_start = (e.start - v).length() < (e.end - v).length();
+    if from_start == (b > a) {
+        t
+    } else {
+        t * -1.0
+    }
+}
+
+/// Whether face `fi` goes on round the corner `v`: its side edge leaves to the other side of
+/// the edge than the face lies on (`into`).
+pub(super) fn goes_round(side: &Edge, v: Vec3, into: Vec3) -> bool {
+    leaving(side, v).dot(into) < -1e-3
+}
+
+/// The side edge `now`, its end at the corner `v` taken on as far as `longer` goes there.
+fn joined(longer: &Edge, now: &Edge, v: Vec3) -> Edge {
+    let at_start = (now.start - v).length() < (now.end - v).length();
+    if let Curve::Line { .. } = now.curve {
+        // (`longer` runs from the border on)
+        let (q, far) = (longer.start, far_end(now, v));
+        let dir = far - q;
+        return Edge::new(Curve::Line { o: q, dir }, q, far, true);
+    }
+    let ((la, lb), (na, nb)) = (longer.range(), now.range());
+    if at_start {
+        Edge::spanning(now.curve.clone(), longer.start, now.end, la, nb)
+    } else {
+        Edge::spanning(now.curve.clone(), now.start, longer.end, na, lb)
+    }
+}
+
+/// The point `d` along the meeting of two faces taken on past the edge's end `v`, which it
+/// leaves in the direction `out`, and the direction there.
+fn carried_on(part: &Part, faces: [usize; 2], v: Vec3, out: Vec3, d: f64) -> Option<(Vec3, Vec3)> {
+    let steps = 12;
+    let h = d / steps as f64;
+    let (mut x, mut t) = (v, out);
+    let mut hints = [None, None];
+    for _ in 0..steps {
+        let guess = x + t * h;
+        let mut y = guess;
+        let mut settled = false;
+        for _ in 0..30 {
+            let (pa, na) = foot(part, faces[0], y, &mut hints[0]);
+            let (pb, nb) = foot(part, faces[1], y, &mut hints[1]);
+            let det = na.dot(nb.cross(t));
+            if det.abs() < 1e-3 {
+                return None;
+            }
+            let step = (nb.cross(t) * (pa - y).dot(na)
+                + t.cross(na) * (pb - y).dot(nb)
+                + na.cross(nb) * (guess - y).dot(t))
+                * (1.0 / det);
+            y += step;
+            if step.length() < 1e-10 * d {
+                settled = true;
+                let n = unit(na.cross(nb));
+                t = if n.dot(t) < 0.0 { n * -1.0 } else { n };
+                break;
+            }
+        }
+        if !settled || (y - guess).length() > h {
+            return None;
+        }
+        x = y;
+    }
+    Some((x, t))
+}
+
+/// Where the edge's course is `d` past its end `v`, which it leaves in the direction `out`, and
+/// the direction there (in the sense of `travel`): round its circle for an arc, else along the
+/// meeting of its two faces, or straight on where they have none.
+pub(super) fn run_on(
+    part: &Part,
+    faces: [usize; 2],
+    edge: &Edge,
+    v: Vec3,
+    out: Vec3,
+    d: f64,
+    travel: Vec3,
+) -> (Vec3, Vec3) {
+    if !matches!(edge.curve, Curve::Circle { .. }) {
+        if let Some((p, t)) = carried_on(part, faces, v, out, d) {
+            let same = t.dot(out) * travel.dot(out) >= 0.0;
+            return (p, if same { t } else { t * -1.0 });
+        }
+    }
+    run_on_of(edge, d)(v, out, d, travel)
+}
+
+/// Points from `q` to `v` along the meeting of two faces (`None` for the plane through `v`
+/// square to `n`), both of which hold both points.
+fn traced(
+    part: &Part,
+    on: [Option<usize>; 2],
+    n: Vec3,
+    q: Vec3,
+    v: Vec3,
+    tol: f64,
+) -> Option<Vec<Vec3>> {
+    let along = unit(v - q);
+    let steps = 16;
+    let mut hints = [None, None];
+    let mut pts = vec![q];
+    for i in 1..steps {
+        let guess = q + (v - q) * (i as f64 / steps as f64);
+        let mut x = guess;
+        let mut settled = false;
+        for _ in 0..50 {
+            let mut at = |k: usize| match on[k] {
+                Some(f) => foot(part, f, x, &mut hints[k]),
+                None => (v, n),
+            };
+            let ((pa, na), (pb, nb)) = (at(0), at(1));
+            let gaps = [(pa - x).dot(na), (pb - x).dot(nb), (guess - x).dot(along)];
+            let det = na.dot(nb.cross(along));
+            if det.abs() < 1e-6 {
+                return None;
+            }
+            let step =
+                (nb.cross(along) * gaps[0] + along.cross(na) * gaps[1] + na.cross(nb) * gaps[2])
+                    * (1.0 / det);
+            x += step;
+            if step.length() < 1e-4 * tol {
+                settled = true;
+                break;
+            }
+        }
+        if !settled || (x - guess).length() > (v - q).length() {
+            return None;
+        }
+        pts.push(x);
+    }
+    pts.push(v);
+    Some(pts)
+}
+
+/// The edge between faces `fa` and `fb` from `q`, a point of both past the corner `v`, to `v`:
+/// their side edge `side` made longer where its curve goes there, or an edge of its own.
+pub(super) fn taken_on(
+    part: &Part,
+    [fa, fb]: [usize; 2],
+    side: &Edge,
+    v: Vec3,
+    q: Vec3,
+    tol: f64,
+) -> Option<Reach> {
+    let far = far_end(side, v);
+    let d = leaving(side, v);
+    match &side.curve {
+        Curve::Line { .. } if (q - v).cross(d).length() < tol && (q - v).dot(d) < 0.0 => {
+            let line = Curve::Line { o: q, dir: far - q };
+            return Some(Reach::Longer(Arc::new(Edge::new(line, q, far, true))));
+        }
+        Curve::Circle { frame, radius } => {
+            let (a, b) = side.range();
+            let from_start = (side.start - v).length() < (side.end - v).length();
+            let (near, other) = if from_start { (a, b) } else { (b, a) };
+            let l = frame.local(q);
+            let back = -(other - near).signum();
+            let turn = ((l.y.atan2(l.x) - near) * back).rem_euclid(std::f64::consts::TAU);
+            let t = near + back * turn;
+            if (side.curve.point(t) - q).length() < tol
+                && turn * radius < 4.0 * (q - v).length()
+                && (t - other).abs() < std::f64::consts::TAU - 1e-6
+            {
+                let e = if from_start {
+                    Edge::spanning(side.curve.clone(), q, side.end, t, b)
+                } else {
+                    Edge::spanning(side.curve.clone(), side.start, q, a, t)
+                };
+                return Some(Reach::Longer(Arc::new(e)));
+            }
+        }
+        _ => {}
+    }
+    let pts = traced(part, [Some(fa), Some(fb)], Vec3::ZERO, q, v, tol)?;
+    let (sa, sb) = (&part.faces[fa].surface, &part.faces[fb].surface);
+    let (curve, range) = ssi::curve_through(&pts, false, sa, sb, tol, diag_of(part).max(1.0));
+    Some(Reach::More(Arc::new(Edge::spanning(
+        curve, q, v, range.0, range.1,
+    ))))
 }
 
 /// Where the ball stands past an end of `edge`: the point `d` on from the end `v` (leaving it
@@ -397,8 +636,9 @@ fn run_on_of(edge: &Edge, ext: f64) -> impl Fn(Vec3, Vec3, f64, Vec3) -> (Vec3, 
 
 /// An end of the edge being rounded.
 pub(super) enum End {
-    /// A corner where a third face meets the two: that face, and its edges with each.
-    Corner(usize, [Arc<Edge>; 2]),
+    /// A corner where a third face meets the two: that face, and its edges with each (in
+    /// pieces, where they run on past vertices of only the two faces).
+    Corner(usize, [Vec<Arc<Edge>>; 2]),
     /// The edge runs on smoothly into the next edge between the same two faces (a rim split
     /// in pieces): the round stops square to the edge there.
     Smooth,
@@ -420,7 +660,7 @@ pub(super) fn end_kind(
         // corner): the contact curve runs beside it and never crosses it
         if sides
             .iter()
-            .any(|s| along(edge).dot(along(s)).abs() > 1.0 - 1e-6)
+            .any(|s| along(edge).dot(along(&s[0])).abs() > 1.0 - 1e-6)
         {
             return None;
         }
@@ -468,6 +708,32 @@ pub(super) fn free_direct(
     chamfer: bool,
     smooth_ends: bool,
 ) -> Option<Part> {
+    // how far past a corner the sections go on (enough for an end face met aslant; less where
+    // the faces curve away before), and whether along the faces' own meeting or straight
+    let ways: &[(f64, bool)] = if chamfer {
+        &[(4.0, true), (1.5, true), (4.0, false)]
+    } else {
+        &[(4.0, false), (4.0, true), (1.5, true)]
+    };
+    let edge = part.edges().get(edge_index)?.clone();
+    let ways = match edge.curve {
+        Curve::Line { .. } => &ways[..1],
+        _ => ways,
+    };
+    ways.iter().find_map(|&(ext, carried)| {
+        free_direct_by(part, edge_index, r, chamfer, smooth_ends, ext * r, carried)
+    })
+}
+
+fn free_direct_by(
+    part: &Part,
+    edge_index: usize,
+    r: f64,
+    chamfer: bool,
+    smooth_ends: bool,
+    ext: f64,
+    carried: bool,
+) -> Option<Part> {
     let edges = part.edges();
     let edge = edges.get(edge_index)?.clone();
     if !(r > 0.0 && r.is_finite()) || edge.is_degenerate() {
@@ -503,9 +769,25 @@ pub(super) fn free_direct(
     let (t0, tn) = (st[0].1, st[n - 1].1);
     // (far enough for an end face that meets the edge aslant: the round reaches past the
     // corner by about r over the tangent of the angle)
-    let ext = 4.0 * r;
     let past = [1.0, 0.625, 0.3];
-    let run_on = run_on_of(&edge, ext);
+    let straight = run_on_of(&edge, ext);
+    let round_axis = matches!(edge.curve, Curve::Circle { .. });
+    let run_on = |v: Vec3, out: Vec3, d: f64, travel: Vec3| {
+        let along = (carried && !round_axis)
+            .then(|| carried_on(part, [f1, f2], v, out, d))
+            .flatten();
+        match along {
+            Some((p, t)) => (
+                p,
+                if t.dot(out) * travel.dot(out) < 0.0 {
+                    t * -1.0
+                } else {
+                    t
+                },
+            ),
+            None => straight(v, out, d, travel),
+        }
+    };
     // (only at a corner: where the edge runs on smoothly the round stops at its end)
     let pre = if matches!(end0, End::Corner(..)) {
         past.len()
@@ -587,13 +869,54 @@ pub(super) fn free_direct(
     let at_station = |k: usize, side: usize| balls[k].1[side];
     // (at a smooth end: where the ball touches at the end's station, the contact curve's end)
     let (k0, k1) = (pre, points.len() - 1 - post);
-    let corner = |end: &End, k: usize, side: usize, c: &Curve| -> Option<(Vec3, f64)> {
+    let corner = |end: &End, k: usize, side: usize, c: &Curve| -> Option<(Vec3, f64, Reach)> {
         let q = at_station(k, side);
+        let (v, t) = points[k];
         match end {
-            End::Corner(_, sides) => {
-                let x = crossing(c, &sides[side], q, tol);
+            End::Corner(third, sides) => {
+                let (f, fw) = [(f1, fw1), (f2, fw2)][side];
+                let (_, n) = foot(part, f, v, &mut None);
+                let into = unit(n.cross(if fw { t } else { t * -1.0 }));
+                if goes_round(&sides[side][0], v, into) {
+                    // where the border meets the third face taken on
+                    let surface = &part.faces[*third].surface;
+                    let mut hint = None;
+                    let mut gap = |s: f64| {
+                        let p = c.point(s);
+                        let (u, v) = surface.inverse(p, hint);
+                        hint = Some((u, v));
+                        (p - surface.point(u, v)).dot(surface.normal(u, v))
+                    };
+                    let mut s0 = c.inverse(q);
+                    let mut s1 = if s0 < 0.5 { s0 + 1e-3 } else { s0 - 1e-3 };
+                    let (mut g0, mut g1) = (gap(s0), gap(s1));
+                    for _ in 0..60 {
+                        if g1.abs() < 1e-3 * tol {
+                            break;
+                        }
+                        let s2 = s1 - g1 * (s1 - s0) / (g1 - g0);
+                        if !(0.0..=1.0).contains(&s2) {
+                            return None;
+                        }
+                        (s0, g0) = (s1, g1);
+                        s1 = s2;
+                        g1 = gap(s1);
+                    }
+                    let p = c.point(s1);
+                    if g1.abs() >= 1e-3 * tol || (p - v).length() > 5.0 * r {
+                        return None;
+                    }
+                    let reach = taken_on(part, [f, *third], &sides[side][0], v, p, tol)?;
+                    return Some((p, s1, reach));
+                }
+                let x = sides[side].iter().enumerate().find_map(|(m, e)| {
+                    let (p, s) = crossing(c, e, q, tol)?;
+                    // (held at the piece's end: it is the next one that is crossed)
+                    let ends = (p - e.start).length().min((p - e.end).length());
+                    (ends > tol).then_some((p, s, Reach::On(m)))
+                });
                 if x.is_none() && std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
-                    let e = &sides[side];
+                    let e = &sides[side][0];
                     eprintln!(
                         "free_direct: side {side} edge {:.3?}->{:.3?} (length {:.3}), ball touches at {q:.3?}, r {r:.3}",
                         e.start, e.end, (e.end - e.start).length()
@@ -603,14 +926,14 @@ pub(super) fn free_direct(
             }
             End::Smooth => {
                 let s = c.inverse(q);
-                ((c.point(s) - q).length() < tol).then_some((q, s))
+                ((c.point(s) - q).length() < tol).then_some((q, s, Reach::On(0)))
             }
         }
     };
-    let (q10, s10) = need!(corner(&end0, k0, 0, &c1), "contact 1 misses the start face");
-    let (q20, s20) = need!(corner(&end0, k0, 1, &c2), "contact 2 misses the start face");
-    let (q11, s11) = need!(corner(&end1, k1, 0, &c1), "contact 1 misses the end face");
-    let (q21, s21) = need!(corner(&end1, k1, 1, &c2), "contact 2 misses the end face");
+    let (q10, s10, r10) = need!(corner(&end0, k0, 0, &c1), "contact 1 misses the start face");
+    let (q20, s20, r20) = need!(corner(&end0, k0, 1, &c2), "contact 2 misses the start face");
+    let (q11, s11, r11) = need!(corner(&end1, k1, 0, &c1), "contact 1 misses the end face");
+    let (q21, s21, r21) = need!(corner(&end1, k1, 1, &c2), "contact 2 misses the end face");
     if s11 <= s10 || s21 <= s20 {
         return None;
     }
@@ -708,6 +1031,7 @@ pub(super) fn free_direct(
             along: [t0, tn],
             contacts: [&k1e, &k2e],
             across: [&a0, &a1],
+            reach: [[r10, r20], [r11, r21]],
             surface: &round,
             out: (
                 p,
@@ -769,6 +1093,8 @@ pub(super) struct Band<'a> {
     pub contacts: [&'a Arc<Edge>; 2],
     /// Its borders at the edge's start and end, run from the first face to the second.
     pub across: [&'a Arc<Edge>; 2],
+    /// Where the borders with the two faces end, at the edge's start and at its end.
+    pub reach: [[Reach; 2]; 2],
     pub surface: &'a Surface,
     /// A point of the face and the direction out of the solid there.
     pub out: (Vec3, Vec3),
@@ -791,7 +1117,29 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
     // through the end along its axis; any other face is left to the cutter)
     let mut cut: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
     let mut cut_at: [Option<[Arc<Edge>; 2]>; 2] = [None, None];
+    // the pieces of side edges that go, and the edges past a corner, from the border to it
+    let mut gone: Vec<Arc<Edge>> = Vec::new();
+    let mut more: [[Option<Arc<Edge>>; 2]; 2] = Default::default();
     let mut caps: [Option<[Arc<Edge>; 2]>; 2] = [None, None];
+    // (one side edge may be changed at both ends: what it is by now)
+    let current = |cut: &[(Arc<Edge>, Arc<Edge>)], from: &Arc<Edge>| {
+        cut.iter()
+            .find(|(e, _)| Arc::ptr_eq(e, from))
+            .map_or(from, |(_, to)| to)
+            .clone()
+    };
+    type Sides = Option<[Arc<Edge>; 2]>;
+    let swap_cut = |cut: &mut Vec<(Arc<Edge>, Arc<Edge>)>,
+                    first: &mut Sides,
+                    from: &Arc<Edge>,
+                    whole: &Arc<Edge>,
+                    piece: &Arc<Edge>| {
+        cut.retain(|(e, _)| !Arc::ptr_eq(e, from));
+        cut.push((from.clone(), piece.clone()));
+        for e in first.iter_mut().flatten().filter(|e| Arc::ptr_eq(e, whole)) {
+            *e = piece.clone();
+        }
+    };
     let on_face = |f: usize, a: Vec3, b: Vec3| {
         let mut hint = None;
         (1..8).all(|i| {
@@ -808,23 +1156,36 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
     {
         match end {
             End::Corner(_, sides) => {
-                let mut left = sides.clone();
+                if !band.reach[j].iter().any(|r| matches!(r, Reach::On(_))) {
+                    need!(None, "both faces go on round the corner");
+                }
+                let mut left = [sides[0][0].clone(), sides[1][0].clone()];
                 for (k, q) in [qa, qb].into_iter().enumerate() {
+                    let (side, v) = match &band.reach[j][k] {
+                        Reach::On(m) => {
+                            let near = sides[k][..*m].iter().fold(v, |v, e| far_end(e, v));
+                            gone.extend(sides[k][..*m].iter().cloned());
+                            (&sides[k][*m], near)
+                        }
+                        Reach::Longer(e) => {
+                            let from = &sides[k][0];
+                            let whole = current(&cut, from);
+                            let piece = Arc::new(joined(e, &whole, v));
+                            swap_cut(&mut cut, &mut cut_at[0], from, &whole, &piece);
+                            left[k] = piece;
+                            continue;
+                        }
+                        Reach::More(e) => {
+                            more[j][k] = Some(e.clone());
+                            left[k] = current(&cut, &sides[k][0]);
+                            continue;
+                        }
+                    };
                     // (one edge may leave the corners at both ends: a hole through the side
                     // of a boss. It is cut at both)
-                    let whole = cut
-                        .iter()
-                        .find(|(from, _)| Arc::ptr_eq(from, &sides[k]))
-                        .map_or(&sides[k], |(_, to)| to)
-                        .clone();
+                    let whole = current(&cut, side);
                     let piece = need!(trimmed(&whole, v, q, tol), "side edge not cut");
-                    cut.retain(|(from, _)| !Arc::ptr_eq(from, &sides[k]));
-                    cut.push((sides[k].clone(), piece.clone()));
-                    if let (1, Some(first)) = (j, &mut cut_at[0]) {
-                        for e in first.iter_mut().filter(|e| Arc::ptr_eq(e, &whole)) {
-                            *e = piece.clone();
-                        }
-                    }
+                    swap_cut(&mut cut, &mut cut_at[0], side, &whole, &piece);
                     left[k] = piece;
                 }
                 cut_at[j] = Some(left);
@@ -834,17 +1195,41 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
                     ((qa - v).length() > tol && (qb - v).length() > tol).then_some(()),
                     "a cap side of no length"
                 );
-                need!(
-                    (on_face(f1, qa, v) && on_face(f2, qb, v)).then_some(()),
-                    "a cap side off its face"
-                );
-                let line =
-                    |q: Vec3| Arc::new(Edge::new(Curve::Line { o: q, dir: v - q }, q, v, true));
-                caps[j] = Some([line(qa), line(qb)]);
+                // straight where the face is (across a cylinder or a cone's axis plane), else
+                // where the cap's plane meets it
+                let n = [t0, tn][j];
+                let side = |f: usize, q: Vec3| -> Option<Arc<Edge>> {
+                    if on_face(f, q, v) {
+                        let line = Curve::Line { o: q, dir: v - q };
+                        return Some(Arc::new(Edge::new(line, q, v, true)));
+                    }
+                    if (q - v).dot(n).abs() > tol {
+                        return None;
+                    }
+                    let pts = traced(part, [Some(f), None], n, q, v, tol)?;
+                    let cap = Surface::Plane(crate::geom::Frame::new(v, n, unit(q - v)));
+                    let of = &part.faces[f].surface;
+                    let size = diag_of(part).max(1.0);
+                    let (curve, range) = ssi::curve_through(&pts, false, of, &cap, tol, size);
+                    Some(Arc::new(Edge::spanning(curve, q, v, range.0, range.1)))
+                };
+                caps[j] = Some([
+                    need!(side(f1, qa), "a cap side off its face"),
+                    need!(side(f2, qb), "a cap side off its face"),
+                ]);
             }
         }
     }
+    if gone.iter().enumerate().any(|(i, e)| {
+        cut.iter().any(|(c, _)| Arc::ptr_eq(c, e)) || gone[..i].iter().any(|g| Arc::ptr_eq(g, e))
+    }) {
+        need!(None, "nothing left of a side edge");
+    }
     let mut out = part.clone();
+    for l in out.faces.iter_mut().flat_map(|f| f.loops.iter_mut()) {
+        l.coedges
+            .retain(|c| !gone.iter().any(|g| Arc::ptr_eq(g, &c.edge)));
+    }
     let swap = |faces: &mut Vec<Face>, from: &Arc<Edge>, to: &Arc<Edge>| {
         for f in faces.iter_mut() {
             for c in f.loops.iter_mut().flat_map(|l| l.coedges.iter_mut()) {
@@ -860,8 +1245,14 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
     // the two faces: the edge becomes their contact curve (run the way the edge was), with
     // a cap's side between it and a smooth end
     for (side, f, k) in [(0, f1, k1e), (1, f2, k2e)] {
-        let at_start = caps[0].as_ref().map(|c| c[side].clone());
-        let at_end = caps[1].as_ref().map(|c| c[side].clone());
+        // (or the edge from the border back to the corner)
+        let from = |j: usize| {
+            caps[j]
+                .as_ref()
+                .map(|c| c[side].clone())
+                .or(more[j][side].clone())
+        };
+        let (at_start, at_end) = (from(0), from(1));
         for l in out.faces[f].loops.iter_mut() {
             while let Some(i) = l.coedges.iter().position(|c| Arc::ptr_eq(&c.edge, edge)) {
                 let use_ = |edge: &Arc<Edge>, forward: bool| CoEdge {
@@ -889,7 +1280,10 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
         }
     }
     // the end faces: the corner between the two cut edges replaced by the end curve
-    for (end, cut, a) in [(end0, &cut_at[0], a0), (end1, &cut_at[1], a1)] {
+    for (end, cut, a, more) in [
+        (end0, &cut_at[0], a0, &more[0]),
+        (end1, &cut_at[1], a1, &more[1]),
+    ] {
         let (End::Corner(end, _), Some(s)) = (end, cut) else {
             continue;
         };
@@ -901,29 +1295,38 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
             let (Some(i), Some(j)) = (pos(&s[0]), pos(&s[1])) else {
                 continue;
             };
-            // the arc goes between them, from where the first (in the loop's order) ends
-            let (first, second) = if (i + 1) % m == j {
-                (i, j)
-            } else if (j + 1) % m == i {
-                (j, i)
+            // the end curve goes between them, from where the first (in the loop's order) ends;
+            // `a` runs from the first side to the second. (Of a face with these two edges only
+            // each follows the other.)
+            let order = [(i, j, true), (j, i, false)]
+                .into_iter()
+                .find(|&(x, y, forward)| {
+                    let c = &l.coedges[x];
+                    let end = if c.forward { c.edge.end } else { c.edge.start };
+                    // (past the corner, from the corner: an edge of its own leads to it)
+                    let from = match (&more[!forward as usize], forward) {
+                        (Some(e), _) => e.end,
+                        (None, true) => a.start,
+                        (None, false) => a.end,
+                    };
+                    (x + 1) % m == y && (end - from).length() < 50.0 * tol
+                });
+            let (first, _, forward) = need!(order, "the end face's corner is not found");
+            let (before, after) = if forward {
+                (&more[0], &more[1])
             } else {
-                return None;
+                (&more[1], &more[0])
             };
-            let fc = &l.coedges[first];
-            let end_pt = if fc.forward {
-                fc.edge.end
-            } else {
-                fc.edge.start
-            };
-            let forward = (a.start - end_pt).length() < (a.end - end_pt).length();
-            l.coedges.insert(
-                first + 1,
-                CoEdge {
-                    edge: a.clone(),
+            let seq = before
+                .iter()
+                .map(|e| (e, false))
+                .chain([(a, forward)])
+                .chain(after.iter().map(|e| (e, true)))
+                .map(|(e, forward)| CoEdge {
+                    edge: e.clone(),
                     forward,
-                },
-            );
-            let _ = second;
+                });
+            l.coedges.splice(first + 1..first + 1, seq);
             done = true;
             break;
         }

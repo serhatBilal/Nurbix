@@ -339,8 +339,10 @@ fn distance_to(pts: &[Vec3], q: Vec3) -> f64 {
 }
 
 /// The planes the crossing of two curved surfaces may lie in: square to the axis where both
-/// turn about one, and for two cylinders of one radius whose axes meet, the two planes that
-/// halve the angles between them (where the pipes cross in ellipses).
+/// turn about one, for two cylinders of one radius whose axes meet, the two planes that
+/// halve the angles between them (where the pipes cross in ellipses), and for two cylinders
+/// side by side or two spheres the plane they share across the line of their centres (they
+/// cross in lines, or in a circle).
 fn flats(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Vec<Frame> {
     let axis = |s: &Surface| match s {
         Surface::Cylinder { frame, .. }
@@ -351,7 +353,29 @@ fn flats(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Vec<Frame> {
     // a frame's origin off the line through `o` along `d`
     let from = |p: Vec3, o: Vec3, d: Vec3| (p - o).cross(d).length();
     let square = |o: Vec3, z: Vec3| Frame::new(pts[0], z, pts[0] - o);
+    // across the way from one centre to the other, where the two circles cross
+    let shared = |o: Vec3, q: f64, p: Vec3, r: f64| {
+        let d = p - o;
+        let l = d.length();
+        if l <= 1e-9 * (q + r) {
+            return Vec::new();
+        }
+        let x = (l * l + q * q - r * r) / (2.0 * l);
+        let z = d * (1.0 / l);
+        vec![Frame::new(o + z * x, z, pts[0] - o)]
+    };
     match (a, b, axis(a), axis(b)) {
+        (
+            Surface::Sphere {
+                frame: f,
+                radius: q,
+            },
+            Surface::Sphere {
+                frame: g,
+                radius: r,
+            },
+            ..,
+        ) => shared(f.o, *q, g.o, *r),
         (Surface::Sphere { frame, .. }, _, None, Some((o, d)))
         | (_, Surface::Sphere { frame, .. }, Some((o, d)), None) => {
             match from(frame.o, o, d) <= 1e-9 * (1.0 + (frame.o - o).length()) {
@@ -364,7 +388,13 @@ fn flats(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Vec<Frame> {
             if across.length() < 1e-9 {
                 return match from(p, o, d) <= 1e-9 * (1.0 + (p - o).length()) {
                     true => vec![square(o, d)],
-                    false => Vec::new(),
+                    false => match (a, b) {
+                        (
+                            Surface::Cylinder { radius: q, .. },
+                            Surface::Cylinder { radius: r, .. },
+                        ) => shared(o, *q, p - d * (p - o).dot(d), *r),
+                        _ => Vec::new(),
+                    },
                 };
             }
             let (Surface::Cylinder { radius: q, .. }, Surface::Cylinder { radius: r, .. }) = (a, b)
@@ -387,7 +417,8 @@ fn flats(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Vec<Frame> {
 }
 
 /// The exact line, circle or ellipse through the traced points, when the surfaces meet in
-/// one: two equal cylinders whose axes meet, two surfaces about one axis, two planes, a plane with a sphere or a cylinder, a plane square to the axis of a
+/// one: two equal cylinders whose axes meet, two cylinders side by side, two spheres, two
+/// surfaces about one axis, two planes, a plane with a sphere or a cylinder, a plane square to the axis of a
 /// cone or a torus, a plane through the axis of a torus.
 fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
     let (plane, other) = match (a, b) {
@@ -981,7 +1012,7 @@ fn stray_points(
 /// The point of the meeting of the surfaces `a` and `b` near `q`: projected onto each in turn
 /// until the two projections agree within a tenth of `tol` (where the surfaces cross, this
 /// closes in on their curve); `None` if it does not settle.
-fn onto_both(q: Vec3, a: &Surface, b: &Surface, tol: f64) -> Option<Vec3> {
+pub(crate) fn onto_both(q: Vec3, a: &Surface, b: &Surface, tol: f64) -> Option<Vec3> {
     let mut q = q;
     for _ in 0..60 {
         let (u, v) = a.inverse(q, None);
@@ -1451,6 +1482,41 @@ mod tests {
             .map(|w| (w[1] - w[0]).length())
             .sum();
         assert!((got - exact).abs() < 2e-3 * exact, "{got} {exact}");
+    }
+
+    /// Cylinders side by side meet in lines, two spheres in a circle, none of them fitted.
+    #[test]
+    fn parallel_cylinders_and_two_spheres_meet_in_exact_curves() {
+        use crate::primitives::{cylinder_part, sphere_part};
+        use crate::Xform;
+        let moved = |p: Part, x: f64| p.transformed(&Xform::translation(Vec3::new(x, 0.0, 0.0)));
+        let of = |a: &Part, b: &Part| -> Vec<Curve> {
+            let found = intersect_parts(a, b, 1e-5);
+            found.into_iter().map(|c| c.curve.curve).collect()
+        };
+        let rods = of(
+            &cylinder_part(5.0, 10.0),
+            &moved(cylinder_part(4.0, 12.0), 6.0),
+        );
+        let lines = rods
+            .iter()
+            .filter(|c| matches!(c, Curve::Line { .. }))
+            .count();
+        assert_eq!(lines, 2, "{rods:?}");
+        assert!(
+            !rods.iter().any(|c| matches!(c, Curve::Nurbs(_))),
+            "{rods:?}"
+        );
+        // x = (25 - 16 + 36) / 12, so the circle is of the radius sqrt(25 - x^2)
+        let want = (25.0f64 - 3.75 * 3.75).sqrt();
+        let balls = of(&sphere_part(5.0), &moved(sphere_part(4.0), 6.0));
+        assert!(!balls.is_empty());
+        for c in &balls {
+            assert!(
+                matches!(c, Curve::Circle { radius, .. } if (radius - want).abs() < 1e-9),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! wall's volume is near the area times its thickness.
 //!
 //! `NURBIX_STRESS=rounds:0..300` or `shells:0..300[:scale]` surveys a range and prints what
-//! is wrong and what was refused.
+//! is wrong and what was refused (each one with `NURBIX_STRESS_ALL`).
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
 use nurbix_brep::{boolean, fillet_edge, mass_props, shell_body, Part, Xform};
@@ -118,6 +118,8 @@ fn measure(p: &Part) -> Result<(f64, f64), String> {
 struct Found {
     done: usize,
     refused: BTreeMap<String, Vec<String>>,
+    /// Shells with faces left as triangles.
+    meshed: Vec<String>,
     wrong: Vec<String>,
     times: Vec<(f64, String)>,
 }
@@ -176,8 +178,77 @@ fn expected(part: &Part, edge: usize, size: f64, chamfer: bool) -> Option<(f64, 
             unit(a).cross(unit(b)).length() / (0.5 * (a.length() + b.length()))
         })
         .fold(0.0, f64::max);
+    // (along a straight edge between cylinders, the section's own sides are curved)
+    let curved = |f: &nurbix_brep::Face| match f.surface {
+        nurbix_brep::Surface::Cylinder { radius, .. } => 1.0 / radius,
+        _ => 0.0,
+    };
+    let bend = bend.max(curved(f1)).max(curved(f2));
     let loose = (0.05 + 0.8 * reach * bend) * volume.abs() + 1.5 * reach * reach * size;
     Some((volume, loose))
+}
+
+/// What an edge is: its curve, the faces beside it, whether it is hollow (or smooth: a seam,
+/// or two pieces of one surface), its length against `size`, and how many edges meet at its ends.
+fn kind(part: &Part, edge: usize, size: f64) -> String {
+    use nurbix_brep::{Curve, Surface};
+    let edges = part.edges();
+    let e = &edges[edge];
+    let curve = match &e.curve {
+        Curve::Line { .. } => "line",
+        Curve::Circle { .. } => "circle",
+        Curve::Ellipse { .. } => "ellipse",
+        _ => "curve",
+    };
+    let mut beside = Vec::new();
+    for f in &part.faces {
+        for c in f.loops.iter().flat_map(|l| &l.coedges) {
+            if std::sync::Arc::ptr_eq(&c.edge, e) {
+                beside.push((f, c.forward));
+            }
+        }
+    }
+    let name = |s: &Surface| match s {
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder { .. } => "cylinder",
+        Surface::Cone { .. } => "cone",
+        Surface::Sphere { .. } => "sphere",
+        _ => "other",
+    };
+    let [(f1, w1), (f2, _)] = beside[..] else {
+        return format!("{curve} of {} faces", beside.len());
+    };
+    let pts = e.polyline(1e-3 * size);
+    let normal = |f: &nurbix_brep::Face, p: Vec3| {
+        let (u, v) = f.surface.inverse(p, None);
+        f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 }
+    };
+    let k = pts.len() / 2;
+    let (a, b) = (pts[k - 1], pts[k]);
+    let mid = (a + b) * 0.5;
+    let (n1, n2) = (normal(f1, mid), normal(f2, mid));
+    if std::ptr::eq(f1, f2) || n1.dot(n2) > 1.0 - 1e-6 {
+        return "smooth".into();
+    }
+    let t = if w1 { b - a } else { a - b };
+    let hollow = n1.cross(t).dot(n2) > 0.0;
+    let mut two = [name(&f1.surface), name(&f2.surface)];
+    two.sort_unstable();
+    let length: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let at = |p: Vec3| {
+        let near = |q: Vec3| (q - p).length() < 1e-6;
+        edges
+            .iter()
+            .filter(|e| near(e.start) || near(e.end))
+            .count()
+    };
+    let ends = match (e.end - e.start).length() < 1e-9 {
+        true => "closed".into(),
+        false => format!("ends {} {}", at(e.start), at(e.end)),
+    };
+    let hollow = if hollow { "hollow" } else { "sharp" };
+    let long = if length < 3.0 * size { "short " } else { "" };
+    format!("{long}{hollow} {curve} {}/{} {ends}", two[0], two[1])
 }
 
 fn rounds(seed: u64, scale: f64) -> Found {
@@ -200,14 +271,23 @@ fn rounds(seed: u64, scale: f64) -> Found {
         let mut change = [0.0; 2];
         for (k, chamfer) in [false, true].into_iter().enumerate() {
             let what = format!(
-                "{seed} ({name}) {} {size} of edge {e}",
-                if chamfer { "chamfer" } else { "round" }
+                "{seed} ({name}) {} {size} of edge {e} [{}]",
+                if chamfer { "chamfer" } else { "round" },
+                kind(&part, e, size)
             );
+            if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+                eprintln!("TRY {what}");
+            }
             let t = Instant::now();
             let made = fillet_edge(&part, e, size, chamfer);
             f.times.push((t.elapsed().as_secs_f64(), what.clone()));
             match made {
-                Err(why) => f.refused.entry(why.to_string()).or_default().push(what),
+                Err(why) => {
+                    if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+                        eprintln!("NO {why}");
+                    }
+                    f.refused.entry(why.to_string()).or_default().push(what);
+                }
                 Ok(p) => {
                     f.done += 1;
                     match measure(&p) {
@@ -262,6 +342,11 @@ fn shells(seed: u64, scale: f64) -> Found {
             Err(why) => f.refused.entry(why.to_string()).or_default().push(what),
             Ok(p) => {
                 f.done += 1;
+                let meshed =
+                    |x: &nurbix_brep::Face| matches!(x.surface, nurbix_brep::Surface::Mesh(_));
+                if p.faces.iter().any(meshed) {
+                    f.meshed.push(what.clone());
+                }
                 match measure(&p) {
                     Err(why) => f.wrong.push(format!("{what}: {why}")),
                     Ok((v, _)) => {
@@ -329,6 +414,11 @@ fn survey() {
             println!("BAD {w}");
         }
     }
+    if std::env::var("NURBIX_STRESS_ALL").is_ok() {
+        for (why, what) in &refused {
+            what.iter().for_each(|w| println!("NO {why}: {w}"));
+        }
+    }
     for (why, what) in &refused {
         println!(
             "REFUSED {} {why}: e.g. {}",
@@ -337,6 +427,9 @@ fn survey() {
         );
     }
     let mut times: Vec<&(f64, String)> = found.iter().flat_map(|f| &f.0.times).collect();
+    for what in found.iter().flat_map(|f| &f.0.meshed) {
+        println!("TRIANGLES {what}");
+    }
     times.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (secs, what) in times.iter().take(6) {
         println!("SLOW {secs:.2} s {what}");
@@ -421,4 +514,142 @@ fn arcs_and_whole_rims_are_rounded_and_chamfered_exactly() {
             assert!((v - whole - want).abs() < loose, "{} for {want}", v - whole);
         }
     }
+}
+
+/// Chamfers at borders that end where another feature begins, or that run along a curve: a
+/// boss's rim cut by a hole, a dimple's edge in a wall, two holes crossing.
+#[test]
+fn chamfers_of_curved_edges_and_at_corners_are_made() {
+    for (seed, edge, size) in [
+        (33, 16, 2.0),
+        (23, 10, 0.5),
+        (9, 10, 1.0),
+        (2, 10, 2.0),
+        (35, 26, 1.0),
+        (62, 20, 1.0),
+        (118, 19, 1.0),
+        (70, 6, 1.0),
+        (187, 6, 1.0),
+    ] {
+        let (part, name) = solid(seed, 1.0).unwrap();
+        let what = format!("{seed} ({name}) edge {edge}: {}", kind(&part, edge, size));
+        let volume = measure(&part).unwrap().0;
+        let change = [false, true].map(|chamfer| {
+            let made = fillet_edge(&part, edge, size, chamfer);
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+            let change = measure(&made).expect(&what).0 - volume;
+            if let Some((want, loose)) = expected(&part, edge, size, chamfer) {
+                let off = (change - want).abs();
+                assert!(off <= loose + 2e-5 * volume, "{what}: {change}, not {want}");
+            }
+            change
+        });
+        // Between hollow walls that meet at a narrow angle: the sections worked out by hand.
+        let known = match seed {
+            62 => Some([-2.0897, -6.783]),
+            70 => Some([-1.7926, -2.6213]),
+            // (the space no ball of the radius gets into, counted at random points to 0.4 %; the
+            // chamfer's as it was made)
+            187 => Some([-3.7485, -2.786]),
+            _ => None,
+        };
+        if let Some(known) = known {
+            for (got, want) in change.iter().zip(known) {
+                assert!((got / want - 1.0).abs() < 0.01, "{what}: {got}, not {want}");
+            }
+            continue;
+        }
+        // both fill the edge in or both take it off, by as much as the angle there has them do:
+        // the sections are tan(t / 2) - t / 2 and sin(t) / 2 of the size squared, `t` the turn
+        // from one face to the other (of flat faces; hollow and round ones
+        // have it up to twice as much either way)
+        let e = &part.edges()[edge];
+        let (ta, tb) = e.range();
+        let m = e.curve.point(0.5 * (ta + tb));
+        let normals: Vec<Vec3> = part
+            .faces
+            .iter()
+            .filter(|f| {
+                let mut all = f.loops.iter().flat_map(|l| &l.coedges);
+                all.any(|ce| std::sync::Arc::ptr_eq(&ce.edge, e))
+            })
+            .map(|f| {
+                let (u, v) = f.surface.inverse(m, None);
+                f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 }
+            })
+            .collect();
+        let turn = normals[0].dot(normals[1]).clamp(-1.0, 1.0).acos();
+        let want = 0.5 * turn.sin() / ((0.5 * turn).tan() - 0.5 * turn);
+        let share = change[1] / change[0];
+        assert!(
+            (0.5..2.0).contains(&(share / want)),
+            "{what}: {change:?}, {share} for {want}"
+        );
+    }
+}
+
+/// Shells of solids whose features overlap by less than a wall, so that the cavity has other
+/// faces meeting than the solid: exact, and as large as the cavity put together by hand.
+#[test]
+fn shells_of_overlapping_features_are_exact() {
+    let at =
+        |p: Part, x: f64, y: f64, z: f64| p.transformed(&Xform::translation(Vec3::new(x, y, z)));
+    let volume = |p: &Part| measure(p).unwrap().0;
+    let check = |part: &Part, cavity: &Part| {
+        let out = shell_body(part, 1.0, &[]).unwrap();
+        let mesh = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
+        assert!(!out.faces.iter().any(mesh), "left as triangles");
+        let (got, want) = (volume(&out), volume(part) - volume(cavity));
+        assert!(
+            (got - want).abs() < 1e-4 * volume(part),
+            "{got}, not {want}"
+        );
+    };
+    // two bosses into each other
+    let two = |w: f64, base: f64, thin: f64| {
+        let block = at(
+            box_part(37.0 - 2.0 * w, 45.0 - 2.0 * w, 19.0 - 2.0 * w),
+            w - 18.5,
+            w - 22.5,
+            w,
+        );
+        let a = at(cylinder_part(4.0 - thin, 23.0 - w - base), -5.5, -0.5, base);
+        let b = at(cylinder_part(6.0 - thin, 22.0 - w - base), -1.5, -1.5, base);
+        let first = boolean(&block, &a, BoolOp::Union).unwrap();
+        boolean(&first, &b, BoolOp::Union).unwrap()
+    };
+    check(&two(0.0, 17.0, 0.0), &two(1.0, 15.0, 1.0));
+    // a dimple into a pocket
+    let holed = |w: f64| {
+        let block = at(
+            box_part(33.0 - 2.0 * w, 55.0 - 2.0 * w, 24.0 - 2.0 * w),
+            w - 16.5,
+            w - 27.5,
+            w,
+        );
+        let ball = at(sphere_part(6.5 + w), 3.5, -3.5, 24.0);
+        let pocket = at(
+            box_part(12.0 + 2.0 * w, 14.0 + 2.0 * w, 24.0),
+            -2.5 - w,
+            3.5 - w,
+            14.0 - w,
+        );
+        let first = boolean(&block, &ball, BoolOp::Subtract).unwrap();
+        boolean(&first, &pocket, BoolOp::Subtract).unwrap()
+    };
+    check(&holed(0.0), &holed(1.0));
+}
+
+/// Two solids that no step may leave open: a boss over a blind hole, the hole tangent to it
+/// from inside (a union), and a shell with a face a sliver wide (closed as it is, and to stay
+/// so when it is mended for showing).
+#[test]
+fn touching_walls_stay_closed() {
+    let (part, name) = solid(461, 1.0).unwrap();
+    let (v, _) = measure(&part).expect(&name);
+    let round = std::f64::consts::PI * (25.0 * 10.0 - 9.0 * 5.0);
+    let want = 33.0 * 50.0 * 28.0 + round;
+    assert!((v - want).abs() < 1e-6 * want, "{name}: {v}, not {want}");
+    let (part, name) = solid(485, 1.0).unwrap();
+    measure(&shell_body(&part, 1.0, &[1]).unwrap()).expect(&name);
 }

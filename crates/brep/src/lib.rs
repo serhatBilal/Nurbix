@@ -33,6 +33,7 @@ pub mod round_shell;
 pub mod sculpt;
 pub mod sections;
 pub mod sew;
+pub mod sharp_shell;
 pub mod sheet;
 pub mod shell;
 pub mod sketch2d;

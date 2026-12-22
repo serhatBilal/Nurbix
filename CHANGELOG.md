@@ -143,6 +143,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Sample project: a family of hexagon bolts, M5 to M20.
 
 ### Changed
+- Chamfers are made at far more edges: along curved edges (a hole through a cylinder, a dimple in a
+  wall), all the way round a rim, and where the edge ends at a wall, at a corner or at another
+  feature. In a survey of 600 made-up parts what was refused fell from 142 to 25.
+- Shells keep exact faces where features overlap by less than the wall (a boss cut by a hole, two
+  bosses into each other, a dimple into a pocket); their cavities were left as triangles before.
+- Parallel cylinders are cut along straight lines and two balls along a circle, exactly.
 - MCP: a blind `hole` ends in the point of the drill below its depth, as holes made in the program
   do, and `center` is the middle of a `slot`.
 - **Intersection curves** are a body of curves that follows both bodies; they used to join the
@@ -159,6 +165,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- A round along a long arc could be cut off where the arc came back past the face it ends at,
+  giving a wrong solid without a word.
+- A shell that does not close is refused; one could be handed on before.
+- A closed body with a face a sliver wide could be shown and written out with a gap: the step that
+  mends the seams of imported files opened it.
+- A boss joined over a blind hole that touches its wall from inside gave a body that was not closed.
 - A feature that a family member or a configuration leaves out keeps its place in the history. The
   values of the features after it went by the wrong step before, and what held to their faces lost
   its hold.

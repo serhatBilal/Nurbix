@@ -4,7 +4,9 @@
 //! cutter is a solid whose side faces are NURBS surfaces interpolated through the stations
 //! (legs, and one smooth fillet face on the ball), applied with the usual boolean.
 
-use super::{clip_half_space, diag_of, faces_of, third_face_normal, Cutter, FilletError};
+use super::{
+    clip_half_space, clip_near, diag_of, faces_of, third_face_normal, Cutter, FilletError,
+};
 use crate::geom::{Curve, Frame, Surface};
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_nurbs::fit::{interpolate_curve, interpolate_surface};
@@ -71,6 +73,7 @@ pub(super) fn stations(edge: &Edge, n: usize, diag: f64) -> Vec<(Vec3, Vec3)> {
 /// One station's outline: five segments (point lists), the fillet arc being the third.
 type Outline = Vec<Vec<Vec3>>;
 
+/// [`section_at`] for a round.
 #[allow(clippy::too_many_arguments)]
 fn outline_at(
     part: &Part,
@@ -79,6 +82,21 @@ fn outline_at(
     t: Vec3,
     fw: [bool; 2],
     size: f64,
+    pm: f64,
+    hints: &mut [Option<(f64, f64)>; 2],
+) -> Result<(Outline, bool), FilletError> {
+    section_at(part, faces, e, t, fw, size, false, pm, hints)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn section_at(
+    part: &Part,
+    faces: [usize; 2],
+    e: Vec3,
+    t: Vec3,
+    fw: [bool; 2],
+    size: f64,
+    chamfer: bool,
     pm: f64,
     hints: &mut [Option<(f64, f64)>; 2],
 ) -> Result<(Outline, bool), FilletError> {
@@ -98,81 +116,92 @@ fn outline_at(
     if !(0.02..=std::f64::consts::PI - 0.02).contains(&phi) {
         return Err(FilletError::Degenerate);
     }
-    // first guess: the ball tangent to the two tangent planes at the edge point
-    let bis = unit(u1 + u2);
-    let mut c = e + bis * (size / (phi / 2.0).sin());
-    // the ball may sink a little into both faces so the cutter crosses them at a small angle
-    // instead of touching tangentially; tried 0.3 % – 3 % on a curved rim, which moved the
-    // boolean's failure around rather than removing it, so it stays exact (tangent) for now
-    let delta = 0.0 * size;
-    let depth = size - delta;
-    let target = if convex { -depth } else { depth };
-    for _ in 0..30 {
-        let mut rows: Vec<(f64, Vec3)> = Vec::with_capacity(3);
-        for k in 0..2 {
-            let (q, n) = foot(part, faces[k], c, &mut hints[k]);
-            rows.push((target - (c - q).dot(n), n));
+    let section = if chamfer {
+        // the points of the faces `size` away from the edge, and the line between them
+        let (_, [p1, p2], _) = super::direct_free::bevel(part, faces, e, t, fw, size, hints)
+            .ok_or(FilletError::Degenerate)?;
+        let (_, m1) = foot(part, faces[0], p1, &mut hints[0]);
+        let (_, m2) = foot(part, faces[1], p2, &mut hints[1]);
+        (p1, m1, p2, m2, None)
+    } else {
+        // first guess: the ball tangent to the two tangent planes at the edge point
+        let bis = unit(u1 + u2);
+        let mut c = e + bis * (size / (phi / 2.0).sin());
+        // the ball may sink a little into both faces so the cutter crosses them at a small angle
+        // instead of touching tangentially; tried 0.3 % – 3 % on a curved rim, which moved the
+        // boolean's failure around rather than removing it, so it stays exact (tangent) for now
+        let delta = 0.0 * size;
+        let depth = size - delta;
+        let target = if convex { -depth } else { depth };
+        for _ in 0..30 {
+            let mut rows: Vec<(f64, Vec3)> = Vec::with_capacity(3);
+            for k in 0..2 {
+                let (q, n) = foot(part, faces[k], c, &mut hints[k]);
+                rows.push((target - (c - q).dot(n), n));
+            }
+            rows.push((-(c - e).dot(t), t));
+            let m = [
+                [
+                    rows[0].1.dot(rows[0].1),
+                    rows[0].1.dot(rows[1].1),
+                    rows[0].1.dot(rows[2].1),
+                ],
+                [
+                    rows[1].1.dot(rows[0].1),
+                    rows[1].1.dot(rows[1].1),
+                    rows[1].1.dot(rows[2].1),
+                ],
+                [
+                    rows[2].1.dot(rows[0].1),
+                    rows[2].1.dot(rows[1].1),
+                    rows[2].1.dot(rows[2].1),
+                ],
+            ];
+            let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+            if det.abs() < 1e-12 {
+                return Err(FilletError::Degenerate);
+            }
+            let r = [rows[0].0, rows[1].0, rows[2].0];
+            let solve = |col: usize| {
+                let mut a = m;
+                for i in 0..3 {
+                    a[i][col] = r[i];
+                }
+                (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+                    - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                    + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+                    / det
+            };
+            let y = [solve(0), solve(1), solve(2)];
+            let step = rows
+                .iter()
+                .zip(y)
+                .fold(Vec3::ZERO, |a, ((_, g), yy)| a + *g * yy);
+            c += step;
+            if step.length() < 1e-10 * size {
+                break;
+            }
         }
-        rows.push((-(c - e).dot(t), t));
-        let m = [
-            [
-                rows[0].1.dot(rows[0].1),
-                rows[0].1.dot(rows[1].1),
-                rows[0].1.dot(rows[2].1),
-            ],
-            [
-                rows[1].1.dot(rows[0].1),
-                rows[1].1.dot(rows[1].1),
-                rows[1].1.dot(rows[2].1),
-            ],
-            [
-                rows[2].1.dot(rows[0].1),
-                rows[2].1.dot(rows[1].1),
-                rows[2].1.dot(rows[2].1),
-            ],
-        ];
-        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-        if det.abs() < 1e-12 {
+        let (f1p, f1n) = foot(part, faces[0], c, &mut hints[0]);
+        let (f2p, f2n) = foot(part, faces[1], c, &mut hints[1]);
+        // piecewise-smooth fitted faces (twisted sweeps) leave a little residual. The distance is
+        // measured along the face's normal at the foot, as it was solved for: at an end of the
+        // edge the ball can reach past where a B-spline face ends, its foot then held at the
+        // face's border and the face taken on by its tangent plane there
+        if ((c - f1p).dot(f1n).abs() - depth).abs() > 5e-3 * size
+            || ((c - f2p).dot(f2n).abs() - depth).abs() > 5e-3 * size
+        {
             return Err(FilletError::Degenerate);
         }
-        let r = [rows[0].0, rows[1].0, rows[2].0];
-        let solve = |col: usize| {
-            let mut a = m;
-            for i in 0..3 {
-                a[i][col] = r[i];
-            }
-            (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-                - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
-                / det
-        };
-        let y = [solve(0), solve(1), solve(2)];
-        let step = rows
-            .iter()
-            .zip(y)
-            .fold(Vec3::ZERO, |a, ((_, g), yy)| a + *g * yy);
-        c += step;
-        if step.length() < 1e-10 * size {
-            break;
-        }
-    }
-    let (f1p, f1n) = foot(part, faces[0], c, &mut hints[0]);
-    let (f2p, f2n) = foot(part, faces[1], c, &mut hints[1]);
-    // piecewise-smooth fitted faces (twisted sweeps) leave a little residual. The distance is
-    // measured along the face's normal at the foot, as it was solved for: at an end of the
-    // edge the ball can reach past where a B-spline face ends, its foot then held at the
-    // face's border and the face taken on by its tangent plane there
-    if ((c - f1p).dot(f1n).abs() - depth).abs() > 5e-3 * size
-        || ((c - f2p).dot(f2n).abs() - depth).abs() > 5e-3 * size
-    {
-        return Err(FilletError::Degenerate);
-    }
-    // where the ball's surface crosses each face, on the edge side of the closest point
-    let reach = (size * size - depth * depth).sqrt();
-    let (p1, m1) = foot(part, faces[0], f1p - u1 * reach, &mut hints[0]);
-    let (p2, m2) = foot(part, faces[1], f2p - u2 * reach, &mut hints[1]);
+        // where the ball's surface crosses each face, on the edge side of the closest point
+        let reach = (size * size - depth * depth).sqrt();
+        let (p1, m1) = foot(part, faces[0], f1p - u1 * reach, &mut hints[0]);
+        let (p2, m2) = foot(part, faces[1], f2p - u2 * reach, &mut hints[1]);
+        (p1, m1, p2, m2, Some(c))
+    };
+    let (p1, m1, p2, m2, centre) = section;
     // legs pushed off the faces (away from the material when removing, into it when adding)
     let sgn = if convex { 1.0 } else { -1.0 };
     let (off1, off2) = (m1 * (sgn * pm), m2 * (sgn * pm));
@@ -188,20 +217,24 @@ fn outline_at(
     let a = (rhs[0] * -a2[1] + a2[0] * rhs[1]) / det;
     let corner = e + off1 + u1 * a;
     let (b1, b2) = (p1 + off1, p2 + off2);
-    // the arc between the feet on the ball (great circle)
-    let (d1, d2) = (unit(p1 - c), unit(p2 - c));
-    let w = d1.dot(d2).clamp(-1.0, 1.0).acos();
-    if w < 1e-6 {
-        return Err(FilletError::Degenerate);
-    }
-    let arc: Vec<Vec3> = (0..arc_samples() + 2)
-        .map(|i| {
-            let s = i as f64 / (arc_samples() + 1) as f64;
-            let dir = (d1 * ((1.0 - s) * w).sin() + d2 * (s * w).sin()) * (1.0 / w.sin());
-            c + dir * size
-        })
-        .collect();
-    let mut arc = arc;
+    let mut arc = match centre {
+        None => vec![p1, p2],
+        Some(c) => {
+            // the arc between the feet on the ball (great circle)
+            let (d1, d2) = (unit(p1 - c), unit(p2 - c));
+            let w = d1.dot(d2).clamp(-1.0, 1.0).acos();
+            if w < 1e-6 {
+                return Err(FilletError::Degenerate);
+            }
+            (0..arc_samples() + 2)
+                .map(|i| {
+                    let s = i as f64 / (arc_samples() + 1) as f64;
+                    let dir = (d1 * ((1.0 - s) * w).sin() + d2 * (s * w).sin()) * (1.0 / w.sin());
+                    c + dir * size
+                })
+                .collect()
+        }
+    };
     let last = arc.len() - 1;
     arc[0] = p1;
     arc[last] = p2;
@@ -250,11 +283,13 @@ pub(super) fn end_section(o: &Outline, from: Vec3, t: Vec3, by: f64, lift: bool)
         .collect()
 }
 
-/// Cutter for rounding `edge` with a ball of radius `size` rolling between its two faces.
+/// Cutter for rounding `edge` with a ball of radius `size` rolling between its two faces, or
+/// for chamfering it `size` wide on both.
 pub(super) fn free_cutter(
     part: &Part,
     edge: &Arc<Edge>,
     size: f64,
+    chamfer: bool,
     leg_factor: f64,
 ) -> Result<Cutter, FilletError> {
     let uses = faces_of(part, edge);
@@ -276,14 +311,24 @@ pub(super) fn free_cutter(
         (edge.end - edge.start).length().max(1e-9)
     };
     let n = ((len / size * 3.0) as usize).clamp(12, 60);
-    let st = stations(edge, n, diag);
+    let mut st = stations(edge, n, diag);
     let pm = 0.1 * leg_factor * size;
     let margin = 0.1 * leg_factor * size;
     let mut hints = [None, None];
     let mut outlines: Vec<Outline> = Vec::with_capacity(n + 2);
     let mut convex = true;
     for (i, &(e, t)) in st.iter().enumerate() {
-        let (o, cx) = outline_at(part, [*f1, *f2], e, t, [*fw1, *fw2], size, pm, &mut hints)?;
+        let (o, cx) = section_at(
+            part,
+            [*f1, *f2],
+            e,
+            t,
+            [*fw1, *fw2],
+            size,
+            chamfer,
+            pm,
+            &mut hints,
+        )?;
         if i == 0 {
             convex = cx;
         } else if cx != convex {
@@ -291,6 +336,67 @@ pub(super) fn free_cutter(
         }
         outlines.push(o);
     }
+    // At an end closed by a flat face that is not square to the edge, the cutter must reach that
+    // face over its whole section: it runs on past the end until it does, and is ended on the
+    // face's plane below (else the corner keeps a step)
+    let closing = |v: Vec3, outward: Vec3| {
+        third_face_normal(part, v, [*f1, *f2])
+            .filter(|n3| n3.dot(outward).abs() < 1.0 - 1e-3 && n3.dot(outward) > 1e-6)
+    };
+    let (v0, v1) = (st[0], st[n - 1]);
+    for (at_start, (v, t)) in [(true, v0), (false, v1)] {
+        let out = if at_start { t * -1.0 } else { t };
+        if closed || !convex {
+            continue;
+        }
+        let Some(n3) = closing(v, out) else {
+            continue;
+        };
+        let o = if at_start {
+            &outlines[0]
+        } else {
+            &outlines[outlines.len() - 1]
+        };
+        // how far the section's own points lie short of the plane, along the edge
+        let short = o
+            .iter()
+            .flatten()
+            .map(|&p| (v - p).dot(n3) / n3.dot(out))
+            .fold(0.0, f64::max);
+        let run = (1.2 * short).min(4.0 * size);
+        if run < margin {
+            continue;
+        }
+        let steps = 4;
+        let more: Option<Vec<((Vec3, Vec3), Outline)>> = (1..=steps)
+            .map(|k| {
+                let d = run * k as f64 / steps as f64;
+                let (p, t) = super::direct_free::run_on(part, [*f1, *f2], edge, v, out, d, t);
+                let o = section_at(
+                    part,
+                    [*f1, *f2],
+                    p,
+                    t,
+                    [*fw1, *fw2],
+                    size,
+                    chamfer,
+                    pm,
+                    &mut [None, None],
+                );
+                o.ok().map(|(o, _)| ((p, t), o))
+            })
+            .collect();
+        for (s, o) in more.into_iter().flatten() {
+            if at_start {
+                st.insert(0, s);
+                outlines.insert(0, o);
+            } else {
+                st.push(s);
+                outlines.push(o);
+            }
+        }
+    }
+    let n = st.len();
     let (e0, t0) = st[0];
     let (e1, t1) = st[n - 1];
     let build = |lift: bool| -> Result<Cutter, FilletError> {
@@ -423,11 +529,18 @@ pub(super) fn free_cutter(
             ..Default::default()
         };
         if convex && !closed {
-            for (v, outward, d) in [(edge.start, t0 * -1.0, t0), (edge.end, t1, t1)] {
-                if let Some(n3) = third_face_normal(part, v, [*f1, *f2]) {
-                    if n3.dot(d).abs() < 1.0 - 1e-3 && n3.dot(outward) > 1e-6 {
-                        cutter = clip_half_space(&cutter, v, n3, margin, diag)?;
-                    }
+            for ((v, t), sign) in [(v0, -1.0), (v1, 1.0)] {
+                if let Some(n3) = closing(v, t * sign) {
+                    // an edge that comes back through the face's plane farther on (a long arc):
+                    // only what lies past the plane at this end goes
+                    let past = |p: Vec3| (p - v).dot(n3) > 0.5 * margin;
+                    let own = 6.0 * size;
+                    let back = |p: Vec3| past(p) && (p - v).length() > own;
+                    cutter = if st.iter().any(|(p, _)| back(*p)) {
+                        clip_near(&cutter, v, n3, margin, own)?
+                    } else {
+                        clip_half_space(&cutter, v, n3, margin, diag)?
+                    };
                 }
             }
         }
@@ -639,7 +752,7 @@ fn room(p: Vec3, rims: &[Arc<Edge>]) -> f64 {
 /// volume to 'fillets' of 1 on its rims. A round running off its face only here and there (the
 /// rim of a hole in a hexagonal plate, past the flats) is left to the cutter. Stations where
 /// the ball cannot be placed do not count.
-pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64) -> bool {
+pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64, chamfer: bool) -> bool {
     let edges = part.edges();
     let Some(edge) = edges.get(edge_index) else {
         return true;
@@ -657,8 +770,17 @@ pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64) -> bool {
     let mut outlines: HashMap<usize, Option<Vec<Vec<[f64; 2]>>>> = HashMap::new();
     let (mut placed, mut off) = (0, [0, 0]);
     for &(e, t) in &st[1..st.len() - 1] {
-        let Ok((o, _)) = outline_at(part, [*f1, *f2], e, t, [*fw1, *fw2], size, 0.0, &mut hints)
-        else {
+        let Ok((o, _)) = section_at(
+            part,
+            [*f1, *f2],
+            e,
+            t,
+            [*fw1, *fw2],
+            size,
+            chamfer,
+            0.0,
+            &mut hints,
+        ) else {
             continue;
         };
         placed += 1;

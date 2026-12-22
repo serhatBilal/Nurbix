@@ -1215,17 +1215,21 @@ fn edge_cutter_opts(
         }
         return match circular_cutter(part, edge, frame, *radius, size, chamfer) {
             // a partial arc: roll the ball along it instead
-            Err(FilletError::NotStraight) if !chamfer => {
-                free::free_cutter(part, edge, size, leg_factor)
+            Err(FilletError::NotStraight) => {
+                free::free_cutter(part, edge, size, chamfer, leg_factor)
+            }
+            // a chamfer of a rim beside a cone or a sphere
+            Err(FilletError::NotBetweenPlanes) if chamfer => {
+                free::free_cutter(part, edge, size, chamfer, leg_factor)
             }
             other => other,
         };
     }
     if !matches!(edge.curve, Curve::Line { .. }) {
-        if size_end.is_some() || chamfer {
+        if size_end.is_some() {
             return Err(FilletError::NotStraight);
         }
-        return free::free_cutter(part, edge, size, leg_factor);
+        return free::free_cutter(part, edge, size, chamfer, leg_factor);
     }
     let uses = faces_of(part, edge);
     let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
@@ -1246,11 +1250,14 @@ fn edge_cutter_opts(
     ) else {
         // a face the planar/parallel-cylinder machinery cannot describe: roll the ball on the
         // true surfaces
-        if size_end.is_some() || chamfer {
+        if size_end.is_some() {
             return Err(FilletError::NotBetweenPlanes);
         }
-        return free::free_cutter(part, edge, size, leg_factor);
+        return free::free_cutter(part, edge, size, chamfer, leg_factor);
     };
+    if chamfer && size_end.is_none() && (c1.is_some() || c2.is_some()) {
+        return free::free_cutter(part, edge, size, chamfer, leg_factor);
+    }
     let (e1, e2) = (if *fw1 { d } else { -d }, if *fw2 { d } else { -d });
     let convex = n1.cross(n2).dot(e1) > 0.0;
     // directions into each face, away from the edge
@@ -1609,6 +1616,17 @@ fn third_face_normal(part: &Part, v: Vec3, skip: [usize; 2]) -> Option<Vec3> {
         found = Some(n);
     }
     found
+}
+
+/// Take off what of `solid` has `n·(p - v) > offset` within `reach` of `v`.
+fn clip_near(solid: &Part, v: Vec3, n: Vec3, offset: f64, reach: f64) -> Result<Part, FilletError> {
+    use crate::primitives::box_part;
+    use crate::xform::Xform;
+    let frame = Frame::new(v + n * offset, n, Vec3::new(0.0, 0.0, 1.0));
+    let block = box_part(2.0 * reach, 2.0 * reach, reach)
+        .transformed(&Xform::translation(Vec3::new(-reach, -reach, 0.0)))
+        .transformed(&Xform::from_frames(&Frame::world(), &frame));
+    boolean(solid, &block, BoolOp::Subtract).map_err(FilletError::Boolean)
 }
 
 /// Keep the part of `solid` with `n·(p - v) <= offset` (a large box on that side).
@@ -2393,8 +2411,8 @@ fn fillet_with_retries(
             }
         }
     }
-    // a ball too big for the faces: the cutter would carve past them
-    if size_end.is_none() && !chamfer && !free::ball_fits(part, edge_index, size) {
+    // a ball (or a chamfer) too big for the faces: the cutter would carve past them
+    if size_end.is_none() && !free::ball_fits(part, edge_index, size, chamfer) {
         return Err(FilletError::BadSize);
     }
     let mut last = FilletError::Degenerate;
@@ -2633,7 +2651,7 @@ mod chained {
                     && e.end.y.abs() < 1e-9
             })
             .unwrap();
-        let c = free::free_cutter(&b, &edges[e], 1.0, 1.0).unwrap();
+        let c = free::free_cutter(&b, &edges[e], 1.0, false, 1.0).unwrap();
         let out = boolean(&b, &c.part, BoolOp::Subtract).unwrap();
         let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
         m.weld(1e-6);

@@ -56,12 +56,12 @@ fn dist(a: P2, b: P2) -> f64 {
 
 /// An offset segment as an unbounded carrier.
 #[derive(Clone, Copy)]
-enum Carrier {
+pub(crate) enum Carrier {
     Line { p: P2, d: P2 },
     Circle { c: P2, r: f64 },
 }
 
-fn carrier(seg: &Seg2, dist: f64) -> Option<Carrier> {
+pub(crate) fn carrier(seg: &Seg2, dist: f64) -> Option<Carrier> {
     match *seg {
         Seg2::Line { a, b } => {
             let d = sub(b, a);
@@ -83,7 +83,7 @@ fn carrier(seg: &Seg2, dist: f64) -> Option<Carrier> {
     }
 }
 
-fn intersect(a: Carrier, b: Carrier, near: P2) -> Option<P2> {
+pub(crate) fn intersect(a: Carrier, b: Carrier, near: P2) -> Option<P2> {
     let pick = |pts: &[P2]| {
         pts.iter()
             .copied()
@@ -1934,6 +1934,20 @@ pub fn shell_body(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
     Ok(out)
 }
 
+/// Closed as it is shown, and with no two parts of its surface touching (corners a millionth of
+/// its size apart are one to whatever reads it).
+pub(crate) fn is_sound(part: &Part) -> bool {
+    let params = crate::tess::TessParams::for_part(part);
+    let (mesh, report) = crate::tess::tessellate_part(part, &params);
+    let size = mesh.bounds().map_or(1.0, |(a, b)| (b - a).length());
+    report.failed_faces == 0
+        && [1e-7, 1e-6].iter().all(|w| {
+            let mut m = mesh.clone();
+            m.weld(w * size);
+            m.is_watertight()
+        })
+}
+
 fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, ShellError> {
     match shell_convex(part, thickness, open) {
         Err(ShellError::NotConvexPlanar) => {}
@@ -1950,25 +1964,54 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
                     | Surface::Torus { .. }
             )
         });
-    // the wall from its definition, exact with rounded inner corners, when the faces' own
-    // offsets cannot be joined (before erosion, whose rounded parts are triangles)
-    let round = || -> Option<Part> {
-        let ok = part.faces.len() <= 80
-            && part
-                .faces
-                .iter()
-                .all(|f| matches!(f.surface, Surface::Plane(_) | Surface::Cylinder { .. }));
-        ok.then(|| crate::round_shell::shell_round(part, thickness, open).ok())
-            .flatten()
+    // the wall face by face, exact with sharp inner corners, or from its definition, exact
+    // with rounded ones, when the faces' own offsets cannot be joined (before erosion, whose
+    // rounded parts are triangles)
+    let trace = std::env::var_os("NURBIX_SHELL_TRACE").is_some();
+    let exact = || -> Option<Part> {
+        let of = |f: fn(&Surface) -> bool| {
+            part.faces.len() <= 80 && part.faces.iter().all(|x| f(&x.surface))
+        };
+        let taken = |made: Result<Part, crate::round_shell::RoundShellError>, what: &str| {
+            if let (Err(e), true) = (&made, trace) {
+                eprintln!("{what}: {e:?}");
+            }
+            made.ok().filter(is_sound)
+        };
+        let sharp = of(|s| {
+            matches!(
+                s,
+                Surface::Plane(_)
+                    | Surface::Cylinder { .. }
+                    | Surface::Cone { .. }
+                    | Surface::Sphere { .. }
+            )
+        });
+        let round = of(|s| matches!(s, Surface::Plane(_) | Surface::Cylinder { .. }));
+        let made = sharp.then(|| crate::sharp_shell::shell_sharp(part, thickness, open));
+        made.and_then(|m| taken(m, "shell_sharp")).or_else(|| {
+            let made = round.then(|| crate::round_shell::shell_round(part, thickness, open));
+            made.and_then(|m| taken(m, "shell_round"))
+        })
+    };
+    // (a shell of a closed solid is closed, whichever way it is made)
+    let closed = is_sound(part);
+    let whole = |p: Part| match !closed || is_sound(&p) {
+        true => Ok(p),
+        false => Err(ShellError::Boolean(BoolError::NotClosed("result"))),
+    };
+    let planar = || shell_planar(part, thickness, open).and_then(whole);
+    let eroded = || {
+        let made = crate::erode::shell_erode(part, thickness, open)?;
+        whole(made)
     };
     if simple {
-        shell_planar(part, thickness, open).or_else(|e| match round() {
+        planar().or_else(|e| match exact() {
             Some(p) => Ok(p),
-            None => crate::erode::shell_erode(part, thickness, open).map_err(|_| e),
+            None => eroded().map_err(|_| e),
         })
     } else {
-        crate::erode::shell_erode(part, thickness, open)
-            .or_else(|e| shell_planar(part, thickness, open).map_err(|_| e))
+        eroded().or_else(|e| planar().map_err(|_| e))
     }
 }
 

@@ -8,7 +8,9 @@
 //! it in a curve found point by point round the axis. (A rim that goes all the way round is
 //! edited by the parent module, with the section worked out here.)
 
-use super::direct_free::{end_kind, splice, trimmed, Band, End};
+use super::direct_free::{
+    end_kind, far_end, goes_round, splice, taken_on, trimmed, Band, End, Reach,
+};
 use super::{circular_section, diag_of, faces_of, fillet_feet, CircularSection, Curve2};
 use crate::geom::{Curve, Frame, Surface};
 use crate::ssi;
@@ -272,17 +274,74 @@ pub(super) fn rim_arc(
         let q = at(section.feet[k], t);
         ((q - p).length() < tol).then_some((q, t))
     };
+    // where the face goes on round the corner: where the circle meets the third face taken on
+    let round_corner = |k: usize, third: usize, t_end: f64, way: f64| -> Option<(Vec3, f64)> {
+        let surface = &part.faces[third].surface;
+        let mut hint = None;
+        let mut gap = |t: f64| {
+            let p = at(section.feet[k], t);
+            let (u, v) = surface.inverse(p, hint);
+            hint = Some((u, v));
+            (p - surface.point(u, v)).dot(surface.normal(u, v))
+        };
+        let (mut t0, mut t1) = (t_end, t_end + 1e-4 * way);
+        let (mut g0, mut g1) = (gap(t0), gap(t1));
+        for _ in 0..60 {
+            if g1.abs() < 1e-4 * tol {
+                return Some((at(section.feet[k], t1), t1));
+            }
+            if (g1 - g0).abs() < 1e-300 {
+                break;
+            }
+            let step = -g1 * (t1 - t0) / (g1 - g0);
+            (t0, g0) = (t1, g1);
+            t1 += step.clamp(-0.2, 0.2);
+            if (t1 - t_end).abs() * radius > 5.0 * size {
+                break;
+            }
+            g1 = gap(t1);
+        }
+        None
+    };
+    // into each face from the edge, across it
+    let into = |k: usize, t: f64| {
+        let (s, c) = t.sin_cos();
+        let f = section.feet[k];
+        (cf.x * c + cf.y * s) * f[0] + axis * f[1]
+    };
     let mut spots = [[(Vec3::ZERO, 0.0); 2]; 2];
+    let mut reach_at = [[Reach::On(0), Reach::On(0)], [Reach::On(0), Reach::On(0)]];
     for (j, (end, v, t)) in [(&ends[0], edge.start, ta), (&ends[1], edge.end, tb)]
         .into_iter()
         .enumerate()
     {
         for k in 0..2 {
             spots[j][k] = match end {
-                End::Corner(_, sides) => need!(
-                    corner(k, &sides[k], v, t),
-                    "a contact circle misses a side edge"
-                ),
+                End::Corner(third, sides) if goes_round(&sides[k][0], v, into(k, t)) => {
+                    let outward = if j == 0 { ta - tb } else { tb - ta };
+                    let (p, s) = need!(
+                        round_corner(k, *third, t, outward.signum()),
+                        "a contact circle misses the third face taken on"
+                    );
+                    reach_at[j][k] = need!(
+                        taken_on(part, [faces[k], *third], &sides[k][0], v, p, tol),
+                        "no edge past the corner"
+                    );
+                    (p, s)
+                }
+                End::Corner(_, sides) => {
+                    let mut near = v;
+                    let mut found = None;
+                    for (m, e) in sides[k].iter().enumerate() {
+                        if let Some(x) = corner(k, e, near, t) {
+                            reach_at[j][k] = Reach::On(m);
+                            found = Some(x);
+                            break;
+                        }
+                        near = far_end(e, near);
+                    }
+                    need!(found, "a contact circle misses a side edge")
+                }
                 End::Smooth => (at(section.feet[k], t), t),
             };
         }
@@ -304,14 +363,28 @@ pub(super) fn rim_arc(
             }
             // (of a side edge, what is left of it past the contact circle)
             let mut rest = ce.edge.clone();
+            let mut gone = false;
             for j in 0..2 {
                 if let End::Corner(_, sides) = &ends[j] {
-                    if Arc::ptr_eq(&sides[k], &ce.edge) {
-                        let v = [edge.start, edge.end][j];
-                        let q = spots[j][k].0;
-                        rest = need!(trimmed(&rest, v, q, tol), "a side edge not cut");
+                    let Reach::On(m) = reach_at[j][k] else {
+                        continue;
+                    };
+                    let mut v = [edge.start, edge.end][j];
+                    for (i, e) in sides[k][..=m].iter().enumerate() {
+                        if Arc::ptr_eq(e, &ce.edge) {
+                            if i < m {
+                                gone = true;
+                            } else {
+                                let q = spots[j][k].0;
+                                rest = need!(trimmed(&rest, v, q, tol), "a side edge not cut");
+                            }
+                        }
+                        v = far_end(e, v);
                     }
                 }
+            }
+            if gone {
+                continue;
             }
             for (p, _) in super::dense_points(&rest, radius * 1e-3, step) {
                 let (off, t) = (beyond(k, p), angle(p, mid));
@@ -428,6 +501,7 @@ pub(super) fn rim_arc(
             along: [tangent(ta), tangent(tb)],
             contacts: [&contacts[0], &contacts[1]],
             across: [&a0, &a1],
+            reach: reach_at,
             surface: &surface,
             out: (at(m, mid), radial * n[0] + axis * n[1]),
             convex: section.sec.convex,

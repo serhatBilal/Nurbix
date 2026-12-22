@@ -717,6 +717,51 @@ impl Work<'_> {
         })
     }
 
+    /// A curve that closes but for a gap where it touches an edge of one of the faces from
+    /// within (a round hole's rim against a boss's, tangent inside it): within the tolerance
+    /// of the edge its points were not told to be on the face. They are.
+    fn closed_at_a_touch(&self, mut c: ssi::SsiCurve, fa: &Face, fb: &Face) -> ssi::SsiCurve {
+        let n = c.points.len();
+        if c.closed || c.singular || n < 8 {
+            return c;
+        }
+        let (p, q) = (c.points[n - 1], c.points[0]);
+        let length: f64 = c.points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let gap = q - p;
+        if gap.length() > 0.05 * length || gap.length() < self.tol {
+            return c;
+        }
+        // (running on straight across the gap)
+        let (before, after) = (p - c.points[n - 2], c.points[1] - q);
+        if unit(before).dot(unit(gap)) < 0.95 || unit(after).dot(unit(gap)) < 0.95 {
+            return c;
+        }
+        let Some(m) = ssi::onto_both((p + q) * 0.5, &fa.surface, &fb.surface, self.tol) else {
+            return c;
+        };
+        let touches = |e: &Arc<Edge>| {
+            let t = param_on(e, m);
+            !e.is_degenerate()
+                && [p, m, q]
+                    .iter()
+                    .all(|x| (e.curve.point(param_on(e, *x)) - *x).length() < 20.0 * self.tol)
+                && unit(e.curve.tangent(t)).cross(unit(gap)).length() < 0.05
+        };
+        let mut edges = fa.loops.iter().chain(&fb.loops).flat_map(|l| &l.coedges);
+        if !edges.any(|ce| touches(&ce.edge)) {
+            return c;
+        }
+        for x in [m, q] {
+            let a = fa.surface.inverse(x, c.uv_a.last().copied());
+            let b = fb.surface.inverse(x, c.uv_b.last().copied());
+            c.points.push(x);
+            c.uv_a.push(a);
+            c.uv_b.push(b);
+        }
+        c.closed = true;
+        c
+    }
+
     /// Every vertex put on every edge that passes through it: a cut that ends where edges of
     /// both solids meet (tangent to each other, say) has its vertex on one of them only.
     fn complete_splits(&mut self) -> Result<(), Exact> {
@@ -788,6 +833,10 @@ impl Work<'_> {
                         .all(|p| (e.curve.point(param_on(e, *p)) - *p).length() < 20.0 * self.tol)
                 })
             })
+            .collect();
+        let curves: Vec<ssi::SsiCurve> = curves
+            .into_iter()
+            .map(|c| self.closed_at_a_touch(c, fa, fb))
             .collect();
         if curves.is_empty() {
             return Ok(());

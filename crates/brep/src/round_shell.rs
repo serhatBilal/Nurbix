@@ -20,7 +20,7 @@ use crate::boolean::{boolean, BoolError};
 use crate::geom::{Curve, Frame, Surface};
 use crate::primitives::{cylinder_part_in, sphere_part, torus_part};
 use crate::profile::{extrude, Profile};
-use crate::topo::{Edge, Part};
+use crate::topo::{Edge, Face, Part};
 use crate::xform::Xform;
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
@@ -38,15 +38,46 @@ pub enum RoundShellError {
     TooThick,
 }
 
-fn unit(v: Vec3) -> Vec3 {
+pub(crate) fn unit(v: Vec3) -> Vec3 {
     v * (1.0 / v.length().max(1e-300))
 }
 
 /// The face's outward normal at `p`.
-fn outward(part: &Part, face: usize, p: Vec3) -> Vec3 {
+pub(crate) fn outward(part: &Part, face: usize, p: Vec3) -> Vec3 {
     let f = &part.faces[face];
     let (u, v) = f.surface.inverse(p, None);
     f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 }
+}
+
+/// The edges `f` uses twice: its seams.
+pub(crate) fn seams(f: &Face) -> Vec<*const Edge> {
+    let all: Vec<*const Edge> = f
+        .loops
+        .iter()
+        .flat_map(|l| &l.coedges)
+        .map(|c| Arc::as_ptr(&c.edge))
+        .collect();
+    let count = |e: &*const Edge| all.iter().filter(|x| *x == e).count();
+    all.iter().filter(|e| count(e) > 1).copied().collect()
+}
+
+/// Arcs about one axis (height along it, angle covered) gathered into whole circles, lowest
+/// first; `None` where one is not whole.
+pub(crate) fn whole_rims(arcs: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
+    let mut rims: Vec<(f64, f64)> = Vec::new();
+    for &(h, a) in arcs {
+        match rims
+            .iter_mut()
+            .find(|(x, _)| (*x - h).abs() < 1e-9 * (1.0 + h.abs()))
+        {
+            Some(r) => r.1 += a,
+            None => rims.push((h, a)),
+        }
+    }
+    rims.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rims.iter()
+        .all(|r| (r.1 - std::f64::consts::TAU).abs() < 1e-6)
+        .then_some(rims)
 }
 
 /// A whole cylinder face's axis frame (origin on its lower rim's plane), radius and length.
@@ -56,21 +87,24 @@ fn whole_cylinder(part: &Part, face: usize) -> Option<(Frame, f64, f64)> {
         return None;
     };
     let z = unit(frame.z);
-    let mut along: Vec<f64> = Vec::new();
+    let mut along: Vec<(f64, f64)> = Vec::new();
+    let twice = seams(f);
     for ce in f.loops.iter().flat_map(|l| &l.coedges) {
         let e = &ce.edge;
         match &e.curve {
             Curve::Circle { frame: c, .. } if unit(c.z).cross(z).length() < 1e-9 => {
-                along.push((c.o - frame.o).dot(z));
+                let (a, b) = e.range();
+                along.push(((c.o - frame.o).dot(z), (b - a).abs()));
             }
             // a seam along the side
-            Curve::Line { dir, .. } if unit(*dir).cross(z).length() < 1e-9 => {}
+            Curve::Line { .. } if twice.contains(&Arc::as_ptr(e)) => {}
             _ => return None,
         }
     }
-    let (lo, hi) = along
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    let rims = whole_rims(&along)?;
+    let &[(lo, _), (hi, _)] = rims.as_slice() else {
+        return None;
+    };
     (hi > lo).then(|| (Frame::new(frame.o + z * lo, z, frame.x), *radius, hi - lo))
 }
 
@@ -125,6 +159,13 @@ fn prism(part: &Part, face: usize, t: f64) -> Result<Part, RoundShellError> {
 /// The tube of radius `t` round edge `e`.
 fn tube(e: &Edge, t: f64) -> Result<Part, RoundShellError> {
     match &e.curve {
+        Curve::Circle { .. }
+            if (e.range().1 - e.range().0).abs() < std::f64::consts::TAU - 1e-9 =>
+        {
+            Err(RoundShellError::Unsupported(
+                "a concave edge that is an arc",
+            ))
+        }
         Curve::Line { .. } => {
             let d = e.end - e.start;
             let l = d.length();

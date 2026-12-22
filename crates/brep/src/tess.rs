@@ -377,7 +377,6 @@ fn heal_t_junctions(results: &mut [FaceMesh], tol: f64) {
             .count()
     };
     let mut healed: Vec<Option<TriMesh>> = meshes.iter().map(|m| m.cloned()).collect();
-    let mut any = false;
     for (f, m) in meshes.iter().enumerate() {
         let Some(m) = m else { continue };
         let mut out = (*m).clone();
@@ -506,10 +505,25 @@ fn heal_t_junctions(results: &mut [FaceMesh], tol: f64) {
             out.normals.clear();
         }
         healed[f] = Some(out);
-        any = true;
     }
-    let _ = any;
     if open_count(&healed) < open_count(&original) {
+        // (faces that close but for rounding have nothing to split: where sides a tolerance
+        // apart were taken for one, as at a sliver of a face, the mending itself opens them.
+        // Their points are made one at the most)
+        let closed = |meshes: &[Option<TriMesh>]| {
+            let mut all = TriMesh::default();
+            for m in meshes.iter().flatten() {
+                all.append(m);
+            }
+            all.weld(1e-2 * tol);
+            all.is_watertight()
+        };
+        if !closed(&healed) && closed(&original) {
+            if !closed(&snapped) {
+                return;
+            }
+            healed = snapped;
+        }
         for (r, h) in results.iter_mut().zip(healed) {
             if let (Ok(m), Some(h)) = (r.0.as_mut(), h) {
                 *m = h;
