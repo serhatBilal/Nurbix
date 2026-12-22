@@ -283,6 +283,25 @@ pub fn round_places(g: &Geometry) -> Vec<(Vec<u32>, &'static str)> {
 }
 
 /// The places of every sketch in `g`, wherever it is.
+/// Takes the expressions off the dimensions of the sketches in `g`, which keep the values they
+/// have; whether there were any.
+pub fn free_sketches(g: &mut Geometry) -> bool {
+    let mut any = false;
+    for at in sketch_places(g) {
+        let Some(Geometry::Sketch { data, .. }) = node_at_mut(g, &at) else {
+            continue;
+        };
+        let n = data.sk.constraints().len();
+        let bound: Vec<usize> = (0..n).filter(|&i| data.sk.expr(i).is_some()).collect();
+        if !bound.is_empty() {
+            let sk = &mut Arc::make_mut(data).sk;
+            bound.into_iter().for_each(|i| sk.set_expr(i, None));
+            any = true;
+        }
+    }
+    any
+}
+
 fn sketch_places(g: &Geometry) -> Vec<Vec<u32>> {
     fn walk(g: &Geometry, prefix: &[u32], out: &mut Vec<Vec<u32>>) {
         let mut node = g;

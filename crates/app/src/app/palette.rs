@@ -57,6 +57,7 @@ pub(super) enum Cmd {
     Knit,
     Loft,
     Component,
+    InsertPart,
     EditInPlace,
     Mirror,
     MirrorX,
@@ -387,6 +388,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Component,
         "Assembly > Make a component",
         "bileşen parça alt montaj grup kopya örnek",
+    ),
+    (
+        Cmd::InsertPart,
+        "Assembly > Insert a part file…",
+        "parça dosyası ekle bağlı dosya bileşen nbx",
     ),
     (
         Cmd::EditInPlace,
@@ -915,6 +921,7 @@ impl NurbixApp {
             Cmd::Knit => self.open_knit(),
             Cmd::Loft => self.open_loft(),
             Cmd::Component => self.make_component(),
+            Cmd::InsertPart => self.insert_part_file(),
             Cmd::EditInPlace => self.toggle_open_component(),
             Cmd::Roughing => {
                 self.cam.open = true;

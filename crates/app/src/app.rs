@@ -114,6 +114,9 @@ struct SplitDialog {
     keep: usize,
 }
 
+/// A part's file, when it was last written and how long it is (none: it is not there).
+type PartStamp = (PathBuf, Option<(std::time::SystemTime, u64)>);
+
 #[derive(Clone, Copy)]
 struct PatternDialog {
     circular: bool,
@@ -308,6 +311,8 @@ pub struct NurbixApp {
     bodies: Model,
     /// The model as its components last came to rest.
     at_rest: crate::assembly::Rest,
+    /// The files of the parts as they were last looked at, and when that was.
+    part_files: (Vec<PartStamp>, Option<std::time::Instant>),
     cache: BuiltCache,
     selected: Option<u64>,
     /// The bodies selected beside that one, and the one they were picked with.
@@ -616,6 +621,7 @@ impl NurbixApp {
         let mut app = Self {
             bodies: Model::default(),
             at_rest: Default::default(),
+            part_files: Default::default(),
             cache: BuiltCache::default(),
             selected: None,
             also: Default::default(),
@@ -1369,6 +1375,7 @@ impl eframe::App for NurbixApp {
         }
         self.recover_ui(ctx);
         self.autosave_tick(ctx);
+        self.part_files_tick(ctx);
         self.handle_screenshot(ctx);
         self.bench_tick(ctx, started);
     }

@@ -93,6 +93,8 @@ Bodies in one project make an assembly. Mates place them:
 
 A part that is used more than once is a component: select its bodies and choose **Assembly ▸ Make a component**, then put in more with Ctrl+D or a pattern. A change to one changes all of them; double click a component in the tree to edit it in place.
 
+A part that several projects use can have a file of its own: **Properties ▸ Component ▸ Save as a part file…** writes it, **Assembly ▸ Insert a part file…** puts it into another project. When the file is saved again, the part changes in all of them.
+
 Mates may close a loop, as in a four-bar linkage: change the **Turn** of its crank in Properties, or run a motion study, and the other parts follow.
 
 **Assembly ▸ Interference check** shows where bodies overlap, **Assembly ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.

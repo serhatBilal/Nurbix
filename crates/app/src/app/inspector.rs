@@ -83,7 +83,12 @@ impl NurbixApp {
         track(&r, &mut look_changed);
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Color"));
-            let r = ui.color_edit_button_rgb(&mut b.color);
+            // (drawn on a copy: the button rounds what it shows)
+            let mut color = b.color;
+            let r = ui.color_edit_button_rgb(&mut color);
+            if r.changed() {
+                b.color = color;
+            }
             track(&r, &mut look_changed);
         });
 

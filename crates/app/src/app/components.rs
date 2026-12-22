@@ -16,11 +16,26 @@ impl NurbixApp {
         if self.at_rest.holds(&self.bodies, &self.settings.bindings) {
             return;
         }
+        let of_files = |a: &Assembly| -> Vec<(u64, String)> {
+            let tied = a.defs.iter().filter(|d| d.file.is_some());
+            tied.map(|d| (d.id, d.name.clone())).collect()
+        };
+        let before = of_files(&self.bodies.assembly);
         let changed = assembly::settle(
             &mut self.bodies,
             &mut self.settings.bindings,
             &mut self.next_id,
         );
+        if !before.is_empty() {
+            let a = &self.bodies.assembly;
+            let loose = |d: &&(u64, String)| a.def(d.0).is_some_and(|d| d.file.is_none());
+            if let Some((_, name)) = before.iter().find(loose) {
+                self.status = tf!(
+                    "{} was changed here: it does not follow its file any more",
+                    name
+                );
+            }
+        }
         self.at_rest = assembly::Rest::of(&self.bodies, &self.settings.bindings);
         self.upload_pending |= changed;
     }
@@ -265,6 +280,258 @@ impl NurbixApp {
         });
     }
 
+    /// Assembly ▸ Insert a part file…: a project put in as a component that follows its file.
+    pub(super) fn insert_part_file(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(tr("Nurbix project"), &["nbx"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.insert_part_from(&path);
+    }
+
+    /// The files the model is of: what a part's file must not be.
+    fn own_files(&self) -> Vec<std::path::PathBuf> {
+        let own = self.path.as_ref();
+        own.and_then(|p| std::fs::canonicalize(p).ok())
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn insert_part_from(&mut self, path: &std::path::Path) {
+        let read = match crate::partfile::read(path, &self.own_files()) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status = tf!("Import failed: {}", tr(&e));
+                return;
+            }
+        };
+        self.settle_components();
+        // a file that is here already is the same part
+        // (written since it was read, it is taken over first)
+        let same = |d: &&assembly::Def| d.file.as_ref().is_some_and(|f| f.path == read.link.path);
+        let known = self.bodies.assembly.defs.iter().find(same);
+        let fresh = known.is_some_and(|d| d.file.as_ref() == Some(&read.link));
+        let known = known.map(|d| d.id);
+        // beside what there is
+        refresh_cache(&self.bodies, &mut self.cache);
+        let there = world_bounds(&self.bodies, &self.cache, true);
+        self.change_components(|app| {
+            let def = known.filter(|_| fresh).unwrap_or_else(|| {
+                crate::partfile::put(
+                    &mut app.bodies,
+                    &mut app.settings.bindings,
+                    &mut app.next_id,
+                    &mut app.next_rev,
+                    read,
+                    known,
+                )
+            });
+            let made = assembly::insert(
+                &mut app.bodies,
+                &mut app.settings.bindings,
+                &mut app.next_id,
+                def,
+                Xform::IDENTITY,
+            );
+            let comp = match made {
+                Ok(comp) => comp,
+                Err(e) => {
+                    app.status = tr(e).into();
+                    return;
+                }
+            };
+            let ids = app.bodies_in(comp);
+            if let Some((_, hi)) = there {
+                refresh_cache(&app.bodies, &mut app.cache);
+                let its = app.bodies.iter().filter(|b| ids.contains(&b.id));
+                let its: Vec<Body> = its.cloned().collect();
+                if let Some((lo, h)) = world_bounds(&its, &app.cache, false) {
+                    let step = Vec3::new(hi.x - lo.x + 0.2 * (h.x - lo.x) + 0.5, 0.0, 0.0);
+                    let a = std::sync::Arc::make_mut(&mut app.bodies.assembly);
+                    if let Some(c) = a.comps.iter_mut().find(|c| c.id == comp) {
+                        c.at = Xform::translation(step);
+                    }
+                    app.settle_components();
+                }
+            }
+            app.pick_bodies(&ids);
+            app.status = tf!("Inserted {}", path.display());
+        });
+        self.part_files.0 = self.part_stamps();
+        self.fit_pending = there.is_none();
+    }
+
+    /// The part of component `comp` saved as a project of its own, which it follows from then on.
+    pub(super) fn save_part_file(&mut self, comp: u64) {
+        let Some(name) = self.bodies.assembly.def_of(comp).map(|d| d.name.clone()) else {
+            return;
+        };
+        let name: String = name
+            .chars()
+            .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
+            .collect();
+        let picked = rfd::FileDialog::new()
+            .add_filter(tr("Nurbix project"), &["nbx"])
+            .set_file_name(format!("{name}.nbx"))
+            .save_file();
+        if let Some(path) = picked {
+            self.save_part_to(comp, &path);
+        }
+    }
+
+    pub(super) fn save_part_to(&mut self, comp: u64, path: &std::path::Path) {
+        self.settle_components();
+        let Some(def) = self.bodies.assembly.comp(comp).map(|c| c.def) else {
+            return;
+        };
+        let made = crate::partfile::project_of(&self.bodies, def, &self.settings);
+        let Some((model, settings)) = made else {
+            return;
+        };
+        let text = crate::partfile::text_at(&model, &settings, path);
+        if let Err(e) = crate::autosave::write_whole(path, &text) {
+            self.status = tf!("Save failed: {}", e);
+            return;
+        }
+        let read = match crate::partfile::read(path, &self.own_files()) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status = tf!("Save failed: {}", tr(&e));
+                return;
+            }
+        };
+        self.change_components(|app| {
+            crate::partfile::tie(
+                &mut app.bodies,
+                &mut app.settings.bindings,
+                &mut app.next_id,
+                &mut app.next_rev,
+                def,
+                read,
+            );
+            app.pick_component(comp);
+        });
+        self.part_files.0 = self.part_stamps();
+        self.status = tf!("Saved {}", path.display());
+    }
+
+    /// Definition `def` stays as it is, whatever becomes of its file.
+    fn untie_part(&mut self, def: u64) {
+        self.change_components(|app| crate::partfile::untie(&mut app.bodies, def));
+        self.status = tr("It stays as it is now, whatever becomes of the file").into();
+    }
+
+    /// How the files of the parts stand now.
+    fn part_stamps(&self) -> Vec<super::PartStamp> {
+        let files = self
+            .bodies
+            .assembly
+            .defs
+            .iter()
+            .filter_map(|d| d.file.as_ref());
+        let mut out: Vec<super::PartStamp> = Vec::new();
+        for f in files {
+            if out.iter().all(|(p, _)| *p != f.path) {
+                let meta = std::fs::metadata(&f.path).ok();
+                let stamp = meta.and_then(|m| Some((m.modified().ok()?, m.len())));
+                out.push((f.path.clone(), stamp));
+            }
+        }
+        out
+    }
+
+    /// Every two seconds: a part whose file was written since is as the file has it.
+    pub(super) fn part_files_tick(&mut self, ctx: &egui::Context) {
+        let any = |a: &Assembly| a.defs.iter().any(|d| d.file.is_some());
+        if !any(&self.bodies.assembly) {
+            return;
+        }
+        let every = std::time::Duration::from_secs(2);
+        ctx.request_repaint_after(every);
+        let due = self.part_files.1.is_none_or(|t| t.elapsed() >= every);
+        // (not in the middle of something)
+        let still = !self.work.busy()
+            && self.sketch.is_none()
+            && self.motion.is_none()
+            && self.mate_motion.is_none()
+            && !ctx.input(|i| i.pointer.any_down());
+        if !due || !still {
+            return;
+        }
+        self.part_files.1 = Some(std::time::Instant::now());
+        let now = self.part_stamps();
+        // (a file taken away and not back yet is waited for)
+        let written = |(path, stamp): &super::PartStamp| {
+            stamp.is_some()
+                && self
+                    .part_files
+                    .0
+                    .iter()
+                    .any(|(p, s)| p == path && s != stamp)
+        };
+        let changed = now.iter().any(written);
+        if changed {
+            self.look_at_part_files(false);
+        } else {
+            self.part_files.0 = now;
+        }
+    }
+
+    /// Takes over the files of parts that have changed: `opened`, those of a project just
+    /// opened, which is no step to undo.
+    pub(super) fn look_at_part_files(&mut self, opened: bool) {
+        use crate::partfile::Note;
+        self.part_files.0 = self.part_stamps();
+        if self.part_files.0.is_empty() {
+            return;
+        }
+        self.settle_components();
+        let (before, params) = (self.bodies.clone(), self.param_state());
+        let around = self.own_files();
+        let notes = crate::partfile::refresh(
+            &mut self.bodies,
+            &mut self.settings.bindings,
+            &mut self.next_id,
+            &mut self.next_rev,
+            &around,
+        );
+        self.part_files.0 = self.part_stamps();
+        let taken: Vec<&str> = notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::Taken(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !taken.is_empty() {
+            if opened {
+                self.dirty = true;
+            } else {
+                self.push_undo_with(before, params);
+            }
+            self.upload_pending = true;
+            self.status = tf!("{} changed on disk: updated here", taken.join(", "));
+        }
+        for n in &notes {
+            match n {
+                Note::Missing(name, path) if opened => {
+                    self.status = tf!(
+                        "The file of {} is not there ({}): it stays as it was",
+                        name,
+                        path.display()
+                    );
+                }
+                Note::Failed(name, e) => {
+                    self.status = tf!("The file of {} cannot be read: {}", name, tr(e));
+                }
+                Note::Within(e) => self.status = tr(e).into(),
+                _ => {}
+            }
+        }
+    }
+
     /// In the inspector: what component the body is of, and what can be done with it.
     pub(super) fn component_section(&mut self, ui: &mut egui::Ui, id: u64) {
         let Some(p) = self
@@ -307,6 +574,57 @@ impl NurbixApp {
         });
         if count > 1 {
             ui.weak(tf!("A change of its shape changes all {}.", count));
+        }
+        let file = self.bodies.assembly.def(def).and_then(|d| d.file.clone());
+        ui.horizontal_wrapped(|ui| match file {
+            Some(link) => {
+                let name = link.path.file_name().map(|n| n.to_string_lossy());
+                ui.label(tf!("Follows {}", name.unwrap_or_default()))
+                    .on_hover_text(link.path.display().to_string());
+                let there = link.path.exists();
+                if ui
+                    .add_enabled(there, egui::Button::new(tr("Open its file")))
+                    .on_hover_text(tr("in another window; saved there, it changes here"))
+                    .clicked()
+                {
+                    self.open_in_window(&link.path);
+                }
+                if ui
+                    .button(tr("Unlink"))
+                    .on_hover_text(tr("keep it as it is now, whatever becomes of the file"))
+                    .clicked()
+                {
+                    self.untie_part(def);
+                }
+            }
+            None => {
+                if ui
+                    .button(tr("Save as a part file…"))
+                    .on_hover_text(tr(
+                        "a project of its own that this follows, and other assemblies can use",
+                    ))
+                    .clicked()
+                {
+                    self.save_part_file(shown);
+                }
+            }
+        });
+    }
+
+    /// Another Nurbix with the project at `path`.
+    fn open_in_window(&mut self, path: &std::path::Path) {
+        let started = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg("--open")
+                .arg(path)
+                .spawn()
+        });
+        match started {
+            // (waited for, or it stays among the processes when it ends)
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => self.status = tf!("Open failed: {}", e),
         }
     }
 

@@ -93,6 +93,8 @@ Bir projedeki gövdeler bir montaj oluşturur. Eşleşmeler onları yerleştirir
 
 Birden çok yerde kullanılan parça bir bileşendir: gövdelerini seçip **Montaj ▸ Bileşen yap**'ı seçin, sonra Ctrl+D ya da desenle çoğaltın. Birinde yapılan değişiklik hepsine yansır; bileşeni yerinde düzenlemek için ağaçta çift tıklayın.
 
+Birden çok projede kullanılan parçanın kendi dosyası olabilir: **Özellikler ▸ Bileşen ▸ Parça dosyası olarak kaydet…** onu yazar, **Montaj ▸ Parça dosyası ekle…** başka bir projeye koyar. Dosya yeniden kaydedildiğinde parça hepsinde değişir.
+
 Eşlemeler, dört çubuk mekanizmasında olduğu gibi kapalı bir döngü kurabilir: Özellikler'de krankın **Dönüş** değerini değiştirin ya da hareket etüdü çalıştırın, öteki parçalar onu izler.
 
 **Montaj ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Montaj ▸ Malzeme listesi** parçaları gösterir; hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.

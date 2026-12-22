@@ -132,6 +132,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     "Components",
                     vec![
                         (Run(Cmd::Component), Icon::Component, "Component"),
+                        (Run(Cmd::InsertPart), Icon::Import, "Part file"),
                         (Run(Cmd::EditInPlace), Icon::Pencil, "Edit in place"),
                     ],
                 ),

@@ -37,6 +37,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Edit in place**: a component opened where it is, the rest drawn back; what is moved, added or
   deleted in it is so in every other one. **Make independent** parts one from the others,
   **Take apart** gives its bodies back.
+- **Part files (Assembly ▸ Insert a part file…)**: a project put in as a component that follows
+  its file; saved again, it changes in every assembly it is in, and mates stay. **Save as a part
+  file…** gives a component a file of its own. The assembly keeps a copy and opens without it.
 - **Closed mechanisms**: mates that close a loop (a four-bar linkage, a crank with its rod and
   piston, a scissor lift) are solved together. Any hinge or slider of the loop can be driven,
   by hand, between limits or in a motion study, and the others follow; it stops where the loop
@@ -55,6 +58,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- The colour button in Properties no longer rounds the colour of a body that is only looked at.
 - A new reference could get the name of one still there after another was deleted.
 - A skin through two opposite edges of a face crossed over itself: the curves are now turned to
   run one way.

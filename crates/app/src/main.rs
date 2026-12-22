@@ -32,6 +32,7 @@ mod model;
 mod naming_measure;
 mod nav;
 mod params;
+mod partfile;
 mod pattern;
 mod place;
 mod plugins;

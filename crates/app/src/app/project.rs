@@ -4,7 +4,7 @@ use super::*;
 
 impl NurbixApp {
     pub(super) fn save_to(&mut self, path: PathBuf) {
-        let text = crate::doc::save_project(&self.bodies, &self.settings);
+        let text = crate::partfile::text_at(&self.bodies, &self.settings, &path);
         match crate::autosave::write_whole(&path, &text) {
             Ok(()) => {
                 self.status = tf!("Saved {}", path.display());
@@ -41,6 +41,7 @@ impl NurbixApp {
                     self.work_saved();
                     self.remember_file(path);
                     self.status = tf!("Opened {}", path.display());
+                    self.look_at_part_files(true);
                 }
             }
             Err(e) => self.status = tf!("Open failed: {}", e),
@@ -52,7 +53,10 @@ impl NurbixApp {
     pub(super) fn load_project_text(&mut self, text: &str, path: Option<&std::path::Path>) -> bool {
         let rev = self.next_rev + 1;
         match crate::doc::load_project(text, rev) {
-            Ok((bodies, settings)) => {
+            Ok((mut bodies, settings)) => {
+                if let Some(dir) = path.and_then(|p| p.parent()) {
+                    crate::partfile::resolve(&mut bodies, dir);
+                }
                 self.settings = settings;
                 self.param_values.clear();
                 self.next_id = bodies.last_id() + 1;
@@ -205,7 +209,7 @@ impl NurbixApp {
             self.status = tr("Save the project first").into();
             return;
         };
-        let text = crate::doc::save_project(&self.bodies, &self.settings);
+        let text = crate::partfile::text_at(&self.bodies, &self.settings, &path);
         self.save_to(path.clone());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -228,7 +232,10 @@ impl NurbixApp {
         let result =
             crate::revisions::text_of(&path, n).and_then(|t| crate::doc::load_project(&t, rev));
         match result {
-            Ok((bodies, settings)) => {
+            Ok((mut bodies, settings)) => {
+                if let Some(dir) = path.parent() {
+                    crate::partfile::resolve(&mut bodies, dir);
+                }
                 let before = self.bodies.clone();
                 self.settings = settings;
                 self.param_values.clear();
@@ -321,7 +328,7 @@ impl NurbixApp {
             self.open_revision(n);
         }
         if let (Some(n), Some(p)) = (compare, &path) {
-            let now = crate::doc::save_project(&self.bodies, &self.settings);
+            let now = crate::partfile::text_at(&self.bodies, &self.settings, p);
             self.revision_diff = match crate::revisions::text_of(p, n)
                 .and_then(|old| crate::revisions::compare(&old, &now))
             {

@@ -83,6 +83,10 @@ pub struct Def {
     pub pieces: Vec<Piece>,
     pub parts: Vec<Place>,
     pub joints: Vec<Joint>,
+    /// The file its content is of (see `crate::partfile`).
+    pub file: Option<crate::partfile::Link>,
+    /// It came with the file of that definition, where it had that number.
+    pub within: Option<(u64, u64)>,
 }
 
 impl Def {
@@ -296,7 +300,7 @@ impl Assembly {
 }
 
 /// Where everything is, by number.
-struct Index {
+pub(crate) struct Index {
     comp: HashMap<u64, usize>,
     def: HashMap<u64, usize>,
     /// The bodies and the components directly in a component.
@@ -304,11 +308,11 @@ struct Index {
     kids: HashMap<u64, Vec<usize>>,
     chain: HashSet<u64>,
     /// The components, each after the one it is in.
-    order: Vec<usize>,
+    pub(crate) order: Vec<usize>,
 }
 
 impl Index {
-    fn of(m: &Model) -> Index {
+    pub(crate) fn of(m: &Model) -> Index {
         let a = &m.assembly;
         let mut kids: HashMap<u64, Vec<usize>> = HashMap::new();
         let mut order = Vec::with_capacity(a.comps.len());
@@ -341,11 +345,11 @@ impl Index {
         }
     }
 
-    fn bodies(&self, comp: u64) -> &[usize] {
+    pub(crate) fn bodies(&self, comp: u64) -> &[usize] {
         self.bodies.get(&comp).map_or(&[], |v| v)
     }
 
-    fn kids(&self, comp: u64) -> &[usize] {
+    pub(crate) fn kids(&self, comp: u64) -> &[usize] {
         self.kids.get(&comp).map_or(&[], |v| v)
     }
 
@@ -369,9 +373,14 @@ fn taken_whole(b: &mut Body, f: &dyn Fn(u64) -> Taken) {
     if followed(&whole).is_empty() {
         return;
     }
-    let Some(geom) = taken(&whole, f) else {
-        return;
-    };
+    if let Some(geom) = taken(&whole, f) {
+        put_whole(b, geom);
+    }
+}
+
+/// The history of `b` in place of what it had, as far rolled back and with the same steps
+/// left out.
+pub(crate) fn put_whole(b: &mut Body, geom: Geometry) {
     let (left_out, back) = (b.tail.suppressed(), b.tail.len());
     b.geom = geom;
     b.tail = Default::default();
@@ -385,7 +394,7 @@ fn taken_whole(b: &mut Body, f: &dyn Fn(u64) -> Taken) {
 }
 
 /// Body `i` of component `comp` as a body of its definition.
-fn canonical(m: &Model, ix: &Index, i: usize, comp: &Comp) -> Body {
+pub(crate) fn canonical(m: &Model, ix: &Index, i: usize, comp: &Comp) -> Body {
     let mut b = m.list[i].clone();
     let at = placed(&b).then(&comp.at.inverse());
     place(&mut b, &at);
@@ -406,7 +415,7 @@ fn canonical(m: &Model, ix: &Index, i: usize, comp: &Comp) -> Body {
 
 /// The shape of definition body `piece` in the component at `at` whose bodies have the
 /// numbers `ids` (by place).
-fn expanded(piece: &Body, ids: &HashMap<u32, u64>, at: &Xform) -> Body {
+pub(crate) fn expanded(piece: &Body, ids: &HashMap<u32, u64>, at: &Xform) -> Body {
     let mut b = piece.clone();
     let back = at.inverse();
     taken_whole(&mut b, &|slot| match ids.get(&(slot as u32)) {
@@ -670,7 +679,7 @@ fn shapes(m: &mut Model, bindings: &mut Vec<Binding>) -> bool {
 }
 
 /// Component `comp` gets the bodies and components its definition has and it has not.
-fn realise(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, comp: u64) {
+pub(crate) fn realise(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, comp: u64) {
     let Some(c) = m.assembly.comp(comp).cloned() else {
         return;
     };
@@ -751,7 +760,7 @@ fn ways(m: &Model, ix: &Index, comp: u64) -> Vec<(Vec<u32>, usize)> {
 
 /// The mates of the bodies in component `comp` that are its own: between two bodies that no
 /// component in it has both of. Each with its body and its number there.
-fn joints(m: &Model, ix: &Index, comp: u64) -> Vec<(Joint, usize, usize)> {
+pub(crate) fn joints(m: &Model, ix: &Index, comp: u64) -> Vec<(Joint, usize, usize)> {
     let ways = ways(m, ix, comp);
     let by_id: HashMap<u64, &Vec<u32>> = ways.iter().map(|(w, i)| (m.list[*i].id, w)).collect();
     let mut out = Vec::new();
@@ -809,7 +818,7 @@ fn joints(m: &Model, ix: &Index, comp: u64) -> Vec<(Joint, usize, usize)> {
 }
 
 /// The mates of component `comp` as its definition has them.
-fn wire(m: &mut Model, comp: u64) {
+pub(crate) fn wire(m: &mut Model, comp: u64) {
     let Some(def) = m.assembly.def_of(comp) else {
         return;
     };
@@ -1037,6 +1046,7 @@ fn own_def(a: &mut Assembly, comp: u64, next_id: &mut u64) -> Option<u64> {
         let new = *next_id;
         *next_id += 1;
         def.id = new;
+        (def.file, def.within) = (None, None);
         let old = def.name.clone();
         let stem = old
             .rsplit_once(" (")
@@ -1269,6 +1279,7 @@ pub fn settle(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> 
         return false;
     }
     let mut was = HashMap::new();
+    let before = m.assembly.clone();
     let mut any = tidy(m);
     any |= motions(m, &mut was);
     any |= shapes(m, bindings);
@@ -1282,7 +1293,58 @@ pub fn settle(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> 
         any |= tidy(m);
     }
     tag(m);
+    if any {
+        release(m, &before);
+    }
     any
+}
+
+/// A definition of a file that is no longer as it was `before` is of that file no longer, nor
+/// is any that holds it by a file of its own.
+fn release(m: &mut Model, before: &Assembly) {
+    let tied = |d: &Def| d.file.is_some() || d.within.is_some();
+    if !before.defs.iter().any(tied) {
+        return;
+    }
+    let same_piece = |a: &Piece, b: &Piece| {
+        a.slot == b.slot
+            && same_shape(&a.body, &b.body)
+            && a.body.used == b.body.used
+            && near(&placed(&a.body), &placed(&b.body))
+            && a.bindings.len() == b.bindings.len()
+    };
+    let same = |a: &Def, b: &Def| {
+        a.pieces.len() == b.pieces.len()
+            && a.pieces
+                .iter()
+                .zip(&b.pieces)
+                .all(|(a, b)| same_piece(a, b))
+            && a.parts == b.parts
+            && a.joints == b.joints
+    };
+    let now = m.assembly.clone();
+    let mut changed: Vec<u64> = now
+        .defs
+        .iter()
+        .filter(|d| tied(d))
+        .filter(|d| before.def(d.id).is_some_and(|b| !same(b, d)))
+        .map(|d| d.id)
+        .collect();
+    let mut k = 0;
+    while k < changed.len() {
+        let id = changed[k];
+        k += 1;
+        let around = now.def(id).and_then(|d| d.within).map(|w| w.0);
+        if let Some(top) = around.filter(|t| !changed.contains(t)) {
+            changed.push(top);
+        }
+        crate::partfile::untie(m, id);
+        for d in &mut Arc::make_mut(&mut m.assembly).defs {
+            if d.id == id {
+                d.within = None;
+            }
+        }
+    }
 }
 
 /// The model as it last came to rest, to tell at a glance that nothing has changed since.
@@ -1530,6 +1592,7 @@ pub fn bring_in(
             pieces,
             parts,
             joints: Vec::new(),
+            ..Def::default()
         });
     }
     let names: Vec<String> = a.defs[start..].iter().map(|d| d.name.clone()).collect();
@@ -1723,20 +1786,20 @@ pub(crate) mod tests {
         }
     }
 
-    fn block(sx: f64, sy: f64, sz: f64) -> Geometry {
+    pub(crate) fn block(sx: f64, sy: f64, sz: f64) -> Geometry {
         Geometry::Box { sx, sy, sz }
     }
 
     /// A model without its window.
-    struct Shop {
-        m: Model,
-        bindings: Vec<Binding>,
-        next: u64,
-        rev: u64,
+    pub(crate) struct Shop {
+        pub(crate) m: Model,
+        pub(crate) bindings: Vec<Binding>,
+        pub(crate) next: u64,
+        pub(crate) rev: u64,
     }
 
     impl Shop {
-        fn new(bodies: Vec<Body>) -> Shop {
+        pub(crate) fn new(bodies: Vec<Body>) -> Shop {
             Shop {
                 m: bodies.into(),
                 bindings: Vec::new(),
@@ -1746,7 +1809,7 @@ pub(crate) mod tests {
         }
 
         /// One frame's upkeep, again and again until nothing changes: it must come to rest.
-        fn settle(&mut self) {
+        pub(crate) fn settle(&mut self) {
             for _ in 0..8 {
                 let mut any = solve_mates(&mut self.m);
                 any |= settle(&mut self.m, &mut self.bindings, &mut self.next);
@@ -1765,7 +1828,7 @@ pub(crate) mod tests {
         }
 
         /// Every component is as its definition has it.
-        fn check(&self) {
+        pub(crate) fn check(&self) {
             let a = &self.m.assembly;
             let ix = Index::of(&self.m);
             for c in &a.comps {
@@ -1796,7 +1859,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn make(&mut self, ids: &[u64], comps: &[u64], name: &str) -> u64 {
+        pub(crate) fn make(&mut self, ids: &[u64], comps: &[u64], name: &str) -> u64 {
             let c = make(
                 &mut self.m,
                 &mut self.bindings,
@@ -1809,30 +1872,30 @@ pub(crate) mod tests {
             c.unwrap()
         }
 
-        fn insert(&mut self, of: u64, at: Xform) -> u64 {
+        pub(crate) fn insert(&mut self, of: u64, at: Xform) -> u64 {
             let def = self.m.assembly.comp(of).unwrap().def;
             let c = insert(&mut self.m, &mut self.bindings, &mut self.next, def, at);
             self.settle();
             c.unwrap()
         }
 
-        fn open(&mut self, comp: Option<u64>) {
+        pub(crate) fn open(&mut self, comp: Option<u64>) {
             open(&mut self.m, &mut self.bindings, &mut self.next, comp);
             self.settle();
         }
 
-        fn body(&mut self, id: u64) -> &mut Body {
+        pub(crate) fn body(&mut self, id: u64) -> &mut Body {
             self.m.iter_mut().find(|b| b.id == id).unwrap()
         }
 
         /// The bodies of `comp` and of all in it, by where they stand in the list.
-        fn of(&self, comp: u64) -> Vec<u64> {
+        pub(crate) fn of(&self, comp: u64) -> Vec<u64> {
             let under = self.m.assembly.under(comp);
             let its = |b: &&Body| b.member.is_some_and(|p| under.contains(&p.comp));
             self.m.iter().filter(its).map(|b| b.id).collect()
         }
 
-        fn shape(&mut self, id: u64, geom: Geometry) {
+        pub(crate) fn shape(&mut self, id: u64, geom: Geometry) {
             self.rev += 1;
             let rev = self.rev;
             let b = self.body(id);
@@ -1840,7 +1903,7 @@ pub(crate) mod tests {
         }
 
         /// The middle of a body's box in the world and its volume.
-        fn solid(&self, id: u64) -> (Vec3, f64) {
+        pub(crate) fn solid(&self, id: u64) -> (Vec3, f64) {
             let b = self.m.iter().find(|b| b.id == id).unwrap();
             let op = Arc::new(Operand {
                 geom: b.geom.clone(),
@@ -1856,11 +1919,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn at(x: f64, y: f64, z: f64) -> Xform {
+    pub(crate) fn at(x: f64, y: f64, z: f64) -> Xform {
         Xform::translation(Vec3::new(x, y, z))
     }
 
-    fn turned(deg: f64, x: f64) -> Xform {
+    pub(crate) fn turned(deg: f64, x: f64) -> Xform {
         Xform {
             t: Vec3::new(x, 0.0, 0.0),
             ..Xform::rotation_about(Vec3::new(0.6, 0.0, 0.8), deg.to_radians())

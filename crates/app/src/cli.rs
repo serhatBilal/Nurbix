@@ -121,7 +121,11 @@ impl Loaded {
 fn load(path: &Path) -> Result<Loaded, String> {
     let (bodies, pmi, settings, facts) = if extension(path) == "nbx" {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (bodies, settings) = crate::doc::load_project(&text, 1)?;
+        let (mut bodies, mut settings) = crate::doc::load_project(&text, 1)?;
+        // the parts that are in files of their own, as these are now
+        for note in crate::partfile::follow(&mut bodies, &mut settings.bindings, path) {
+            eprintln!("{note}");
+        }
         (
             bodies,
             Pmi::default(),
@@ -283,7 +287,7 @@ fn convert(args: &[String]) -> Result<String, String> {
                 output.display()
             );
             (
-                crate::doc::save_project(&loaded.bodies, &loaded.settings).into_bytes(),
+                crate::partfile::text_at(&loaded.bodies, &loaded.settings, output).into_bytes(),
                 done,
             )
         }
@@ -516,6 +520,36 @@ mod tests {
                 _ => assert!(built.part.is_none(), "{ext}"),
             }
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_project_is_converted_with_its_part_files_as_they_are_now() {
+        let dir = scratch("parts");
+        let step = |x: f64| {
+            let path = dir.join("block.step");
+            let part = nurbix_brep::primitives::box_part(x, 20.0, 30.0);
+            std::fs::write(&path, nurbix_step::write_step(&[part], "block")).unwrap();
+            let nbx = dir.join("block.nbx");
+            convert(&args(&[path.to_str().unwrap(), nbx.to_str().unwrap()])).unwrap();
+            nbx
+        };
+        let part = crate::partfile::read(&step(10.0), &[]).unwrap();
+        let (mut m, mut bound, mut id, mut rev) = (Model::default(), Vec::new(), 1, 1);
+        let def = crate::partfile::put(&mut m, &mut bound, &mut id, &mut rev, part, None);
+        for x in [0.0, 100.0] {
+            let at = nurbix_brep::Xform::translation(nurbix_nurbs::Vec3::new(x, 0.0, 0.0));
+            crate::assembly::insert(&mut m, &mut bound, &mut id, def, at).unwrap();
+        }
+        let all = dir.join("all.nbx");
+        std::fs::write(
+            &all,
+            crate::partfile::text_at(&m, &Default::default(), &all),
+        )
+        .unwrap();
+        step(15.0);
+        let text = info(&args(&[all.to_str().unwrap()])).unwrap();
+        assert!(text.contains("115 × 20 × 30 mm"), "{text}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

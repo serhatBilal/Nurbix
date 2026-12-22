@@ -29,6 +29,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SmoothMesh => "the selected mesh smoothed (Taubin: bumps out, its size kept; open edges stay)",
         Cmd::Loft => "a solid through flat faces one after another (sketches made flat faces, faces of bodies), of any shapes; it follows them",
         Cmd::Component => "the picked bodies made one part: it moves as one, and every copy of it changes with it",
+        Cmd::InsertPart => "a project put in as a component: when its file changes, so does it",
         Cmd::EditInPlace => super::components::OPEN_HELP,
         Cmd::Knit => "surface bodies sewn where their edges meet: a solid when they close a volume",
         Cmd::OpenGcode => "Read a program back (any CAM system's): preview, report, time, stock",
@@ -328,7 +329,7 @@ impl NurbixApp {
                 );
             });
             ui.menu_button(tr("Assembly"), |ui| {
-                self.items(ui, &[Cmd::Component, Cmd::EditInPlace]);
+                self.items(ui, &[Cmd::Component, Cmd::InsertPart, Cmd::EditInPlace]);
                 ui.separator();
                 self.items(ui, &[Cmd::Mate, Cmd::ReleaseMate]);
                 ui.separator();

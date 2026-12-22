@@ -774,6 +774,12 @@ struct DefDto {
     parts: Vec<PlaceDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mates: Vec<JointDto>,
+    /// The file it is of, and a number for what was in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<(String, u64)>,
+    /// The definition whose file it came with, and its number there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    within: Option<(u64, u64)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2053,6 +2059,17 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
             bindings: d.pieces.iter().flat_map(bind).collect(),
             parts: d.parts.iter().map(place).collect(),
             mates: d.joints.iter().map(joint).collect(),
+            // (with the same separators everywhere)
+            file: d.file.as_ref().map(|l| {
+                let path = l.path.to_string_lossy();
+                let path = if l.path.is_relative() {
+                    path.replace('\\', "/")
+                } else {
+                    path.into_owned()
+                };
+                (path, l.mark)
+            }),
+            within: d.within,
         }
     };
     AssemblyDto {
@@ -2113,6 +2130,11 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
                     mate: mate_from(j.mate),
                 })
                 .collect(),
+            file: d.file.map(|(path, mark)| crate::partfile::Link {
+                path: path.into(),
+                mark,
+            }),
+            within: d.within,
         })
     };
     let defs: Result<Vec<Def>, String> = a.definitions.into_iter().map(def).collect();
