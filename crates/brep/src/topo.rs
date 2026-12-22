@@ -330,11 +330,31 @@ pub struct Part {
     /// The faces' names by where they come from (see [`crate::naming`]), parallel to `faces`;
     /// empty when the part has none.
     pub names: Vec<String>,
+    /// Curves in space, of a part that has no faces: a part has faces or wires, never both.
+    pub wires: Vec<Arc<Edge>>,
 }
 
 impl Part {
-    /// Unique edges (shared edges appear once).
+    /// Whether it is curves alone.
+    pub fn is_wire(&self) -> bool {
+        self.faces.is_empty() && !self.wires.is_empty()
+    }
+
+    /// Whether it is a surface with a border (an edge only one face uses).
+    pub fn is_sheet(&self) -> bool {
+        let mut uses: std::collections::HashMap<*const Edge, u32> = Default::default();
+        let loops = self.faces.iter().flat_map(|f| &f.loops);
+        for ce in loops.flat_map(|l| &l.coedges) {
+            *uses.entry(Arc::as_ptr(&ce.edge)).or_default() += 1;
+        }
+        uses.values().any(|&n| n == 1)
+    }
+
+    /// Unique edges (shared edges appear once); of a part without faces its curves.
     pub fn edges(&self) -> Vec<Arc<Edge>> {
+        if self.faces.is_empty() {
+            return self.wires.clone();
+        }
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for f in &self.faces {
@@ -350,6 +370,9 @@ impl Part {
     }
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        if self.is_wire() {
+            return crate::wire::bounds(&self.wires);
+        }
         let mut it = self.edges().into_iter().map(|e| e.extent());
         let first = it.next()?;
         Some(it.fold(first, |(lo, hi), (a, b)| {
@@ -469,6 +492,7 @@ impl Part {
                 colors
             },
             names: Vec::new(),
+            wires: self.wires.clone(),
         }
     }
 }

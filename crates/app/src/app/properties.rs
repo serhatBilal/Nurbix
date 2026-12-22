@@ -313,6 +313,21 @@ impl NurbixApp {
         else {
             return;
         };
+        if let Some(part) = built.part.as_ref().filter(|p| p.is_wire()) {
+            // (curves weigh nothing and hold nothing)
+            if crate::ui::section(ui, tr("Measurements")) {
+                crate::ui::rows(ui, "measures", |ui| {
+                    ui.label(tr("Curves"));
+                    ui.label(part.wires.len().to_string());
+                    ui.end_row();
+                    ui.label(tr("Total length"));
+                    let long = nurbix_brep::wire::length(&part.wires) * k;
+                    ui.add(egui::Label::new(units::length(long)).selectable(true));
+                    ui.end_row();
+                });
+            }
+            return;
+        }
         let mut density = before;
         if crate::ui::section(ui, tr("Material")) {
             crate::ui::rows(ui, "material", |ui| {

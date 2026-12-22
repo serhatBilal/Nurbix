@@ -151,6 +151,8 @@ pub enum SketchOp {
     },
     /// The closed loops as flat faces: a sketch as it is drawn, for a loft to go through.
     Flat,
+    /// What is drawn left as curves in space, open or closed.
+    Curves,
     /// A rib: the sketch's open chain, drawn from wall to wall of the body it stands on, fills
     /// the gap between them up to the body, `thickness` thick about the sketch plane (built
     /// with the body, see [`rib_part`]).
@@ -1086,6 +1088,10 @@ pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
                 faces,
                 ..Default::default()
             })
+        }
+        SketchOp::Curves => {
+            let edges = nurbix_brep::wire::sketch_curves(&data.sk, &data.plane.frame());
+            (!edges.is_empty()).then(|| nurbix_brep::wire::wire_part(edges, "curves"))
         }
         SketchOp::Flat => {
             let (profs, _) = profiles(&data.sk);

@@ -78,11 +78,7 @@ mod tests {
                     b.name,
                     built.error
                 );
-                assert!(
-                    !built.mesh.triangles.is_empty() || !b.visible,
-                    "{name}: {} empty",
-                    b.name
-                );
+                assert!(!built.is_empty() || !b.visible, "{name}: {} empty", b.name);
             }
         }
     }

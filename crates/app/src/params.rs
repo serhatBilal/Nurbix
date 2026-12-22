@@ -56,6 +56,9 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
             match (make, field) {
                 (M::Offset { d }, "Distance") => Some(d),
                 (M::Fill { bulge, .. }, "Bulge") => Some(bulge),
+                (M::Sheet { from, .. }, "From") => Some(from),
+                (M::Sheet { to, .. }, "To") => Some(to),
+                (M::Wires(crate::derived::Wires::Iso { at, .. }), "Share across") => Some(at),
                 (M::Blend { ends, .. }, "Tension 1") => Some(&mut ends[0].1),
                 (M::Blend { ends, .. }, "Tension 2") => Some(&mut ends[1].1),
                 (M::Loft { how, .. }, "Weight at the first") => how.square[0].as_mut(),

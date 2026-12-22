@@ -125,6 +125,11 @@ pub(super) enum Cmd {
     SurfExtend,
     SurfTrim,
     SurfIntersect,
+    CurvePoints,
+    CurveProject,
+    CurveCombine,
+    CurveIso,
+    SurfSheet,
     SurfFill,
     SurfSkin,
     SurfCoons,
@@ -547,8 +552,33 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::SurfIntersect,
-        "Create > Surface tools > Intersection curves with body…",
+        "Create > Curves in space > Intersection curves…",
         "kesişim eğrisi",
+    ),
+    (
+        Cmd::CurvePoints,
+        "Create > Curves in space > Spline through points…",
+        "3b uzay eğrisi nokta kılavuz",
+    ),
+    (
+        Cmd::CurveProject,
+        "Create > Curves in space > Project curves onto body…",
+        "izdüşüm eğri yüze yansıt",
+    ),
+    (
+        Cmd::CurveCombine,
+        "Create > Curves in space > Combine two views…",
+        "birleşik eğri iki görünüş",
+    ),
+    (
+        Cmd::CurveIso,
+        "Create > Curves in space > Curve on a face…",
+        "izoparametrik yüz eğrisi u v",
+    ),
+    (
+        Cmd::SurfSheet,
+        "Create > Surface from curves > Extrude curves…",
+        "eğriden yüzey uzat çekme",
     ),
     (
         Cmd::SurfFill,
@@ -698,6 +728,9 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::SurfExtend
             | Cmd::SurfTrim
             | Cmd::SurfIntersect
+            | Cmd::CurveProject
+            | Cmd::CurveCombine
+            | Cmd::CurveIso
             | Cmd::SurfFill
     )
 }
@@ -733,6 +766,7 @@ impl NurbixApp {
             | Cmd::SurfThicken
             | Cmd::SurfTrim
             | Cmd::SurfIntersect
+            | Cmd::CurveCombine
             | Cmd::Component
             | Cmd::SmoothMesh => self.selected.is_some(),
             Cmd::EditInPlace => {
@@ -741,9 +775,12 @@ impl NurbixApp {
             Cmd::Fillet | Cmd::Chamfer | Cmd::Thread | Cmd::SurfExtend => {
                 self.selected_edge.is_some()
             }
-            Cmd::MoveFace | Cmd::DraftFaces | Cmd::DeleteFace | Cmd::Boss | Cmd::Lip => {
-                self.selected_face.is_some()
-            }
+            Cmd::MoveFace
+            | Cmd::DraftFaces
+            | Cmd::DeleteFace
+            | Cmd::Boss
+            | Cmd::Lip
+            | Cmd::CurveIso => self.selected_face.is_some(),
             Cmd::ReleaseMate => self
                 .selected
                 .and_then(|id| self.bodies.iter().find(|b| b.id == id))
@@ -755,7 +792,8 @@ impl NurbixApp {
             Cmd::SurfSkin => self.curves.len() >= 2,
             Cmd::SurfCoons => self.curves.len() == 4,
             Cmd::SurfGordon => self.curves.len() >= 4,
-            Cmd::SurfFill | Cmd::ClearCurves => !self.curves.is_empty(),
+            Cmd::SurfFill | Cmd::SurfSheet | Cmd::ClearCurves => !self.curves.is_empty(),
+            Cmd::CurveProject => !self.curves.is_empty() && self.selected.is_some(),
             Cmd::SurfBlend | Cmd::SurfMatch => {
                 self.curves.len() == 2 && self.curves.iter().all(|c| c.source.is_some())
             }
@@ -1017,7 +1055,6 @@ impl NurbixApp {
             | Cmd::SurfThicken
             | Cmd::SurfExtend
             | Cmd::SurfTrim
-            | Cmd::SurfIntersect
             | Cmd::SurfFill
             | Cmd::SurfSkin
             | Cmd::SurfCoons
@@ -1025,6 +1062,12 @@ impl NurbixApp {
             | Cmd::SurfBlend
             | Cmd::SurfMatch
             | Cmd::ClearCurves => self.surface_cmd(c),
+            Cmd::SurfIntersect
+            | Cmd::CurvePoints
+            | Cmd::CurveProject
+            | Cmd::CurveCombine
+            | Cmd::CurveIso
+            | Cmd::SurfSheet => self.wire_cmd(c),
             Cmd::RepairMesh => self.repair_mesh(false),
             Cmd::SmoothMesh => self.repair_mesh(true),
             Cmd::Deviation => self.deviation.open = true,

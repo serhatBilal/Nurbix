@@ -2,12 +2,14 @@
 //! left flat, faces of bodies), as a body that follows them.
 
 use super::NurbixApp;
-use crate::derived::{Make, Source};
+use crate::derived::{placed_curve, Curve, Make, Source};
 use crate::i18n::{tf, tr};
 use crate::model::{is_open, refresh_cache, FaceRef, Geometry};
 use eframe::egui;
 use nurbix_brep::sections::LoftHow;
-use nurbix_brep::{Part, Surface, Xform};
+use nurbix_brep::{EdgeRef, Part, Surface, Xform};
+use nurbix_nurbs::NurbsCurve;
+use std::sync::Arc;
 
 /// A section: a flat face of a body, that body's source where it is in the loft already.
 #[derive(Clone)]
@@ -20,10 +22,30 @@ struct Pick {
     name: String,
 }
 
+/// A curve that leads the loft: an edge of a body (found in the loft's own coordinates), or a
+/// curve of its own in the world.
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)] // (a few of them, in a window)
+enum Led {
+    Edge {
+        body: Option<u64>,
+        kept: Option<Source>,
+        edge: EdgeRef,
+    },
+    Fixed(Arc<NurbsCurve>),
+}
+
+#[derive(Clone)]
+struct GuidePick {
+    of: Led,
+    name: String,
+}
+
 /// The Loft window: the sections in order, how it goes through them, and the loft changed.
 #[derive(Clone)]
 pub(super) struct LoftDialog {
     picks: Vec<Pick>,
+    guides: Vec<GuidePick>,
     how: LoftHow,
     edit: Option<u64>,
 }
@@ -42,6 +64,14 @@ fn is_flat(part: &Part, face: usize) -> bool {
 /// The rows a loft is set by: ruled, and square to its ends (with their weights, if `weights`).
 pub(super) fn how_rows(ui: &mut egui::Ui, how: &mut LoftHow, weights: bool) -> bool {
     let before = *how;
+    ui.checkbox(&mut how.ring, tr("Closed to a ring"))
+        .on_hover_text(tr(
+            "on from the last section to the first again: three sections or more, no ends",
+        ));
+    if how.ring {
+        (how.ruled, how.square) = (false, [None; 2]);
+        return before != *how;
+    }
     ui.checkbox(&mut how.ruled, tr("Straight between sections"))
         .on_hover_text(tr(
             "ruled from each section to the next, with an edge at every section; else it runs smoothly through them",
@@ -72,9 +102,15 @@ pub(super) fn how_rows(ui: &mut egui::Ui, how: &mut LoftHow, weights: bool) -> b
 }
 
 impl NurbixApp {
-    /// Face `face` of body `id` as a section.
-    fn loft_pick(&self, id: u64, face: usize) -> Option<Pick> {
-        let part = self.world_part(id)?;
+    /// From the world into the coordinates of the loft being changed (the world for a new one).
+    fn loft_space(&self, edit: Option<u64>) -> Xform {
+        edit.and_then(|id| self.bodies.iter().find(|b| b.id == id))
+            .map_or(Xform::IDENTITY, |b| b.world_xform().inverse())
+    }
+
+    /// Face `face` of body `id` as a section of a loft in the space `to` leads to.
+    fn loft_pick(&self, id: u64, face: usize, to: &Xform) -> Option<Pick> {
+        let part = self.world_part(id)?.transformed(to);
         let b = self.bodies.iter().find(|b| b.id == id)?;
         is_flat(&part, face).then_some(())?;
         Some(Pick {
@@ -90,7 +126,7 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         let mut picks: Vec<Pick> = Vec::new();
         if let Some((id, face)) = self.selected_face {
-            picks.extend(self.loft_pick(id, face));
+            picks.extend(self.loft_pick(id, face, &Xform::IDENTITY));
         }
         let sheets: Vec<u64> = self
             .bodies
@@ -104,14 +140,41 @@ impl NurbixApp {
             .collect();
         for id in sheets {
             if !picks.iter().any(|p| p.body == Some(id)) {
-                picks.extend(self.loft_pick(id, 0));
+                picks.extend(self.loft_pick(id, 0, &Xform::IDENTITY));
             }
         }
+        let guides = self.picked_guides(&Xform::IDENTITY);
         self.loft_dialog = Some(LoftDialog {
             picks,
+            guides,
             how: LoftHow::default(),
             edit: None,
         });
+    }
+
+    /// The curves picked, as guides of a loft in the space `to` leads to.
+    fn picked_guides(&mut self, to: &Xform) -> Vec<GuidePick> {
+        let picked = std::mem::take(&mut self.curves);
+        picked
+            .into_iter()
+            .map(|c| {
+                let edge = c.source.and_then(|(id, ei)| {
+                    let part = self.world_part(id)?.transformed(to);
+                    let b = self.bodies.iter().find(|b| b.id == id)?;
+                    let of = Led::Edge {
+                        body: Some(id),
+                        kept: None,
+                        edge: EdgeRef::of(&part, ei),
+                    };
+                    let name = b.name.clone();
+                    Some(GuidePick { of, name })
+                });
+                edge.unwrap_or_else(|| GuidePick {
+                    of: Led::Fixed(Arc::new(c.curve)),
+                    name: tr("curve").into(),
+                })
+            })
+            .collect()
     }
 
     /// Opens the window on the loft `id`, to change its sections.
@@ -121,7 +184,7 @@ impl NurbixApp {
         };
         let Geometry::Linked {
             from,
-            make: Make::Loft { faces, how },
+            make: Make::Loft { faces, how, guides },
         } = &b.geom
         else {
             return;
@@ -138,7 +201,29 @@ impl NurbixApp {
                 name: of.map_or(tr("(deleted body)").into(), |b| b.name.clone()),
             })
         };
+        let wx = b.world_xform();
+        let guide = |c: &Curve| match c {
+            Curve::Fixed(c) => Some(GuidePick {
+                of: Led::Fixed(Arc::new(placed_curve(c, &wx).ok()?)),
+                name: tr("curve").into(),
+            }),
+            Curve::Edge { from: k, edge } => {
+                let s = from.get(*k)?;
+                let of = s
+                    .body
+                    .and_then(|id| self.bodies.iter().find(|b| b.id == id));
+                Some(GuidePick {
+                    of: Led::Edge {
+                        body: of.map(|b| b.id),
+                        kept: of.is_none().then(|| s.clone()),
+                        edge: *edge,
+                    },
+                    name: of.map_or(tr("(deleted body)").into(), |b| b.name.clone()),
+                })
+            }
+        };
         self.loft_dialog = Some(LoftDialog {
+            guides: guides.iter().filter_map(guide).collect(),
             picks: faces.iter().filter_map(pick).collect(),
             how: *how,
             edit: Some(id),
@@ -155,11 +240,13 @@ impl NurbixApp {
         let (mut open, mut apply, mut cancel) = (true, false, false);
         let picked = self
             .selected_face
-            .and_then(|(id, face)| self.loft_pick(id, face))
+            .and_then(|(id, face)| self.loft_pick(id, face, &self.loft_space(d.edit)))
             .filter(|p| {
                 let same = |q: &Pick| q.body == p.body && q.face == p.face;
                 p.body != d.edit && !d.picks.iter().any(same)
             });
+        let curves = self.curves.len();
+        let mut take = false;
         crate::ui::task_window(tr("Loft through sections"))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -201,6 +288,31 @@ impl NurbixApp {
                     d.picks.extend(picked.clone());
                 }
                 ui.separator();
+                ui.label(tr("Guides (curves that meet every section):"));
+                let mut away = None;
+                for (i, g) in d.guides.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{}. {}", i + 1, g.name));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text(tr("Remove")).clicked() {
+                                away = Some(i);
+                            }
+                        });
+                    });
+                }
+                if let Some(i) = away {
+                    d.guides.remove(i);
+                }
+                let hint = tr("Shift+click edges or curves in edge mode (E) to pick them.");
+                take = ui
+                    .add_enabled(
+                        curves > 0,
+                        egui::Button::new(tf!("Add the {} picked curves", curves)),
+                    )
+                    .on_hover_text(hint)
+                    .on_disabled_hover_text(hint)
+                    .clicked();
+                ui.separator();
                 how_rows(ui, &mut d.how, true);
                 ui.weak(tr(
                     "A sketch is a section when it is made a flat face (in the sketch: Operation > Flat face).",
@@ -218,6 +330,10 @@ impl NurbixApp {
                     }
                 });
             });
+        if take {
+            let to = self.loft_space(d.edit);
+            d.guides.extend(self.picked_guides(&to));
+        }
         if apply {
             self.when_built(move |app| app.apply_loft(d));
         } else if open && !cancel {
@@ -228,54 +344,83 @@ impl NurbixApp {
     /// Makes the loft (or puts it in the place of the one changed); the window opens again
     /// where it cannot be made.
     pub(super) fn apply_loft(&mut self, d: LoftDialog) {
-        let to = d
-            .edit
-            .and_then(|id| self.bodies.iter().find(|b| b.id == id))
-            .map_or(Xform::IDENTITY, |b| b.world_xform().inverse());
+        let to = self.loft_space(d.edit);
         let mut from: Vec<Source> = Vec::new();
-        let mut faces: Vec<(usize, FaceRef)> = Vec::new();
-        for p in &d.picks {
-            let old = from.iter().position(|s| match (p.body, &p.kept) {
-                (Some(id), _) => s.body == Some(id),
-                (None, Some(k)) => s == k,
-                _ => false,
-            });
-            let k = match old {
-                Some(k) => k,
-                None => {
-                    let body = self.bodies.iter().find(|b| Some(b.id) == p.body);
-                    if let (Some(b), Some(id)) = (body, d.edit) {
-                        if crate::derived::depends(&self.bodies, b.id, id) {
-                            self.status = tf!(
-                                "{} is made from this body: this body cannot follow it",
-                                b.name
-                            );
-                            self.loft_dialog = Some(d);
-                            return;
-                        }
-                    }
-                    let source = body.map(|b| Source::new(b, to)).or(p.kept.clone());
-                    let Some(source) = source else {
-                        continue;
-                    };
-                    from.push(source);
-                    from.len() - 1
+        let faces: Result<Vec<(usize, FaceRef)>, String> = d
+            .picks
+            .iter()
+            .filter_map(|p| {
+                let k = self.loft_source(&mut from, p.body, &p.kept, d.edit, to);
+                k.map(|k| k.map(|k| (k, p.face))).transpose()
+            })
+            .collect();
+        let guides: Result<Vec<Curve>, String> = d
+            .guides
+            .iter()
+            .filter_map(|g| match &g.of {
+                Led::Fixed(c) => Some(placed_curve(c, &to).map(|c| Curve::Fixed(Arc::new(c)))),
+                Led::Edge { body, kept, edge } => {
+                    let k = self.loft_source(&mut from, *body, kept, d.edit, to);
+                    let curve = |from| Curve::Edge { from, edge: *edge };
+                    k.map(|k| k.map(curve)).transpose()
                 }
-            };
-            faces.push((k, p.face));
-        }
-        let make = Make::Loft { faces, how: d.how };
+            })
+            .collect();
+        let (faces, guides) = match (faces, guides) {
+            (Ok(f), Ok(g)) => (f, g),
+            (Err(e), _) | (_, Err(e)) => {
+                self.status = e;
+                self.loft_dialog = Some(d);
+                return;
+            }
+        };
+        let how = d.how;
+        let make = Make::Loft { faces, how, guides };
         let reads: Vec<u64> = from.iter().filter_map(|s| s.body).chain(d.edit).collect();
         self.run_task(tr(make.label()).into(), &reads, move || {
             let made = make.part(&from);
             Box::new(move |app| match made {
                 Ok(_) => app.loft_take(Geometry::Linked { from, make }, &d),
                 Err(e) => {
-                    app.status = tf!("Loft: {}", tr(&e));
+                    app.status = tf!("Loft: {}", crate::i18n::tr_said(&e));
                     app.loft_dialog = Some(d);
                 }
             })
         });
+    }
+
+    /// Which of the sources `from` body `body` is (or `kept`, where the body is gone), put to
+    /// them if it is not among them. None where it is nowhere any more.
+    fn loft_source(
+        &self,
+        from: &mut Vec<Source>,
+        body: Option<u64>,
+        kept: &Option<Source>,
+        edit: Option<u64>,
+        to: Xform,
+    ) -> Result<Option<usize>, String> {
+        let old = from.iter().position(|s| match (body, kept) {
+            (Some(id), _) => s.body == Some(id),
+            (None, Some(k)) => s == k,
+            _ => false,
+        });
+        if old.is_some() {
+            return Ok(old);
+        }
+        let body = self.bodies.iter().find(|b| Some(b.id) == body);
+        if let (Some(b), Some(id)) = (body, edit) {
+            if crate::derived::depends(&self.bodies, b.id, id) {
+                return Err(tf!(
+                    "{} is made from this body: this body cannot follow it",
+                    b.name
+                ));
+            }
+        }
+        let Some(source) = body.map(|b| Source::new(b, to)).or(kept.clone()) else {
+            return Ok(None);
+        };
+        from.push(source);
+        Ok(Some(from.len() - 1))
     }
 
     fn loft_take(&mut self, geom: Geometry, d: &LoftDialog) {
@@ -300,7 +445,7 @@ impl NurbixApp {
             }
         }
         self.selected = Some(id);
-        self.selected_face = None;
+        (self.selected_face, self.selected_edge) = (None, None);
         self.push_undo(before);
         self.upload_pending = true;
         self.status = tf!("Loft through {} sections", d.picks.len());

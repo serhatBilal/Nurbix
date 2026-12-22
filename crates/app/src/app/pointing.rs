@@ -274,14 +274,27 @@ impl NurbixApp {
         }
     }
 
+    /// The body shown at `p`, where the view ray `(eye, way)` goes: a curve near the pointer
+    /// before the face behind it.
+    pub(super) fn body_at(&self, rect: Rect, p: Pos2, (o, dir): (Vec3, Vec3)) -> Option<u64> {
+        let (w, h) = (rect.width() as f64, rect.height() as f64);
+        let project = |v: Vec3| self.camera.project(v, w, h);
+        let cursor = [(p.x - rect.left()) as f64, (p.y - rect.top()) as f64];
+        let shown = self.shown_bodies();
+        let hit = pick_hit(&shown, &self.cache, o, dir);
+        let ray = (o, dir, hit.map(|(_, p)| p));
+        crate::model::pick_wire(&shown, &self.cache, &project, cursor, 6.0, ray)
+            .or(hit.map(|(id, _)| id))
+    }
+
     fn point_at(&mut self, rect: Rect, p: Pos2) {
         let (o, dir) = self.view_ray(rect, p);
         let (w, h) = (rect.width() as f64, rect.height() as f64);
         let cam = self.camera.clone();
         let project = move |v: Vec3| cam.project(v, w, h);
         let cursor = [(p.x - rect.left()) as f64, (p.y - rect.top()) as f64];
+        let body = self.body_at(rect, p, (o, dir));
         let shown = self.shown_bodies();
-        let body = pick_hit(&shown, &self.cache, o, dir).map(|(id, _)| id);
         let face = pick_face(&shown, &self.cache, o, dir);
         let edge = pick_edge(&shown, &self.cache, &project, cursor, 6.0)
             // (an edge of a body behind the one pointed at is not meant)

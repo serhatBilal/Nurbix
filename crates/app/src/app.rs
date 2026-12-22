@@ -59,6 +59,7 @@ mod tree;
 mod viewcube;
 mod viewport;
 mod welcome;
+mod wires;
 mod work;
 use crate::files::PALETTE;
 use std::path::PathBuf;
@@ -504,6 +505,10 @@ pub struct NurbixApp {
     continuity_dialog: Option<surfaces::ContinuityDialog>,
     /// The window of a surface tool (offset, thicken, extend, trim).
     surface_tool: Option<surfaces::SurfaceTool>,
+    /// The window of a curve tool (Create ▸ Curves in space).
+    wire_tool: Option<wires::WireTool>,
+    /// The spline whose points are to be changed (asked for in Properties).
+    wire_wanted: Option<u64>,
     /// The window of Move face or Draft faces.
     face_tool: Option<faces::FaceTool>,
     fea: fea::FeaState,
@@ -751,6 +756,8 @@ impl NurbixApp {
             gview: gview::GcodeView::default(),
             continuity_dialog: None,
             surface_tool: None,
+            wire_tool: None,
+            wire_wanted: None,
             face_tool: None,
             fea: fea::FeaState::default(),
             round: None,
@@ -822,6 +829,11 @@ impl NurbixApp {
             + 1;
         let rev = self.rev();
         let member = self.bodies.assembly.open.map(crate::assembly::Member::new);
+        let own = if geom.is_curves() {
+            crate::model::CURVE_COLOR
+        } else {
+            PALETTE[(id as usize) % PALETTE.len()]
+        };
         self.bodies.push(Body {
             id,
             // (named in the interface's language: "Kutu 1" in Turkish)
@@ -830,7 +842,7 @@ impl NurbixApp {
             xf: nurbix_brep::Xform::IDENTITY,
             rot: [0.0; 3],
             pos,
-            color: PALETTE[(id as usize) % PALETTE.len()],
+            color: own,
             density: 1.0,
             mates: Vec::new(),
             visible: true,
@@ -1272,6 +1284,7 @@ impl eframe::App for NurbixApp {
         self.poll_plugin(ctx);
         self.continuity_dialog_ui(ctx);
         self.surface_tool_ui(ctx);
+        self.wire_ui(ctx);
         self.face_tool_ui(ctx);
         self.fea_dialog_ui(ctx);
         self.fea_poll(ctx);

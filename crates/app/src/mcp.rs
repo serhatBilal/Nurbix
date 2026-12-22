@@ -230,6 +230,7 @@ fn tools() -> Value {
     ]);
     let all = list.as_array_mut().expect("a list");
     all.extend(crate::mcp_parts::tools());
+    all.extend(crate::mcp_wires::tools());
     // what each tool does to the session, for the client to judge before calling it
     for t in list.as_array_mut().expect("a list") {
         let name = t["name"].as_str().unwrap_or("").to_string();
@@ -567,6 +568,9 @@ impl Session {
             "mate" => self.mate(args),
             "drive" => self.drive(args),
             "release" => self.release(args),
+            "curve" => self.curve(args),
+            "surface" => self.surface(args),
+            "loft" => self.loft(args),
             "extrude" | "revolve" => self.sketch_solid(args, name == "revolve"),
             "hole" => self.hole(args),
             "section" => self.section(args),
@@ -852,6 +856,10 @@ impl Session {
         self.next_id += 1;
         let id = self.next_id;
         let name = self.unique(name);
+        let own = match geom.is_curves() {
+            true => crate::model::CURVE_COLOR,
+            false => PALETTE[(id as usize) % PALETTE.len()],
+        };
         self.bodies.push(Body {
             id,
             name: name.clone(),
@@ -859,7 +867,7 @@ impl Session {
             xf,
             rot: [0.0; 3],
             pos: [0.0; 3],
-            color: color.unwrap_or(PALETTE[(id as usize) % PALETTE.len()]),
+            color: color.unwrap_or(own),
             density: 1.0,
             mates: Vec::new(),
             visible: true,
@@ -939,9 +947,27 @@ impl Session {
                         Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
                     )
                 });
+                let sheet = c.part.as_ref().is_some_and(|p| p.is_sheet());
+                let holds = match sheet {
+                    true => format!("open surface, area {:.3} mm2", c.area * wx.s.powi(2)),
+                    false => format!("volume {:.3} mm3", c.volume * wx.s.powi(3)),
+                };
                 format!(
-                    "{name}: {faces} faces, volume {:.3} mm3, bounds {:?} to {:?}",
-                    c.volume * wx.s.powi(3),
+                    "{name}: {faces} faces, {holds}, bounds {:?} to {:?}",
+                    [round(lo.x), round(lo.y), round(lo.z)],
+                    [round(hi.x), round(hi.y), round(hi.z)],
+                )
+            }
+            Some(c) if c.error.is_none() && c.is_wire() => {
+                let wx = b.world_xform();
+                let (lo, hi) = c
+                    .part
+                    .as_ref()
+                    .and_then(|p| p.transformed(&wx).bounds())
+                    .unwrap_or(c.bounds);
+                format!(
+                    "{name}: {} curves, bounds {:?} to {:?}",
+                    c.edge_polys.len(),
                     [round(lo.x), round(lo.y), round(lo.z)],
                     [round(hi.x), round(hi.y), round(hi.z)],
                 )

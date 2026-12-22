@@ -10,6 +10,10 @@ use std::sync::Arc;
 /// The colour a selected body's edges are drawn in, and its faces are tinted with.
 pub const SELECT_COLOR: [f32; 3] = [0.30, 0.62, 1.0];
 
+/// Curves in space, as they are drawn at first: seen on the light view and on the dark, and on
+/// the bodies' own pale colours.
+pub const CURVE_COLOR: [f32; 3] = [0.93, 0.36, 0.05];
+
 /// `c` tinted towards the selection's colour, enough to tell and still be the body's own.
 fn tinted(c: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|k| c[k] * 0.62 + SELECT_COLOR[k] * 0.38)
@@ -448,19 +452,22 @@ pub fn free_edges(p: &Part) -> usize {
 }
 
 pub fn is_open(p: &Part) -> bool {
-    let mut uses: std::collections::HashMap<*const nurbix_brep::Edge, u32> = Default::default();
-    for ce in p
-        .faces
-        .iter()
-        .flat_map(|f| &f.loops)
-        .flat_map(|l| &l.coedges)
-    {
-        *uses.entry(Arc::as_ptr(&ce.edge)).or_default() += 1;
-    }
-    uses.values().any(|&n| n == 1)
+    p.is_sheet()
 }
 
 impl Geometry {
+    /// Whether it makes curves in space, no surfaces.
+    pub fn is_curves(&self) -> bool {
+        use crate::derived::Make;
+        use crate::sketch::SketchOp;
+        match self {
+            Geometry::Linked { make, .. } => matches!(make, Make::Wires(_)),
+            Geometry::Sketch { op, .. } => *op == SketchOp::Curves,
+            Geometry::Brep(p) => p.is_wire(),
+            _ => false,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Geometry::Box { .. } => "Box",
@@ -480,6 +487,7 @@ impl Geometry {
             Geometry::SheetMetal(_) => "Sheet metal",
             Geometry::Sketch { .. } => "Sketch",
             Geometry::Linked { ref make, .. } => make.label(),
+            Geometry::Brep(p) if p.is_wire() => "Curves",
             Geometry::Brep(p) if is_open(p) => "Surface",
             Geometry::Brep(_) => "Solid",
             Geometry::Mesh(_) => "Mesh",
@@ -1187,6 +1195,7 @@ pub fn history(g: &Geometry) -> Vec<String> {
                 SketchOp::Rib { thickness } => format!("Sketch rib {thickness:.2}"),
                 SketchOp::Roof { angle } => format!("Sketch roof {angle:.1}°"),
                 SketchOp::Flat => "Sketch as a flat face".to_string(),
+                SketchOp::Curves => "Sketch as curves".to_string(),
             }]
         }
         other => vec![other.label().to_string()],
@@ -2902,6 +2911,16 @@ pub struct Built {
 }
 
 impl Built {
+    /// Whether it is curves alone.
+    pub fn is_wire(&self) -> bool {
+        self.part.as_ref().is_some_and(|p| p.is_wire())
+    }
+
+    /// Whether nothing is there: neither surfaces nor curves.
+    pub fn is_empty(&self) -> bool {
+        self.mesh.triangles.is_empty() && !self.is_wire()
+    }
+
     /// Volume, area, centre and inertia from the part's surfaces instead of the triangles
     /// (an open part has only its area); worked out at the first call.
     pub fn measures(&self) -> Measures {
@@ -3138,6 +3157,10 @@ pub fn build(geom: &Geometry) -> Built {
                 c
             });
             let mut built = finish_colored(mesh, edges, false, rep.failed_faces, colors);
+            if part.is_wire() {
+                // (curves alone: their box is theirs)
+                built.bounds = part.bounds().unwrap_or(built.bounds);
+            }
             built.edge_polys = edge_polys;
             built.tri_face = tags;
             built.face_ranges = rep.face_vertices;
@@ -3873,7 +3896,7 @@ pub fn exploded(bodies: &[Body], cache: &BuiltCache, amount: f64, axes: [bool; 3
         .filter(|(_, b)| b.visible)
         .filter_map(|(i, b)| {
             let built = cache.get(b.id)?;
-            if built.mesh.triangles.is_empty() {
+            if built.is_empty() {
                 return None;
             }
             let (lo, hi) = built.bounds;
@@ -4240,6 +4263,8 @@ pub fn assemble_scene(
         }
         let ec = if sel {
             SELECT_COLOR
+        } else if built.is_wire() {
+            b.color
         } else {
             [0.06, 0.06, 0.07]
         };
@@ -4434,6 +4459,47 @@ pub fn pick_edge(
     best.map(|(_, e)| e)
 }
 
+/// The curve body drawn nearest to the cursor within `tolerance_px`, unless it lies behind
+/// the surface point `hit` of the view ray from `eye` along `dir`.
+pub fn pick_wire(
+    bodies: &[Body],
+    cache: &BuiltCache,
+    project: &dyn Fn(Vec3) -> Option<[f64; 2]>,
+    cursor: [f64; 2],
+    tolerance_px: f64,
+    (eye, dir, hit): (Vec3, Vec3, Option<Vec3>),
+) -> Option<u64> {
+    let mut best: Option<(f64, u64)> = None;
+    for b in bodies.iter().filter(|b| b.visible) {
+        let Some(built) = cache.get(b.id).filter(|c| c.is_wire()) else {
+            continue;
+        };
+        let wx = b.world_xform();
+        let size = (built.bounds.1 - built.bounds.0).length() * wx.s;
+        for w in built.edges.iter() {
+            let [a, c] = w.map(|p| wx.point(p));
+            let (Some(p), Some(q)) = (project(a), project(c)) else {
+                continue;
+            };
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 {
+                (((cursor[0] - p[0]) * dx + (cursor[1] - p[1]) * dy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let d = (cursor[0] - p[0] - t * dx).hypot(cursor[1] - p[1] - t * dy);
+            // (one that lies on a surface is in front of it)
+            let far = |x: Vec3| (x - eye).dot(dir) / dir.length();
+            let hidden = hit.is_some_and(|h| far(a + (c - a) * t) > far(h) + 1e-2 * size);
+            if d <= tolerance_px && !hidden && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, b.id));
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 /// Snap target for measuring: the nearest edge end point within `corner_px` of the cursor,
 /// else the nearest point on an edge within `edge_px`, as a world position.
 pub fn pick_snap(
@@ -4484,6 +4550,7 @@ pub fn pick_snap(
 }
 
 /// Nearest body hit by a world-space ray (Möller–Trumbore against every triangle).
+#[cfg(test)]
 pub fn pick(bodies: &[Body], cache: &BuiltCache, origin: Vec3, dir: Vec3) -> Option<u64> {
     pick_hit(bodies, cache, origin, dir).map(|(id, _)| id)
 }

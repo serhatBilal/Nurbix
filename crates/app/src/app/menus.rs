@@ -50,7 +50,12 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SurfThicken => "the selected surface body made a solid of a thickness, as a step of its history",
         Cmd::SurfExtend => "the surface carried on past the edge picked (E), tangent to it",
         Cmd::SurfTrim => "the selected surface body without what lies inside a solid (or only that)",
-        Cmd::SurfIntersect => "the exact curves in which the selected body's faces meet another body's, added to the picked curves",
+        Cmd::SurfIntersect => "the exact curves in which the selected body's faces meet another body's, as a body of curves that follows both",
+        Cmd::CurvePoints => "a smooth curve in space through points clicked or typed, open or closed: a guide for a loft, the border of a surface",
+        Cmd::CurveProject => "the picked curves laid onto the selected body along a direction; they follow both",
+        Cmd::CurveCombine => "the one curve in space that looks like the selected curves from their side and like another sketch's from its own",
+        Cmd::CurveIso => "the parameter line of the picked face at a share of the way across it",
+        Cmd::SurfSheet => "a sheet drawn out of the picked curves along a direction",
         Cmd::SurfFill => "a surface filling the closed loop of the picked curves, whatever their number: a patch per corner, meeting in the middle",
         Cmd::SurfSkin => "a surface through the picked curves, in the order picked (Shift+click edges in edge mode)",
         Cmd::SurfCoons => "a surface between four picked curves that close a loop",
@@ -73,18 +78,23 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::MoveFace | Cmd::DraftFaces | Cmd::DeleteFace | Cmd::Boss | Cmd::Lip => {
             "View > Select faces, then click a face"
         }
-        Cmd::SurfOffset
-        | Cmd::SurfThicken
-        | Cmd::SurfExtend
-        | Cmd::SurfTrim
-        | Cmd::SurfIntersect => "select a surface body (an edge of it for Extend) first",
+        Cmd::SurfOffset | Cmd::SurfThicken | Cmd::SurfExtend | Cmd::SurfTrim => {
+            "select a surface body (an edge of it for Extend) first"
+        }
         Cmd::SurfSkin
         | Cmd::SurfCoons
         | Cmd::SurfGordon
         | Cmd::SurfFill
+        | Cmd::SurfSheet
         | Cmd::SurfBlend
         | Cmd::SurfMatch
         | Cmd::ClearCurves => "Shift+click edges in edge mode (E) to pick the curves first",
+        Cmd::SurfIntersect => "Select a body first",
+        Cmd::CurveCombine => "Select a body of curves first (in the sketch: Operation > Curves)",
+        Cmd::CurveProject => {
+            "Shift+click curves in edge mode (E), then select the body they go onto"
+        }
+        Cmd::CurveIso => "View > Select faces, then click a face",
         Cmd::SheetFromSketch => "Select a sketch's body first",
         Cmd::ReleaseMate => "Select a mated body first",
         Cmd::Undo | Cmd::Redo => "",
@@ -274,6 +284,18 @@ impl NurbixApp {
                     ],
                 );
                 ui.separator();
+                ui.menu_button(sub("Curves in space"), |ui| {
+                    self.items(
+                        ui,
+                        &[
+                            Cmd::CurvePoints,
+                            Cmd::CurveProject,
+                            Cmd::SurfIntersect,
+                            Cmd::CurveCombine,
+                            Cmd::CurveIso,
+                        ],
+                    );
+                });
                 ui.menu_button(sub("Surface from curves"), |ui| {
                     self.surface_curves_menu(ui);
                 });
@@ -285,7 +307,6 @@ impl NurbixApp {
                             Cmd::SurfThicken,
                             Cmd::SurfExtend,
                             Cmd::SurfTrim,
-                            Cmd::SurfIntersect,
                             Cmd::Knit,
                         ],
                     );

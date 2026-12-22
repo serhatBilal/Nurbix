@@ -1397,3 +1397,92 @@ fn an_assembly_is_written_as_a_tree_and_read_back() {
         .then(&tree.products[0].kids[1].xform);
     assert!(model.instances.iter().any(|i| near(&i.xform, &want)));
 }
+
+#[test]
+fn curves_and_open_surfaces_go_out_as_what_they_are() {
+    use nurbix_brep::wire::{length, sheet, through, wire_part};
+    use nurbix_brep::{Curve, Edge, Frame};
+    let v = Vec3::new;
+    let frame = Frame::new(v(5.0, 0.0, 2.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let on = |t: f64| frame.at(4.0 * t.cos(), 4.0 * t.sin(), 0.0);
+    let round = |a: f64, b: f64| {
+        let curve = Curve::Circle { frame, radius: 4.0 };
+        Edge::spanning(curve, on(a), on(b), a, b)
+    };
+    let line = Curve::Line {
+        o: v(0.0, 0.0, 0.0),
+        dir: v(0.0, 3.0, 0.0),
+    };
+    let points = [v(0.0, 0.0, 0.0), v(4.0, 1.0, 3.0), v(9.0, 0.0, 1.0)];
+    let edges = vec![
+        Edge::spanning(line, v(0.0, 3.0, 0.0), v(0.0, 9.0, 0.0), 1.0, 3.0),
+        round(0.5, 2.0),
+        round(2.0, 0.5),
+        round(1.0, 1.0 + std::f64::consts::TAU),
+        through(&points, false, [None; 2]).unwrap(),
+        through(&points, true, [None; 2]).unwrap(),
+    ];
+    let wires = wire_part(edges, "guides");
+    let skirt = sheet(&wires.wires[1..2], v(0.0, 0.0, 1.0), 0.0, 5.0).unwrap();
+    let solid = nurbix_brep::primitives::box_part(1.0, 2.0, 3.0);
+    let text = crate::write_step(&[wires.clone(), skirt, solid], "mixed");
+    assert_eq!(text.matches("SHELL_BASED_SURFACE_MODEL(").count(), 1);
+    assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
+    let back = crate::read_step(&text).unwrap();
+    assert_eq!(back.parts.len(), 3);
+    assert_eq!(back.instances.len(), 3);
+    let same = &back.parts[0];
+    assert_eq!((same.name.as_str(), same.wires.len()), ("guides", 6));
+    for (a, b) in wires.wires.iter().zip(&same.wires) {
+        assert!((a.start - b.start).length() < 1e-9, "{a:?} {b:?}");
+        assert!((a.end - b.end).length() < 1e-9, "{a:?} {b:?}");
+        let (p, q) = (
+            length(std::slice::from_ref(a)),
+            length(std::slice::from_ref(b)),
+        );
+        assert!((p - q).abs() < 1e-9 * p, "{p} {q}");
+    }
+    assert!(back.parts[1].is_sheet() && !back.parts[2].is_sheet());
+}
+
+#[test]
+fn chains_of_curves_and_wireframes_are_read() {
+    let edges = "\
+#50=CARTESIAN_POINT('',(0.,0.,0.));
+#51=CARTESIAN_POINT('',(10.,0.,0.));
+#52=CARTESIAN_POINT('',(10.,5.,0.));
+#53=POLYLINE('',(#50,#51));
+#54=POLYLINE('',(#52,#51));
+#55=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#53);
+#56=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.F.,#54);
+#57=COMPOSITE_CURVE('',(#55,#56),.F.);
+#58=GEOMETRIC_CURVE_SET('path',(#57,#50));
+";
+    let empty = nurbix_brep::wire::wire_part(
+        vec![nurbix_brep::wire::through(
+            &[Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
+            false,
+            [None; 2],
+        )
+        .unwrap()],
+        "",
+    );
+    // (a file as written, its set of curves changed for the chain)
+    let text = crate::write_step(&[empty], "a");
+    let at = text.find("=GEOMETRIC_CURVE_SET").unwrap();
+    let id = text[..at].rfind('#').unwrap();
+    let set = &text[id..at];
+    let text = text.replace("DATA;\n", &format!("DATA;\n{}", edges.replace('#', "#90")));
+    let text = text
+        .replace(&format!("{set},"), "#9058,")
+        .replace(&format!("{set})"), "#9058)");
+    let back = crate::read_step(&text).unwrap();
+    let part = back
+        .parts
+        .iter()
+        .find(|p| p.name == "path")
+        .expect("a chain");
+    assert_eq!(part.wires.len(), 2);
+    assert!((part.wires[1].start - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-12);
+    assert!((part.wires[1].end - Vec3::new(10.0, 5.0, 0.0)).length() < 1e-12);
+}

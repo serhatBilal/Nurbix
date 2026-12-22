@@ -30,6 +30,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   shapes (a square into a circle, a triangle into a hexagon), with their holes: straight, smooth
   through three and more, or square to the first and the last. It follows its sections.
 - The sketch operation **Flat face** leaves a sketch as it is drawn, for a loft to go through.
+- A loft is led by **guide curves** that meet its sections: it goes through every one of them and
+  stays smooth across them. **Closed to a ring**, it goes on from the last section to the first.
+- **Curves in space (Create ▸ Curves in space)**: splines through points clicked or typed, curves
+  laid onto a body, the curves in which two bodies meet, two views combined into one curve, lines
+  of a face, and sketches left as curves. They are bodies that follow what they are made from,
+  and go out to STEP and come in from it. **Extrude curves…** draws a surface out of them.
+- MCP tools `curve`, `surface` and `loft`.
 
 - **Components (Assembly ▸ Make a component)**: a part or a sub-assembly that is in the model any
   number of times. Duplicate and Pattern put in more of it; a change to one changes all, and it
@@ -51,6 +58,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - The bill of materials lists the components with what each holds, or all parts counted.
 
 ### Changed
+- **Intersection curves** are a body of curves that follows both bodies; they used to join the
+  picked curves and stay as they were.
+- STEP files say what is in them: an open surface goes out as a surface, not as a solid.
 - Numbers in project files are read back to the last bit, so saving again changes nothing.
 - Cuts through lofted and other ruled free-form faces are up to ten times faster.
 - Thicken, Extend, Trim and Match surface are steps of the body's history like rounds are: their

@@ -1471,6 +1471,7 @@ fn shell_offset(
         color: part.color,
         face_colors: Vec::new(),
         names: Vec::new(),
+        wires: Vec::new(),
     };
     // sanity: tessellates, closes up, keeps a positive volume smaller than the solid
     // an inner face whose outline runs the other way round (about its outward normal) than

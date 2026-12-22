@@ -702,6 +702,53 @@ impl W {
         id
     }
 
+    /// Curves in space as one set of bounded curves.
+    fn wires(&mut self, p: &Part) -> u64 {
+        let curves: Vec<String> = p
+            .wires
+            .iter()
+            .map(|e| format!("#{}", self.bounded(e)))
+            .collect();
+        self.emit(format!(
+            "GEOMETRIC_CURVE_SET('{}',({}))",
+            esc(&p.name),
+            curves.join(",")
+        ))
+    }
+
+    /// An edge's stretch of its curve, from its start to its end.
+    fn bounded(&mut self, e: &Edge) -> u64 {
+        let (ta, tb) = e.range();
+        let round = (tb - ta).abs() >= std::f64::consts::TAU - 1e-12;
+        // (a full turn has no two ends to trim it at: it begins where the axis points)
+        let from = |f: &Frame| Frame {
+            x: f.x * ta.cos() + f.y * ta.sin(),
+            y: f.y * ta.cos() - f.x * ta.sin(),
+            ..*f
+        };
+        match &e.curve {
+            Curve::Circle { frame, radius } if round && tb > ta => {
+                let (frame, radius) = (from(frame), *radius);
+                self.curve(&Curve::Circle { frame, radius })
+            }
+            Curve::Ellipse { .. } if round && tb > ta && ta == 0.0 => self.curve(&e.curve),
+            Curve::Line { .. } | Curve::Circle { .. } | Curve::Ellipse { .. } if !round => {
+                let c = self.curve(&e.curve);
+                let (a, b) = (self.point(e.start), self.point(e.end));
+                self.emit(format!(
+                    "TRIMMED_CURVE('',#{c},(#{a},PARAMETER_VALUE({})),(#{b},PARAMETER_VALUE({})),{},.PARAMETER.)",
+                    r(ta),
+                    r(tb),
+                    if tb >= ta { ".T." } else { ".F." }
+                ))
+            }
+            _ => match e.to_nurbs() {
+                Some(c) => self.curve(&Curve::Nurbs(Arc::new(c))),
+                None => self.curve(&Curve::Polyline(Arc::new(e.polyline(1e-4)))),
+            },
+        }
+    }
+
     fn part(&mut self, p: &Part) -> u64 {
         let mut face_ids = Vec::new();
         self.face_ids.clear();
@@ -750,8 +797,17 @@ impl W {
             self.face_ids.push(face);
             face_ids.push(format!("#{face}"));
         }
-        let shell = self.emit(format!("CLOSED_SHELL('',({}))", face_ids.join(",")));
-        let solid = self.emit(format!("MANIFOLD_SOLID_BREP('{}',#{shell})", esc(&p.name)));
+        let list = face_ids.join(",");
+        let solid = if p.is_sheet() {
+            let shell = self.emit(format!("OPEN_SHELL('',({list}))"));
+            self.emit(format!(
+                "SHELL_BASED_SURFACE_MODEL('{}',(#{shell}))",
+                esc(&p.name)
+            ))
+        } else {
+            let shell = self.emit(format!("CLOSED_SHELL('',({list}))"));
+            self.emit(format!("MANIFOLD_SOLID_BREP('{}',#{shell})", esc(&p.name)))
+        };
         if let Some(c) = p.color {
             self.style(c, solid);
         }
@@ -1011,6 +1067,10 @@ fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<Pmi>, name: &str) -> S
         let mut solids: Vec<(usize, PartIds)> = Vec::with_capacity(product.parts.len());
         for &i in &product.parts {
             let p = &parts[i];
+            if p.is_wire() {
+                items.push(format!("#{}", w.wires(p)));
+                continue;
+            }
             // faces given by triangles go out as their triangles
             let split = p.split_mesh_faces();
             let brep = w.part(&split);
@@ -1041,10 +1101,18 @@ fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<Pmi>, name: &str) -> S
             })
             .collect();
         items.extend(places.iter().map(|p| format!("#{p}")));
+        // (what it is called says what is in it: solids, surfaces, curves, or any of them)
+        let all = |f: &dyn Fn(&Part) -> bool| product.parts.iter().all(|&i| f(&parts[i]));
         let kind = if product.parts.is_empty() {
             "SHAPE_REPRESENTATION"
-        } else {
+        } else if all(&|p| p.is_wire()) {
+            "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION"
+        } else if all(&|p| p.is_sheet()) {
+            "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+        } else if all(&|p| !p.is_wire() && !p.is_sheet()) {
             "ADVANCED_BREP_SHAPE_REPRESENTATION"
+        } else {
+            "SHAPE_REPRESENTATION"
         };
         let rep = w.emit(format!("{kind}('',({}),#{ctx})", items.join(",")));
         let prod = w.emit(format!(

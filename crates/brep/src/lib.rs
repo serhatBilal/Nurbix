@@ -38,6 +38,7 @@ pub mod thread;
 pub mod topo;
 pub mod unify;
 pub mod weldment;
+pub mod wire;
 pub mod xform;
 
 pub use boolean::{boolean, faces_of_triangles, on_mesh_fallback, trim_by_solid, BoolError};

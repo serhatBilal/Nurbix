@@ -14,8 +14,8 @@ use crate::sketch::SketchData;
 use nurbix_brep::continuity::{
     blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
 };
-use nurbix_brep::sections::{loft_sections, LoftHow, Section};
-use nurbix_brep::{Edge, EdgeRef, Part, Xform};
+use nurbix_brep::sections::{loft_sections, Guide, LoftHow, Section};
+use nurbix_brep::{wire, Edge, EdgeRef, Part, Xform};
 use nurbix_nurbs::construct::{coons, gordon, skin};
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3, Vec4};
 use std::collections::{HashMap, HashSet};
@@ -155,9 +155,47 @@ impl MirrorPlane {
     }
 }
 
+/// Curves in space made of the sources, or of points.
+#[derive(Clone, Debug)]
+pub enum Wires {
+    /// The spline through points, closed or leaving its ends along the directions given.
+    Through {
+        points: Vec<[f64; 3]>,
+        closed: bool,
+        ends: [Option<[f64; 3]>; 2],
+    },
+    /// Curves laid onto source `onto` along `dir` (none: square to the plane they lie in), on
+    /// all its faces or on the first they come to.
+    Project {
+        curves: Vec<Curve>,
+        onto: usize,
+        dir: Option<[f64; 3]>,
+        all: bool,
+    },
+    /// The curves in which the first two sources meet.
+    Intersect,
+    /// The curve that looks like the first source from its side and like the second from its.
+    Combine,
+    /// A parameter line of a face of the first source, the share `at` of the way across.
+    Iso {
+        face: FaceRef,
+        along_u: bool,
+        at: f64,
+    },
+}
+
 /// What is made of the sources.
 #[derive(Clone, Debug)]
 pub enum Make {
+    /// Curves in space.
+    Wires(Wires),
+    /// The sheet curves sweep along `dir` (none: square to the plane they lie in).
+    Sheet {
+        curves: Vec<Curve>,
+        dir: Option<[f64; 3]>,
+        from: f64,
+        to: f64,
+    },
     /// The mirror image of the first source.
     Mirror(MirrorPlane),
     /// The parallel surface of the first source.
@@ -187,6 +225,8 @@ pub enum Make {
     Loft {
         faces: Vec<(usize, FaceRef)>,
         how: LoftHow,
+        /// Curves that lead its sides from section to section.
+        guides: Vec<Curve>,
     },
 }
 
@@ -197,6 +237,14 @@ fn v3(a: [f64; 3]) -> Vec3 {
 impl Make {
     pub fn label(&self) -> &'static str {
         match self {
+            Make::Wires(w) => match w {
+                Wires::Through { .. } => "Spline through points",
+                Wires::Project { .. } => "Projected curves",
+                Wires::Intersect => "Intersection curves",
+                Wires::Combine => "Combined curve",
+                Wires::Iso { .. } => "Face curve",
+            },
+            Make::Sheet { .. } => "Extruded surface",
             Make::Mirror(_) => "Mirror image",
             Make::Offset { .. } => "Offset surface",
             Make::Net { kind, .. } => match kind {
@@ -218,6 +266,18 @@ impl Make {
     pub fn part(&self, from: &[Source]) -> Result<Part, String> {
         let first = || from.first().ok_or("nothing to make it from".to_string());
         match self {
+            Make::Wires(w) => wires(w, from).map(|e| wire::wire_part(e, "curves")),
+            Make::Sheet {
+                curves,
+                dir,
+                from: a,
+                to: b,
+            } => {
+                let edges = edges_of(curves, from)?;
+                let dir = dir.map(v3).or_else(|| wire::normal_of(&edges));
+                let dir = dir.ok_or_else(|| wire::WireError::NoPlane.to_string())?;
+                wire::sheet(&edges, dir, *a, *b).map_err(|e| e.to_string())
+            }
             Make::Mirror(plane) => plane.image(&first()?.part()?),
             Make::Offset { d } => nurbix_brep::surfacing::offset_part(&first()?.part()?, *d)
                 .map_err(|e| e.to_string()),
@@ -250,7 +310,7 @@ impl Make {
                     .map_err(|e| e.to_string())?;
                 Ok(if *core { m.core } else { m.cavity })
             }
-            Make::Loft { faces, how } => {
+            Make::Loft { faces, how, guides } => {
                 let parts: Vec<Part> = from.iter().map(Source::part).collect::<Result<_, _>>()?;
                 let section = |(k, face): &(usize, FaceRef)| {
                     let part = parts.get(*k).ok_or("a section's body is missing")?;
@@ -259,7 +319,11 @@ impl Make {
                 };
                 let sections: Vec<Section> =
                     faces.iter().map(section).collect::<Result<_, String>>()?;
-                loft_sections(&sections, how).map_err(|e| e.to_string())
+                let guides: Vec<Guide> = guides
+                    .iter()
+                    .map(|c| guide_of(c, from, &parts))
+                    .collect::<Result<_, _>>()?;
+                loft_sections(&sections, how, &guides).map_err(|e| e.to_string())
             }
             Make::Flat => {
                 let of = &first()?.of;
@@ -297,6 +361,86 @@ pub fn top_along(part: &Part, pull: Vec3) -> f64 {
         .iter()
         .map(|v| v.dot(up))
         .fold(f64::MIN, f64::max)
+}
+
+/// A curve that leads a loft: the edge picked, with those of a curve body that run smoothly on
+/// from it.
+fn guide_of(c: &Curve, from: &[Source], parts: &[Part]) -> Result<Guide, String> {
+    if let Curve::Edge { from: k, edge } = c {
+        let part = parts.get(*k).ok_or("a curve's body is missing")?;
+        if part.is_wire() {
+            let i = edge.resolve(part).ok_or("an edge is no longer found")?;
+            return Ok(Guide {
+                edges: wire::smooth_run(&part.wires, i),
+            });
+        }
+    }
+    let edges = edges_of(std::slice::from_ref(c), from)?;
+    Ok(Guide {
+        edges: edges.iter().map(|e| (**e).clone()).collect(),
+    })
+}
+
+/// The curves as edges.
+fn edges_of(curves: &[Curve], from: &[Source]) -> Result<Vec<Arc<Edge>>, String> {
+    let mut parts: HashMap<usize, Part> = HashMap::new();
+    let mut out = Vec::with_capacity(curves.len());
+    for c in curves {
+        out.push(match c {
+            Curve::Fixed(c) => {
+                let (a, b) = c.domain();
+                let (p, q) = (c.point_at(a), c.point_at(b));
+                let curve = nurbix_brep::Curve::Nurbs(c.clone());
+                Arc::new(Edge::spanning(curve, p, q, a, b))
+            }
+            Curve::Edge { from: k, edge } => {
+                if !parts.contains_key(k) {
+                    let s = from.get(*k).ok_or("a curve's body is missing")?;
+                    parts.insert(*k, s.part()?);
+                }
+                edge_in(&parts[k], edge)?
+            }
+        });
+    }
+    Ok(out)
+}
+
+fn wires(w: &Wires, from: &[Source]) -> Result<Vec<Edge>, String> {
+    let source = |k: usize| {
+        let s = from.get(k).ok_or("nothing to make it from")?;
+        s.part()
+    };
+    let curves = |k: usize| -> Result<Part, String> {
+        let part = source(k)?;
+        match part.is_wire() {
+            true => Ok(part),
+            false => Err("the curves to combine must be curve bodies".into()),
+        }
+    };
+    match w {
+        Wires::Through {
+            points,
+            closed,
+            ends,
+        } => {
+            let points: Vec<Vec3> = points.iter().copied().map(v3).collect();
+            wire::through(&points, *closed, ends.map(|e| e.map(v3))).map(|e| vec![e])
+        }
+        Wires::Project {
+            curves,
+            onto,
+            dir,
+            all,
+        } => wire::project(&edges_of(curves, from)?, &source(*onto)?, dir.map(v3), *all),
+        Wires::Intersect => wire::intersection(&source(0)?, &source(1)?),
+        Wires::Combine => wire::combined(&curves(0)?.wires, &curves(1)?.wires),
+        Wires::Iso { face, along_u, at } => {
+            let part = source(0)?;
+            let i = face.resolve(&part).ok_or("the face is no longer found")?;
+            wire::iso(&part, i, *along_u, *at)
+        }
+    }
+    .map_err(|e| e.to_string())
 }
 
 fn curves_of(curves: &[Curve], from: &[Source]) -> Result<Vec<NurbsCurve>, String> {
@@ -1183,6 +1327,107 @@ mod tests {
     }
 
     #[test]
+    fn a_loft_follows_its_guides_and_is_saved_with_them() {
+        use crate::sketch::{SketchData, SketchOp, SketchPlane};
+        let circle = |z: f64| {
+            let mut d = SketchData::new(SketchPlane::Custom {
+                origin: [0.0, 0.0, z],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            });
+            let c = d.sk.add_point(0.0, 0.0);
+            d.sk.add_circle(c, 10.0);
+            let data = Arc::new(d);
+            let op = SketchOp::Flat;
+            Geometry::Sketch { data, op }
+        };
+        // the guide: two arcs that run smoothly on, drawn in the plane y = 0
+        let guide = |bulge: f64| {
+            let mut d = SketchData::new(SketchPlane::Xz);
+            let p = [[10.0, 0.0], [10.0 + bulge, 15.0], [10.0, 30.0]];
+            let p = p.map(|p| d.sk.add_point(p[0], p[1]));
+            let r = (bulge * bulge + 225.0) / (2.0 * bulge);
+            let c = d.sk.add_point(10.0 + bulge - r, 15.0);
+            d.sk.add_arc(c, p[0], p[1]);
+            d.sk.add_arc(c, p[1], p[2]);
+            let data = Arc::new(d);
+            let op = SketchOp::Curves;
+            Geometry::Sketch { data, op }
+        };
+        let mut bodies = vec![
+            body(1, circle(0.0)),
+            body(2, circle(30.0)),
+            body(3, guide(4.0)),
+        ];
+        let from: Vec<Source> = bodies
+            .iter()
+            .map(|b| Source::new(b, Xform::IDENTITY))
+            .collect();
+        let face = |k: usize| (k, FaceRef::of(&from[k].part().unwrap(), 0).unwrap());
+        let make = Make::Loft {
+            faces: vec![face(0), face(1)],
+            how: LoftHow::default(),
+            // (its second arc: the first belongs to it)
+            guides: vec![Curve::Edge {
+                from: 2,
+                edge: EdgeRef::of(&from[2].part().unwrap(), 1),
+            }],
+        };
+        bodies.push(body(4, Geometry::Linked { from, make }));
+        let reach = |b: &Body| {
+            let part = evaluated(&op(b.geom.clone())).expect("a loft");
+            let (m, _) = tessellate_part(&part, &TessParams::for_part(&part));
+            let far = m.vertices.iter().map(|v| v.x).fold(f64::MIN, f64::max);
+            (far, m.signed_volume())
+        };
+        let (far, before) = reach(&bodies[3]);
+        assert!((far - 14.0).abs() < 1e-2, "{far}");
+        bodies[2].geom = guide(6.0);
+        bodies[2].rev += 1;
+        assert!(update(&mut bodies, 100));
+        let (far, after) = reach(&bodies[3]);
+        assert!((far - 16.0).abs() < 1e-2 && after > before, "{far}");
+        // and from a file, still following
+        let text = crate::doc::save_string(&bodies);
+        let mut back = crate::doc::load_string(&text, 1000).unwrap();
+        assert!((reach(&back[3]).1 - after).abs() < 1e-6 * after);
+        back[2].geom = guide(3.0);
+        back[2].rev = 1500;
+        assert!(update(&mut back, 2000));
+        assert!((reach(&back[3]).0 - 13.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn curves_follow_the_bodies_they_lie_on() {
+        use nurbix_brep::wire::normal_of;
+        let mut bodies = vec![
+            body(1, block(40.0, 40.0, 10.0)),
+            body(2, Geometry::Cylinder { r: 5.0, h: 60.0 }),
+        ];
+        bodies[1].pos = [20.0, 20.0, -20.0];
+        let from = vec![
+            Source::new(&bodies[0], Xform::IDENTITY),
+            Source::new(&bodies[1], Xform::IDENTITY),
+        ];
+        let make = Make::Wires(Wires::Intersect);
+        bodies.push(body(3, Geometry::Linked { from, make }));
+        let top = |b: &Body| {
+            let part = evaluated(&op(b.geom.clone())).expect("curves");
+            assert!(part.is_wire() && normal_of(&part.wires[..1]).is_some());
+            part.bounds().unwrap().1
+        };
+        assert!((top(&bodies[2]) - Vec3::new(25.0, 25.0, 10.0)).length() < 1e-6);
+        bodies[0].geom = block(40.0, 40.0, 16.0);
+        bodies[0].rev += 1;
+        assert!(update(&mut bodies, 100));
+        assert!((top(&bodies[2]).z - 16.0).abs() < 1e-6);
+        // and a curve drawn on one of the curves' own ends when they come apart keeps an error
+        bodies[1].pos = [200.0, 0.0, 0.0];
+        assert!(update(&mut bodies, 200));
+        assert!(evaluated(&op(bodies[2].geom.clone())).is_none());
+    }
+
+    #[test]
     fn bodies_following_each_other_are_left_alone() {
         let image = |of: &Body| Geometry::Linked {
             from: vec![Source::new(of, Xform::IDENTITY)],
@@ -1331,11 +1576,13 @@ mod tests {
             crate::model::FaceRef::of(&part, i).unwrap()
         };
         let faces = from.iter().map(top).enumerate().collect();
+        let guides = Vec::new();
         let how = LoftHow {
             ruled: true,
             square: [None; 2],
+            ring: false,
         };
-        let make = Make::Loft { faces, how };
+        let make = Make::Loft { faces, how, guides };
         bodies.push(body(4, Geometry::Linked { from, make }));
         let frustum = |h: f64, a: f64, b: f64| h / 3.0 * (a * a + a * b + b * b);
         near(

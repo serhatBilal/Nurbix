@@ -29,6 +29,7 @@ mod mating;
 mod mcp;
 mod mcp_more;
 mod mcp_parts;
+mod mcp_wires;
 mod model;
 #[cfg(test)]
 mod naming_measure;

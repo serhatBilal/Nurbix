@@ -7,6 +7,10 @@
 //! that); through several they run smoothly, or from each to the next (ruled), and they may
 //! leave the first section and arrive at the last square to it.
 
+mod guided;
+
+pub use guided::Guide;
+
 use crate::geom::{Curve, Frame, Surface};
 use crate::loft::{co, oriented, seg_edge};
 use crate::profile::{Profile, ProfileError};
@@ -31,6 +35,8 @@ pub struct LoftHow {
     /// Square to the first and to the last section there, with this weight (1: as strong as
     /// it is far to the next section, a bend then as round as a circle); not with `ruled`.
     pub square: [Option<f64>; 2],
+    /// From the last section on to the first again: a ring without ends.
+    pub ring: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -46,6 +52,10 @@ pub enum SectionsError {
     Holes,
     /// A section reaches to or through the plane of the one next to it.
     Crossing,
+    /// A ring of fewer than three sections.
+    Ring,
+    /// A guide does not lead from section to section.
+    Guide(String),
     /// A side could not be made.
     Side(String),
 }
@@ -61,6 +71,8 @@ impl std::fmt::Display for SectionsError {
             SectionsError::Crossing => {
                 f.write_str("a section reaches through the plane of the one next to it")
             }
+            SectionsError::Ring => f.write_str("a closed loft needs three sections or more"),
+            SectionsError::Guide(why) => f.write_str(why),
             SectionsError::Side(why) => write!(f, "a side of the loft failed: {why}"),
         }
     }
@@ -129,6 +141,20 @@ struct Outline {
     at: Vec<f64>,
 }
 
+/// The length of `c` from the parameter `a` to `b` (signed as `b - a`).
+pub(crate) fn length(c: &Curve, a: f64, b: f64) -> f64 {
+    const X: [f64; 3] = [0.0, 0.538_469_310_105_683, 0.906_179_845_938_664];
+    const W: [f64; 3] = [
+        0.568_888_888_888_888_9,
+        0.478_628_670_499_366_5,
+        0.236_926_885_056_189_1,
+    ];
+    let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
+    let speed = |x: f64| c.tangent(mid + half * x).length();
+    let two = |k: usize| W[k] * (speed(X[k]) + speed(-X[k]));
+    half * (W[0] * speed(0.0) + two(1) + two(2))
+}
+
 impl Outline {
     fn new(mut edges: Vec<Edge>, size: f64) -> Result<Outline, SectionsError> {
         let n = edges.len();
@@ -144,6 +170,15 @@ impl Outline {
             let (ta, tb) = e.range();
             edges[i] = Edge::spanning(e.curve.clone(), e.start, next, ta, tb);
         }
+        let o = Outline::chain(edges);
+        if o.len() <= 1e-9 * size {
+            return Err(SectionsError::Open);
+        }
+        Ok(o)
+    }
+
+    /// Edges end to end, closed or not.
+    fn chain(edges: Vec<Edge>) -> Outline {
         let runs: Vec<Vec<f64>> = edges
             .iter()
             .map(|e| {
@@ -157,11 +192,9 @@ impl Outline {
                     return vec![0.0, radius * (tb - ta).abs()];
                 }
                 let mut run = vec![0.0];
-                let mut last = e.curve.point(ta);
+                let t = |k: usize| ta + (tb - ta) * k as f64 / steps as f64;
                 for k in 1..=steps {
-                    let p = e.curve.point(ta + (tb - ta) * k as f64 / steps as f64);
-                    run.push(run[k - 1] + (p - last).length());
-                    last = p;
+                    run.push(run[k - 1] + length(&e.curve, t(k - 1), t(k)).abs());
                 }
                 run
             })
@@ -170,11 +203,7 @@ impl Outline {
         for r in &runs {
             at.push(at[at.len() - 1] + r[r.len() - 1]);
         }
-        let o = Outline { edges, runs, at };
-        if o.len() <= 1e-9 * size {
-            return Err(SectionsError::Open);
-        }
-        Ok(o)
+        Outline { edges, runs, at }
     }
 
     fn len(&self) -> f64 {
@@ -199,7 +228,18 @@ impl Outline {
         let steps = r.len() - 1;
         let k = r.partition_point(|&x| x <= run).clamp(1, steps);
         let part = ((run - r[k - 1]) / (r[k] - r[k - 1]).max(1e-300)).clamp(0.0, 1.0);
-        ta + (tb - ta) * (k as f64 - 1.0 + part) / steps as f64
+        let at = |k: f64| ta + (tb - ta) * k / steps as f64;
+        let (from, to) = (at(k as f64 - 1.0), at(k as f64));
+        let mut t = at(k as f64 - 1.0 + part);
+        let c = &self.edges[i].curve;
+        if !matches!(c, Curve::Line { .. } | Curve::Circle { .. }) {
+            for _ in 0..4 {
+                let more = run - r[k - 1] - length(c, from, t).abs();
+                let speed = c.tangent(t).length().max(1e-300);
+                t = (t + more / speed * (tb - ta).signum()).clamp(from.min(to), from.max(to));
+            }
+        }
+        t
     }
 
     fn point(&self, s: f64) -> Vec3 {
@@ -294,6 +334,21 @@ impl Outline {
                     _ => n == 1 && turn < SMOOTH,
                 };
                 back || turn > SMOOTH || (n <= MANY && !on)
+            })
+            .map(|i| self.at[i])
+            .collect()
+    }
+
+    /// The lengths at which it turns at once.
+    fn turns(&self) -> Vec<f64> {
+        let n = self.edges.len();
+        (0..n)
+            .filter(|&i| {
+                let (a, b) = (
+                    self.edges[(i + n - 1) % n].end_tangents().1,
+                    self.edges[i].end_tangents().0,
+                );
+                a.cross(b).length() > SMOOTH || a.dot(b) < 0.0
             })
             .map(|i| self.at[i])
             .collect()
@@ -489,8 +544,9 @@ fn area(pts: &[Vec3], n: Vec3) -> f64 {
         * 0.5
 }
 
-/// Every section with the way through it: away from the one before, towards the next.
-fn placed(sections: &[Section]) -> Result<Vec<Placed>, SectionsError> {
+/// Every section with the way through it: away from the one before, towards the next
+/// (`ring`: the first comes after the last again).
+fn placed(sections: &[Section], ring: bool) -> Result<Vec<Placed>, SectionsError> {
     let points = |s: &Section| -> Vec<Vec3> {
         let along = |e: &Edge| {
             let (ta, tb) = e.range();
@@ -523,10 +579,10 @@ fn placed(sections: &[Section]) -> Result<Vec<Placed>, SectionsError> {
     };
     let mut out: Vec<Placed> = Vec::new();
     for (i, s) in sections.iter().enumerate() {
-        let before = (i > 0).then(|| side(i, i - 1)).transpose()?;
-        let after = (i + 1 < sections.len())
-            .then(|| side(i, i + 1))
-            .transpose()?;
+        let n = sections.len();
+        let before = (i > 0 || ring).then(|| side(i, (i + n - 1) % n));
+        let after = (i + 1 < n || ring).then(|| side(i, (i + 1) % n));
+        let (before, after) = (before.transpose()?, after.transpose()?);
         let way = match (before, after) {
             (Some(b), Some(a)) if a == b => return Err(SectionsError::Crossing),
             (_, Some(a)) => a,
@@ -702,14 +758,31 @@ fn curve_of(edges: &[Edge]) -> Option<NurbsCurve> {
     NurbsCurve::from_homogeneous(c.degree(), c.knots().to_vec(), ctrl).ok()
 }
 
+/// The face that closes a loft at section `s`, looking along its way through (or against it).
+fn cap(p: &Placed, s: &Section, way: f64, loops: Vec<Loop>) -> Face {
+    Face {
+        surface: Surface::Plane(Frame::new(p.o, p.n * way, s.plane.x)),
+        same_sense: true,
+        loops,
+    }
+}
+
 /// The solid through `sections`, in their order: its first face the first section, its second
-/// the last, then the sides.
-pub fn loft_sections(sections: &[Section], how: &LoftHow) -> Result<Part, SectionsError> {
+/// the last, then the sides (a ring has the sides alone). `guides`: curves that meet every
+/// section's outline and lead the sides between them.
+pub fn loft_sections(
+    sections: &[Section],
+    how: &LoftHow,
+    guides: &[Guide],
+) -> Result<Part, SectionsError> {
     if sections.len() < 2 {
         return Err(SectionsError::TooFew);
     }
+    if how.ring || !guides.is_empty() {
+        return guided::loft_guided(sections, how, guides);
+    }
     let failed = |why: &str| SectionsError::Side(why.into());
-    let placed = placed(sections)?;
+    let placed = placed(sections, false)?;
     let last = placed.len() - 1;
     let mids: Vec<Vec3> = placed.iter().map(|p| p.outlines[0].middle().0).collect();
     let mut run = vec![0.0];
@@ -835,16 +908,10 @@ pub fn loft_sections(sections: &[Section], how: &LoftHow) -> Result<Part, Sectio
             coedges: round(last).map(|e| co(e, true)).collect(),
         });
     }
-    let cap = |i: usize, way: f64, loops: Vec<Loop>| Face {
-        surface: Surface::Plane(Frame::new(
-            placed[i].o,
-            placed[i].n * way,
-            sections[i].plane.x,
-        )),
-        same_sense: true,
-        loops,
-    };
-    let mut faces = vec![cap(0, -1.0, first_cap), cap(last, 1.0, last_cap)];
+    let mut faces = vec![
+        cap(&placed[0], &sections[0], -1.0, first_cap),
+        cap(&placed[last], &sections[last], 1.0, last_cap),
+    ];
     faces.extend(sides);
     Ok(Part {
         name: "loft".into(),
@@ -871,21 +938,21 @@ pub fn flat_face(p: &Profile, plane: &Frame) -> Result<Face, SectionsError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::profile::{Loop2, Seg2};
     use crate::tess::{tessellate_part_tagged, TessParams};
 
-    fn plane(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    pub fn plane(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         Frame::new(v(o), v(z), v(x))
     }
 
-    fn up(z: f64) -> Frame {
+    pub fn up(z: f64) -> Frame {
         plane([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
     }
 
-    fn polygon(pts: &[[f64; 2]]) -> Loop2 {
+    pub fn polygon(pts: &[[f64; 2]]) -> Loop2 {
         let n = pts.len();
         let line = |i: usize| Seg2::Line {
             a: pts[i],
@@ -896,12 +963,12 @@ mod tests {
         }
     }
 
-    fn rect(w: f64, h: f64) -> Loop2 {
+    pub fn rect(w: f64, h: f64) -> Loop2 {
         let (w, h) = (w / 2.0, h / 2.0);
         polygon(&[[-w, -h], [w, -h], [w, h], [-w, h]])
     }
 
-    fn circle(at: [f64; 2], r: f64, a0: f64) -> Loop2 {
+    pub fn circle(at: [f64; 2], r: f64, a0: f64) -> Loop2 {
         Loop2 {
             segs: vec![Seg2::Arc {
                 center: at,
@@ -912,7 +979,7 @@ mod tests {
         }
     }
 
-    fn slab(w: f64, h: f64, r: f64) -> Loop2 {
+    pub fn slab(w: f64, h: f64, r: f64) -> Loop2 {
         let (x, y) = (w / 2.0 - r, h / 2.0 - r);
         let q = TAU / 4.0;
         let arc = |c: [f64; 2], k: f64| Seg2::Arc {
@@ -936,12 +1003,12 @@ mod tests {
         }
     }
 
-    fn on(outer: Loop2, holes: Vec<Loop2>, at: Frame) -> Section {
+    pub fn on(outer: Loop2, holes: Vec<Loop2>, at: Frame) -> Section {
         Section::of_profile(&Profile { outer, holes }, &at).unwrap()
     }
 
     /// The volume of the solid, which must be closed and face outwards.
-    fn volume(p: &Part) -> f64 {
+    pub fn volume(p: &Part) -> f64 {
         let (mut m, tags, report) = tessellate_part_tagged(p, &TessParams::for_part(p));
         assert_eq!(report.failed_faces, 0, "{:?}", report.failures);
         let v = crate::mass_props(p, &m, &tags).volume;
@@ -957,10 +1024,11 @@ mod tests {
         v
     }
 
-    fn smooth(a: Option<f64>, b: Option<f64>) -> LoftHow {
+    pub fn smooth(a: Option<f64>, b: Option<f64>) -> LoftHow {
         LoftHow {
             ruled: false,
             square: [a, b],
+            ring: false,
         }
     }
 
@@ -970,7 +1038,7 @@ mod tests {
             on(rect(20.0, 20.0), vec![], up(0.0)),
             on(rect(10.0, 10.0), vec![], up(12.0)),
         ];
-        let p = loft_sections(&s, &LoftHow::default()).unwrap();
+        let p = loft_sections(&s, &LoftHow::default(), &[]).unwrap();
         assert_eq!(p.faces.len(), 6);
         assert!(p
             .faces
@@ -994,7 +1062,7 @@ mod tests {
                 up(9.0),
             ),
         ];
-        let p = loft_sections(&s, &LoftHow::default()).unwrap();
+        let p = loft_sections(&s, &LoftHow::default(), &[]).unwrap();
         assert_eq!(p.faces.len(), 4);
         let is = |f: fn(&Surface) -> bool| p.faces.iter().filter(|x| f(&x.surface)).count();
         assert_eq!(is(|s| matches!(s, Surface::Cone { .. })), 1);
@@ -1011,7 +1079,7 @@ mod tests {
             on(rect(20.0, 20.0), vec![], up(0.0)),
             on(circle([0.0; 2], 6.0, 0.7), vec![], up(15.0)),
         ];
-        let p = loft_sections(&s, &LoftHow::default()).unwrap();
+        let p = loft_sections(&s, &LoftHow::default(), &[]).unwrap();
         assert_eq!(p.faces.len(), 6);
         // the corners go to the points of the circle at 45°
         let c = 6.0 / 2f64.sqrt();
@@ -1024,7 +1092,7 @@ mod tests {
         assert!(v > 15.0 * 113.0 && v < 15.0 * 400.0, "{v}");
         // the other way round it is the same solid
         let back: Vec<Section> = s.iter().rev().cloned().collect();
-        let q = loft_sections(&back, &LoftHow::default()).unwrap();
+        let q = loft_sections(&back, &LoftHow::default(), &[]).unwrap();
         assert!((volume(&q) - v).abs() < 1e-3 * v);
     }
 
@@ -1049,7 +1117,7 @@ mod tests {
                         on(a.clone(), vec![], up(0.0)),
                         on(b.clone(), vec![], up(20.0)),
                     ];
-                    let v = volume(&loft_sections(&s, &how).unwrap());
+                    let v = volume(&loft_sections(&s, &how, &[]).unwrap());
                     let area = |l: &Loop2| l.signed_area().abs();
                     let (lo, hi) = (area(a).min(area(b)), area(a).max(area(b)));
                     assert!(
@@ -1072,7 +1140,7 @@ mod tests {
                 plane([30.0, 0.0, 30.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
             ),
         ];
-        let p = loft_sections(&s, &smooth(Some(1.0), Some(1.0))).unwrap();
+        let p = loft_sections(&s, &smooth(Some(1.0), Some(1.0)), &[]).unwrap();
         assert_eq!(p.faces.len(), 3);
         let Surface::Nurbs(n) = &p.faces[2].surface else {
             panic!("a bent side is free-form");
@@ -1103,8 +1171,8 @@ mod tests {
             ruled: true,
             ..Default::default()
         };
-        let a = loft_sections(&s, &LoftHow::default()).unwrap();
-        let b = loft_sections(&s, &ruled).unwrap();
+        let a = loft_sections(&s, &LoftHow::default(), &[]).unwrap();
+        let b = loft_sections(&s, &ruled, &[]).unwrap();
         assert_eq!((a.faces.len(), b.faces.len()), (2 + 8, 2 + 16));
         let (va, vb) = (volume(&a), volume(&b));
         assert!((va - vb).abs() < 0.25 * vb, "{va} {vb}");
@@ -1120,7 +1188,7 @@ mod tests {
                 plane([40.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
             }),
         ];
-        let p = loft_sections(&u, &smooth(Some(1.0), Some(1.0))).unwrap();
+        let p = loft_sections(&u, &smooth(Some(1.0), Some(1.0)), &[]).unwrap();
         assert!(volume(&p) > 36.0 * 50.0);
     }
 
@@ -1129,18 +1197,18 @@ mod tests {
         let how = LoftHow::default();
         let a = on(rect(20.0, 20.0), vec![], up(0.0));
         assert_eq!(
-            loft_sections(std::slice::from_ref(&a), &how).unwrap_err(),
+            loft_sections(std::slice::from_ref(&a), &how, &[]).unwrap_err(),
             SectionsError::TooFew
         );
         let b = on(rect(10.0, 10.0), vec![rect(2.0, 2.0)], up(5.0));
         assert_eq!(
-            loft_sections(&[a.clone(), b], &how).unwrap_err(),
+            loft_sections(&[a.clone(), b], &how, &[]).unwrap_err(),
             SectionsError::Holes
         );
         let c = plane([0.0, 0.0, 3.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         let c = on(rect(10.0, 10.0), vec![], c);
         assert_eq!(
-            loft_sections(&[a, c], &how).unwrap_err(),
+            loft_sections(&[a, c], &how, &[]).unwrap_err(),
             SectionsError::Crossing
         );
     }
@@ -1161,7 +1229,7 @@ mod tests {
             Section::of_face(&b, top).unwrap(),
             on(circle([10.0, 5.0], 4.0, 0.0), vec![], up(25.0)),
         ];
-        let p = loft_sections(&s, &smooth(Some(1.0), None)).unwrap();
+        let p = loft_sections(&s, &smooth(Some(1.0), None), &[]).unwrap();
         assert!(volume(&p) > 20.0 * 50.0);
         // and it joins the solid it stands on
         let both = crate::boolean(&b, &p, nurbix_mesh::csg::BoolOp::Union).unwrap();
@@ -1231,8 +1299,9 @@ mod tests {
                 let how = LoftHow {
                     ruled: next() < 0.3,
                     square: [0, 1].map(|_| (next() < 0.5).then_some(1.0)),
+                    ring: false,
                 };
-                let whole = match loft_sections(&sections, &how) {
+                let whole = match loft_sections(&sections, &how, &[]) {
                     Ok(p) => p,
                     Err(e) => return Some(format!("{seed}: {e}")),
                 };

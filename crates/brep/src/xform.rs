@@ -573,6 +573,15 @@ impl Part {
             color: self.color,
             face_colors: self.face_colors.clone(),
             names: self.names.clone(),
+            wires: self
+                .wires
+                .iter()
+                .map(|e| {
+                    let (curve, reversed) = m.curve(&e.curve);
+                    let (a, b) = (m.point(e.start), m.point(e.end));
+                    Arc::new(Edge::new(curve, a, b, e.same_sense() != reversed))
+                })
+                .collect(),
         })
     }
 
@@ -625,6 +634,14 @@ impl Part {
             color: self.color,
             face_colors: self.face_colors.clone(),
             names: self.names.clone(),
+            wires: self
+                .wires
+                .iter()
+                .map(|e| {
+                    let (a, b) = (x.point(e.start), x.point(e.end));
+                    Arc::new(Edge::new(x.curve(&e.curve), a, b, e.same_sense()))
+                })
+                .collect(),
         }
     }
 }

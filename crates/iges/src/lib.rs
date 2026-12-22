@@ -90,6 +90,7 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             color,
             face_colors,
             names: Vec::new(),
+            wires: Vec::new(),
         });
     }
     if !loose.is_empty() {
@@ -110,6 +111,7 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
                 color,
                 face_colors,
                 names: Vec::new(),
+                wires: Vec::new(),
             };
             sew::orient(&mut part);
             model.parts.push(part);

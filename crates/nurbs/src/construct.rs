@@ -225,7 +225,7 @@ fn missing(have: &[f64], want: &[f64]) -> Vec<f64> {
 }
 
 /// Non-rational surfaces brought to common degrees and knots, then added with the given signs.
-fn combine(parts: &[(&NurbsSurface, f64)]) -> Result<NurbsSurface, Error> {
+pub fn combine(parts: &[(&NurbsSurface, f64)]) -> Result<NurbsSurface, Error> {
     let bad = Error::Invalid("surfaces of the network cannot be combined");
     let pu = parts
         .iter()

@@ -312,6 +312,45 @@ enum MakeDto {
         ruled: bool,
         #[serde(default)]
         square: [Option<f64>; 2],
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ring: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        guides: Vec<CurveDto>,
+    },
+    Wires(WiresDto),
+    Sheet {
+        curves: Vec<CurveDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<[f64; 3]>,
+        from: f64,
+        to: f64,
+    },
+}
+
+/// Curves in space (see `crate::derived::Wires`).
+#[derive(Serialize, Deserialize)]
+enum WiresDto {
+    Through {
+        points: Vec<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+        #[serde(default)]
+        ends: [Option<[f64; 3]>; 2],
+    },
+    Project {
+        curves: Vec<CurveDto>,
+        onto: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    Intersect,
+    Combine,
+    Iso {
+        face: FaceDto,
+        along_u: bool,
+        at: f64,
     },
 }
 
@@ -325,7 +364,7 @@ fn continuity_from(order: usize) -> nurbix_brep::continuity::Continuity {
 }
 
 fn make_to(m: &crate::derived::Make) -> MakeDto {
-    use crate::derived::{Curve, Make as M};
+    use crate::derived::{Curve, Make as M, Wires};
     let curves = |cs: &[Curve]| {
         cs.iter()
             .map(|c| match c {
@@ -364,10 +403,52 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             edges: edges.map(|(k, e)| (k, edge_to(&e))),
             ends: ends.map(|(c, t)| (c.order(), t)),
         },
-        M::Loft { faces, how } => MakeDto::Loft {
+        M::Loft { faces, how, guides } => MakeDto::Loft {
             faces: faces.iter().map(|(k, f)| (*k, face_to(f))).collect(),
             ruled: how.ruled,
             square: how.square,
+            ring: how.ring,
+            guides: curves(guides),
+        },
+        M::Wires(w) => MakeDto::Wires(match w {
+            Wires::Through {
+                points,
+                closed,
+                ends,
+            } => WiresDto::Through {
+                points: points.clone(),
+                closed: *closed,
+                ends: *ends,
+            },
+            Wires::Project {
+                curves: c,
+                onto,
+                dir,
+                all,
+            } => WiresDto::Project {
+                curves: curves(c),
+                onto: *onto,
+                dir: *dir,
+                all: *all,
+            },
+            Wires::Intersect => WiresDto::Intersect,
+            Wires::Combine => WiresDto::Combine,
+            Wires::Iso { face, along_u, at } => WiresDto::Iso {
+                face: face_to(face),
+                along_u: *along_u,
+                at: *at,
+            },
+        }),
+        M::Sheet {
+            curves: c,
+            dir,
+            from,
+            to,
+        } => MakeDto::Sheet {
+            curves: curves(c),
+            dir: *dir,
+            from: *from,
+            to: *to,
         },
         M::Knit { tol, piece } => MakeDto::Knit {
             tol: *tol,
@@ -401,7 +482,7 @@ fn mirror_from(
 }
 
 fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
-    use crate::derived::{Curve, Make as M, Net};
+    use crate::derived::{Curve, Make as M, Net, Wires};
     let curves = |cs: Vec<CurveDto>| -> Result<Vec<Curve>, String> {
         cs.into_iter()
             .map(|c| {
@@ -454,9 +535,56 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             faces,
             ruled,
             square,
+            ring,
+            guides,
         } => M::Loft {
             faces: faces.into_iter().map(|(k, f)| (k, face_from(f))).collect(),
-            how: nurbix_brep::sections::LoftHow { ruled, square },
+            how: nurbix_brep::sections::LoftHow {
+                ruled,
+                square,
+                ring,
+            },
+            guides: curves(guides)?,
+        },
+        MakeDto::Wires(w) => M::Wires(match w {
+            WiresDto::Through {
+                points,
+                closed,
+                ends,
+            } => Wires::Through {
+                points,
+                closed,
+                ends,
+            },
+            WiresDto::Project {
+                curves: c,
+                onto,
+                dir,
+                all,
+            } => Wires::Project {
+                curves: curves(c)?,
+                onto,
+                dir,
+                all,
+            },
+            WiresDto::Intersect => Wires::Intersect,
+            WiresDto::Combine => Wires::Combine,
+            WiresDto::Iso { face, along_u, at } => Wires::Iso {
+                face: face_from(face),
+                along_u,
+                at,
+            },
+        }),
+        MakeDto::Sheet {
+            curves: c,
+            dir,
+            from,
+            to,
+        } => M::Sheet {
+            curves: curves(c)?,
+            dir,
+            from,
+            to,
         },
         MakeDto::Knit { tol, piece } => M::Knit { tol, piece },
         MakeDto::Mold {
@@ -591,6 +719,8 @@ enum GeomDto {
         /// The loops left as flat faces.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         flat: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        curves: bool,
         /// Present for roofs: the slope in degrees.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         roof: Option<f64>,
@@ -1464,6 +1594,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 | SketchOp::Helix { .. }
                 | SketchOp::Roof { .. }
                 | SketchOp::Flat
+                | SketchOp::Curves
                 | SketchOp::Sweep { .. } => 0.0,
             },
             revolve: match op {
@@ -1517,6 +1648,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 _ => None,
             },
             flat: *op == SketchOp::Flat,
+            curves: *op == SketchOp::Curves,
             roof: match op {
                 SketchOp::Roof { angle } => Some(*angle),
                 _ => None,
@@ -1761,6 +1893,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             weldment,
             draft,
             flat,
+            curves,
             roof,
             rib,
             sweep,
@@ -1824,6 +1957,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         thickness: rib.unwrap_or(1.0),
                     },
                     _ if flat => SketchOp::Flat,
+                    _ if curves => SketchOp::Curves,
                     _ if roof.is_some() => SketchOp::Roof {
                         angle: roof.unwrap_or(45.0),
                     },

@@ -360,6 +360,50 @@ impl NurbixApp {
                             }
                             ui.end_row();
                         }
+                        M::Wires(w) => {
+                            use crate::derived::Wires as W;
+                            match w {
+                                W::Through { points, closed, .. } => {
+                                    ui.label(tr("Closed"));
+                                    geom_changed |= ui.checkbox(closed, "").changed();
+                                    ui.end_row();
+                                    ui.label(tr("Points"));
+                                    let n = points.len();
+                                    if ui.button(tf!("{} points…", n)).clicked() {
+                                        self.wire_wanted = Some(id);
+                                    }
+                                    ui.end_row();
+                                }
+                                W::Project { dir, all, .. } => {
+                                    ui.label(tr("Direction"));
+                                    geom_changed |=
+                                        super::wires::way_combo(ui, "make-way", dir);
+                                    ui.end_row();
+                                    ui.label(tr("Every face along the way"));
+                                    geom_changed |= ui.checkbox(all, "").changed();
+                                    ui.end_row();
+                                }
+                                W::Iso { along_u, at, .. } => {
+                                    ui.label(tr("Runs"));
+                                    ui.horizontal(|ui| {
+                                        for (u, name) in [(true, "Along U"), (false, "Along V")] {
+                                            geom_changed |=
+                                                ui.radio_value(along_u, u, tr(name)).changed();
+                                        }
+                                    });
+                                    ui.end_row();
+                                    dv(ui, "Share across", at, 0.0, &mut geom_changed);
+                                }
+                                W::Intersect | W::Combine => {}
+                            }
+                        }
+                        M::Sheet { dir, from, to, .. } => {
+                            ui.label(tr("Direction"));
+                            geom_changed |= super::wires::way_combo(ui, "make-way", dir);
+                            ui.end_row();
+                            dv(ui, "From", from, f64::MIN, &mut geom_changed);
+                            dv(ui, "To", to, f64::MIN, &mut geom_changed);
+                        }
                         M::Mirror(_) | M::Net { .. } | M::Knit { .. } | M::Flat => {}
                     }
                 }
@@ -446,7 +490,7 @@ impl NurbixApp {
                             dv(ui, "Depth", depth, 1e-3, &mut geom_changed);
                             dv(ui, "Draft (°)", angle, -60.0, &mut geom_changed);
                         }
-                        SketchOp::Flat => {}
+                        SketchOp::Flat | SketchOp::Curves => {}
                         SketchOp::Roof { angle } => {
                             dv(ui, "Slope (°)", angle, 1.0, &mut geom_changed);
                             *angle = angle.min(89.0);
@@ -861,7 +905,7 @@ impl NurbixApp {
                                 val(ui, depth, "Depth", &|d| d.speed(0.1).prefix(tr("depth ")));
                                 val(ui, angle, "Draft (°)", &|d| d.speed(0.2).suffix("°"));
                             }
-                            SketchOp::Flat => {}
+                            SketchOp::Flat | SketchOp::Curves => {}
                             SketchOp::Roof { angle } => {
                                 val(ui, angle, "Slope (°)", &|d| {
                                     d.speed(0.5).range(1.0..=89.0).suffix("°")

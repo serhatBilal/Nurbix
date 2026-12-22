@@ -1400,7 +1400,7 @@ impl Reader<'_> {
 
     /// Points along a `TRIMMED_CURVE` between its trims (given as points or as parameters, as its
     /// master representation prefers).
-    fn trimmed(&mut self, id: u64) -> Option<Vec<Vec3>> {
+    fn trims(&mut self, id: u64) -> Option<(Curve, f64, f64)> {
         let r = self.rec(id, "TRIMMED_CURVE").ok()?.clone();
         let (curve, _) = self.curve(r.params.get(1)?.reference()?).ok()?;
         let angular = matches!(curve, Curve::Circle { .. } | Curve::Ellipse { .. });
@@ -1436,6 +1436,11 @@ impl Reader<'_> {
                 }
             }
         }
+        Some((curve, t0, t1))
+    }
+
+    fn trimmed(&mut self, id: u64) -> Option<Vec<Vec3>> {
+        let (curve, t0, t1) = self.trims(id)?;
         let n = if matches!(curve, Curve::Line { .. }) {
             1
         } else {
@@ -1632,6 +1637,82 @@ impl Reader<'_> {
         })
     }
 
+    /// The curves of a set of curves, or of a wireframe of edges.
+    fn wires(&mut self, e: &Entity) -> Vec<Arc<Edge>> {
+        let name = e.primary_name();
+        let Some(r) = e.record(name) else {
+            return Vec::new();
+        };
+        let refs = |r: &Record| -> Vec<u64> {
+            let list = r.params.get(1).and_then(Param::list).unwrap_or(&[]);
+            list.iter().filter_map(Param::reference).collect()
+        };
+        let mut out = Vec::new();
+        match name {
+            "GEOMETRIC_CURVE_SET" | "GEOMETRIC_SET" => {
+                for id in refs(r) {
+                    self.wire(id, false, 0, &mut out);
+                }
+            }
+            "EDGE_BASED_WIREFRAME_MODEL" => {
+                for set in refs(r) {
+                    let Ok(set) = self.rec(set, "CONNECTED_EDGE_SET") else {
+                        continue;
+                    };
+                    for id in refs(&set.clone()) {
+                        out.extend(self.edge(id).ok());
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The bounded curve `id` as edges, run the other way with `back`.
+    fn wire(&mut self, id: u64, back: bool, depth: usize, out: &mut Vec<Arc<Edge>>) {
+        let Ok(e) = self.ent(id) else { return };
+        if depth > 8 {
+            return;
+        }
+        if let Some(r) = e.record("COMPOSITE_CURVE") {
+            // (the list of its segments, wherever the record keeps it)
+            let list = r.params.iter().find_map(Param::list).unwrap_or(&[]);
+            let mut segments: Vec<u64> = list.iter().filter_map(Param::reference).collect();
+            if back {
+                segments.reverse();
+            }
+            for s in segments {
+                let Ok(s) = self.rec(s, "COMPOSITE_CURVE_SEGMENT") else {
+                    continue;
+                };
+                let same = s.params.get(1).and_then(Param::bool).unwrap_or(true);
+                if let Some(of) = s.params.get(2).and_then(Param::reference) {
+                    self.wire(of, back == same, depth + 1, out);
+                }
+            }
+            return;
+        }
+        let found = if e.primary_name() == "TRIMMED_CURVE" {
+            self.trims(id)
+        } else {
+            self.curve(id).ok().and_then(|(c, _)| {
+                let (a, b) = match &c {
+                    Curve::Circle { .. } | Curve::Ellipse { .. } => (0.0, std::f64::consts::TAU),
+                    Curve::Nurbs(n) => n.domain(),
+                    Curve::Polyline(p) => (0.0, (p.len() - 1) as f64),
+                    Curve::Line { .. } => return None,
+                };
+                Some((c, a, b))
+            })
+        };
+        if let Some((c, a, b)) = found.filter(|(_, a, b)| a != b) {
+            let (a, b) = if back { (b, a) } else { (a, b) };
+            let (p, q) = (c.point(a), c.point(b));
+            out.push(Arc::new(Edge::spanning(c, p, q, a, b)));
+        }
+    }
+
     /// Product name for a `PRODUCT_DEFINITION` id.
     fn product_name(&self, pd: u64) -> String {
         let name = (|| {
@@ -1755,6 +1836,18 @@ impl Reader<'_> {
             let several = own.len() > 1 && own.iter().collect::<HashSet<_>>().len() == own.len();
             for item in items {
                 let Ok(ie) = self.ent(item) else { continue };
+                let wires = self.wires(ie);
+                if !wires.is_empty() {
+                    let own = ie.record(ie.primary_name()).and_then(|r| r.params.first());
+                    let own = own.and_then(Param::str).unwrap_or("");
+                    parts.push(Part {
+                        name: if own.is_empty() { &pname } else { own }.into(),
+                        wires,
+                        ..Default::default()
+                    });
+                    parts_of_pd.entry(pd).or_default().push(parts.len() - 1);
+                    continue;
+                }
                 if let Some((sname, faces, face_colors)) = self.solid_faces(ie, &mut used) {
                     let name = if !pname.is_empty() && !(several && !sname.is_empty()) {
                         pname.clone()
@@ -1773,6 +1866,7 @@ impl Reader<'_> {
                         color,
                         face_colors,
                         names: Vec::new(),
+                        wires: Vec::new(),
                     });
                     self.note_faces(parts.len() - 1);
                     parts_of_pd.entry(pd).or_default().push(parts.len() - 1);

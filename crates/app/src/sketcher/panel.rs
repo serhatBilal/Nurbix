@@ -776,7 +776,7 @@ impl SketchSession {
 
     /// What the sketch becomes when finished, and its numbers.
     fn operation_ui(&mut self, ui: &mut egui::Ui) {
-        const NAMES: [&str; 12] = [
+        const NAMES: [&str; 13] = [
             "Extrude",
             "Revolve",
             "Loft (taper/twist)",
@@ -789,6 +789,7 @@ impl SketchSession {
             "Weldment (members along lines)",
             "Roof (sloped faces over the loops)",
             "Flat face (a section for a loft)",
+            "Curves (guides, paths, borders)",
         ];
         let kind = |op: &SketchOp| match op {
             SketchOp::Extrude { .. } => 0,
@@ -803,6 +804,7 @@ impl SketchSession {
             SketchOp::Weldment { .. } => 9,
             SketchOp::Roof { .. } => 10,
             SketchOp::Flat => 11,
+            SketchOp::Curves => 12,
         };
         let mut which = kind(&self.op);
         crate::ui::rows(ui, "sketch-op", |ui| {
@@ -819,7 +821,7 @@ impl SketchSession {
                     }
                 });
             ui.end_row();
-            if self.target.is_some() && self.op != SketchOp::Flat {
+            if self.target.is_some() && !matches!(self.op, SketchOp::Flat | SketchOp::Curves) {
                 self.join_row(ui);
             }
             if which != kind(&self.op) {
@@ -900,6 +902,7 @@ impl SketchSession {
             9 => SketchOp::Weldment { section: 0 },
             10 => SketchOp::Roof { angle: 45.0 },
             11 => SketchOp::Flat,
+            12 => SketchOp::Curves,
             _ => SketchOp::Draft { depth, angle: 5.0 },
         }
     }
@@ -967,7 +970,7 @@ impl SketchSession {
                 ui.weak(tr("(axis = sketch Y, x = radius)"));
                 ui.end_row();
             }
-            SketchOp::Flat => {}
+            SketchOp::Flat | SketchOp::Curves => {}
             SketchOp::Roof { angle } => num(ui, "Slope", angle, (0.5, 1.0, 89.0), "°"),
             SketchOp::Draft { depth, angle } => {
                 len(ui, "Depth", depth, -1e6);

@@ -86,8 +86,6 @@ enum ToolKind {
     Trim,
     /// A fill of the loop of the curves picked.
     Fill,
-    /// The curves in which the selected body's faces meet another body's.
-    Intersect,
 }
 
 impl NurbixApp {
@@ -123,7 +121,7 @@ impl NurbixApp {
 
     /// The curves picked, as something made of them holds them: edges of the bodies they were
     /// picked on (followed as the bodies change), or the curves themselves.
-    fn picked_sources(&self) -> (Vec<Source>, Vec<Curve>) {
+    pub(super) fn picked_sources(&self) -> (Vec<Source>, Vec<Curve>) {
         let mut from: Vec<(Source, Part)> = Vec::new();
         let curves = self
             .curves
@@ -175,7 +173,7 @@ impl NurbixApp {
         });
     }
 
-    fn rename(&mut self, id: u64, name: String) {
+    pub(super) fn rename(&mut self, id: u64, name: String) {
         if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
             b.name = name;
         }
@@ -212,7 +210,6 @@ impl NurbixApp {
             Cmd::SurfThicken => self.surface_tool = tool(ToolKind::Thicken, 1.0),
             Cmd::SurfExtend => self.surface_tool = tool(ToolKind::Extend, 5.0),
             Cmd::SurfTrim => self.surface_tool = tool(ToolKind::Trim, 1.0),
-            Cmd::SurfIntersect => self.surface_tool = tool(ToolKind::Intersect, 1.0),
             Cmd::SurfFill => self.surface_tool = tool(ToolKind::Fill, 0.0),
             Cmd::SurfSkin => self.make_surface(Net::Skin),
             Cmd::SurfCoons => self.make_surface(Net::Coons),
@@ -236,15 +233,7 @@ impl NurbixApp {
             ToolKind::Extend => "Extend surface",
             ToolKind::Trim => "Trim surface",
             ToolKind::Fill => "Fill",
-            ToolKind::Intersect => "Intersection curves",
         };
-        let others: Vec<(u64, String)> = self
-            .bodies
-            .iter()
-            .filter(|b| Some(b.id) != self.selected && b.visible)
-            .filter(|b| self.cache.get(b.id).is_some_and(|c| c.part.is_some()))
-            .map(|b| (b.id, b.name.clone()))
-            .collect();
         let solids: Vec<(u64, String)> = self
             .bodies
             .iter()
@@ -277,24 +266,6 @@ impl NurbixApp {
                             });
                         ui.checkbox(&mut d.inside, tr("keep what lies inside it"));
                     }
-                    ToolKind::Intersect => {
-                        let name = |id: Option<u64>| {
-                            others
-                                .iter()
-                                .find(|(i, _)| Some(*i) == id)
-                                .map_or(tr("(pick a body)").to_string(), |(_, n)| n.clone())
-                        };
-                        egui::ComboBox::from_label(tr("Other body"))
-                            .selected_text(name(d.tool))
-                            .show_ui(ui, |ui| {
-                                for (id, n) in &others {
-                                    ui.selectable_value(&mut d.tool, Some(*id), n);
-                                }
-                            });
-                        ui.weak(tr(
-                            "Each curve lies on a face of both bodies; it joins the picked curves (Surface from curves).",
-                        ));
-                    }
                     ToolKind::Fill => {
                         ui.label(tf!("{} curves picked", self.curves.len()));
                         ui.horizontal_wrapped(|ui| {
@@ -324,8 +295,7 @@ impl NurbixApp {
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
-                    let ready = !matches!(d.kind, ToolKind::Trim | ToolKind::Intersect)
-                        || d.tool.is_some();
+                    let ready = d.kind != ToolKind::Trim || d.tool.is_some();
                     if ui
                         .add_enabled(ready, egui::Button::new(tr("Apply")))
                         .clicked()
@@ -374,24 +344,6 @@ impl NurbixApp {
             return;
         }
         crate::model::refresh_cache(&self.bodies, &mut self.cache);
-        if d.kind == ToolKind::Intersect {
-            let parts = self
-                .selected
-                .and_then(|id| self.world_part(id))
-                .zip(d.tool.and_then(|id| self.world_part(id)));
-            let Some((a, b)) = parts else {
-                self.status = tr("Select a body with exact faces first").into();
-                return;
-            };
-            let found = self.add_intersections(&a, &b);
-            self.status = if found == 0 {
-                tr("The bodies' faces do not cross").into()
-            } else {
-                self.surface_tool = None;
-                tf!("{} intersection curves added to the picked curves", found)
-            };
-            return;
-        }
         let source = match d.kind {
             ToolKind::Extend => self.selected_edge.map(|(id, _)| id),
             _ => self.selected,
@@ -422,7 +374,7 @@ impl NurbixApp {
                 );
                 return;
             }
-            ToolKind::Fill | ToolKind::Intersect => return,
+            ToolKind::Fill => return,
             ToolKind::Thicken => FaceEdit::Thicken { d: d.value },
             ToolKind::Extend => FaceEdit::Extend {
                 edge: EdgeRef::of(&part, self.selected_edge.map_or(0, |(_, ei)| ei)),
@@ -469,6 +421,7 @@ impl NurbixApp {
                 Cmd::SurfCoons,
                 Cmd::SurfGordon,
                 Cmd::SurfFill,
+                Cmd::SurfSheet,
             ],
         );
         ui.separator();
@@ -477,7 +430,8 @@ impl NurbixApp {
 
     /// The picked curves, numbered in picking order.
     pub(super) fn draw_curves(&self, ui: &egui::Ui, rect: Rect) {
-        if self.curves.is_empty() {
+        let spline = self.wire_tool.as_ref().filter(|d| d.takes_points());
+        if self.curves.is_empty() && spline.is_none() {
             return;
         }
         let painter = ui.painter_at(rect);
@@ -487,6 +441,13 @@ impl NurbixApp {
                 .map(|p| Pos2::new(rect.left() + p[0] as f32, rect.top() + p[1] as f32))
         };
         let col = Color32::from_rgb(240, 90, 220);
+        if let Some(d) = spline {
+            let pts: Vec<Pos2> = d.preview().into_iter().filter_map(proj).collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(2.0, col)));
+            for p in d.points().filter_map(proj) {
+                painter.circle_filled(p, 4.0, col);
+            }
+        }
         for (i, c) in self.curves.iter().enumerate() {
             let pts: Vec<Pos2> = c.poly.iter().filter_map(|v| proj(*v)).collect();
             painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.5, col)));

@@ -928,6 +928,15 @@ impl NurbixApp {
                 }
             }
             (_, Some(d)) if d.starts_with("components") => app.demo_components(d),
+            (_, Some("curve-points")) => {
+                app.demo_curves(false);
+                app.wire_wanted = app
+                    .bodies
+                    .iter()
+                    .find(|b| b.visible && b.geom.is_curves())
+                    .map(|b| b.id);
+            }
+            (_, Some(d)) if d == "curves" || d == "curves-ui" => app.demo_curves(d == "curves-ui"),
             (_, Some(d)) if d == "loft-sections" || d == "loft-sections-ui" => {
                 app.demo_loft_sections(d == "loft-sections-ui")
             }
@@ -2294,6 +2303,139 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         self.camera.set_view(-62.0, 26.0);
         self.fit_view();
+    }
+
+    /// A mouse's body lofted through three sections and led by its outlines from above and from
+    /// the side, a mark laid onto it, and a ring lofted closed round it. `open`: the loft
+    /// opened to be changed.
+    fn demo_curves(&mut self, open: bool) {
+        use crate::derived::{Curve, Make, Source, Wires};
+        use nurbix_brep::sections::LoftHow;
+        use nurbix_brep::{EdgeRef, Xform};
+        let flat = |app: &mut Self, plane: SketchPlane, w: f64, h: f64| {
+            let mut d = SketchData::new(plane);
+            // half an ellipse over its base
+            let c = d.sk.add_point(0.0, 0.0);
+            let ends = [d.sk.add_point(-w, 0.0), d.sk.add_point(w, 0.0)];
+            let mut through = vec![ends[1]];
+            for k in 1..8 {
+                let a = std::f64::consts::PI * k as f64 / 8.0;
+                through.push(d.sk.add_point(w * a.cos(), h * a.sin()));
+            }
+            through.push(ends[0]);
+            d.sk.add_line(ends[0], ends[1]);
+            d.sk.add_spline(through);
+            let _ = c;
+            let (data, op) = (Arc::new(d), SketchOp::Flat);
+            app.add(Geometry::Sketch { data, op }, [0.0; 3])
+        };
+        let through = |app: &mut Self, points: Vec<[f64; 3]>, closed: bool| {
+            let make = Make::Wires(Wires::Through {
+                points,
+                closed,
+                ends: [None; 2],
+            });
+            let from = Vec::new();
+            app.add(Geometry::Linked { from, make }, [0.0; 3])
+        };
+        // (across the length, X)
+        let across = |x: f64| SketchPlane::Custom {
+            origin: [x, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+            x: [0.0, 1.0, 0.0],
+        };
+        let sizes = [(-50.0, 24.0, 14.0), (0.0, 27.0, 34.0), (50.0, 28.0, 16.0)];
+        let mut ids: Vec<u64> = sizes
+            .iter()
+            .map(|(x, w, h)| flat(self, across(*x), *w, *h))
+            .collect();
+        for side in [1.0, -1.0] {
+            let p = [
+                (-50.0, 24.0),
+                (-25.0, 29.5),
+                (0.0, 27.0),
+                (25.0, 26.0),
+                (50.0, 28.0),
+            ];
+            let points = p.map(|(x, y)| [x, side * y, 0.0]).to_vec();
+            ids.push(through(self, points, false));
+        }
+        let top = [
+            (-50.0, 14.0),
+            (-28.0, 32.0),
+            (0.0, 34.0),
+            (28.0, 25.0),
+            (50.0, 16.0),
+        ];
+        ids.push(through(self, top.map(|(x, z)| [x, 0.0, z]).to_vec(), false));
+        refresh_cache(&self.bodies, &mut self.cache);
+        let source = |app: &Self, id: u64| {
+            let b = app.bodies.iter().find(|b| b.id == id).expect("made above");
+            Source::new(b, Xform::IDENTITY)
+        };
+        let from: Vec<Source> = ids.iter().map(|id| source(self, *id)).collect();
+        let face = |k: usize| FaceRef::of(&from[k].part().expect("flat"), 0).expect("a face");
+        let make = Make::Loft {
+            faces: (0..3).map(|k| (k, face(k))).collect(),
+            how: LoftHow::default(),
+            guides: (3..6)
+                .map(|from| Curve::Edge {
+                    from,
+                    edge: EdgeRef::index(0),
+                })
+                .collect(),
+        };
+        let mouse = self.add(Geometry::Linked { from, make }, [0.0; 3]);
+        let mark = [[24.0, 0.0], [32.0, 7.0], [40.0, 0.0], [32.0, -7.0]];
+        let mark = through(self, mark.map(|p| [p[0], p[1], 60.0]).to_vec(), true);
+        refresh_cache(&self.bodies, &mut self.cache);
+        let make = Make::Wires(Wires::Project {
+            curves: vec![Curve::Edge {
+                from: 0,
+                edge: EdgeRef::index(0),
+            }],
+            onto: 1,
+            dir: None,
+            all: false,
+        });
+        let from = vec![source(self, mark), source(self, mouse)];
+        self.add(Geometry::Linked { from, make }, [0.0; 3]);
+        // the ring: ellipses round the mouse
+        let rounds: Vec<Source> = (0..10)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 10.0;
+                let (s, c) = a.sin_cos();
+                let mut d = SketchData::new(SketchPlane::Custom {
+                    origin: [90.0 * c, 62.0 * s, 5.0],
+                    normal: [-90.0 * s, 62.0 * c, 0.0],
+                    x: [0.0, 0.0, 1.0],
+                });
+                let o = d.sk.add_point(0.0, 0.0);
+                d.sk.add_circle(o, if k % 2 == 0 { 7.0 } else { 4.5 });
+                let (data, op) = (Arc::new(d), SketchOp::Flat);
+                let id = self.add(Geometry::Sketch { data, op }, [0.0; 3]);
+                ids.push(id);
+                source(self, id)
+            })
+            .collect();
+        let face = |s: &Source| FaceRef::of(&s.part().expect("flat"), 0).expect("a face");
+        let make = Make::Loft {
+            faces: rounds.iter().map(face).enumerate().collect(),
+            how: LoftHow {
+                ring: true,
+                ..Default::default()
+            },
+            guides: Vec::new(),
+        };
+        self.add(Geometry::Linked { from: rounds, make }, [0.0; 3]);
+        for b in self.bodies.iter_mut() {
+            // (the guides stay in sight, what they are of is used up)
+            b.visible = !(ids[..3].contains(&b.id) || ids[6..].contains(&b.id) || b.id == mark);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.camera.set_view(-52.0, 32.0);
+        self.fit_view();
+        self.loft_wanted = open.then_some(mouse);
     }
 
     fn demo_loft_sections(&mut self, open: bool) {

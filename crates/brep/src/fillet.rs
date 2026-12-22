@@ -618,6 +618,7 @@ fn direct_circular_fillet(
         color: part.color,
         face_colors,
         names: Vec::new(),
+        wires: Vec::new(),
     })
 }
 
@@ -866,6 +867,7 @@ fn partial_arc_fillet(part: &Part, edge_index: usize, size: f64) -> Option<Part>
             color: part.color,
             face_colors,
             names: Vec::new(),
+            wires: Vec::new(),
         })
     };
     // the loop direction of the torus patch follows from the outcome: keep the one that closes
@@ -1670,6 +1672,11 @@ impl EdgeRef {
     }
 
     pub fn of(part: &Part, index: usize) -> EdgeRef {
+        // curves in space are known by their order alone: one drawn anew elsewhere is still
+        // the one
+        if part.is_wire() {
+            return EdgeRef::index(index);
+        }
         let sig = part.edges().get(index).and_then(|e| edge_sig(e));
         EdgeRef {
             index,

@@ -163,6 +163,21 @@ impl NurbixApp {
         self.view_menu(ui, rect, &resp);
         if taken {
             // (a click on a handle picks nothing behind it)
+        } else if resp.clicked_by(PointerButton::Primary)
+            && self.wire_tool.as_ref().is_some_and(|d| d.takes_points())
+        {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let (o, dir) = self.view_ray(rect, p);
+                let (w, h) = (rect.width() as f64, rect.height() as f64);
+                let cam = self.camera.clone();
+                let project = move |v: nurbix_nurbs::Vec3| cam.project(v, w, h);
+                let cursor = [(p.x - rect.left()) as f64, (p.y - rect.top()) as f64];
+                let shown = self.shown_bodies();
+                let at = pick_snap(&shown, &self.cache, &project, cursor, 12.0, 6.0)
+                    .or_else(|| pick_hit(&shown, &self.cache, o, dir).map(|(_, pt)| pt));
+                drop(shown);
+                self.wire_point(at);
+            }
         } else if resp.clicked_by(PointerButton::Primary) && self.face_mode {
             if let Some(p) = resp.interact_pointer_pos() {
                 let nx = ((p.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
@@ -260,7 +275,7 @@ impl NurbixApp {
                 let nx = ((p.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
                 let ny = (1.0 - (p.y - rect.top()) / rect.height() * 2.0) as f64;
                 let (o, dir) = self.camera.ray(nx, ny, aspect as f64);
-                let hit = pick(&self.shown_bodies(), &self.cache, o, dir);
+                let hit = self.body_at(rect, p, (o, dir));
                 match hit {
                     Some(id) if mods.command => self.toggle_bodies(&self.whole_unit(id)),
                     None if mods.command => {}

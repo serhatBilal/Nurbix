@@ -332,8 +332,8 @@ impl NurbixApp {
             self.finish_rib(session, thickness);
             return;
         }
-        // a flat face cuts and joins nothing
-        if op == SketchOp::Flat {
+        // a flat face and curves cut and join nothing
+        if matches!(op, SketchOp::Flat | SketchOp::Curves) {
             session.join = Join::New;
         }
         let (regions, open) = crate::sketch::profiles(&session.data.sk);
@@ -435,6 +435,12 @@ impl NurbixApp {
             };
             if let Err(msg) = verdict {
                 self.status = msg;
+                self.sketch = Some(session);
+                return;
+            }
+        } else if op == SketchOp::Curves {
+            if crate::sketch::build_sketch(&session.data, op).is_none() {
+                self.status = tr("The sketch has no curves").into();
                 self.sketch = Some(session);
                 return;
             }
@@ -571,11 +577,14 @@ impl NurbixApp {
             SketchOp::Weldment { .. } => "made a weldment",
             SketchOp::Roof { .. } => "roofed",
             SketchOp::Flat => "made a flat face",
+            SketchOp::Curves => "left as curves",
         };
         self.status = if matches!(op, SketchOp::Pipe { .. } | SketchOp::Sweep { .. }) {
             tf!("Sketch {} along its path", tr(verb))
         } else if let SketchOp::Weldment { .. } = op {
             tf!("Sketch {}: {} members", tr(verb), lines)
+        } else if op == SketchOp::Curves {
+            tf!("Sketch {}", tr(verb))
         } else {
             tf!("Sketch {}: {} region(s)", tr(verb), regions.len())
         };

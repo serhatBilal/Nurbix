@@ -80,6 +80,14 @@ fn body_icon(label: &str) -> Icon {
         "Thicken" => Icon::Thicken,
         "Mirror image" | "Mirror and join" => Icon::Mirror,
         "Mold core" | "Mold cavity" => Icon::Mold,
+        "Spline through points"
+        | "Projected curves"
+        | "Intersection curves"
+        | "Combined curve"
+        | "Face curve"
+        | "Curves" => Icon::SkSpline,
+        "Extruded surface" => Icon::Plane,
+        "Loft" => Icon::Loft,
         "Flat pattern" => Icon::Sheet,
         "Sheet metal" => Icon::Sheet,
         _ => Icon::Box,

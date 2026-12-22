@@ -93,6 +93,36 @@ pub fn tr_lead(text: &str) -> String {
     text.to_string()
 }
 
+/// What went wrong, as the kernel says it, in the chosen language: with the numbers in it.
+pub fn tr_said(said: &str) -> String {
+    let mut form = String::with_capacity(said.len());
+    let mut numbers: Vec<&str> = Vec::new();
+    let mut rest = said;
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        form.push_str(&rest[..at]);
+        form.push_str("{}");
+        rest = &rest[at..];
+        let whole = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        let mut end = whole(rest);
+        // (a point that ends the sentence is no part of the number)
+        if rest[end..].starts_with('.') && whole(&rest[end + 1..]) > 0 {
+            end += 1 + whole(&rest[end + 1..]);
+        }
+        numbers.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    form.push_str(rest);
+    let mut out = String::with_capacity(said.len());
+    let mut numbers = numbers.into_iter();
+    for (i, part) in tr(&form).split("{}").enumerate() {
+        if i > 0 {
+            out.push_str(numbers.next().unwrap_or(""));
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 /// A command's name as the command search shows it (`Menu > Item  Key`), each part in the
 /// chosen language.
 pub fn tr_path(label: &str) -> String {

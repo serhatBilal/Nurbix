@@ -170,7 +170,12 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     "Curves",
                     vec![
                         (Run(Cmd::SelectEdges), Icon::EdgePick, "Pick edges"),
-                        (Curves, Icon::SkSpline, "From curves"),
+                        (Run(Cmd::CurvePoints), Icon::SkSpline, "Spline"),
+                        (Run(Cmd::CurveProject), Icon::SkProject, "Project"),
+                        (Run(Cmd::SurfIntersect), Icon::Boolean, "Intersect"),
+                        (Run(Cmd::CurveCombine), Icon::SkCombs, "Combine"),
+                        (Run(Cmd::CurveIso), Icon::Zebra, "On face"),
+                        (Curves, Icon::Loft, "From curves"),
                     ],
                 ),
                 (
@@ -180,7 +185,6 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::SurfThicken), Icon::Thicken, "Thicken"),
                         (Run(Cmd::SurfExtend), Icon::SkExtend, "Extend"),
                         (Run(Cmd::SurfTrim), Icon::SkTrim, "Trim"),
-                        (Run(Cmd::SurfIntersect), Icon::Boolean, "Intersect"),
                         (Run(Cmd::Knit), Icon::Knit, "Knit"),
                         (Run(Cmd::Loft), Icon::Loft, "Loft"),
                         (Run(Cmd::Unify), Icon::Unify, "Unify"),

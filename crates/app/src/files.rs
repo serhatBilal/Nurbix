@@ -548,9 +548,11 @@ fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
             || !p.items.is_empty()
             || !p.views.is_empty()
             || p.source.is_some();
-        let color = parts[inst.part]
-            .color
-            .unwrap_or(PALETTE[inst.part % PALETTE.len()]);
+        let own = match parts[inst.part].is_wire() {
+            true => crate::model::CURVE_COLOR,
+            false => PALETTE[inst.part % PALETTE.len()],
+        };
+        let color = parts[inst.part].color.unwrap_or(own);
         bodies.push(NewBody {
             geom: Geometry::Brep(parts[inst.part].clone()),
             name: if inst.name.is_empty() {

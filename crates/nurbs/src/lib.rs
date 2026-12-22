@@ -10,6 +10,7 @@ pub mod fit;
 pub mod intersect;
 pub mod math;
 pub mod ops;
+pub mod pieces;
 pub mod primitives;
 pub mod surface;
 pub mod work;

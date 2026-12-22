@@ -3988,6 +3988,7 @@ fn shell_labelled_with(field: &Field, necks: bool) -> Result<Part, ShellError> {
             color: part.color,
             face_colors,
             names: Vec::new(),
+            wires: Vec::new(),
         };
         let (vol, failed, bad, m) = check(&out);
         if trace {
@@ -4319,6 +4320,7 @@ fn shell_triangles(field: &Field) -> Result<Part, ShellError> {
         color: part.color,
         face_colors,
         names: Vec::new(),
+        wires: Vec::new(),
     };
     let (mut m, rep) = tessellate_part(&out, &TessParams::for_part(&out));
     let vol = m.signed_volume();
@@ -4544,6 +4546,7 @@ fn shell_triangles_open(field: &mut Field, open: &[usize]) -> Result<Part, Shell
             colors
         },
         names: Vec::new(),
+        wires: Vec::new(),
     };
     let (mut m, rep) = tessellate_part(&out, &TessParams::for_part(&out));
     let vol = m.signed_volume();
@@ -4920,6 +4923,7 @@ fn shell_exact(field: &Field) -> Result<Part, ShellError> {
         color: part.color,
         face_colors,
         names: Vec::new(),
+        wires: Vec::new(),
     };
     if n_inner == 0 {
         return Err(ShellError::TooThick);

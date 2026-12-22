@@ -112,7 +112,7 @@ impl Loaded {
             .filter(|b| {
                 self.cache
                     .get(b.id)
-                    .is_none_or(|c| c.error.is_some() || c.mesh.triangles.is_empty())
+                    .is_none_or(|c| c.error.is_some() || c.is_empty())
             })
             .count()
     }
