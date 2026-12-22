@@ -166,9 +166,13 @@ pub(crate) fn drawing_views_of(
         })
         .collect();
     let scene = nurbix_brep::hlr::prepare(&hlr_bodies);
-    let (views, mut ann) = compose(&views_of, &drawing.sheets, k, &|spec| {
-        nurbix_brep::hlr::view(&scene, spec)
-    });
+    let (views, mut ann) = compose(
+        &views_of,
+        &drawing.sheets,
+        k,
+        &|spec| nurbix_brep::hlr::view(&scene, spec),
+        &|cut| nurbix_brep::cutaway::section(&hlr_bodies, cut),
+    );
     // one part gets its features dimensioned and toleranced; several, as an assembly
     // drawing, only their overall sizes
     ann.gdt = meshes.len() == 1;

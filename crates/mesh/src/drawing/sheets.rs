@@ -3,9 +3,8 @@
 
 use super::annotate::{ArrowMark, DetailMark, SectionMark};
 use super::{
-    aligned_section_view, broken_view, detail_view, section_view, stepped_section_view,
-    Annotations, Body, DimStyle, Edit, Frame, Scaled, Symbol, TitleBlock, Tolerances, View,
-    ViewSpec,
+    broken_view, cut_view, detail_view, joined, without_steps, Annotations, Body, CutSpec,
+    DimStyle, Edit, Frame, Scaled, Symbol, TitleBlock, Tolerances, Turn, View, ViewSpec,
 };
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
@@ -418,6 +417,7 @@ struct Maker<'a> {
     sheets: &'a [Setup],
     k: usize,
     project: &'a dyn Fn(&ViewSpec) -> View,
+    cut: &'a dyn Fn(&CutSpec) -> Option<View>,
     made: HashMap<String, View>,
 }
 
@@ -455,7 +455,7 @@ impl Maker<'_> {
             Drawn::Side(side) => (self.project)(&side.spec()),
             Drawn::Section(c) => {
                 let cut = self.cutting(c, &s.letter)?;
-                cut_view(self.bodies, &cut)
+                self.section(&cut)
             }
             Drawn::Detail(d) => {
                 let parent = self.parent(&d.of, deep)?;
@@ -565,6 +565,51 @@ impl Maker<'_> {
         })
     }
 
+    /// What the section cut as `c` shows: on the bodies' faces themselves where that can be
+    /// done, else on their triangles.
+    fn section(&self, c: &Cutting) -> View {
+        let m = &c.mark;
+        let depth = m.at * m.towards;
+        let see = |bands: Vec<(f64, f64, f64)>, turn: Option<Turn>| {
+            let cut = CutSpec {
+                spec: c.spec,
+                across: c.across,
+                bands,
+                turn,
+            };
+            (self.cut)(&cut).unwrap_or_else(|| cut_view(self.bodies, &cut))
+        };
+        const ALL: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+        match (m.step, m.bend) {
+            (Some([split, second]), _) => see(
+                vec![(ALL.0, split, depth), (split, ALL.1, second * m.towards)],
+                None,
+            ),
+            (None, Some([pivot, angle])) => {
+                // the arm past the bend turned about it into the plane of the first: `r` and
+                // `u` are the right and up of the view the section is taken from
+                let normal = c.spec.dir * m.towards;
+                let (r, u, angle) = if m.horizontal {
+                    (c.across, normal, -angle)
+                } else {
+                    (normal, c.across, angle)
+                };
+                let turn = Turn {
+                    at: c.across * pivot + normal * m.at,
+                    axis: r.cross(u),
+                    angle: angle.to_radians(),
+                };
+                let mut v = joined(
+                    see(vec![(ALL.0, pivot, depth)], None),
+                    see(vec![(pivot, ALL.1, depth)], Some(turn)),
+                );
+                without_steps(&mut v, c.across, &[pivot]);
+                v
+            }
+            (None, None) => see(vec![(ALL.0, ALL.1, depth)], None),
+        }
+    }
+
     /// Whether the mark of a view on sheet `j` taken from the view `parent` belongs on this
     /// sheet: beside it, or on the first sheet showing the parent when its own does not.
     fn marked_here(&self, j: usize, parent: &str) -> bool {
@@ -610,31 +655,16 @@ fn spec_along(dir: [f64; 3], up: Option<[f64; 3]>) -> Option<ViewSpec> {
     })
 }
 
-/// What the section cut as `c` shows.
-fn cut_view(bodies: &[Body], c: &Cutting) -> View {
-    let m = &c.mark;
-    let depth = m.at * m.towards;
-    match (m.step, m.bend) {
-        (Some([split, second]), _) => {
-            let bands = [
-                (f64::NEG_INFINITY, split, depth),
-                (split, f64::INFINITY, second * m.towards),
-            ];
-            stepped_section_view(bodies, &c.spec, c.across, &bands)
-        }
-        (None, Some(_)) => aligned_section_view(bodies, &c.spec, m, c.across),
-        (None, None) => section_view(bodies, &c.spec, depth),
-    }
-}
-
 /// The views of sheet `k` of `sheets`, in their order, made from `bodies` (those the sheet
-/// draws) with `project` for the ones that cut nothing, and the marks they and the views of
+/// draws) with `project` for the ones that cut nothing and `cut` for the sections (their
+/// triangles are cut where it gives none), and the marks they and the views of
 /// other sheets leave on them (cutting lines, details' circles, arrows).
 pub fn compose(
     bodies: &[Body],
     sheets: &[Setup],
     k: usize,
     project: &dyn Fn(&ViewSpec) -> View,
+    cut: &dyn Fn(&CutSpec) -> Option<View>,
 ) -> (Vec<View>, Annotations) {
     let mut ann = Annotations::default();
     let Some(sheet) = sheets.get(k) else {
@@ -645,6 +675,7 @@ pub fn compose(
         sheets,
         k,
         project,
+        cut,
         made: HashMap::new(),
     };
     // the main views first: the others are taken from them
@@ -758,7 +789,7 @@ mod tests {
             mesh: &mesh,
             edges: &edges,
         }];
-        let (views, mut ann) = compose(&bodies, sheets, k, &|s| view(&bodies, s));
+        let (views, mut ann) = compose(&bodies, sheets, k, &|s| view(&bodies, s), &|_| None);
         ann.format = sheets[k].format;
         (views, ann)
     }

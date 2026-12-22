@@ -10,8 +10,8 @@
 //! tolerance whose locating dimensions are theoretically exact, boxed (ISO 1101).
 
 use super::{
-    arrange, fmt_num, scale_label, DimStyle, Kind, Line, Removal, Sheet, Symbol, SymbolKind, Text,
-    View, WeldKind,
+    arrange, fmt_num, scale_label, CutPlane, DimStyle, Kind, Line, Removal, Sheet, Symbol,
+    SymbolKind, Text, View, WeldKind,
 };
 use nurbix_nurbs::Vec3;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -697,13 +697,6 @@ fn round(sh: &mut Sheet, c: [f64; 2], r: f64) {
 /// its cutting planes, and crosses on the circles seen in it.
 fn axes_in(v: &View, ctx: &Ctx, s: f64, map: &dyn Fn(Vec3) -> [f64; 2]) -> Sheet {
     let mut sh = Sheet::default();
-    // the plane of a section at a place, and whether the place is past it
-    let depth = |p: Vec3| {
-        v.planes
-            .iter()
-            .find(|(across, [from, to], _)| (*from..=*to).contains(&p.dot(*across)))
-            .map(|(_, _, d)| p.dot(v.dir) - d)
-    };
     // whether a line of the view passes the place
     let drawn = |p: [f64; 2], tol: f64| {
         let near = |l: &Line| {
@@ -744,13 +737,25 @@ fn axes_in(v: &View, ctx: &Ctx, s: f64, map: &dyn Fn(Vec3) -> [f64; 2]) -> Sheet
             if seen >= 3 {
                 centre_mark(&mut sh, map(*a), radius * s);
             }
-        } else if along < 1e-6 {
-            let off = depth((*a + *b) * 0.5);
-            // (in a detail of a view that cuts nothing every axis, as in that view)
-            if off.map_or(!v.planes.is_empty(), |d| d.abs() > 1e-6 * (radius + l)) {
-                continue;
-            }
-            let (pa, pb) = (map(*a), map(*b));
+        } else if along < 1e-6 || !v.planes.is_empty() {
+            // in a section the axes on its planes, turned as what they cut is; in a detail of
+            // a view that cuts nothing every axis, as in that view
+            let on = |p: &CutPlane| {
+                let turned = |q: Vec3| p.turn.map_or(q, |t| t.point(q));
+                let (a, b) = (turned(*a), turned(*b));
+                let mid = (a + b) * 0.5;
+                let here = (p.span[0]..=p.span[1]).contains(&mid.dot(p.across));
+                let tol = 1e-6 * (radius + l);
+                let flat = (b - a).dot(v.dir).abs() < tol;
+                (here && flat && (mid.dot(v.dir) - p.depth).abs() < tol).then_some((a, b))
+            };
+            let at = if v.planes.is_empty() {
+                Some((*a, *b))
+            } else {
+                v.planes.iter().find_map(on)
+            };
+            let Some((a, b)) = at else { continue };
+            let (pa, pb) = (map(a), map(b));
             let d = [pb[0] - pa[0], pb[1] - pa[1]];
             let dl = d[0].hypot(d[1]).max(1e-12);
             let u = [d[0] / dl * 2.5, d[1] / dl * 2.5];
@@ -1396,7 +1401,8 @@ fn extra(v: &View) -> bool {
 /// Hatching of the cut faces `regions` (outlines per body, in sheet millimetres): lines at
 /// 45°, each body's leaning the other way from the one before it.
 fn hatch(sh: &mut Sheet, regions: &[Vec<Vec<[f64; 2]>>]) {
-    for (k, loops) in regions.iter().enumerate() {
+    let cut = regions.iter().filter(|loops| !loops.is_empty());
+    for (k, loops) in cut.enumerate() {
         // along (1, lean): the lines x·lean − y = c, c a multiple of the spacing
         let lean = if k % 2 == 0 { 1.0 } else { -1.0 };
         let across = |p: [f64; 2]| (p[0] * lean - p[1]) / 2f64.sqrt();

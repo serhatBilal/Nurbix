@@ -307,14 +307,35 @@ impl TriMesh {
             }
             used[first] = true;
             let mut poly = vec![segs[first].0, segs[first].1];
-            let start = key(segs[first].0);
-            while key(*poly.last().unwrap()) != start {
-                let next = by_start
-                    .get(&key(*poly.last().unwrap()))
-                    .and_then(|c| c.iter().copied().find(|&i| !used[i]));
+            let start = segs[first].0;
+            let closed = |p: Vec3| key(p) == key(start) || (p - start).length() <= cell;
+            while !closed(poly[poly.len() - 1]) {
+                let end = poly[poly.len() - 1];
+                let free = |c: &Vec<usize>| c.iter().copied().find(|&i| !used[i]);
+                let next = by_start.get(&key(end)).and_then(free).or_else(|| {
+                    // the same point may round to the cell beside
+                    let k = key(end);
+                    (0..27)
+                        .filter_map(|n| {
+                            let at = [k[0] + n % 3 - 1, k[1] + n / 3 % 3 - 1, k[2] + n / 9 - 1];
+                            by_start.get(&at)
+                        })
+                        .flatten()
+                        .copied()
+                        .filter(|&i| !used[i])
+                        .map(|i| (i, (segs[i].0 - end).length()))
+                        .filter(|(_, d)| *d <= cell)
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(i, _)| i)
+                });
                 let Some(i) = next else { break };
                 used[i] = true;
                 poly.push(segs[i].1);
+            }
+            // a closed one ends in the very point it starts from
+            let n = poly.len() - 1;
+            if closed(poly[n]) {
+                poly[n] = start;
             }
             if poly.len() >= 3 {
                 loops.push(poly);

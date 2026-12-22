@@ -151,7 +151,7 @@ pub struct View {
     pub regions: Vec<Vec<Vec<[f64; 2]>>>,
     /// The planes a section view is cut at: the direction along the cutting line, the piece of
     /// the line (from, to along it) each stands on and its depth along the view.
-    pub planes: Vec<(Vec3, [f64; 2], f64)>,
+    pub planes: Vec<CutPlane>,
     /// A detail view's boundary circle: centre and radius.
     pub round: Option<([f64; 2], f64)>,
     /// A broken view's gaps: the left and right edge of each (view x) and the length taken
@@ -456,6 +456,25 @@ fn behind(mesh: &TriMesh, dir: Vec3, depth: f64) -> TriMesh {
     out
 }
 
+/// The closed outlines of the section of `mesh` at `p · dir = depth`. Along a seam, where the
+/// corners lie on the plane but for their last digits, chains can stay open: then a hair
+/// beside it.
+fn closed_loops(mesh: &TriMesh, dir: Vec3, depth: f64) -> Vec<Vec<Vec3>> {
+    let closed = |l: &Vec<Vec3>| (l[0] - l[l.len() - 1]).length() < 1e-9;
+    let mut here = mesh.section_loops(dir, depth, |p| p);
+    if !here.iter().all(closed) {
+        let size = mesh.bounds().map_or(0.0, |(lo, hi)| (hi - lo).length());
+        for d in [1e-5, -1e-5] {
+            let beside = mesh.section_loops(dir, depth + d * size, |p| p);
+            if !beside.is_empty() && beside.iter().all(closed) {
+                return beside;
+            }
+        }
+        here.retain(closed);
+    }
+    here
+}
+
 /// Whether `q` lies within the outlines `loops` (holes among them: an odd number round it).
 pub(crate) fn inside(loops: &[Vec<[f64; 2]>], q: [f64; 2]) -> bool {
     let mut odd = false;
@@ -477,59 +496,72 @@ pub fn view(bodies: &[Body], spec: &ViewSpec) -> View {
     project(bodies, spec, None)
 }
 
-/// A section view: the bodies cut by the plane square to `spec.dir` at `depth` along it and
-/// seen along `spec.dir`, what lies before the plane taken away. The cut faces' outlines are
-/// drawn and kept as the view's `regions`; hidden lines are left out, as sections are drawn.
-pub fn section_view(bodies: &[Body], spec: &ViewSpec, depth: f64) -> View {
-    let cut = Cut {
-        across: Vec3::ZERO,
-        bands: vec![(f64::NEG_INFINITY, f64::INFINITY, depth)],
-    };
-    project(bodies, spec, Some(&cut))
+/// Where a section cuts: planes square to the view, each on a piece of the cutting line.
+#[derive(Clone, Debug)]
+pub struct CutSpec {
+    pub spec: ViewSpec,
+    /// The direction along the cutting line (square to `spec.dir`).
+    pub across: Vec3,
+    /// The planes: from and to along `across`, and the depth along `spec.dir`. Where there is
+    /// none nothing is seen.
+    pub bands: Vec<(f64, f64, f64)>,
+    /// The bodies turned first, for the arm of an aligned section past its bend.
+    pub turn: Option<Turn>,
 }
 
-/// A stepped section view: as [`section_view`], the plane standing at a depth of its own in
-/// each band along `across` (square to `spec.dir`): `bands` holds each band's start and end
-/// along `across` and its depth along `spec.dir`. The steps between the planes are not drawn,
-/// as stepped sections are.
-pub fn stepped_section_view(
-    bodies: &[Body],
-    spec: &ViewSpec,
-    across: Vec3,
-    bands: &[(f64, f64, f64)],
-) -> View {
-    let cut = Cut {
-        across,
-        bands: bands.to_vec(),
-    };
-    project(bodies, spec, Some(&cut))
+impl CutSpec {
+    /// The planes as the view keeps them.
+    pub fn planes(&self) -> Vec<CutPlane> {
+        self.bands
+            .iter()
+            .map(|&(from, to, depth)| CutPlane {
+                across: self.across,
+                span: [from, to],
+                depth,
+                turn: self.turn,
+            })
+            .collect()
+    }
 }
 
-/// An aligned section view, cut as `m` says: the cutting line runs along the view it is taken
-/// from at `m.at` up to the bend, then turns; the arm past the bend is cut by its own plane and
-/// turned back about the bend (an axis along that view's direction) into the plane of the
-/// first, as aligned sections are drawn. `across` is the line's direction.
-fn aligned_section_view(bodies: &[Body], spec: &ViewSpec, m: &SectionMark, across: Vec3) -> View {
-    let ([pivot, angle], depth) = (m.bend.unwrap_or_default(), m.at * m.towards);
-    let near = stepped_section_view(bodies, spec, across, &[(f64::NEG_INFINITY, pivot, depth)]);
-    // the bodies turned about the bend so that the arm's line lies along the first: `r` and
-    // `u` are the right and up of the view the section is taken from
-    let normal = spec.dir * m.towards;
-    let ((r, u), (pr, pu)) = if m.horizontal {
-        ((across, normal), (pivot, m.at))
-    } else {
-        ((normal, across), (m.at, pivot))
-    };
-    let phi = if m.horizontal { -angle } else { angle }.to_radians();
-    let (sn, cs) = phi.sin_cos();
-    let turn = |p: Vec3| {
-        let (x, z) = (p.dot(r) - pr, p.dot(u) - pu);
-        p + r * (x * cs - z * sn - x) + u * (x * sn + z * cs - z)
+/// A plane a section view was cut by.
+#[derive(Clone, Copy, Debug)]
+pub struct CutPlane {
+    /// The direction along the cutting line and the piece of it the plane stands on.
+    pub across: Vec3,
+    pub span: [f64; 2],
+    /// Where along the view direction it stands.
+    pub depth: f64,
+    /// The bodies were turned first.
+    pub turn: Option<Turn>,
+}
+
+/// A turn by `angle` radians about the axis along `axis` (length 1) through `at`.
+#[derive(Clone, Copy, Debug)]
+pub struct Turn {
+    pub at: Vec3,
+    pub axis: Vec3,
+    pub angle: f64,
+}
+
+impl Turn {
+    pub(crate) fn point(&self, p: Vec3) -> Vec3 {
+        let (s, c) = self.angle.sin_cos();
+        let (z, v) = (self.axis, p - self.at);
+        self.at + v * c + z.cross(v) * s + z * (z.dot(v) * (1.0 - c))
+    }
+}
+
+/// The section view of triangles: the planes standing each on its band. The steps between
+/// them are not drawn, as stepped sections are.
+pub fn cut_view(bodies: &[Body], cut: &CutSpec) -> View {
+    let Some(turn) = &cut.turn else {
+        return project(bodies, &cut.spec, Some(cut));
     };
     let meshes: Vec<TriMesh> = bodies
         .iter()
         .map(|b| TriMesh {
-            vertices: b.mesh.vertices.iter().map(|v| turn(*v)).collect(),
+            vertices: b.mesh.vertices.iter().map(|v| turn.point(*v)).collect(),
             normals: Vec::new(),
             triangles: b.mesh.triangles.clone(),
         })
@@ -539,7 +571,7 @@ fn aligned_section_view(bodies: &[Body], spec: &ViewSpec, m: &SectionMark, acros
         .map(|b| {
             b.edges
                 .iter()
-                .map(|e| e.iter().map(|v| turn(*v)).collect())
+                .map(|e| e.iter().map(|v| turn.point(*v)).collect())
                 .collect()
         })
         .collect();
@@ -548,16 +580,44 @@ fn aligned_section_view(bodies: &[Body], spec: &ViewSpec, m: &SectionMark, acros
         .zip(&edges)
         .map(|(mesh, edges)| Body { mesh, edges })
         .collect();
-    let far = stepped_section_view(&turned, spec, across, &[(pivot, f64::INFINITY, depth)]);
-    // one view of the two: lines together, each body's cut faces together
+    project(&turned, &cut.spec, Some(cut))
+}
+
+/// Take out the lines where the cutting plane goes over to the next, at `at` along `across`,
+/// with cut faces on both sides: the steps and the bend of a section are not drawn.
+pub fn without_steps(v: &mut View, across: Vec3, at: &[f64]) {
+    let along = [across.dot(v.right), across.dot(v.up)];
+    let size = (v.max[0] - v.min[0]).max(v.max[1] - v.min[1]).max(1e-9);
+    let regions = std::mem::take(&mut v.regions);
+    v.lines.retain(|l| {
+        let t = |p: [f64; 2]| p[0] * along[0] + p[1] * along[1];
+        let on = at
+            .iter()
+            .any(|s| (t(l.a) - s).abs() < 1e-6 * size && (t(l.b) - s).abs() < 1e-6 * size);
+        let beside = |d: f64| {
+            let p = [
+                0.5 * (l.a[0] + l.b[0]) + along[0] * d,
+                0.5 * (l.a[1] + l.b[1]) + along[1] * d,
+            ];
+            regions.iter().any(|loops| inside(loops, p))
+        };
+        !(on && beside(1e-3 * size) && beside(-1e-3 * size))
+    });
+    v.regions = regions;
+}
+
+/// The two arms of an aligned section as one view: lines together, each body's cut faces
+/// together.
+fn joined(near: View, far: View) -> View {
     let mut v = near;
-    if v.lines.is_empty() {
+    if v.lines.is_empty() && v.arcs.is_empty() {
         return far;
     }
-    if far.lines.is_empty() {
+    if far.lines.is_empty() && far.arcs.is_empty() {
         return v;
     }
     v.lines.extend(far.lines);
+    v.arcs.extend(far.arcs);
     if v.regions.len() == far.regions.len() {
         for (a, b) in v.regions.iter_mut().zip(far.regions) {
             a.extend(b);
@@ -565,19 +625,13 @@ fn aligned_section_view(bodies: &[Body], spec: &ViewSpec, m: &SectionMark, acros
     } else {
         v.regions.extend(far.regions);
     }
+    v.planes.extend(far.planes);
     v.min = [v.min[0].min(far.min[0]), v.min[1].min(far.min[1])];
     v.max = [v.max[0].max(far.max[0]), v.max[1].max(far.max[1])];
     v
 }
 
-/// The planes of a section: in each band along `across` (from, to), the depth along the view
-/// at which the plane stands.
-struct Cut {
-    across: Vec3,
-    bands: Vec<(f64, f64, f64)>,
-}
-
-impl Cut {
+impl CutSpec {
     /// The depth of the plane at the point `p`.
     fn depth_at(&self, p: Vec3) -> f64 {
         let t = p.dot(self.across);
@@ -628,7 +682,7 @@ fn clip_polygon(poly: &[Vec3], f: impl Fn(Vec3) -> f64) -> Vec<Vec3> {
     out
 }
 
-fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&Cut>) -> View {
+fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&CutSpec>) -> View {
     let fr = Frame::new(spec);
     // a section: the meshes and edges behind the plane, and what the plane cuts
     let cut_meshes: Vec<TriMesh>;
@@ -688,8 +742,8 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&Cut>) -> View {
             for b in bodies {
                 let mut loops: Vec<Vec<[f64; 2]>> = Vec::new();
                 for &(lo, hi, depth) in &cut.bands {
-                    for l in b.mesh.section_loops(fr.dir, depth, |p| p) {
-                        if l.len() <= 3 || (l[0] - l[l.len() - 1]).length() >= 1e-9 {
+                    for l in closed_loops(b.mesh, fr.dir, depth) {
+                        if l.len() <= 3 {
                             continue;
                         }
                         // the band's piece of it
@@ -826,10 +880,7 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&Cut>) -> View {
         up: fr.up,
         dir: fr.dir,
         regions,
-        planes: cut.map_or_else(Vec::new, |c| {
-            let plane = |&(from, to, depth): &(f64, f64, f64)| (c.across, [from, to], depth);
-            c.bands.iter().map(plane).collect()
-        }),
+        planes: cut.map_or_else(Vec::new, CutSpec::planes),
         round: None,
         breaks: Vec::new(),
         scaled: Scaled::Sheet,
@@ -1598,7 +1649,7 @@ mod section_tests {
             let letter = d.free_letter();
             d.sheets[0].views.push(Shown::new(&letter, m));
         }
-        compose(bodies, &d.sheets, 0, &|s| view(bodies, s))
+        compose(bodies, &d.sheets, 0, &|s| view(bodies, s), &|_| None)
     }
 
     fn area(loops: &[Vec<[f64; 2]>]) -> f64 {
@@ -1627,7 +1678,16 @@ mod section_tests {
             up: Vec3::new(0.0, 0.0, 1.0),
         };
         // through the hole's axis: the block's wall on both sides of the hole
-        let v = section_view(&bodies, &left, 20.0);
+        let at = |depth: f64| {
+            let cut = CutSpec {
+                spec: left,
+                across: left.up,
+                bands: vec![(f64::NEG_INFINITY, f64::INFINITY, depth)],
+                turn: None,
+            };
+            cut_view(&bodies, &cut)
+        };
+        let v = at(20.0);
         assert_eq!(v.regions.len(), 1);
         assert_eq!(v.regions[0].len(), 2);
         let cut = area(&v.regions[0]);
@@ -1638,10 +1698,10 @@ mod section_tests {
             (v.max[0] - v.min[0] - 30.0).abs() < 1e-9 && (v.max[1] - v.min[1] - 20.0).abs() < 1e-9
         );
         // beside the hole: the full wall
-        let beside = section_view(&bodies, &left, 30.0);
+        let beside = at(30.0);
         assert!((area(&beside.regions[0]) - 600.0).abs() < 1e-6);
         // past the block: nothing
-        assert!(section_view(&bodies, &left, 50.0).lines.is_empty());
+        assert!(at(50.0).lines.is_empty());
         // within the outlines, outside the hole
         let r = &v.regions[0];
         let (right, up) = (v.right, v.up);
@@ -1668,7 +1728,13 @@ mod section_tests {
         // below z = 10 beside the hole (x = 30): the full wall, 30 × 10; above it through the
         // hole's axis (x = 20): two walls of 10, 10 high
         let bands = [(f64::NEG_INFINITY, 10.0, 30.0), (10.0, f64::INFINITY, 20.0)];
-        let v = stepped_section_view(&bodies, &left, Vec3::new(0.0, 0.0, 1.0), &bands);
+        let cut = CutSpec {
+            spec: left,
+            across: Vec3::new(0.0, 0.0, 1.0),
+            bands: bands.to_vec(),
+            turn: None,
+        };
+        let v = cut_view(&bodies, &cut);
         assert_eq!(v.regions.len(), 1);
         let cut = area(&v.regions[0]);
         assert!((cut - (300.0 + 200.0)).abs() < 1.0, "{cut}");

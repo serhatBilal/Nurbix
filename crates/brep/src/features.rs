@@ -755,7 +755,7 @@ mod tests {
             };
             let mut setup = Setup::default();
             setup.views.push(Shown::new("A", Drawn::Section(cut)));
-            let (views, marks) = compose(&bodies, &[setup], 0, &|s| view(&bodies, s));
+            let (views, marks) = compose(&bodies, &[setup], 0, &|s| view(&bodies, s), &|_| None);
             let ann = Annotations {
                 features: drawing_features(&part, &mesh, &Xform::IDENTITY),
                 gdt: true,

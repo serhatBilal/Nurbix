@@ -89,6 +89,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Any number of views on a sheet**: all six sides, and as many sections, details, auxiliary and
   broken views as wanted, taken from any view, also from one on another sheet, which is marked
   there. Sections show centre lines, and details of sections are hatched.
+- Section views are cut on the surfaces themselves: straight hole walls, true arcs, exact
+  outlines of the cut faces.
 - MCP: the `sheets` tool sets up the drawing; `drawing` writes it.
 
 ### Changed
@@ -106,6 +108,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- Sections of drawings: a cut face could stay without hatching when its outline ran along the
+  seam of a face or met itself only within the tolerance of an imported file; the bend of an
+  aligned section is no longer drawn as a line across the cut face.
 - The drawing of a plain round part (a pin, a disc) gives its diameter: a view of nothing but
   circles got no dimensions.
 - Deviation is measured to a body's faces themselves. In the MCP and Python tools it was measured to
