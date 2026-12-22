@@ -855,21 +855,25 @@ impl NurbixApp {
                 self.round = Some((false, 1.0));
             }
             Cmd::SketchCut | Cmd::SketchBoss => {
-                if let (Some(plane), Some((id, _))) = (self.picked_face_plane(), self.selected_face)
+                if let (Some(plane), Some((id, face))) =
+                    (self.picked_face_plane(), self.selected_face)
                 {
                     let (depth, join) = if c == Cmd::SketchCut {
                         (-5.0, Join::Cut)
                     } else {
                         (5.0, Join::Boss)
                     };
-                    self.sketch = Some(
-                        SketchSession::new(
-                            SketchData::new(plane),
-                            None,
-                            SketchOp::Extrude { depth },
-                        )
-                        .on_target(id, join),
-                    );
+                    let mut data = SketchData::new(plane);
+                    let mut levels = Vec::new();
+                    if let Some(part) = self.world_part(id) {
+                        let world = nurbix_brep::Xform::IDENTITY;
+                        data.on = crate::seat::on_face(&part, face, &world);
+                        levels = crate::seat::levels(&data, &world, &part);
+                    }
+                    let mut session = SketchSession::new(data, None, SketchOp::Extrude { depth })
+                        .on_target(id, join);
+                    session.levels = levels;
+                    self.sketch = Some(session);
                     self.status =
                         tr("Sketch on face: draw a closed profile, pick Cut or Boss, then Finish")
                             .into();

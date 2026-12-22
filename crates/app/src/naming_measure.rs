@@ -184,6 +184,8 @@ fn lines_extrusion(pts: &[[f64; 2]], lines: &[(usize, usize)], depth: f64) -> Ge
             edge_path: Vec::new(),
             edge_corners: Vec::new(),
             hole: None,
+            on: None,
+            end: Default::default(),
         }),
         op: crate::sketch::SketchOp::Extrude { depth },
     }
@@ -204,6 +206,8 @@ fn polygon_extrusion(pts: &[[f64; 2]], depth: f64) -> Geometry {
             edge_path: Vec::new(),
             edge_corners: Vec::new(),
             hole: None,
+            on: None,
+            end: Default::default(),
         }),
         op: crate::sketch::SketchOp::Extrude { depth },
     }

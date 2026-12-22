@@ -529,65 +529,116 @@ impl Tracer<'_> {
                     v0 + (v1 - v0) * j as f64 / n as f64,
                 )
             };
-            // each grid point: its side of the other surface, and its foot there
-            let mut side: Vec<Option<(f64, (f64, f64))>> = Vec::with_capacity((n + 1) * (n + 1));
+            // a point's side of the other surface (how far it is from it), its foot there, and
+            // how fast that distance changes with each parameter
+            type Side = (f64, (f64, f64), [f64; 2]);
+            let side_at = |(u, v): (f64, f64), hint: Option<(f64, f64)>| -> Side {
+                let d = own.surface.derivs2(u, v);
+                let foot = Tracer::wrapped(other, other.surface.inverse(d[0], hint));
+                let q = other.surface.point(foot.0, foot.1);
+                let m = other.surface.normal(foot.0, foot.1);
+                ((d[0] - q).dot(m), foot, [d[1].dot(m), d[2].dot(m)])
+            };
+            let mut side: Vec<Option<Side>> = Vec::with_capacity((n + 1) * (n + 1));
+            let mut place: Vec<Vec3> = Vec::with_capacity((n + 1) * (n + 1));
             for i in 0..=n {
                 let mut hint = None;
                 for j in 0..=n {
                     let (u, v) = at(i, j);
-                    let p = own.surface.point(u, v);
-                    let foot = other.surface.inverse(p, hint);
-                    hint = Some(foot);
-                    let foot = Tracer::wrapped(other, foot);
-                    let q = other.surface.point(foot.0, foot.1);
-                    let d = (p - q).dot(other.surface.normal(foot.0, foot.1));
+                    let here = side_at((u, v), hint);
+                    hint = Some(here.1);
+                    place.push(own.surface.point(u, v));
                     // (a foot far outside the other patch says nothing of its side)
-                    side.push(Tracer::within(other, foot, 0.5).then_some((d, foot)));
+                    side.push(Tracer::within(other, here.1, 0.5).then_some(here));
                 }
             }
-            let get = |i: usize, j: usize| side[i * (n + 1) + j];
             for i in 0..=n {
                 for j in 0..=n {
                     for (i2, j2) in [(i + 1, j), (i, j + 1)] {
                         if i2 > n || j2 > n {
                             continue;
                         }
-                        let (Some((d0, f0)), Some((d1, _))) = (get(i, j), get(i2, j2)) else {
+                        let (k, k2) = (i * (n + 1) + j, i2 * (n + 1) + j2);
+                        let (Some(s0), Some(s1)) = (side[k], side[k2]) else {
                             continue;
                         };
-                        if (d0 > 0.0) == (d1 > 0.0) {
-                            continue;
-                        }
-                        let t = d0 / (d0 - d1);
                         let ((ua, va), (ub, vb)) = (at(i, j), at(i2, j2));
-                        let on_own = (ua + (ub - ua) * t, va + (vb - va) * t);
-                        let put = |own_uv: (f64, f64), other_uv: (f64, f64)| {
+                        let on_own = |t: f64| (ua + (ub - ua) * t, va + (vb - va) * t);
+                        let slope = |s: &Side| s.2[0] * (ub - ua) + s.2[1] * (vb - va);
+                        // the stretches of the grid line with one crossing each
+                        let mut spans: Vec<((f64, Side), (f64, Side))> = Vec::new();
+                        if (s0.0 > 0.0) != (s1.0 > 0.0) {
+                            spans.push(((0.0, s0), (1.0, s1)));
+                        } else {
+                            // both ends on one side, and nearer to the other surface between
+                            // them: it may reach through there and back (a thin body across
+                            // a long one, between two points of the grid). The distance
+                            // changes by no more than the way gone.
+                            let sign = if s0.0 > 0.0 { 1.0 } else { -1.0 };
+                            let way = 1.6 * (place[k2] - place[k]).length();
+                            if s0.0.abs() + s1.0.abs() < way
+                                && slope(&s0) * sign < 0.0
+                                && slope(&s1) * sign > 0.0
+                            {
+                                let (mut lo, mut hi, mut hint) = (0.0, 1.0, s0.1);
+                                for _ in 0..24 {
+                                    let mid = 0.5 * (lo + hi);
+                                    let m = side_at(on_own(mid), Some(hint));
+                                    hint = m.1;
+                                    if (m.0 > 0.0) != (s0.0 > 0.0) {
+                                        spans.push(((0.0, s0), (mid, m)));
+                                        spans.push(((mid, m), (1.0, s1)));
+                                        break;
+                                    }
+                                    if slope(&m) * sign < 0.0 {
+                                        lo = mid;
+                                    } else {
+                                        hi = mid;
+                                    }
+                                }
+                            }
+                        }
+                        for ((mut ta, mut a), (mut tb, mut b)) in spans {
+                            // the crossing itself: guessed in a straight line between points
+                            // far apart, it can lie nearer to another curve than its own
+                            let span = (a.0 - b.0).abs();
+                            let mut t = ta + (tb - ta) * a.0 / (a.0 - b.0);
+                            let mut foot = a.1;
+                            for k in 0..40 {
+                                let m = side_at(on_own(t), Some(foot));
+                                foot = m.1;
+                                if m.0.abs() <= 1e-3 * span {
+                                    break;
+                                }
+                                if (m.0 > 0.0) == (a.0 > 0.0) {
+                                    (ta, a) = (t, m);
+                                } else {
+                                    (tb, b) = (t, m);
+                                }
+                                // (every other time halved: it closes in from both ends)
+                                t = if k % 2 == 0 {
+                                    0.5 * (ta + tb)
+                                } else {
+                                    ta + (tb - ta) * a.0 / (a.0 - b.0)
+                                };
+                            }
+                            let own_uv = on_own(t);
                             let hit = if swapped {
-                                tr.onto_both(other_uv, own_uv)
+                                tr.onto_both(foot, own_uv)
                             } else {
-                                tr.onto_both(own_uv, other_uv)
+                                tr.onto_both(own_uv, foot)
                             };
-                            hit.map(|mut h| {
-                                h.a = Tracer::wrapped(&tr.a, h.a);
-                                h.b = Tracer::wrapped(&tr.b, h.b);
-                                h
-                            })
-                            .filter(|h| {
-                                Tracer::within(&tr.a, h.a, 1e-9) && Tracer::within(&tr.b, h.b, 1e-9)
-                            })
-                        };
-                        // (else from the crossing's own foot on the other surface: from the grid
-                        // point's, the two may meet half way and slide along the curve, out of
-                        // a short stretch of it within both patches)
-                        let hit = put(on_own, f0).or_else(|| {
-                            let p = own.surface.point(on_own.0, on_own.1);
-                            put(
-                                on_own,
-                                Tracer::wrapped(other, other.surface.inverse(p, Some(f0))),
-                            )
-                        });
-                        if let Some(h) = hit {
-                            seeds.push(h);
+                            seeds.extend(
+                                hit.map(|mut h| {
+                                    h.a = Tracer::wrapped(&tr.a, h.a);
+                                    h.b = Tracer::wrapped(&tr.b, h.b);
+                                    h
+                                })
+                                .filter(|h| {
+                                    Tracer::within(&tr.a, h.a, 1e-9)
+                                        && Tracer::within(&tr.b, h.b, 1e-9)
+                                }),
+                            );
                         }
                     }
                 }

@@ -919,6 +919,9 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d)) if d == "on-face" || d == "on-face-ui" => {
+                app.demo_on_face(d == "on-face-ui")
+            }
             (_, Some(d)) if d == "linked" || d == "mirror-tool" => {
                 app.demo_linked(d == "mirror-tool")
             }
@@ -2014,6 +2017,92 @@ impl NurbixApp {
     /// A sketched block, a surface through two of its upper edges made 3 thick and drilled,
     /// and the block's mirror image: then the sketch is made wider, and all of it follows.
     /// With `mirror`, the Mirror window open on the block's face.
+    /// A step with a hole through its low floor, a boss on the floor up to the level of the
+    /// top beside it and a bar to both sides of the wall; then floor and top are made higher
+    /// and all three go along. `open`: the boss's sketch opened.
+    fn demo_on_face(&mut self, open: bool) {
+        use crate::hole::{Fit, HoleKind, HoleSpec, SIZES};
+        use crate::seat::{face_ref, on_face, End};
+        use nurbix_nurbs::Vec3;
+        let step = |low: f64, high: f64| {
+            let op = |sx: f64, sz: f64| {
+                Arc::new(Operand {
+                    geom: Geometry::Box { sx, sy: 40.0, sz },
+                    xf: nurbix_brep::Xform::IDENTITY,
+                })
+            };
+            Geometry::Boolean {
+                a: op(80.0, low),
+                b: op(22.0, high),
+                op: BoolOp::Union,
+            }
+        };
+        let world = nurbix_brep::Xform::IDENTITY;
+        let mut body = self.add(step(10.0, 24.0), [0.0; 3]);
+        refresh_cache(&self.bodies, &mut self.cache);
+        let Some(part) = self.cache.get(body).and_then(|c| c.part.clone()) else {
+            return;
+        };
+        let flat = |z: f64| {
+            (0..part.faces.len()).find(|&i| {
+                on_face(&part, i, &world)
+                    .is_some_and(|on| on.normal[2] > 0.9 && (on.origin[2] - z).abs() < 1e-6)
+            })
+        };
+        let (Some(floor), Some(top)) = (flat(10.0), flat(24.0)) else {
+            return;
+        };
+        let m8 = SIZES.iter().position(|s| s.name == "M8").unwrap_or(0);
+        let hole = HoleSpec::standard(HoleKind::Counterbore, m8, Fit::Normal, None, 60.0);
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let mut drill = hole.sketch(Vec3::new(66.0, 20.0, 10.0), up, x);
+        drill.on = on_face(&part, floor, &world);
+        let mut boss = SketchData::new(SketchPlane::Custom {
+            origin: [42.0, 20.0, 10.0],
+            normal: [0.0, 0.0, 1.0],
+            x: [1.0, 0.0, 0.0],
+        });
+        let c = boss.sk.add_point(0.0, 0.0);
+        boss.sk.add_circle(c, 7.0);
+        boss.on = on_face(&part, floor, &world);
+        boss.end = face_ref(&part, top).map_or(End::Blind, End::UpTo);
+        for (data, op, join) in [
+            (drill, crate::hole::OP, BoolOp::Subtract),
+            (boss, SketchOp::Extrude { depth: 5.0 }, BoolOp::Union),
+        ] {
+            let data = Arc::new(data);
+            let tool = self.add(Geometry::Sketch { data, op }, [0.0; 3]);
+            self.combine(body, tool, join);
+            body = self.bodies.last().map_or(body, |b| b.id);
+        }
+        // floor and top higher
+        let rev = self.rev();
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == body) {
+            // (under the hole and the boss)
+            let mut g = &mut b.geom;
+            for _ in 0..2 {
+                if let Geometry::Boolean { a, .. } = g {
+                    g = &mut Arc::make_mut(a).geom;
+                }
+            }
+            *g = step(20.0, 45.0);
+            b.rev = rev;
+            if open {
+                if let Some(t) = crate::seat::tool_now(&b.geom, 1) {
+                    let mut s = SketchSession::new(t.data, Some(body), t.op);
+                    s.tool_index = Some(1);
+                    s.levels = t.levels;
+                    s.join = Join::Boss;
+                    self.sketch = Some(s);
+                }
+            }
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = Some(body);
+        self.camera.set_view(-55.0, 30.0);
+        self.fit_view();
+    }
+
     fn demo_linked(&mut self, mirror: bool) {
         use nurbix_nurbs::Vec3;
         let block = |w: f64| {

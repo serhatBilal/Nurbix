@@ -34,6 +34,7 @@ mod pattern;
 mod plugins;
 mod prefs;
 mod revisions;
+mod seat;
 mod sectionio;
 mod sketch;
 mod sketcher;

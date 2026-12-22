@@ -46,7 +46,7 @@ A plate with a hole and rounded corners:
 The **samples** on the welcome card (and in **File ▸ Open sample**) are finished models to look at and take apart.
 
 ## Sketches
-A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it).
+A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it). A sketch on a face goes with it when the body changes.
 
 - **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Fillet and Chamfer at a corner.
 - **Selecting:** click, Shift+click for more, or drag a box: to the right it picks what lies wholly inside, to the left all it touches.
@@ -58,7 +58,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 ### From sketch to solid
 | Operation | Makes | The sketch needs |
 |---|---|---|
-| Extrude | a solid of a depth | closed loops |
+| Extrude | a solid of a depth, to both sides, through the body or up to a face (**Ends**) | closed loops |
 | Extrude with draft | sloped side walls | closed loops |
 | Revolve | a solid turned about an axis | a profile on one side of the axis |
 | Loft | a taper or twist | closed loops |

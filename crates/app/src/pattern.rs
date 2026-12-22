@@ -294,12 +294,13 @@ pub fn seeds(g: &Geometry) -> Vec<u32> {
 /// A sketch tool mirrored across the plane through `point` with unit `normal`, in the
 /// coordinates `place` puts the tool in: the same sketch on the mirrored plane, its normal
 /// turned so the sketch's own coordinates land mirrored, made the other way along it. `None`
-/// for what cannot be mirrored so (a sweep, a helix, a rib, a part turn, a scaled tool).
+/// for what cannot be mirrored so (a sweep, a helix, a rib, a part turn, a scaled tool, an
+/// extrusion up to a face).
 pub fn mirrored(tool: &Operand, place: &Xform, point: Vec3, normal: Vec3) -> Option<Geometry> {
     let Geometry::Sketch { data, op } = &tool.geom else {
         return None;
     };
-    if (place.s - 1.0).abs() > 1e-12 {
+    if (place.s - 1.0).abs() > 1e-12 || matches!(data.end, crate::seat::End::UpTo(_)) {
         return None;
     }
     let op = match *op {
@@ -334,6 +335,7 @@ pub fn mirrored(tool: &Operand, place: &Xform, point: Vec3, normal: Vec3) -> Opt
     let (x, z) = (reflect(f.x), reflect(f.z) * -1.0);
     let a = |v: Vec3| [v.x, v.y, v.z];
     let mut d = (**data).clone();
+    d.on = None;
     d.plane = SketchPlane::Custom {
         origin: a(o),
         normal: a(z),
@@ -352,20 +354,57 @@ pub fn mirrored(tool: &Operand, place: &Xform, point: Vec3, normal: Vec3) -> Opt
 /// The copies of the seed of a pattern on `base`, each with its placement in the coordinates
 /// of `base`'s geometry: the tool's own geometry under a motion, or its mirror image.
 pub fn copies(base: &Geometry, seed: u32, kind: &PatternKind) -> Option<Vec<(Geometry, Xform)>> {
+    copies_on(base, None, seed, kind)
+}
+
+/// [`copies`], with the solid of `base` where it is known.
+fn copies_on(
+    base: &Geometry,
+    part: Option<&Part>,
+    seed: u32,
+    kind: &PatternKind,
+) -> Option<Vec<(Geometry, Xform)>> {
     let (tool, place, _) = seed_of(base, seed)?;
+    // the seed as it lies on the body now; a copy is the seed moved, and lies on no face itself
+    let on_body = matches!(&tool.geom, Geometry::Sketch { data, op }
+        if crate::seat::needs_body(data, *op));
+    let made;
+    let part = match part {
+        None if on_body
+            || !matches!(
+                kind,
+                PatternKind::Linear { .. } | PatternKind::Circular { .. }
+            ) =>
+        {
+            made = base.part()?;
+            Some(&*made)
+        }
+        known => known,
+    };
+    let mut tool = match part {
+        Some(part) if on_body => crate::seat::tool_on(tool, &place, part),
+        _ => (**tool).clone(),
+    };
+    if let Geometry::Sketch { data, .. } = &mut tool.geom {
+        if data.on.is_some() {
+            Arc::make_mut(data).on = None;
+        }
+    }
+    let seed_solid = || crate::model::tool_part(&Arc::new(tool.clone()), &place, part?).ok();
     Some(match *kind {
         PatternKind::Mirror { point, normal } => {
-            vec![(
-                mirrored(tool, &place, v3(point), unit(normal))?,
-                Xform::IDENTITY,
-            )]
+            let (point, normal) = (v3(point), unit(normal));
+            // (what is no sketch the other way round is the solid's own mirror image)
+            let image = mirrored(&tool, &place, point, normal).or_else(|| {
+                let image = seed_solid()?.mirrored(point, normal)?;
+                Some(Geometry::Brep(Arc::new(image)))
+            })?;
+            vec![(image, Xform::IDENTITY)]
         }
         PatternKind::Path { .. } => {
             // along an edge of the body as it is before the pattern, from the seed's middle
-            let part = base.part()?;
-            let seed = crate::model::tool_part(tool, &place, &part).ok()?;
-            let (lo, hi) = seed.bounds()?;
-            kind.path_motions(&part, (lo + hi) * 0.5)?
+            let (lo, hi) = seed_solid()?.bounds()?;
+            kind.path_motions(part?, (lo + hi) * 0.5)?
                 .iter()
                 .map(|m| (tool.geom.clone(), place.then(m)))
                 .collect()
@@ -380,9 +419,10 @@ pub fn copies(base: &Geometry, seed: u32, kind: &PatternKind) -> Option<Vec<(Geo
 
 /// The solid of a pattern: `base` with each copy of its seed cut or added as the seed is.
 pub fn build(base: &Arc<Operand>, seed: u32, kind: &PatternKind) -> Option<Part> {
-    let mut part = (*crate::model::evaluated(base)?).clone();
+    let first = crate::model::evaluated(base)?;
+    let mut part = (*first).clone();
     let (_, _, op) = seed_of(&base.geom, seed)?;
-    for (geom, place) in copies(&base.geom, seed, kind)? {
+    for (geom, place) in copies_on(&base.geom, Some(&first), seed, kind)? {
         let tool = Arc::new(Operand {
             geom,
             xf: Xform::IDENTITY,

@@ -13,6 +13,7 @@ use std::f64::consts::PI;
 
 mod marks;
 mod panel;
+pub use panel::end_combo;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -376,6 +377,8 @@ pub struct SketchSession {
     pub join: Join,
     /// When editing a sketch tool inside a boolean chain: which one (oldest first).
     pub tool_index: Option<usize>,
+    /// The body's flat faces level with the sketch, to extrude to: how far each is.
+    pub levels: Vec<(f64, crate::model::FaceRef)>,
     /// Sweep paths along the edges picked in the 3D view.
     pub edge_hints: EdgeHints,
     /// Model edges to bring into the sketch (the picked face's outline, the picked edges),
@@ -444,6 +447,7 @@ impl SketchSession {
             target: None,
             join: Join::New,
             tool_index: None,
+            levels: Vec::new(),
             edge_hints: EdgeHints::default(),
             reference: Vec::new(),
             reference_asked: false,
@@ -542,7 +546,12 @@ impl SketchSession {
 
     fn fit(&mut self) {
         let sk = &self.data.sk;
-        let pts: Vec<[f64; 2]> = (0..sk.num_points()).map(|i| sk.point(Pt(i))).collect();
+        let mut pts: Vec<[f64; 2]> = (0..sk.num_points()).map(|i| sk.point(Pt(i))).collect();
+        // circles reach past their centres
+        for c in (0..sk.num_circles()).map(nurbix_solver::Circle) {
+            let ([x, y], r) = (sk.point(sk.center(c)), sk.radius(c));
+            pts.extend([[x - r, y - r], [x + r, y + r]]);
+        }
         if pts.is_empty() {
             return;
         }
@@ -2758,6 +2767,16 @@ pub fn section_combo(ui: &mut egui::Ui, id: &str, section: &mut usize) -> bool {
 mod tests {
     use super::*;
     use crate::sketch::{profiles, SketchPlane};
+
+    #[test]
+    fn a_sketch_of_one_circle_opens_with_the_circle_in_view() {
+        let mut d = SketchData::new(crate::sketch::SketchPlane::Xy);
+        let c = d.sk.add_point(30.0, -20.0);
+        d.sk.add_circle(c, 25.0);
+        let s = SketchSession::new(d, None, SketchOp::Extrude { depth: 1.0 });
+        assert_eq!(s.center, [30.0, -20.0]);
+        assert!((s.scale - 8.0).abs() < 1e-9, "{}", s.scale);
+    }
 
     #[test]
     fn text_placed_with_the_text_tool_extrudes_into_letters() {

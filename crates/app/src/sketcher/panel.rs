@@ -357,6 +357,48 @@ impl Host<Act> for SketchSession {
     }
 }
 
+/// The choice of where an extrusion ends: at its depth, to both sides, through the body (for a
+/// cut), at a flat face level with the sketch (`levels`, asked for when the list is opened) or
+/// at the face picked on the view. Whether it was changed.
+pub fn end_combo(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    end: &mut crate::seat::End,
+    cut: bool,
+    on_body: bool,
+    picked: Option<crate::model::FaceRef>,
+    levels: impl FnOnce() -> Vec<(f64, crate::model::FaceRef)>,
+) -> bool {
+    use crate::seat::End;
+    let was = *end;
+    let now = match end {
+        End::Blind => "at a depth",
+        End::Symmetric => "to both sides",
+        End::Through => "through all",
+        End::UpTo(_) => "at a face",
+    };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(tr(now))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(end, End::Blind, tr("at a depth"));
+            ui.selectable_value(end, End::Symmetric, tr("to both sides"));
+            if !on_body {
+                return;
+            }
+            if cut || was == End::Through {
+                ui.selectable_value(end, End::Through, tr("through all"));
+            }
+            if let Some(face) = picked {
+                ui.selectable_value(end, End::UpTo(face), tr("at the face picked"));
+            }
+            for (d, face) in levels() {
+                let far = crate::units::length(d);
+                ui.selectable_value(end, End::UpTo(face), tf!("at the face {} away", far));
+            }
+        });
+    *end != was
+}
+
 impl SketchSession {
     fn pattern_popup(&mut self, ui: &mut egui::Ui) {
         crate::ui::rows(ui, "sketch-pattern", |ui| {
@@ -703,7 +745,11 @@ impl SketchSession {
                 .selected_text(tr(self.data.plane.label()))
                 .show_ui(ui, |ui| {
                     for p in crate::sketch::SketchPlane::ALL {
-                        ui.selectable_value(&mut self.data.plane, p, tr(p.label()));
+                        let r = ui.selectable_value(&mut self.data.plane, p, tr(p.label()));
+                        if r.changed() {
+                            // (no longer on the face it was started on)
+                            self.data.on = None;
+                        }
                     }
                 });
             ui.end_row();
@@ -878,7 +924,24 @@ impl SketchSession {
         }
         match &mut self.op {
             SketchOp::Extrude { depth } => {
-                len(ui, "Depth", depth, -1e6);
+                use crate::seat::End;
+                let on_body =
+                    self.tool_index.is_some() || (self.target.is_some() && self.join != Join::New);
+                let cut = self.join == Join::Cut;
+                ui.label(tr("Ends"));
+                end_combo(
+                    ui,
+                    "sketch-end",
+                    &mut self.data.end,
+                    cut,
+                    on_body,
+                    None,
+                    || self.levels.clone(),
+                );
+                ui.end_row();
+                if matches!(self.data.end, End::Blind | End::Symmetric) {
+                    len(ui, "Depth", depth, -1e6);
+                }
             }
             SketchOp::Rib { thickness } => {
                 len(ui, "Thickness", thickness, 1e-3).on_hover_text(tr(

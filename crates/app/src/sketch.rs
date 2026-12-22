@@ -61,6 +61,10 @@ pub struct SketchData {
     pub edge_corners: Vec<usize>,
     /// A hole made to a standard (Modify ▸ Hole…): the sketch is made from it.
     pub hole: Option<crate::hole::HoleSpec>,
+    /// The face it was drawn on, which it moves with.
+    pub on: Option<crate::seat::On>,
+    /// Where its extrusion ends.
+    pub end: crate::seat::End,
 }
 
 impl SketchData {
@@ -72,6 +76,8 @@ impl SketchData {
             edge_path: Vec::new(),
             edge_corners: Vec::new(),
             hole: None,
+            on: None,
+            end: Default::default(),
         }
     }
 
@@ -1944,7 +1950,10 @@ pub fn rib_part(
 
 pub fn extrude_sketch(data: &SketchData, depth: f64) -> Option<Part> {
     let (profs, _) = profiles(&data.sk);
-    let plane = data.plane.frame();
+    let mut plane = data.plane.frame();
+    if data.end == crate::seat::End::Symmetric {
+        plane.o = plane.o - plane.z * (0.5 * depth);
+    }
     let mut faces = Vec::new();
     for p in &profs {
         if let Ok(part) = extrude(p, &plane, depth) {

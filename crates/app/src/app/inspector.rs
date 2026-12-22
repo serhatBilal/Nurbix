@@ -74,6 +74,10 @@ impl NurbixApp {
             }
         };
 
+        // a face picked on the body, to extrude to
+        let picked = self.selected_face.filter(|(x, _)| *x == id);
+        let picked =
+            picked.and_then(|(x, f)| crate::seat::face_ref(self.cache.get(x)?.part.as_ref()?, f));
         let b = &mut self.bodies[idx];
         let r = ui.text_edit_singleline(&mut b.name);
         track(&r, &mut look_changed);
@@ -746,6 +750,7 @@ impl NurbixApp {
         if tools > 0 {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(tr("Sketch tools")).strong());
+            let whole = b.geom.clone();
             for k in 0..tools {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("#{}", k + 1));
@@ -775,7 +780,7 @@ impl NurbixApp {
                             return;
                         }
                     }
-                    if let Some(Geometry::Sketch { op, .. }) = sketch_tool_mut(&mut b.geom, k) {
+                    if let Some(Geometry::Sketch { data, op }) = sketch_tool_mut(&mut b.geom, k) {
                         let mut val = |ui: &mut egui::Ui,
                                        v: &mut f64,
                                        field: &str,
@@ -792,7 +797,29 @@ impl NurbixApp {
                         };
                         match op {
                             SketchOp::Extrude { depth } => {
-                                val(ui, depth, "Depth", &|d| d.speed(0.1).prefix(tr("depth ")))
+                                use crate::seat::End;
+                                if matches!(data.end, End::Blind | End::Symmetric) {
+                                    val(ui, depth, "Depth", &|d| {
+                                        d.speed(0.1).prefix(tr("depth "))
+                                    });
+                                }
+                                let mut end = data.end;
+                                let now = || crate::seat::tool_now(&whole, k);
+                                let id = ("tool-end", k);
+                                let cut = crate::seat::cuts(&whole, k);
+                                if crate::sketcher::end_combo(
+                                    ui,
+                                    id,
+                                    &mut end,
+                                    cut,
+                                    true,
+                                    picked,
+                                    || now().map_or(Vec::new(), |t| t.levels),
+                                ) {
+                                    Arc::make_mut(data).end = end;
+                                    geom_changed = true;
+                                    self.edit_started = true;
+                                }
                             }
                             SketchOp::Helix { pitch, turns } => {
                                 val(ui, pitch, "Pitch", &|d| d.speed(0.05).prefix(tr("pitch ")));
@@ -867,9 +894,16 @@ impl NurbixApp {
             b.rev = rev;
         }
         if let Some(k) = open_tool {
-            if let Some(Geometry::Sketch { data, op }) = sketch_tool_mut(&mut b.geom, k) {
-                let mut session = SketchSession::new((**data).clone(), Some(id), *op);
+            // (on its face as that is now)
+            if let Some(tool) = crate::seat::tool_now(&b.geom, k) {
+                let mut session = SketchSession::new(tool.data, Some(id), tool.op);
                 session.tool_index = Some(k);
+                session.levels = tool.levels;
+                session.join = if tool.join == BoolOp::Subtract {
+                    Join::Cut
+                } else {
+                    Join::Boss
+                };
                 self.sketch = Some(session);
             }
         }

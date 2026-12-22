@@ -344,7 +344,7 @@ impl NurbixApp {
     }
 
     /// The part of body `id` as it stands in the world.
-    fn world_part(&self, id: u64) -> Option<Part> {
+    pub(super) fn world_part(&self, id: u64) -> Option<Part> {
         let b = self.bodies.iter().find(|b| b.id == id)?;
         let part = self.cache.get(id)?.part.clone()?;
         Some(part.transformed(&b.world_xform()))

@@ -40,6 +40,38 @@ struct FaceDto {
     name: Option<u64>,
 }
 
+/// Where an extrusion ends (see `crate::seat::End`).
+#[derive(Serialize, Deserialize, Default)]
+enum EndDto {
+    #[default]
+    Blind,
+    Symmetric,
+    Through,
+    UpTo(FaceDto),
+}
+
+impl EndDto {
+    fn is_blind(&self) -> bool {
+        matches!(self, EndDto::Blind)
+    }
+}
+
+fn face_to(f: &crate::model::FaceRef) -> FaceDto {
+    FaceDto {
+        index: f.index,
+        at: f.at,
+        name: f.name,
+    }
+}
+
+fn face_from(f: FaceDto) -> crate::model::FaceRef {
+    crate::model::FaceRef {
+        index: f.index,
+        at: f.at,
+        name: f.name,
+    }
+}
+
 /// An edge: its number, its middle and direction, and the names of its faces.
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct EdgeDto {
@@ -182,11 +214,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
         M::Mirror(p) => MakeDto::Mirror {
             point: p.point,
             normal: p.normal,
-            face: p.face.map(|f| FaceDto {
-                index: f.index,
-                at: f.at,
-                name: f.name,
-            }),
+            face: p.face.as_ref().map(face_to),
         },
         M::Offset { d } => MakeDto::Offset { d: *d },
         M::Net { kind, curves: c } => MakeDto::Net {
@@ -228,11 +256,7 @@ fn mirror_from(
     crate::derived::MirrorPlane {
         point,
         normal,
-        face: face.map(|f| crate::model::FaceRef {
-            index: f.index,
-            at: f.at,
-            name: f.name,
-        }),
+        face: face.map(face_from),
     }
 }
 
@@ -444,6 +468,11 @@ enum GeomDto {
         /// A hole made to a standard, the sketch made from it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hole: Option<crate::hole::HoleSpec>,
+        /// The face it lies on: the face, and a point and the normal of its plane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<(FaceDto, [f64; 3], [f64; 3])>,
+        #[serde(default, skip_serializing_if = "EndDto::is_blind")]
+        end: EndDto,
     },
     /// Made from other bodies.
     Linked {
@@ -1087,11 +1116,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                     E::Mirror(p) => FaceEditDto::Mirror {
                         point: p.point,
                         normal: p.normal,
-                        face: p.face.map(|f| FaceDto {
-                            index: f.index,
-                            at: f.at,
-                            name: f.name,
-                        }),
+                        face: p.face.as_ref().map(face_to),
                     },
                 },
             }
@@ -1220,6 +1245,16 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             sweep_edge_path: data.edge_path.clone(),
             sweep_edge_corners: data.edge_corners.clone(),
             hole: data.hole.clone(),
+            on: data
+                .on
+                .as_ref()
+                .map(|on| (face_to(&on.face), on.origin, on.normal)),
+            end: match &data.end {
+                crate::seat::End::Blind => EndDto::Blind,
+                crate::seat::End::Symmetric => EndDto::Symmetric,
+                crate::seat::End::Through => EndDto::Through,
+                crate::seat::End::UpTo(f) => EndDto::UpTo(face_to(f)),
+            },
             helix: match op {
                 SketchOp::Helix { pitch, turns } => Some((*pitch, *turns)),
                 _ => None,
@@ -1489,6 +1524,8 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             sweep_edge_corners,
             helix,
             hole,
+            on,
+            end,
         } => Geometry::Sketch {
             data: Arc::new(SketchData {
                 sk: sketch,
@@ -1497,6 +1534,17 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                 edge_path: sweep_edge_path,
                 edge_corners: sweep_edge_corners,
                 hole,
+                on: on.map(|(face, origin, normal)| crate::seat::On {
+                    face: face_from(face),
+                    origin,
+                    normal,
+                }),
+                end: match end {
+                    EndDto::Blind => crate::seat::End::Blind,
+                    EndDto::Symmetric => crate::seat::End::Symmetric,
+                    EndDto::Through => crate::seat::End::Through,
+                    EndDto::UpTo(f) => crate::seat::End::UpTo(face_from(f)),
+                },
             }),
             op: match revolve {
                 Some((axis, angle)) => SketchOp::Revolve {
@@ -1901,6 +1949,12 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings),
     }
     crate::derived::relink(&mut bodies, |b| b.rev);
     Ok((bodies, settings))
+}
+
+/// A geometry written to a file and read back.
+#[cfg(test)]
+pub fn through_a_file(g: &Geometry) -> Geometry {
+    geom_from(serde_json::from_str(&serde_json::to_string(&geom_to(g)).unwrap()).unwrap()).unwrap()
 }
 
 #[cfg(test)]

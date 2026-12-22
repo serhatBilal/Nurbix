@@ -628,46 +628,47 @@ impl Geometry {
 }
 
 /// The solid of the tool of a boolean step at `place`, for the body `onto` it is used on (both
-/// in one set of coordinates). Most tools are what they are; a rib fills up to the walls it
-/// finds.
+/// in one set of coordinates). Most tools are what they are; a sketch lies on the face it was
+/// drawn on and may end at another (see `seat`), a rib fills up to the walls it finds.
 pub fn tool_part(tool: &Arc<Operand>, place: &Xform, onto: &Part) -> Result<Part, String> {
-    if let Geometry::Sketch {
-        data,
-        op: crate::sketch::SketchOp::Rib { thickness },
-    } = &tool.geom
-    {
-        let frame = place.frame(&data.plane.frame());
-        let (mesh, _) = nurbix_brep::tessellate_part(onto, &TessParams::for_part(onto));
-        let section: Vec<Vec<[f64; 2]>> = mesh
-            .section_loops(frame.z, frame.z.dot(frame.o), |p| p)
-            .into_iter()
-            .map(|l| {
-                l.into_iter()
-                    .map(|q| {
-                        let d = (q - frame.o) * (1.0 / place.s);
-                        [d.dot(frame.x), d.dot(frame.y)]
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut rib = crate::sketch::rib_part(data, *thickness, &section)?;
-        nurbix_brep::naming::name_base(&mut rib);
-        return Ok(rib.transformed(place));
+    use crate::sketch::SketchOp;
+    match &tool.geom {
+        Geometry::Sketch {
+            data,
+            op: SketchOp::Rib { thickness },
+        } => {
+            let now = crate::seat::moved(data, place, onto);
+            let data = now.as_ref().unwrap_or(data);
+            let frame = place.frame(&data.plane.frame());
+            let (mesh, _) = nurbix_brep::tessellate_part(onto, &TessParams::for_part(onto));
+            let section: Vec<Vec<[f64; 2]>> = mesh
+                .section_loops(frame.z, frame.z.dot(frame.o), |p| p)
+                .into_iter()
+                .map(|l| {
+                    l.into_iter()
+                        .map(|q| {
+                            let d = (q - frame.o) * (1.0 / place.s);
+                            [d.dot(frame.x), d.dot(frame.y)]
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut rib = crate::sketch::rib_part(data, *thickness, &section)?;
+            nurbix_brep::naming::name_base(&mut rib);
+            Ok(rib.transformed(place))
+        }
+        Geometry::Sketch { data, op } if crate::seat::needs_body(data, *op) => {
+            crate::seat::solid(data, *op, place, onto)
+        }
+        _ => evaluated(tool)
+            .map(|p| p.transformed(place))
+            .ok_or_else(|| explain_failure(&tool.geom)),
     }
-    evaluated(tool)
-        .map(|p| p.transformed(place))
-        .ok_or_else(|| explain_failure(&tool.geom))
 }
 
-/// Whether a boolean's tool takes its shape from the body it is used on.
+/// Whether a boolean's tool takes its shape or place from the body it is used on.
 fn made_on_body(tool: &Geometry) -> bool {
-    matches!(
-        tool,
-        Geometry::Sketch {
-            op: crate::sketch::SketchOp::Rib { .. },
-            ..
-        }
-    )
+    matches!(tool, Geometry::Sketch { data, op } if crate::seat::needs_body(data, *op))
 }
 
 /// Number of sketch-based tool solids inside a chain of booleans / fillets.
@@ -1151,10 +1152,17 @@ pub fn history(g: &Geometry) -> Vec<String> {
                 data.hole.as_ref().map_or(String::new(), |h| h.name())
             )]
         }
-        Geometry::Sketch { op, .. } => {
+        Geometry::Sketch { data, op } => {
             use crate::sketch::SketchOp;
             vec![match op {
-                SketchOp::Extrude { depth } => format!("Sketch extrude {depth:.2}"),
+                SketchOp::Extrude { depth } => match data.end {
+                    crate::seat::End::Blind => format!("Sketch extrude {depth:.2}"),
+                    crate::seat::End::Symmetric => {
+                        format!("Sketch extrude {:.2} symmetric", depth.abs())
+                    }
+                    crate::seat::End::Through => "Sketch extrude through all".into(),
+                    crate::seat::End::UpTo(_) => "Sketch extrude up to a face".into(),
+                },
                 SketchOp::Revolve { angle, .. } => format!("Sketch revolve {angle:.0}°"),
                 SketchOp::Loft { depth, scale, .. } => {
                     format!("Sketch loft {depth:.2} ×{scale:.2}")
@@ -2822,8 +2830,15 @@ pub fn explain_failure(geom: &Geometry) -> String {
         Geometry::Boolean { a, b, .. } if made_on_body(&b.geom) => match evaluated(a) {
             None => format!("previous feature failed: {}", explain_failure(&a.geom)),
             Some(part) => match tool_part(b, &b.xf, &part.transformed(&a.xf)) {
-                Err(e) => format!("rib failed: {e}"),
-                Ok(_) => "the rib could not be joined to the body".to_string(),
+                Err(e) => {
+                    let rib = crate::sketch::SketchOp::Rib { thickness: 0.0 };
+                    let rib = matches!(&b.geom, Geometry::Sketch { op, .. }
+                        if std::mem::discriminant(op) == std::mem::discriminant(&rib));
+                    format!("{} failed: {e}", if rib { "rib" } else { "sketch" })
+                }
+                Ok(_) => {
+                    "boolean failed (the operands may only touch or coincide)".to_string()
+                }
             },
         },
         Geometry::Boolean { a, b, .. } => {
@@ -2843,11 +2858,23 @@ pub fn explain_failure(geom: &Geometry) -> String {
 pub fn build(geom: &Geometry) -> Built {
     let part = geom.part();
     if let (Geometry::Boolean { a, b, op }, None) = (geom, &part) {
-        // (no triangles stand in for a tool that has no shape without its body)
+        // (a tool made on the body: as it is made there)
+        let mut b = b.clone();
         if made_on_body(&b.geom) {
-            let mut b = Built::empty();
-            b.error = Some(explain_failure(geom));
-            return b;
+            let onto = evaluated(a).map(|p| p.transformed(&a.xf));
+            let tool = match &onto {
+                Some(onto) => tool_part(&b, &b.xf, onto).ok(),
+                None => evaluated(&b).map(|p| p.transformed(&b.xf)),
+            };
+            let Some(tool) = tool else {
+                let mut b = Built::empty();
+                b.error = Some(explain_failure(geom));
+                return b;
+            };
+            b = Arc::new(Operand {
+                geom: Geometry::Brep(Arc::new(tool)),
+                xf: Xform::IDENTITY,
+            });
         }
         let mesh = nurbix_mesh::csg::boolean(&a.world_mesh(), &b.world_mesh(), *op);
         let diag = mesh

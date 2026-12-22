@@ -15,6 +15,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   plane, joined to the body as a step of its history or as a body that follows it. A mirror
   across a face of the body moves with that face.
 
+- Sketches on a face, and holes made with the Hole window, go with the face: when it moves or
+  tilts, so do the pocket, the boss and the hole. A hole through the body stays through however
+  thick the body becomes.
+- An extrusion can end at a depth, to both sides of its sketch, through the whole body, or at a
+  face of the body (flat, slanted, cylindrical or a ball): the **Ends** choice in the sketch and
+  in Properties ▸ Sketch tools.
+
 ### Changed
 - Thicken, Extend, Trim and Match surface are steps of the body's history like rounds are: their
   values can be changed later, bound to parameters, moved and removed. (They made a new body
@@ -25,6 +32,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ### Fixed
 - A skin through two opposite edges of a face crossed over itself: the curves are now turned to
   run one way.
+- A sketch of circles alone opened zoomed in on their centres, looking empty; Fit now takes in
+  the whole circles.
+- A long thin body through another could be cut at one side of it only, giving a wrong solid
+  without a word: the second of two curves close together was missed. Every crossing is now
+  worked out where it is, and one between two sample points is looked for.
+- A cut whose end was moved onto a corner close by could turn back on itself there, by less than
+  a thousandth of a millimetre, and leave the solid open when drawn very finely.
 
 ## 0.1.0-beta.3 (2026-12-22)
 

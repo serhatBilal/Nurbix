@@ -1106,12 +1106,31 @@ impl Work<'_> {
                 {
                     continue;
                 }
-                let mut pts = vec![pa];
-                pts.extend(
+                // points near an end go: those nearer than the end was moved to its vertex too,
+                // or the curve would turn back on itself to reach it (a hook at the end)
+                let moved = |q: Vec3| {
+                    c.points
+                        .windows(2)
+                        .map(|w| {
+                            let d = w[1] - w[0];
+                            let t = ((q - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+                            (w[0] + d * t - q).length()
+                        })
+                        .fold(f64::MAX, f64::min)
+                };
+                let away = |ra: f64, rb: f64| -> Vec<Vec3> {
                     inner
-                        .into_iter()
-                        .filter(|p| (*p - pa).length() > near && (*p - pb).length() > near),
-                );
+                        .iter()
+                        .copied()
+                        .filter(|p| (*p - pa).length() > ra && (*p - pb).length() > rb)
+                        .collect()
+                };
+                let mut between = away(near.max(4.0 * moved(pa)), near.max(4.0 * moved(pb)));
+                if 2 * between.len() < inner.len() {
+                    between = away(near, near);
+                }
+                let mut pts = vec![pa];
+                pts.extend(between);
                 pts.push(pb);
                 if from == to && pts.len() < 7 {
                     // (on an open curve, a stretch from a vertex back to it within reach of

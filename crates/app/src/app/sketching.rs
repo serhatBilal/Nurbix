@@ -320,7 +320,7 @@ impl NurbixApp {
     }
 
     pub(super) fn finish_sketch(&mut self) {
-        let Some(session) = self.sketch.take() else {
+        let Some(mut session) = self.sketch.take() else {
             return;
         };
         let op = match session.op {
@@ -446,7 +446,47 @@ impl NurbixApp {
             return;
         }
         let before = self.bodies.clone();
-        let mut data = session.data;
+        let mut data = session.data.clone();
+        // alone, a sketch lies on no face of a body and ends at its depth
+        let on_body = match session.body {
+            Some(_) => session.tool_index.is_some(),
+            None => session.target.is_some() && session.join != Join::New,
+        };
+        if !on_body {
+            data.on = None;
+        }
+        use crate::seat::End;
+        if !matches!(op, SketchOp::Extrude { .. })
+            || (!on_body && matches!(data.end, End::Through | End::UpTo(_)))
+            || (session.join != Join::Cut && data.end == End::Through)
+        {
+            data.end = End::Blind;
+        }
+        // tried on the body first: the sketch stays open while it does not end there
+        if matches!(data.end, End::Through | End::UpTo(_)) {
+            let world = nurbix_brep::Xform::IDENTITY;
+            let onto = match session.tool_index {
+                Some(k) => session
+                    .body
+                    .and_then(|id| self.bodies.iter().find(|b| b.id == id))
+                    .and_then(|b| crate::seat::step_of(&b.geom, k))
+                    .and_then(|(a, b, _)| {
+                        let part = crate::model::evaluated(a)?;
+                        Some((part.transformed(&a.xf), b.xf))
+                    }),
+                None => session
+                    .target
+                    .and_then(|id| self.world_part(id))
+                    .map(|p| (p, world)),
+            };
+            let tried = onto.map(|(part, at)| crate::seat::solid(&data, op, &at, &part));
+            if let Some(Err(e)) = tried {
+                self.status = tf!("Sketch: {}", tr(&e));
+                session.data = data;
+                self.sketch = Some(session);
+                return;
+            }
+        }
         // a hole's sketch changed by hand is a hole no longer
         if data.hole.is_some() {
             let mut made = data.clone();

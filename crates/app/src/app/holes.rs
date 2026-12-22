@@ -20,6 +20,8 @@ pub(super) struct HoleDialog {
     plane: (Vec3, Vec3, Vec3),
     /// World coordinates → those of the hole's sketch (a new hole's are the world's).
     to_local: Xform,
+    /// The face, for the hole to move with (in world coordinates).
+    on: Option<crate::seat::On>,
     /// Where the hole goes (world; put onto the face's plane).
     at: [f64; 3],
     kind: HoleKind,
@@ -57,9 +59,12 @@ impl NurbixApp {
             self.status = tr("View > Select faces, then click a planar face").into();
             return;
         };
-        let Some((id, _)) = self.selected_face else {
+        let Some((id, face)) = self.selected_face else {
             return;
         };
+        let on = self
+            .world_part(id)
+            .and_then(|p| crate::seat::on_face(&p, face, &Xform::IDENTITY));
         let crate::sketch::SketchPlane::Custom { origin, normal, x } = plane else {
             return;
         };
@@ -84,6 +89,7 @@ impl NurbixApp {
             body: id,
             plane: (o, n, x),
             to_local: Xform::IDENTITY,
+            on,
             at: [at.x, at.y, at.z],
             kind: HoleKind::Simple,
             size: m6,
@@ -107,8 +113,8 @@ impl NurbixApp {
         let Some(place) = crate::hole::tool_xform(&b.geom, k, &wx) else {
             return;
         };
-        let mut g = b.geom.clone();
-        let Some(Geometry::Sketch { data, .. }) = sketch_tool_mut(&mut g, k) else {
+        // (on its face as that is now)
+        let Some(crate::seat::ToolNow { data, .. }) = crate::seat::tool_now(&b.geom, k) else {
             return;
         };
         let Some(spec) = data.hole.clone() else {
@@ -125,6 +131,7 @@ impl NurbixApp {
             body: id,
             plane: (o, n, x),
             to_local: place.inverse(),
+            on: data.on.map(|on| on.placed(&place)),
             at: [o.x, o.y, o.z],
             kind: spec.kind,
             size,
@@ -301,7 +308,8 @@ impl NurbixApp {
         // onto the face's plane, then into the sketch's coordinates
         let p = p - n * (p - o).dot(n);
         let (lp, ln, lx) = (d.to_local.point(p), d.to_local.dir(n), d.to_local.dir(x));
-        let data = d.spec.sketch(lp, ln, lx);
+        let mut data = d.spec.sketch(lp, ln, lx);
+        data.on = d.on.map(|on| on.placed(&d.to_local));
         let before = self.bodies.clone();
         let name = d.spec.name();
         match d.edit {

@@ -401,7 +401,16 @@ pub fn holes(g: &Geometry, xf: &Xform) -> Vec<(HoleNote, HoleSpec)> {
             }
             Geometry::Boolean { a, b, .. } => {
                 walk(&a.geom, &a.xf.then(xf), out);
-                walk(&b.geom, &b.xf.then(xf), out);
+                let on_face = matches!(&b.geom, Geometry::Sketch { data, .. }
+                    if data.hole.is_some() && data.on.is_some());
+                match crate::model::evaluated(a).filter(|_| on_face) {
+                    // (where its face is now)
+                    Some(part) => {
+                        let now = crate::seat::tool_on(b, &b.xf, &part.transformed(&a.xf));
+                        walk(&now.geom, &now.xf.then(xf), out);
+                    }
+                    None => walk(&b.geom, &b.xf.then(xf), out),
+                }
             }
             Geometry::Fillet { base, .. }
             | Geometry::FilletCorner { base, .. }

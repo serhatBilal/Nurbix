@@ -46,7 +46,7 @@ Delikli ve köşeleri yuvarlatılmış bir plaka:
 Karşılama kartındaki (ve **Dosya ▸ Örnek aç**'taki) **örnek projeler**, incelenip parçalarına ayrılabilecek hazır modellerdir.
 
 ## Sketch
-Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler) başlatılır.
+Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler) başlatılır. Yüze çizilen sketch, gövde değişince yüzle birlikte gider.
 
 - **Araçlar:** Çizgi, Dikdörtgen, Daire, Yay, Çokgen, Kanal, Spline, Elips, Yazı, Kırp, Ofset, Ayna, Desen, köşede Radyus ve Pah.
 - **Seçme:** tıklayın, eklemek için Shift+tık, ya da kutu çizin: sağa doğru, tümü içinde kalanları; sola doğru, değdiği her şeyi seçer.
@@ -58,7 +58,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 ### Sketch'ten katıya
 | İşlem | Ne yapar | Sketch'te ne olmalı |
 |---|---|---|
-| Ekstrüzyon | derinliği olan bir katı | kapalı döngüler |
+| Ekstrüzyon | bir derinliğe, iki yana, gövde boyunca ya da bir yüze kadar katı (**Bitiş**) | kapalı döngüler |
 | Draft açılı ekstrüzyon | eğimli yan duvarlar | kapalı döngüler |
 | Döndür | bir eksen çevresinde dönen katı | eksenin bir yanında profil |
 | Loft (konik/burgulu) | daralma ya da burulma | kapalı döngüler |
