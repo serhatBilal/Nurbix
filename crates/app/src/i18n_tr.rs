@@ -2209,4 +2209,12 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("the frame names a datum the part does not have", "çerçevedeki referans parçada yok"),
     ("(M) and (L) are for a datum with a size: a hole, a pin", "(M) ve (L) ölçüsü olan referans içindir: delik, pim"),
     ("Dimensions and tolerances…", "Ölçüler ve toleranslar…"),
+    ("callouts of the model", "modelin ölçüleri ve toleransları"),
+    ("The datums, sizes, tolerances and notes given to the faces in the model, in place of the program's own", "Modelde yüzlere verilen referanslar, ölçüler, toleranslar ve notlar; programın kendi yazdıklarının yerine"),
+    ("{} of them can be read on no view", "{} tanesi hiçbir görünüşte okunamıyor"),
+    ("Callouts of the model: {}", "Modelden gelenler: {}"),
+    ("on the title block", "antetin üstünde"),
+    ("no view", "görünüş yok"),
+    ("automatic", "otomatik"),
+    ("It cannot be read on that view", "O görünüşte okunamıyor"),
 ];

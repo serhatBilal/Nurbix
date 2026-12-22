@@ -52,7 +52,11 @@ pub(super) struct Paper<'a> {
 }
 
 /// The view `name` as it lies on the sheet: its lower left corner and its scale.
-fn lies<'a>(views: &'a [View], sheet: &Sheet, name: &str) -> Option<(&'a View, P2, f64)> {
+pub(super) fn lies<'a>(
+    views: &'a [View],
+    sheet: &Sheet,
+    name: &str,
+) -> Option<(&'a View, P2, f64)> {
     let v = views.iter().find(|v| v.name == name)?;
     let f = sheet.frames.iter().find(|f| f.name == name)?;
     let (w, h) = (v.max[0] - v.min[0], v.max[1] - v.min[1]);
@@ -576,7 +580,7 @@ mod tests {
         let says = |bodies: &[Body], cache: &BuiltCache, drawing: &Drawing| {
             let (views, ann) = drawing_views_of(bodies, cache, drawing, 0).unwrap();
             let held = held_of(bodies, cache, &drawing.sheets[0]);
-            let sheet = sheet_of(&views, &ann, drawing, 0, "t", &held);
+            let sheet = sheet_of(&views, &ann, drawing, 0, "t", &held, &[]);
             to_svg(&sheet)
         };
         let svg = says(&bodies, &cache, &drawing);
@@ -621,7 +625,7 @@ mod tests {
             p.near_up_to_date(&bodies, &cache, drawing);
             let (views, ann) = p.views.clone().unwrap();
             p.held = held_of(&bodies, &cache, &drawing.sheets[0]);
-            p.sheet = sheet_of(&views, &ann, drawing, 0, "t", &p.held);
+            p.sheet = sheet_of(&views, &ann, drawing, 0, "t", &p.held, &p.given);
             let input = RawInput {
                 screen_rect: Some(area),
                 time: Some(time),

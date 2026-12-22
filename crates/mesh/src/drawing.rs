@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 mod annotate;
 mod arrange;
 pub mod gdt;
+mod given;
 mod pdf;
 pub mod placed;
 mod sheets;
@@ -18,9 +19,10 @@ pub use annotate::{
     layout_annotated, Annotations, ArrowMark, DetailMark, Feature, HoleNote, PartRow, SectionMark,
     Tolerances,
 };
+pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
 pub use sheets::{
-    compose, Broken, Detail, Drawing, Drawn, Format, Paper, Section, Setup, Shown, Side,
+    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, Paper, Section, Setup, Shown, Side,
 };
 
 /// One body to draw: its triangles and its model edges (polylines), in world coordinates.
@@ -1095,6 +1097,18 @@ pub struct Item {
     pub lines: [usize; 2],
     pub texts: [usize; 2],
     pub solids: [usize; 2],
+    /// Given to the model's faces (see [`Given`]).
+    pub given: Option<GivenItem>,
+}
+
+/// One of those given to the model's faces as it stands on its view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GivenItem {
+    pub key: String,
+    /// Where it stands (see [`gdt::Block::place`]).
+    pub place: [f64; 3],
+    /// The box of what is written, without the leader.
+    pub area: [f64; 4],
 }
 
 /// The box of a view's own lines on the sheet.
@@ -1262,6 +1276,8 @@ pub fn to_svg(sheet: &Sheet) -> String {
 
 /// The sheet as DXF (R12): layers VISIBLE, HIDDEN (dashed) and THIN, texts on TEXT.
 pub fn to_dxf(sheet: &Sheet) -> String {
+    // (a DXF gives the height of the capitals, the texts here that of the font)
+    const CAPITALS: f64 = 0.72;
     let mut s = String::from(
         "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
          0\nSECTION\n2\nTABLES\n\
@@ -1342,7 +1358,10 @@ pub fn to_dxf(sheet: &Sheet) -> String {
         let _ = write!(
             s,
             "0\nTEXT\n8\nTEXT\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n{}\n1\n{}\n",
-            t.at[0], t.at[1], t.height, text
+            t.at[0],
+            t.at[1],
+            fmt_num(CAPITALS * t.height),
+            text
         );
         if t.angle != 0.0 {
             let _ = write!(s, "50\n{}\n", t.angle);

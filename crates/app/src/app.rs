@@ -55,6 +55,7 @@ mod render;
 mod ribbon;
 mod samples;
 mod script;
+pub(crate) mod sheet_pmi;
 mod sheets;
 mod shots;
 mod sketching;

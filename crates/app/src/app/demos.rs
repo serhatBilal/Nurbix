@@ -1236,6 +1236,12 @@ impl NurbixApp {
             }
             (_, Some("tolerances")) => app.demo_tolerances(false),
             (_, Some("tolerances-face")) => app.demo_tolerances(true),
+            // (the callouts of the model on its drawing)
+            (_, Some("drawing-tolerances")) => {
+                app.demo_tolerances(false);
+                app.close_tolerances();
+                app.drawing_open = true;
+            }
             (_, Some("drawing-dims")) => {
                 // a slotted, countersunk block dimensioned by hand on its own faces and edges
                 use crate::holding::{held, target, Piece};
@@ -3219,15 +3225,15 @@ impl NurbixApp {
             },
             [0.0; 3],
         );
-        let mut cut = |app: &mut Self, r: f64, at: [f64; 3], op| {
-            let tool = app.add(Geometry::Cylinder { r, h: 40.0 }, at);
+        let mut cut = |app: &mut Self, r: f64, h: f64, at: [f64; 3], op| {
+            let tool = app.add(Geometry::Cylinder { r, h }, at);
             app.apply_boolean(part, tool, op);
             part = app.bodies.last().map_or(part, |b| b.id);
         };
-        cut(self, 20.0, [45.0, 30.0, 0.0], BoolOp::Union);
-        cut(self, 12.0, [45.0, 30.0, -0.5], BoolOp::Subtract);
+        cut(self, 20.0, 40.0, [45.0, 30.0, 0.0], BoolOp::Union);
+        cut(self, 12.0, 60.0, [45.0, 30.0, -10.0], BoolOp::Subtract);
         for at in [[12.0, 12.0], [78.0, 12.0], [12.0, 48.0], [78.0, 48.0]] {
-            cut(self, 4.5, [at[0], at[1], -10.0], BoolOp::Subtract);
+            cut(self, 4.5, 40.0, [at[0], at[1], -10.0], BoolOp::Subtract);
         }
         self.selected = None;
         refresh_cache(&self.bodies, &mut self.cache);

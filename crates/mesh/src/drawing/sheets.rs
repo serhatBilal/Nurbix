@@ -292,6 +292,17 @@ impl Shown {
         }
     }
 
+    /// The direction it looks along and its upward one, when they are its own (not those of the
+    /// view it is taken from).
+    pub fn looks(&self) -> Option<(Vec3, Vec3)> {
+        let spec = match &self.drawn {
+            Drawn::Side(s) if s.flat() => s.spec(),
+            Drawn::Auxiliary { dir, up } => spec_along(*dir, *up)?,
+            _ => return None,
+        };
+        Some((spec.dir, spec.up))
+    }
+
     /// The name of the view it is taken from.
     pub fn parent(&self) -> Option<String> {
         match &self.drawn {
@@ -326,6 +337,19 @@ pub struct Setup {
     pub bare: bool,
     /// The dimensions placed by hand.
     pub placed: Vec<Placed>,
+    /// Without what is given to the model's faces.
+    pub without_model: bool,
+    /// Where of that something stands otherwise than by itself.
+    pub given: Vec<GivenAt>,
+}
+
+/// Which view something given to the model's faces stands on (by its [`super::Given::key`]),
+/// and where, when it was moved by hand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GivenAt {
+    pub key: String,
+    pub view: String,
+    pub place: Option<[f64; 3]>,
 }
 
 impl Default for Setup {
@@ -345,6 +369,8 @@ impl Default for Setup {
             symbols: Vec::new(),
             bare: false,
             placed: Vec::new(),
+            without_model: false,
+            given: Vec::new(),
         }
     }
 }
@@ -365,6 +391,7 @@ impl Setup {
         self.edits.retain(|e| e.view != name);
         self.symbols.retain(|s| s.view != name);
         self.placed.retain(|d| d.view != name);
+        self.given.retain(|g| g.view != name);
     }
 }
 

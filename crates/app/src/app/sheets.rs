@@ -43,7 +43,7 @@ pub(super) fn said(name: &str) -> String {
 }
 
 /// What the sheet `k` is called.
-fn title(s: &Setup, k: usize) -> String {
+pub(super) fn title(s: &Setup, k: usize) -> String {
     if s.name.trim().is_empty() {
         tf!("Sheet {}", k + 1)
     } else {

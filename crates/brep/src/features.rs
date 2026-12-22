@@ -60,10 +60,11 @@ pub(crate) fn inside(mesh: &TriMesh, p: Vec3) -> bool {
         >= 2
 }
 
-/// Whether a hole's axis leaves the solid past its end `p` (going along `dir`): just past it
-/// and most of a radius past it, beyond the cone a drill point leaves (0.6 r deep).
+/// Whether a hole's axis leaves the solid past its end `p` (going along `dir`): right
+/// behind it (a thin bottom closes it too), just past it and most of a radius past it, beyond the
+/// cone a drill point leaves (0.6 r deep).
 fn opens(mesh: &TriMesh, p: Vec3, dir: Vec3, r: f64) -> bool {
-    [0.05, 0.75]
+    [1e-3, 0.05, 0.75]
         .iter()
         .all(|k| !inside(mesh, p + dir * (r * k)))
 }
@@ -685,6 +686,11 @@ mod tests {
         assert!((blind.diameter - 5.0).abs() < 1e-9 && !blind.through);
         assert!((blind.bottom - (12.0 - tip)).abs() < 1e-3, "{blind:?}");
         assert!((through.diameter - 6.0).abs() < 1e-9 && through.through);
+        // a bottom left thinner than a twentieth of the hole's radius closes it all the same
+        let thin = cut(&plate, at(cylinder_part(6.0, 25.0), 30.0, 20.0, 0.1));
+        let (mesh, _) = tessellate_part(&thin, &TessParams::for_part(&thin));
+        let holes = drill_holes(&thin, &mesh, &Xform::IDENTITY);
+        assert!(holes.len() == 1 && !holes[0].through, "{holes:?}");
         // the drill enters at the top of the counterbore (made after the hole)
         assert!((through.top - 20.0).abs() < 1e-6, "{through:?}");
     }

@@ -2,6 +2,7 @@
 //! them.
 
 use super::annotate::{annotate_view, bbox, Ctx};
+use super::given;
 use super::{scale_label, Annotations, Scaled, Side, View};
 
 /// Where the views go: the scale of the sheet and of the isometric view, and the place of
@@ -42,15 +43,19 @@ pub(super) fn fields_above(ann: &Annotations) -> f64 {
 }
 
 /// The drawing area for `ann`: inside the border, above the title block and the parts list
-/// when there is one.
+/// and the notes when there are any.
 fn area_for(ann: &Annotations) -> [f64; 4] {
     let [w, h] = ann.format.size();
     let (y0, y1) = (10.0 + FIELDS + 5.0 + fields_above(ann), h - 15.0);
-    let list = if ann.parts.is_empty() {
+    let mut list = if ann.parts.is_empty() {
         0.0
     } else {
         6.0 * (ann.parts.len() + 1) as f64
     };
+    let notes = given::notes(ann).len();
+    if notes > 0 {
+        list += given::NOTE_STEP * notes as f64 + 2.0;
+    }
     [15.0, (y0 + list).min((y1 - 60.0).max(y0)), w - 15.0, y1]
 }
 

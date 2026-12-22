@@ -10,6 +10,7 @@
 //! tolerance whose locating dimensions are theoretically exact, boxed (ISO 1101).
 
 use super::gdt::{Characteristic, Frame, Material};
+use super::given::{self, Given, Told};
 use super::placed::{self, Held, Placed};
 use super::{
     arrange, fmt_num, scale_label, CutPlane, DimStyle, Kind, Line, Removal, Sheet, Symbol,
@@ -165,6 +166,9 @@ pub struct Annotations {
     /// The dimensions placed by hand whose edges and faces were found: which of the sheet's
     /// each is, and what it holds to as it lies now.
     pub placed: Vec<(usize, Placed, Vec<Held>)>,
+    /// What was given to the faces of the part in the model. Its datums and tolerances stand in
+    /// for those the program makes, its sizes for the dimensions that say the same.
+    pub given: Vec<Given>,
 }
 
 /// Where a section cuts the view it is taken from, in that view's coordinates.
@@ -352,6 +356,7 @@ pub(super) struct Ctx<'a> {
     steps: Vec<Vec<Step>>,
     /// Per feature: its position tolerance.
     position: Vec<Option<Frame>>,
+    told: Told,
 }
 
 impl<'a> Ctx<'a> {
@@ -443,7 +448,21 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let datums = if ann.gdt {
+        let told = Told::new(ann);
+        let datums = if told.gdt {
+            // (they are shown where they were given; dimensions start from them)
+            let flat = told.datums.iter().filter_map(|(l, h)| match h {
+                Held::Plane { normal, rim } => Some(Datum {
+                    letter: l.chars().next()?,
+                    normal: *normal,
+                    point: *rim.first()?,
+                    rim: rim.clone(),
+                    fcf: Frame::default(),
+                }),
+                _ => None,
+            });
+            flat.collect()
+        } else if ann.gdt {
             pick_datums(&ann.features, &ann.tolerances)
         } else {
             Vec::new()
@@ -460,7 +479,7 @@ impl<'a> Ctx<'a> {
             }
         }
         let mut datum_in = vec![Vec::new(); n];
-        for (di, d) in datums.iter().enumerate() {
+        for (di, d) in datums.iter().enumerate().filter(|_| !told.gdt) {
             if let Some(&i) = order
                 .iter()
                 .find(|&&i| d.normal.dot(views[i].dir).abs() < 1e-6)
@@ -489,7 +508,7 @@ impl<'a> Ctx<'a> {
                     {
                         callouts[i].push(fi);
                     }
-                    if full(*sweep) && datums.len() >= 2 {
+                    if full(*sweep) && datums.len() >= 2 && !told.gdt {
                         // the datum the axis is square to first
                         let square = |d: &&Datum| d.normal.dot(ax).abs() > 1.0 - 1e-6;
                         let mut prec: Vec<char> =
@@ -616,6 +635,7 @@ impl<'a> Ctx<'a> {
             callouts,
             steps,
             position,
+            told,
         }
     }
 }
@@ -638,6 +658,37 @@ impl Ctx<'_> {
             c.position.iter_mut().for_each(|p| *p = None);
         }
         c
+    }
+
+    /// What the callout of feature `fi` says beside its size, when that size is given and can
+    /// stand in for it.
+    fn beside(&self, fi: usize) -> Option<String> {
+        self.told.sized[fi]?;
+        let f = &self.ann.features[fi];
+        let (Feature::Cylinder { radius, .. } | Feature::Sphere { radius, .. }) = f else {
+            return None;
+        };
+        let said = label(f, &self.ann.features, &self.ann.holes);
+        if said.is_empty() {
+            return Some(said);
+        }
+        let (r, d) = (fmt_num(*radius), fmt_num(2.0 * radius));
+        let size = [
+            format!("SØ{d}"),
+            format!("SR{r}"),
+            format!("Ø{d}"),
+            format!("R{r}"),
+        ];
+        let rest = size.iter().find_map(|s| said.strip_prefix(s.as_str()))?;
+        // (not the beginning of another number)
+        let own = rest.is_empty() || rest.starts_with([' ', ',']);
+        own.then(|| rest.trim_start_matches([' ', ',']).to_string())
+    }
+
+    /// What the callouts of the features whose size the `i`-th of those given says add to it.
+    fn more(&self, i: usize) -> Option<String> {
+        let mut its = (0..self.told.sized.len()).filter(|fi| self.told.sized[*fi] == Some(i));
+        its.find_map(|fi| self.beside(fi).filter(|t| !t.is_empty()))
     }
 
     /// The model's extent along the view's sheet x (`h` 0) or y, in view coordinates.
@@ -910,6 +961,7 @@ pub(super) fn begin_item(sh: &mut Sheet, stem: &str, vertical: bool, movable: bo
         lines: [l, l],
         texts: [t, t],
         solids: [s, s],
+        given: None,
     });
     (!hidden).then_some(shift)
 }
@@ -1035,7 +1087,7 @@ fn text_box(t: &super::Text) -> [f64; 4] {
 }
 
 /// The room of the texts and the arrowheads of a sheet, which nothing else may cover.
-fn marks_of(sh: &Sheet) -> Vec<[f64; 4]> {
+pub(super) fn marks_of(sh: &Sheet) -> Vec<[f64; 4]> {
     let solids = sh.solids.iter().map(|t| {
         let of = |k: usize, f: fn(f64, f64) -> f64| f(f(t[0][k], t[1][k]), t[2][k]);
         [
@@ -1684,6 +1736,7 @@ pub(super) fn annotate_view(
         // the box the lines fill, for measuring
         line(&mut sh, [0.0, 0.0], [w, h], Kind::Thin);
     }
+    let own = sh.lines.len();
     if let Some(m) = marks_on(v, ctx, s, w, h) {
         sh.clear = marks_of(&m);
         // (its thin arrows too, a little room about them)
@@ -1700,6 +1753,9 @@ pub(super) fn annotate_view(
     let bare = lines && ctx.ann.bare;
     if ctx.principal[vi].is_some() && !(v.lines.is_empty() && v.arcs.is_empty()) {
         annotate_principal(&mut sh, v, vi, ctx, s, w, h, &map, bare);
+    }
+    if !ctx.ann.given.is_empty() {
+        given::put_on(&mut sh, v, s, own, ctx.ann, &|i| ctx.more(i), lines);
     }
     // (like the changes by hand they leave the views where they are)
     for (k, d, held) in ctx.ann.placed.iter().filter(|_| lines) {
@@ -1918,6 +1974,9 @@ fn annotate_principal(
         };
         // (to, where its extension line starts, boxed, size of the feature)
         let mut entries: Vec<(f64, f64, bool, f64)> = Vec::new();
+        let span = (v.max[hx] - v.min[hx]).max(1e-9);
+        // those measured from a datum given: from, to, and where their extension lines start
+        let mut from_datum: Vec<[f64; 4]> = Vec::new();
         for &fi in ctx.callouts[vi].iter().filter(|_| ctx.locate) {
             let (c, start, size) = match &feats[fi] {
                 Feature::Cylinder {
@@ -1937,6 +1996,19 @@ fn annotate_principal(
                 ),
                 _ => continue,
             };
+            if let Some((from, begin)) = ctx.told.from(fi, along, other, v.dir) {
+                let to = c.dot(along);
+                let near = |a: f64, b: f64| (a - b).abs() <= span * 1e-6;
+                match from_datum
+                    .iter_mut()
+                    .find(|d| near(d[0], from) && near(d[1], to))
+                {
+                    Some(d) => d[3] = d[3].min(start),
+                    None if near(from, to) => {}
+                    None => from_datum.push([from, to, begin, start]),
+                }
+                continue;
+            }
             let basic = base.is_some_and(|d| {
                 ctx.position[fi]
                     .as_ref()
@@ -1950,8 +2022,7 @@ fn annotate_principal(
         {
             entries.push((st.coord, st.start, false, 0.0));
         }
-        let span = (v.max[hx] - v.min[hx]).max(1e-9);
-        entries.retain(|e| (e.0 - b0).abs() > span * 1e-6);
+        entries.retain(|e| (e.0 - b0).abs() > span * 1e-6 && !given::told(ctx.ann, along, b0, e.0));
         // one per position (boxed first), the largest features first when there are too many
         entries.sort_by(|a, b| b.2.cmp(&a.2).then(b.3.total_cmp(&a.3)));
         let mut kept: Vec<(f64, f64, bool, f64)> = Vec::new();
@@ -2060,9 +2131,35 @@ fn annotate_principal(
             }
             _ => {}
         }
-        if ctx.extents[vi][hx] {
+        // exact distances from the datums given, side by side where they do not overlap
+        from_datum.sort_by(|a, b| (a[1] - a[0]).abs().total_cmp(&(b[1] - b[0]).abs()));
+        let mut rows: Vec<Vec<[f64; 2]>> = Vec::new();
+        for [from, to, begin, start] in from_datum.into_iter().take(MAX_DIMS) {
+            let (a, b) = (from.min(to), from.max(to));
+            let gap = span * 1e-6;
+            let clear = |r: &Vec<[f64; 2]>| r.iter().all(|x| b <= x[0] + gap || a >= x[1] - gap);
+            let row = rows.iter().position(clear).unwrap_or(rows.len());
+            if row == rows.len() {
+                rows.push(Vec::new());
+            }
+            rows[row].push([a, b]);
+            dim(
+                sh,
+                !horizontal,
+                m(from, hx),
+                m(to, hx),
+                m(begin, 1 - hx),
+                m(start, 1 - hx),
+                -(DIM_FIRST + DIM_STEP * (level + row) as f64),
+                b - a,
+                true,
+            );
+        }
+        level += rows.len();
+        let (lo, hi) = ctx.span(vi, hx);
+        if ctx.extents[vi][hx] && !given::told(ctx.ann, along, lo, hi) {
             let at = -(DIM_FIRST + DIM_STEP * level as f64);
-            let ((lo, hi), (across, _)) = (ctx.span(vi, hx), ctx.span(vi, 1 - hx));
+            let (across, _) = ctx.span(vi, 1 - hx);
             let edge = m(across, 1 - hx);
             dim(
                 sh,
@@ -2120,6 +2217,9 @@ fn annotate_principal(
     // callouts on leaders, grouped by size, their shoulders in rows above the view
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for &fi in &ctx.callouts[vi] {
+        if ctx.beside(fi).is_some() {
+            continue;
+        }
         let key = label(&feats[fi], feats, &ctx.ann.holes);
         if key.is_empty() {
             continue;
@@ -2603,6 +2703,15 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
                 lines: it.lines.map(|x| x + l0),
                 texts: it.texts.map(|x| x + t0),
                 solids: it.solids.map(|x| x + s0),
+                given: it.given.map(|g| super::GivenItem {
+                    area: [
+                        g.area[0] + o[0],
+                        g.area[1] + o[1],
+                        g.area[2] + o[0],
+                        g.area[3] + o[1],
+                    ],
+                    ..g
+                }),
                 ..it
             }));
         sheet
@@ -2681,6 +2790,18 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     let above = arrange::fields_above(ann);
     if !ann.parts.is_empty() {
         parts_list(&mut sheet, &ann.parts, tx0, tx1, ty1 + above);
+    }
+    // the notes given to the whole part, over the title block
+    let notes = given::notes(ann);
+    let first = ty1 + above + given::NOTE_STEP * notes.len() as f64;
+    for (i, t) in notes.into_iter().enumerate() {
+        sheet.texts.push(Text {
+            at: [tx0 + 1.0, first - given::NOTE_STEP * i as f64 - 3.0],
+            height: given::NOTE,
+            text: t,
+            centred: false,
+            angle: 0.0,
+        });
     }
     // the fields filled in by hand: a block of cells left of the title block
     let t = &ann.title;

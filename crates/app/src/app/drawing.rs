@@ -2,6 +2,7 @@
 //! PDF), dimensioned from their exact faces, with datums and geometric tolerances for a single
 //! part. The sheets are the project's (saved with it), set in the Drawing window.
 
+use super::sheet_pmi::{self, on_sheet, standing, Standing};
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
 use crate::model::{refresh_cache, BuiltCache};
@@ -51,12 +52,13 @@ pub(crate) fn drawing_files_of(
     title: &str,
     format: DrawingFormat,
 ) -> Vec<Vec<u8>> {
+    let given = standing(bodies, cache, drawing);
     let sheets: Vec<Sheet> = (0..drawing.sheets.len())
         .filter(|k| only.is_none_or(|o| o == *k))
         .filter_map(|k| {
             let (views, ann) = drawing_views_of(bodies, cache, drawing, k)?;
             let held = held_of(bodies, cache, &drawing.sheets[k]);
-            Some(sheet_of(&views, &ann, drawing, k, title, &held))
+            Some(sheet_of(&views, &ann, drawing, k, title, &held, &given))
         })
         .collect();
     if sheets.is_empty() {
@@ -81,7 +83,7 @@ pub(crate) fn sheet_path(first: &std::path::Path, n: usize) -> std::path::PathBu
 
 /// The sheet `k` of `views` with what was changed by hand: the title block's fields, the views
 /// moved, the dimensions and callouts hidden or moved, and those placed (`held`: see
-/// [`held_of`]).
+/// [`held_of`]), with what is `given` to the model's faces (see [`standing`]).
 pub(crate) fn sheet_of(
     views: &[View],
     ann: &Annotations,
@@ -89,6 +91,7 @@ pub(crate) fn sheet_of(
     k: usize,
     title: &str,
     held: &[Placement],
+    given: &[Standing],
 ) -> Sheet {
     let setup = &drawing.sheets[k];
     let many = drawing.sheets.len();
@@ -103,6 +106,7 @@ pub(crate) fn sheet_of(
         page: (many > 1).then_some([k + 1, many]),
         bare: setup.bare,
         placed: held.to_vec(),
+        given: on_sheet(given, k),
         ..ann.clone()
     };
     layout_annotated(views, &ann, title)
@@ -220,11 +224,14 @@ pub(crate) struct Preview {
     /// What the views were made of: the visible bodies as they stood, the section and detail.
     pub(super) made_of: String,
     pub(super) views: Option<(Vec<View>, Annotations)>,
-    /// The sheet as it was laid out, and which of how many it is.
-    laid: Option<(Setup, usize, usize)>,
+    /// What the sheet was laid out from: the drawing, which sheet it is, what is given to the
+    /// model's faces.
+    laid: Option<(Drawing, usize, Vec<crate::callout::Callout>)>,
     pub(super) sheet: Sheet,
     /// The dimensions placed on it whose edges and faces were found.
     pub(super) held: Vec<Placement>,
+    /// What is given to the model's faces.
+    pub(super) given: Vec<Standing>,
     /// The dimension being placed, while that tool is on, and what it can hold to.
     pub(super) tool: Option<super::dims::Tool>,
     pub(super) near: super::dims::Near,
@@ -249,10 +256,16 @@ enum Dragged {
     Item(String, String, bool, f64),
     /// A dimension placed by hand.
     Placed(usize),
+    /// Given to the model's faces: its key, its item's view and key, and what of it is gripped.
+    Given(String, (String, String), [f64; 2]),
 }
 
 /// The box of an item's lines and texts on the sheet: `[x0, y0, x1, y1]`.
 fn item_box(sheet: &Sheet, it: &nurbix_mesh::drawing::Item) -> Option<[f64; 4]> {
+    // (what is written, not all its leader goes past)
+    if let Some(g) = it.given.as_ref().filter(|_| it.lines[1] > it.lines[0]) {
+        return Some(g.area);
+    }
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     let mut add = |p: [f64; 2]| {
         b = [
@@ -473,8 +486,8 @@ pub(super) fn paint(
         } else {
             ink
         };
-        // the height given is that of the capitals: the font's size is larger
-        let px = (t.height as f32 * k * 1.38).max(4.0);
+        // (the font's size, as the files have it)
+        let px = (t.height as f32 * k).max(4.0);
         let galley = painter.layout_no_wrap(t.text.clone(), egui::FontId::proportional(px), color);
         // (from the top of the text's box to the line it stands on)
         let first = galley.rows.first();
@@ -588,6 +601,7 @@ impl Preview {
             offsets,
             edits,
             placed,
+            given,
             ..
         } = setup;
         // what lies under the pointer: an item first (its box, a little larger), then a view
@@ -603,6 +617,10 @@ impl Preview {
                 {
                     if let Some(k) = it.placed {
                         return Some(Dragged::Placed(k));
+                    }
+                    if let Some(g) = &it.given {
+                        let item = (it.view.clone(), it.key.clone());
+                        return Some(Dragged::Given(g.key.clone(), item, [0.0; 2]));
                     }
                     let shift = edits
                         .iter()
@@ -637,8 +655,17 @@ impl Preview {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos()).map(from);
         let under: Option<Dragged> = pointer.and_then(hit);
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            self.drag = under.clone().zip(pointer);
+            // (what was pressed on: a quick pull has left it by now)
+            let pressed = ui.input(|i| i.pointer.press_origin()).map(from).or(pointer);
+            self.drag = pressed.and_then(hit).zip(pressed);
+            if let Some((Dragged::Given(key, _, _), at)) = &self.drag {
+                let grip = sheet_pmi::grip(self, key, *at);
+                if let Some((Dragged::Given(_, _, g), _)) = &mut self.drag {
+                    *g = grip;
+                }
+            }
             match &self.drag {
+                Some((Dragged::Given(_, item, _), _)) => self.picked = Some(item.clone()),
                 Some((Dragged::Item(v, key, ..), _)) => {
                     self.picked = Some((v.clone(), key.clone()));
                 }
@@ -653,6 +680,7 @@ impl Preview {
             self.picked = match under.clone() {
                 Some(Dragged::Item(v, key, ..)) => Some((v, key)),
                 Some(Dragged::Placed(k)) => item_of(k),
+                Some(Dragged::Given(_, item, _)) => Some(item),
                 _ => None,
             };
         }
@@ -669,6 +697,13 @@ impl Preview {
                     }
                 }
                 Dragged::Placed(_) => {}
+                Dragged::Given(key, _, grip) => {
+                    let to = sheet_pmi::taken(self, key, *grip, now);
+                    if let Some(to) = to.filter(|_| d[0].hypot(d[1]) > 0.5) {
+                        given.retain(|g| g.key != *key);
+                        given.push(to);
+                    }
+                }
                 Dragged::View(name, o) => {
                     offsets.retain(|(n, _)| n != name);
                     let moved = [o[0] + d[0], o[1] + d[1]];
@@ -747,6 +782,7 @@ impl NurbixApp {
             .show(ctx, |ui| {
                 super::sheets::sheet_tabs(ui, drawing, &mut preview.at);
                 super::dims::dims_ui(ui, &mut drawing.sheets[preview.at], &mut preview);
+                sheet_pmi::given_ui(ui, drawing, &preview);
                 super::sheets::format_ui(ui, drawing, preview.at, &chosen, &drawn, overfull);
                 super::sheets::views_ui(ui, drawing, preview.at, &look);
                 let views: Vec<String> = drawing.sheets[preview.at]
@@ -761,6 +797,7 @@ impl NurbixApp {
                     edits,
                     dim_style,
                     symbols,
+                    given,
                     ..
                 } = &mut drawing.sheets[preview.at];
                 ui.separator();
@@ -933,7 +970,9 @@ impl NurbixApp {
                 let by_hand = |key: &str| key.starts_with('P');
                 if let Some((v, key)) = preview.picked.clone().filter(|p| !by_hand(&p.1)) {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("{} · {}", super::sheets::said(&v), key.split('#').next().unwrap_or("")));
+                        let named = sheet_pmi::named(&preview, &key);
+                        let name = named.unwrap_or_else(|| key.split('#').next().unwrap_or("").into());
+                        ui.label(format!("{} · {}", super::sheets::said(&v), name));
                         if ui.button(tr("Hide")).clicked() {
                             edits.retain(|e| !(e.view == v && e.key == key));
                             edits.push(Edit {
@@ -952,11 +991,12 @@ impl NurbixApp {
                 let hidden = edits.iter().filter(|e| e.hidden).count();
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(!edits.is_empty(), egui::Button::new(tr("All dimensions back")))
+                        .add_enabled(!(edits.is_empty() && given.is_empty()), egui::Button::new(tr("All dimensions back")))
                         .on_hover_text(tf!("{} hidden", hidden))
                         .clicked()
                     {
                         edits.clear();
+                        given.clear();
                     }
                     if ui
                         .add_enabled(!offsets.is_empty(), egui::Button::new(tr("Views back")))
@@ -1077,11 +1117,12 @@ impl NurbixApp {
                 p.job = Some((made_of, rx));
             }
         }
-        let laid = (setup.clone(), k, drawing.sheets.len());
+        let laid = (drawing.clone(), k, sheet_pmi::given_to(&self.bodies));
         if p.laid.as_ref() != Some(&laid) {
             p.held = held_of(&self.bodies, &self.cache, setup);
+            p.given = standing(&self.bodies, &self.cache, drawing);
             p.sheet = match &p.views {
-                Some((views, ann)) => sheet_of(views, ann, drawing, k, &title, &p.held),
+                Some((views, ann)) => sheet_of(views, ann, drawing, k, &title, &p.held, &p.given),
                 None => Sheet::default(),
             };
             p.laid = Some(laid);

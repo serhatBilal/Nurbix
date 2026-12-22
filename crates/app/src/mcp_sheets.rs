@@ -4,6 +4,7 @@
 use crate::app::drawing::{
     drawing_files_of, drawing_views_of, held_of, sheet_of, sheet_path, DrawingFormat,
 };
+use crate::app::sheet_pmi::standing;
 use crate::mcp::{num, string, text, vec3, Session};
 use nurbix_mesh::drawing::placed::{self, Measured, Placed, Way};
 use nurbix_mesh::drawing::{
@@ -72,6 +73,7 @@ pub(crate) fn tools() -> Vec<Value> {
                        "plus": {"type": "number", "description": "the upper deviation"}, "minus": {"type": "number", "description": "the lower deviation, below 0 for less"}
                    }, "required": ["view", "of"]}},
                    "remove": {"type": "array", "items": {"type": "integer"}, "description": "numbers of dimensions to take off, as last listed"},
+                   "model": {"type": "boolean", "description": "whether what `tolerances` gave to the part's faces stands on the sheet, in place of the program's own datums and tolerances"},
                    "automatic": {"type": "boolean", "description": "whether the program's own dimensions, callouts and tolerances stand on the sheet too"}
                }), &[])}),
         json!({"name": "drawing", "description": "Write the technical drawing to `path`, as .pdf (every sheet a page), .svg or .dxf (a file for each sheet: name.svg, name-2.svg): the sheets set with `sheets`, or with `bodies` one sheet of those bodies, with dimensions and a title block.",
@@ -299,6 +301,8 @@ impl Session {
             for (new, old) in drawing.sheets.iter_mut().zip(&self.settings.drawing.sheets) {
                 new.bare = old.bare;
                 new.placed = old.placed.clone();
+                new.without_model = old.without_model;
+                new.given = old.given.clone();
                 let views: Vec<String> = new.views.iter().map(Shown::name).collect();
                 new.placed.retain(|d| views.contains(&d.view));
             }
@@ -307,6 +311,7 @@ impl Session {
         self.refresh();
         let names = self.names().bodies;
         let mut lines = Vec::new();
+        let given = standing(&self.bodies, &self.cache, &self.settings.drawing);
         for (k, s) in self.settings.drawing.sheets.iter().enumerate() {
             let of = match &s.bodies {
                 None => "all visible bodies".to_string(),
@@ -333,7 +338,8 @@ impl Session {
                 None => line += "; nothing to draw",
                 Some((views, ann)) => {
                     let held = held_of(&self.bodies, &self.cache, s);
-                    let sheet = sheet_of(&views, &ann, &self.settings.drawing, k, "", &held);
+                    let drawing = &self.settings.drawing;
+                    let sheet = sheet_of(&views, &ann, drawing, k, "", &held, &given);
                     let there: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
                     line += &format!("; scale {}", scale_label(sheet.scale));
                     line += &format!("; views {}", there.join(", "));
@@ -419,10 +425,14 @@ impl Session {
         if let Some(on) = args.get("automatic").and_then(Value::as_bool) {
             setup.bare = !on;
         }
+        if let Some(on) = args.get("model").and_then(Value::as_bool) {
+            setup.without_model = !on;
+        }
         let made = drawing_views_of(&self.bodies, &self.cache, &drawing, k);
         let (views, ann) = made.ok_or("nothing is drawn on that sheet")?;
+        let given = standing(&self.bodies, &self.cache, &drawing);
         // the scale the sheet comes out at, for the places given on it
-        let laid = sheet_of(&views, &ann, &drawing, k, "", &[]);
+        let laid = sheet_of(&views, &ann, &drawing, k, "", &[], &given);
         let setup = &mut drawing.sheets[k];
         let find = |t: &placed::Target| crate::holding::find(&self.bodies, &self.cache, t);
         for (n, v) in args
@@ -518,7 +528,7 @@ impl Session {
         }
         let setup = &drawing.sheets[k];
         let held = held_of(&self.bodies, &self.cache, setup);
-        let sheet = sheet_of(&views, &ann, &drawing, k, "", &held);
+        let sheet = sheet_of(&views, &ann, &drawing, k, "", &held, &given);
         let mut lines = vec![format!(
             "sheet {}: {} dimensions placed{}",
             k + 1,
@@ -547,6 +557,15 @@ impl Session {
                 },
             };
             lines.push(format!("{} on {}: {says}", i + 1, d.view));
+        }
+        for g in &given {
+            let at = match g.sheet {
+                None => "read on no view".to_string(),
+                Some(o) if o != k => format!("on sheet {}", o + 1),
+                Some(_) if g.given.block.loose => "on the title block".into(),
+                Some(_) => format!("on {}", g.given.view),
+            };
+            lines.push(format!("given in the model: {} {at}", g.text));
         }
         self.settings.drawing = drawing;
         Ok(text(lines.join("\n")))

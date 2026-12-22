@@ -101,6 +101,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   faces of a body and shown beside it. They follow the model, and what the standards do not allow
   is refused with the reason. STEP files (AP242) carry them as drawn annotations and as semantic
   PMI that other programs can read. MCP tool: `tolerances`.
+- The drawing of a part shows the datums, sizes, tolerances and notes given to its faces, each once
+  on the view it is read best on, in place of the ones the program makes up. Holes with a position
+  tolerance are located from its datums by exact dimensions.
 - MCP: the `sheets` tool sets up the drawing, `dimensions` places dimensions on it; `drawing`
   writes it.
 
@@ -123,6 +126,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Sections of drawings: a cut face could stay without hatching when its outline ran along the
   seam of a face or met itself only within the tolerance of an imported file; the bend of an
   aligned section is no longer drawn as a line across the cut face.
+- Texts on the drawing shown in the window and in DXF files were over a third larger than in PDF
+  and SVG files and could run into one another.
+- A blind hole with a very thin bottom was called THRU on drawings and drilled as one in CAM.
 - The drawing of a plain round part (a pin, a disc) gives its diameter: a view of nothing but
   circles got no dimensions.
 - Deviation is measured to a body's faces themselves. In the MCP and Python tools it was measured to

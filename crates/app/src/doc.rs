@@ -1267,6 +1267,20 @@ struct DrawingDto {
     /// The dimensions placed by hand.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     placed: Vec<PlacedDto>,
+    /// Without what is given to the model's faces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    without_model: bool,
+    /// The view and the place given by hand to some of that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    given: Vec<GivenAtDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GivenAtDto {
+    key: String,
+    view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<[f64; 3]>,
 }
 
 /// PMI given to faces of a body (see `crate::callout::Callout`): one of the kinds.
@@ -1719,6 +1733,16 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
         symbols: d.symbols.iter().map(symbol_dto).collect(),
         bare: d.bare,
         placed: d.placed.iter().map(placed_dto).collect(),
+        without_model: d.without_model,
+        given: d
+            .given
+            .iter()
+            .map(|g| GivenAtDto {
+                key: g.key.clone(),
+                view: g.view.clone(),
+                place: g.place,
+            })
+            .collect(),
     }
 }
 
@@ -1802,6 +1826,16 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
         symbols: d.symbols.into_iter().filter_map(symbol_of).collect(),
         bare: d.bare,
         placed: d.placed.into_iter().filter_map(placed_of).collect(),
+        without_model: d.without_model,
+        given: d
+            .given
+            .into_iter()
+            .map(|g| nurbix_mesh::drawing::GivenAt {
+                key: g.key,
+                view: g.view,
+                place: g.place.filter(|p| finite(p)),
+            })
+            .collect(),
     }
 }
 
@@ -4143,6 +4177,12 @@ mod tests {
                             },
                         ],
                         bare: true,
+                        without_model: true,
+                        given: vec![nurbix_mesh::drawing::GivenAt {
+                            key: "t1f".into(),
+                            view: "Top".into(),
+                            place: Some([45.0, 12.0, 0.0]),
+                        }],
                         placed: {
                             use nurbix_mesh::drawing::placed::*;
                             let edge = EdgeKey {

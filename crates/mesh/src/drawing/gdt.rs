@@ -433,6 +433,8 @@ pub struct Block {
     /// Its size or the distance to another feature; it stands where that says, and the rest
     /// under its value.
     pub size: Option<Placed>,
+    /// What a drawing says of it beside its size, right under it: how deep a hole goes.
+    pub more: Option<String>,
     pub frames: Vec<Frame>,
     /// Its Ra, and how it is to be reached.
     pub finish: Option<(f64, Removal)>,
@@ -665,6 +667,139 @@ pub fn first_place(
     }
 }
 
+/// What a block stands clear of on its view, in sheet millimetres from the view's lower left
+/// corner.
+pub struct Room<'a> {
+    /// The box of the body.
+    pub body: [f64; 4],
+    pub boxes: &'a [[f64; 4]],
+    pub lines: &'a [(P2, P2)],
+    /// The middle of the body in space: blocks go away from it.
+    pub centre: Vec3,
+}
+
+/// Whether the segment from `a` to `b` goes through the box `r`.
+fn through(a: P2, b: P2, r: &[f64; 4]) -> bool {
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for k in 0..2 {
+        let d = b[k] - a[k];
+        let (lo, hi) = (r[k] - a[k], r[k + 2] - a[k]);
+        if d.abs() < 1e-12 {
+            if lo > 0.0 || hi < 0.0 {
+                return false;
+            }
+        } else {
+            let (p, q) = (lo / d, hi / d);
+            t0 = t0.max(p.min(q));
+            t1 = t1.min(p.max(q));
+        }
+    }
+    t0 < t1
+}
+
+/// The nearest place found for a new block where it covers nothing of `room`, else the one
+/// where it covers least.
+pub fn clear_place(
+    v: &View,
+    s: f64,
+    b: &Block,
+    held: &[Held],
+    spot: Vec3,
+    room: &Room,
+) -> [f64; 3] {
+    let mut b = b.clone();
+    let mut best: Option<(f64, [f64; 3])> = None;
+    // turned round a circle, off a face further and further
+    for k in 0..160 {
+        let far = 10.0 + 2.0 * (k / 2) as f64;
+        let p = try_place(v, s, &b, held, spot, room.centre, far, k);
+        b.place = p;
+        if let Some(d) = &mut b.size {
+            d.place = p;
+        }
+        let mut sh = Sheet::default();
+        let Ok((a, _)) = draw(&mut sh, v, s, &b, held, spot) else {
+            break;
+        };
+        let shared = |o: &[f64; 4], gap: f64| {
+            let w = (a[2].min(o[2]) - a[0].max(o[0]) + gap).max(0.0);
+            let h = (a[3].min(o[3]) - a[1].max(o[1]) + gap).max(0.0);
+            w * h
+        };
+        let mut hidden = shared(&room.body, 1.0);
+        hidden += room.boxes.iter().map(|o| shared(o, 2.0)).sum::<f64>();
+        let crossed = room.lines.iter().filter(|l| through(l.0, l.1, &a)).count();
+        // (its own lines, not those of what is written)
+        let within = |p: P2| {
+            p[0] > a[0] - 0.1 && p[0] < a[2] + 0.1 && p[1] > a[1] - 0.1 && p[1] < a[3] + 0.1
+        };
+        let crosses = sh
+            .lines
+            .iter()
+            .filter(|l| !(within(l.a) && within(l.b)))
+            .map(|l| room.boxes.iter().filter(|o| through(l.a, l.b, o)).count())
+            .sum::<usize>();
+        hidden += 5.0 * (crossed + crosses) as f64;
+        if best.is_none_or(|b| hidden < b.0) {
+            best = Some((hidden, p));
+        }
+        if hidden <= 0.0 {
+            break;
+        }
+    }
+    best.map_or(b.place, |b| b.1)
+}
+
+/// The `k`-th place to try for a block, `far` millimetres off.
+#[allow(clippy::too_many_arguments)]
+fn try_place(
+    v: &View,
+    s: f64,
+    b: &Block,
+    held: &[Held],
+    spot: Vec3,
+    centre: Vec3,
+    far: f64,
+    k: usize,
+) -> [f64; 3] {
+    use placed::Measured;
+    let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+    if b.loose {
+        return [0.0, 0.0, far];
+    }
+    if let Some(d) = &b.size {
+        match placed::measure(v, held, d.way) {
+            Ok(Measured::Distance { .. }) => {
+                return if k.is_multiple_of(2) {
+                    [1.0, far, 0.0]
+                } else {
+                    [0.0, -far, 0.0]
+                };
+            }
+            Ok(Measured::Angle { reach, .. }) => {
+                let back = |k: usize| usize::from(reach[k][0] + reach[k][1] < 0.0);
+                return [0.5, far + 6.0, (back(0) + 2 * back(1)) as f64];
+            }
+            _ => {}
+        }
+    }
+    let mut p = first_place(v, s, held.first(), spot, centre, far);
+    match held.first().map(|h| seen(v, h)) {
+        // round the circle the nearer ways out first
+        Some(Ok(Seen::Circle(..))) => p[0] += [0.0, 90.0, -90.0, 180.0][k % 4],
+        // to the other side of the leader, then from elsewhere along the feature
+        seen => {
+            if p[1].abs() < 0.5 * p[2].abs() {
+                p[1] *= side;
+            }
+            if matches!(seen, Some(Ok(Seen::Line(..) | Seen::Side(..)))) {
+                p[0] = [p[0], 0.15, 0.85, 0.3, 0.7][k / 2 % 5];
+            }
+        }
+    }
+    p
+}
+
 /// What stands under the size or at the leader's end, its upper left corner at the origin: the
 /// drawing, how wide it is and how high without the datum letter, and the heights of the first
 /// and the last row.
@@ -678,6 +813,11 @@ fn stack(b: &Block) -> (Sheet, P2, [f64; 2]) {
         }
         ends[1] = h;
     };
+    if let Some(t) = &b.more {
+        row(NOTE_LINE, &mut y);
+        say(&mut sh, [0.5, y + 1.3], t, TEXT, false);
+        w = w.max(text_width(t, TEXT) + 1.0);
+    }
     for f in &b.frames {
         row(FRAME, &mut y);
         f.draw(&mut sh, [0.0, y]);

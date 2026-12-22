@@ -8,6 +8,7 @@ use crate::model::{Body, Built, BuiltCache, FaceRef, PartPmi, Pmi};
 use nurbix_brep::{Part, Surface, Xform};
 use nurbix_mesh::drawing::gdt::{self, Block, Characteristic, Frame, Kin, Material};
 use nurbix_mesh::drawing::placed::{self, Held, Look, Measured, Placed, Way};
+use nurbix_mesh::drawing::Given as Drawn;
 use nurbix_mesh::drawing::{Removal, Sheet, View};
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -749,107 +750,83 @@ pub fn settle(built: &Built, all: &mut Vec<Callout>, mut c: Callout) -> usize {
 
 /// Find a clear place for the callout `at` and those it stands with.
 pub fn place(built: &Built, all: &mut [Callout], at: usize) {
-    let Some(part) = built.part.as_deref() else {
-        return;
-    };
     let bounds = built.bounds;
     let s = scale(bounds);
-    let centre = (bounds.0 + bounds.1) * 0.5;
-    let shown: Vec<(Vec<usize>, Vec3, [f64; 4])> = groups(built, all)
+    let gs = groups(built, all);
+    let Some(g) = gs.iter().find(|g| g.members.contains(&at)) else {
+        return;
+    };
+    let boxes: Vec<[f64; 4]> = gs
         .iter()
-        .filter(|g| !g.members.contains(&at))
-        .filter_map(|g| Some((g.members.clone(), g.dir, show(g, bounds)?.area)))
+        .filter(|o| !o.members.contains(&at) && (o.dir - g.dir).length() < 1e-6)
+        .filter_map(|o| Some(show(o, bounds)?.area))
         .collect();
-    let mut best: Option<(f64, [f64; 3])> = None;
-    let mut mates = vec![at];
-    // turned round a circle, off a face further and further
-    for k in 0..24 {
-        let Some(mut g) = groups(built, all)
-            .into_iter()
-            .find(|g| g.members.contains(&at))
-        else {
-            return;
-        };
-        mates = g.members.clone();
-        let view = gdt::plane(g.dir, g.up, (bounds.1 - bounds.0).length());
-        let far = 10.0 + 6.0 * (k / 2) as f64;
-        let p = first(&g, &view, s, centre, far, k);
-        g.block.place = p;
-        if let Some(d) = &mut g.block.size {
-            d.place = p;
-        }
-        let Some(x) = show(&g, bounds) else { return };
-        let on_plane = |q: Vec3| [q.dot(view.right) * s, q.dot(view.up) * s];
-        let body = corners(bounds).map(on_plane);
-        let range = |i: usize| {
-            let c = body.iter().map(|p| p[i]);
-            (
-                c.clone().fold(f64::MAX, f64::min),
-                c.fold(f64::MIN, f64::max),
-            )
-        };
-        let ((x0, x1), (y0, y1)) = (range(0), range(1));
-        let a = x.area;
-        let shared = |b: [f64; 4], gap: f64| {
-            let w = (a[2].min(b[2]) - a[0].max(b[0]) + gap).max(0.0);
-            let h = (a[3].min(b[3]) - a[1].max(b[1]) + gap).max(0.0);
-            w * h
-        };
-        let mut hidden = shared([x0, y0, x1, y1], 1.0);
-        for (_, dir, b) in &shown {
-            if (*dir - g.dir).length() < 1e-6 {
-                hidden += shared(*b, 2.0);
-            }
-        }
-        if best.is_none_or(|b| hidden < b.0) {
-            best = Some((hidden, p));
-        }
-        if hidden <= 0.0 {
-            break;
-        }
-    }
-    let _ = part;
-    if let Some((_, p)) = best {
-        for m in mates {
-            all[m].place = p;
-        }
+    let view = gdt::plane(g.dir, g.up, (bounds.1 - bounds.0).length());
+    let body = corners(bounds).map(|q| [q.dot(view.right) * s, q.dot(view.up) * s]);
+    let least = |i: usize| body.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
+    let most = |i: usize| body.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
+    let room = gdt::Room {
+        body: [least(0), least(1), most(0), most(1)],
+        boxes: &boxes,
+        lines: &[],
+        centre: (bounds.0 + bounds.1) * 0.5,
+    };
+    let p = gdt::clear_place(&view, s, &g.block, &g.held, g.spot, &room);
+    for m in &g.members {
+        all[*m].place = p;
     }
 }
 
-/// The `k`-th place to try for a group, `far` millimetres off.
-fn first(g: &Group, v: &View, s: f64, centre: Vec3, far: f64, k: usize) -> [f64; 3] {
-    let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
-    if g.block.loose {
-        return [0.0, 0.0, far];
-    }
-    if g.block.size.is_some() {
-        match placed::measure(v, &g.held, Way::Along) {
-            Ok(Measured::Distance { .. }) => {
-                return if k.is_multiple_of(2) {
-                    [1.0, far, 0.0]
-                } else {
-                    [0.0, -far, 0.0]
-                };
-            }
-            Ok(Measured::Angle { reach, .. }) => {
-                let back = |k: usize| usize::from(reach[k][0] + reach[k][1] < 0.0);
-                return [0.5, far + 6.0, (back(0) + 2 * back(1)) as f64];
-            }
-            _ => {}
+/// The callouts of a body as they go on a drawing, where the body stands (`x`), each with the
+/// numbers of those that stand together. Notes on the whole part have no feature.
+pub fn for_drawing(built: &Built, all: &[Callout], x: &Xform) -> Vec<(Vec<usize>, Drawn)> {
+    let Some(part) = built.part.as_deref() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(Vec<usize>, Drawn)> = Vec::new();
+    for g in groups(built, all) {
+        let hold = |f: usize| held(part, &[], x, Piece::Face(f));
+        let first = g.key.0.first().map(|f| f[0]);
+        let at = first.and_then(|f| spot(built, f));
+        let c = &all[g.members[0]];
+        let name = |f: &FaceRef| match f.name {
+            Some(n) => format!("{n:x}"),
+            None => format!("f{}", f.index),
+        };
+        let mut key: String = match (&g.block.size, g.block.loose) {
+            (Some(_), _) => "s",
+            (_, true) => "n",
+            _ => "t",
         }
-    }
-    let mut p = gdt::first_place(v, s, g.held.first(), g.spot, centre, far);
-    match g.held.first().map(|h| placed::seen(v, h)) {
-        // round the circle the nearer ways out first
-        Some(Ok(placed::Seen::Circle(..))) => p[0] += [0.0, 90.0, -90.0, 180.0][k % 4],
-        // to the other side of the leader
-        _ => {
-            if p[1].abs() < 0.5 * p[2].abs() {
-                p[1] *= side;
-            }
+        .into();
+        key += &c
+            .on
+            .iter()
+            .take(1)
+            .chain(&c.to)
+            .map(name)
+            .collect::<Vec<_>>()
+            .join("-");
+        let like = |o: &str| o.split('.').next() == Some(key.as_str());
+        let n = out.iter().filter(|o| like(&o.1.key)).count();
+        if n > 0 {
+            key += &format!(".{n}");
         }
+        let given = Drawn {
+            key,
+            view: String::new(),
+            held: first.into_iter().chain(g.key.1).filter_map(hold).collect(),
+            all: g.key.0.iter().filter_map(|f| hold(f[0])).collect(),
+            spot: x.point(g.spot),
+            out: at.map_or(Vec3::ZERO, |a| unit(x.dir(a.1))),
+            dir: unit(x.dir(g.dir)),
+            up: unit(x.dir(g.up)),
+            place: None,
+            block: g.block,
+        };
+        out.push((g.members, given));
     }
-    p
+    out
 }
 
 /// Take the callouts of group `g` to `p` (millimetres of their plane).
@@ -1200,14 +1177,14 @@ pub fn carried(from: &Body) -> Vec<Callout> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::holding::body;
     use crate::model::{refresh_cache, Geometry, Operand};
     use nurbix_mesh::csg::BoolOp;
 
     /// A plate `x` long, 30 deep and 10 high with two holes of 8 through it.
-    fn plate(x: f64) -> Geometry {
+    pub(crate) fn plate(x: f64) -> Geometry {
         let mut geom = Geometry::Box {
             sx: x,
             sy: 30.0,
@@ -1229,13 +1206,13 @@ mod tests {
         geom
     }
 
-    struct Bench {
-        bodies: Vec<Body>,
-        cache: BuiltCache,
+    pub(crate) struct Bench {
+        pub(crate) bodies: Vec<Body>,
+        pub(crate) cache: BuiltCache,
     }
 
     impl Bench {
-        fn new(geom: Geometry) -> Bench {
+        pub(crate) fn new(geom: Geometry) -> Bench {
             let mut b = Bench {
                 bodies: vec![body(1, geom)],
                 cache: BuiltCache::default(),
@@ -1244,16 +1221,16 @@ mod tests {
             b
         }
 
-        fn built(&self) -> Arc<Built> {
+        pub(crate) fn built(&self) -> Arc<Built> {
             self.cache.get(1).unwrap().clone()
         }
 
-        fn part(&self) -> Arc<Part> {
+        pub(crate) fn part(&self) -> Arc<Part> {
             self.built().part.clone().unwrap()
         }
 
         /// The flat face looking along `n`.
-        fn flat(&self, n: Vec3) -> FaceRef {
+        pub(crate) fn flat(&self, n: Vec3) -> FaceRef {
             let part = self.part();
             let i = (0..part.faces.len())
                 .find(|i| {
@@ -1264,7 +1241,7 @@ mod tests {
             FaceRef::of(&part, i).unwrap()
         }
 
-        fn holes(&self) -> Vec<FaceRef> {
+        pub(crate) fn holes(&self) -> Vec<FaceRef> {
             let part = self.part();
             (0..part.faces.len())
                 .filter(|i| kin(&part, *i) == Kin::Cylinder)
@@ -1272,7 +1249,7 @@ mod tests {
                 .collect()
         }
 
-        fn give(&mut self, on: Vec<FaceRef>, to: Option<FaceRef>, says: Says) -> usize {
+        pub(crate) fn give(&mut self, on: Vec<FaceRef>, to: Option<FaceRef>, says: Says) -> usize {
             let c = Callout {
                 on,
                 to,
