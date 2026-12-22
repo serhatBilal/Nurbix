@@ -32,6 +32,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Component => "the picked bodies made one part: it moves as one, and every copy of it changes with it",
         Cmd::InsertPart => "a project put in as a component: when its file changes, so does it",
         Cmd::EditInPlace => super::components::OPEN_HELP,
+        Cmd::NetPoints => "a face pulled into shape by its control points; its edges keep position, tangent plane or curvature",
         Cmd::Knit => "surface bodies sewn where their edges meet, the gaps between them healed and small holes closed: a solid when they close a volume",
         Cmd::OpenGcode => "Read a program back (any CAM system's): preview, report, time, stock",
         Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
@@ -311,6 +312,7 @@ impl NurbixApp {
                             Cmd::SurfThicken,
                             Cmd::SurfExtend,
                             Cmd::SurfTrim,
+                            Cmd::NetPoints,
                             Cmd::Knit,
                         ],
                     );

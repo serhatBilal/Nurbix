@@ -771,6 +771,16 @@ enum FaceEditDto {
         continuity: usize,
         keep_far: bool,
     },
+    /// A face shaped by its control points: at least so many each way, what its shared and
+    /// free edges keep, and the points moved (their places and by how much).
+    Sculpt {
+        face: FaceDto,
+        points: [usize; 2],
+        shared: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        free: Option<usize>,
+        moves: Vec<(usize, usize, [f64; 3])>,
+    },
     Mirror {
         point: [f64; 3],
         normal: [f64; 3],
@@ -1588,6 +1598,17 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         continuity: continuity.order(),
                         keep_far: *keep_far,
                     },
+                    E::Sculpt { face, shaping } => FaceEditDto::Sculpt {
+                        face: face_to(face),
+                        points: shaping.least,
+                        shared: shaping.shared.order(),
+                        free: shaping.free.map(|c| c.order()),
+                        moves: shaping
+                            .moves
+                            .iter()
+                            .map(|([i, j], d)| (*i, *j, [d.x, d.y, d.z]))
+                            .collect(),
+                    },
                     E::Mirror(p) => FaceEditDto::Mirror {
                         point: p.point,
                         normal: p.normal,
@@ -1918,6 +1939,24 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         onto: edge_from(onto),
                         continuity: Continuity::of_order(continuity),
                         keep_far,
+                    },
+                    FaceEditDto::Sculpt {
+                        face,
+                        points,
+                        shared,
+                        free,
+                        moves,
+                    } => E::Sculpt {
+                        face: f(face),
+                        shaping: nurbix_brep::sculpt::Shaping {
+                            least: points,
+                            shared: Continuity::of_order(shared),
+                            free: free.map(Continuity::of_order),
+                            moves: moves
+                                .into_iter()
+                                .map(|(i, j, [x, y, z])| ([i, j], Vec3::new(x, y, z)))
+                                .collect(),
+                        },
                     },
                     FaceEditDto::Mirror {
                         point,
@@ -3429,6 +3468,15 @@ mod tests {
                 angle: 2.5,
             },
             FaceEdit::Delete { face: face(7) },
+            FaceEdit::Sculpt {
+                face: face(3),
+                shaping: nurbix_brep::sculpt::Shaping {
+                    least: [8, 9],
+                    shared: Continuity::G2,
+                    free: Some(Continuity::G0),
+                    moves: vec![([3, 4], Vec3::new(0.0, 0.5, 2.0))],
+                },
+            },
             FaceEdit::Boss {
                 boss: nurbix_brep::plastic::Boss {
                     at: Vec3::new(1.0, 2.0, 3.0),

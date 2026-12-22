@@ -37,6 +37,7 @@ mod mirror;
 mod mold;
 mod motion;
 mod mover;
+mod netpoints;
 mod palette;
 mod parameters;
 mod patterns;
@@ -510,6 +511,7 @@ pub struct NurbixApp {
     continuity_dialog: Option<surfaces::ContinuityDialog>,
     /// The window of a surface tool (offset, thicken, extend, trim).
     surface_tool: Option<surfaces::SurfaceTool>,
+    net_tool: Option<netpoints::NetTool>,
     /// The window of a curve tool (Create ▸ Curves in space).
     wire_tool: Option<wires::WireTool>,
     combs: quality::Combs,
@@ -765,6 +767,7 @@ impl NurbixApp {
             gview: gview::GcodeView::default(),
             continuity_dialog: None,
             surface_tool: None,
+            net_tool: None,
             wire_tool: None,
             combs: Default::default(),
             joins: Default::default(),
@@ -1102,6 +1105,7 @@ impl NurbixApp {
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.mover.on = false;
+            self.net_tool = None;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::D)) {
             self.when_built(Self::duplicate_selected);
@@ -1295,6 +1299,7 @@ impl eframe::App for NurbixApp {
         self.poll_plugin(ctx);
         self.continuity_dialog_ui(ctx);
         self.surface_tool_ui(ctx);
+        self.net_tool_ui(ctx);
         self.wire_ui(ctx);
         self.combs_ui(ctx);
         self.joins_ui(ctx);

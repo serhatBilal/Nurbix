@@ -253,6 +253,11 @@ pub enum FaceEdit {
         continuity: nurbix_brep::continuity::Continuity,
         keep_far: bool,
     },
+    /// A face shaped by its control points.
+    Sculpt {
+        face: FaceRef,
+        shaping: nurbix_brep::sculpt::Shaping,
+    },
     /// The body joined with its own mirror image.
     Mirror(crate::derived::MirrorPlane),
 }
@@ -302,6 +307,7 @@ impl FaceEdit {
             FaceEdit::Extend { .. } => "Extend surface",
             FaceEdit::Trim { .. } => "Trim surface",
             FaceEdit::Match { .. } => "Match surface",
+            FaceEdit::Sculpt { .. } => "Shape by control points",
             FaceEdit::Mirror(_) => "Mirror and join",
         }
     }
@@ -358,6 +364,9 @@ impl FaceEdit {
                 )
                 .map(|(p, _)| p)
             }
+            FaceEdit::Sculpt { face, shaping } => {
+                return nurbix_brep::sculpt::sculpt(part, find(face)?, shaping)
+            }
             FaceEdit::Mirror(plane) => {
                 let image = plane.image(part)?;
                 let both = nurbix_brep::boolean(part, &image, nurbix_mesh::csg::BoolOp::Union)
@@ -392,6 +401,9 @@ impl FaceEdit {
             FaceEdit::Thicken { d } => format!("Thicken {d:.3}"),
             FaceEdit::Extend { d, .. } => format!("Extend surface {d:.3}"),
             FaceEdit::Match { continuity, .. } => format!("Match surface {continuity:?}"),
+            FaceEdit::Sculpt { shaping, .. } => {
+                format!("Shape by control points ({} moved)", shaping.moves.len())
+            }
             FaceEdit::Trim { .. } | FaceEdit::Mirror(_) => self.label().to_string(),
         }
     }

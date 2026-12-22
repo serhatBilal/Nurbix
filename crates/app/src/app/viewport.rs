@@ -118,7 +118,8 @@ impl NurbixApp {
         // --- navigation ---
         self.step_view_turn(ui, resp.dragged());
         self.mover_input(ui, rect, &resp);
-        let taken = self.mover_busy() || self.select_box(ui, rect, &resp);
+        self.net_input(ui, rect, &resp);
+        let taken = self.mover_busy() || self.net_busy() || self.select_box(ui, rect, &resp);
         let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
         let drag = [
@@ -161,8 +162,8 @@ impl NurbixApp {
 
         // --- picking ---
         self.view_menu(ui, rect, &resp);
-        if taken {
-            // (a click on a handle picks nothing behind it)
+        if taken || self.net_tool.is_some() {
+            // (a click on a handle picks nothing behind it, nor one beside the control points)
         } else if resp.clicked_by(PointerButton::Primary)
             && self.wire_tool.as_ref().is_some_and(|d| d.takes_points())
         {
@@ -545,6 +546,7 @@ impl NurbixApp {
                 crate::ui::palette(ui.ctx()).text_faint,
             );
         }
+        self.net_draw(ui, rect);
         self.mover_ui(ui, rect);
         self.draw_select_box(ui, rect);
         self.view_cube(ui, rect);

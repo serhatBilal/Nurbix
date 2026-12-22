@@ -74,6 +74,7 @@ pub enum Icon {
     Parameters,
     Unify,
     Knit,
+    NetPoints,
     Loft,
     Sweep,
     Component,
@@ -770,6 +771,21 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 }
             }
         }
+        Icon::NetPoints => {
+            // a net pulled up in the middle, its points
+            line(&[(0.10, 0.74), (0.36, 0.40), (0.64, 0.40), (0.90, 0.74)]);
+            thin_line(&[(0.10, 0.74), (0.90, 0.74)]);
+            thin_line(&[(0.36, 0.40), (0.36, 0.74)]);
+            thin_line(&[(0.64, 0.40), (0.64, 0.74)]);
+            for (x, y) in [(0.10, 0.74), (0.36, 0.40), (0.64, 0.40), (0.90, 0.74)] {
+                closed(&[
+                    (x - 0.06, y - 0.06),
+                    (x + 0.06, y - 0.06),
+                    (x + 0.06, y + 0.06),
+                    (x - 0.06, y + 0.06),
+                ]);
+            }
+        }
         Icon::Knit => {
             closed(&[(0.12, 0.30), (0.46, 0.20), (0.46, 0.80), (0.12, 0.70)]);
             closed(&[(0.54, 0.20), (0.88, 0.30), (0.88, 0.70), (0.54, 0.80)]);
@@ -1074,7 +1090,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 131] = [
+pub const ALL: [Icon; 132] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1143,6 +1159,7 @@ pub const ALL: [Icon; 131] = [
     Icon::Parameters,
     Icon::Unify,
     Icon::Knit,
+    Icon::NetPoints,
     Icon::Loft,
     Icon::Sweep,
     Icon::Component,

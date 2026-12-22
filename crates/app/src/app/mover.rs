@@ -57,7 +57,7 @@ pub(super) struct Mover {
     of: Vec<u64>,
 }
 
-fn axis(k: usize) -> Vec3 {
+pub(super) fn axis(k: usize) -> Vec3 {
     [
         Vec3::new(1.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
@@ -66,7 +66,7 @@ fn axis(k: usize) -> Vec3 {
 }
 
 /// How far along the line through `c` with unit direction `a` it passes nearest to the ray.
-fn along(c: Vec3, a: Vec3, (o, d): (Vec3, Vec3)) -> Option<f64> {
+pub(super) fn along(c: Vec3, a: Vec3, (o, d): (Vec3, Vec3)) -> Option<f64> {
     let w = c - o;
     let b = a.dot(d);
     let room = 1.0 - b * b;
@@ -74,7 +74,7 @@ fn along(c: Vec3, a: Vec3, (o, d): (Vec3, Vec3)) -> Option<f64> {
 }
 
 /// The ray's place in the plane through `c` across `n`, from `c`.
-fn on_plane(c: Vec3, n: Vec3, (o, d): (Vec3, Vec3)) -> Option<Vec3> {
+pub(super) fn on_plane(c: Vec3, n: Vec3, (o, d): (Vec3, Vec3)) -> Option<Vec3> {
     let slope = d.dot(n);
     (slope.abs() > 1e-3).then(|| o + d * ((c - o).dot(n) / slope) - c)
 }
@@ -94,7 +94,7 @@ fn reading(handle: Handle, c: Vec3, ray: (Vec3, Vec3)) -> Option<[f64; 2]> {
 }
 
 /// The least of 1, 2, 5, 10, 20… (in `unit`s) not below `least`.
-fn round_step(least: f64, unit: f64) -> f64 {
+pub(super) fn round_step(least: f64, unit: f64) -> f64 {
     let x = (least / unit).max(1e-9);
     let ten = 10f64.powf(x.log10().floor());
     let k = [1.0, 2.0, 5.0, 10.0].into_iter().find(|k| k * ten >= x);
@@ -130,7 +130,7 @@ fn moved(
     ([to.x, to.y, to.z].map(crate::units::tidy), rot)
 }
 
-fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+pub(super) fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
     (p - (a + ab * t)).length()
@@ -144,7 +144,7 @@ struct Layout {
 }
 
 impl NurbixApp {
-    fn on_screen(&self, rect: Rect, v: Vec3) -> Option<Pos2> {
+    pub(super) fn on_screen(&self, rect: Rect, v: Vec3) -> Option<Pos2> {
         self.camera
             .project(v, rect.width() as f64, rect.height() as f64)
             .map(|p| pos2(rect.left() + p[0] as f32, rect.top() + p[1] as f32))
@@ -168,17 +168,20 @@ impl NurbixApp {
         (n > 0.0).then(|| sum * (1.0 / n))
     }
 
-    fn mover_layout(&self, rect: Rect, c: Vec3) -> Option<Layout> {
+    /// World units per point of the screen at `c`; `None` behind the eye.
+    pub(super) fn per_point(&self, rect: Rect, c: Vec3) -> Option<f64> {
         let (f, ..) = self.camera.basis();
         let depth = if self.camera.ortho {
             self.camera.dist
         } else {
             (c - self.camera.eye()).dot(f)
         };
-        if depth <= 0.0 {
-            return None;
-        }
-        let per_point = 2.0 * depth * (self.camera.fov_y / 2.0).tan() / rect.height() as f64;
+        (depth > 0.0).then(|| 2.0 * depth * (self.camera.fov_y / 2.0).tan() / rect.height() as f64)
+    }
+
+    fn mover_layout(&self, rect: Rect, c: Vec3) -> Option<Layout> {
+        let (f, ..) = self.camera.basis();
+        let per_point = self.per_point(rect, c)?;
         let l = ARM * per_point;
         let view = if self.camera.ortho {
             f

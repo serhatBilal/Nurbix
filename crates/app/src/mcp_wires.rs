@@ -4,7 +4,7 @@
 use crate::derived::{Carried, Curve, Make, Net, Source, Sweep, Wires};
 use crate::law::Law;
 use crate::mcp::{num, plane_xform, profile, string, text, vec3, Session};
-use crate::model::{FaceRef, Geometry, Operand};
+use crate::model::{FaceEdit, FaceRef, Geometry, Operand};
 use nurbix_brep::continuity::{self, Continuity, ContinuityReport};
 use nurbix_brep::sections::{flat_face, LoftHow};
 use nurbix_brep::{wire, EdgeRef, Frame, Part, Xform};
@@ -55,6 +55,17 @@ pub(crate) fn tools() -> Vec<Value> {
                 "keep": {"type": "string", "enum": ["ahead", "behind"]},
                 "join": {"type": "string", "enum": ["ahead", "behind"]}, "name": name},
                 "required": ["body", "by"]}}),
+        json!({"name": "shape", "description": "Face `face` of `body` (its number; not needed where there is one) shaped by its control points. `points` [u, v]: at least so many each way (default 6, 6). `shared`: what edges shared with other faces keep, 0 position, 1 tangent plane (default), 2 curvature, 3 its change; `free`: the same for free edges (left out: they move). `moves`: each pulls the control point nearest `at` ([x, y, z] in the body's own coordinates), or number `point` [i, j], by the vector `by`, those within `reach` mm along with it, less the further off. `mirror` (x, y or z): the same across that plane through the body's origin. Called again it adds to the shape. Without `moves` it lists the points. The control points draw the surface near, not through them. Says how far the surface moved at the most.",
+            "inputSchema": {"type": "object", "properties": {
+                "body": {"type": "string"}, "face": {"type": "integer"},
+                "points": {"type": "array", "items": {"type": "integer"}},
+                "shared": {"type": "integer"}, "free": {"type": "integer"},
+                "moves": {"type": "array", "items": {"type": "object", "properties": {
+                    "at": {"type": "array", "items": {"type": "number"}},
+                    "point": {"type": "array", "items": {"type": "integer"}},
+                    "by": {"type": "array", "items": {"type": "number"}},
+                    "reach": {"type": "number"}}, "required": ["by"]}},
+                "mirror": {"type": "string", "enum": ["x", "y", "z"]}}, "required": ["body"]}}),
         json!({"name": "knit", "description": "The faces of the bodies `bodies` sewn where their borders lie within `tolerance` mm (default a ten-thousandth of their size), as one new body for each connected piece, a solid where it closes. `heal` (default true) also makes the faces meet exactly: edges become the curve the two surfaces cross in, surfaces that run on into each other are bent to meet, faces narrower than the tolerance go; `holes`: holes with a border up to that many mm are closed. Says the largest gap before and after and the free edges left.",
             "inputSchema": {"type": "object", "properties": {
                 "bodies": names, "tolerance": {"type": "number"}, "heal": {"type": "boolean"},
@@ -433,6 +444,141 @@ impl Session {
         self.linked(args, "sweep", from, Make::Sweep(Box::new(sweep)))
     }
 
+    pub(crate) fn shape(&mut self, args: &Value) -> Result<Value, String> {
+        use nurbix_brep::sculpt;
+        let index = self.index(string(args, "body")?)?;
+        let part = |g: &Geometry| {
+            g.part()
+                .filter(|p| !p.is_wire())
+                .ok_or("the body has no exact faces")
+        };
+        let geom = self.bodies[index].geom.clone();
+        let whole = part(&geom)?;
+        let asked = args.get("face").and_then(Value::as_u64).map(|f| f as usize);
+        let fi = match (asked, whole.faces.len()) {
+            (Some(f), n) if f < n => f,
+            (None, 1) => 0,
+            (None, n) => return Err(format!("'face' is needed: a number below {n}")),
+            (_, n) => return Err(format!("'face' is a number below {n}")),
+        };
+        // (a shaping that is the last step goes on)
+        let (under, face, mut shaping) = match &geom {
+            Geometry::FaceEdit {
+                base,
+                edit: FaceEdit::Sculpt { face, shaping },
+            } if face.resolve(&whole) == Some(fi) => (base.geom.clone(), *face, shaping.clone()),
+            g => {
+                let face = FaceRef::of(&whole, fi).ok_or("no such face")?;
+                (g.clone(), face, sculpt::Shaping::default())
+            }
+        };
+        let base = part(&under)?;
+        let fi = face.resolve(&base).ok_or("a face is no longer found")?;
+        let level = |key: &str| {
+            let v = args.get(key).and_then(Value::as_u64);
+            v.map(|k| Continuity::of_order(k as usize))
+        };
+        shaping.shared = level("shared").unwrap_or(shaping.shared);
+        shaping.free = level("free").or(shaping.free);
+        if let Some(p) = args.get("points").and_then(Value::as_array) {
+            let n = |k: usize| p.get(k).and_then(Value::as_u64).map(|n| n as usize);
+            let (Some(u), Some(v)) = (n(0), n(1)) else {
+                return Err("'points' is [u, v]".into());
+            };
+            shaping = match shaping.moves.is_empty() {
+                true => sculpt::Shaping {
+                    least: [u, v],
+                    ..shaping
+                },
+                false => sculpt::refined(&base, fi, &shaping, [u, v])?,
+            };
+        }
+        let net = sculpt::net(&base, fi, &shaping)?;
+        let (nu, nv) = net.size();
+        let moves = args.get("moves").and_then(Value::as_array);
+        let Some(moves) = moves.filter(|m| !m.is_empty()) else {
+            let now = net.moved(&shaping.moves);
+            let held = |k: usize| if net.locked[k] { " held" } else { "" };
+            let points = now.control_points().iter().enumerate().map(|(k, h)| {
+                let p = h.project();
+                let (i, j) = (k / nv, k % nv);
+                format!("[{i}, {j}] {:.3}, {:.3}, {:.3}{}", p.x, p.y, p.z, held(k))
+            });
+            let points: Vec<String> = points.collect();
+            return Ok(text(format!(
+                "{nu} x {nv} control points\n{}",
+                points.join("\n")
+            )));
+        };
+        let mirror = match args.get("mirror").and_then(Value::as_str) {
+            None => None,
+            Some(a) => Some(
+                ["x", "y", "z"]
+                    .iter()
+                    .position(|n| *n == a)
+                    .ok_or("'mirror' is x, y or z")?,
+            ),
+        };
+        for m in moves {
+            let vector = |key: &str| {
+                let v: Vec<f64> = m
+                    .get(key)?
+                    .as_array()?
+                    .iter()
+                    .filter_map(Value::as_f64)
+                    .collect();
+                (v.len() == 3).then(|| Vec3::new(v[0], v[1], v[2]))
+            };
+            let by = vector("by").ok_or("'by' is [x, y, z]")?;
+            let place = m.get("point").and_then(Value::as_array);
+            let k = match (vector("at"), place) {
+                (Some(p), _) => net.nearest(p).ok_or("every control point holds an edge: ask for more points, or for less to be kept")?,
+                (None, Some(p)) => {
+                    let n = |k: usize| p.get(k).and_then(Value::as_u64).map(|n| n as usize);
+                    match (n(0), n(1)) {
+                        (Some(i), Some(j)) if i < nu && j < nv => i * nv + j,
+                        _ => return Err(format!("'point' is [i, j] below [{nu}, {nv}]")),
+                    }
+                }
+                _ => return Err("a move needs 'at' or 'point'".into()),
+            };
+            if net.locked[k] {
+                return Err(format!(
+                    "control point [{}, {}] holds an edge",
+                    k / nv,
+                    k % nv
+                ));
+            }
+            let reach = m.get("reach").and_then(Value::as_f64).unwrap_or(0.0);
+            shaping.moves = sculpt::added(&shaping.moves, &net.pull(&[k], by, reach, mirror));
+        }
+        sculpt::sculpt(&base, fi, &shaping)?;
+        let now = net.moved(&shaping.moves);
+        let ((u0, u1), (v0, v1)) = (now.domain_u(), now.domain_v());
+        let far = (0..=900).map(|k| {
+            let (a, b) = ((k / 31) as f64 / 29.0, (k % 31) as f64 / 30.0);
+            let (u, v) = (u0 + (u1 - u0) * a.min(1.0), v0 + (v1 - v0) * b);
+            (now.point_at(u, v) - net.surface.point_at(u, v)).length()
+        });
+        let far = far.fold(0.0, f64::max);
+        let b = &mut self.bodies[index];
+        b.geom = Geometry::FaceEdit {
+            base: Arc::new(Operand {
+                geom: under,
+                xf: Xform::IDENTITY,
+            }),
+            edit: FaceEdit::Sculpt { face, shaping },
+        };
+        self.next_id += 1;
+        self.bodies[index].rev = self.next_id;
+        self.refresh();
+        let name = string(args, "body")?;
+        Ok(text(format!(
+            "{}; {nu} x {nv} control points, the surface moved {far:.3} mm at the most",
+            self.summary(name)
+        )))
+    }
+
     pub(crate) fn knit(&mut self, args: &Value) -> Result<Value, String> {
         let list = list(args, "bodies")?;
         if list.is_empty() {
@@ -559,6 +705,47 @@ mod tests {
         assert!(said.starts_with("cut: 1 faces"), "{said}");
         let args = json!({"body": "floor", "by": "a", "name": "none"});
         assert!(run(&mut s, "trim", args).starts_with("error"));
+    }
+
+    #[test]
+    fn a_lid_is_shaped_by_its_control_points() {
+        let mut s = Session::default();
+        run(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [40, 40, 10], "name": "block"}),
+        );
+        let part = s.bodies[0].geom.part().unwrap();
+        let up = |f: &nurbix_brep::Face| f.loops[0].coedges.iter().all(|c| c.edge.start.z > 9.9);
+        let lid = part.faces.iter().position(up).unwrap();
+        let listed = run(
+            &mut s,
+            "shape",
+            json!({"body": "block", "face": lid, "points": [9, 9]}),
+        );
+        assert!(
+            listed.starts_with("9 x 9 control points") && listed.contains(" held"),
+            "{listed}"
+        );
+        let volume = |s: &Session| s.cache.get(s.bodies[0].id).unwrap().measures().volume;
+        let args = json!({"body": "block", "face": lid, "points": [9, 9], "mirror": "x",
+            "moves": [{"at": [20, 20, 10], "by": [0, 0, 6], "reach": 18}]});
+        let said = run(&mut s, "shape", args);
+        assert!(
+            said.contains("9 x 9 control points, the surface moved"),
+            "{said}"
+        );
+        let first = volume(&s);
+        assert!(first > 16500.0, "{first}");
+        // once more on the same step
+        let more = json!({"body": "block", "face": lid,
+            "moves": [{"point": [4, 4], "by": [0, 0, 2]}]});
+        run(&mut s, "shape", more);
+        assert!(volume(&s) > first);
+        let Geometry::FaceEdit { base, .. } = &s.bodies[0].geom else {
+            panic!()
+        };
+        assert!(!matches!(base.geom, Geometry::FaceEdit { .. }));
     }
 
     #[test]

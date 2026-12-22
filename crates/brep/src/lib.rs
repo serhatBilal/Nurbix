@@ -27,6 +27,7 @@ pub mod profile;
 pub mod recognize;
 pub mod repair;
 pub mod round_shell;
+pub mod sculpt;
 pub mod sections;
 pub mod sew;
 pub mod sheet;

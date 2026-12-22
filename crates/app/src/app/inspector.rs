@@ -63,6 +63,7 @@ impl NurbixApp {
         let mut open_sketch = false;
         let mut open_tool: Option<usize> = None;
         let mut geom_changed = false;
+        let mut open_net = false;
         let mut look_changed = false;
 
         let mut track = |r: &egui::Response, flag: &mut bool| {
@@ -191,6 +192,14 @@ impl NurbixApp {
                         ui.end_row();
                         ui.label(tr("Keep the opposite side and its continuity"));
                         geom_changed |= ui.checkbox(keep_far, "").changed();
+                        ui.end_row();
+                    }
+                    crate::model::FaceEdit::Sculpt { shaping, .. } => {
+                        ui.label(tr("Points moved"));
+                        ui.label(shaping.moves.len().to_string());
+                        ui.end_row();
+                        ui.label("");
+                        open_net |= ui.button(tr("Edit control points…")).clicked();
                         ui.end_row();
                     }
                     crate::model::FaceEdit::Mirror(_) => {
@@ -1033,6 +1042,10 @@ impl NurbixApp {
             self.upload_pending = true;
         }
 
+        if open_net {
+            self.selected_face = None;
+            self.open_net_tool();
+        }
         self.component_section(ui, id);
         self.mates_ui(ui, id);
         self.measurements_ui(ui, id);

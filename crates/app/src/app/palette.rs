@@ -125,6 +125,7 @@ pub(super) enum Cmd {
     SurfThicken,
     SurfExtend,
     SurfTrim,
+    NetPoints,
     SurfIntersect,
     CurvePoints,
     CurveProject,
@@ -564,6 +565,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "yüzey uzat",
     ),
     (
+        Cmd::NetPoints,
+        "Create > Surface tools > Shape by control points…",
+        "kontrol noktası ağ şekil biçim serbest çek sculpt control point net freeform",
+    ),
+    (
         Cmd::SurfTrim,
         "Create > Surface tools > Trim with body…",
         "yüzey kırp trim split cut join yüzeyle eğriyle kes böl",
@@ -746,6 +752,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::SurfThicken
             | Cmd::SurfExtend
             | Cmd::SurfTrim
+            | Cmd::NetPoints
             | Cmd::SurfIntersect
             | Cmd::CurveProject
             | Cmd::CurveCombine
@@ -978,6 +985,7 @@ impl NurbixApp {
             Cmd::Unify => self.unify_selected(),
             Cmd::MeshToSolid => self.mesh_to_solid(),
             Cmd::Knit => self.open_knit(),
+            Cmd::NetPoints => self.when_built(Self::open_net_tool),
             Cmd::Loft => self.open_loft(),
             Cmd::Sweep => self.open_sweep(),
             Cmd::Component => self.make_component(),
