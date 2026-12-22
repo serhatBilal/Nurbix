@@ -20,9 +20,10 @@ impl NurbixApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let name = plugin.name.clone();
         std::thread::spawn(move || {
-            let input = crate::files::cad_file(&bodies, &cache, &pmi, "model", false)
-                .map(|f| f.text)
-                .unwrap_or_default();
+            let input =
+                crate::files::cad_file(&bodies, &bodies.assembly, &cache, &pmi, "model", false)
+                    .map(|f| f.text)
+                    .unwrap_or_default();
             let r = crate::plugins::run(&plugin, &work, &input, &python);
             let _ = tx.send((name, r));
         });
@@ -247,7 +248,20 @@ impl NurbixApp {
             // (pushed as they are: named from the file, not numbered as made ones are)
             let member = self.bodies.assembly.open.map(crate::assembly::Member::new);
             self.bodies.reserve(imported.bodies.len());
-            for nb in imported.bodies {
+            let mut bodies = imported.bodies;
+            if let Some(tree) = imported.tree {
+                bodies = crate::files::put_components(
+                    &tree,
+                    bodies,
+                    &mut self.bodies,
+                    &mut self.settings.bindings,
+                    (&mut self.next_id, &mut self.next_rev),
+                    &mut self.pmi,
+                );
+                self.selected = None;
+                self.upload_pending = true;
+            }
+            for nb in bodies {
                 let id = self.next_id;
                 self.next_id += 1;
                 let rev = self.rev();
@@ -320,7 +334,8 @@ impl NurbixApp {
             let (bodies, cache) = app.model_copy();
             let pmi = app.pmi.clone();
             app.export_task(path, move |path| {
-                let file = crate::files::cad_file(&bodies, &cache, &pmi, &stem, iges)?;
+                let file =
+                    crate::files::cad_file(&bodies, &bodies.assembly, &cache, &pmi, &stem, iges)?;
                 let said = file.written(path);
                 Some((file.text.into_bytes(), said))
             });

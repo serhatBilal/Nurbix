@@ -1215,9 +1215,15 @@ impl Session {
         const NOTHING: &str = "nothing to write: no body could be built";
         let (bytes, done) = match ext.as_str() {
             "step" | "stp" | "igs" | "iges" => {
-                let file =
-                    files::cad_file(&bodies, &self.cache, &self.pmi, &stem, ext.starts_with('i'))
-                        .ok_or(NOTHING)?;
+                let file = files::cad_file(
+                    &bodies,
+                    &self.bodies.assembly,
+                    &self.cache,
+                    &self.pmi,
+                    &stem,
+                    ext.starts_with('i'),
+                )
+                .ok_or(NOTHING)?;
                 let done = file.written(path);
                 (file.text.into_bytes(), done)
             }

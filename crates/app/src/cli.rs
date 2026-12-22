@@ -5,6 +5,7 @@ use crate::assembly::Model;
 use crate::files::{self, PALETTE};
 use crate::model::{refresh_cache, Body, BuiltCache, Pmi};
 use nurbix_mesh::threemf;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -133,12 +134,18 @@ fn load(path: &Path) -> Result<Loaded, String> {
         }
         let imported = files::import_file(path)?;
         let mut pmi = Pmi::default();
-        let bodies = imported
-            .bodies
+        let (mut next_id, mut next_rev) = (1, 0);
+        let mut model = Model::default();
+        let mut loose = imported.bodies;
+        if let Some(tree) = &imported.tree {
+            let next = (&mut next_id, &mut next_rev);
+            loose = files::put_components(tree, loose, &mut model, &mut Vec::new(), next, &mut pmi);
+        }
+        let bodies: Vec<Body> = loose
             .into_iter()
             .enumerate()
             .map(|(i, nb)| {
-                let id = i as u64 + 1;
+                let id = i as u64 + next_id;
                 if let Some(p) = nb.pmi {
                     pmi.insert(id, p);
                 }
@@ -160,7 +167,20 @@ fn load(path: &Path) -> Result<Loaded, String> {
                 }
             })
             .collect();
-        (bodies, pmi, Default::default(), imported.facts)
+        let mut names = HashMap::new();
+        for c in &model.assembly.comps {
+            *names.entry(c.def).or_insert(0usize) += 1;
+        }
+        let mut facts = imported.facts;
+        if !names.is_empty() {
+            let comps = model.assembly.comps.len();
+            facts.push((
+                "assembly",
+                format!("{comps} components of {} parts", names.len()),
+            ));
+        }
+        bodies.into_iter().for_each(|b| model.push(b));
+        (model, pmi, Default::default(), facts)
     };
     let mut cache = BuiltCache::default();
     refresh_cache(&bodies, &mut cache);
@@ -213,8 +233,15 @@ fn convert(args: &[String]) -> Result<String, String> {
         }
         "step" | "stp" | "igs" | "iges" => {
             let iges = ext.starts_with('i');
-            let file = files::cad_file(&loaded.bodies, &loaded.cache, &loaded.pmi, &stem, iges)
-                .ok_or(NOTHING)?;
+            let file = files::cad_file(
+                &loaded.bodies,
+                &loaded.bodies.assembly,
+                &loaded.cache,
+                &loaded.pmi,
+                &stem,
+                iges,
+            )
+            .ok_or(NOTHING)?;
             let done = file.written(output);
             (file.text.into_bytes(), done)
         }

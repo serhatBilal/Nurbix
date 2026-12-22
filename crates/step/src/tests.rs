@@ -1305,3 +1305,95 @@ fn pmi_given_on_an_assembly_is_bound_to_the_occurrences_it_names() {
         .unwrap();
     assert!(it.occurrences.is_empty() && it.faces == [1]);
 }
+
+#[test]
+fn an_assembly_is_written_as_a_tree_and_read_back() {
+    use crate::{write_step_tree, Product, Tree, Use};
+    let mut bolt = box_part(2.0, 2.0, 10.0);
+    bolt.name = "Shank".into();
+    let mut plate = box_part(40.0, 40.0, 3.0);
+    plate.name = "Plate".into();
+    plate.color = Some([0.2, 0.4, 0.8]);
+    let mut head = box_part(4.0, 4.0, 1.0);
+    head.name = "Head".into();
+    use nurbix_brep::Xform;
+    let turned = |deg: f64, x: f64| {
+        let axis = Vec3::new(1.0, 2.0, 2.0) / 3.0;
+        let turn = Xform::rotation_about(axis, deg.to_radians());
+        turn.then(&Xform::translation(Vec3::new(x, 2.0 * x, -x)))
+    };
+    let of = |product: usize, name: &str, xform: Xform| Use {
+        product,
+        name: name.into(),
+        xform,
+    };
+    let product = |name: &str, parts: Vec<usize>, kids: Vec<Use>| Product {
+        name: name.into(),
+        parts,
+        kids,
+    };
+    let tree = Tree {
+        products: vec![
+            product(
+                "Machine",
+                vec![],
+                vec![
+                    of(1, "Left ü", turned(10.0, 100.0)),
+                    of(1, "Right", turned(200.0, -50.0)),
+                    of(3, "", turned(0.0, 7.0)),
+                ],
+            ),
+            product(
+                "Flange",
+                vec![],
+                vec![
+                    of(2, "Plate:1", Xform::IDENTITY),
+                    of(3, "Bolt:1", turned(30.0, 5.0)),
+                    of(3, "Bolt:2", turned(60.0, 15.0)),
+                ],
+            ),
+            product("Plate", vec![1], vec![]),
+            // a part of two solids
+            product("Bolt", vec![0, 2], vec![]),
+        ],
+        roots: vec![0],
+    };
+    let parts = [bolt, plate, head];
+    let text = write_step_tree(&parts, &tree, &[], &[], &[], "m");
+    assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 3, "each once");
+    let model = read_step(&text).unwrap();
+    assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+    let back = model.tree.unwrap();
+    // (products by the way they are met)
+    let name = |k: usize| back.products[k].name.as_str();
+    assert_eq!(back.roots, [0]);
+    assert_eq!((name(0), back.products.len()), ("Machine", 4));
+    let top = &back.products[0].kids;
+    assert_eq!(top[0].name, "Left ü");
+    assert_eq!(
+        (name(top[0].product), name(top[2].product)),
+        ("Flange", "Bolt")
+    );
+    assert_eq!(top[0].product, top[1].product);
+    assert_eq!(top[2].name, "");
+    let near = |a: &Xform, b: &Xform| {
+        let p = Vec3::new(3.0, -5.0, 8.0);
+        (a.point(p) - b.point(p)).length() < 1e-12 && (a.t - b.t).length() < 1e-12
+    };
+    for (a, b) in top.iter().zip(&tree.products[0].kids) {
+        assert!(near(&a.xform, &b.xform));
+    }
+    let bolt = &back.products[top[2].product];
+    let names: Vec<&str> = bolt
+        .parts
+        .iter()
+        .map(|&p| model.parts[p].name.as_str())
+        .collect();
+    assert_eq!(names, ["Shank", "Head"]);
+    // 2 × (plate + 2 bolts of 2) + a bolt of 2
+    assert_eq!(model.instances.len(), 2 * 5 + 2);
+    let want = tree.products[1].kids[2]
+        .xform
+        .then(&tree.products[0].kids[1].xform);
+    assert!(model.instances.iter().any(|i| near(&i.xform, &want)));
+}

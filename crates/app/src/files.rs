@@ -52,6 +52,9 @@ pub struct NewBody {
 /// What a file brought in.
 pub struct Imported {
     pub bodies: Vec<NewBody>,
+    /// How the bodies are nested (a STEP assembly): the bodies come in the order met on the way
+    /// through it, their placements those of the assembly.
+    pub tree: Option<nurbix_step::Tree>,
     /// One line on it, for the status bar.
     pub summary: String,
     /// Facts about the file (format, units, PMI, warnings), label and value, for `nurbix info`.
@@ -108,6 +111,7 @@ fn import_mesh(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     let tris = mesh.triangles.len();
     let format = if ext == "obj" { "OBJ" } else { "STL" };
     Ok(Imported {
+        tree: None,
         bodies: vec![new_body(
             Geometry::Mesh(Arc::new(mesh)),
             stem.to_string(),
@@ -139,6 +143,7 @@ fn import_3mf(path: &Path, stem: &str) -> Result<Imported, String> {
         ));
     }
     Ok(Imported {
+        tree: None,
         bodies,
         summary: format!(
             "Imported {} — {n} bodies ({tris} triangles)",
@@ -175,6 +180,7 @@ fn import_iges(path: &Path, stem: &str) -> Result<Imported, String> {
     warnings_fact(&mut facts, &model.warnings);
     repair_fact(&mut facts, repaired_parts, turned);
     Ok(Imported {
+        tree: None,
         bodies,
         summary: format!(
             "Imported {} — {n} bodies, {faces} faces{warn}",
@@ -229,6 +235,7 @@ fn import_xt(path: &Path, stem: &str) -> Result<Imported, String> {
         facts.push(("not read", rest));
     }
     Ok(Imported {
+        tree: None,
         bodies,
         summary,
         facts,
@@ -307,6 +314,7 @@ fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
     warnings_fact(&mut facts, &model.warnings);
     repair_fact(&mut facts, repaired_parts, turned);
     Ok(Imported {
+        tree: None,
         bodies,
         summary: format!(
             "Imported {} — {n} B-Reps, {faces} faces, {} meshes (Rhino 3dm)",
@@ -363,6 +371,7 @@ fn import_occt(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     let mut facts = vec![("format", format.to_string())];
     warnings_fact(&mut facts, &warnings);
     Ok(Imported {
+        tree: None,
         bodies,
         summary: format!("Imported {} — {n} bodies ({format})", path.display()),
         facts,
@@ -401,6 +410,7 @@ fn import_jt(path: &Path, stem: &str) -> Result<Imported, String> {
         facts.push(("notes", rest.join("; ")));
     }
     Ok(Imported {
+        tree: None,
         bodies,
         summary,
         facts,
@@ -584,6 +594,7 @@ fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
     }
     warnings_fact(&mut facts, &model.warnings);
     Ok(Imported {
+        tree: model.tree,
         bodies,
         summary: format!(
             "Imported {} — {n} bodies from {} parts{pmi_note}{warn}",
@@ -751,15 +762,312 @@ impl CadFile {
     }
 }
 
+/// The products of `tree` as components, `bodies` those met on the way through it: what is to
+/// be put in the model, and which of the bodies are in it (the others stand by themselves).
+/// With `whole` an assembly is one component, else those at its top are. `rev` numbers shapes.
+pub fn components(
+    tree: &nurbix_step::Tree,
+    bodies: &[NewBody],
+    whole: bool,
+    rev: &mut dyn FnMut() -> u64,
+) -> (crate::assembly::Brought, Vec<bool>) {
+    use crate::assembly::{Brought, BroughtDef};
+    // products with nothing in them are left out
+    let n = tree.products.len();
+    let mut full: Vec<Option<bool>> = vec![None; n];
+    fn holds(tree: &nurbix_step::Tree, k: usize, full: &mut Vec<Option<bool>>) -> bool {
+        if let Some(f) = full[k] {
+            return f;
+        }
+        let p = &tree.products[k];
+        // (every one is looked at, for all to be known)
+        let kids = p
+            .kids
+            .iter()
+            .filter(|u| holds(tree, u.product, full))
+            .count();
+        let f = !p.parts.is_empty() || kids > 0;
+        full[k] = Some(f);
+        f
+    }
+    (0..n).for_each(|k| {
+        holds(tree, k, &mut full);
+    });
+    let holds = |k: usize| full[k] == Some(true);
+    let mut brought = Brought {
+        defs: (0..n).map(|_| BroughtDef::default()).collect(),
+        tops: Vec::new(),
+    };
+    // the way through: which bodies are in components, and one of each to make the
+    // definition of
+    let mut in_comp = vec![false; bodies.len()];
+    let mut of: Vec<Option<usize>> = vec![None; n];
+    let mut next = 0;
+    let mut todo: Vec<(usize, bool)> = Vec::new();
+    for &r in tree.roots.iter().rev() {
+        let own = !tree.products[r].kids.is_empty() && whole;
+        todo.push((r, own));
+    }
+    for &r in &tree.roots {
+        let p = &tree.products[r];
+        if !p.kids.is_empty() && whole && holds(r) {
+            let at = nurbix_brep::Xform::IDENTITY;
+            brought.tops.push((r, String::new(), at));
+        } else {
+            let kids = p.kids.iter().filter(|u| holds(u.product));
+            brought
+                .tops
+                .extend(kids.map(|u| (u.product, u.name.clone(), u.xform)));
+        }
+    }
+    while let Some((k, inside)) = todo.pop() {
+        let p = &tree.products[k];
+        if inside {
+            of[k].get_or_insert(next);
+            in_comp[next..next + p.parts.len()].fill(true);
+        }
+        next += p.parts.len();
+        todo.extend(p.kids.iter().rev().map(|u| (u.product, true)));
+    }
+    for (k, p) in tree.products.iter().enumerate() {
+        let Some(first) = of[k] else { continue };
+        let def = &mut brought.defs[k];
+        def.name = if p.name.is_empty() {
+            format!("Part {}", k + 1)
+        } else {
+            p.name.clone()
+        };
+        let kids = p.kids.iter().filter(|u| holds(u.product));
+        def.parts = kids.map(|u| (u.product, u.name.clone(), u.xform)).collect();
+        for nb in &bodies[first..first + p.parts.len()] {
+            let name = match &nb.geom {
+                Geometry::Brep(b) if p.parts.len() > 1 && !b.name.is_empty() => b.name.clone(),
+                _ => def.name.clone(),
+            };
+            def.bodies.push(Body {
+                id: 0,
+                name,
+                geom: nb.geom.clone(),
+                // (the file's unit)
+                xf: nurbix_brep::Xform {
+                    s: nb.xf.s,
+                    ..nurbix_brep::Xform::IDENTITY
+                },
+                rot: [0.0; 3],
+                pos: [0.0; 3],
+                color: nb.color.unwrap_or(PALETTE[k % PALETTE.len()]),
+                density: 1.0,
+                mates: Vec::new(),
+                visible: true,
+                rev: rev(),
+                tail: Default::default(),
+                used: false,
+                member: None,
+            });
+        }
+    }
+    (brought, in_comp)
+}
+
+/// The products of `tree` put in the model as components, `bodies` those met on the way
+/// through it. In an empty model what a file is made of stands by itself, else the whole file
+/// is one component. Gives back the bodies that are in no component. `next`: the numbers the
+/// next body and the next shape get.
+pub fn put_components(
+    tree: &nurbix_step::Tree,
+    bodies: Vec<NewBody>,
+    m: &mut crate::assembly::Model,
+    bindings: &mut Vec<crate::doc::Binding>,
+    (next_id, next_rev): (&mut u64, &mut u64),
+    pmi: &mut Pmi,
+) -> Vec<NewBody> {
+    let whole = !m.is_empty();
+    let (brought, in_comp) = components(tree, &bodies, whole, &mut || {
+        *next_rev += 1;
+        *next_rev
+    });
+    let ids = crate::assembly::bring_in(m, bindings, next_id, brought);
+    let mut ids = ids.into_iter();
+    let mut loose = Vec::new();
+    for (nb, inside) in bodies.into_iter().zip(in_comp) {
+        if !inside {
+            loose.push(nb);
+        } else if let (Some(id), Some(p)) = (ids.next(), nb.pmi) {
+            pmi.insert(id, p);
+        }
+    }
+    loose
+}
+
+/// An assembly to write: the bodies to write, each once, in the frame of its part, and the
+/// parts as they are nested, their bodies by number.
+struct Nested {
+    bodies: Vec<Body>,
+    products: Vec<(String, Vec<u64>, Vec<nurbix_step::Use>)>,
+}
+
+/// The visible bodies as the components of `a` nest them, below a product `stem` of all of it.
+/// Components of one definition are one product, unless other bodies of them are hidden.
+/// `alone` tells of a body that must have a product of its own (it has callouts).
+fn nested(
+    bodies: &[Body],
+    a: &crate::assembly::Assembly,
+    stem: &str,
+    alone: &dyn Fn(u64) -> bool,
+) -> Nested {
+    use crate::assembly::{place, placed, Comp};
+    use nurbix_step::Use;
+    use std::collections::HashMap;
+    type Key = (u64, Vec<u32>, Vec<(u32, usize)>);
+    struct Walk<'a> {
+        kids: HashMap<Option<u64>, Vec<&'a Comp>>,
+        own: HashMap<Option<u64>, Vec<&'a Body>>,
+        names: HashMap<u64, &'a str>,
+        known: HashMap<Key, usize>,
+        alone: &'a dyn Fn(u64) -> bool,
+        out: Nested,
+    }
+    impl Walk<'_> {
+        /// The products in `comp` (or at the top), and the product of `comp` itself.
+        fn of(&mut self, comp: Option<&Comp>, name: &str) -> Option<usize> {
+            let id = comp.map(|c| c.id);
+            let at = comp.map_or(Xform::IDENTITY, |c| c.at);
+            let back = at.inverse();
+            let mut uses = Vec::new();
+            let mut slots = Vec::new();
+            for kid in self.kids.get(&id).cloned().unwrap_or_default() {
+                let name = self.names.get(&kid.def).copied().unwrap_or("").to_string();
+                let Some(product) = self.of(Some(kid), &name) else {
+                    continue;
+                };
+                slots.push((kid.slot, product));
+                uses.push(Use {
+                    product,
+                    name: kid.name.clone(),
+                    xform: kid.at.then(&back),
+                });
+            }
+            let own = self.own.get(&id).cloned().unwrap_or_default();
+            if own.is_empty() && uses.is_empty() {
+                return None;
+            }
+            let key = comp.map(|c| {
+                let bodies = own.iter().filter_map(|b| Some(b.member?.slot));
+                (c.def, bodies.collect::<Vec<u32>>(), slots)
+            });
+            if let Some(&known) = key.as_ref().and_then(|k| self.known.get(k)) {
+                return Some(known);
+            }
+            for b in &own {
+                let mut b = (*b).clone();
+                let there = placed(&b).then(&back);
+                place(&mut b, &there);
+                self.out.bodies.push(b);
+            }
+            // bodies beside components, and those that need it, are parts of their own
+            let ids: Vec<u64> = own.iter().map(|b| b.id).collect();
+            let split = comp.is_none()
+                || !uses.is_empty()
+                || (ids.len() > 1 && ids.iter().any(|&i| (self.alone)(i)));
+            let mut solids = ids;
+            if split {
+                for b in &own {
+                    let name = b.name.rsplit('/').next().unwrap_or(&b.name);
+                    self.out
+                        .products
+                        .push((name.to_string(), vec![b.id], Vec::new()));
+                    uses.push(Use {
+                        product: self.out.products.len() - 1,
+                        name: String::new(),
+                        xform: Xform::IDENTITY,
+                    });
+                }
+                solids = Vec::new();
+            }
+            self.out.products.push((name.to_string(), solids, uses));
+            let made = self.out.products.len() - 1;
+            if let Some(k) = key {
+                self.known.insert(k, made);
+            }
+            Some(made)
+        }
+    }
+    let mut kids: HashMap<Option<u64>, Vec<&Comp>> = HashMap::new();
+    for c in &a.comps {
+        kids.entry(c.parent).or_default().push(c);
+    }
+    let mut own: HashMap<Option<u64>, Vec<&Body>> = HashMap::new();
+    let there = |b: &Body| {
+        let comp = b.member.map(|p| p.comp);
+        comp.filter(|c| a.comp(*c).is_some())
+    };
+    for b in bodies.iter().filter(|b| b.visible) {
+        own.entry(there(b)).or_default().push(b);
+    }
+    let mut walk = Walk {
+        kids,
+        own,
+        names: a.defs.iter().map(|d| (d.id, d.name.as_str())).collect(),
+        known: HashMap::new(),
+        alone,
+        out: Nested {
+            bodies: Vec::new(),
+            products: Vec::new(),
+        },
+    };
+    walk.of(None, stem);
+    walk.out
+}
+
+/// The tree of `products` with their bodies as the parts written for them (`ids`), without
+/// those nothing is written of. The last product is the whole.
+fn product_tree(
+    products: Vec<(String, Vec<u64>, Vec<nurbix_step::Use>)>,
+    ids: &[u64],
+) -> nurbix_step::Tree {
+    use std::collections::HashMap;
+    let part: HashMap<u64, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let mut tree = nurbix_step::Tree::default();
+    // (what is in a product comes before it)
+    let mut at: Vec<Option<usize>> = Vec::with_capacity(products.len());
+    for (name, bodies, uses) in products {
+        let parts: Vec<usize> = bodies.iter().filter_map(|b| part.get(b).copied()).collect();
+        let kids: Vec<nurbix_step::Use> = uses
+            .into_iter()
+            .filter_map(|u| at[u.product].map(|product| nurbix_step::Use { product, ..u }))
+            .collect();
+        let empty = parts.is_empty() && kids.is_empty();
+        at.push((!empty).then_some(tree.products.len()));
+        if !empty {
+            tree.products
+                .push(nurbix_step::Product { name, parts, kids });
+        }
+    }
+    tree.roots = at.last().copied().flatten().into_iter().collect();
+    tree
+}
+
 /// STEP (AP214; AP242 with the bodies' PMI) or, with `iges`, IGES 5.3 of the visible bodies,
-/// `None` when no body is visible. `cache` must be up to date.
+/// `None` when no body is visible. `cache` must be up to date. In STEP the components of
+/// `assembly` are products placed in one another.
 pub fn cad_file(
     bodies: &[Body],
+    assembly: &crate::assembly::Assembly,
     cache: &BuiltCache,
     pmi: &Pmi,
     stem: &str,
     iges: bool,
 ) -> Option<CadFile> {
+    let count = bodies.iter().filter(|b| b.visible).count();
+    let tree = (!iges && bodies.iter().any(|b| b.visible && b.member.is_some())).then(|| {
+        let alone = |id: u64| pmi.get(&id).is_some_and(|p| !p.callouts.is_empty());
+        nested(bodies, assembly, stem, &alone)
+    });
+    let (laid, products) = match tree {
+        Some(t) => (Some(t.bodies), Some(t.products)),
+        None => (None, None),
+    };
+    let bodies = laid.as_deref().unwrap_or(bodies);
     let (parts, ids, faceted) = export_parts(bodies, cache);
     if parts.is_empty() {
         return None;
@@ -778,7 +1086,13 @@ pub fn cad_file(
                 callouts: callouts.clone(),
             })
             .collect();
-        if callouts.is_empty() && views.is_empty() && semantic.is_empty() {
+        if let Some(products) = products {
+            let tree = product_tree(products, &ids);
+            (
+                nurbix_step::write_step_tree(&parts, &tree, &callouts, &views, &semantic, stem),
+                0,
+            )
+        } else if callouts.is_empty() && views.is_empty() && semantic.is_empty() {
             (nurbix_step::write_step(&parts, stem), 0)
         } else {
             (
@@ -789,7 +1103,8 @@ pub fn cad_file(
     };
     Some(CadFile {
         text,
-        bodies: parts.len(),
+        // (with components, each part is written once)
+        bodies: if laid.is_some() { count } else { parts.len() },
         faceted,
         skipped,
     })

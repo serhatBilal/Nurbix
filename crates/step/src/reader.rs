@@ -1,6 +1,7 @@
 //! STEP entities → Nurbix B-Rep.
 
 use crate::part21::{Entity, Param, Record, StepFile};
+use crate::{Product, Tree, Use};
 use nurbix_brep::{CoEdge, Curve, Edge, Face, Frame, Loop, Part, Surface, Xform};
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3, Vec4};
 use std::collections::{HashMap, HashSet};
@@ -48,6 +49,8 @@ pub struct Reader<'a> {
     solid_parts: HashMap<u64, usize>,
     /// The part read from a shape representation (or one related to it), by its id.
     rep_parts: HashMap<u64, usize>,
+    /// The products as they are nested, once the model is read.
+    pub tree: Option<Tree>,
 }
 
 /// What a callout of graphical PMI draws: its lines and filled areas (arrowheads, letters), in
@@ -1646,6 +1649,13 @@ impl Reader<'_> {
         name.unwrap_or_default()
     }
 
+    /// The name of the solid `id`, if it has a proper one.
+    fn solid_name(&self, id: u64) -> Option<String> {
+        let e = self.ent(id).ok()?;
+        let name = e.record(e.primary_name())?.params.first()?.str()?.trim();
+        (!name.is_empty() && !name.eq_ignore_ascii_case("none")).then(|| name.to_string())
+    }
+
     /// Read parts, and the assembly structure when the file has one.
     pub fn read_model(&mut self) -> (Vec<Part>, Vec<Instance>) {
         let file = self.file();
@@ -1736,10 +1746,17 @@ impl Reader<'_> {
                 }
             }
             let pname = self.product_name(pd);
+            // a part of several solids: they go by their own names, if they have
+            let own: Vec<String> = items
+                .iter()
+                .filter(|i| solid(self, i))
+                .filter_map(|&i| self.solid_name(i))
+                .collect();
+            let several = own.len() > 1 && own.iter().collect::<HashSet<_>>().len() == own.len();
             for item in items {
                 let Ok(ie) = self.ent(item) else { continue };
                 if let Some((sname, faces, face_colors)) = self.solid_faces(ie, &mut used) {
-                    let name = if !pname.is_empty() {
+                    let name = if !pname.is_empty() && !(several && !sname.is_empty()) {
                         pname.clone()
                     } else {
                         sname
@@ -1794,6 +1811,8 @@ impl Reader<'_> {
         // assembly edges: parent pd → [(child pd, instance name, transform child→parent)]
         let mut children: HashMap<u64, Vec<(u64, String, Xform, u64)>> = HashMap::new();
         let mut is_child: HashSet<u64> = HashSet::new();
+        // the names occurrences have of their own
+        let mut named: HashMap<u64, String> = HashMap::new();
         for &id in &file.order {
             let Some(cd) = file.entities[&id].record("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")
             else {
@@ -1858,12 +1877,13 @@ impl Reader<'_> {
                 let t = t.trim();
                 t.is_empty() || t.eq_ignore_ascii_case("next assembly relationship")
             };
-            let name = [1, 2]
+            let own = [1, 2]
                 .iter()
                 .filter_map(|&k| n.params.get(k).and_then(Param::str))
                 .find(|t| !stock(t))
-                .map(str::to_string)
-                .unwrap_or_else(|| self.product_name(child));
+                .map(str::to_string);
+            named.insert(nauo_id, own.clone().unwrap_or_default());
+            let name = own.unwrap_or_else(|| self.product_name(child));
             children
                 .entry(parent)
                 .or_default()
@@ -1930,6 +1950,7 @@ impl Reader<'_> {
             .collect();
         roots.sort();
         roots.dedup();
+        let order = roots.clone();
         for r in roots {
             // an assembly's components carry its name first
             let top = if children.contains_key(&r) {
@@ -1966,7 +1987,75 @@ impl Reader<'_> {
             }
         }
         self.scale_instances(&mut instances);
+        self.tree = self.nested(&order, &parts_of_pd, &children, &named, &instances);
         (parts, instances)
+    }
+
+    /// The products below `roots` as they are nested; `None` when there is no assembly, or when
+    /// going through them does not give the `instances` (products nested in themselves).
+    fn nested(
+        &self,
+        roots: &[u64],
+        parts_of: &HashMap<u64, Vec<usize>>,
+        children: &HashMap<u64, Vec<(u64, String, Xform, u64)>>,
+        named: &HashMap<u64, String>,
+        instances: &[Instance],
+    ) -> Option<Tree> {
+        if children.is_empty() {
+            return None;
+        }
+        let k = self.units().0;
+        let mut at: HashMap<u64, usize> = HashMap::new();
+        let mut order: Vec<u64> = Vec::new();
+        for &r in roots {
+            at.entry(r).or_insert_with(|| {
+                order.push(r);
+                order.len() - 1
+            });
+        }
+        let mut products = Vec::new();
+        while let Some(&pd) = order.get(products.len()) {
+            let mut kids = Vec::new();
+            for (child, _, x, nauo) in children.get(&pd).into_iter().flatten() {
+                let product = *at.entry(*child).or_insert_with(|| {
+                    order.push(*child);
+                    order.len() - 1
+                });
+                kids.push(Use {
+                    product,
+                    name: named.get(nauo).cloned().unwrap_or_default(),
+                    xform: Xform { t: x.t * k, ..*x },
+                });
+            }
+            products.push(Product {
+                name: self.product_name(pd),
+                parts: parts_of.get(&pd).cloned().unwrap_or_default(),
+                kids,
+            });
+        }
+        let tree = Tree {
+            products,
+            roots: (0..roots.len()).collect(),
+        };
+        // the way through it, as far as the instances go
+        let mut met: Vec<usize> = Vec::new();
+        let mut stack: Vec<(usize, usize)> = tree.roots.iter().rev().map(|&r| (r, 0)).collect();
+        while let Some((p, depth)) = stack.pop() {
+            if depth > 64 || met.len() > instances.len() {
+                return None;
+            }
+            met.extend(&tree.products[p].parts);
+            stack.extend(
+                tree.products[p]
+                    .kids
+                    .iter()
+                    .rev()
+                    .map(|u| (u.product, depth + 1)),
+            );
+        }
+        let same =
+            met.len() <= instances.len() && met.iter().zip(instances).all(|(p, i)| *p == i.part);
+        same.then_some(tree)
     }
 
     /// Express every instance in millimetres (the application's working unit).

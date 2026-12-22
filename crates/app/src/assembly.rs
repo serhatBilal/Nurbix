@@ -1466,6 +1466,129 @@ pub fn insert(
     Ok(id)
 }
 
+/// Parts and assemblies read from a file, to be put in the model.
+#[derive(Default)]
+pub struct Brought {
+    pub defs: Vec<BroughtDef>,
+    /// The components at the top: their definitions, names (empty for the next one of the
+    /// definition's) and places.
+    pub tops: Vec<(usize, String, Xform)>,
+}
+
+#[derive(Default)]
+pub struct BroughtDef {
+    pub name: String,
+    /// Placed in the definition's frame, each with the shape's own number (`rev`).
+    pub bodies: Vec<Body>,
+    pub parts: Vec<(usize, String, Xform)>,
+}
+
+/// Puts what was read from a file in the open component; the numbers of the bodies, each
+/// component's own before those of the components in it. (Definitions must not hold
+/// themselves.)
+pub fn bring_in(
+    m: &mut Model,
+    bindings: &mut Vec<Binding>,
+    next_id: &mut u64,
+    brought: Brought,
+) -> Vec<u64> {
+    let first = *next_id;
+    *next_id += brought.defs.len() as u64;
+    let a = Arc::make_mut(&mut m.assembly);
+    let mut named: Vec<usize> = vec![0; brought.defs.len()];
+    let start = a.defs.len();
+    for (k, d) in brought.defs.into_iter().enumerate() {
+        let bodies = d.bodies.into_iter().enumerate();
+        let pieces: Vec<Piece> = bodies
+            .map(|(i, body)| Piece {
+                slot: i as u32 + 1,
+                body,
+                bindings: Vec::new(),
+            })
+            .collect();
+        let after = pieces.len() as u32 + 1;
+        // the names of the components in it are counted by definition
+        let mut within: HashMap<usize, usize> = HashMap::new();
+        let parts = d.parts.into_iter().enumerate().map(|(i, (def, name, at))| {
+            let n = within.entry(def).or_default();
+            *n += 1;
+            Place {
+                slot: after + i as u32,
+                def: first + def as u64,
+                name: if name.is_empty() {
+                    format!("\u{1}{n}")
+                } else {
+                    name
+                },
+                at,
+            }
+        });
+        let parts = parts.collect();
+        a.defs.push(Def {
+            id: first + k as u64,
+            name: d.name,
+            pieces,
+            parts,
+            joints: Vec::new(),
+        });
+    }
+    let names: Vec<String> = a.defs[start..].iter().map(|d| d.name.clone()).collect();
+    for d in &mut a.defs[start..] {
+        for p in &mut d.parts {
+            if let Some(n) = p.name.strip_prefix('\u{1}') {
+                p.name = format!("{}:{n}", names[(p.def - first) as usize]);
+            }
+        }
+    }
+    let a = m.assembly.clone();
+    let def_at = |id: u64| &a.defs[start + (id - first) as usize];
+    let (mut comps, mut out) = (Vec::new(), Vec::new());
+    // (what is still to be made, the next one last)
+    let mut todo: Vec<(Option<u64>, u32, u64, String, Xform)> = Vec::new();
+    for (def, name, at) in brought.tops {
+        named[def] += 1;
+        let name = match name.is_empty() {
+            true => format!("{}:{}", names[def], named[def]),
+            false => name,
+        };
+        todo.push((a.open, NEW, first + def as u64, name, at));
+    }
+    todo.reverse();
+    while let Some((parent, slot, def, name, at)) = todo.pop() {
+        let id = *next_id;
+        *next_id += 1;
+        let d = def_at(def);
+        for p in &d.pieces {
+            let mut b = p.body.clone();
+            let there = placed(&b).then(&at);
+            place(&mut b, &there);
+            b.id = *next_id;
+            *next_id += 1;
+            b.member = Some(Member {
+                slot: p.slot,
+                def,
+                ..Member::new(id)
+            });
+            out.push(b.id);
+            m.list.push(b);
+        }
+        for p in d.parts.iter().rev() {
+            todo.push((Some(id), p.slot, p.def, p.name.clone(), p.at.then(&at)));
+        }
+        comps.push(Comp {
+            id,
+            def,
+            name,
+            parent,
+            slot,
+            at,
+        });
+    }
+    Arc::make_mut(&mut m.assembly).comps.extend(comps);
+    settle(m, bindings, next_id);
+    out
+}
+
 /// Takes component `comp` apart: what is in it is left where it is, in the one around it.
 pub fn dissolve(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, comp: u64) {
     let Some(parent) = m.assembly.comp(comp).map(|c| c.parent) else {
@@ -2158,6 +2281,78 @@ pub(crate) mod tests {
         let csv = crate::model::bom_tree_csv(&lines, |_| "steel".into());
         assert!(csv.starts_with("Level,Item,Name,Qty"));
         assert!(csv.contains("\n1,1,Pair,5,steel"));
+    }
+
+    #[test]
+    fn components_go_out_to_step_and_come_back() {
+        let mut s = Shop::new(vec![
+            body(1, block(4.0, 2.0, 2.0), [10.0, 0.0, 0.0]),
+            body(2, Geometry::Sphere { r: 1.25 }, [0.0; 3]),
+            body(3, block(50.0, 50.0, 1.0), [0.0; 3]),
+        ]);
+        let ball = s.make(&[2], &[], "Ball");
+        let pair = s.make(&[1], &[ball], "Pair");
+        for k in 1..4 {
+            s.insert(pair, turned(20.0 * k as f64, 100.0 * k as f64));
+        }
+        // in one of them a body is hidden: that is another product
+        let k = s.m.iter().rposition(|b| b.name == "b1").unwrap();
+        s.m[k].visible = false;
+        s.settle();
+        let mut cache = crate::model::BuiltCache::default();
+        crate::model::refresh_cache(&s.m, &mut cache);
+        let write = |m: &Model, cache: &crate::model::BuiltCache| {
+            let pmi = Default::default();
+            crate::files::cad_file(m, &m.assembly, cache, &pmi, "all", false).unwrap()
+        };
+        let file = write(&s.m, &cache);
+        let count = |t: &str| file.text.matches(t).count();
+        assert_eq!(count("MANIFOLD_SOLID_BREP("), 3, "each shape once");
+        // the whole, the plate, the ball, the pair, its block, and the pair without that
+        assert_eq!(count("PRODUCT("), 6);
+        assert_eq!(file.bodies, 1 + 4 + 3);
+        let path = std::env::temp_dir().join(format!("nurbix-tree-{}.step", std::process::id()));
+        std::fs::write(&path, &file.text).unwrap();
+        let read = crate::files::import_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        let read = read.unwrap();
+        let tree = read.tree.unwrap();
+        for whole in [false, true] {
+            let mut rev = 0;
+            let (brought, inside) =
+                crate::files::components(&tree, &read.bodies, whole, &mut || {
+                    rev += 1;
+                    rev
+                });
+            assert!(inside.iter().all(|x| *x));
+            let mut back = Shop::new(Vec::new());
+            let ids = bring_in(&mut back.m, &mut back.bindings, &mut back.next, brought);
+            assert_eq!(ids.len(), 8);
+            back.settle();
+            assert_eq!(back.m.len(), 8);
+            // every body is where it was
+            for b in s.m.iter().filter(|b| b.visible) {
+                let (c0, v0) = s.solid(b.id);
+                let there = back.m.iter().filter(|x| {
+                    let (c1, v1) = back.solid(x.id);
+                    // (a ball read back has its triangles elsewhere)
+                    (c0 - c1).length() < 1e-7 && (v0 - v1).abs() < 1e-5 * v0
+                });
+                assert_eq!(there.count(), 1, "{}", b.name);
+            }
+            // and a ball changed changes all
+            let a = &back.m.assembly;
+            let tops = a.comps.iter().filter(|c| c.parent.is_none());
+            assert_eq!(tops.count(), if whole { 1 } else { 5 });
+            let of = |n: &str| a.defs.iter().find(|d| d.name == n).unwrap().id;
+            assert_eq!((a.count(of("Ball")), a.count(of("Pair"))), (4, 4 - 1));
+            assert!(a.comps.iter().any(|c| c.name == "Pair:2"));
+            let one = back.m.iter().find(|b| b.name == "Ball").unwrap().id;
+            back.shape(one, Geometry::Sphere { r: 3.0 });
+            back.settle();
+            let big = |b: &&Body| matches!(b.geom, Geometry::Sphere { .. });
+            assert_eq!(back.m.iter().filter(big).count(), 4);
+        }
     }
 
     /// Random edits: whatever is done, the components settle and are as their definitions.

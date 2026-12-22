@@ -2,6 +2,7 @@
 
 use crate::part21::{Entity, Param, Record};
 use crate::reader::{records, references, Anchor, Annotation, PmiSource, SavedView};
+use crate::{Product, Tree};
 use nurbix_brep::{Curve, Edge, Frame, Part, Surface, Xform};
 use nurbix_nurbs::Vec3;
 use std::collections::{HashMap, HashSet};
@@ -912,7 +913,7 @@ fn screw_to_nurbs(f: &nurbix_brep::Face) -> Surface {
 
 /// Serialise parts as an AP214 file with one `PRODUCT` per part.
 pub fn write_step(parts: &[Part], name: &str) -> String {
-    write(parts, None, name)
+    write(parts, None, None, name)
 }
 
 /// Serialise parts with their graphical PMI as an AP242 file: the callouts (each naming its
@@ -926,12 +927,28 @@ pub fn write_step_pmi(
     semantic: &[SemanticOut],
     name: &str,
 ) -> String {
-    write(parts, Some((annotations, views, semantic)), name)
+    write(parts, None, Some((annotations, views, semantic)), name)
+}
+
+/// Serialise parts as the assembly `tree`: each part once, in the coordinates of its product,
+/// the products placed in one another; with their PMI, if any, as [`write_step_pmi`] does.
+/// (Callouts name their part's product: one with callouts should be the only part of its.)
+pub fn write_step_tree(
+    parts: &[Part],
+    tree: &Tree,
+    annotations: &[Annotation],
+    views: &[SavedView],
+    semantic: &[SemanticOut],
+    name: &str,
+) -> String {
+    let none = annotations.is_empty() && views.is_empty() && semantic.is_empty();
+    let pmi = (!none).then_some((annotations, views, semantic));
+    write(parts, Some(tree), pmi, name)
 }
 
 type Pmi<'a, 'b> = (&'a [Annotation], &'a [SavedView], &'a [SemanticOut<'b>]);
 
-fn write(parts: &[Part], pmi: Option<Pmi>, name: &str) -> String {
+fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<Pmi>, name: &str) -> String {
     let mut w = W::new();
     let app = w.emit(if pmi.is_some() {
         "APPLICATION_CONTEXT('managed model based 3d engineering')"
@@ -960,48 +977,118 @@ fn write(parts: &[Part], pmi: Option<Pmi>, name: &str) -> String {
     };
     // one context for all, or each part its own (whose callouts are whose)
     let shared = pmi.is_none().then(|| context(&mut w));
-    let mut ids: Vec<PartIds> = Vec::with_capacity(parts.len());
+    let mut ids: Vec<PartIds> = parts.iter().map(|_| PartIds::default()).collect();
     let mut callout_ids: HashMap<usize, u64> = HashMap::new();
 
-    for (i, p) in parts.iter().enumerate() {
+    // a product to each part, or those of the tree
+    let flat: Vec<Product> = match tree {
+        Some(_) => Vec::new(),
+        None => (0..parts.len())
+            .map(|i| Product {
+                name: match parts[i].name.as_str() {
+                    "" => format!("{name}_{}", i + 1),
+                    own => own.to_string(),
+                },
+                parts: vec![i],
+                kids: Vec::new(),
+            })
+            .collect(),
+    };
+    let products = tree.map_or(&flat, |t| &t.products);
+    // the assemblies' context (they have no callouts)
+    let mut whole = shared;
+    // of each product: its definition, its representation, the placement it is in, and where
+    // the products in it are
+    let mut made: Vec<(u64, u64, u64, Vec<u64>)> = Vec::with_capacity(products.len());
+    for product in products {
         let ctx = match shared {
             Some(c) => c,
+            None if product.parts.is_empty() => *whole.get_or_insert_with(|| context(&mut w)),
             None => context(&mut w),
         };
-        let pname = if p.name.is_empty() {
-            format!("{name}_{}", i + 1)
-        } else {
-            p.name.clone()
-        };
         let origin = w.placement(&Frame::world());
-        // faces given by triangles go out as their triangles
-        let split = p.split_mesh_faces();
-        let brep = w.part(&split);
-        let rep = w.emit(format!(
-            "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{origin},#{brep}),#{ctx})"
+        let mut items = vec![format!("#{origin}")];
+        let mut solids: Vec<(usize, PartIds)> = Vec::with_capacity(product.parts.len());
+        for &i in &product.parts {
+            let p = &parts[i];
+            // faces given by triangles go out as their triangles
+            let split = p.split_mesh_faces();
+            let brep = w.part(&split);
+            items.push(format!("#{brep}"));
+            let mut part_ids = PartIds {
+                solid: brep,
+                context: ctx,
+                ..Default::default()
+            };
+            // the faces written are the part's own unless faces of triangles were split
+            if split.faces.len() == p.faces.len() {
+                part_ids.faces = std::mem::take(&mut w.face_ids);
+                part_ids.edges = std::mem::take(&mut w.edge_at);
+            }
+            solids.push((i, part_ids));
+        }
+        let places: Vec<u64> = product
+            .kids
+            .iter()
+            .map(|u| {
+                let x = &u.xform;
+                w.placement(&Frame {
+                    o: x.t,
+                    x: x.dir(Vec3::new(1.0, 0.0, 0.0)),
+                    y: x.dir(Vec3::new(0.0, 1.0, 0.0)),
+                    z: x.dir(Vec3::new(0.0, 0.0, 1.0)),
+                })
+            })
+            .collect();
+        items.extend(places.iter().map(|p| format!("#{p}")));
+        let kind = if product.parts.is_empty() {
+            "SHAPE_REPRESENTATION"
+        } else {
+            "ADVANCED_BREP_SHAPE_REPRESENTATION"
+        };
+        let rep = w.emit(format!("{kind}('',({}),#{ctx})", items.join(",")));
+        let prod = w.emit(format!(
+            "PRODUCT('{0}','{0}','',(#{pctx}))",
+            esc(&product.name)
         ));
-        let prod = w.emit(format!("PRODUCT('{0}','{0}','',(#{pctx}))", esc(&pname)));
         let form = w.emit(format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
         let def = w.emit(format!("PRODUCT_DEFINITION('design','',#{form},#{pdctx})"));
         let pds = w.emit(format!("PRODUCT_DEFINITION_SHAPE('','',#{def})"));
         w.emit(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
-        let mut part_ids = PartIds {
-            solid: brep,
-            shape: pds,
-            definition: def,
-            representation: rep,
-            context: ctx,
-            ..Default::default()
-        };
-        // the faces written are the part's own unless faces of triangles were split
-        if split.faces.len() == p.faces.len() {
-            part_ids.faces = std::mem::take(&mut w.face_ids);
-            part_ids.edges = std::mem::take(&mut w.edge_at);
+        for (i, mut part_ids) in solids {
+            part_ids.shape = pds;
+            part_ids.definition = def;
+            part_ids.representation = rep;
+            if let Some((annotations, views, _)) = pmi {
+                part_ids.model = w.pmi(i, ctx, rep, annotations, views, &mut callout_ids);
+            }
+            ids[i] = part_ids;
         }
-        if let Some((annotations, views, _)) = pmi {
-            part_ids.model = w.pmi(i, ctx, rep, annotations, views, &mut callout_ids);
+        made.push((def, rep, origin, places));
+    }
+    // the products placed in one another
+    let mut count = 0;
+    for (product, (def, rep, _, places)) in products.iter().zip(&made) {
+        for (u, place) in product.kids.iter().zip(places) {
+            let (kid, kid_rep, kid_origin, _) = &made[u.product];
+            count += 1;
+            let occurrence = w.emit(format!(
+                "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{count}','{}','',#{def},#{kid},$)",
+                esc(&u.name)
+            ));
+            let shape = w.emit(format!(
+                "PRODUCT_DEFINITION_SHAPE('Placement','Placement of an item',#{occurrence})"
+            ));
+            let moved = w.emit(format!(
+                "ITEM_DEFINED_TRANSFORMATION('','',#{kid_origin},#{place})"
+            ));
+            let relation = w.emit(format!(
+                "(REPRESENTATION_RELATIONSHIP('','',#{kid_rep},#{rep}) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{moved}) SHAPE_REPRESENTATION_RELATIONSHIP())"
+            ));
+            w.emit(format!(
+                "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{relation},#{shape})"
+            ));
         }
-        ids.push(part_ids);
     }
     if let Some((_, _, semantic)) = pmi {
         for out in semantic {

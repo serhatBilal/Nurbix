@@ -5,9 +5,9 @@ pub mod part21;
 pub mod reader;
 pub mod writer;
 
-pub use writer::{write_step, write_step_pmi, SemanticOut};
+pub use writer::{write_step, write_step_pmi, write_step_tree, SemanticOut};
 
-use nurbix_brep::Part;
+use nurbix_brep::{Part, Xform};
 
 #[derive(Debug)]
 pub enum Error {
@@ -26,12 +26,42 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The products of a file and what each is made of.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tree {
+    pub products: Vec<Product>,
+    /// Those that are part of no other.
+    pub roots: Vec<usize>,
+}
+
+/// A part or an assembly: its solids (indices of parts) and the products in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Product {
+    pub name: String,
+    pub parts: Vec<usize>,
+    pub kids: Vec<Use>,
+}
+
+/// A product in another: where it is there. The name is that of the occurrence, empty when it
+/// has none of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    pub product: usize,
+    pub name: String,
+    pub xform: Xform,
+}
+
 #[derive(Debug, Default)]
 pub struct StepModel {
     /// Unique part definitions.
     pub parts: Vec<Part>,
     /// Placed occurrences (assembly instances); every part appears at least once.
     pub instances: Vec<reader::Instance>,
+    /// The products as they are nested, in millimetres (the parts are in the file's unit, see
+    /// `mm_per_unit`): the parts met on the way through it, each product's own before those of
+    /// the products in it, are the `instances` in their order. `None` when the file has no
+    /// assembly in it.
+    pub tree: Option<Tree>,
     pub warnings: Vec<String>,
     pub schema: String,
     /// Graphical PMI: the callouts drawn on the parts.
@@ -80,6 +110,7 @@ pub fn read_step(text: &str) -> Result<StepModel, Error> {
     Ok(StepModel {
         parts,
         instances,
+        tree: rd.tree.take(),
         warnings: std::mem::take(&mut rd.warnings),
         schema,
         annotations,

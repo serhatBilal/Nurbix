@@ -41,6 +41,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   piston, a scissor lift) are solved together. Any hinge or slider of the loop can be driven,
   by hand, between limits or in a motion study, and the others follow; it stops where the loop
   cannot go on or a limit of another joint is met.
+- STEP assemblies open as components, nested as in the file, and components are written to STEP
+  as an assembly, each part once: files get smaller and other systems show the tree.
 - The bill of materials lists the components with what each holds, or all parts counted.
 
 ### Changed
