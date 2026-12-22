@@ -43,6 +43,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Deviation => "a point cloud or mesh (XYZ, PCD, PLY, STL, OBJ) coloured by its distance to the selected body",
         Cmd::LevelOfDetail => "Bodies under 48 pixels on screen drawn coarse, out of view or under a pixel not drawn (bodies shown as they are)",
         Cmd::Mate => "places a body on another by a face, an axis or a sphere of each: pick the two, then how they hold together",
+        Cmd::Tolerances => "datums, sizes, tolerance frames and notes on the faces of a body: they follow the model and go into STEP files",
         Cmd::ReleaseMate => "the body stops following the face / axis it was mated to",
         Cmd::MoveFace => "the picked face moved along its direction or by a vector: the faces round it follow; a hole is resized or moved",
         Cmd::DraftFaces => "planar faces tilted about a neutral plane so the part releases along a pull direction",
@@ -425,6 +426,7 @@ impl NurbixApp {
                         Cmd::Grid,
                         Cmd::Pmi,
                         Cmd::PmiList,
+                        Cmd::Tolerances,
                     ],
                 );
                 self.saved_views_menu(ui);
@@ -511,7 +513,7 @@ impl NurbixApp {
         let views: Vec<(u64, usize, String)> = self
             .bodies
             .iter()
-            .filter_map(|b| Some((b, self.pmi.get(&b.id)?)))
+            .filter_map(|b| Some((b, self.pmi_shown.get(&b.id)?)))
             .flat_map(|(b, p)| {
                 p.views
                     .iter()

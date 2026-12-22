@@ -96,6 +96,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   values. They hold to the model and follow its changes; one whose edge is gone says so instead of
   measuring something else. The program's own dimensions can be switched off.
 - The drawing sheet can be zoomed and moved in the window.
+- **Dimensions and tolerances in 3D**: datums, sizes and fits, distances, angles, the 14 geometric
+  tolerances with material conditions and datum systems, surface texture and notes are given to the
+  faces of a body and shown beside it. They follow the model, and what the standards do not allow
+  is refused with the reason. STEP files (AP242) carry them as drawn annotations and as semantic
+  PMI that other programs can read. MCP tool: `tolerances`.
 - MCP: the `sheets` tool sets up the drawing, `dimensions` places dimensions on it; `drawing`
   writes it.
 

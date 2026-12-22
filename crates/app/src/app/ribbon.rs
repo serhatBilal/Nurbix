@@ -250,6 +250,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                 "Documents",
                 vec![
                     (Run(Cmd::ExportDrawing), Icon::Drawing, "Drawing"),
+                    (Run(Cmd::Tolerances), Icon::Tolerance, "Tolerances"),
                     (Run(Cmd::PmiList), Icon::Gcode, "PMI"),
                     (Run(Cmd::Bom), Icon::Bom, "Parts list"),
                     (Run(Cmd::Render), Icon::Render, "Render"),

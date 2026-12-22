@@ -167,6 +167,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
                     rev: 0,
                     tail: Default::default(),
                     used: false,
+                    callouts: Vec::new(),
                     member: None,
                 }
             })

@@ -909,6 +909,12 @@ impl NurbixApp {
         if let Some(x) = self.bodies.iter_mut().find(|x| x.id == id) {
             x.name = format!("{name} {id}");
         }
+        // what was given to the first body's faces goes on with them
+        let given = self.bodies.iter().find(|x| x.id == a);
+        let given = given.map(crate::callout::carried).unwrap_or_default();
+        if let Some(x) = self.bodies.iter_mut().find(|x| x.id == id) {
+            x.callouts = given;
+        }
         // what was made from the first body is made from it as it is now
         crate::derived::hand_over(&mut self.bodies, a, id);
         crate::place::hand_over(&mut self.settings.references, a, id);

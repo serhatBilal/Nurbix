@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 mod annotate;
 mod arrange;
+pub mod gdt;
 mod pdf;
 pub mod placed;
 mod sheets;

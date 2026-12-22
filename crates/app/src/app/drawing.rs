@@ -1178,6 +1178,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            callouts: Vec::new(),
             member: None,
         }];
         let mut cache = BuiltCache::default();

@@ -300,11 +300,11 @@ impl NurbixApp {
         }
         let body = self
             .selected
-            .filter(|id| self.pmi.contains_key(id))
+            .filter(|id| self.pmi_shown.contains_key(id))
             .or_else(|| {
                 self.bodies
                     .iter()
-                    .find(|b| b.visible && self.pmi.contains_key(&b.id))
+                    .find(|b| b.visible && self.pmi_shown.contains_key(&b.id))
                     .map(|b| b.id)
             });
         let mut open = true;
@@ -317,7 +317,7 @@ impl NurbixApp {
             .default_width(400.0)
             .default_height(440.0)
             .show(ctx, |ui| {
-                let Some((id, p)) = body.and_then(|id| Some((id, self.pmi.get(&id)?))) else {
+                let Some((id, p)) = body.and_then(|id| Some((id, self.pmi_shown.get(&id)?))) else {
                     ui.label(tr(
                         "No body with PMI: import an AP242 STEP file that carries it.",
                     ));
@@ -341,7 +341,7 @@ impl NurbixApp {
                     (self.cache.get(id).and_then(|b| b.part.as_ref()), &p.part),
                     (Some(a), Some(b)) if Arc::ptr_eq(a, b)
                 );
-                if changed {
+                if changed || p.stale {
                     ui.weak(tr(
                         "The body has changed since import: its faces are not lit.",
                     ));

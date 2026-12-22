@@ -498,26 +498,31 @@ fn one_ui(
                     .hint_text(" H7"),
             );
         });
-        ui.horizontal(|ui| {
-            let mut on = d.limits.is_some();
-            ui.checkbox(&mut on, tr("Tolerance"));
-            if on {
-                let [up, low] = d.limits.get_or_insert([0.1, -0.1]);
-                for (v, which) in [(up, tr("upper")), (low, tr("lower"))] {
-                    ui.weak(which);
-                    ui.add(
-                        egui::DragValue::new(v)
-                            .speed(0.005)
-                            .range(-100.0..=100.0)
-                            .max_decimals(3),
-                    );
-                }
-            } else {
-                d.limits = None;
-            }
-        });
+        limits_ui(ui, &mut d.limits);
     });
     remove
+}
+
+/// An upper and a lower deviation, or none.
+pub(super) fn limits_ui(ui: &mut egui::Ui, limits: &mut Option<[f64; 2]>) {
+    ui.horizontal(|ui| {
+        let mut on = limits.is_some();
+        ui.checkbox(&mut on, tr("Tolerance"));
+        if on {
+            let [up, low] = limits.get_or_insert([0.1, -0.1]);
+            for (v, which) in [(up, tr("upper")), (low, tr("lower"))] {
+                ui.weak(which);
+                ui.add(
+                    egui::DragValue::new(v)
+                        .speed(0.005)
+                        .range(-100.0..=100.0)
+                        .max_decimals(3),
+                );
+            }
+        } else {
+            *limits = None;
+        }
+    });
 }
 
 #[cfg(test)]

@@ -39,6 +39,7 @@ impl NurbixApp {
     }
 
     pub(super) fn fit_view(&mut self) {
+        use nurbix_nurbs::Vec3;
         if !self.work.inline && !self.cache.holds(&self.bodies) {
             // once the bodies are built
             self.fit_pending = true;
@@ -47,7 +48,22 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         // what is shown: the exploded view's places too
         let bounds = world_bounds(&self.shown_bodies(), &self.cache, true);
-        if let Some((lo, hi)) = bounds {
+        if let Some((mut lo, mut hi)) = bounds {
+            // with the callouts given to them, as they stand beside
+            self.refresh_pmi();
+            for (id, made) in self.pmi_made.iter().filter(|_| self.show_pmi) {
+                let b = self.bodies.iter().find(|b| b.id == *id && b.visible);
+                let Some(wx) = b.map(|b| b.world_xform()) else {
+                    continue;
+                };
+                for s in &made.shown {
+                    for p in [[s.area[0], s.area[1]], [s.area[2], s.area[3]]] {
+                        let p = wx.point(s.at(p));
+                        lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+                        hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+                    }
+                }
+            }
             self.camera.fit(lo, hi);
         }
     }
@@ -67,7 +83,7 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         let (Some(b), Some(p)) = (
             self.bodies.iter().find(|b| b.id == id),
-            self.pmi.get(&id).cloned(),
+            self.pmi_shown.get(&id).cloned(),
         ) else {
             return;
         };
@@ -119,7 +135,10 @@ impl NurbixApp {
         self.step_view_turn(ui, resp.dragged());
         self.mover_input(ui, rect, &resp);
         self.net_input(ui, rect, &resp);
-        let taken = self.mover_busy() || self.net_busy() || self.select_box(ui, rect, &resp);
+        self.refresh_pmi();
+        let tolerancing = self.tol_input(ui, rect, &resp);
+        let taken =
+            tolerancing || self.mover_busy() || self.net_busy() || self.select_box(ui, rect, &resp);
         let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
         let drag = [
@@ -316,18 +335,21 @@ impl NurbixApp {
                         _ => (id, vec![ei]),
                     })
             });
+            let faces = self
+                .tol_faces()
+                .or_else(|| self.selected_face.map(|(id, f)| (id, vec![f])));
             let mut scene = assemble_scene(
                 &self.shown_bodies(),
                 &self.cache,
                 &self.picked_bodies(),
                 picked.as_ref().map(|(id, v)| (*id, v.as_slice())),
-                self.selected_face,
+                faces.as_ref().map(|(id, f)| (*id, f.as_slice())),
                 self.analysis,
                 &self.curv,
-                &self.pmi,
+                &self.pmi_shown,
                 self.pmi_pick,
                 self.pmi_view
-                    .filter(|(id, vi)| self.pmi.get(id).is_some_and(|p| *vi < p.views.len())),
+                    .filter(|(id, vi)| self.pmi_shown.get(id).is_some_and(|p| *vi < p.views.len())),
             );
             // on a light backdrop the grid's grey lines are drawn lighter (the axes keep theirs)
             if self.theme.mode == crate::ui::theme::Mode::Light {
@@ -336,6 +358,18 @@ impl NurbixApp {
                         v.color = v.color.map(|c| 1.0 - (1.0 - c) * 0.42);
                     }
                 }
+                // and callouts, bright on dark, stand out dark
+                let darker = |c: &mut [f32; 3]| {
+                    let bright = 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2];
+                    if bright > 0.35 {
+                        *c = c.map(|x| x * 0.35 / bright);
+                    }
+                };
+                scene
+                    .pmi_lines
+                    .iter_mut()
+                    .for_each(|v| darker(&mut v.color));
+                scene.pmi_tris.iter_mut().for_each(|v| darker(&mut v.color));
             }
             // the overlaps of the last interference check, seen through the bodies
             if let (true, Some((key, report))) = (self.interference_open, &self.clash) {
@@ -549,6 +583,7 @@ impl NurbixApp {
         self.net_draw(ui, rect);
         self.mover_ui(ui, rect);
         self.draw_select_box(ui, rect);
+        self.tol_paint(ui, rect);
         self.view_cube(ui, rect);
         self.view_bar(ui, rect);
         self.open_component_bar(ui, rect);

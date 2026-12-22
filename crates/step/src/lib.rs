@@ -1,11 +1,12 @@
 //! STEP (ISO 10303) support for Nurbix.
 #![forbid(unsafe_code)]
 
+pub mod given;
 pub mod part21;
 pub mod reader;
 pub mod writer;
 
-pub use writer::{write_step, write_step_pmi, write_step_tree, SemanticOut};
+pub use writer::{write_step, write_step_pmi, write_step_tree, PmiOut, SemanticOut};
 
 use nurbix_brep::{Part, Xform};
 

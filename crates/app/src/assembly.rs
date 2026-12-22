@@ -432,6 +432,7 @@ fn same_shape(a: &Body, b: &Body) -> bool {
         && a.color == b.color
         && a.density == b.density
         && a.xf == b.xf
+        && a.callouts == b.callouts
 }
 
 fn same_bindings(a: &[Binding], b: &[&Binding]) -> bool {
@@ -657,6 +658,7 @@ fn shapes(m: &mut Model, bindings: &mut Vec<Binding>) -> bool {
                 color: from.color,
                 density: from.density,
                 mates: b.mates.clone(),
+                callouts: from.callouts.clone(),
                 visible: if used { from.visible } else { b.visible },
                 used: if used { from.used } else { b.used },
                 rev: from.rev,
@@ -1822,6 +1824,7 @@ pub(crate) mod tests {
             rev: id,
             tail: Default::default(),
             used: false,
+            callouts: Vec::new(),
             member: None,
         }
     }

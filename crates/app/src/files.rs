@@ -667,6 +667,7 @@ pub type ExportPmi = (
     Vec<nurbix_step::reader::Annotation>,
     Vec<nurbix_step::reader::SavedView>,
     Vec<ExportSemantic>,
+    Vec<nurbix_step::given::Given>,
 );
 
 /// The PMI of the bodies `ids` (part `i` from body `ids[i]`), placed as the bodies are:
@@ -675,6 +676,7 @@ pub type ExportPmi = (
 pub fn export_pmi(bodies: &[Body], cache: &BuiltCache, pmi: &Pmi, ids: &[u64]) -> ExportPmi {
     let (mut callouts, mut views) = (Vec::new(), Vec::new());
     let mut semantic: Vec<ExportSemantic> = Vec::new();
+    let mut given = Vec::new();
     for (part, id) in ids.iter().enumerate() {
         let (Some(p), Some(b)) = (pmi.get(id), bodies.iter().find(|b| b.id == *id)) else {
             continue;
@@ -706,6 +708,7 @@ pub fn export_pmi(bodies: &[Body], cache: &BuiltCache, pmi: &Pmi, ids: &[u64]) -
                 entry.2.insert(orig, first + local);
             }
         }
+        given.extend(p.given.iter().map(|g| g.placed(part, wx.s, first)));
         for c in &p.callouts {
             callouts.push(nurbix_step::reader::Annotation {
                 part,
@@ -733,7 +736,7 @@ pub fn export_pmi(bodies: &[Body], cache: &BuiltCache, pmi: &Pmi, ids: &[u64]) -
             });
         }
     }
-    (callouts, views, semantic)
+    (callouts, views, semantic, given)
 }
 
 /// A STEP or IGES file of the visible bodies.
@@ -864,6 +867,7 @@ pub fn components(
                 rev: rev(),
                 tail: Default::default(),
                 used: false,
+                callouts: Vec::new(),
                 member: None,
             });
         }
@@ -1061,6 +1065,8 @@ pub fn cad_file(
     iges: bool,
 ) -> Option<CadFile> {
     let count = bodies.iter().filter(|b| b.visible).count();
+    // what was read with the bodies and what was given to them here
+    let pmi = &crate::callout::with_given(bodies, cache, pmi);
     let tree = (!iges && bodies.iter().any(|b| b.visible && b.member.is_some())).then(|| {
         let alone = |id: u64| pmi.get(&id).is_some_and(|p| !p.callouts.is_empty());
         nested(bodies, assembly, stem, &alone)
@@ -1079,7 +1085,7 @@ pub fn cad_file(
         (text, report.skipped_faces)
     } else {
         // with PMI (the callouts, saved views and semantic PMI read with the bodies): AP242
-        let (callouts, views, semantic) = export_pmi(bodies, cache, pmi, &ids);
+        let (callouts, views, semantic, given) = export_pmi(bodies, cache, pmi, &ids);
         let semantic: Vec<nurbix_step::SemanticOut> = semantic
             .iter()
             .map(|(source, parts, callouts)| nurbix_step::SemanticOut {
@@ -1088,19 +1094,19 @@ pub fn cad_file(
                 callouts: callouts.clone(),
             })
             .collect();
+        let out = nurbix_step::PmiOut {
+            annotations: &callouts,
+            views: &views,
+            semantic: &semantic,
+            given: &given,
+        };
         if let Some(products) = products {
             let tree = product_tree(products, &ids);
-            (
-                nurbix_step::write_step_tree(&parts, &tree, &callouts, &views, &semantic, stem),
-                0,
-            )
-        } else if callouts.is_empty() && views.is_empty() && semantic.is_empty() {
+            (nurbix_step::write_step_tree(&parts, &tree, &out, stem), 0)
+        } else if out.is_empty() {
             (nurbix_step::write_step(&parts, stem), 0)
         } else {
-            (
-                nurbix_step::write_step_pmi(&parts, &callouts, &views, &semantic, stem),
-                0,
-            )
+            (nurbix_step::write_step_pmi(&parts, &out, stem), 0)
         }
     };
     Some(CadFile {

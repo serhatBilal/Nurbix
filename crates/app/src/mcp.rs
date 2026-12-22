@@ -230,6 +230,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_parts::tools());
     all.extend(crate::mcp_wires::tools());
     all.extend(crate::mcp_sheets::tools());
+    all.extend(crate::mcp_tolerances::tools());
     // what each tool does to the session, for the client to judge before calling it
     for t in list.as_array_mut().expect("a list") {
         let name = t["name"].as_str().unwrap_or("").to_string();
@@ -584,6 +585,7 @@ impl Session {
             "mass" => self.mass(args),
             "sheets" => self.sheets(args),
             "dimensions" => self.dimensions(args),
+            "tolerances" => self.tolerances(args),
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),
@@ -883,6 +885,7 @@ impl Session {
             rev: id,
             tail: Default::default(),
             used: false,
+            callouts: Vec::new(),
             member: None,
         });
         name
@@ -1128,6 +1131,12 @@ impl Session {
         }
         if x.s != 1.0 {
             let (body, part) = self.part_of(name)?;
+            // (what was given to its faces goes along)
+            let i = self.index(&body)?;
+            let b = &mut self.bodies[i];
+            let wx = b.world_xform();
+            let own = wx.then(&x).then(&wx.inverse());
+            b.callouts = crate::callout::moved(&b.callouts, &own);
             return self.replace(&body, part.transformed(&x));
         }
         let i = self.index(name)?;

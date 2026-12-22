@@ -1234,6 +1234,8 @@ impl NurbixApp {
                 }
                 app.drawing_preview.at = k;
             }
+            (_, Some("tolerances")) => app.demo_tolerances(false),
+            (_, Some("tolerances-face")) => app.demo_tolerances(true),
             (_, Some("drawing-dims")) => {
                 // a slotted, countersunk block dimensioned by hand on its own faces and edges
                 use crate::holding::{held, target, Piece};
@@ -3200,6 +3202,122 @@ impl NurbixApp {
         self.add(Geometry::Cone { r: 1.4, h: 3.0 }, [3.5, 5.0, 0.0]);
         self.selected = None;
         self.undo.clear();
+        self.fit_view();
+    }
+
+    /// A bearing plate toleranced on its faces, the Dimensions and tolerances panel open: with
+    /// a callout being set, or a face picked.
+    fn demo_tolerances(&mut self, picked_face: bool) {
+        use crate::callout::{self, Callout, Says, Size};
+        use nurbix_mesh::drawing::gdt::{Characteristic as C, Frame, Kin, Material};
+        use nurbix_mesh::drawing::Removal;
+        let mut part = self.add(
+            Geometry::Box {
+                sx: 90.0,
+                sy: 60.0,
+                sz: 14.0,
+            },
+            [0.0; 3],
+        );
+        let mut cut = |app: &mut Self, r: f64, at: [f64; 3], op| {
+            let tool = app.add(Geometry::Cylinder { r, h: 40.0 }, at);
+            app.apply_boolean(part, tool, op);
+            part = app.bodies.last().map_or(part, |b| b.id);
+        };
+        cut(self, 20.0, [45.0, 30.0, 0.0], BoolOp::Union);
+        cut(self, 12.0, [45.0, 30.0, -0.5], BoolOp::Subtract);
+        for at in [[12.0, 12.0], [78.0, 12.0], [12.0, 48.0], [78.0, 48.0]] {
+            cut(self, 4.5, [at[0], at[1], -10.0], BoolOp::Subtract);
+        }
+        self.selected = None;
+        refresh_cache(&self.bodies, &mut self.cache);
+        let Some(built) = self.cache.get(part).cloned() else {
+            return;
+        };
+        let Some(solid) = built.part.clone() else {
+            return;
+        };
+        let flat = |n: [f64; 3], at: f64| {
+            (0..solid.faces.len()).find(|i| match &solid.faces[*i].surface {
+                nurbix_brep::Surface::Plane(f) => {
+                    let n = Vec3::new(n[0], n[1], n[2]);
+                    let m = nurbix_brep::naming::face_middle(&solid.faces[*i]);
+                    f.z.cross(n).length() < 1e-6 && (m.dot(n) - at).abs() < 1e-6
+                }
+                _ => false,
+            })
+        };
+        let round = |r: f64| -> Vec<usize> {
+            (0..solid.faces.len())
+                .filter(|i| {
+                    callout::kin(&solid, *i) == Kin::Cylinder
+                        && matches!(&solid.faces[*i].surface,
+                            nurbix_brep::Surface::Cylinder { radius, .. } if (radius - r).abs() < 1e-6)
+                })
+                .collect()
+        };
+        let frame = |what, zone, round, material, datums: &[(&str, Material)]| {
+            Says::Frame(Frame {
+                what,
+                zone,
+                round,
+                material,
+                datums: datums.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
+            })
+        };
+        let any = Material::Any;
+        let sized = |after: &str, limits| {
+            Says::Size(Size {
+                after: after.into(),
+                limits,
+                ..Size::default()
+            })
+        };
+        let one = |f: Option<usize>| f.into_iter().collect::<Vec<_>>();
+        let (under, top) = (flat([0.0, 0.0, 1.0], 0.0), flat([0.0, 0.0, 1.0], 40.0));
+        let (left, right) = (flat([1.0, 0.0, 0.0], 0.0), flat([1.0, 0.0, 0.0], 90.0));
+        let (bore, bolts) = (round(12.0), round(4.5));
+        let mut all: Vec<Callout> = Vec::new();
+        let mut give = |on: Vec<usize>, to: Option<usize>, says| {
+            let c = Callout {
+                on: on.iter().filter_map(|f| FaceRef::of(&solid, *f)).collect(),
+                to: to.and_then(|f| FaceRef::of(&solid, f)),
+                says,
+                dir: Vec3::ZERO,
+                up: Vec3::ZERO,
+                place: [0.0; 3],
+            };
+            callout::settle(&built, &mut all, c)
+        };
+        let m = Material::Maximum;
+        give(one(under), None, Says::Datum("A".into()));
+        give(one(under), None, frame(C::Flatness, 0.05, false, any, &[]));
+        give(bore.clone(), None, sized(" H7", None));
+        let square = frame(C::Perpendicularity, 0.03, true, any, &[("A", any)]);
+        give(bore.clone(), None, square);
+        give(bore, None, Says::Datum("B".into()));
+        give(bolts.clone(), None, sized("", Some([0.2, 0.0])));
+        let place = frame(C::Position, 0.2, true, m, &[("A", any), ("B", m)]);
+        let bolt = give(bolts, None, place);
+        let along = frame(C::Parallelism, 0.05, false, any, &[("A", any)]);
+        give(one(top), None, along);
+        give(one(top), None, Says::Finish(1.6, Removal::Required));
+        give(one(left), right, sized("", Some([0.1, -0.1])));
+        give(one(under), top, sized("", None));
+        give(Vec::new(), None, Says::Note("ISO 2768-mK".into()));
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == part) {
+            b.callouts = all;
+        }
+        self.camera.set_view(-52.0, 34.0);
+        self.selected = Some(part);
+        self.open_tolerances();
+        if picked_face {
+            if let Some(f) = right {
+                self.pick_for_tolerance(part, f, false);
+            }
+        } else if let Some(t) = &mut self.tol_tool {
+            t.picked = Some(bolt);
+        }
         self.fit_view();
     }
 }

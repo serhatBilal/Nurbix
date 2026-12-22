@@ -57,6 +57,8 @@ fn vs_solid_inst(v: SolidIn, i: InstIn) -> SolidOut {
 @fragment
 fn fs_solid(i: SolidOut) -> @location(0) vec4<f32> {
     if (u.light.w > 0.5 && dot(i.world, u.clip.xyz) > u.clip.w) { discard; }
+    // (letters and arrowheads have no normal: their colour as it is, like the lines')
+    if (dot(i.normal, i.normal) < 1e-12) { return vec4<f32>(i.color, 1.0); }
     var n = normalize(i.normal);
     let view = normalize(u.eye.xyz - i.world);
     if (dot(n, view) < 0.0) { n = -n; }          // two-sided shading

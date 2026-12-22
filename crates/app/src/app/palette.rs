@@ -86,6 +86,7 @@ pub(super) enum Cmd {
     Grid,
     Pmi,
     PmiList,
+    Tolerances,
     Bom,
     Interference,
     Zebra,
@@ -393,6 +394,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "ölçü tolerans açıklama",
     ),
     (Cmd::PmiList, "View > PMI list", "ölçü tolerans liste"),
+    (
+        Cmd::Tolerances,
+        "View > Dimensions and tolerances…",
+        "ölçü tolerans datum referans geometrik çerçeve pmi gdt pürüzlülük not",
+    ),
     (
         Cmd::Bom,
         "Assembly > Bill of materials",
@@ -854,6 +860,7 @@ impl NurbixApp {
             Cmd::Explode => self.explode_open,
             Cmd::LevelOfDetail => self.lod,
             Cmd::PmiList => self.pmi_open,
+            Cmd::Tolerances => self.tol_tool.is_some(),
             Cmd::Bom => self.bom_open,
             Cmd::Mate => self.mate_tool.is_some(),
             Cmd::ExportDrawing => self.drawing_open,
@@ -1020,6 +1027,8 @@ impl NurbixApp {
             Cmd::Grid => self.show_grid = !self.show_grid,
             Cmd::Pmi => self.show_pmi = !self.show_pmi,
             Cmd::PmiList => self.pmi_open = !self.pmi_open,
+            Cmd::Tolerances if self.tol_tool.is_some() => self.close_tolerances(),
+            Cmd::Tolerances => self.open_tolerances(),
             Cmd::Bom => self.bom_open = !self.bom_open,
             Cmd::Interference => {
                 self.interference_open = !self.interference_open;

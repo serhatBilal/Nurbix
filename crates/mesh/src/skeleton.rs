@@ -540,6 +540,20 @@ fn triangulate(pts: &[[f64; 2]], loops: &[Vec<usize>]) -> Option<Vec<[usize; 3]>
     Some(out)
 }
 
+/// The triangles filling the closed outlines `loops` (holes among them, by the even-odd rule);
+/// `None` when they cross.
+pub fn fill(loops: &[Vec<[f64; 2]>]) -> Option<Vec<[[f64; 2]; 3]>> {
+    let mut pts = Vec::new();
+    let mut rings = Vec::new();
+    for l in loops.iter().filter(|l| l.len() >= 3) {
+        let first = pts.len();
+        pts.extend(l.iter().copied());
+        rings.push((first..pts.len()).collect::<Vec<usize>>());
+    }
+    let tris = triangulate(&pts, &rings)?;
+    Some(tris.into_iter().map(|t| t.map(|i| pts[i])).collect())
+}
+
 /// The roof over the polygon `outer` with `holes`: each face of its straight skeleton lifted
 /// to lean at `angle` degrees (a node `t` in from the outline stands `t · tan(angle)` high),
 /// closed underneath by the polygon itself; `None` when the skeleton cannot be made.

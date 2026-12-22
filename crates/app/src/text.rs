@@ -9,7 +9,7 @@
 use nurbix_solver::{Pt, Sketch};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A font to pick: its name and where its data is.
 #[derive(Clone, Debug)]
@@ -319,6 +319,62 @@ pub fn outlines(
         }
     }
     Ok(b.contours)
+}
+
+/// A letter filled with triangles, and how far on the next one stands, both at a height of 1.
+type Letter = (Arc<Vec<[[f64; 2]; 3]>>, f64);
+
+fn letter(ch: char) -> Letter {
+    static DONE: OnceLock<Mutex<HashMap<char, Letter>>> = OnceLock::new();
+    let done = DONE.get_or_init(Mutex::default);
+    let known = |m: &HashMap<char, Letter>| m.get(&ch).cloned();
+    if let Some(l) = done.lock().ok().and_then(|m| known(&m)) {
+        return l;
+    }
+    let data = builtin();
+    let contours = outlines(&data, 0, &ch.to_string(), 1.0, [0.0; 2]).unwrap_or_default();
+    let loops: Vec<Vec<[f64; 2]>> = contours
+        .iter()
+        .map(|c| {
+            let mut pts: Vec<[f64; 2]> = Vec::new();
+            for p in c {
+                let n = if matches!(p, Piece::Line(..)) { 1 } else { 4 };
+                pts.extend((0..n).map(|k| p.at(k as f64 / n as f64)));
+            }
+            pts.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9);
+            pts
+        })
+        .collect();
+    let on = ttf_parser::Face::parse(&data, 0)
+        .ok()
+        .and_then(|f| {
+            let g = f.glyph_index(ch).or_else(|| f.glyph_index('?'))?;
+            Some(f64::from(f.glyph_hor_advance(g)?) / f64::from(f.units_per_em().max(1)))
+        })
+        .unwrap_or(0.5);
+    let l = (
+        Arc::new(nurbix_mesh::skeleton::fill(&loops).unwrap_or_default()),
+        on,
+    );
+    if let Ok(mut m) = done.lock() {
+        m.insert(ch, l.clone());
+    }
+    l
+}
+
+/// One line of `text` in the interface's font, `height` high from the origin on, filled with
+/// triangles; and how long it is.
+pub fn filled(text: &str, height: f64) -> (Vec<[[f64; 2]; 3]>, f64) {
+    let (mut out, mut x) = (Vec::new(), 0.0);
+    for ch in text.chars() {
+        let (tris, on) = letter(ch);
+        out.extend(
+            tris.iter()
+                .map(|t| t.map(|p| [x + p[0] * height, p[1] * height])),
+        );
+        x += on * height;
+    }
+    (out, x)
 }
 
 /// The contours as sketch geometry: straight pieces as lines, runs of curves that turn

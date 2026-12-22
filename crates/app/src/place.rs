@@ -561,6 +561,7 @@ mod tests {
                 rev: self.rev,
                 tail: Default::default(),
                 used: false,
+                callouts: Vec::new(),
                 member: None,
             });
             self.settle();

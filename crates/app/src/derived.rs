@@ -1318,6 +1318,7 @@ mod tests {
             rev: id,
             tail: Default::default(),
             used: false,
+            callouts: Vec::new(),
             member: None,
         }
     }

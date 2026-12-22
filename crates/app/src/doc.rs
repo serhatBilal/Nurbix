@@ -1004,6 +1004,8 @@ struct BodyDto {
     mate: Option<MateDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mates: Vec<MateDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    callouts: Vec<CalloutDto>,
     visible: bool,
     /// Hidden because a boolean took the body in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1265,6 +1267,156 @@ struct DrawingDto {
     /// The dimensions placed by hand.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     placed: Vec<PlacedDto>,
+}
+
+/// PMI given to faces of a body (see `crate::callout::Callout`): one of the kinds.
+#[derive(Serialize, Deserialize)]
+struct CalloutDto {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    on: Vec<FaceDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<FaceDto>,
+    dir: [f64; 3],
+    up: [f64; 3],
+    place: [f64; 3],
+    says: SaysDto,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum SaysDto {
+    Datum(String),
+    Size {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<bool>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        before: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        after: String,
+        /// "plain" when absent, "basic", "reference".
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        look: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<[f64; 2]>,
+    },
+    Frame {
+        what: String,
+        zone: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        round: bool,
+        /// "max" or "least".
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        material: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        datums: Vec<(String, String)>,
+    },
+    /// Ra; "required" or "prohibited" removal of material.
+    Finish(f64, String),
+    Note(String),
+}
+
+fn callout_to(c: &crate::callout::Callout) -> CalloutDto {
+    use crate::callout::Says;
+    use nurbix_mesh::drawing::{placed::Look, Removal};
+    let v = |p: nurbix_nurbs::Vec3| [p.x, p.y, p.z];
+    CalloutDto {
+        on: c.on.iter().map(face_to).collect(),
+        to: c.to.as_ref().map(face_to),
+        dir: v(c.dir),
+        up: v(c.up),
+        place: c.place,
+        says: match &c.says {
+            Says::Datum(l) => SaysDto::Datum(l.clone()),
+            Says::Note(t) => SaysDto::Note(t.clone()),
+            Says::Finish(ra, how) => SaysDto::Finish(
+                *ra,
+                match how {
+                    Removal::Any => "",
+                    Removal::Required => "required",
+                    Removal::Prohibited => "prohibited",
+                }
+                .into(),
+            ),
+            Says::Size(s) => SaysDto::Size {
+                radius: s.radius,
+                before: s.before.clone(),
+                after: s.after.clone(),
+                look: if s.look == Look::default() {
+                    String::new()
+                } else {
+                    s.look.name().into()
+                },
+                limits: s.limits,
+            },
+            Says::Frame(f) => SaysDto::Frame {
+                what: f.what.key().into(),
+                zone: f.zone,
+                round: f.round,
+                material: f.material.key().into(),
+                datums: f
+                    .datums
+                    .iter()
+                    .map(|(d, m)| (d.clone(), m.key().into()))
+                    .collect(),
+            },
+        },
+    }
+}
+
+fn callout_from(c: CalloutDto) -> Result<crate::callout::Callout, String> {
+    use crate::callout::{Callout, Says, Size};
+    use nurbix_mesh::drawing::gdt::{Characteristic, Frame, Material};
+    use nurbix_mesh::drawing::{placed::Look, Removal};
+    let v = |p: [f64; 3]| nurbix_nurbs::Vec3::new(p[0], p[1], p[2]);
+    let material = |s: &str| Material::of_key(s).ok_or_else(|| format!("material '{s}'"));
+    Ok(Callout {
+        on: c.on.into_iter().map(face_from).collect(),
+        to: c.to.map(face_from),
+        dir: v(c.dir),
+        up: v(c.up),
+        place: c.place,
+        says: match c.says {
+            SaysDto::Datum(l) => Says::Datum(l),
+            SaysDto::Note(t) => Says::Note(t),
+            SaysDto::Finish(ra, how) => Says::Finish(
+                ra,
+                match how.as_str() {
+                    "required" => Removal::Required,
+                    "prohibited" => Removal::Prohibited,
+                    _ => Removal::Any,
+                },
+            ),
+            SaysDto::Size {
+                radius,
+                before,
+                after,
+                look,
+                limits,
+            } => Says::Size(Size {
+                radius,
+                before,
+                after,
+                look: Look::of_name(&look).unwrap_or_default(),
+                limits,
+            }),
+            SaysDto::Frame {
+                what,
+                zone,
+                round,
+                material: at,
+                datums,
+            } => Says::Frame(Frame {
+                what: Characteristic::of_key(&what).ok_or_else(|| format!("tolerance '{what}'"))?,
+                zone,
+                round,
+                material: material(&at)?,
+                datums: datums
+                    .into_iter()
+                    .map(|(d, m)| Ok((d, material(&m)?)))
+                    .collect::<Result<_, String>>()?,
+            }),
+        },
+    })
 }
 
 /// A dimension placed by hand (see `nurbix_mesh::drawing::placed::Placed`).
@@ -2679,6 +2831,7 @@ fn body_to(b: &Body, live: &Live, thin: bool) -> BodyDto {
         density: b.density,
         mate: None,
         mates: b.mates.iter().map(mate_to).collect(),
+        callouts: b.callouts.iter().map(callout_to).collect(),
         visible: b.visible,
         used: b.used,
         rolled_back: if thin { 0 } else { b.tail.len() },
@@ -2702,6 +2855,11 @@ fn body_from(b: BodyDto) -> Result<(Body, usize), String> {
         color: b.color,
         density: b.density,
         mates: b.mate.into_iter().chain(b.mates).map(mate_from).collect(),
+        callouts: b
+            .callouts
+            .into_iter()
+            .map(callout_from)
+            .collect::<Result<_, _>>()?,
         visible: b.visible,
         // (a passing one: see `wake`)
         rev: u64::MAX,
@@ -3067,6 +3225,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            callouts: Vec::new(),
             member: None,
         }
     }

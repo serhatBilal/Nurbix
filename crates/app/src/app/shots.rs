@@ -167,7 +167,11 @@ impl NurbixApp {
                 let id = self
                     .bodies
                     .iter()
-                    .find(|b| self.pmi.get(&b.id).is_some_and(|p| !p.views.is_empty()))
+                    .find(|b| {
+                        self.pmi_shown
+                            .get(&b.id)
+                            .is_some_and(|p| !p.views.is_empty())
+                    })
                     .map(|b| b.id);
                 if let Some(id) = id {
                     self.set_saved_view(Some((id, i)));
@@ -182,7 +186,7 @@ impl NurbixApp {
                 self.pmi_pick = self
                     .bodies
                     .iter()
-                    .find(|b| self.pmi.contains_key(&b.id))
+                    .find(|b| self.pmi_shown.contains_key(&b.id))
                     .map(|b| (b.id, i));
                 self.upload_pending = true;
             }

@@ -9,6 +9,7 @@
 //! with their indicators and form tolerances (ISO 5459), and holes and bosses get a position
 //! tolerance whose locating dimensions are theoretically exact, boxed (ISO 1101).
 
+use super::gdt::{Characteristic, Frame, Material};
 use super::placed::{self, Held, Placed};
 use super::{
     arrange, fmt_num, scale_label, CutPlane, DimStyle, Kind, Line, Removal, Sheet, Symbol,
@@ -209,35 +210,18 @@ const HATCH: f64 = 2.5;
 /// Text height on the sheet (mm).
 pub(super) const TEXT: f64 = 3.5;
 /// Arrowhead length (its width is a third of it).
-const ARROW: f64 = 3.0;
+pub(super) const ARROW: f64 = 3.0;
 /// The first dimension line this far from its view, the next ones this much farther each.
 const DIM_FIRST: f64 = 9.0;
 const DIM_STEP: f64 = 7.0;
 /// Height of a feature control frame and side of a datum letter box.
-const FRAME: f64 = 7.0;
+pub(super) const FRAME: f64 = 7.0;
 /// Leader shoulders above a view: the first this far above it, the next rows this much higher.
 const ROW_FIRST: f64 = 13.0;
 const ROW_STEP: f64 = 15.0;
 /// At most this many dimensions in a stack and callouts on a view (largest first).
 const MAX_DIMS: usize = 8;
 const MAX_CALLOUTS: usize = 12;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Sym {
-    Flatness,
-    Perpendicularity,
-    Position,
-}
-
-/// A feature control frame: the characteristic, the tolerance (a diameter when `dia`) and the
-/// datums in order of precedence.
-#[derive(Clone, Debug, PartialEq)]
-struct Fcf {
-    sym: Sym,
-    tol: f64,
-    dia: bool,
-    datums: Vec<char>,
-}
 
 #[derive(Clone)]
 struct Datum {
@@ -246,7 +230,7 @@ struct Datum {
     point: Vec3,
     rim: Vec<Vec3>,
     /// Its own tolerance: flatness for the first, perpendicularity to the earlier ones after.
-    fcf: Fcf,
+    fcf: Frame,
 }
 
 /// A planar step to dimension in a view: its coordinate along the measured sheet axis, and
@@ -277,12 +261,6 @@ fn full(sweep: f64) -> bool {
 /// Width of `text` at height `h` (sans-serif, on the generous side).
 pub(super) fn text_width(text: &str, h: f64) -> f64 {
     text.chars().count() as f64 * 0.62 * h
-}
-
-/// Up to three decimals, trailing zeros dropped (tolerances).
-fn fmt_tol(v: f64) -> String {
-    let s = format!("{v:.3}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// The datums A, B and C among the axis-aligned planes: the largest, then the largest square
@@ -320,18 +298,23 @@ fn pick_datums(features: &[Feature], tol: &Tolerances) -> Vec<Datum> {
         }
         if out.iter().all(|d| d.normal.dot(normal).abs() < 1e-6) {
             let fcf = if out.is_empty() {
-                Fcf {
-                    sym: Sym::Flatness,
-                    tol: tol.flatness,
-                    dia: false,
+                Frame {
+                    what: Characteristic::Flatness,
+                    zone: tol.flatness,
+                    round: false,
+                    material: Material::Any,
                     datums: Vec::new(),
                 }
             } else {
-                Fcf {
-                    sym: Sym::Perpendicularity,
-                    tol: tol.perpendicularity,
-                    dia: false,
-                    datums: out.iter().map(|d| d.letter).collect(),
+                Frame {
+                    what: Characteristic::Perpendicularity,
+                    zone: tol.perpendicularity,
+                    round: false,
+                    material: Material::Any,
+                    datums: out
+                        .iter()
+                        .map(|d| (d.letter.to_string(), Material::Any))
+                        .collect(),
                 }
             };
             out.push(Datum {
@@ -368,7 +351,7 @@ pub(super) struct Ctx<'a> {
     /// Per view: the planar steps dimensioned on it.
     steps: Vec<Vec<Step>>,
     /// Per feature: its position tolerance.
-    position: Vec<Option<Fcf>>,
+    position: Vec<Option<Frame>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -512,11 +495,15 @@ impl<'a> Ctx<'a> {
                         let mut prec: Vec<char> =
                             datums.iter().filter(square).map(|d| d.letter).collect();
                         prec.extend(datums.iter().filter(|d| !square(d)).map(|d| d.letter));
-                        position[fi] = Some(Fcf {
-                            sym: Sym::Position,
-                            tol: ann.tolerances.position,
-                            dia: true,
-                            datums: prec,
+                        position[fi] = Some(Frame {
+                            what: Characteristic::Position,
+                            zone: ann.tolerances.position,
+                            round: true,
+                            material: Material::Any,
+                            datums: prec
+                                .iter()
+                                .map(|d: &char| (d.to_string(), Material::Any))
+                                .collect(),
                         });
                     }
                 }
@@ -681,7 +668,7 @@ fn text(sh: &mut Sheet, at: [f64; 2], s: &str, centred: bool, angle: f64) {
     });
 }
 
-fn rect(sh: &mut Sheet, a: [f64; 2], b: [f64; 2]) {
+pub(super) fn rect(sh: &mut Sheet, a: [f64; 2], b: [f64; 2]) {
     let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
     for i in 0..4 {
         line(sh, c[i], c[(i + 1) % 4], Kind::Thin);
@@ -937,65 +924,6 @@ pub(super) fn end_item(sh: &mut Sheet) {
     }
 }
 
-/// The characteristic's symbol centred at `c` (drawn, not a glyph, so every viewer shows it).
-fn symbol(sh: &mut Sheet, c: [f64; 2], sym: Sym) {
-    let [x, y] = c;
-    match sym {
-        Sym::Flatness => {
-            let p = [
-                [x - 2.6, y - 1.1],
-                [x + 1.4, y - 1.1],
-                [x + 2.6, y + 1.1],
-                [x - 1.4, y + 1.1],
-            ];
-            for i in 0..4 {
-                line(sh, p[i], p[(i + 1) % 4], Kind::Thin);
-            }
-        }
-        Sym::Perpendicularity => {
-            line(sh, [x - 2.5, y - 1.8], [x + 2.5, y - 1.8], Kind::Thin);
-            line(sh, [x, y - 1.8], [x, y + 2.3], Kind::Thin);
-        }
-        Sym::Position => {
-            circle(sh, c, 1.5);
-            line(sh, [x - 2.6, y], [x + 2.6, y], Kind::Thin);
-            line(sh, [x, y - 2.6], [x, y + 2.6], Kind::Thin);
-        }
-    }
-}
-
-fn fcf_tol(f: &Fcf) -> String {
-    format!("{}{}", if f.dia { "Ø" } else { "" }, fmt_tol(f.tol))
-}
-
-fn fcf_width(f: &Fcf) -> f64 {
-    FRAME + text_width(&fcf_tol(f), TEXT) + 3.0 + FRAME * f.datums.len() as f64
-}
-
-/// A feature control frame with its lower left corner at `at`.
-fn fcf(sh: &mut Sheet, at: [f64; 2], f: &Fcf) {
-    let tol = fcf_tol(f);
-    let wt = text_width(&tol, TEXT) + 3.0;
-    let total = fcf_width(f);
-    rect(sh, at, [at[0] + total, at[1] + FRAME]);
-    let mut x = at[0] + FRAME;
-    line(sh, [x, at[1]], [x, at[1] + FRAME], Kind::Thin);
-    symbol(sh, [at[0] + 0.5 * FRAME, at[1] + 0.5 * FRAME], f.sym);
-    text(sh, [x + 0.5 * wt, at[1] + 2.2], &tol, true, 0.0);
-    x += wt;
-    for d in &f.datums {
-        line(sh, [x, at[1]], [x, at[1] + FRAME], Kind::Thin);
-        text(
-            sh,
-            [x + 0.5 * FRAME, at[1] + 2.2],
-            &d.to_string(),
-            true,
-            0.0,
-        );
-        x += FRAME;
-    }
-}
-
 /// A datum feature indicator on a line at `at`: the filled triangle, the leader along `dir`
 /// (unit, away from the material) and the letter box; returns the box.
 fn datum_flag(sh: &mut Sheet, at: [f64; 2], dir: [f64; 2], letter: char) -> [f64; 4] {
@@ -1031,7 +959,7 @@ fn datum_marks(
     d: &Datum,
 ) -> [f64; 4] {
     let b = datum_flag(sh, at, dir, d.letter);
-    let fw = fcf_width(&d.fcf);
+    let fw = d.fcf.width();
     let half = 0.5 * FRAME;
     let t = [
         at[0] + along[0] * (FRAME + 4.0),
@@ -1046,7 +974,7 @@ fn datum_marks(
     } else {
         [if dir[0] < 0.0 { q[0] - fw } else { q[0] }, q[1] - half]
     };
-    fcf(sh, lower_left, &d.fcf);
+    d.fcf.draw(sh, lower_left);
     [
         lower_left[0].min(b[0]),
         lower_left[1].min(b[1]),
@@ -1161,7 +1089,7 @@ struct Callout {
     tip: [f64; 2],
     knee: [f64; 2],
     text: String,
-    fcf: Option<Fcf>,
+    fcf: Option<Frame>,
     width: f64,
     /// The feature's size, to keep the largest when there are too many.
     size: f64,
@@ -1588,7 +1516,7 @@ fn break_line(sh: &mut Sheet, x: f64, y0: f64, y1: f64) {
 
 /// The surface texture symbol of ISO 1302 with its tip at `tip` (sheet mm), standing above
 /// it, its Ra written over the long leg.
-fn roughness_symbol(sh: &mut Sheet, tip: [f64; 2], ra: f64, removal: Removal) {
+pub(super) fn roughness_symbol(sh: &mut Sheet, tip: [f64; 2], ra: f64, removal: Removal) {
     let hgt = 5.0;
     let (k60, s60) = (60f64.to_radians().cos(), 60f64.to_radians().sin());
     let short = [tip[0] - hgt / s60 * k60, tip[1] + hgt];
@@ -2012,7 +1940,7 @@ fn annotate_principal(
             let basic = base.is_some_and(|d| {
                 ctx.position[fi]
                     .as_ref()
-                    .is_some_and(|f| f.datums.contains(&d.letter))
+                    .is_some_and(|f| f.datums.iter().any(|e| e.0.starts_with(d.letter)))
             });
             entries.push((c.dot(along), start, basic, size));
         }
@@ -2225,7 +2153,7 @@ fn annotate_principal(
             key.clone()
         };
         let fcf = ctx.position[members[0]].clone();
-        let width = text_width(&text, TEXT).max(fcf.as_ref().map_or(0.0, fcf_width)) + 1.0;
+        let width = text_width(&text, TEXT).max(fcf.as_ref().map_or(0.0, Frame::width)) + 1.0;
         calls.push(Callout {
             tip,
             knee,
@@ -2281,7 +2209,7 @@ fn annotate_principal(
         );
         text(sh, [c.knee[0] + 2.0, y + 1.2], &c.text, false, 0.0);
         if let Some(f) = &c.fcf {
-            fcf(sh, [c.knee[0] + 2.0, y - 1.0 - FRAME], f);
+            f.draw(sh, [c.knee[0] + 2.0, y - 1.0 - FRAME]);
         }
         end_item(sh);
     }

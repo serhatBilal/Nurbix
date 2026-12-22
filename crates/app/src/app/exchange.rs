@@ -275,6 +275,7 @@ impl NurbixApp {
                     color: nb.color.unwrap_or(PALETTE[(id as usize) % PALETTE.len()]),
                     density: 1.0,
                     mates: Vec::new(),
+                    callouts: Vec::new(),
                     visible: true,
                     rev,
                     tail: Default::default(),

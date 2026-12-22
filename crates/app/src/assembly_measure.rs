@@ -34,6 +34,7 @@ fn body(id: u64, geom: Geometry, xf: Xform) -> Body {
         rev: 0,
         tail: Default::default(),
         used: false,
+        callouts: Vec::new(),
         member: None,
     }
 }

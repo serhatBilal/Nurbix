@@ -232,6 +232,7 @@ pub fn body(id: u64, geom: crate::model::Geometry) -> Body {
         rev: 0,
         tail: Default::default(),
         used: false,
+        callouts: Vec::new(),
         member: None,
     }
 }

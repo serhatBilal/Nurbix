@@ -1,5 +1,6 @@
-//! B-Rep → STEP AP214 (`AUTOMOTIVE_DESIGN`) writer; with graphical PMI, AP242.
+//! B-Rep → STEP AP214 (`AUTOMOTIVE_DESIGN`) writer; with PMI, AP242.
 
+use crate::given::Given;
 use crate::part21::{Entity, Param, Record};
 use crate::reader::{records, references, Anchor, Annotation, PmiSource, SavedView};
 use crate::{Product, Tree};
@@ -9,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
-struct W {
+pub(crate) struct W {
     out: String,
     next: u64,
     points: HashMap<[u64; 3], u64>,
@@ -35,17 +36,17 @@ pub struct SemanticOut<'a> {
 
 /// The entities written for a part, which anchors of semantic PMI stand for.
 #[derive(Default)]
-struct PartIds {
+pub(crate) struct PartIds {
     /// Its faces by index (empty when the faces written are not those of the part given).
-    faces: Vec<u64>,
+    pub(crate) faces: Vec<u64>,
     edges: HashMap<(usize, usize, usize), u64>,
     solid: u64,
-    shape: u64,
+    pub(crate) shape: u64,
     definition: u64,
-    representation: u64,
-    context: u64,
+    pub(crate) representation: u64,
+    pub(crate) context: u64,
     /// Its draughting model of all its callouts, when it has callouts.
-    model: Option<u64>,
+    pub(crate) model: Option<u64>,
 }
 
 fn key(v: Vec3) -> [u64; 3] {
@@ -53,7 +54,7 @@ fn key(v: Vec3) -> [u64; 3] {
 }
 
 /// STEP real: always contains a decimal point.
-fn r(x: f64) -> String {
+pub(crate) fn r(x: f64) -> String {
     if x == 0.0 {
         return "0.".into();
     }
@@ -64,7 +65,7 @@ fn r(x: f64) -> String {
     }
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     crate::part21::encode_string(s)
 }
 
@@ -82,7 +83,7 @@ impl W {
         }
     }
 
-    fn emit(&mut self, body: impl AsRef<str>) -> u64 {
+    pub(crate) fn emit(&mut self, body: impl AsRef<str>) -> u64 {
         let id = self.next;
         self.next += 1;
         let _ = writeln!(self.out, "#{id}={};", body.as_ref());
@@ -972,39 +973,43 @@ pub fn write_step(parts: &[Part], name: &str) -> String {
     write(parts, None, None, name)
 }
 
-/// Serialise parts with their graphical PMI as an AP242 file: the callouts (each naming its
-/// part, in the parts' coordinates) as tessellated annotations, and the saved views (their
-/// callouts indexing `annotations`) as cameras in draughting models; each part gets its own
-/// representation context, which tells whose callouts are whose. Semantic PMI is not written.
-pub fn write_step_pmi(
-    parts: &[Part],
-    annotations: &[Annotation],
-    views: &[SavedView],
-    semantic: &[SemanticOut],
-    name: &str,
-) -> String {
-    write(parts, None, Some((annotations, views, semantic)), name)
+/// The PMI written with parts.
+#[derive(Clone, Copy, Default)]
+pub struct PmiOut<'a, 'b> {
+    /// The callouts (each naming its part, in the parts' coordinates), as tessellated
+    /// annotations.
+    pub annotations: &'a [Annotation],
+    /// The saved views (their callouts index `annotations`), as cameras in draughting models.
+    pub views: &'a [SavedView],
+    /// Semantic PMI of the files the parts were read from.
+    pub semantic: &'a [SemanticOut<'b>],
+    /// PMI given in the program.
+    pub given: &'a [Given],
+}
+
+impl PmiOut<'_, '_> {
+    pub fn is_empty(&self) -> bool {
+        self.annotations.is_empty()
+            && self.views.is_empty()
+            && self.semantic.is_empty()
+            && self.given.is_empty()
+    }
+}
+
+/// Serialise parts with their PMI as an AP242 file; each part gets its own representation
+/// context, which tells whose callouts are whose.
+pub fn write_step_pmi(parts: &[Part], pmi: &PmiOut, name: &str) -> String {
+    write(parts, None, Some(*pmi), name)
 }
 
 /// Serialise parts as the assembly `tree`: each part once, in the coordinates of its product,
 /// the products placed in one another; with their PMI, if any, as [`write_step_pmi`] does.
 /// (Callouts name their part's product: one with callouts should be the only part of its.)
-pub fn write_step_tree(
-    parts: &[Part],
-    tree: &Tree,
-    annotations: &[Annotation],
-    views: &[SavedView],
-    semantic: &[SemanticOut],
-    name: &str,
-) -> String {
-    let none = annotations.is_empty() && views.is_empty() && semantic.is_empty();
-    let pmi = (!none).then_some((annotations, views, semantic));
-    write(parts, Some(tree), pmi, name)
+pub fn write_step_tree(parts: &[Part], tree: &Tree, pmi: &PmiOut, name: &str) -> String {
+    write(parts, Some(tree), (!pmi.is_empty()).then_some(*pmi), name)
 }
 
-type Pmi<'a, 'b> = (&'a [Annotation], &'a [SavedView], &'a [SemanticOut<'b>]);
-
-fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<Pmi>, name: &str) -> String {
+fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<PmiOut>, name: &str) -> String {
     let mut w = W::new();
     let app = w.emit(if pmi.is_some() {
         "APPLICATION_CONTEXT('managed model based 3d engineering')"
@@ -1127,8 +1132,8 @@ fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<Pmi>, name: &str) -> S
             part_ids.shape = pds;
             part_ids.definition = def;
             part_ids.representation = rep;
-            if let Some((annotations, views, _)) = pmi {
-                part_ids.model = w.pmi(i, ctx, rep, annotations, views, &mut callout_ids);
+            if let Some(p) = pmi {
+                part_ids.model = w.pmi(i, ctx, rep, p.annotations, p.views, &mut callout_ids);
             }
             ids[i] = part_ids;
         }
@@ -1158,10 +1163,11 @@ fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<Pmi>, name: &str) -> S
             ));
         }
     }
-    if let Some((_, _, semantic)) = pmi {
-        for out in semantic {
+    if let Some(p) = pmi {
+        for out in p.semantic {
             w.semantic(out, &ids, &callout_ids);
         }
+        w.given(p.given, &ids, [len, ang], &callout_ids);
     }
 
     let schema = if pmi.is_some() {

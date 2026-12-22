@@ -33,6 +33,7 @@ pub enum Icon {
     MeshRepair,
     Mold,
     Measure,
+    Tolerance,
     Section,
     Interference,
     Zebra,
@@ -457,6 +458,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 let (x, y) = (0.10 + 0.52 * t, 0.62 - 0.52 * t);
                 thin_line(&[(x, y), (x + 0.09, y + 0.09)]);
             }
+        }
+        Icon::Tolerance => {
+            closed(&[(0.10, 0.34), (0.90, 0.34), (0.90, 0.66), (0.10, 0.66)]);
+            line(&[(0.40, 0.34), (0.40, 0.66)]);
+            circle(0.25, 0.50, 0.07);
+            thin_line(&[(0.16, 0.50), (0.34, 0.50)]);
+            thin_line(&[(0.25, 0.41), (0.25, 0.59)]);
+            thin_line(&[(0.50, 0.50), (0.80, 0.50)]);
         }
         Icon::Section => {
             cube(0.5, 0.44, 1.0);
@@ -1090,7 +1099,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 132] = [
+pub const ALL: [Icon; 133] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1118,6 +1127,7 @@ pub const ALL: [Icon; 132] = [
     Icon::MeshRepair,
     Icon::Mold,
     Icon::Measure,
+    Icon::Tolerance,
     Icon::Section,
     Icon::Interference,
     Icon::Zebra,

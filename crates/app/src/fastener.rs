@@ -495,6 +495,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            callouts: Vec::new(),
             member: None,
         };
         let up = Vec3::new(0.0, 0.0, 1.0);

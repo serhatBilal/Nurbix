@@ -585,7 +585,7 @@ END-ISO-10303-21;
 
 #[test]
 fn graphical_pmi_and_saved_views_survive_a_step_round_trip() {
-    use crate::write_step_pmi;
+    use crate::{write_step_pmi, PmiOut};
     // two boxes, the second with a red callout of a line and a triangle, a plain one, and a
     // view of the plain one; the first box has no PMI
     let a = nurbix_brep::primitives::box_part(1.0, 1.0, 1.0);
@@ -623,7 +623,15 @@ fn graphical_pmi_and_saved_views_survive_a_step_round_trip() {
         parallel: true,
         callouts: vec![1],
     }];
-    let text = write_step_pmi(&[a, b], &callouts, &views, &[], "pmi");
+    let text = write_step_pmi(
+        &[a, b],
+        &PmiOut {
+            annotations: &callouts,
+            views: &views,
+            ..PmiOut::default()
+        },
+        "pmi",
+    );
     assert!(text.contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF"));
     let back = read_step(&text).unwrap();
     assert_eq!(back.parts.len(), 2);
@@ -654,7 +662,7 @@ fn graphical_pmi_and_saved_views_survive_a_step_round_trip() {
 
 #[test]
 fn semantic_pmi_survives_a_step_round_trip_on_the_faces_it_names() {
-    use crate::{write_step_pmi, SemanticOut};
+    use crate::{write_step_pmi, PmiOut, SemanticOut};
     use nurbix_brep::{Surface, Xform};
     // a cube written as a B-Rep, then given the semantic PMI of the test above on its own
     // faces, shape, representation, context and unit: datums, a toleranced distance, a
@@ -778,9 +786,12 @@ fn semantic_pmi_survives_a_step_round_trip_on_the_faces_it_names() {
     };
     let again = write_step_pmi(
         &model.parts,
-        &model.annotations,
-        &model.views,
-        &[out],
+        &PmiOut {
+            annotations: &model.annotations,
+            views: &model.views,
+            semantic: &[out],
+            given: &[],
+        },
         "again",
     );
     let back = read_step(&again).unwrap();
@@ -815,7 +826,15 @@ fn semantic_pmi_survives_a_step_round_trip_on_the_faces_it_names() {
         parts: vec![None],
         callouts: HashMap::new(),
     };
-    let bare = read_step(&write_step_pmi(&model.parts, &[], &[], &[none], "bare")).unwrap();
+    let bare = read_step(&write_step_pmi(
+        &model.parts,
+        &PmiOut {
+            semantic: &[none],
+            ..PmiOut::default()
+        },
+        "bare",
+    ))
+    .unwrap();
     assert!(bare.semantic.iter().all(|s| s.faces.is_empty()));
 }
 
@@ -1308,7 +1327,7 @@ fn pmi_given_on_an_assembly_is_bound_to_the_occurrences_it_names() {
 
 #[test]
 fn an_assembly_is_written_as_a_tree_and_read_back() {
-    use crate::{write_step_tree, Product, Tree, Use};
+    use crate::{write_step_tree, PmiOut, Product, Tree, Use};
     let mut bolt = box_part(2.0, 2.0, 10.0);
     bolt.name = "Shank".into();
     let mut plate = box_part(40.0, 40.0, 3.0);
@@ -1359,7 +1378,7 @@ fn an_assembly_is_written_as_a_tree_and_read_back() {
         roots: vec![0],
     };
     let parts = [bolt, plate, head];
-    let text = write_step_tree(&parts, &tree, &[], &[], &[], "m");
+    let text = write_step_tree(&parts, &tree, &PmiOut::default(), "m");
     assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 3, "each once");
     let model = read_step(&text).unwrap();
     assert!(model.warnings.is_empty(), "{:?}", model.warnings);
@@ -1485,4 +1504,165 @@ fn chains_of_curves_and_wireframes_are_read() {
     assert_eq!(part.wires.len(), 2);
     assert!((part.wires[1].start - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-12);
     assert!((part.wires[1].end - Vec3::new(10.0, 5.0, 0.0)).length() < 1e-12);
+}
+
+/// PMI given in the program is read back as it was given: the same words, on the same faces,
+/// shown by its callout.
+#[test]
+fn pmi_given_in_the_program_reads_back_as_it_was_given() {
+    use crate::given::{Given, GivenKind as K, Value};
+    use crate::{write_step_pmi, PmiOut};
+    let plate = nurbix_brep::primitives::box_part(30.0, 20.0, 10.0);
+    let pin = nurbix_brep::primitives::cylinder_part(4.0, 25.0);
+    let round: Vec<usize> = (0..pin.faces.len())
+        .filter(|i| matches!(pin.faces[*i].surface, nurbix_brep::Surface::Cylinder { .. }))
+        .collect();
+    let flat = (0..pin.faces.len()).find(|i| !round.contains(i)).unwrap();
+    let callouts: Vec<_> = [0, 1]
+        .map(|part| crate::reader::Annotation {
+            part,
+            name: format!("callout {part}"),
+            lines: vec![vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 9.0)]],
+            fills: Vec::new(),
+            color: None,
+        })
+        .into();
+    let item = |part, kind, features: Vec<Vec<usize>>| Given {
+        part,
+        name: "x".into(),
+        kind,
+        features,
+        to: Vec::new(),
+        callout: Some(part),
+    };
+    let tolerance = |entity, zone, datums: &[(&str, Option<&'static str>)]| K::Tolerance {
+        entity,
+        zone,
+        form: None,
+        material: None,
+        datums: datums.iter().map(|(d, m)| (d.to_string(), *m)).collect(),
+    };
+    let value = |nominal| Value {
+        nominal,
+        ..Value::default()
+    };
+    const M: &str = "MAXIMUM_MATERIAL_REQUIREMENT";
+    let given = [
+        // (the frames before the datums they name)
+        item(
+            0,
+            tolerance("PERPENDICULARITY_TOLERANCE", 0.05, &[("A", None)]),
+            vec![vec![2]],
+        ),
+        item(0, tolerance("FLATNESS_TOLERANCE", 0.02, &[]), vec![vec![0]]),
+        item(
+            0,
+            tolerance("CIRCULAR_RUNOUT_TOLERANCE", 0.1, &[("A-B", None)]),
+            vec![vec![3]],
+        ),
+        item(0, K::Datum("A".into()), vec![vec![0]]),
+        item(0, K::Datum("B".into()), vec![vec![2]]),
+        Given {
+            to: vec![1],
+            ..item(
+                0,
+                K::Distance {
+                    value: Value {
+                        limits: Some([0.1, -0.05]),
+                        ..value(10.0)
+                    },
+                    angle: false,
+                },
+                vec![vec![0]],
+            )
+        },
+        Given {
+            to: vec![2],
+            ..item(
+                0,
+                K::Distance {
+                    value: Value {
+                        note: Some("theoretical"),
+                        ..value(90.0)
+                    },
+                    angle: true,
+                },
+                vec![vec![0]],
+            )
+        },
+        item(0, K::Note("Deburr çapak".into()), Vec::new()),
+        item(
+            0,
+            tolerance("SURFACE_PROFILE_TOLERANCE", 0.3, &[]),
+            vec![vec![3], vec![4]],
+        ),
+        // a datum of the other part, and a face that is not there
+        item(
+            0,
+            tolerance("PARALLELISM_TOLERANCE", 0.05, &[("C", None)]),
+            vec![vec![1]],
+        ),
+        item(
+            0,
+            tolerance("FLATNESS_TOLERANCE", 0.05, &[]),
+            vec![vec![77]],
+        ),
+        item(
+            1,
+            K::Size(
+                "diameter",
+                Value {
+                    fit: Some("g6".into()),
+                    ..value(8.0)
+                },
+            ),
+            vec![round.clone()],
+        ),
+        item(1, K::Datum("C".into()), vec![vec![flat]]),
+        item(1, K::Datum("D".into()), vec![round.clone()]),
+        item(
+            1,
+            K::Tolerance {
+                entity: "POSITION_TOLERANCE",
+                zone: 0.2,
+                form: Some("cylindrical or circular"),
+                material: Some(M),
+                datums: vec![("C".into(), None), ("D".into(), Some(M))],
+            },
+            vec![round.clone()],
+        ),
+    ];
+    let text = write_step_pmi(
+        &[plate, pin],
+        &PmiOut {
+            annotations: &callouts,
+            given: &given,
+            ..PmiOut::default()
+        },
+        "given",
+    );
+    let back = read_step(&text).unwrap();
+    assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+    let said: Vec<(usize, &str, &[usize])> = back
+        .semantic
+        .iter()
+        .map(|s| (s.part, s.text.as_str(), s.faces.as_slice()))
+        .collect();
+    let want: Vec<(usize, &str, &[usize])> = vec![
+        (0, "Datum A", &[0]),
+        (0, "Datum B", &[2]),
+        (1, "Datum C", std::slice::from_ref(&flat)),
+        (1, "Datum D", &round),
+        (0, "10 +0.1/-0.05", &[0, 1]),
+        (0, "[90°]", &[0, 2]),
+        (1, "Ø8 g6", &round),
+        (0, "Perpendicularity 0.05 | A", &[2]),
+        (0, "Flatness 0.02", &[0]),
+        (0, "Circular runout 0.1 | A-B", &[3]),
+        (0, "Profile of a surface 0.3", &[3, 4]),
+        (1, "Position Ø0.2 (M) | C | D(M)", &round),
+        (0, "Deburr çapak", &[]),
+    ];
+    assert_eq!(said, want);
+    assert!(back.semantic.iter().all(|s| s.callouts == [s.part]));
 }

@@ -9,6 +9,7 @@ mod assembly;
 mod assembly_measure;
 mod autosave;
 mod bench;
+mod callout;
 mod camera;
 mod cli;
 mod console;
@@ -32,6 +33,7 @@ mod mcp;
 mod mcp_more;
 mod mcp_parts;
 mod mcp_sheets;
+mod mcp_tolerances;
 mod mcp_wires;
 mod model;
 #[cfg(test)]

@@ -2659,6 +2659,8 @@ pub struct Body {
     pub density: f64,
     /// Standing mates: the body follows the faces and axes it was mated to.
     pub mates: Vec<Mate>,
+    /// PMI given to its faces.
+    pub callouts: Vec<crate::callout::Callout>,
     pub visible: bool,
     /// Bumped whenever `geom` changes so cached meshes are rebuilt.
     pub rev: u64,
@@ -4165,6 +4167,10 @@ pub struct PartPmi {
     pub source: Option<(Arc<nurbix_step::reader::PmiSource>, usize)>,
     /// Where each of `callouts` was among the file's annotations.
     pub callout_origin: Vec<usize>,
+    /// The body has changed since it was read: the items read name no faces.
+    pub stale: bool,
+    /// The items given in the program, for a STEP file.
+    pub given: Vec<nurbix_step::given::Given>,
 }
 
 /// PMI by body.
@@ -4187,7 +4193,7 @@ pub fn assemble_scene(
     cache: &BuiltCache,
     selected: &[u64],
     selected_edges: Option<(u64, &[usize])>,
-    selected_face: Option<(u64, usize)>,
+    selected_faces: Option<(u64, &[usize])>,
     analysis: Analysis,
     curv: &CurvCache,
     pmi: &Pmi,
@@ -4233,7 +4239,7 @@ pub fn assemble_scene(
             && !built.flat
             && m.normals.len() == m.vertices.len()
             && !m.vertices.is_empty()
-            && selected_face.is_none_or(|(id, _)| id != b.id)
+            && selected_faces.is_none_or(|(id, _)| id != b.id)
             && selected_edges.is_none_or(|(id, _)| id != b.id)
             && picked.is_none()
             && !shaded;
@@ -4291,12 +4297,12 @@ pub fn assemble_scene(
                     }
                     _ => color,
                 };
-                if let Some((fid, fi)) = selected_face {
+                if let Some((fid, faces)) = selected_faces {
                     if fid == b.id
-                        && built
-                            .face_ranges
-                            .get(fi)
-                            .is_some_and(|r| r.contains(&(k as u32)))
+                        && faces.iter().any(|f| {
+                            let r = built.face_ranges.get(*f);
+                            r.is_some_and(|r| r.contains(&(k as u32)))
+                        })
                     {
                         vc = [0.16, 0.52, 1.0];
                     }
@@ -4362,13 +4368,12 @@ pub fn assemble_scene(
                 }
             }
             for t in &a.fills {
-                let n = (t[1] - t[0]).cross(t[2] - t[0]);
-                let n = wx.dir(n / n.length().max(1e-300));
                 let base = s.pmi_tris.len() as u32;
                 for p in t {
                     s.pmi_tris.push(Vertex {
                         pos: f3(wx.point(*p)),
-                        normal: f3(n),
+                        // (unlit, like the lines)
+                        normal: [0.0; 3],
                         color: c,
                     });
                 }
@@ -4987,6 +4992,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            callouts: Vec::new(),
             member: None,
         }
     }

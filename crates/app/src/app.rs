@@ -61,6 +61,7 @@ mod sketching;
 mod solids;
 mod surfaces;
 mod sweeps;
+mod tolerances;
 mod tools;
 mod tree;
 mod viewcube;
@@ -340,6 +341,10 @@ pub struct NurbixApp {
     show_grid: bool,
     /// PMI of imported bodies, and whether its callouts are drawn.
     pmi: crate::model::Pmi,
+    /// It with what was given to the bodies in the program, as it is shown.
+    pmi_shown: crate::model::Pmi,
+    pmi_made: std::collections::HashMap<u64, tolerances::ShownPmi>,
+    tol_tool: Option<tolerances::TolTool>,
     show_pmi: bool,
     /// Bodies placed many times or small on screen drawn coarse, those out of view not drawn.
     lod: bool,
@@ -655,6 +660,9 @@ impl NurbixApp {
             show_edges: true,
             show_grid: true,
             pmi: Default::default(),
+            pmi_shown: Default::default(),
+            pmi_made: Default::default(),
+            tol_tool: None,
             show_pmi: true,
             // NURBIX_LOD=0 draws every placement in full
             lod: std::env::var("NURBIX_LOD").map_or(true, |v| v.trim() != "0"),
@@ -862,6 +870,7 @@ impl NurbixApp {
             color: own,
             density: 1.0,
             mates: Vec::new(),
+            callouts: Vec::new(),
             visible: true,
             rev,
             tail: Default::default(),
@@ -1109,6 +1118,7 @@ impl NurbixApp {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.mover.on = false;
             self.net_tool = None;
+            self.close_tolerances();
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::D)) {
             self.when_built(Self::duplicate_selected);
@@ -1131,6 +1141,9 @@ impl NurbixApp {
             if let Some(sheet) = self.settings.drawing.sheets.get_mut(at) {
                 self.dirty |= dims::remove_picked(sheet, &mut self.drawing_preview);
             }
+        } else if del && self.tol_tool.is_some() {
+            // the callout being set, never the body it is on
+            self.remove_callout();
         } else if del {
             self.delete_selected();
         }
@@ -1335,6 +1348,7 @@ impl eframe::App for NurbixApp {
         self.sweep_ui(ctx);
         self.mirror_ui(ctx);
         self.mate_ui(ctx);
+        self.tolerances_ui(ctx);
         if self.about_open {
             let mut open = true;
             egui::Window::new(tr("About Nurbix"))
