@@ -62,6 +62,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 | Extrude with draft | sloped side walls | closed loops |
 | Revolve | a solid turned about an axis | a profile on one side of the axis |
 | Loft | a taper or twist | closed loops |
+| Flat face | a section for **Create ▸ Loft through sections…** | closed loops |
 | Shell (open box) | an open container | closed loops |
 | Pipe | a tube along a path | one open line or arc chain |
 | Sweep | a profile moved along a path | an open path and a closed profile at its start |

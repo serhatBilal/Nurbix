@@ -1,6 +1,6 @@
 //! NURBS curves (The NURBS Book, Chapters 3–5).
 
-use crate::basis::{basis_funs, ders_basis_funs, find_span};
+use crate::basis::{basis_funs, ders_basis_funs, find_span, small_basis, SMALL};
 use crate::math::{binomial, Vec3, Vec4};
 use crate::Error;
 
@@ -90,12 +90,17 @@ impl NurbsCurve {
     pub fn point_at(&self, u: f64) -> Vec3 {
         let p = self.degree;
         let span = find_span(self.n(), p, u, &self.knots);
-        let nb = basis_funs(span, u, p, &self.knots);
-        let mut cw = Vec4::ZERO;
-        for (j, &nj) in nb.iter().enumerate() {
-            cw += self.ctrl[span - p + j] * nj;
+        let sum = |nb: &[f64]| {
+            let mut cw = Vec4::ZERO;
+            for (j, &nj) in nb.iter().enumerate() {
+                cw += self.ctrl[span - p + j] * nj;
+            }
+            cw.project()
+        };
+        if p <= SMALL {
+            return sum(&small_basis(span, u, p, &self.knots)[..=p]);
         }
-        cw.project()
+        sum(&basis_funs(span, u, p, &self.knots))
     }
 
     /// A3.2 / A4.2 — point and derivatives up to order `d`; `result[k]` is C^(k)(u).

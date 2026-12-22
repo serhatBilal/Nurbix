@@ -331,6 +331,10 @@ impl NurbixApp {
             self.finish_rib(session, thickness);
             return;
         }
+        // a flat face cuts and joins nothing
+        if op == SketchOp::Flat {
+            session.join = Join::New;
+        }
         let (regions, open) = crate::sketch::profiles(&session.data.sk);
         let sweep = matches!(op, SketchOp::Sweep { .. });
         let edge_sweep = sweep && !session.data.edge_path.is_empty();
@@ -564,6 +568,7 @@ impl NurbixApp {
             SketchOp::Rib { .. } => "made a rib",
             SketchOp::Weldment { .. } => "made a weldment",
             SketchOp::Roof { .. } => "roofed",
+            SketchOp::Flat => "made a flat face",
         };
         self.status = if matches!(op, SketchOp::Pipe { .. } | SketchOp::Sweep { .. }) {
             tf!("Sketch {} along its path", tr(verb))

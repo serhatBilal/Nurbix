@@ -1,6 +1,7 @@
 //! Surfaces from curves (The NURBS Book, §10.3–10.5): skinning through sections, Gordon
 //! surfaces through a network of curves, and Coons patches from four boundary curves.
 
+use crate::basis::{ders_basis_funs, find_span};
 use crate::curve::NurbsCurve;
 use crate::fit::{averaged_knots, collocation, interpolate_curve_at, solve};
 use crate::math::{Vec3, Vec4};
@@ -72,6 +73,93 @@ pub fn skin(curves: &[NurbsCurve], q: usize) -> Result<NurbsSurface, Error> {
     }
     let params: Vec<f64> = d.iter().map(|x| x / total).collect();
     skin_with(&cs, &params, q.clamp(1, cs.len() - 1))
+}
+
+/// Surface through the section curves at the rising parameters `params` (first 0, last 1), of
+/// degree `q` or less across them, that leaves the first section along `start` and arrives at
+/// the last along `end` where given: the length of these times as fast as each point runs
+/// straight to its place on the next section (so the outside of a bend keeps its distance
+/// from the inside). The weights stand still there, so the direction is exact on rational
+/// sections too.
+/// Curves skinned at the same parameters share their knots across: two whose ends meet on
+/// every section meet all along.
+pub fn skin_through(
+    curves: &[NurbsCurve],
+    params: &[f64],
+    q: usize,
+    start: Option<Vec3>,
+    end: Option<Vec3>,
+) -> Result<NurbsSurface, Error> {
+    let k = curves.len();
+    if k < 2 || params.len() != k {
+        return Err(Error::Invalid("skinning needs two sections or more"));
+    }
+    let cs = compatible(curves).ok_or(Error::Invalid("sections cannot be made compatible"))?;
+    let rows = k + usize::from(start.is_some()) + usize::from(end.is_some());
+    let q = q.clamp(1, rows - 1);
+    let mut at = params.to_vec();
+    if start.is_some() {
+        at.insert(0, 0.0);
+    }
+    if end.is_some() {
+        at.push(1.0);
+    }
+    let knots_v = averaged_knots(&at, q);
+    let n = cs[0].control_points().len();
+    // the way `d` from section `i` on, for every point, between it and section `j`
+    let along = |d: Vec3, i: usize, j: usize| -> Vec<Vec3> {
+        let step = (params[j] - params[i]).abs().max(1e-300);
+        let ends = cs[i].control_points().iter().zip(cs[j].control_points());
+        ends.map(|(p, q)| d * ((q.project() - p.project()).length() / step * p.w))
+            .collect()
+    };
+    let mut a = vec![0.0; rows * rows];
+    let (mut xyz, mut w) = (Vec::new(), Vec::new());
+    let mut row = 0;
+    let mut put = |u: f64, d: usize| {
+        let span = find_span(rows - 1, q, u, &knots_v);
+        let ders = ders_basis_funs(span, u, q, d, &knots_v);
+        for (j, v) in ders[d].iter().enumerate() {
+            a[row * rows + span - q + j] = *v;
+        }
+        row += 1;
+    };
+    for (i, c) in cs.iter().enumerate() {
+        // the derivatives next to their ends keep the matrix banded
+        if let (true, Some(d)) = (i + 1 == k, end) {
+            put(1.0, 1);
+            xyz.extend(along(d, i, i - 1));
+            w.extend(std::iter::repeat_n(Vec3::ZERO, n));
+        }
+        put(params[i], 0);
+        xyz.extend(c.control_points().iter().map(|h| h.xyz()));
+        w.extend(c.control_points().iter().map(|h| Vec3::new(h.w, 0.0, 0.0)));
+        if let (0, Some(d)) = (i, start) {
+            put(0.0, 1);
+            xyz.extend(along(d, 0, 1));
+            w.extend(std::iter::repeat_n(Vec3::ZERO, n));
+        }
+    }
+    solve(a.clone(), rows, &mut xyz, n)?;
+    solve(a, rows, &mut w, n)?;
+    let mut ctrl = vec![Vec4::ZERO; n * rows];
+    for j in 0..rows {
+        for i in 0..n {
+            let (p, wt) = (xyz[j * n + i], w[j * n + i].x);
+            if wt <= 0.0 {
+                return Err(Error::Invalid(
+                    "skinning rational sections gave a negative weight",
+                ));
+            }
+            ctrl[i * rows + j] = Vec4::new(p.x, p.y, p.z, wt);
+        }
+    }
+    NurbsSurface::from_homogeneous(
+        (cs[0].degree(), q),
+        (cs[0].knots().to_vec(), knots_v),
+        (n, rows),
+        ctrl,
+    )
 }
 
 /// Parameters on `c` and `d` of their closest points, and the distance there.

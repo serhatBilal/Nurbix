@@ -26,6 +26,7 @@ pub mod profile;
 pub mod recognize;
 pub mod repair;
 pub mod round_shell;
+pub mod sections;
 pub mod sheet;
 pub mod shell;
 pub mod sketch2d;

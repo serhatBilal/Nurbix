@@ -27,6 +27,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Minkowski => "a body swept over a convex one: rounded by a ball, grown by a box",
         Cmd::RepairMesh => "the selected mesh checked and healed: points welded, degenerate and repeated triangles dropped, turned one way and outward, holes filled",
         Cmd::SmoothMesh => "the selected mesh smoothed (Taubin: bumps out, its size kept; open edges stay)",
+        Cmd::Loft => "a solid through flat faces one after another (sketches made flat faces, faces of bodies), of any shapes; it follows them",
         Cmd::Knit => "surface bodies sewn where their edges meet: a solid when they close a volume",
         Cmd::OpenGcode => "Read a program back (any CAM system's): preview, report, time, stock",
         Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
@@ -248,6 +249,7 @@ impl NurbixApp {
             ui.menu_button(tr("Create"), |ui| {
                 ui.menu_button(sub("Sketch on plane"), |ui| self.sketch_planes_menu(ui));
                 self.items(ui, &[Cmd::Reference]);
+                self.item(ui, Cmd::Loft, Some(Icon::Loft));
                 ui.separator();
                 for (c, i) in [
                     (Cmd::AddBox, Icon::Box),

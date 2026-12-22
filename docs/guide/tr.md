@@ -62,6 +62,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 | Draft açılı ekstrüzyon | eğimli yan duvarlar | kapalı döngüler |
 | Döndür | bir eksen çevresinde dönen katı | eksenin bir yanında profil |
 | Loft (konik/burgulu) | daralma ya da burulma | kapalı döngüler |
+| Düz yüz | **Oluştur ▸ Kesitlerden loft…** için bir kesit | kapalı döngüler |
 | Kabuk (açık kutu) | açık bir kap | kapalı döngüler |
 | Boru | yol boyunca bir boru | tek açık çizgi ya da yay zinciri |
 | Süpürme | yol boyunca ilerleyen profil | açık bir yol ve başında kapalı bir profil |

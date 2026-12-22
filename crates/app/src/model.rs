@@ -1186,6 +1186,7 @@ pub fn history(g: &Geometry) -> Vec<String> {
                 ),
                 SketchOp::Rib { thickness } => format!("Sketch rib {thickness:.2}"),
                 SketchOp::Roof { angle } => format!("Sketch roof {angle:.1}°"),
+                SketchOp::Flat => "Sketch as a flat face".to_string(),
             }]
         }
         other => vec![other.label().to_string()],

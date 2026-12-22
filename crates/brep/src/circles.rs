@@ -176,7 +176,7 @@ pub fn exact_planes(part: &Part) -> Option<Part> {
         let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
         let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
         let o = s.point_at(um, vm);
-        let d = s.derivs_at(um, vm, 1);
+        let d = s.partials(um, vm, 1);
         let normal = d[1][0].cross(d[0][1]);
         let len = normal.length();
         if len < 1e-300 {

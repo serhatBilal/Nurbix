@@ -110,6 +110,99 @@ pub fn ders_basis_funs(span: usize, u: f64, p: usize, nd: usize, knots: &[f64]) 
     ders
 }
 
+/// The highest degree [`small_ders`] and [`small_basis`] take.
+pub const SMALL: usize = 9;
+
+/// [`basis_funs`] without a memory allocation, for degrees up to [`SMALL`].
+pub(crate) fn small_basis(span: usize, u: f64, p: usize, knots: &[f64]) -> [f64; SMALL + 1] {
+    let mut n = [0.0; SMALL + 1];
+    let mut left = [0.0; SMALL + 1];
+    let mut right = [0.0; SMALL + 1];
+    n[0] = 1.0;
+    for j in 1..=p {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let temp = n[r] / (right[r + 1] + left[j - r]);
+            n[r] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        n[j] = saved;
+    }
+    n
+}
+
+/// [`ders_basis_funs`] without a memory allocation, for degrees up to [`SMALL`] and
+/// derivatives up to the second (`nd`, no more than the degree): the same sums in the same
+/// order, so the same numbers.
+pub(crate) fn small_ders(
+    span: usize,
+    u: f64,
+    p: usize,
+    nd: usize,
+    knots: &[f64],
+) -> [[f64; SMALL + 1]; 3] {
+    let mut ndu = [[0.0; SMALL + 1]; SMALL + 1];
+    let mut left = [0.0; SMALL + 1];
+    let mut right = [0.0; SMALL + 1];
+    ndu[0][0] = 1.0;
+    for j in 1..=p {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        let mut saved = 0.0;
+        for r in 0..j {
+            ndu[j][r] = right[r + 1] + left[j - r];
+            let temp = ndu[r][j - 1] / ndu[j][r];
+            ndu[r][j] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        ndu[j][j] = saved;
+    }
+    let mut ders = [[0.0; SMALL + 1]; 3];
+    for j in 0..=p {
+        ders[0][j] = ndu[j][p];
+    }
+    // the triangle of A2.3 written out for the first and the second derivative
+    if nd >= 1 {
+        for r in 0..=p {
+            let before = if r >= 1 { 1.0 / ndu[p][r - 1] } else { 0.0 };
+            let after = if r < p { -1.0 / ndu[p][r] } else { 0.0 };
+            let mut d = 0.0;
+            if r >= 1 {
+                d = before * ndu[r - 1][p - 1];
+            }
+            if r < p {
+                d += after * ndu[r][p - 1];
+            }
+            ders[1][r] = d;
+            if nd < 2 {
+                continue;
+            }
+            let row = p - 1;
+            let mut d = 0.0;
+            if r >= 2 {
+                d = before / ndu[row][r - 2] * ndu[r - 2][p - 2];
+            }
+            if r >= 1 && r < p {
+                d += (after - before) / ndu[row][r - 1] * ndu[r - 1][p - 2];
+            }
+            if r + 2 <= p {
+                d += -after / ndu[row][r] * ndu[r][p - 2];
+            }
+            ders[2][r] = d;
+        }
+    }
+    let mut fac = p as f64;
+    for (k, row) in ders.iter_mut().enumerate().skip(1).take(nd) {
+        for x in &mut row[..=p] {
+            *x *= fac;
+        }
+        fac *= (p - k) as f64;
+    }
+    ders
+}
+
 /// A2.4 — a single basis function `N[i, p](u)`.
 pub fn one_basis_fun(p: usize, knots: &[f64], i: usize, u: f64) -> f64 {
     let m = knots.len() - 1;

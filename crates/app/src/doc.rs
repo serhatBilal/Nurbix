@@ -297,6 +297,13 @@ enum MakeDto {
         core: bool,
     },
     Flat,
+    Loft {
+        faces: Vec<(usize, FaceDto)>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ruled: bool,
+        #[serde(default)]
+        square: [Option<f64>; 2],
+    },
 }
 
 fn continuity_from(order: usize) -> nurbix_brep::continuity::Continuity {
@@ -347,6 +354,11 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
         M::Blend { edges, ends } => MakeDto::Blend {
             edges: edges.map(|(k, e)| (k, edge_to(&e))),
             ends: ends.map(|(c, t)| (c.order(), t)),
+        },
+        M::Loft { faces, how } => MakeDto::Loft {
+            faces: faces.iter().map(|(k, f)| (*k, face_to(f))).collect(),
+            ruled: how.ruled,
+            square: how.square,
         },
         M::Knit { tol, piece } => MakeDto::Knit {
             tol: *tol,
@@ -428,6 +440,14 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
         MakeDto::Blend { edges, ends } => M::Blend {
             edges: edges.map(|(k, e)| (k, edge_from(e))),
             ends: ends.map(|(c, t)| (continuity_from(c), t)),
+        },
+        MakeDto::Loft {
+            faces,
+            ruled,
+            square,
+        } => M::Loft {
+            faces: faces.into_iter().map(|(k, f)| (k, face_from(f))).collect(),
+            how: nurbix_brep::sections::LoftHow { ruled, square },
         },
         MakeDto::Knit { tol, piece } => M::Knit { tol, piece },
         MakeDto::Mold {
@@ -559,6 +579,9 @@ enum GeomDto {
         /// Present for drafted extrusions: angle in degrees.
         #[serde(default)]
         draft: Option<f64>,
+        /// The loops left as flat faces.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flat: bool,
         /// Present for roofs: the slope in degrees.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         roof: Option<f64>,
@@ -1353,6 +1376,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 | SketchOp::Weldment { .. }
                 | SketchOp::Helix { .. }
                 | SketchOp::Roof { .. }
+                | SketchOp::Flat
                 | SketchOp::Sweep { .. } => 0.0,
             },
             revolve: match op {
@@ -1405,6 +1429,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 SketchOp::Weldment { section } => Some(*section),
                 _ => None,
             },
+            flat: *op == SketchOp::Flat,
             roof: match op {
                 SketchOp::Roof { angle } => Some(*angle),
                 _ => None,
@@ -1648,6 +1673,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             pipe,
             weldment,
             draft,
+            flat,
             roof,
             rib,
             sweep,
@@ -1710,6 +1736,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                     _ if rib.is_some() => SketchOp::Rib {
                         thickness: rib.unwrap_or(1.0),
                     },
+                    _ if flat => SketchOp::Flat,
                     _ if roof.is_some() => SketchOp::Roof {
                         angle: roof.unwrap_or(45.0),
                     },

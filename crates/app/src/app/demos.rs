@@ -919,6 +919,9 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d)) if d == "loft-sections" || d == "loft-sections-ui" => {
+                app.demo_loft_sections(d == "loft-sections-ui")
+            }
             (_, Some(d)) if d == "on-plane" || d == "on-plane-ui" => {
                 app.demo_on_plane(d == "on-plane-ui")
             }
@@ -2106,6 +2109,69 @@ impl NurbixApp {
         self.selected = Some(body);
         self.camera.set_view(-55.0, 30.0);
         self.fit_view();
+    }
+
+    /// A round pipe end, a square flange face and what goes between them, and a bend through
+    /// three sections. `open`: the first with its window open on it.
+    fn demo_loft_sections(&mut self, open: bool) {
+        let at = |o: [f64; 3], n: [f64; 3]| SketchPlane::Custom {
+            origin: o,
+            normal: n,
+            x: [0.0, 1.0, 0.0],
+        };
+        let flat = |app: &mut Self, plane, round: Option<f64>, size: f64| {
+            let mut d = SketchData::new(plane);
+            for s in [size, size * 0.8] {
+                match round {
+                    Some(k) => {
+                        let c = d.sk.add_point(0.0, 0.0);
+                        d.sk.add_circle(c, s * k);
+                    }
+                    None => {
+                        let p = [[-s, -s], [s, -s], [s, s], [-s, s]]
+                            .map(|p| d.sk.add_point(p[0], p[1]));
+                        for i in 0..4 {
+                            d.sk.add_line(p[i], p[(i + 1) % 4]);
+                        }
+                    }
+                }
+            }
+            let (data, op) = (Arc::new(d), SketchOp::Flat);
+            app.add(Geometry::Sketch { data, op }, [0.0; 3])
+        };
+        let up = [0.0, 0.0, 1.0];
+        for (sections, square) in [
+            (
+                vec![
+                    (at([0.0; 3], up), None, 20.0),
+                    (at([0.0, 0.0, 45.0], up), Some(1.0), 11.0),
+                ],
+                [None, Some(1.0)],
+            ),
+            (
+                vec![
+                    (at([70.0, 0.0, 0.0], up), Some(1.0), 16.0),
+                    (at([90.0, 0.0, 45.0], [0.7, 0.0, 0.7]), None, 9.0),
+                    (at([135.0, 0.0, 60.0], [1.0, 0.0, 0.0]), Some(1.0), 12.0),
+                ],
+                [Some(1.0), Some(1.0)],
+            ),
+        ] {
+            for (plane, round, size) in sections {
+                flat(self, plane, round, size);
+            }
+            refresh_cache(&self.bodies, &mut self.cache);
+            self.selected_face = None;
+            self.open_loft();
+            if let Some(mut d) = self.loft_dialog.take() {
+                d.set_square(square);
+                self.apply_loft(d);
+            }
+            refresh_cache(&self.bodies, &mut self.cache);
+        }
+        self.camera.set_view(-60.0, 24.0);
+        self.fit_view();
+        self.loft_wanted = self.selected.filter(|_| open);
     }
 
     /// A block, a plane a parameter's distance over its top and a body sketched on the plane,

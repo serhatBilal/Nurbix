@@ -336,6 +336,25 @@ impl NurbixApp {
                                 }
                             }
                         }
+                        M::Loft { how, .. } => {
+                            ui.label(tr("Side faces"));
+                            ui.vertical(|ui| geom_changed |= super::loft::how_rows(ui, how, false));
+                            ui.end_row();
+                            for (w, name) in how
+                                .square
+                                .iter_mut()
+                                .zip(["Weight at the first", "Weight at the last"])
+                            {
+                                if let (Some(w), false) = (w, how.ruled) {
+                                    dv(ui, name, w, 0.05, &mut geom_changed);
+                                }
+                            }
+                            ui.label("");
+                            if ui.button(tr("Sections…")).clicked() {
+                                self.loft_wanted = Some(id);
+                            }
+                            ui.end_row();
+                        }
                         M::Mirror(_) | M::Net { .. } | M::Knit { .. } | M::Flat => {}
                     }
                 }
@@ -422,6 +441,7 @@ impl NurbixApp {
                             dv(ui, "Depth", depth, 1e-3, &mut geom_changed);
                             dv(ui, "Draft (°)", angle, -60.0, &mut geom_changed);
                         }
+                        SketchOp::Flat => {}
                         SketchOp::Roof { angle } => {
                             dv(ui, "Slope (°)", angle, 1.0, &mut geom_changed);
                             *angle = angle.min(89.0);
@@ -836,6 +856,7 @@ impl NurbixApp {
                                 val(ui, depth, "Depth", &|d| d.speed(0.1).prefix(tr("depth ")));
                                 val(ui, angle, "Draft (°)", &|d| d.speed(0.2).suffix("°"));
                             }
+                            SketchOp::Flat => {}
                             SketchOp::Roof { angle } => {
                                 val(ui, angle, "Slope (°)", &|d| {
                                     d.speed(0.5).range(1.0..=89.0).suffix("°")

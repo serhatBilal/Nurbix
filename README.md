@@ -68,7 +68,7 @@ The [tutorials](docs/tutorials/en.md) take you from an empty window to a finishe
 
 ## Features
 - **Sketching:** constrained 2D sketches on any plane or planar face — lines, rectangles, circles, arcs, polygons, slots, splines, ellipses, text from TrueType/OpenType fonts, trim; 23 constraint types and editable dimensions.
-- **Solids:** extrude (with draft), revolve, loft (taper, twist), sweep along a path, pipe, helix (coils, springs, threads), shell; sketches on faces cut pockets or add bosses; exact boxes, cylinders, spheres, cones and tori.
+- **Solids:** extrude (with draft), revolve, loft (taper, twist, or through sections of any shapes), sweep along a path, pipe, helix (coils, springs, threads), shell; sketches on faces cut pockets or add bosses; exact boxes, cylinders, spheres, cones and tori.
 - **Modifying:** exact boolean union, subtract and intersect; fillets and chamfers (also variable-radius and along tangent chains), corner blends, holes, patterns, mirrors; failed features show why.
 - **Assemblies:** parts held by mates, exploded views, interference checks.
 - **Drawings:** projected views, sections and details with exact hidden lines, automatic dimensions and GD&T; SVG, DXF and PDF out.

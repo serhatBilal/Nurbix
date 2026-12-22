@@ -543,7 +543,7 @@ impl Surface {
             }
             Surface::Nurbs(n) => {
                 let (u, v) = n.wrap(u, v);
-                let d = n.derivs_at(u, v, 2);
+                let d = n.partials(u, v, 2);
                 [d[0][0], d[1][0], d[0][1], d[2][0], d[1][1], d[0][2]]
             }
             Surface::Revolution {
@@ -968,7 +968,7 @@ fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: 
     let (lo_u, hi_u, lo_v, hi_v) = (u0 - mu, u1 + mu, v0 - mv, v1 + mv);
     let (mut u, mut v) = start;
     for _ in 0..40 {
-        let d = s.derivs_at(u, v, 1);
+        let d = s.partials(u, v, 1);
         let (su, sv, r) = (d[1][0], d[0][1], d[0][0] - p);
         let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let det = a * c - b * b;
@@ -1074,8 +1074,13 @@ fn nurbs_surface_inverse_in(
     let far = |uv: (f64, f64)| (s.point_at(uv.0, uv.1) - p).length();
     let f0 = far(found);
     // (a surface straight between its control points one way, a polyline swept, kinks at
-    // every knot: there Newton stops at the first kink, however near the seed)
-    let kinked = s.degrees().0 == 1 || s.degrees().1 == 1;
+    // every knot: there Newton stops at the first kink, however near the seed; ruled in one
+    // span it has none)
+    let kinks = [
+        s.degrees().0 == 1 && spans(s.knots_u()) > 1,
+        s.degrees().1 == 1 && spans(s.knots_v()) > 1,
+    ];
+    let kinked = kinks[0] || kinks[1];
     if f0 <= d0 && !(kinked && f0 > patch.near + dist) {
         return found;
     }
@@ -1101,10 +1106,10 @@ fn nurbs_surface_inverse_in(
         for _ in 0..16 {
             let (u, v) = best.1;
             let mut tries = Vec::new();
-            if s.degrees().0 == 1 {
+            if kinks[0] {
                 tries.extend(middles(s.knots_u(), u).into_iter().map(|m| (m, v)));
             }
-            if s.degrees().1 == 1 {
+            if kinks[1] {
                 tries.extend(middles(s.knots_v(), v).into_iter().map(|m| (u, m)));
             }
             let mut better = false;

@@ -55,6 +55,7 @@ pub(super) enum Cmd {
     FeaturePattern,
     StandardPart,
     Knit,
+    Loft,
     Mirror,
     MirrorX,
     MirrorY,
@@ -310,6 +311,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::MeshToSolid,
         "Modify > Mesh to solid",
         "ağ stl katı dönüştür düzlem silindir tanı",
+    ),
+    (
+        Cmd::Loft,
+        "Create > Loft through sections…",
+        "loft kesit geçiş kare daire yüzey katı",
     ),
     (
         Cmd::Knit,
@@ -661,6 +667,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::Split
             | Cmd::Unify
             | Cmd::Knit
+            | Cmd::Loft
             | Cmd::Mold
             | Cmd::Thread
             | Cmd::Boss
@@ -890,6 +897,7 @@ impl NurbixApp {
             Cmd::Unify => self.unify_selected(),
             Cmd::MeshToSolid => self.mesh_to_solid(),
             Cmd::Knit => self.open_knit(),
+            Cmd::Loft => self.open_loft(),
             Cmd::Roughing => {
                 self.cam.open = true;
                 if self.cam.op == super::cam::CamOp::Finish {

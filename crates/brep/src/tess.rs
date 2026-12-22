@@ -2991,7 +2991,7 @@ mod tests {
                     0.45 * (i as f64 + 0.5) / k as f64,
                     (j as f64 + 0.5) / k as f64,
                 );
-                let d = surf.derivs_at(u, v, 1);
+                let d = surf.partials(u, v, 1);
                 want += 0.45 * d[1][0].cross(d[0][1]).length() / (k * k) as f64;
             }
         }

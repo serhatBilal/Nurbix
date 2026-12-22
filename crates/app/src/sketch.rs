@@ -149,6 +149,8 @@ pub enum SketchOp {
     Roof {
         angle: f64,
     },
+    /// The closed loops as flat faces: a sketch as it is drawn, for a loft to go through.
+    Flat,
     /// A rib: the sketch's open chain, drawn from wall to wall of the body it stands on, fills
     /// the gap between them up to the body, `thickness` thick about the sketch plane (built
     /// with the body, see [`rib_part`]).
@@ -1081,6 +1083,19 @@ pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
                 .collect();
             (!faces.is_empty()).then(|| Part {
                 name: "sketch sweep".into(),
+                faces,
+                ..Default::default()
+            })
+        }
+        SketchOp::Flat => {
+            let (profs, _) = profiles(&data.sk);
+            let plane = data.plane.frame();
+            let faces: Vec<_> = profs
+                .iter()
+                .filter_map(|p| nurbix_brep::sections::flat_face(p, &plane).ok())
+                .collect();
+            (!faces.is_empty()).then(|| Part {
+                name: "sketch".into(),
                 faces,
                 ..Default::default()
             })

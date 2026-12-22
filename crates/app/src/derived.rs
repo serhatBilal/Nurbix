@@ -14,6 +14,7 @@ use crate::sketch::SketchData;
 use nurbix_brep::continuity::{
     blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
 };
+use nurbix_brep::sections::{loft_sections, LoftHow, Section};
 use nurbix_brep::{Edge, EdgeRef, Part, Xform};
 use nurbix_nurbs::construct::{coons, gordon, skin};
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3, Vec4};
@@ -163,6 +164,11 @@ pub enum Make {
     },
     /// The flat pattern of a sheet metal body, clear of it along -Y.
     Flat,
+    /// A solid through flat faces of the sources, in this order.
+    Loft {
+        faces: Vec<(usize, FaceRef)>,
+        how: LoftHow,
+    },
 }
 
 fn v3(a: [f64; 3]) -> Vec3 {
@@ -185,6 +191,7 @@ impl Make {
             Make::Mold { core: true, .. } => "Mold core",
             Make::Mold { .. } => "Mold cavity",
             Make::Flat => "Flat pattern",
+            Make::Loft { .. } => "Loft",
         }
     }
 
@@ -223,6 +230,17 @@ impl Make {
                 let m = nurbix_brep::mold::mold(&part, v3(*pull), at, *margin)
                     .map_err(|e| e.to_string())?;
                 Ok(if *core { m.core } else { m.cavity })
+            }
+            Make::Loft { faces, how } => {
+                let parts: Vec<Part> = from.iter().map(Source::part).collect::<Result<_, _>>()?;
+                let section = |(k, face): &(usize, FaceRef)| {
+                    let part = parts.get(*k).ok_or("a section's body is missing")?;
+                    let i = face.resolve(part).ok_or("a section is no longer found")?;
+                    Section::of_face(part, i).map_err(|e| e.to_string())
+                };
+                let sections: Vec<Section> =
+                    faces.iter().map(section).collect::<Result<_, String>>()?;
+                loft_sections(&sections, how).map_err(|e| e.to_string())
             }
             Make::Flat => {
                 let of = &first()?.of;
@@ -1215,5 +1233,80 @@ mod tests {
         let off = with(block(2.0, 2.0, 2.0));
         assert!(evaluated(&op(off.clone())).is_none());
         assert!(crate::model::explain_failure(&off).starts_with("rib failed"));
+    }
+
+    /// A loft through a face of a block and two sketches follows all three: the block made
+    /// thicker, a square sketch become a circle; and it is saved with what it goes through.
+    #[test]
+    fn a_loft_follows_its_sections() {
+        let flat = |z: f64, half: f64, round: bool| {
+            let mut d = SketchData::new(SketchPlane::Custom {
+                origin: [20.0, 20.0, z],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            });
+            if round {
+                let c = d.sk.add_point(0.0, 0.0);
+                d.sk.add_circle(c, half);
+            } else {
+                let h = half;
+                let p = [[-h, -h], [h, -h], [h, h], [-h, h]].map(|p| d.sk.add_point(p[0], p[1]));
+                for i in 0..4 {
+                    d.sk.add_line(p[i], p[(i + 1) % 4]);
+                }
+            }
+            Geometry::Sketch {
+                data: Arc::new(d),
+                op: SketchOp::Flat,
+            }
+        };
+        let mut bodies = vec![
+            body(1, block(40.0, 40.0, 10.0)),
+            body(2, flat(30.0, 10.0, false)),
+            body(3, flat(50.0, 20.0, false)),
+        ];
+        let from: Vec<Source> = bodies
+            .iter()
+            .map(|b| Source::new(b, Xform::IDENTITY))
+            .collect();
+        let top = |s: &Source| {
+            let part = s.part().unwrap();
+            let up = |i: &usize| {
+                let m = nurbix_brep::naming::face_middle(&part.faces[*i]);
+                m.z > 9.9
+            };
+            let i = (0..part.faces.len()).find(up).unwrap();
+            crate::model::FaceRef::of(&part, i).unwrap()
+        };
+        let faces = from.iter().map(top).enumerate().collect();
+        let how = LoftHow {
+            ruled: true,
+            square: [None; 2],
+        };
+        let make = Make::Loft { faces, how };
+        bodies.push(body(4, Geometry::Linked { from, make }));
+        let frustum = |h: f64, a: f64, b: f64| h / 3.0 * (a * a + a * b + b * b);
+        near(
+            volume(&bodies[3]),
+            frustum(20.0, 40.0, 20.0) + frustum(20.0, 20.0, 40.0),
+        );
+        (bodies[0].geom, bodies[0].rev) = (block(40.0, 40.0, 15.0), 50);
+        assert!(update(&mut bodies, 100));
+        near(
+            volume(&bodies[3]),
+            frustum(15.0, 40.0, 20.0) + frustum(20.0, 20.0, 40.0),
+        );
+        (bodies[1].geom, bodies[1].rev) = (flat(30.0, 10.0, true), 51);
+        (bodies[2].geom, bodies[2].rev) = (flat(50.0, 10.0, true), 52);
+        assert!(update(&mut bodies, 200));
+        let round = volume(&bodies[3]);
+        let rod = std::f64::consts::PI * 100.0 * 20.0;
+        assert!(round > rod + 15.0 * 314.0 && round < rod + 15.0 * 1600.0);
+        let back = crate::doc::through_a_file(&bodies[3].geom);
+        near(volume(&body(5, back)), round);
+        // two sections that reach through one another say so
+        (bodies[2].geom, bodies[2].rev) = (flat(12.0, 10.0, true), 53);
+        assert!(update(&mut bodies, 300));
+        assert!(crate::model::explain_failure(&bodies[3].geom).contains("reaches through"));
     }
 }

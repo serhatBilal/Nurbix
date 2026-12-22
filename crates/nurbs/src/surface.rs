@@ -1,6 +1,6 @@
 //! NURBS surfaces (The NURBS Book, Chapters 3–4).
 
-use crate::basis::{basis_funs, ders_basis_funs, find_span};
+use crate::basis::{basis_funs, ders_basis_funs, find_span, small_basis, small_ders, SMALL};
 use crate::math::{binomial, Vec3, Vec4};
 use crate::Error;
 
@@ -111,8 +111,19 @@ impl NurbsSurface {
         let (p, q) = (self.degree_u, self.degree_v);
         let uspan = find_span(self.nu - 1, p, u, &self.knots_u);
         let vspan = find_span(self.nv - 1, q, v, &self.knots_v);
+        if p <= SMALL && q <= SMALL {
+            let nu_b = small_basis(uspan, u, p, &self.knots_u);
+            let nv_b = small_basis(vspan, v, q, &self.knots_v);
+            return self.blend(uspan, vspan, &nu_b[..=p], &nv_b[..=q]).project();
+        }
         let nu_b = basis_funs(uspan, u, p, &self.knots_u);
         let nv_b = basis_funs(vspan, v, q, &self.knots_v);
+        self.blend(uspan, vspan, &nu_b, &nv_b).project()
+    }
+
+    /// The control points round the spans, weighed by the two directions' functions.
+    fn blend(&self, uspan: usize, vspan: usize, nu_b: &[f64], nv_b: &[f64]) -> Vec4 {
+        let (p, q) = (self.degree_u, self.degree_v);
         let mut sw = Vec4::ZERO;
         for (l, &nvl) in nv_b.iter().enumerate() {
             let mut temp = Vec4::ZERO;
@@ -121,7 +132,55 @@ impl NurbsSurface {
             }
             sw += temp * nvl;
         }
-        sw.project()
+        sw
+    }
+
+    /// [`Self::derivs_at`] for `d` 1 or 2, without a memory allocation: what searches on a
+    /// surface ask for again and again.
+    pub fn partials(&self, u: f64, v: f64, d: usize) -> [[Vec3; 3]; 3] {
+        let (p, q) = (self.degree_u, self.degree_v);
+        let d = d.min(2);
+        let mut skl = [[Vec3::ZERO; 3]; 3];
+        if p > SMALL || q > SMALL {
+            let all = self.derivs_at(u, v, d);
+            for (to, from) in skl.iter_mut().zip(&all) {
+                to[..=d].copy_from_slice(from);
+            }
+            return skl;
+        }
+        let (du, dv) = (d.min(p), d.min(q));
+        let uspan = find_span(self.nu - 1, p, u, &self.knots_u);
+        let vspan = find_span(self.nv - 1, q, v, &self.knots_v);
+        let nu_d = small_ders(uspan, u, p, du, &self.knots_u);
+        let nv_d = small_ders(vspan, v, q, dv, &self.knots_v);
+        let mut aw = [[Vec4::ZERO; 3]; 3];
+        for k in 0..=du {
+            let mut temp = [Vec4::ZERO; SMALL + 1];
+            for (r, w) in nu_d[k][..=p].iter().enumerate() {
+                let row = (uspan - p + r) * self.nv + vspan - q;
+                for (t, c) in temp.iter_mut().zip(&self.ctrl[row..=row + q]) {
+                    *t += *c * *w;
+                }
+            }
+            for l in 0..=(d - k).min(dv) {
+                for (t, w) in temp[..=q].iter().zip(&nv_d[l]) {
+                    aw[k][l] += *t * *w;
+                }
+            }
+        }
+        let w = |k: usize, l: usize| aw[k][l].w;
+        let w00 = w(0, 0);
+        let s00 = aw[0][0].xyz() / w00;
+        skl[0][0] = s00;
+        skl[0][1] = (aw[0][1].xyz() - s00 * w(0, 1)) / w00;
+        skl[1][0] = (aw[1][0].xyz() - s00 * w(1, 0)) / w00;
+        if d == 2 {
+            let (su, sv) = (skl[1][0], skl[0][1]);
+            skl[0][2] = (aw[0][2].xyz() - sv * (2.0 * w(0, 1)) - s00 * w(0, 2)) / w00;
+            skl[2][0] = (aw[2][0].xyz() - su * (2.0 * w(1, 0)) - s00 * w(2, 0)) / w00;
+            skl[1][1] = (aw[1][1].xyz() - su * w(0, 1) - sv * w(1, 0) - s00 * w(1, 1)) / w00;
+        }
+        skl
     }
 
     /// A3.6 / A4.4 — point and partial derivatives up to total order `d`.
@@ -173,7 +232,7 @@ impl NurbsSurface {
 
     /// Unit surface normal `Su × Sv` at `(u, v)`; `None` at degenerate points (poles).
     pub fn normal_at(&self, u: f64, v: f64) -> Option<Vec3> {
-        let d = self.derivs_at(u, v, 1);
+        let d = self.partials(u, v, 1);
         let n = d[1][0].cross(d[0][1]);
         let len = n.length();
         (len > 1e-14).then(|| n / len)

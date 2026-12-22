@@ -330,3 +330,43 @@ fn surface_refinement_keeps_the_surface() {
     );
     assert!(refine_u(&s, &[0.7, 0.2]).is_err(), "unsorted");
 }
+
+/// The derivatives without an allocation are those of the general way: every degree up to
+/// four and past the small ones, rational, at knots, at the ends and past them.
+#[test]
+fn partials_are_the_derivatives() {
+    for (p, q) in [(1, 1), (1, 3), (2, 1), (2, 3), (3, 4), (4, 2), (10, 2)] {
+        let (nu, nv) = (p + 3, q + 2);
+        let knots = |deg: usize, inner: &[f64]| -> Vec<f64> {
+            let ends = |x: f64| std::iter::repeat_n(x, deg + 1);
+            ends(0.0)
+                .chain(inner.iter().copied())
+                .chain(ends(1.0))
+                .collect()
+        };
+        let pts: Vec<Vec3> = (0..nu * nv)
+            .map(|k| {
+                let (i, j) = ((k / nv) as f64, (k % nv) as f64);
+                Vec3::new(i + 0.1 * j, j - 0.2 * i, (i * 0.9 + j).sin())
+            })
+            .collect();
+        let w: Vec<f64> = (0..nu * nv)
+            .map(|k| 1.0 + 0.3 * ((k * 7) % 5) as f64)
+            .collect();
+        let (ku, kv) = (knots(p, &[0.3, 0.6]), knots(q, &[0.5]));
+        let s = NurbsSurface::new(p, q, ku, kv, nu, nv, &pts, &w).unwrap();
+        for u in [-0.05, 0.0, 0.1, 0.3, 0.45, 0.6, 1.0, 1.02] {
+            for v in [-0.05, 0.0, 0.2, 0.5, 0.8, 1.0, 1.02] {
+                let (a, b) = (s.derivs_at(u, v, 2), s.partials(u, v, 2));
+                assert!((s.point_at(u, v) - a[0][0]).length() < 1e-12);
+                let one = s.partials(u, v, 1);
+                for (k, l) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2)] {
+                    let far = (a[k][l] - b[k][l]).length();
+                    let near = 1e-11 * (1.0 + a[k][l].length());
+                    assert!(far < near, "{p} {q} at {u} {v}: {k} {l} off by {far}");
+                    assert!(k + l > 1 || one[k][l] == b[k][l]);
+                }
+            }
+        }
+    }
+}

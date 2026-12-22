@@ -74,6 +74,7 @@ pub enum Icon {
     Parameters,
     Unify,
     Knit,
+    Loft,
     StandardPart,
     PanelLeft,
     PanelRight,
@@ -775,6 +776,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 thin_line(&[(0.44, y), (0.56, y)]);
             }
         }
+        Icon::Loft => {
+            // a small section over a large one, the sides between them
+            closed(&[(0.36, 0.22), (0.50, 0.14), (0.64, 0.22), (0.50, 0.30)]);
+            closed(&[(0.10, 0.70), (0.50, 0.50), (0.90, 0.70), (0.50, 0.90)]);
+            line(&[(0.36, 0.22), (0.10, 0.70)]);
+            line(&[(0.64, 0.22), (0.90, 0.70)]);
+            thin_line(&[(0.50, 0.30), (0.50, 0.90)]);
+        }
         Icon::PanelLeft | Icon::PanelRight => {
             closed(&[(0.12, 0.20), (0.88, 0.20), (0.88, 0.80), (0.12, 0.80)]);
             let (x0, x1) = if icon == Icon::PanelLeft {
@@ -1022,7 +1031,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 128] = [
+pub const ALL: [Icon; 129] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1091,6 +1100,7 @@ pub const ALL: [Icon; 128] = [
     Icon::Parameters,
     Icon::Unify,
     Icon::Knit,
+    Icon::Loft,
     Icon::StandardPart,
     Icon::PanelLeft,
     Icon::PanelRight,

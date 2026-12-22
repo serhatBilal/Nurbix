@@ -27,6 +27,7 @@ mod help;
 mod holes;
 mod inspector;
 mod knit;
+mod loft;
 mod mates;
 mod menus;
 mod minkowski;
@@ -445,6 +446,9 @@ pub struct NurbixApp {
     standard_part: Option<fasteners::StandardPartDialog>,
     /// Modify ▸ Knit surfaces…, while open.
     knit_dialog: Option<knit::KnitDialog>,
+    loft_dialog: Option<loft::LoftDialog>,
+    /// The loft whose sections are to be changed (asked for in Properties).
+    loft_wanted: Option<u64>,
     mirror_dialog: Option<mirror::MirrorDialog>,
     /// A face a demo keeps picked.
     demo_face: Option<(u64, usize)>,
@@ -702,6 +706,8 @@ impl NurbixApp {
             feature_pattern: None,
             standard_part: None,
             knit_dialog: None,
+            loft_dialog: None,
+            loft_wanted: None,
             mirror_dialog: None,
             demo_face: None,
             face_hit: None,
@@ -1265,6 +1271,7 @@ impl eframe::App for NurbixApp {
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.knit_ui(ctx);
+        self.loft_ui(ctx);
         self.mirror_ui(ctx);
         self.mate_ui(ctx);
         if self.about_open {

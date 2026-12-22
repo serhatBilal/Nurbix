@@ -776,7 +776,7 @@ impl SketchSession {
 
     /// What the sketch becomes when finished, and its numbers.
     fn operation_ui(&mut self, ui: &mut egui::Ui) {
-        const NAMES: [&str; 11] = [
+        const NAMES: [&str; 12] = [
             "Extrude",
             "Revolve",
             "Loft (taper/twist)",
@@ -788,6 +788,7 @@ impl SketchSession {
             "Rib (open line, wall to wall)",
             "Weldment (members along lines)",
             "Roof (sloped faces over the loops)",
+            "Flat face (a section for a loft)",
         ];
         let kind = |op: &SketchOp| match op {
             SketchOp::Extrude { .. } => 0,
@@ -801,6 +802,7 @@ impl SketchSession {
             SketchOp::Rib { .. } => 8,
             SketchOp::Weldment { .. } => 9,
             SketchOp::Roof { .. } => 10,
+            SketchOp::Flat => 11,
         };
         let mut which = kind(&self.op);
         crate::ui::rows(ui, "sketch-op", |ui| {
@@ -810,12 +812,14 @@ impl SketchSession {
                 .selected_text(tr(NAMES[which]))
                 .truncate()
                 .show_ui(ui, |ui| {
-                    for (i, n) in NAMES.iter().enumerate() {
+                    // (a tool of a body is a solid)
+                    let tool = self.tool_index.is_some();
+                    for (i, n) in NAMES.iter().enumerate().filter(|(i, _)| *i < 11 || !tool) {
                         ui.selectable_value(&mut which, i, tr(n));
                     }
                 });
             ui.end_row();
-            if self.target.is_some() {
+            if self.target.is_some() && self.op != SketchOp::Flat {
                 self.join_row(ui);
             }
             if which != kind(&self.op) {
@@ -895,6 +899,7 @@ impl SketchSession {
             8 => SketchOp::Rib { thickness: 2.0 },
             9 => SketchOp::Weldment { section: 0 },
             10 => SketchOp::Roof { angle: 45.0 },
+            11 => SketchOp::Flat,
             _ => SketchOp::Draft { depth, angle: 5.0 },
         }
     }
@@ -962,6 +967,7 @@ impl SketchSession {
                 ui.weak(tr("(axis = sketch Y, x = radius)"));
                 ui.end_row();
             }
+            SketchOp::Flat => {}
             SketchOp::Roof { angle } => num(ui, "Slope", angle, (0.5, 1.0, 89.0), "°"),
             SketchOp::Draft { depth, angle } => {
                 len(ui, "Depth", depth, -1e6);

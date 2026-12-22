@@ -26,7 +26,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   distance or angle can be an expression of the parameters. They can be opened again and changed.
 - A sketch on a reference plane, and a body sketched on a face of another body, go with them.
 
+- **Create ▸ Loft through sections…**: a solid through flat faces one after another, of any
+  shapes (a square into a circle, a triangle into a hexagon), with their holes: straight, smooth
+  through three and more, or square to the first and the last. It follows its sections.
+- The sketch operation **Flat face** leaves a sketch as it is drawn, for a loft to go through.
+
 ### Changed
+- Cuts through lofted and other ruled free-form faces are up to ten times faster.
 - Thicken, Extend, Trim and Match surface are steps of the body's history like rounds are: their
   values can be changed later, bound to parameters, moved and removed. (They made a new body
   before and hid the old one.) The body that trims, or that is matched to, is followed.

@@ -174,6 +174,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::SurfTrim), Icon::SkTrim, "Trim"),
                         (Run(Cmd::SurfIntersect), Icon::Boolean, "Intersect"),
                         (Run(Cmd::Knit), Icon::Knit, "Knit"),
+                        (Run(Cmd::Loft), Icon::Loft, "Loft"),
                         (Run(Cmd::Unify), Icon::Unify, "Unify"),
                     ],
                 ),
