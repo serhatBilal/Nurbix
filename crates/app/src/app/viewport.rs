@@ -423,6 +423,7 @@ impl NurbixApp {
         ));
 
         self.draw_curves(ui, rect);
+        self.draw_quality(ui, rect);
         self.draw_toolpaths(ui, rect);
         self.draw_cut2d(ui, rect);
         self.draw_deviation(ui, rect);

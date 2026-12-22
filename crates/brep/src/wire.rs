@@ -78,6 +78,76 @@ fn spline(c: NurbsCurve) -> Edge {
     Edge::spanning(Curve::Nurbs(Arc::new(c)), a, b, t0, t1)
 }
 
+/// A tooth of a curvature comb: a point, and the curvature there as a vector to the side the
+/// curve bends to (its length one over the radius).
+#[derive(Clone, Copy, Debug)]
+pub struct Tooth {
+    pub at: Vec3,
+    pub bend: Vec3,
+}
+
+/// The curvature of `curve` over `range` at `n` parameters or more, evenly spaced between its
+/// knots, so that a jump at a knot is seen as one.
+pub fn comb(curve: &Curve, (a, b): (f64, f64), n: usize) -> Vec<Tooth> {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let mut stops = vec![lo];
+    if let Curve::Nurbs(c) = curve {
+        let near = 1e-9 * (hi - lo);
+        for &k in c.knots() {
+            if k > stops[stops.len() - 1] + near && k < hi - near {
+                stops.push(k);
+            }
+        }
+    }
+    stops.push(hi);
+    let mut out = Vec::new();
+    for w in stops.windows(2) {
+        let steps = (n as f64 * (w[1] - w[0]) / (hi - lo)).ceil().max(4.0) as usize;
+        for k in 0..=steps {
+            let s = k as f64 / steps as f64;
+            // (just inside: at the knot itself only one side answers)
+            let s = s.clamp(1e-7, 1.0 - 1e-7);
+            let t = w[0] + (w[1] - w[0]) * s;
+            let (d, dd) = (curve.tangent(t), curve.second_derivative(t));
+            let l2 = d.dot(d);
+            if l2 > 1e-300 {
+                let bend = (dd - d * (dd.dot(d) / l2)) * (1.0 / l2);
+                let at = curve.point(t);
+                out.push(Tooth { at, bend });
+            }
+        }
+    }
+    out
+}
+
+/// The combs of face `face` along the parameter line [`iso`] gives: how its normal sections
+/// bend along the line.
+pub fn face_combs(
+    part: &Part,
+    face: usize,
+    along_u: bool,
+    share: f64,
+    n: usize,
+) -> Vec<Vec<Tooth>> {
+    let Some(f) = part.faces.get(face) else {
+        return Vec::new();
+    };
+    let spans = iso_spans(f, along_u, share, size_of(&[part]));
+    let (held, spans) = spans.unwrap_or_default();
+    let line = |w: [f64; 2]| {
+        let tooth = |k: usize| {
+            let t = w[0] + (w[1] - w[0]) * k as f64 / n as f64;
+            let (u, v) = if along_u { (t, held) } else { (held, t) };
+            let [at, su, sv, ..] = f.surface.derivs2(u, v);
+            let way = if along_u { su } else { sv };
+            let bend = f.surface.normal(u, v) * f.surface.normal_curvature(u, v, way);
+            Tooth { at, bend }
+        };
+        (0..=n).map(tooth).collect()
+    };
+    spans.into_iter().map(line).collect()
+}
+
 /// How long the curves are together.
 pub fn length(edges: &[Arc<Edge>]) -> f64 {
     let one = |e: &Edge| -> f64 {
@@ -714,13 +784,16 @@ pub fn combined(a: &[Arc<Edge>], b: &[Arc<Edge>]) -> Result<Vec<Edge>, WireError
     intersection(&sheet_of(a, b, na)?, &sheet_of(b, a, nb)?)
 }
 
-/// The parameter line of face `face` that runs along `u` (or along `v`) the share `share` of
-/// the way across it (0 to 1), as far as the face goes.
-pub fn iso(part: &Part, face: usize, along_u: bool, share: f64) -> Result<Vec<Edge>, WireError> {
-    let f = part.faces.get(face).ok_or(WireError::Face)?;
+/// The stretches of the parameter line of face `f` at the share `share` of the way across it
+/// that lie on the face, and the other parameter, held along them.
+fn iso_spans(
+    f: &crate::topo::Face,
+    along_u: bool,
+    share: f64,
+    size: f64,
+) -> Option<(f64, Vec<[f64; 2]>)> {
     let [u0, u1, v0, v1] = face_range(f);
-    let size = size_of(&[part]);
-    let outline = crate::tess::face_outline(f, 1e-5 * size).ok_or(WireError::Face)?;
+    let outline = crate::tess::face_outline(f, 1e-5 * size)?;
     let ((from, to), (lo, hi)) = if along_u {
         ((u0, u1), (v0, v1))
     } else {
@@ -740,6 +813,17 @@ pub fn iso(part: &Part, face: usize, along_u: bool, share: f64) -> Result<Vec<Ed
         }
     }
     cuts.sort_by(f64::total_cmp);
+    let long = |w: &[f64]| w[1] - w[0] >= 1e-9 * (to - from);
+    let spans = cuts.chunks_exact(2).filter(|w| long(w));
+    Some((held, spans.map(|w| [w[0], w[1]]).collect()))
+}
+
+/// The parameter line of face `face` that runs along `u` (or along `v`) the share `share` of
+/// the way across it (0 to 1), as far as the face goes.
+pub fn iso(part: &Part, face: usize, along_u: bool, share: f64) -> Result<Vec<Edge>, WireError> {
+    let f = part.faces.get(face).ok_or(WireError::Face)?;
+    let size = size_of(&[part]);
+    let (held, spans) = iso_spans(f, along_u, share, size).ok_or(WireError::Face)?;
     let point = |t: f64| {
         if along_u {
             f.surface.point(t, held)
@@ -748,10 +832,7 @@ pub fn iso(part: &Part, face: usize, along_u: bool, share: f64) -> Result<Vec<Ed
         }
     };
     let mut out = Vec::new();
-    for w in cuts.chunks_exact(2) {
-        if w[1] - w[0] < 1e-9 * (to - from) {
-            continue;
-        }
+    for w in spans {
         if let Some(e) = curve_within(&|x| point(w[0] + (w[1] - w[0]) * x), 1e-6 * size) {
             out.push(e);
         }

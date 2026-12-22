@@ -194,6 +194,8 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     "Quality",
                     vec![
                         (Run(Cmd::Zebra), Icon::Zebra, "Zebra"),
+                        (Run(Cmd::Comb), Icon::SkCombs, "Comb"),
+                        (Run(Cmd::Joins), Icon::SkSmooth, "Joins"),
                         (Run(Cmd::Gaussian), Icon::Curvature, "Curvature"),
                         (Run(Cmd::Draft), Icon::Draft, "Draft"),
                         (Run(Cmd::AnalysisOff), Icon::Shaded, "Plain"),
@@ -230,6 +232,8 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     "Surfaces",
                     vec![
                         (Run(Cmd::Zebra), Icon::Zebra, "Zebra"),
+                        (Run(Cmd::Comb), Icon::SkCombs, "Comb"),
+                        (Run(Cmd::Joins), Icon::SkSmooth, "Joins"),
                         (Run(Cmd::Gaussian), Icon::Curvature, "Curvature"),
                         (Run(Cmd::Draft), Icon::Draft, "Draft"),
                         (Run(Cmd::AnalysisOff), Icon::Shaded, "Plain"),

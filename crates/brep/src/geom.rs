@@ -630,6 +630,92 @@ impl Surface {
         }
     }
 
+    /// The third derivative at 0 of `t → S(u + a t, v + b t)`: exact for B-spline, swept and
+    /// turned surfaces, by differences of the second derivatives for the others.
+    fn third_along(&self, u: f64, v: f64, a: f64, b: f64) -> Vec3 {
+        // of c(v + b t) turned about `axis` by a t, its point `r` from the axis' origin
+        let turned = |curve: &Curve, axis: Vec3, r: Vec3| {
+            let turn = |d: Vec3| rotate_dir(d, axis, u);
+            let w = |d: Vec3| axis.cross(d);
+            w(w(w(r))) * (a * a * a)
+                + w(w(turn(curve.tangent(v)))) * (3.0 * a * a * b)
+                + w(turn(curve.second_derivative(v))) * (3.0 * a * b * b)
+                + turn(curve.third_derivative(v)) * (b * b * b)
+        };
+        match self {
+            Surface::Plane(_) => Vec3::ZERO,
+            Surface::Nurbs(n) => {
+                let (u, v) = n.wrap(u, v);
+                let d = n.derivs_at(u, v, 3);
+                d[3][0] * (a * a * a)
+                    + d[2][1] * (3.0 * a * a * b)
+                    + d[1][2] * (3.0 * a * b * b)
+                    + d[0][3] * (b * b * b)
+            }
+            Surface::Extrusion { curve, .. } => {
+                curve.third_derivative(wrap_along(curve, u)) * (a * a * a)
+            }
+            Surface::Revolution {
+                curve,
+                origin,
+                axis,
+            } => turned(curve, *axis, self.point(u, v) - *origin),
+            Surface::Screw {
+                curve,
+                origin,
+                axis,
+                ..
+            } => turned(curve, *axis, self.point(u, v) - *origin),
+            _ => {
+                let second = |t: f64| {
+                    let [.., suu, suv, svv] = self.derivs2(u + a * t, v + b * t);
+                    suu * (a * a) + suv * (2.0 * a * b) + svv * (b * b)
+                };
+                let h = 1e-2 / a.abs().max(b.abs()).max(1e-300);
+                let slope = |h: f64| (second(h) - second(-h)) * (0.5 / h);
+                (slope(0.5 * h) * 4.0 - slope(h)) * (1.0 / 3.0)
+            }
+        }
+    }
+
+    /// How the normal section in the tangent direction `d` goes on bending at `(u, v)`: the
+    /// normal part of the third derivative of a curve on the surface that leaves with the
+    /// derivative `d` and the second derivative `d2` (its tangential part), signed against
+    /// [`Surface::normal`]. For a `d` of length 1 and `d2` zero, the change of the normal
+    /// curvature along `d` per unit length.
+    pub fn normal_third(&self, u: f64, v: f64, d: Vec3, d2: Vec3) -> f64 {
+        let [_, su, sv, suu, suv, svv] = self.derivs2(u, v);
+        let n = self.normal(u, v);
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        if det.abs() < 1e-300 {
+            return 0.0;
+        }
+        let (du, dv) = (d.dot(su), d.dot(sv));
+        let (a, b) = ((g * du - f * dv) / det, (e * dv - f * du) / det);
+        // the curve S(u + a t, v + b t) has a second derivative of its own in the plane
+        let own = suu * (a * a) + suv * (2.0 * a * b) + svv * (b * b);
+        n.dot(self.third_along(u, v, a, b)) + 3.0 * self.bend((u, v), d, d2 - own)
+    }
+
+    /// The second fundamental form at `(u, v)` for the tangent parts of `x` and `y`, signed
+    /// against [`Surface::normal`]: the normal curvature for one and the same unit vector.
+    pub fn bend(&self, (u, v): (f64, f64), x: Vec3, y: Vec3) -> f64 {
+        let [_, su, sv, suu, suv, svv] = self.derivs2(u, v);
+        let n = self.normal(u, v);
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        if det.abs() < 1e-300 {
+            return 0.0;
+        }
+        let flat = |d: Vec3| {
+            let (du, dv) = (d.dot(su), d.dot(sv));
+            ((g * du - f * dv) / det, (e * dv - f * du) / det)
+        };
+        let ((a, b), (c, d)) = (flat(x), flat(y));
+        a * c * n.dot(suu) + (a * d + b * c) * n.dot(suv) + b * d * n.dot(svv)
+    }
+
     /// [`Surface::inverse`] on the surface extended a little beyond its parameter domain
     /// (B-spline patches continue their end spans); offset faces reach past the face they come
     /// from, and their parameters must keep following the surface there.
@@ -1269,6 +1355,15 @@ impl Curve {
             Curve::Circle { frame, radius } => (frame.x * t.cos() + frame.y * t.sin()) * -*radius,
             Curve::Ellipse { frame, a, b } => frame.x * (-a * t.cos()) + frame.y * (-b * t.sin()),
             Curve::Nurbs(c) => c.derivs_at(t, 2)[2],
+        }
+    }
+
+    /// Third derivative `d³C/dt³`.
+    pub fn third_derivative(&self, t: f64) -> Vec3 {
+        match self {
+            Curve::Line { .. } | Curve::Polyline(_) => Vec3::ZERO,
+            Curve::Circle { .. } | Curve::Ellipse { .. } => self.tangent(t) * -1.0,
+            Curve::Nurbs(c) => c.derivs_at(t, 3)[3],
         }
     }
 

@@ -936,6 +936,7 @@ impl NurbixApp {
                     .find(|b| b.visible && b.geom.is_curves())
                     .map(|b| b.id);
             }
+            (_, Some(d)) if d == "comb" || d == "joins" => app.demo_quality(d),
             (_, Some(d)) if d == "curves" || d == "curves-ui" => app.demo_curves(d == "curves-ui"),
             (_, Some(d)) if d == "loft-sections" || d == "loft-sections-ui" => {
                 app.demo_loft_sections(d == "loft-sections-ui")

@@ -129,6 +129,8 @@ pub(super) enum Cmd {
     CurveProject,
     CurveCombine,
     CurveIso,
+    Comb,
+    Joins,
     SurfSheet,
     SurfFill,
     SurfSkin,
@@ -429,6 +431,16 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Draft,
         "Analysis > Surface analysis > Draft",
         "kalıp çekme açısı",
+    ),
+    (
+        Cmd::Comb,
+        "Analysis > Curvature comb",
+        "eğrilik tarağı porcupine",
+    ),
+    (
+        Cmd::Joins,
+        "Analysis > Check joins…",
+        "süreklilik birleşim g1 g2 g3 teğet continuity",
     ),
     (Cmd::Section, "Analysis > Section plane", "kesit düzlem"),
     (Cmd::SelectFaces, "View > Select faces  F2", "yüz seç"),
@@ -812,6 +824,8 @@ impl NurbixApp {
             Cmd::Grid => self.show_grid,
             Cmd::Pmi => self.show_pmi,
             Cmd::Zebra => self.zebra,
+            Cmd::Comb => self.combs.open,
+            Cmd::Joins => self.joins.open,
             Cmd::Section => self.section.is_some(),
             Cmd::SelectFaces => self.face_mode,
             Cmd::SelectEdges => self.edge_mode,
@@ -996,6 +1010,8 @@ impl NurbixApp {
                 self.upload_pending = true;
             }
             Cmd::Zebra => self.zebra = !self.zebra,
+            Cmd::Comb => self.combs.open = !self.combs.open,
+            Cmd::Joins => self.joins.open = !self.joins.open,
             Cmd::AnalysisOff | Cmd::Gaussian | Cmd::Mean | Cmd::Draft => {
                 self.analysis = match c {
                     Cmd::Gaussian => Analysis::Gaussian,

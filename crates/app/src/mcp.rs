@@ -254,7 +254,8 @@ fn tools() -> Value {
 }
 
 /// The tools that change nothing in the session.
-const READ_ONLY: [&str; 10] = [
+const READ_ONLY: [&str; 11] = [
+    "joins",
     "list",
     "tree",
     "edges",
@@ -569,6 +570,9 @@ impl Session {
             "drive" => self.drive(args),
             "release" => self.release(args),
             "curve" => self.curve(args),
+            "blend" => self.blend(args),
+            "match_edge" => self.match_edge(args),
+            "joins" => self.joins(args),
             "surface" => self.surface(args),
             "loft" => self.loft(args),
             "extrude" | "revolve" => self.sketch_solid(args, name == "revolve"),

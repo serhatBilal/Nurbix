@@ -3,6 +3,7 @@
 use crate::assembly::{Assembly, Comp, Def, Joint, Member, Model, Piece, Place};
 use crate::model::{Body, Coupling, Follow, Geometry, Mate, MateKind, Operand};
 use crate::sketch::{SketchData, SketchOp, SketchPlane};
+use nurbix_brep::continuity::Continuity;
 use nurbix_brep::ProfileAxis;
 use nurbix_brep::Xform;
 use nurbix_mesh::csg::BoolOp;
@@ -269,7 +270,7 @@ enum CurveDto {
     },
 }
 
-/// What a body is made of others by (see `crate::derived::Make`); continuity as 0, 1 or 2.
+/// What a body is made of others by (see `crate::derived::Make`); continuity as 0 to 3.
 #[derive(Serialize, Deserialize)]
 enum MakeDto {
     Mirror {
@@ -352,15 +353,6 @@ enum WiresDto {
         along_u: bool,
         at: f64,
     },
-}
-
-fn continuity_from(order: usize) -> nurbix_brep::continuity::Continuity {
-    use nurbix_brep::continuity::Continuity as C;
-    match order {
-        0 => C::G0,
-        1 => C::G1,
-        _ => C::G2,
-    }
 }
 
 fn make_to(m: &crate::derived::Make) -> MakeDto {
@@ -529,7 +521,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
         },
         MakeDto::Blend { edges, ends } => M::Blend {
             edges: edges.map(|(k, e)| (k, edge_from(e))),
-            ends: ends.map(|(c, t)| (continuity_from(c), t)),
+            ends: ends.map(|(c, t)| (Continuity::of_order(c), t)),
         },
         MakeDto::Loft {
             faces,
@@ -1808,7 +1800,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         edge: edge_from(edge),
                         to: source_from(to)?,
                         onto: edge_from(onto),
-                        continuity: continuity_from(continuity),
+                        continuity: Continuity::of_order(continuity),
                         keep_far,
                     },
                     FaceEditDto::Mirror {

@@ -44,6 +44,8 @@ mod plastic;
 mod pointing;
 mod project;
 mod properties;
+mod quality;
+pub(crate) use quality::between;
 mod references;
 mod relief;
 mod render;
@@ -507,6 +509,8 @@ pub struct NurbixApp {
     surface_tool: Option<surfaces::SurfaceTool>,
     /// The window of a curve tool (Create ▸ Curves in space).
     wire_tool: Option<wires::WireTool>,
+    combs: quality::Combs,
+    joins: quality::Joins,
     /// The spline whose points are to be changed (asked for in Properties).
     wire_wanted: Option<u64>,
     /// The window of Move face or Draft faces.
@@ -757,6 +761,8 @@ impl NurbixApp {
             continuity_dialog: None,
             surface_tool: None,
             wire_tool: None,
+            combs: Default::default(),
+            joins: Default::default(),
             wire_wanted: None,
             face_tool: None,
             fea: fea::FeaState::default(),
@@ -1285,6 +1291,8 @@ impl eframe::App for NurbixApp {
         self.continuity_dialog_ui(ctx);
         self.surface_tool_ui(ctx);
         self.wire_ui(ctx);
+        self.combs_ui(ctx);
+        self.joins_ui(ctx);
         self.face_tool_ui(ctx);
         self.fea_dialog_ui(ctx);
         self.fea_poll(ctx);

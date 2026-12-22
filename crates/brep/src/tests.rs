@@ -1226,7 +1226,7 @@ fn match_a_rational_band_to_a_sphere_g2() {
     let band_part = crate::primitives::surface_part(band.clone(), "band");
     let top = edge_near(&band_part, Vec3::new(0.0, 1.15, 0.0));
     let side = side_of(&band, &top, 1e-9).unwrap();
-    for cont in [Continuity::G0, Continuity::G1, Continuity::G2] {
+    for cont in [0, 1, 2, 3].map(Continuity::of_order) {
         let (s, rep) = match_side(&band, side, &north, cont, true, 1e-7).unwrap();
         assert!(rep.within(cont, 1e-7), "{cont:?}: {rep:?}");
         // independently: on the equator, at the patch's side
@@ -1246,7 +1246,7 @@ fn match_a_rational_band_to_a_sphere_g2() {
                 let radial = Vec3::new(p.x, p.y, 0.0);
                 assert!(n.cross(radial).length() / (n.length() * radial.length()) < 1e-4);
             }
-            if cont == Continuity::G2 {
+            if cont.order() >= 2 {
                 let sv = d[0][1];
                 let k = (p * (1.0 / p.length())).dot(d[0][2]) / sv.dot(sv);
                 assert!((k + 1.0).abs() < 0.01, "normal curvature {k}");
@@ -1290,6 +1290,8 @@ fn match_and_blend_b_spline_patches() {
         (Continuity::G1, Continuity::G1),
         (Continuity::G2, Continuity::G2),
         (Continuity::G2, Continuity::G1),
+        (Continuity::G3, Continuity::G3),
+        (Continuity::G1, Continuity::G3),
     ] {
         let (s, [ra, rb]) = blend(
             BlendSide {
@@ -1319,6 +1321,103 @@ fn match_and_blend_b_spline_patches() {
             assert!(rb.curvature < 0.02, "{rb:?}");
         }
         assert_eq!(s.degrees().1, ca.order() + cb.order() + 1);
+        // and as two bodies side by side are measured
+        let made = crate::primitives::surface_part(s, "blend");
+        for (cont, side) in [(ca, &face), (cb, &other)] {
+            let at = side.sample(0.5, &mut None).p;
+            let mine = FaceEdge::of(&made, &edge_near(&made, at)).pop().unwrap();
+            let r = crate::continuity::join(side, &mine).unwrap().report;
+            assert!(r.gap < 1e-6, "{r:?}");
+            assert!(cont.order() < 1 || r.angle_deg < 0.05, "{r:?}");
+            assert!(cont.order() < 2 || r.curvature < 0.02, "{r:?}");
+            assert!(cont.order() < 3 || r.rate < 0.06, "{cont:?} {r:?}");
+        }
+    }
+}
+
+/// The change of the normal curvature along a surface, against curves whose curvature is known.
+#[test]
+fn the_third_order_of_a_surface_is_that_of_its_sections() {
+    use crate::geom::{Curve, Frame, Surface};
+    use nurbix_nurbs::Vec3;
+    let v3 = Vec3::new;
+    // any curve on the surface: its third derivative's normal part, by differences
+    let check = |s: &Surface, u: f64, v: f64| {
+        let way = |t: f64| s.point(u + 0.7 * t - 0.4 * t * t, v + 0.3 * t + 0.6 * t * t);
+        let h = 2e-3;
+        let p: Vec<Vec3> = (-3..=3).map(|k| way(k as f64 * h)).collect();
+        let d1 = (p[4] - p[2]) * (0.75 / h) - (p[5] - p[1]) * (0.15 / h)
+            + (p[6] - p[0]) * (1.0 / (60.0 * h));
+        let d2 = ((p[4] + p[2]) * 1.5 - (p[5] + p[1]) * 0.15 + (p[6] + p[0]) * (1.0 / 90.0)
+            - p[3] * (49.0 / 18.0))
+            * (1.0 / (h * h));
+        let d3 = ((p[5] - p[1]) - (p[4] - p[2]) * (13.0 / 8.0) - (p[6] - p[0]) * 0.125)
+            * (1.0 / (h * h * h));
+        let want = s.normal(u, v).dot(d3);
+        let got = s.normal_third(u, v, d1, d2);
+        let size = d3.length().max(1.0);
+        assert!((want - got).abs() < 1e-4 * size, "{s:?}: {want} {got}");
+    };
+    let frame = Frame::new(v3(1.0, 2.0, 3.0), v3(0.2, 0.3, 1.0), v3(1.0, 0.0, 0.0));
+    check(&Surface::Cylinder { frame, radius: 3.0 }, 0.4, 1.0);
+    check(&Surface::Sphere { frame, radius: 3.0 }, 0.4, 0.5);
+    let (radius, semi_angle) = (3.0, 0.4);
+    check(
+        &Surface::Cone {
+            frame,
+            radius,
+            semi_angle,
+        },
+        0.4,
+        1.0,
+    );
+    let (major, minor) = (5.0, 2.0);
+    check(
+        &Surface::Torus {
+            frame,
+            major,
+            minor,
+        },
+        0.4,
+        0.5,
+    );
+    let s = crate::primitives::surface_part(wavy(Vec3::ZERO, 1.0), "w");
+    check(&s.faces[0].surface, 0.31, 0.43);
+    let pts = [
+        v3(2.0, 0.0, 0.0),
+        v3(3.0, 0.5, 1.0),
+        v3(2.5, 0.0, 2.0),
+        v3(4.0, 0.0, 3.0),
+    ];
+    let curve = nurbix_nurbs::fit::interpolate_curve_at(&pts, &[0.0, 0.3, 0.6, 1.0], 3).unwrap();
+    let curve = std::sync::Arc::new(Curve::Nurbs(curve.into()));
+    let (origin, axis) = (Vec3::ZERO, v3(0.0, 0.0, 1.0));
+    let turned = Surface::Revolution {
+        curve: curve.clone(),
+        origin,
+        axis,
+    };
+    check(&turned, 0.4, 0.45);
+    let dir = v3(0.0, 1.0, 0.2);
+    check(&Surface::Extrusion { curve, dir }, 0.45, 0.4);
+}
+
+#[test]
+fn joins_of_a_rounded_box_are_tangent_and_no_more() {
+    use crate::continuity::{joins, Continuity};
+    let b = crate::primitives::box_part(20.0, 20.0, 20.0);
+    let edge = edge_near(&b, nurbix_nurbs::Vec3::new(20.0, 20.0, 10.0));
+    let i = b
+        .edges()
+        .iter()
+        .position(|e| std::sync::Arc::ptr_eq(e, &edge));
+    let r = crate::fillet_edges(&b, &[i.unwrap()], 4.0).unwrap();
+    let found = joins(&r, 10.0);
+    assert_eq!(found.len(), 2, "both sides of the round");
+    for (_, j) in &found {
+        assert_eq!(j.report.reached(1e-6), Some(Continuity::G1), "{j:?}");
+        // a plane against a round of 4: all of the curvature is missing
+        assert!((j.report.curvature - 1.0).abs() < 1e-9);
     }
 }
 

@@ -41,7 +41,7 @@ pub fn name() -> &'static str {
 }
 
 /// Millimetres in one unit shown.
-fn factor() -> f64 {
+pub fn factor() -> f64 {
     if inches() {
         INCH
     } else {

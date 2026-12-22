@@ -60,12 +60,16 @@ impl ContinuityDialog {
 }
 
 fn report_text(r: &ContinuityReport) -> String {
-    format!(
-        "gap {:.1e}, angle {:.4}°, curvature {:.2}%",
-        r.gap,
-        r.angle_deg,
-        r.curvature * 100.0
-    )
+    let mut out = tf!(
+        "gap {}, angle {}, curvature {}",
+        format!("{:.1e}", r.gap),
+        format!("{:.4}°", r.angle_deg),
+        format!("{:.2} %", r.curvature * 100.0)
+    );
+    if r.rate > 0.0 {
+        out += &tf!(", its rate {}", format!("{:.2} %", r.rate * 100.0));
+    }
+    out
 }
 
 /// A surface tool's window: which tool, its distance or thickness, and for trimming the
@@ -560,6 +564,7 @@ impl NurbixApp {
                             ("G0", Continuity::G0),
                             ("G1", Continuity::G1),
                             ("G2", Continuity::G2),
+                            ("G3", Continuity::G3),
                         ] {
                             ui.radio_value(c, v, name);
                         }

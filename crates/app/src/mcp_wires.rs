@@ -1,9 +1,10 @@
 //! The MCP server's tools for curves in space and what is made through them (`curve`,
-//! `surface`, `loft`). Split from `mcp.rs`, whose `Session` they extend.
+//! `surface`, `loft`), and for how surfaces meet (`blend`, `match_edge`, `joins`). Split from `mcp.rs`, whose `Session` they extend.
 
 use crate::derived::{Curve, Make, Net, Source, Wires};
 use crate::mcp::{num, plane_xform, profile, string, text, vec3, Session};
 use crate::model::{FaceRef, Geometry, Operand};
+use nurbix_brep::continuity::{self, Continuity, ContinuityReport};
 use nurbix_brep::sections::{flat_face, LoftHow};
 use nurbix_brep::{wire, EdgeRef, Frame, Part, Xform};
 use nurbix_nurbs::Vec3;
@@ -17,7 +18,17 @@ pub(crate) fn tools() -> Vec<Value> {
     let name = json!({"type": "string"});
     let names =
         json!({"type": "array", "items": {"type": "string"}, "description": "bodies' names"});
+    let edge = json!({"type": "object", "properties": {"body": {"type": "string"}, "edge": {"type": "integer"}, "continuity": {"type": "integer", "minimum": 0, "maximum": 3}, "tension": {"type": "number"}}, "required": ["body", "edge"], "description": "an edge of a body (its number from `edges`)"});
     vec![
+        json!({"name": "blend", "description": "A surface body bridging two edges `a` and `b`, meeting the face at each with `continuity` 0 (position), 1 (tangent), 2 (curvature, the default) or 3 (its rate too); `tension` (default 1): how far it goes on straight. It follows both bodies. Says how well it meets them.",
+            "inputSchema": {"type": "object", "properties": {"a": edge, "b": edge, "name": name},
+                "required": ["a", "b"]}}),
+        json!({"name": "match_edge", "description": "Moves a side of a one-face B-spline surface body (`a`) onto the edge `b` of another body, meeting its face with `a`'s `continuity` (0 to 3, default 2); `keep_far` (default true): the opposite side stays as it is.",
+            "inputSchema": {"type": "object", "properties": {"a": edge, "b": edge,
+                "keep_far": {"type": "boolean"}}, "required": ["a", "b"]}}),
+        json!({"name": "joins", "description": "How faces meet: at every edge of `body` where they meet at less than `angle` degrees (default 5), or at the edges `a` and `b` of two bodies. For each: the continuity reached (G0 to G3), the largest gap (mm), angle (degrees), and difference of the curvature across the edge and of its rate (1 = all of it).",
+            "inputSchema": {"type": "object", "properties": {"body": {"type": "string"},
+                "angle": {"type": "number"}, "a": edge, "b": edge}, "required": []}}),
         json!({"name": "curve", "description": "A body of curves in space (a guide for `loft`, a border for `surface`), one of: `through` points, a smooth spline (`closed`, or leaving along `start` and arriving along `end`); `project`, the curves of a curve body laid onto the body `onto` along `direction` (default square to their plane; `all`: on every face, not only the first); `intersect` [a, b], where two bodies meet; `combine` [a, b], the curve that looks like flat curves a from their side and like b from theirs; `profile`, an outline (as extrude takes it) on `plane` at `at`. All but a profile follow the bodies they are made from.",
             "inputSchema": {"type": "object", "properties": {
                 "through": points, "closed": {"type": "boolean"}, "start": point, "end": point,
@@ -56,6 +67,20 @@ fn list<'a>(args: &'a Value, key: &str) -> Result<Vec<&'a str>, String> {
 
 fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The continuity an edge argument asks for (G2 unless it says).
+fn asked(v: &Value) -> Continuity {
+    let order = v.get("continuity").and_then(Value::as_u64);
+    Continuity::of_order(order.unwrap_or(2) as usize)
+}
+
+fn told(r: &ContinuityReport) -> Value {
+    let reached = r.reached(1e-4).map_or("a gap".into(), |c| format!("{c:?}"));
+    // (four digits are plenty)
+    let few = |x: f64| format!("{x:.3e}").parse::<f64>().unwrap_or(x);
+    json!({"reached": reached, "gap": few(r.gap), "angle": few(r.angle_deg),
+           "curvature": few(r.curvature), "rate": few(r.rate)})
 }
 
 /// The profile `v` as a flat face on the ground.
@@ -145,6 +170,68 @@ impl Session {
         let name = self.push(want, geom, Xform::IDENTITY, None);
         self.refresh();
         Ok(text(self.summary(&name)))
+    }
+
+    /// The edge an argument names: its body as a source, that body's shape and the number.
+    fn edge_arg(&self, args: &Value, key: &str) -> Result<(Source, Part, usize), String> {
+        let v = args.get(key).ok_or(format!("'{key}' is needed"))?;
+        let name = string(v, "body")?;
+        let (s, part) = self.source(name)?;
+        let i = v.get("edge").and_then(Value::as_u64);
+        let i = i.ok_or(format!("'{key}' needs an edge"))? as usize;
+        let n = part.edges().len();
+        if i >= n {
+            return Err(format!("no edge {i}: '{name}' has {n}"));
+        }
+        Ok((s, part, i))
+    }
+
+    pub(crate) fn blend(&mut self, args: &Value) -> Result<Value, String> {
+        let ((sa, pa, ea), (sb, pb, eb)) = (self.edge_arg(args, "a")?, self.edge_arg(args, "b")?);
+        let edges = [(0, EdgeRef::of(&pa, ea)), (1, EdgeRef::of(&pb, eb))];
+        let end = |key: &str| {
+            let tension = args[key].get("tension").and_then(Value::as_f64);
+            (asked(&args[key]), tension.unwrap_or(1.0).clamp(0.05, 5.0))
+        };
+        let ends = [end("a"), end("b")];
+        let from = vec![sa, sb];
+        let (_, fit) = crate::derived::blended(&from, &edges, &ends)?;
+        let out = self.linked(args, "blend", from, Make::Blend { edges, ends })?;
+        let said = out["content"][0]["text"].as_str().unwrap_or("").to_string();
+        let [a, b] = [&fit[0], &fit[1]].map(|r| told(r).to_string());
+        Ok(text(format!("{said}\nat a: {a}\nat b: {b}")))
+    }
+
+    pub(crate) fn match_edge(&mut self, args: &Value) -> Result<Value, String> {
+        let ((_, pa, ea), (_, pb, eb)) = (self.edge_arg(args, "a")?, self.edge_arg(args, "b")?);
+        let (edge, onto) = (EdgeRef::of(&pa, ea), EdgeRef::of(&pb, eb));
+        let keep = args.get("keep_far").and_then(Value::as_bool);
+        let how = asked(&args["a"]);
+        let (part, fit) =
+            crate::derived::matched(&pa, &edge, &pb, &onto, how, keep.unwrap_or(true))?;
+        let out = self.replace(string(&args["a"], "body")?, part)?;
+        let said = out["content"][0]["text"].as_str().unwrap_or("").to_string();
+        Ok(text(format!("{said}\nat the edge: {}", told(&fit))))
+    }
+
+    pub(crate) fn joins(&self, args: &Value) -> Result<Value, String> {
+        if args.get("a").is_some() {
+            let ((_, pa, ea), (_, pb, eb)) = (self.edge_arg(args, "a")?, self.edge_arg(args, "b")?);
+            let j = crate::app::between((Arc::new(pa), ea), (Arc::new(pb), eb))
+                .ok_or("the two edges do not run along each other")?;
+            return Ok(text(told(&j.report).to_string()));
+        }
+        let (_, part) = self.source(string(args, "body")?)?;
+        let angle = args.get("angle").and_then(Value::as_f64).unwrap_or(5.0);
+        let list: Vec<Value> = continuity::joins(&part, angle)
+            .iter()
+            .map(|(e, j)| {
+                let mut v = told(&j.report);
+                v["edge"] = json!(e);
+                v
+            })
+            .collect();
+        Ok(text(Value::from(list).to_string()))
     }
 
     pub(crate) fn curve(&mut self, args: &Value) -> Result<Value, String> {
@@ -275,6 +362,63 @@ mod tests {
         let said = out["result"]["content"][0]["text"].as_str().unwrap_or("");
         let failed = out["result"]["isError"].as_bool().unwrap_or(false);
         format!("{}{said}", if failed { "error: " } else { "" })
+    }
+
+    #[test]
+    fn surfaces_are_blended_and_their_joins_measured() {
+        let mut s = Session::default();
+        // two walls, one leaning, a blend over from top edge to top edge
+        for (name, x) in [("left", 0.0), ("right", 30.0)] {
+            let points = [[x, 0.0, 0.0], [x + 2.0, 20.0, 0.0], [x, 40.0, 0.0]];
+            run(&mut s, "curve", json!({"through": points, "name": "foot"}));
+            let up = json!({"kind": "extrude", "curves": ["foot"], "direction": [0.1 * x, 0, 10],
+                "to": 10, "name": name});
+            let said = run(&mut s, "surface", up);
+            assert!(said.contains("open surface"), "{said}");
+            run(&mut s, "delete", json!({"body": "foot"}));
+        }
+        let top = |s: &mut Session, body: &str| {
+            let list: Value =
+                serde_json::from_str(&run(s, "edges", json!({"body": body}))).unwrap();
+            let high =
+                |e: &&Value| e["start"][2].as_f64() > Some(9.0) && e["end"][2].as_f64() > Some(9.0);
+            let e = list.as_array().unwrap().iter().find(high).unwrap();
+            e["index"].as_u64().unwrap()
+        };
+        let (a, b) = (top(&mut s, "left"), top(&mut s, "right"));
+        let args = json!({"a": {"body": "left", "edge": a, "continuity": 3},
+            "b": {"body": "right", "edge": b, "continuity": 1}, "name": "over"});
+        let said = run(&mut s, "blend", args);
+        assert!(said.starts_with("over: 1 faces, open surface"), "{said}");
+        // measured again as two bodies side by side
+        let list: Value =
+            serde_json::from_str(&run(&mut s, "edges", json!({"body": "over"}))).unwrap();
+        let mut reached = Vec::new();
+        for (body, e) in [("left", a), ("right", b)] {
+            for k in 0..list.as_array().unwrap().len() {
+                let args =
+                    json!({"a": {"body": body, "edge": e}, "b": {"body": "over", "edge": k}});
+                let said = run(&mut s, "joins", args);
+                if let Ok(v) = serde_json::from_str::<Value>(&said) {
+                    if v["gap"].as_f64() < Some(1e-4) {
+                        reached.push(v["reached"].as_str().unwrap().to_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(reached, ["G3", "G1"]);
+        run(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [20, 20, 20], "name": "block"}),
+        );
+        run(
+            &mut s,
+            "fillet",
+            json!({"body": "block", "radius": 3, "edges": [0]}),
+        );
+        let said = run(&mut s, "joins", json!({"body": "block"}));
+        assert_eq!(said.matches("\"reached\":\"G1\"").count(), 2, "{said}");
     }
 
     #[test]

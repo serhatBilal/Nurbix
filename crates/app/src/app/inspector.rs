@@ -19,7 +19,7 @@ fn continuity_row(ui: &mut egui::Ui, c: &mut nurbix_brep::continuity::Continuity
     use nurbix_brep::continuity::Continuity as C;
     let was = *c;
     ui.horizontal(|ui| {
-        for (name, v) in [("G0", C::G0), ("G1", C::G1), ("G2", C::G2)] {
+        for (name, v) in [("G0", C::G0), ("G1", C::G1), ("G2", C::G2), ("G3", C::G3)] {
             ui.radio_value(c, v, name);
         }
     });

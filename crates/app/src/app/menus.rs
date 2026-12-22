@@ -36,6 +36,8 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
         Cmd::SaveJob => "the 2.5D paths, the 3-axis finish and the drilling made so far in one program, changing tools between them",
         Cmd::SimulateStock => "the paths made so far cut a block of stock: material left, gouges, rapids through stock, cuts above the flutes",
+        Cmd::Comb => "how the picked curves, or the lines of the picked face, bend: teeth as high as the curvature",
+        Cmd::Joins => "whether the faces of a body, or at two picked edges, meet with a gap, at an angle, tangent (G1), with one curvature (G2) or smoother (G3), with the numbers",
         Cmd::Deviation => "a point cloud or mesh (XYZ, PCD, PLY, STL, OBJ) coloured by its distance to the selected body",
         Cmd::LevelOfDetail => "Bodies under 48 pixels on screen drawn coarse, out of view or under a pixel not drawn (bodies shown as they are)",
         Cmd::Mate => "places a body on another by a face, an axis or a sphere of each: pick the two, then how they hold together",
@@ -394,7 +396,7 @@ impl NurbixApp {
                     ],
                 );
                 ui.separator();
-                self.items(ui, &[Cmd::Zebra]);
+                self.items(ui, &[Cmd::Zebra, Cmd::Comb, Cmd::Joins]);
                 ui.menu_button(sub("Surface analysis"), |ui| self.analysis_menu(ui));
             });
             ui.menu_button(tr("Plugins"), |ui| self.plugins_menu(ui));

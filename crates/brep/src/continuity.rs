@@ -1,14 +1,18 @@
-//! Geometric continuity between surfaces — G0 (position), G1 (tangent plane), G2 (curvature):
+//! Geometric continuity between surfaces — G0 (position), G1 (tangent plane), G2 (curvature),
+//! G3 (how the curvature goes on):
 //! a face sampled along one of its edges, a side of a B-spline patch matched to a face edge,
 //! and blend surfaces bridging two face edges.
 //!
 //! G2 across a shared boundary with G1 holds when the normal curvatures agree in one direction
 //! crossing the boundary: `n · S_vv = II_T(S_v, S_v)` for the cross derivative `S_v` of the
-//! patch, `II_T` being the second fundamental form of the face it continues.
+//! patch, `II_T` being the second fundamental form of the face it continues. G3 holds when the
+//! curvature of the normal sections across the boundary also changes at the same rate on both
+//! sides: `n · S_vvv = C_T(S_v, S_v, S_v) + 3 II_T(S_v, S_vv)`, `C_T` being the cubic form of the
+//! face (the third-order term of its height over the tangent plane).
 
 use crate::geom::Surface;
 use crate::topo::{Edge, Part};
-use nurbix_nurbs::basis::{basis_funs, find_span};
+use nurbix_nurbs::basis::{basis_funs, ders_basis_funs, find_span};
 use nurbix_nurbs::fit::{interpolate_curve_at, least_squares_controls};
 use nurbix_nurbs::ops::{elevate, map_u, refine_u, refine_v, reversed_v, transposed};
 use nurbix_nurbs::{NurbsSurface, Vec3, Vec4};
@@ -19,6 +23,7 @@ pub enum Continuity {
     G0,
     G1,
     G2,
+    G3,
 }
 
 impl Continuity {
@@ -28,6 +33,17 @@ impl Continuity {
             Continuity::G0 => 0,
             Continuity::G1 => 1,
             Continuity::G2 => 2,
+            Continuity::G3 => 3,
+        }
+    }
+
+    /// The continuity of which `order` derivatives agree.
+    pub fn of_order(order: usize) -> Continuity {
+        match order {
+            0 => Continuity::G0,
+            1 => Continuity::G1,
+            2 => Continuity::G2,
+            _ => Continuity::G3,
         }
     }
 }
@@ -286,30 +302,62 @@ impl FaceEdge {
     pub fn curvature(&self, at: &EdgeSample, d: Vec3) -> f64 {
         self.surface.normal_curvature(at.uv.0, at.uv.1, d) * self.sense
     }
+
+    /// The part along the face normal of the third derivative of a curve on the face that
+    /// leaves the sample with the derivatives `d` and `d2` (see [`Surface::normal_third`]).
+    pub fn third(&self, at: &EdgeSample, d: Vec3, d2: Vec3) -> f64 {
+        self.surface.normal_third(at.uv.0, at.uv.1, d, d2) * self.sense
+    }
 }
 
 /// How well two surfaces meet along a boundary: the largest gap, the largest angle between
-/// their normals (degrees) and the largest difference of normal curvature across the boundary
-/// (relative to the larger of the two, or to 1/size for nearly flat faces).
+/// their normals (degrees), the largest difference of normal curvature across the boundary
+/// (relative to the larger of the two, or to 1/size for nearly flat faces) and that of the rate
+/// at which it changes across it (relative to the larger, or to 1/size²).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ContinuityReport {
     pub gap: f64,
     pub angle_deg: f64,
     pub curvature: f64,
+    pub rate: f64,
 }
 
 impl ContinuityReport {
-    fn add(&mut self, gap: f64, angle: f64, curv: f64) {
-        self.gap = self.gap.max(gap);
-        self.angle_deg = self.angle_deg.max(angle);
-        self.curvature = self.curvature.max(curv);
+    /// The larger of each of the two.
+    fn add(&mut self, o: ContinuityReport) {
+        self.gap = self.gap.max(o.gap);
+        self.angle_deg = self.angle_deg.max(o.angle_deg);
+        self.curvature = self.curvature.max(o.curvature);
+        self.rate = self.rate.max(o.rate);
     }
 
-    /// Whether the boundary meets `cont` within `tol` (and 0.01°, 1 % curvature).
+    /// What of it the continuity of the order `k` is about, the rest zero.
+    fn up_to(self, k: usize) -> ContinuityReport {
+        let of = |j: usize, x: f64| if k >= j { x } else { 0.0 };
+        ContinuityReport {
+            gap: self.gap,
+            angle_deg: of(1, self.angle_deg),
+            curvature: of(2, self.curvature),
+            rate: of(3, self.rate),
+        }
+    }
+
+    /// The best continuity it meets within `tol` (and 0.01°, 1 % curvature, 5 % of its rate);
+    /// `None` where even the positions differ.
+    pub fn reached(&self, tol: f64) -> Option<Continuity> {
+        (0..4)
+            .map(Continuity::of_order)
+            .take_while(|c| self.within(*c, tol))
+            .last()
+    }
+
+    /// Whether the boundary meets `cont` within `tol` (and 0.01°, 1 % curvature, 5 % of the
+    /// rate at which it changes).
     pub fn within(&self, cont: Continuity, tol: f64) -> bool {
         self.gap <= tol
             && (cont.order() < 1 || self.angle_deg <= 0.01)
             && (cont.order() < 2 || self.curvature <= 0.01)
+            && (cont.order() < 3 || self.rate <= 0.05)
     }
 }
 
@@ -322,9 +370,9 @@ fn measure(
     e: &EdgeSample,
     face: &FaceEdge,
     scale: f64,
-) -> (f64, f64, f64) {
-    let d = s.derivs_at(u, v, 2);
-    let (p, su, sv, svv) = (d[0][0], d[1][0], d[0][1], d[0][2]);
+) -> ContinuityReport {
+    let d = s.derivs_at(u, v, 3);
+    let (p, su, sv, svv, svvv) = (d[0][0], d[1][0], d[0][1], d[0][2], d[0][3]);
     let gap = (p - e.p).length();
     let ns = unit(su.cross(sv));
     let angle = ns.dot(e.normal).abs().min(1.0).acos().to_degrees();
@@ -334,8 +382,132 @@ fn measure(
     } else {
         (0.0, 0.0)
     };
-    let curv = (ks - kt).abs() / ks.abs().max(kt.abs()).max(1.0 / scale);
-    (gap, angle, curv)
+    // the side's own cross curve against one on the face with the same two derivatives
+    let l3 = l2 * l2.sqrt();
+    let (rs, rt) = if l2 > 1e-300 {
+        let bent = 3.0 * face.surface.bend(e.uv, sv, svv) * face.sense;
+        let along = face.third(e, sv, Vec3::ZERO);
+        ((e.normal.dot(svvv) - bent) / l3, along / l3)
+    } else {
+        (0.0, 0.0)
+    };
+    ContinuityReport {
+        gap,
+        angle_deg: angle,
+        curvature: apart(ks, kt, 1.0 / scale),
+        rate: apart(rs, rt, 1.0 / (scale * scale)),
+    }
+}
+
+/// How far `a` and `b` differ, relative to the larger of them or to `least`.
+fn apart(a: f64, b: f64, least: f64) -> f64 {
+    (a - b).abs() / a.abs().max(b.abs()).max(least)
+}
+
+/// How two faces meet along an edge, as they are: the largest of each measure, and where.
+#[derive(Clone, Copy, Debug)]
+pub struct Join {
+    pub report: ContinuityReport,
+    /// Where the gap, the angle, the curvature and its rate differ the most.
+    pub worst: [Vec3; 4],
+}
+
+/// The faces `a` and `b` compared along the edge of `a`, at the points of the edge of `b`
+/// nearest to it; stretches of `a` that go on past the end of `b` are left out. `None` where
+/// the two do not run along each other.
+pub fn join(a: &FaceEdge, b: &FaceEdge) -> Option<Join> {
+    const N: usize = 65;
+    let scale = a.length.min(b.length).max(1e-300);
+    let mut out: Option<Join> = None;
+    let mut hint = None;
+    let (tb0, tb1) = b.edge.range();
+    let (lo, hi) = (tb0.min(tb1), tb0.max(tb1));
+    let ends = (b.edge.start - b.edge.end).length() > 1e-9 * scale;
+    for e in a.samples(N) {
+        let mut t = b.edge.curve.inverse(e.p);
+        if let Some(per) = b.edge.curve.period() {
+            t = crate::geom::unwrap_near(t, 0.5 * (lo + hi), per);
+        }
+        let past = t < lo || t > hi;
+        let f = b.sample_t(t.clamp(lo, hi), &mut hint);
+        let off = f.p - e.p;
+        if ends && past && off.dot(f.tangent).abs() > 1e-6 * scale {
+            continue;
+        }
+        let same = if e.normal.dot(f.normal) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let (ka, kb) = (a.curvature(&e, e.out), b.curvature(&f, e.out) * same);
+        // (across the edge, in the other face's own plane)
+        let across = unit(e.out - f.normal * e.out.dot(f.normal));
+        let (ra, rb) = (
+            a.third(&e, e.out, Vec3::ZERO),
+            b.third(&f, across, Vec3::ZERO) * same,
+        );
+        let angle = e.normal.cross(f.normal).length();
+        let here = [
+            off.length(),
+            angle.atan2(e.normal.dot(f.normal).abs()).to_degrees(),
+            apart(ka, kb, 1.0 / scale),
+            apart(ra, rb, 1.0 / (scale * scale)),
+        ];
+        let j = out.get_or_insert(Join {
+            report: ContinuityReport::default(),
+            worst: [e.p; 4],
+        });
+        let r = &mut j.report;
+        let most = [&mut r.gap, &mut r.angle_deg, &mut r.curvature, &mut r.rate];
+        for ((most, at), here) in most.into_iter().zip(&mut j.worst).zip(here) {
+            if here > *most {
+                (*most, *at) = (here, e.p);
+            }
+        }
+    }
+    out
+}
+
+/// Every edge of `part` between two faces that meet there at less than `angle` degrees: its
+/// number among the part's edges, and how the faces meet.
+pub fn joins(part: &Part, angle: f64) -> Vec<(usize, Join)> {
+    let edges = part.edges();
+    let mut faces: std::collections::HashMap<*const Edge, Vec<&crate::topo::Face>> =
+        Default::default();
+    for f in &part.faces {
+        for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+            faces.entry(Arc::as_ptr(&ce.edge)).or_default().push(f);
+        }
+    }
+    let one = |(i, e): (usize, &Arc<Edge>)| {
+        let [f, g] = faces.get(&Arc::as_ptr(e))?[..] else {
+            return None;
+        };
+        // (a glance at its middle first: most edges are plainly corners)
+        let (ta, tb) = e.range();
+        let mid = e.curve.point(0.5 * (ta + tb));
+        let normal = |f: &crate::topo::Face| {
+            let (u, v) = f.surface.inverse(mid, None);
+            unit(f.surface.normal(u, v)) * if f.same_sense { 1.0 } else { -1.0 }
+        };
+        if normal(f).dot(normal(g)) < angle.to_radians().cos() - 1e-12 {
+            return None;
+        }
+        // (a seam: the face goes on into itself)
+        if std::ptr::eq(f, g) {
+            return None;
+        }
+        let two = Part {
+            faces: vec![f.clone(), g.clone()],
+            ..Default::default()
+        };
+        let [a, b] = &FaceEdge::of(&two, e)[..] else {
+            return None;
+        };
+        let j = join(a, b)?;
+        (j.report.angle_deg <= angle).then_some((i, j))
+    };
+    edges.iter().enumerate().filter_map(one).collect()
 }
 
 /// A side of a patch's parameter domain.
@@ -428,67 +600,58 @@ fn insert_u(s: &NurbsSurface, at: &[f64]) -> Option<NurbsSurface> {
     refine_u(s, at).ok()
 }
 
-/// Rows `0..=k` of a patch whose `v = v0` side is set to the targets: position `d0`, cross
-/// derivative `d1`, second cross derivative `d2` at the parameters `us` (rational patches keep
-/// their weights; the constraints are linear in homogeneous coordinates).
+/// Rows `0..=k` of a patch whose `v = v0` side is set to the targets: position `d[0]` and the
+/// cross derivatives `d[1]`, `d[2]`, `d[3]` at the parameters `us` (rational patches keep their
+/// weights; the constraints are linear in homogeneous coordinates).
 fn rows_for(
     s: &NurbsSurface,
     us: &[f64],
-    d: &[[Vec3; 3]],
+    d: &[[Vec3; 4]],
     k: usize,
 ) -> Result<NurbsSurface, String> {
+    const CHOOSE: [[f64; 4]; 4] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0, 0.0],
+        [1.0, 2.0, 1.0, 0.0],
+        [1.0, 3.0, 3.0, 1.0],
+    ];
     let (nu, nv) = s.net_size();
     let (p, q) = s.degrees();
     let kv = s.knots_v();
     let c = s.control_points();
     let w = |i: usize, j: usize| c[i * nv + j].w;
-    let (e1, e2) = (kv[q + 1] - kv[0], kv[q + 2] - kv[0]);
-    let a1 = q as f64 / e1;
-    let c2 = q as f64 * (q as f64 - 1.0) / e1;
-    // homogeneous targets: A = D·W, A_v = D_v·W + D·W_v, A_vv = D_vv·W + 2 D_v·W_v + D·W_vv
+    // the j-th derivative at the side: a combination of the rows 0..=j
+    let across = ders_basis_funs(q, kv[q], q, k, kv);
+    // homogeneous targets: the j-th derivative of D·W
     let mut targets: Vec<Vec<Vec3>> = vec![Vec::with_capacity(us.len()); k + 1];
     for (&u, dd) in us.iter().zip(d) {
         let (first, b) = basis(s, u);
-        let sum = |f: &dyn Fn(usize) -> f64| -> f64 {
-            b.iter().enumerate().map(|(t, n)| n * f(first + t)).sum()
+        let weight = |j: usize| -> f64 {
+            (0..=j)
+                .map(|m| {
+                    let row = b.iter().enumerate();
+                    across[j][m] * row.map(|(t, n)| n * w(first + t, m)).sum::<f64>()
+                })
+                .sum()
         };
-        let ww = sum(&|i| w(i, 0));
-        let wv = a1 * sum(&|i| w(i, 1) - w(i, 0));
-        let wvv = if q >= 2 {
-            c2 * sum(&|i| (w(i, 2) - w(i, 1)) / e2 - (w(i, 1) - w(i, 0)) / e1)
-        } else {
-            0.0
-        };
-        targets[0].push(dd[0] * ww);
-        if k >= 1 {
-            targets[1].push(dd[1] * ww + dd[0] * wv);
-        }
-        if k >= 2 {
-            targets[2].push(dd[2] * ww + dd[1] * (2.0 * wv) + dd[0] * wvv);
+        let ws: Vec<f64> = (0..=k).map(weight).collect();
+        for (j, target) in targets.iter_mut().enumerate() {
+            let term = |i: usize| dd[i] * (CHOOSE[j][i] * ws[j - i]);
+            target.push((0..=j).map(term).fold(Vec3::ZERO, |a, b| a + b));
         }
     }
     let knots = s.knots_u();
-    let mut fits = Vec::new();
-    for t in &targets {
+    let mut rows: Vec<Vec<Vec3>> = Vec::with_capacity(k + 1);
+    for (j, t) in targets.iter().enumerate() {
         let ends = (t[0], t[t.len() - 1]);
-        fits.push(least_squares_controls(us, t, p, knots, Some(ends)).map_err(|e| e.to_string())?);
-    }
-    let mut rows: Vec<Vec<Vec3>> = vec![fits[0].clone()];
-    if k >= 1 {
-        rows.push(
-            (0..nu)
-                .map(|i| rows[0][i] + fits[1][i] * (1.0 / a1))
-                .collect(),
-        );
-    }
-    if k >= 2 {
-        let r2 = (0..nu)
+        let fit = least_squares_controls(us, t, p, knots, Some(ends)).map_err(|e| e.to_string())?;
+        let row = (0..nu)
             .map(|i| {
-                let (r0, r1) = (rows[0][i], rows[1][i]);
-                r1 + (fits[2][i] * (1.0 / c2) + (r1 - r0) * (1.0 / e1)) * e2
+                let before = (0..j).fold(Vec3::ZERO, |a, m| a + rows[m][i] * across[j][m]);
+                (fit[i] - before) * (1.0 / across[j][j])
             })
             .collect();
-        rows.push(r2);
+        rows.push(row);
     }
     let mut ctrl = c.to_vec();
     for (j, row) in rows.iter().enumerate() {
@@ -516,9 +679,10 @@ fn size_of(s: &NurbsSurface) -> f64 {
 /// The patch `s` with its side `side` moved onto the face edge `target` with continuity
 /// `cont`. The patch keeps its parametrisation along the side; across it, its own cross
 /// derivatives are kept as far as the continuity allows (projected into the face's tangent
-/// plane for G1, with the face's normal curvature for G2). With `keep_far`, knots are added
+/// plane for G1, with the face's normal curvature for G2 and its change across the side for G3). With `keep_far`, knots are added
 /// so the rows that change leave the opposite side and its own continuity untouched.
-/// Knots along the side are added until the result is within `tol` (and 0.01°, 1 %).
+/// Knots along the side are added until the result is within `tol` (see
+/// [`ContinuityReport::within`]).
 pub fn match_side(
     s: &NurbsSurface,
     side: Side,
@@ -570,6 +734,7 @@ pub fn match_side(
         (r.gap / tol)
             .max(if k >= 1 { r.angle_deg / 0.01 } else { 0.0 })
             .max(if k >= 2 { r.curvature / 0.01 } else { 0.0 })
+            .max(if k >= 3 { r.rate / 0.05 } else { 0.0 })
     };
     for _round in 0..12 {
         let nu = base.net_size().0;
@@ -613,8 +778,8 @@ pub fn match_side(
         for i in (0..all.len()).step_by(2) {
             let u = all[i];
             let e = &samples[i];
-            let d = base.derivs_at(u, v0, 2);
-            let (sv, svv) = (d[0][1], d[0][2]);
+            let d = base.derivs_at(u, v0, 3);
+            let (sv, svv, svvv) = (d[0][1], d[0][2], d[0][3]);
             let len = sv.length().max(1e-12 * scale);
             // across the side: the patch's own direction in the face's tangent plane, leaving
             // the face; the face's own outward direction when the patch folds back over it
@@ -628,22 +793,21 @@ pub fn match_side(
                 let tangential = svv - e.normal * svv.dot(e.normal);
                 tangential + e.normal * (target.curvature(e, d1) * d1.dot(d1))
             };
+            let d3 = {
+                let tangential = svvv - e.normal * svvv.dot(e.normal);
+                tangential + e.normal * target.third(e, d1, d2)
+            };
             us.push(u);
-            targets.push([e.p, d1, d2]);
+            targets.push([e.p, d1, d2, d3]);
         }
         let candidate = rows_for(&base, &us, &targets, k)?;
         // check everywhere, and refine the spans that are off
         let mut report = ContinuityReport::default();
         let mut bad_spans = std::collections::BTreeSet::new();
         for (i, &u) in all.iter().enumerate() {
-            let (gap, angle, curv) = measure(&candidate, u, v0, &samples[i], target, scale);
-            let (g, a, c) = (
-                gap,
-                if k >= 1 { angle } else { 0.0 },
-                if k >= 2 { curv } else { 0.0 },
-            );
-            report.add(g, a, c);
-            if g > tol || a > 0.01 || c > 0.01 {
+            let r = measure(&candidate, u, v0, &samples[i], target, scale).up_to(k);
+            report.add(r);
+            if !r.within(cont, tol) {
                 let span = find_span(nu - 1, p, u.clamp(knots[p], knots[nu]), &knots);
                 bad_spans.insert(span);
             }
@@ -686,9 +850,9 @@ pub struct BlendSide<'a> {
 
 /// Blend surface from edge `a` to edge `b`: `u` runs along the edges, `v` across from `a`
 /// (v = 0) to `b` (v = 1); across, each station is a Bézier curve of degree
-/// `order(a) + order(b) + 1` whose end control points give the position, tangent and normal
-/// curvature of each face. Stations are added until both sides are within `tol` (and 0.05°,
-/// 2 %) between them.
+/// `order(a) + order(b) + 1` whose end control points give the position, tangent, normal
+/// curvature and its change across the edge of each face, as far as the continuity asks. Stations are added until both sides are within `tol` (and 0.05°,
+/// 2 %, 5 %) between them.
 pub fn blend(
     a: BlendSide,
     b: BlendSide,
@@ -740,6 +904,15 @@ pub fn blend(
                 let s2 = eb.normal * (b.edge.curvature(eb, eb.out) * bl * bl);
                 q[deg - 2] = q[deg - 1] * 2.0 - q[deg] + s2 * (1.0 / (d * (d - 1.0)));
             }
+            let third = 1.0 / (d * (d - 1.0) * (d - 2.0));
+            if ka >= 3 {
+                let s3 = ea.normal * a.edge.third(ea, ea.out * al, Vec3::ZERO);
+                q[3] = (q[2] - q[1]) * 3.0 + q[0] + s3 * third;
+            }
+            if kb >= 3 {
+                let s3 = eb.normal * b.edge.third(eb, eb.out * bl, Vec3::ZERO);
+                q[deg - 3] = (q[deg - 2] - q[deg - 1]) * 3.0 + q[deg] + s3 * third;
+            }
             for (j, r) in rows.iter_mut().enumerate() {
                 r.push(q[j]);
             }
@@ -774,22 +947,15 @@ pub fn blend(
             let s = (params[i] + params[i + 1]) * 0.5;
             let ea = a.edge.sample(s, &mut ha);
             let eb = b.edge.sample(if flip { 1.0 - s } else { s }, &mut hb);
-            let (g, an, c) = measure(&surf, s, 0.0, &ea, a.edge, scale);
-            ra.add(
-                g,
-                if ka >= 1 { an } else { 0.0 },
-                if ka >= 2 { c } else { 0.0 },
-            );
+            ra.add(measure(&surf, s, 0.0, &ea, a.edge, scale).up_to(ka));
             // at v = 1 the patch's S_v points into face b: the measure is symmetric in it
-            let (g, an, c) = measure(&surf, s, 1.0, &eb, b.edge, scale);
-            rb.add(
-                g,
-                if kb >= 1 { an } else { 0.0 },
-                if kb >= 2 { c } else { 0.0 },
-            );
+            rb.add(measure(&surf, s, 1.0, &eb, b.edge, scale).up_to(kb));
         }
         let ok = |r: &ContinuityReport, k: usize| {
-            r.gap <= tol && (k < 1 || r.angle_deg <= 0.05) && (k < 2 || r.curvature <= 0.02)
+            r.gap <= tol
+                && (k < 1 || r.angle_deg <= 0.05)
+                && (k < 2 || r.curvature <= 0.02)
+                && (k < 3 || r.rate <= 0.05)
         };
         let done = ok(&ra, ka) && ok(&rb, kb);
         last = Some((surf, [ra, rb]));
