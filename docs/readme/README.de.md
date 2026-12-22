@@ -67,9 +67,11 @@ Die [Tutorials](../tutorials/en.md) (Englisch) führen vom leeren Fenster zum fe
 ## Funktionen
 - **Skizzen:** 2D-Skizzen mit Bedingungen auf jeder Ebene oder ebenen Fläche — Linien, Rechtecke, Kreise, Bögen, Polygone, Langlöcher, Splines, Ellipsen, Text aus TrueType/OpenType-Schriften, Trimmen; 23 Bedingungsarten und bearbeitbare Maße.
 - **Körper:** Extrusion (mit Formschräge), Rotation, Loft (Verjüngung, Verdrehung), Sweep entlang eines Pfads, Rohr, Helix (Federn, Gewinde), Schale; Skizzen auf Flächen schneiden Taschen oder fügen Erhebungen hinzu.
+- **Kurven und Flächen:** Splines im Raum, auf Körper projizierte Kurven, Schnittkurven; Flächen durch Kurven, Füllflächen, Übergänge mit G2- oder G3-Stetigkeit, Formen über Kontrollpunkte, exaktes Trimmen, Vernähen und Reparieren.
 - **Bearbeiten:** exakte Vereinigung, Differenz und Schnitt; Verrundungen und Fasen (auch mit veränderlichem Radius und entlang tangentialer Ketten), Eckübergänge, Bohrungen, Muster, Spiegelungen; fehlgeschlagene Features sagen warum.
-- **Baugruppen:** Teile mit Verknüpfungen, Explosionsansichten, Kollisionsprüfung.
-- **Zeichnungen:** Ansichten, Schnitte und Details mit exakten verdeckten Kanten, automatische Bemaßung und GD&T; Ausgabe als SVG, DXF und PDF.
+- **Baugruppen:** durch Verknüpfungen gehaltene Komponenten, mehrfach verwendbar und an Ort und Stelle bearbeitbar; Teiledateien, die ihrer Datei folgen, geschlossene Mechanismen, Explosionsansichten, Kollisionsprüfung.
+- **Zeichnungen:** mehrere Blätter mit beliebig vielen Ansichten; Projektionen, Schnitte und Details mit exakten verdeckten Kanten, automatische und von Hand gesetzte Maße, GD&T; die 3D-Toleranzen des Modells erscheinen in Zeichnung und STEP; Ausgabe als SVG, DXF und PDF.
+- **Wiederverwenden und prüfen:** Teilefamilien aus einer Tabelle, Regeln, die während der Arbeit überwacht werden (dünnste Wand, Abstand, Masse), und eigene Features, die sich auf jedes Teil setzen lassen.
 - **CAM:** 2,5D-Schruppen und -Schlichten, 3-Achs-Schlichten, Bohren, 2D-Schneiden und V-Gravur; Rohteilsimulation; G-Code für GRBL, LinuxCNC, Mach3, Fanuc und Haas.
 - **Analyse:** lineare Statik, Modal-, Knick- und Wärmeleitungsanalyse auf Tetraedernetzen, auch für verklebte Baugruppen; Messen, Schnitte, Zebrastreifen und Formschrägenanalyse.
 - **Dateien:** liest STEP (AP203/AP214/AP242, Baugruppen, Farben, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF und DWG R14–R2018 (2D), STL, OBJ, 3MF; schreibt STEP, IGES, STL, OBJ, 3MF, glTF und 3D-PDF; eigene `.nbx`-Projekte.

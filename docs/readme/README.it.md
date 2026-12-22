@@ -67,9 +67,11 @@ I [tutorial](../tutorials/en.md) (in inglese) portano da una finestra vuota a un
 ## Funzionalità
 - **Schizzi:** schizzi 2D vincolati su qualsiasi piano o faccia piana — linee, rettangoli, cerchi, archi, poligoni, asole, spline, ellissi, testo con font TrueType/OpenType, taglio; 23 tipi di vincolo e quote modificabili.
 - **Solidi:** estrusione (con sformo), rivoluzione, loft (rastremazione, torsione), sweep lungo un percorso, tubo, elica (molle, filetti), svuotamento; uno schizzo su una faccia scava tasche o aggiunge sporgenze.
+- **Curve e superfici:** spline nello spazio, curve proiettate sui corpi, intersezioni; superfici da curve, riempimenti, raccordi con continuità G2 o G3, modellazione per punti di controllo, taglio esatto, cucitura e riparazione.
 - **Modifica:** unione, sottrazione e intersezione esatte; raccordi e smussi (anche a raggio variabile e lungo catene tangenti), raccordi d'angolo, fori, serie, specchiature; le funzioni fallite dicono perché.
-- **Assiemi:** parti tenute da vincoli, viste esplose, controllo delle interferenze.
-- **Disegni:** viste proiettate, sezioni e dettagli con linee nascoste esatte, quotatura automatica e GD&T; uscita SVG, DXF e PDF.
+- **Assiemi:** componenti tenuti da vincoli, riutilizzabili e modificabili sul posto; file di parte che seguono l'originale, meccanismi chiusi, viste esplose, controllo delle interferenze.
+- **Disegni:** più fogli con tutte le viste che si vogliono; proiezioni, sezioni e dettagli con linee nascoste esatte, quote automatiche e messe a mano, GD&T; le tolleranze 3D del modello passano nel disegno e nello STEP; uscita in SVG, DXF e PDF.
+- **Riutilizzare e verificare:** famiglie di parti da un'unica tabella, regole controllate mentre si lavora (parete più sottile, gioco, massa) e funzioni proprie da mettere su qualsiasi pezzo.
 - **CAM:** sgrossatura e finitura 2,5D, finitura a 3 assi, foratura, taglio 2D e incisione a V; simulazione del grezzo; G-code per GRBL, LinuxCNC, Mach3, Fanuc e Haas.
 - **Analisi:** statica lineare, modale, instabilità e trasmissione del calore su mesh tetraedriche, anche di assiemi incollati; misure, sezioni, zebra e analisi dello sformo.
 - **File:** legge STEP (AP203/AP214/AP242, assiemi, colori, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; scrive STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; progetti nativi `.nbx`.

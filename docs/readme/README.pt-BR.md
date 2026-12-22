@@ -67,9 +67,11 @@ Os [tutoriais](../tutorials/en.md) (em inglês) levam de uma janela vazia a uma 
 ## Recursos
 - **Esboços:** esboços 2D com restrições em qualquer plano ou face plana — linhas, retângulos, círculos, arcos, polígonos, rasgos, splines, elipses, texto com fontes TrueType/OpenType, aparar; 23 tipos de restrição e cotas editáveis.
 - **Sólidos:** extrusão (com ângulo de saída), revolução, loft (afunilamento, torção), varredura ao longo de um caminho, tubo, hélice (molas, roscas), casca; esboços em faces abrem cavidades ou adicionam ressaltos.
+- **Curvas e superfícies:** splines no espaço, curvas projetadas em corpos, interseções; superfícies por curvas, preenchimentos, transições com continuidade G2 ou G3, modelagem por pontos de controle, corte exato, costura e reparo.
 - **Modificar:** união, subtração e interseção exatas; arredondamentos e chanfros (também de raio variável e ao longo de cadeias tangentes), concordâncias de cantos, furos, padrões, espelhamentos; recursos que falham dizem por quê.
-- **Montagens:** peças presas por restrições, vistas explodidas, verificação de interferências.
-- **Desenhos:** vistas projetadas, cortes e detalhes com arestas ocultas exatas, cotagem automática e GD&T; saída em SVG, DXF e PDF.
+- **Montagens:** componentes presos por restrições, reutilizáveis e editáveis no lugar; arquivos de peça que acompanham o original, mecanismos fechados, vistas explodidas, verificação de interferência.
+- **Desenhos:** várias folhas com quantas vistas quiser; projeções, cortes e detalhes com linhas ocultas exatas, cotas automáticas e colocadas à mão, GD&T; as tolerâncias 3D do modelo vão para o desenho e o STEP; saída em SVG, DXF e PDF.
+- **Reutilizar e verificar:** famílias de peças a partir de uma única tabela, regras vigiadas durante o trabalho (parede mais fina, folga, massa) e recursos próprios que podem ser colocados em qualquer peça.
 - **CAM:** desbaste e acabamento 2,5D, acabamento em 3 eixos, furação, corte 2D e gravação em V; simulação do bloco; código G para GRBL, LinuxCNC, Mach3, Fanuc e Haas.
 - **Análise:** estática linear, modal, flambagem e transferência de calor em malhas de tetraedros, também de montagens coladas; medição, cortes, zebra e análise de ângulo de saída.
 - **Arquivos:** lê STEP (AP203/AP214/AP242, montagens, cores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; grava STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; projetos nativos `.nbx`.

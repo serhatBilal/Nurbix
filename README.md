@@ -69,10 +69,11 @@ The [tutorials](docs/tutorials/en.md) take you from an empty window to a finishe
 ## Features
 - **Sketching:** constrained 2D sketches on any plane or planar face — lines, rectangles, circles, arcs, polygons, slots, splines, ellipses, text from TrueType/OpenType fonts, trim; 23 constraint types and editable dimensions.
 - **Solids:** extrude (with draft), revolve, loft (taper, twist, or through sections of any shapes, led by guide curves or closed to a ring), sweep along a path or a curve in space (size, turn and dimensions by laws), pipe, helix (coils, springs, threads), shell; sketches on faces cut pockets or add bosses; exact boxes, cylinders, spheres, cones and tori.
-- **Curves and surfaces:** splines in space, curves projected onto bodies, intersections, two views combined; surfaces through curves, fills, blends with G2 or G3 continuity, offset, thicken, trim and knit.
+- **Curves and surfaces:** splines in space, curves projected onto bodies, intersections, two views combined; surfaces through curves, fills, blends with G2 or G3 continuity, offset, thicken; faces shaped by their control points, exact trims, knitting and healing.
 - **Modifying:** exact boolean union, subtract and intersect; fillets and chamfers (also variable-radius and along tangent chains), corner blends, holes, patterns, mirrors; failed features show why.
-- **Assemblies:** parts held by mates, exploded views, interference checks.
-- **Drawings:** projected views, sections and details with exact hidden lines, automatic dimensions and GD&T; SVG, DXF and PDF out.
+- **Assemblies:** components held by mates, used many times and edited in place; part files that follow their source, closed mechanisms, exploded views, interference checks.
+- **Drawings:** several sheets with any number of views; projections, sections and details with exact hidden lines, dimensions made by the program or placed by hand, GD&T; the model's 3D tolerances go onto the drawing and into STEP; SVG, DXF and PDF out.
+- **Reuse and checks:** families of parts from one table, rules watched while you work (thinnest wall, gap, mass), and features of your own to place on any part.
 - **CAM:** 2.5D roughing and finishing, 3-axis finishing, drilling, 2D cutting and V-carving; stock simulation; G-code for GRBL, LinuxCNC, Mach3, Fanuc and Haas.
 - **Analysis:** linear static, modal, buckling and heat-transfer FEA on tetrahedral meshes, also of bonded assemblies; measuring, sections, zebra stripes, curvature combs, the continuity of joins and draft analysis.
 - **Files:** STEP (AP203/AP214/AP242, assemblies, colours, PMI and saved views), IGES, Parasolid XT (`.x_t`, `.x_b`), JT 9/10, Rhino `.3dm`, DXF and DWG R14–R2018 (2D), STL, OBJ, 3MF in; STEP, IGES, STL, OBJ, 3MF, glTF (`.glb`) and 3D PDF out; native `.nbx` projects.
@@ -108,7 +109,8 @@ nurbix.write("plate.step", [plate])
 ### AI assistants
 `nurbix mcp` is a Model Context Protocol server: register it once (for example
 `claude mcp add nurbix -- nurbix mcp`) and an assistant can make, change, measure and
-export solids, build assemblies of components, mate them and run mechanisms.
+export solids, build assemblies of components, mate them and run mechanisms. What it makes
+keeps its history: the steps open in the program with their sketches, dimensions and values.
 
 ## How it is built
 | crate | role |

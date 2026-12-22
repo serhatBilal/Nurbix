@@ -6,6 +6,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+
+### Changed
+
+## 0.1.0-beta.4 (2026-12-23)
+
+The largest release so far. Bodies, sketches and drawings follow what they are made from;
+assemblies are built of components used many times, with closed mechanisms; curves and surfaces
+come up to G3; drawings have many sheets, and tolerances given in 3D go out to STEP. New too:
+families of parts, rules and features of your own, and chamfers at far more edges.
+
+### Added
 - Bodies made from other bodies follow them: mirror images, offset surfaces, surfaces through
   edges (skin, Coons, Gordon, fill, blend), knitted bodies, mold halves and flat patterns are
   worked out again when what they are made from changes, however long the chain. The model tree

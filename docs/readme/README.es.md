@@ -67,9 +67,11 @@ Los [tutoriales](../tutorials/en.md) (en inglés) te llevan de una ventana vací
 ## Funciones
 - **Croquis:** croquis 2D con restricciones en cualquier plano o cara plana — líneas, rectángulos, círculos, arcos, polígonos, ranuras, splines, elipses, texto con fuentes TrueType/OpenType, recorte; 23 tipos de restricciones y cotas editables.
 - **Sólidos:** extrusión (con ángulo de desmoldeo), revolución, recubrimiento (conicidad, torsión), barrido a lo largo de una trayectoria, tubo, hélice (resortes, roscas), vaciado; un croquis sobre una cara corta cajeras o añade salientes.
+- **Curvas y superficies:** splines en el espacio, curvas proyectadas sobre cuerpos, intersecciones; superficies por curvas, rellenos, transiciones con continuidad G2 o G3, modelado por puntos de control, recorte exacto, cosido y reparación.
 - **Modificar:** unión, resta e intersección exactas; redondeos y chaflanes (también de radio variable y a lo largo de cadenas tangentes), uniones de esquinas, taladros, patrones, simetrías; las operaciones fallidas explican por qué.
-- **Ensamblajes:** piezas sujetas por relaciones, vistas explosionadas, detección de interferencias.
-- **Planos:** vistas proyectadas, cortes y detalles con aristas ocultas exactas, acotación automática y GD&T; salida SVG, DXF y PDF.
+- **Ensamblajes:** componentes sujetos por relaciones, reutilizables y editables en su sitio; archivos de pieza que siguen a su original, mecanismos cerrados, vistas explosionadas, control de interferencias.
+- **Planos:** varias hojas con tantas vistas como se quiera; proyecciones, cortes y detalles con líneas ocultas exactas, cotas automáticas y puestas a mano, GD&T; las tolerancias 3D del modelo pasan al plano y al STEP; salida en SVG, DXF y PDF.
+- **Reutilizar y comprobar:** familias de piezas desde una sola tabla, reglas vigiladas mientras se trabaja (pared más fina, holgura, masa) y operaciones propias que se colocan en cualquier pieza.
 - **CAM:** desbaste y acabado 2,5D, acabado en 3 ejes, taladrado, corte 2D y grabado en V; simulación del material; código G para GRBL, LinuxCNC, Mach3, Fanuc y Haas.
 - **Análisis:** estático lineal, modal, pandeo y transferencia de calor sobre mallas de tetraedros, también de ensamblajes pegados; mediciones, secciones, cebra y análisis de desmoldeo.
 - **Archivos:** lee STEP (AP203/AP214/AP242, ensamblajes, colores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF y DWG R14–R2018 (2D), STL, OBJ, 3MF; escribe STEP, IGES, STL, OBJ, 3MF, glTF y PDF 3D; proyectos nativos `.nbx`.

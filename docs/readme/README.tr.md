@@ -67,9 +67,11 @@
 ## Özellikler
 - **Eskiz:** her düzlemde ya da düz yüzeyde kısıtlı 2B eskizler — çizgi, dikdörtgen, daire, yay, çokgen, kanal, spline, elips, TrueType/OpenType yazı, kırpma; 23 kısıt türü ve düzenlenebilir ölçüler.
 - **Katılar:** ekstrüzyon (eğimli), döndürme, loft (daralma, burulma), yol boyunca süpürme, boru, helis (yay, diş), kabuk; yüzey üzerindeki eskizler cep açar ya da çıkıntı ekler.
+- **Eğriler ve yüzeyler:** uzayda spline'lar, gövdeye izdüşürülen eğriler, kesişimler; eğrilerden yüzeyler, doldurma, G2 ya da G3 sürekli geçişler, kontrol noktalarıyla biçimlendirme, tam kesim, dikme ve onarma.
 - **Değiştirme:** tam hassas birleştirme, çıkarma ve kesişim; yuvarlatma ve pah (değişken yarıçaplı ve teğet zincirler boyunca), köşe geçişleri, delikler, çoğaltma, aynalama; başarısız özellikler nedenini söyler.
-- **Montaj:** bağlantılarla tutulan parçalar, patlatılmış görünüşler, çakışma denetimi.
-- **Teknik resim:** tam gizli çizgili izdüşüm, kesit ve detay görünüşleri, otomatik ölçüler ve GD&T; SVG, DXF ve PDF çıktısı.
+- **Montaj:** bağlantılarla tutulan, tekrar kullanılan ve yerinde düzenlenen bileşenler; dosyasını izleyen parça dosyaları, kapalı mekanizmalar, patlatılmış görünüşler, çakışma denetimi.
+- **Teknik resim:** her birinde istenen sayıda görünüş bulunan çok sayfalı resimler; tam gizli çizgili izdüşüm, kesit ve detaylar, otomatik ve elle konan ölçüler, GD&T; modelin 3B toleransları resme ve STEP'e geçer; SVG, DXF ve PDF çıktısı.
+- **Yeniden kullanım ve denetim:** tek tablodan parça aileleri, çalışırken izlenen kurallar (en ince duvar, boşluk, kütle), kendi özelliklerinizi her parçaya yerleştirme.
 - **CAM:** 2.5B kaba ve ince işleme, 3 eksen ince işleme, delme, 2B kesim ve V-oyma; ham parça simülasyonu; GRBL, LinuxCNC, Mach3, Fanuc ve Haas için G-kodu.
 - **Analiz:** tetrahedral ağ üzerinde doğrusal statik, modal, burkulma ve ısı transferi analizi (yapışık montajlar dahil); ölçme, kesit, zebra ve eğim analizi.
 - **Dosyalar:** STEP (AP203/AP214/AP242, montaj, renk, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF ve DWG R14–R2018 (2B), STL, OBJ, 3MF okuma; STEP, IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazma; kendi `.nbx` proje dosyası.

@@ -67,9 +67,11 @@ Les [tutoriels](../tutorials/en.md) (en anglais) vous mènent d'une fenêtre vid
 ## Fonctionnalités
 - **Esquisses :** esquisses 2D contraintes sur tout plan ou face plane — lignes, rectangles, cercles, arcs, polygones, oblongs, splines, ellipses, texte en polices TrueType/OpenType, ajustement ; 23 types de contraintes et des cotes modifiables.
 - **Solides :** extrusion (avec dépouille), révolution, lissage (conicité, torsion), balayage le long d'un chemin, tube, hélice (ressorts, filetages), coque ; une esquisse sur une face creuse une poche ou ajoute un bossage.
+- **Courbes et surfaces :** splines dans l'espace, courbes projetées sur un corps, intersections ; surfaces par des courbes, remplissages, raccords en continuité G2 ou G3, mise en forme par points de contrôle, ajustement exact, couture et réparation.
 - **Modification :** union, soustraction et intersection exactes ; congés et chanfreins (aussi à rayon variable et le long de chaînes tangentes), raccords de coins, perçages, répétitions, symétries ; une fonction en échec dit pourquoi.
-- **Assemblages :** pièces tenues par des contraintes, vues éclatées, détection d'interférences.
-- **Mises en plan :** vues projetées, coupes et détails avec arêtes cachées exactes, cotation automatique et GD&T ; export SVG, DXF et PDF.
+- **Assemblages :** composants tenus par des contraintes, réutilisables et modifiables sur place ; fichiers de pièces qui suivent leur source, mécanismes fermés, vues éclatées, contrôle des interférences.
+- **Dessins :** plusieurs feuilles avec autant de vues que voulu ; projections, coupes et détails aux lignes cachées exactes, cotes automatiques ou placées à la main, GD&T ; les tolérances 3D du modèle passent dans le dessin et le STEP ; sortie SVG, DXF et PDF.
+- **Réutiliser et vérifier :** familles de pièces à partir d'un seul tableau, règles surveillées pendant le travail (paroi la plus mince, jeu, masse), et fonctions personnelles à placer sur n'importe quelle pièce.
 - **FAO :** ébauche et finition 2,5D, finition 3 axes, perçage, découpe 2D et gravure en V ; simulation du brut ; G-code pour GRBL, LinuxCNC, Mach3, Fanuc et Haas.
 - **Analyse :** statique linéaire, analyse modale, flambement et thermique sur maillages tétraédriques, y compris d'assemblages collés ; mesures, coupes, zébrures et analyse de dépouille.
 - **Fichiers :** lecture de STEP (AP203/AP214/AP242, assemblages, couleurs, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF et DWG R14–R2018 (2D), STL, OBJ, 3MF ; écriture de STEP, IGES, STL, OBJ, 3MF, glTF et PDF 3D ; projets natifs `.nbx`.
