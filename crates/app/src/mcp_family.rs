@@ -55,6 +55,7 @@ pub(crate) fn only_asks(name: &str, args: &Value) -> bool {
         "family" => none(&["table", "file", "show"]),
         "tolerances" => none(&["add", "remove"]),
         "rules" => none(&["set", "remove"]),
+        "feature" => none(&["place", "step", "make"]),
         _ => false,
     }
 }

@@ -48,6 +48,13 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
             _ => None,
         },
         Geometry::Shell { thickness, .. } => (field == "Wall").then_some(thickness),
+        Geometry::FaceEdit {
+            edit: crate::model::FaceEdit::Placed(p),
+            ..
+        } => {
+            let values = &mut Arc::make_mut(p).values;
+            values.iter_mut().find(|v| v.0 == field).map(|v| &mut v.1)
+        }
         Geometry::FaceEdit { edit, .. } => edit
             .value_mut()
             .and_then(|(name, v)| (name == field).then_some(v)),
@@ -207,7 +214,7 @@ pub fn node_at_mut<'a>(g: &'a mut Geometry, at: &[u32]) -> Option<&'a mut Geomet
 }
 
 /// Every value of `g` that can be bound: its place, its name and what it is now.
-pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, &'static str, f64)> {
+pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
     const FIELDS: &[&str] = &[
         "Length X",
         "Length Y",
@@ -261,8 +268,16 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, &'static str, f64)> {
         };
         for &f in FIELDS {
             if let Some(v) = value(node, f) {
-                out.push((vec![k], f, v));
+                out.push((vec![k], f.to_string(), v));
             }
+        }
+        if let Geometry::FaceEdit {
+            edit: crate::model::FaceEdit::Placed(p),
+            ..
+        } = node
+        {
+            let own = p.values.iter().filter(|v| !FIELDS.contains(&v.0.as_str()));
+            out.extend(own.map(|(n, v)| (vec![k], n.clone(), *v)));
         }
         if let Geometry::Boolean { b, .. } = node {
             for (at, f, v) in values_in(&b.geom) {

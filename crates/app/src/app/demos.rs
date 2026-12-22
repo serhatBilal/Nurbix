@@ -1017,6 +1017,56 @@ impl NurbixApp {
                 app.camera.set_view(-60.0, 30.0);
                 app.fit_view();
             }
+            (_, Some("own")) => {
+                // a plate with two features on it, a third being placed
+                use crate::model::FaceEdit;
+                use crate::own::{find, Placed};
+                let mut geom = Geometry::Box {
+                    sx: 90.0,
+                    sy: 60.0,
+                    sz: 6.0,
+                };
+                let put = |geom: &Geometry, name: &str, at: [f64; 3]| {
+                    let part = geom.part()?;
+                    let top = (0..part.faces.len())
+                        .find(|&i| nurbix_brep::naming::face_middle(&part.faces[i]).z > 5.99)?;
+                    let at = Vec3::new(at[0], at[1], at[2]);
+                    let p = Placed::on(find(name).ok()?, None, &part, top, at, None).ok()?;
+                    Some(Geometry::FaceEdit {
+                        base: Arc::new(Operand {
+                            geom: geom.clone(),
+                            xf: nurbix_brep::Xform::IDENTITY,
+                        }),
+                        edit: FaceEdit::Placed(Arc::new(p)),
+                    })
+                };
+                for (name, at) in [
+                    ("standoff", [12.0, 12.0, 6.0]),
+                    ("keyhole", [75.0, 35.0, 6.0]),
+                ] {
+                    geom = put(&geom, name, at).unwrap_or(geom);
+                }
+                let id = app.add(geom, [0.0; 3]);
+                refresh_cache(&app.bodies, &mut app.cache);
+                let part = app.cache.get(id).and_then(|c| c.part.clone());
+                let top = part.and_then(|p| {
+                    (0..p.faces.len()).find(|&i| {
+                        let m = nurbix_brep::naming::face_middle(&p.faces[i]);
+                        (m.z - 6.0).abs() < 1e-6 && p.faces[i].loops.len() > 1
+                    })
+                });
+                app.selected_face = top.map(|f| (id, f));
+                app.face_hit = Some(Vec3::new(42.0, 30.0, 6.0));
+                app.camera.set_view(-60.0, 40.0);
+                app.fit_view();
+                app.open_own();
+                app.own_pick("o-ring-groove");
+            }
+            (_, Some(kind @ ("standoff" | "keyhole" | "o-ring-groove"))) => {
+                app.own_sample(kind);
+                app.open_own_making();
+                app.fit_view();
+            }
             (_, Some("rules")) => {
                 // the toleranced plate with a hole too near its side, a rod beside it
                 let plate = app.add(

@@ -232,6 +232,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
+    all.extend(crate::mcp_own::tools());
     // what each tool does to the session, for the client to judge before calling it
     for t in list.as_array_mut().expect("a list") {
         let name = t["name"].as_str().unwrap_or("").to_string();
@@ -593,6 +594,7 @@ impl Session {
             "parameters" => self.parameters(args),
             "family" => self.family(args),
             "rules" => self.rules(args),
+            "feature" => self.feature(args),
             "exchange" => self.exchange(args),
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),

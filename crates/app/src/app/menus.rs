@@ -49,6 +49,8 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::DraftFaces => "planar faces tilted about a neutral plane so the part releases along a pull direction",
         Cmd::DeleteFace => "the hole, pocket, boss, chamfer or round the picked face belongs to taken away",
         Cmd::Boss => "a screw boss standing on the picked face: a post with a hole and ribs, its draft",
+        Cmd::OwnFeature => "a feature of your own, or one that comes with the program (standoff, keyhole, O-ring groove), on the picked flat face with its values",
+        Cmd::MakeFeature => "which bodies of the project are added and which cut where it is placed on a part: it can then be placed like the others",
         Cmd::Lip => "a lip raised from, or a groove cut into, the picked rim of a shelled body",
         Cmd::Mirror => "the body's mirror image joined to it, or as a body that follows it: across a main plane, the flat face picked or a reference plane",
         Cmd::SurfOffset => "the selected surface body's parallel at a distance, as a body that follows it",
@@ -262,7 +264,15 @@ impl NurbixApp {
                 ui.separator();
                 self.items(ui, &[Cmd::Duplicate, Cmd::Delete]);
                 ui.separator();
-                self.items(ui, &[Cmd::Parameters, Cmd::Family, Cmd::Settings]);
+                self.items(
+                    ui,
+                    &[
+                        Cmd::Parameters,
+                        Cmd::Family,
+                        Cmd::MakeFeature,
+                        Cmd::Settings,
+                    ],
+                );
             });
             ui.menu_button(tr("Create"), |ui| {
                 ui.menu_button(sub("Sketch on plane"), |ui| self.sketch_planes_menu(ui));
@@ -334,7 +344,7 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::SketchCut, Cmd::SketchBoss]);
                 ui.separator();
                 self.items(ui, &[Cmd::MoveFace, Cmd::DraftFaces, Cmd::DeleteFace]);
-                self.items(ui, &[Cmd::Boss, Cmd::Lip]);
+                self.items(ui, &[Cmd::Boss, Cmd::Lip, Cmd::OwnFeature]);
                 ui.separator();
                 self.item(ui, Cmd::Move, Some(Icon::Move));
                 self.items(ui, &[Cmd::Pattern, Cmd::FeaturePattern]);

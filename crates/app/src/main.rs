@@ -33,6 +33,7 @@ mod mating;
 mod mcp;
 mod mcp_family;
 mod mcp_more;
+mod mcp_own;
 mod mcp_parts;
 mod mcp_sheets;
 mod mcp_tolerances;
@@ -41,6 +42,7 @@ mod model;
 #[cfg(test)]
 mod naming_measure;
 mod nav;
+mod own;
 mod params;
 mod partfile;
 mod pattern;

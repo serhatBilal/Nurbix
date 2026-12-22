@@ -123,6 +123,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   measure: thinnest wall, smallest hole, mass, volume, sizes, gaps and overlaps. They are watched
   while you work, broken ones are marked in the view with the advice given for them, and members
   of a family that break one are not written.
+- **Own features (Modify ▸ Own feature…)**: a project placed on a flat face of any part as one
+  step of its history, its bodies added or cut, with its own values, ready sizes and rules; shown
+  in the view before it is made, it follows its face and can be repeated in a pattern. **Edit ▸
+  Make a feature…** makes a project one. A standoff, a keyhole and an O-ring groove come along.
+  MCP: `feature`.
 - `nurbix check <project>` tells of a project's rules and fails when one is broken; MCP: `rules`.
 - Undo takes back changes of the part family table, the rules and the drawing as well.
 - MCP: `parameters` (named values, and what they drive), `family` (the table, the member shown,

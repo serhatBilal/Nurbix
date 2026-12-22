@@ -64,6 +64,7 @@ impl NurbixApp {
         let mut open_tool: Option<usize> = None;
         let mut geom_changed = false;
         let mut open_net = false;
+        let mut open_own = false;
         let mut look_changed = false;
 
         let mut track = |r: &egui::Response, flag: &mut bool| {
@@ -200,6 +201,21 @@ impl NurbixApp {
                         ui.end_row();
                         ui.label("");
                         open_net |= ui.button(tr("Edit control points…")).clicked();
+                        ui.end_row();
+                    }
+                    crate::model::FaceEdit::Placed(p) => {
+                        ui.label(tr("Own feature"));
+                        ui.label(&p.feature.name);
+                        ui.end_row();
+                        let mut values = p.values.clone();
+                        for (n, v) in &mut values {
+                            dv(ui, n, v, f64::MIN, &mut geom_changed);
+                        }
+                        if values != p.values {
+                            Arc::make_mut(p).values = values;
+                        }
+                        ui.label("");
+                        open_own |= ui.button(tr("Place, size…")).clicked();
                         ui.end_row();
                     }
                     crate::model::FaceEdit::Mirror(_) => {
@@ -1048,6 +1064,9 @@ impl NurbixApp {
         if open_net {
             self.selected_face = None;
             self.open_net_tool();
+        }
+        if open_own {
+            self.open_own_edit(id, top_at);
         }
         self.component_section(ui, id);
         self.mates_ui(ui, id);

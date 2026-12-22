@@ -276,6 +276,8 @@ pub enum FaceEdit {
     },
     /// The body joined with its own mirror image.
     Mirror(crate::derived::MirrorPlane),
+    /// A feature of one's own placed on a face.
+    Placed(Arc<crate::own::Placed>),
 }
 
 impl FaceEdit {
@@ -325,6 +327,7 @@ impl FaceEdit {
             FaceEdit::Match { .. } => "Match surface",
             FaceEdit::Sculpt { .. } => "Shape by control points",
             FaceEdit::Mirror(_) => "Mirror and join",
+            FaceEdit::Placed(_) => "Own feature",
         }
     }
 
@@ -389,6 +392,7 @@ impl FaceEdit {
                     .map_err(|e| format!("{e:?}"))?;
                 return Ok(nurbix_brep::unify(&both));
             }
+            FaceEdit::Placed(p) => return p.apply(part, 0),
         }
         .map_err(|e| e.to_string())
     }
@@ -414,6 +418,10 @@ impl FaceEdit {
                 lip.width,
                 lip.height
             ),
+            FaceEdit::Placed(p) => match &p.size {
+                Some(size) => format!("{} {size}", p.feature.name),
+                None => p.feature.name.clone(),
+            },
             FaceEdit::Thicken { d } => format!("Thicken {d:.3}"),
             FaceEdit::Extend { d, .. } => format!("Extend surface {d:.3}"),
             FaceEdit::Match { continuity, .. } => format!("Match surface {continuity:?}"),
@@ -655,6 +663,9 @@ impl Geometry {
             }
             Geometry::FaceEdit { ref base, ref edit } => {
                 let part = evaluated(base)?.transformed(&base.xf);
+                if let FaceEdit::Placed(p) = edit {
+                    return p.apply(&part, place).ok().map(Arc::new);
+                }
                 let mut out = edit.apply(&part).ok()?;
                 // faces moved or tilted are the faces they were: same number, same order
                 if out.faces.len() == part.faces.len() && part.names.len() == part.faces.len() {

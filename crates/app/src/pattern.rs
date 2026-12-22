@@ -256,6 +256,17 @@ fn next_down(g: &Geometry) -> Option<&Operand> {
     }
 }
 
+/// Where the step `k` up the main line of `g` lies, in the coordinates of `g`.
+pub fn place_of(g: &Geometry, k: u32) -> Xform {
+    let (mut node, mut xf) = (g, Xform::IDENTITY);
+    for _ in 0..crate::params::line_len(g).saturating_sub(k as usize + 1) {
+        let Some(next) = next_down(node) else { break };
+        xf = next.xf.then(&xf);
+        node = &next.geom;
+    }
+    xf
+}
+
 /// The seed: the boolean step `seed` up the main line of `g`; its tool, the tool's placement
 /// in the coordinates of `g`, and whether it cuts or adds.
 pub fn seed_of(g: &Geometry, seed: u32) -> Option<(&Arc<Operand>, Xform, BoolOp)> {
@@ -273,13 +284,44 @@ pub fn seed_of(g: &Geometry, seed: u32) -> Option<(&Arc<Operand>, Xform, BoolOp)
     }
 }
 
+/// The solids of the feature of one's own that is the step `seed` of `g`, where they lie in
+/// the coordinates of `g`.
+fn placed_seed(g: &Geometry, seed: u32) -> Option<Vec<(Part, BoolOp)>> {
+    use crate::model::FaceEdit;
+    let node = crate::params::node_at(g, &[seed])?;
+    let Geometry::FaceEdit {
+        base,
+        edit: FaceEdit::Placed(p),
+    } = node
+    else {
+        return None;
+    };
+    let part = crate::model::evaluated(base)?.transformed(&base.xf);
+    let to = place_of(g, seed);
+    let solids = p.solids(&part).ok()?.into_iter().map(|(role, s)| {
+        let op = match role {
+            crate::own::Role::Add => BoolOp::Union,
+            crate::own::Role::Cut => BoolOp::Subtract,
+        };
+        (s.transformed(&to), op)
+    });
+    Some(solids.collect())
+}
+
 /// The places of the steps of `g` that can seed a pattern (its booleans: cuts, bosses, holes).
 pub fn seeds(g: &Geometry) -> Vec<u32> {
     let n = crate::params::line_len(g);
     let mut node = g;
     let mut out = Vec::new();
     for k in (0..n).rev() {
-        if matches!(node, Geometry::Boolean { .. }) {
+        if matches!(
+            node,
+            Geometry::Boolean { .. }
+                | Geometry::FaceEdit {
+                    edit: crate::model::FaceEdit::Placed(_),
+                    ..
+                }
+        ) {
             out.push(k as u32);
         }
         match next_down(node) {
@@ -366,6 +408,19 @@ fn copies_on(
     kind: &PatternKind,
 ) -> Option<Vec<(Geometry, Xform)>> {
     let (tool, place, _) = seed_of(base, seed)?;
+    copies_of(tool, place, base, part, None, kind)
+}
+
+/// The copies of `tool` at `place`; along a path they go by `middle`, the tool's own when
+/// there is none.
+fn copies_of(
+    tool: &Arc<Operand>,
+    place: Xform,
+    base: &Geometry,
+    part: Option<&Part>,
+    middle: Option<Vec3>,
+    kind: &PatternKind,
+) -> Option<Vec<(Geometry, Xform)>> {
     // the seed as it lies on the body now; a copy is the seed moved, and lies on no face itself
     let on_body = matches!(&tool.geom, Geometry::Sketch { data, op }
         if crate::seat::needs_body(data, *op));
@@ -404,8 +459,11 @@ fn copies_on(
         }
         PatternKind::Path { .. } => {
             // along an edge of the body as it is before the pattern, from the seed's middle
-            let (lo, hi) = seed_solid()?.bounds()?;
-            kind.path_motions(part?, (lo + hi) * 0.5)?
+            let middle = middle.or_else(|| {
+                let (lo, hi) = seed_solid()?.bounds()?;
+                Some((lo + hi) * 0.5)
+            })?;
+            kind.path_motions(part?, middle)?
                 .iter()
                 .map(|m| (tool.geom.clone(), place.then(m)))
                 .collect()
@@ -422,8 +480,37 @@ fn copies_on(
 pub fn build(base: &Arc<Operand>, seed: u32, kind: &PatternKind) -> Option<Part> {
     let first = crate::model::evaluated(base)?;
     let mut part = (*first).clone();
-    let (_, _, op) = seed_of(&base.geom, seed)?;
-    for (geom, place) in copies_on(&base.geom, Some(&first), seed, kind)? {
+    // a feature of one's own is copied with all its solids
+    let placed = placed_seed(&base.geom, seed);
+    let mut all = Vec::new();
+    match &placed {
+        None => {
+            let (_, _, op) = seed_of(&base.geom, seed)?;
+            let copies = copies_on(&base.geom, Some(&first), seed, kind)?;
+            all.extend(copies.into_iter().map(|c| (c, op)));
+        }
+        Some(solids) => {
+            let ends = solids.iter().filter_map(|(p, _)| p.bounds());
+            let (lo, hi) = ends.reduce(|(a, b), (c, d)| {
+                let (lo, hi) = (f64::min, f64::max);
+                (
+                    Vec3::new(lo(a.x, c.x), lo(a.y, c.y), lo(a.z, c.z)),
+                    Vec3::new(hi(b.x, d.x), hi(b.y, d.y), hi(b.z, d.z)),
+                )
+            })?;
+            for (p, op) in solids {
+                let tool = Arc::new(Operand {
+                    geom: Geometry::Brep(Arc::new(p.clone())),
+                    xf: Xform::IDENTITY,
+                });
+                let middle = Some((lo + hi) * 0.5);
+                let to = Xform::IDENTITY;
+                let copies = copies_of(&tool, to, &base.geom, Some(&first), middle, kind)?;
+                all.extend(copies.into_iter().map(|c| (c, *op)));
+            }
+        }
+    }
+    for ((geom, place), op) in all {
         let tool = Arc::new(Operand {
             geom,
             xf: Xform::IDENTITY,

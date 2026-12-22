@@ -389,6 +389,14 @@ impl NurbixApp {
                     }
                 }
             }
+            for (mesh, color) in self.own_shown() {
+                push_flat(
+                    &mut scene.overlay_tris,
+                    &mut scene.overlay_indices,
+                    &lifted(mesh),
+                    color,
+                );
+            }
             // reference planes, axes and points, sized to the model
             let (size, mid) = world_bounds(&self.bodies, &self.cache, true)
                 .map_or((50.0, nurbix_nurbs::Vec3::ZERO), |(lo, hi)| {

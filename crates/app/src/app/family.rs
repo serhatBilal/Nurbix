@@ -659,6 +659,215 @@ M20x80,20,80,12.5,30,off
 ";
 
 impl NurbixApp {
+    /// A closed outline of lines whose points are given by expressions.
+    fn outline(&self, plane: SketchPlane, points: &[(&str, &str)]) -> SketchData {
+        use nurbix_solver::Constraint as C;
+        let vars = crate::expr::eval_table(&self.settings.parameters).unwrap_or_default();
+        let mut d = SketchData::new(plane);
+        let o = d.sk.add_point(0.0, 0.0);
+        d.sk.add_constraint(C::Fixed(o, [0.0, 0.0]));
+        let at = |e: &str| crate::expr::eval(e, &vars).unwrap_or_default();
+        let mut ends = Vec::new();
+        for (x, y) in points {
+            let p = d.sk.add_point(at(x), at(y));
+            for (c, e) in [
+                (C::HorizontalDistance(o, p, at(x)), x),
+                (C::VerticalDistance(o, p, at(y)), y),
+            ] {
+                let i = d.sk.add_constraint(c);
+                d.sk.set_expr(i, Some(e.to_string()));
+            }
+            ends.push(p);
+        }
+        for k in 0..ends.len() {
+            d.sk.add_line(ends[k], ends[(k + 1) % ends.len()]);
+        }
+        d
+    }
+
+    /// The features that come with the program, as projects (how their files are made): `kind`
+    /// is the file's name.
+    pub(super) fn own_sample(&mut self, kind: &str) {
+        use crate::own::{Recipe, Role};
+        use nurbix_solver::Constraint as C;
+        let set = |app: &mut Self, rows: &[(&str, &str)]| {
+            let rows = rows.iter().map(|(n, e)| (n.to_string(), e.to_string()));
+            app.settings.parameters = rows.collect();
+        };
+        let turned = SketchOp::Revolve {
+            axis: nurbix_brep::ProfileAxis::Y,
+            angle: 360.0,
+        };
+        let sketched = |data: SketchData, op: SketchOp| Geometry::Sketch {
+            data: Arc::new(data),
+            op,
+        };
+        let rule = |name: &str, holds: &str, advice: &str| crate::rules::Rule {
+            name: name.into(),
+            holds: holds.into(),
+            advice: advice.into(),
+            mild: false,
+        };
+        let (about, sizes): (&str, &str) = match kind {
+            "standoff" => {
+                set(
+                    self,
+                    &[
+                        ("d", "7"),
+                        ("hole", "2.5"),
+                        ("h", "8"),
+                        ("deep", "min(h, 3 * hole)"),
+                    ],
+                );
+                let post = [("0", "0"), ("d / 2", "0"), ("d / 2", "h"), ("0", "h")];
+                let bore = [
+                    ("0", "h - deep"),
+                    ("hole / 2", "h - deep"),
+                    ("hole / 2", "h + 1"),
+                    ("0", "h + 1"),
+                ];
+                for (points, name, role) in [(&post, "Post", Role::Add), (&bore, "Bore", Role::Cut)]
+                {
+                    let data = self.outline(SketchPlane::Xz, points);
+                    let id = self.add(sketched(data, turned), [0.0; 3]);
+                    self.own_role(id, name, role);
+                }
+                self.settings.rules = vec![rule(
+                    "Wall round the hole",
+                    "(d - hole) / 2 >= 0.8",
+                    "Make the post thicker or the hole smaller",
+                )];
+                (
+                    "A post for a circuit board, its hole for a screw that cuts its own thread",
+                    "name,d,hole,h\nM2,5,1.6,6\nM2.5,6,2.1,6\nM3,7,2.5,8\nM4,9,3.3,10\nM5,11,4.2,12\n",
+                )
+            }
+            "keyhole" => {
+                set(
+                    self,
+                    &[
+                        ("head", "9"),
+                        ("shank", "4.5"),
+                        ("run", "11"),
+                        ("material", "5"),
+                    ],
+                );
+                let mut data = SketchData::new(SketchPlane::Xy);
+                let o = data.sk.add_point(0.0, 0.0);
+                data.sk.add_constraint(C::Fixed(o, [0.0, 0.0]));
+                let round = data.sk.add_circle(o, 4.5);
+                let i = data.sk.add_constraint(C::Radius(round, 4.5));
+                data.sk.set_expr(i, Some("head / 2".into()));
+                let head = self.add(
+                    sketched(data, SketchOp::Extrude { depth: -7.0 }),
+                    [0.0, 0.0, 1.0],
+                );
+                // the slot, round at its end
+                let mut data = SketchData::new(SketchPlane::Xy);
+                let o = data.sk.add_point(0.0, 0.0);
+                data.sk.add_constraint(C::Fixed(o, [0.0, 0.0]));
+                let at = [
+                    ("-shank / 2", "0", -2.25, 0.0),
+                    ("shank / 2", "0", 2.25, 0.0),
+                    ("shank / 2", "run", 2.25, 11.0),
+                    ("-shank / 2", "run", -2.25, 11.0),
+                    ("0", "run", 0.0, 11.0),
+                ];
+                let mut p = Vec::new();
+                for (ex, ey, x, y) in at {
+                    let q = data.sk.add_point(x, y);
+                    for (c, e) in [
+                        (C::HorizontalDistance(o, q, x), ex),
+                        (C::VerticalDistance(o, q, y), ey),
+                    ] {
+                        let i = data.sk.add_constraint(c);
+                        data.sk.set_expr(i, Some(e.into()));
+                    }
+                    p.push(q);
+                }
+                data.sk.add_line(p[3], p[0]);
+                data.sk.add_line(p[0], p[1]);
+                data.sk.add_line(p[1], p[2]);
+                data.sk.add_arc(p[4], p[2], p[3]);
+                let slot = self.add(
+                    sketched(data, SketchOp::Extrude { depth: -7.0 }),
+                    [0.0, 0.0, 1.0],
+                );
+                for (id, name) in [(head, "Head"), (slot, "Slot")] {
+                    self.own_role(id, name, Role::Cut);
+                    self.settings.bindings.push(crate::doc::Binding {
+                        body: id,
+                        at: vec![0],
+                        field: "Depth".into(),
+                        expr: "-(material + 2)".into(),
+                    });
+                }
+                self.settings.rules = vec![
+                    rule(
+                        "The screw is held",
+                        "head >= shank + 2",
+                        "The slot has to be narrower than the screw's head",
+                    ),
+                    rule(
+                        "The head goes past",
+                        "run >= head / 2 + shank / 2",
+                        "Make the slot longer",
+                    ),
+                ];
+                (
+                    "A keyhole through a wall, to hang it on a screw: the head goes in, the shank along Y",
+                    "name,head,shank,run\nM3,6.5,3.4,8\nM4,9,4.5,11\nM5,11,5.5,13\nM6,13,6.6,16\n",
+                )
+            }
+            _ => {
+                set(
+                    self,
+                    &[
+                        ("inner", "28"),
+                        ("cord", "2"),
+                        ("material", "10"),
+                        ("wide", "1.35 * cord"),
+                        ("deep", "0.75 * cord"),
+                        ("outer", "inner + 2 * cord"),
+                    ],
+                );
+                let data = self.outline(
+                    SketchPlane::Xz,
+                    &[
+                        ("outer / 2 - wide", "-deep"),
+                        ("outer / 2", "-deep"),
+                        ("outer / 2", "1"),
+                        ("outer / 2 - wide", "1"),
+                    ],
+                );
+                let id = self.add(sketched(data, turned), [0.0; 3]);
+                self.own_role(id, "Groove", Role::Cut);
+                self.settings.rules = vec![rule(
+                    "Floor under the groove",
+                    "material - deep >= 1",
+                    "Take a thinner cord or a thicker plate",
+                )];
+                (
+                    "A groove in a flat face for an O-ring pressed from inside: 25% squeeze, the ring lying at the outer wall",
+                    "name,inner,cord\n20x2,20,2\n28x2,28,2\n30x3,30,3\n40x3,40,3\n50x4,50,4\n",
+                )
+            }
+        };
+        let recipe = self.settings.feature.get_or_insert_with(Recipe::default);
+        recipe.about = about.into();
+        self.apply_parameters();
+        self.take_family(sizes);
+        self.activate_configuration(None);
+    }
+
+    fn own_role(&mut self, id: u64, name: &str, role: crate::own::Role) {
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+            b.name = name.into();
+        }
+        let recipe = self.settings.feature.get_or_insert_with(Default::default);
+        recipe.roles.push((id, role));
+    }
+
     /// The sample of a family: a hexagon bolt, its sizes in a table.
     pub(super) fn hex_bolt(&mut self) {
         use nurbix_solver::Constraint as C;
@@ -672,32 +881,8 @@ impl NurbixApp {
             ("c", "d / 10"),
         ];
         self.settings.parameters = rows.map(|(n, e)| (n.into(), e.into())).to_vec();
-        let vars = crate::expr::eval_table(&self.settings.parameters).unwrap_or_default();
-        // an outline whose points are given by expressions
-        let outline = |plane: SketchPlane, points: &[(&str, &str)]| {
-            let mut d = SketchData::new(plane);
-            let o = d.sk.add_point(0.0, 0.0);
-            d.sk.add_constraint(C::Fixed(o, [0.0, 0.0]));
-            let at = |e: &str| crate::expr::eval(e, &vars).unwrap_or_default();
-            let mut ends = Vec::new();
-            for (x, y) in points {
-                let p = d.sk.add_point(at(x), at(y));
-                for (c, e) in [
-                    (C::HorizontalDistance(o, p, at(x)), x),
-                    (C::VerticalDistance(o, p, at(y)), y),
-                ] {
-                    let i = d.sk.add_constraint(c);
-                    d.sk.set_expr(i, Some(e.to_string()));
-                }
-                ends.push(p);
-            }
-            for k in 0..ends.len() {
-                d.sk.add_line(ends[k], ends[(k + 1) % ends.len()]);
-            }
-            d
-        };
         let half = "corner / 2";
-        let hexagon = outline(
+        let hexagon = self.outline(
             SketchPlane::Xy,
             &[
                 ("corner", "0"),
@@ -723,7 +908,7 @@ impl NurbixApp {
         // the corners of the head taken off by a cone of 30°
         let wide = "(1.01 * corner)";
         let low = "(k - (1.01 * corner - top) * tan(30))";
-        let cone = outline(
+        let cone = self.outline(
             SketchPlane::Xz,
             &[
                 ("0", "0"),
@@ -735,7 +920,7 @@ impl NurbixApp {
         );
         let cone = self.add(sketched(cone, turned()), [0.0; 3]);
         // (it begins in the head: the two meet in no common face)
-        let shank = outline(
+        let shank = self.outline(
             SketchPlane::Xz,
             &[
                 ("0", "k / 2"),

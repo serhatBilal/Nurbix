@@ -727,6 +727,18 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
 /// A direct edit of faces (see `crate::model::FaceEdit`).
 #[derive(Serialize, Deserialize)]
 enum FaceEditDto {
+    /// A feature of one's own: its name and project, the size and values, the face it stands
+    /// on (with a point and the normal of its plane), its place and where its X points.
+    Placed {
+        feature: String,
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        values: Vec<(String, f64)>,
+        on: (FaceDto, [f64; 3], [f64; 3]),
+        at: [f64; 3],
+        x: [f64; 3],
+    },
     Offset {
         face: FaceDto,
         d: f64,
@@ -1198,6 +1210,8 @@ struct FileDto {
     active: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rules: Vec<crate::rules::Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    feature: Option<crate::own::Recipe>,
 }
 
 /// A reference plane (`a` origin, `b` normal, `c` x), axis (`a` point, `b` direction) or
@@ -2023,6 +2037,8 @@ pub struct Settings {
     pub active: Option<usize>,
     /// What the project has to meet.
     pub rules: Vec<crate::rules::Rule>,
+    /// What makes the project a feature to place on parts.
+    pub feature: Option<crate::own::Recipe>,
 }
 
 /// A configuration of the project: parameters with other expressions, and features left out
@@ -2229,6 +2245,15 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         point: p.point,
                         normal: p.normal,
                         face: p.face.as_ref().map(face_to),
+                    },
+                    E::Placed(p) => FaceEditDto::Placed {
+                        feature: p.feature.name.clone(),
+                        project: p.feature.text.clone(),
+                        size: p.size.clone(),
+                        values: p.values.clone(),
+                        on: (face_to(&p.on.face), p.on.origin, p.on.normal),
+                        at: p.at,
+                        x: p.x,
                     },
                 },
             }
@@ -2579,6 +2604,26 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         normal,
                         face,
                     } => E::Mirror(mirror_from(point, normal, face)),
+                    FaceEditDto::Placed {
+                        feature,
+                        project,
+                        size,
+                        values,
+                        on: (face, origin, normal),
+                        at,
+                        x,
+                    } => E::Placed(Arc::new(crate::own::Placed {
+                        feature: crate::own::Feature::of(&feature, &project),
+                        size,
+                        values,
+                        on: crate::seat::On {
+                            face: face_from(face),
+                            origin,
+                            normal,
+                        },
+                        at,
+                        x,
+                    })),
                 },
             }
         }
@@ -3131,6 +3176,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         configurations: settings.configurations.clone(),
         active: settings.active,
         rules: settings.rules.clone(),
+        feature: settings.feature.clone(),
     };
     serde_json::to_string(&dto).expect("document serialises")
 }
@@ -3193,6 +3239,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         active: dto.active.filter(|k| *k < dto.configurations.len()),
         configurations: dto.configurations,
         rules: dto.rules,
+        feature: dto.feature,
     };
     let mut settings = settings;
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();

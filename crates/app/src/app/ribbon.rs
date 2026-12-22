@@ -76,6 +76,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                                 (Cmd::DraftFaces, Icon::Draft),
                                 (Cmd::DeleteFace, Icon::Cross),
                                 (Cmd::Boss, Icon::Plane),
+                                (Cmd::OwnFeature, Icon::StandardPart),
                                 (Cmd::Lip, Icon::Shell),
                                 (Cmd::RoundCorner, Icon::Fillet),
                             ]),

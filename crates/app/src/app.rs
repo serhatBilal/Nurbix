@@ -40,6 +40,7 @@ mod mold;
 mod motion;
 mod mover;
 mod netpoints;
+mod own;
 mod palette;
 mod parameters;
 mod patterns;
@@ -489,6 +490,7 @@ pub struct NurbixApp {
     params_open: bool,
     family: family::FamilyTool,
     rules: rules::RulesTool,
+    own: own::OwnTool,
     /// The drawing as the last undo step left it: what is changed on it since is one more.
     drawing_rest: nurbix_mesh::drawing::Drawing,
     /// A step was made this frame.
@@ -765,6 +767,7 @@ impl NurbixApp {
             params_open: false,
             family: Default::default(),
             rules: Default::default(),
+            own: Default::default(),
             drawing_rest: Default::default(),
             drawing_stepped: false,
             member_pick: None,
@@ -1372,6 +1375,7 @@ impl eframe::App for NurbixApp {
         self.parameters_ui(ctx);
         self.family_ui(ctx);
         self.rules_ui(ctx);
+        self.own_ui(ctx);
         self.member_pick_ui(ctx);
         self.hole_dialog_ui(ctx);
         self.plastic_dialog_ui(ctx);

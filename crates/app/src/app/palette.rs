@@ -36,6 +36,8 @@ pub(super) enum Cmd {
     Delete,
     Parameters,
     Family,
+    OwnFeature,
+    MakeFeature,
     AddBox,
     AddCylinder,
     AddSphere,
@@ -561,6 +563,16 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "Modify > Delete face",
         "yüz sil delik kapat",
     ),
+    (
+        Cmd::OwnFeature,
+        "Modify > Own feature…",
+        "kendi özellik kullanıcı tanımlı yerleştir standoff keyhole oring feature library udf powercopy",
+    ),
+    (
+        Cmd::MakeFeature,
+        "Edit > Make a feature…",
+        "özellik yap kaydet kullanıcı tanımlı udf powercopy save feature",
+    ),
     (Cmd::Boss, "Modify > Boss…", "vida yuvası çıkıntı plastik"),
     (
         Cmd::Lip,
@@ -762,6 +774,8 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::Mold
             | Cmd::Thread
             | Cmd::Boss
+            | Cmd::OwnFeature
+            | Cmd::MakeFeature
             | Cmd::Lip
             | Cmd::MoveFace
             | Cmd::DraftFaces
@@ -876,6 +890,8 @@ impl NurbixApp {
             Cmd::Tolerances => self.tol_tool.is_some(),
             Cmd::Bom => self.bom_open,
             Cmd::Family => self.family.open,
+            Cmd::OwnFeature => self.own.open,
+            Cmd::MakeFeature => self.own.making,
             Cmd::Mate => self.mate_tool.is_some(),
             Cmd::ExportDrawing => self.drawing_open,
             _ => false,
@@ -933,6 +949,8 @@ impl NurbixApp {
             Cmd::Delete => self.delete_selected(),
             Cmd::Parameters => self.params_open = true,
             Cmd::Family => self.family.open = !self.family.open,
+            Cmd::OwnFeature => self.when_built(Self::open_own),
+            Cmd::MakeFeature => self.own.making = !self.own.making,
             Cmd::AddBox => add(
                 self,
                 Geometry::Box {
