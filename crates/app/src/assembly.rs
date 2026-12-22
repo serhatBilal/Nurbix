@@ -193,7 +193,7 @@ impl Model {
 }
 
 /// Where the user put a body: turned and moved, without the placement of its file.
-fn placed(b: &Body) -> Xform {
+pub fn placed(b: &Body) -> Xform {
     Xform {
         r: b.rot_matrix(),
         t: b.offset(),
@@ -201,7 +201,7 @@ fn placed(b: &Body) -> Xform {
     }
 }
 
-fn place(b: &mut Body, at: &Xform) {
+pub fn place(b: &mut Body, at: &Xform) {
     b.rot = euler_from_matrix(&at.r);
     b.pos = [at.t.x, at.t.y, at.t.z];
 }
@@ -1575,13 +1575,13 @@ pub fn within(g: &Geometry, beside: &HashSet<u64>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::derived::{relink, Make, MirrorPlane, Source};
     use crate::model::{evaluated, solve_mates, MateKind, Operand};
     use nurbix_nurbs::Vec3;
 
-    fn body(id: u64, geom: Geometry, pos: [f64; 3]) -> Body {
+    pub(crate) fn body(id: u64, geom: Geometry, pos: [f64; 3]) -> Body {
         Body {
             id,
             name: format!("b{id}"),

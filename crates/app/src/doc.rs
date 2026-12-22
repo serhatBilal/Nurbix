@@ -2395,6 +2395,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         }
     }
     crate::derived::relink(&mut bodies, |b| b.rev);
+    crate::linkage::read_turns(&mut bodies);
     let mut model = Model::from(bodies);
     model.assembly = Arc::new(assembly);
     let mut next_id = model.last_id() + 1;

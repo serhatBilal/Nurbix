@@ -366,6 +366,14 @@ impl NurbixApp {
             (_, Some("chain")) => app.demo_chain(),
             (_, Some("keyway")) => app.demo_keyway(),
             (_, Some("slider")) => app.demo_slider(),
+            (_, Some(d)) if d.starts_with("linkage") => {
+                let crank = app.demo_linkage();
+                if d == "linkage-study" {
+                    app.work.inline = true;
+                    app.motion_steps = 36;
+                    app.run_motion_study(crank, 0);
+                }
+            }
             (_, Some("corner")) => {
                 let id = app.add(
                     Geometry::Box {
@@ -1798,6 +1806,76 @@ impl NurbixApp {
     }
 
     /// A round-wire spring: a circle of radius 2 at distance 20 from the axis, 4 turns.
+    /// A four-bar linkage ("linkage"): a frame, a crank that turns all the way round, a coupler
+    /// and a rocker, hinged on one another; with "linkage-study" a motion study of the crank.
+    fn demo_linkage(&mut self) -> u64 {
+        use crate::model::{hinge_mated, Mate};
+        // a flat bar of `long` with a hole at each end, its first hole at the origin
+        let bar = |app: &mut Self, name: &str, long: f64, z: f64, color: [f32; 3]| {
+            let mut d = SketchData::new(SketchPlane::Xy);
+            let (a, b) = (d.sk.add_point(0.0, 0.0), d.sk.add_point(long, 0.0));
+            let r = 9.0;
+            let p = [[0.0, r], [0.0, -r], [long, -r], [long, r]];
+            let p = p.map(|p| d.sk.add_point(p[0], p[1]));
+            d.sk.add_arc(a, p[0], p[1]);
+            d.sk.add_line(p[1], p[2]);
+            d.sk.add_arc(b, p[2], p[3]);
+            d.sk.add_line(p[3], p[0]);
+            d.sk.add_circle(a, 4.0);
+            d.sk.add_circle(b, 4.0);
+            let (data, op) = (Arc::new(d), SketchOp::Extrude { depth: 6.0 });
+            let id = app.add(Geometry::Sketch { data, op }, [0.0, 0.0, z]);
+            if let Some(b) = app.bodies.last_mut() {
+                (b.name, b.color) = (name.into(), color);
+            }
+            id
+        };
+        let frame = bar(self, tr("Frame"), 100.0, 0.0, [0.45, 0.48, 0.52]);
+        let crank = bar(self, tr("Crank"), 30.0, 7.0, [0.85, 0.45, 0.25]);
+        let rocker = bar(self, tr("Rocker"), 60.0, 7.0, [0.30, 0.60, 0.50]);
+        let coupler = bar(self, tr("Coupler"), 90.0, 14.0, [0.35, 0.50, 0.80]);
+        // roughly where they go: the hinges put them together
+        for (id, x, y, turn) in [
+            (crank, 0.0, 0.0, 70.0),
+            (rocker, 100.0, 0.0, 95.0),
+            (coupler, 10.0, 28.0, 20.0),
+        ] {
+            if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+                (b.pos[0], b.pos[1], b.rot[2]) = (x, y, turn);
+            }
+        }
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for (id, x, to, to_x) in [
+            (crank, 0.0, frame, 0.0),
+            (rocker, 0.0, frame, 100.0),
+            (coupler, 0.0, crank, 30.0),
+            (coupler, 90.0, rocker, 60.0),
+        ] {
+            let get = |a: &Self, id: u64| a.bodies.iter().position(|b| b.id == id);
+            let (Some(i), Some(k)) = (get(self, id), get(self, to)) else {
+                continue;
+            };
+            let (own, other) = (self.bodies[i].clone(), self.bodies[k].clone());
+            let p = own.world_xform().point(Vec3::new(x, 0.0, 0.0));
+            // (its own height along the axis is kept)
+            let mut q = other.world_xform().point(Vec3::new(to_x, 0.0, 0.0));
+            q.z = p.z;
+            let made = hinge_mated(&own, (p, up), &other, (q, up));
+            let mate: Option<Mate> = made.mates.last().cloned();
+            if let Some(mate) = mate {
+                self.give_mate(i, mate, Some(made));
+            }
+        }
+        if let Some(m) = self.bodies.iter_mut().find(|b| b.id == crank) {
+            let m = &mut m.mates[0];
+            m.limits = Some([m.gap, m.gap + 360.0]);
+        }
+        self.camera.set_view(-90.0, 62.0);
+        self.selected = Some(crank);
+        self.fit_view();
+        crank
+    }
+
     /// A collar on a slider mate along a rail lying on a base plate; the collar is selected so
     /// its Slide row shows in Properties.
     pub(super) fn demo_slider(&mut self) {

@@ -162,6 +162,19 @@ impl NurbixApp {
                 st.steps[0].value,
                 st.steps[n - 1].value
             ));
+            // where the mechanism could not be driven to
+            let stopped = st.steps.iter().filter(|s| !s.reached);
+            let (count, at) = stopped.fold((0, 0.0), |(n, _), s| (n + 1, s.value));
+            if count > 0 {
+                ui.colored_label(
+                    egui::Color32::LIGHT_RED,
+                    tf!(
+                        "It cannot be driven all the way: at {} steps it stops at {:.3}",
+                        count,
+                        at
+                    ),
+                );
+            }
             if pairs.is_empty() {
                 ui.label(tr("No overlaps at any step."));
             }
@@ -196,7 +209,7 @@ impl NurbixApp {
                 "value {:.3}; {} overlapping pairs, {:.3} mm³ in all",
                 s.value,
                 s.clashes.len(),
-                s.clashes.iter().map(|c| c.2).sum::<f64>()
+                s.clashes.iter().map(|c| c.2).sum::<f64>() + 0.0
             ));
             close = ui.button(tr("Close")).clicked();
         });

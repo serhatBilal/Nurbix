@@ -91,6 +91,10 @@ Bodies in one project make an assembly. Mates place them:
 2. The panel offers the mates those two faces allow: face to face, flush, parallel, at an angle; for round faces a hinge, a slider or a common axis; for spheres a ball joint. Choose one.
 3. **Assembly ▸ Release mates** frees the selected body again.
 
+A part that is used more than once is a component: select its bodies and choose **Assembly ▸ Make a component**, then put in more with Ctrl+D or a pattern. A change to one changes all of them; double click a component in the tree to edit it in place.
+
+Mates may close a loop, as in a four-bar linkage: change the **Turn** of its crank in Properties, or run a motion study, and the other parts follow.
+
 **Assembly ▸ Interference check** shows where bodies overlap, **Assembly ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.
 
 ## Technical drawings

@@ -37,6 +37,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Edit in place**: a component opened where it is, the rest drawn back; what is moved, added or
   deleted in it is so in every other one. **Make independent** parts one from the others,
   **Take apart** gives its bodies back.
+- **Closed mechanisms**: mates that close a loop (a four-bar linkage, a crank with its rod and
+  piston, a scissor lift) are solved together. Any hinge or slider of the loop can be driven,
+  by hand, between limits or in a motion study, and the others follow; it stops where the loop
+  cannot go on or a limit of another joint is met.
 - The bill of materials lists the components with what each holds, or all parts counted.
 
 ### Changed

@@ -91,6 +91,10 @@ Bir projedeki gövdeler bir montaj oluşturur. Eşleşmeler onları yerleştirir
 2. Panel o iki yüzün izin verdiği eşlemeleri sunar: yüz yüze, aynı düzlemde, paralel, açılı; yuvarlak yüzler için menteşe, kızak ya da ortak eksen; küreler için küresel mafsal. Birini seçin.
 3. **Montaj ▸ Eşlemeleri çöz** seçili gövdeyi yeniden serbest bırakır.
 
+Birden çok yerde kullanılan parça bir bileşendir: gövdelerini seçip **Montaj ▸ Bileşen yap**'ı seçin, sonra Ctrl+D ya da desenle çoğaltın. Birinde yapılan değişiklik hepsine yansır; bileşeni yerinde düzenlemek için ağaçta çift tıklayın.
+
+Eşlemeler, dört çubuk mekanizmasında olduğu gibi kapalı bir döngü kurabilir: Özellikler'de krankın **Dönüş** değerini değiştirin ya da hareket etüdü çalıştırın, öteki parçalar onu izler.
+
 **Montaj ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Montaj ▸ Malzeme listesi** parçaları gösterir; hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.
 
 ## Teknik resim

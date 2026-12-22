@@ -1524,7 +1524,7 @@ pub struct Mate {
 }
 
 /// A unit direction perpendicular to `d` (the same one for the same `d`).
-fn perp(d: Vec3) -> Vec3 {
+pub(crate) fn perp(d: Vec3) -> Vec3 {
     let u = d * (1.0 / d.length().max(1e-300));
     let (ax, ay, az) = (u.x.abs(), u.y.abs(), u.z.abs());
     let h = if ax <= ay && ax <= az {
@@ -1740,7 +1740,7 @@ fn couple(bodies: &mut [Body]) -> bool {
 
 /// The bodies with mates, each with those that move as one with it (the bodies of its
 /// component), itself among them.
-fn mated_units(bodies: &[Body]) -> Vec<Vec<usize>> {
+pub(crate) fn mated_units(bodies: &[Body]) -> Vec<Vec<usize>> {
     let mut of: HashMap<u64, Vec<usize>> = HashMap::new();
     for (i, b) in bodies.iter().enumerate() {
         if let Some(u) = b.unit() {
@@ -1761,14 +1761,77 @@ fn mated_units(bodies: &[Body]) -> Vec<Vec<usize>> {
 }
 
 /// Moves mated bodies onto the features they follow, each with its component; returns whether
-/// anything moved. Mates that depend on one another settle in a few passes (cycles stop after
-/// one pass per body).
+/// anything moved. Mates that depend on one another settle in a few passes; those that close
+/// a loop are solved together (`crate::linkage`), and what follows from them after that.
 pub fn solve_mates(bodies: &mut [Body]) -> bool {
+    let units = in_order(bodies, mated_units(bodies));
+    if units.is_empty() {
+        return false;
+    }
+    let stood: Vec<([f64; 3], [f64; 3])> = bodies.iter().map(|b| (b.pos, b.rot)).collect();
+    let gaps = |bodies: &[Body]| -> Vec<(f64, f64)> {
+        let mates = bodies.iter().flat_map(|b| &b.mates);
+        mates.map(|m| (m.gap, m.along)).collect()
+    };
+    let had = gaps(bodies);
+    // (in their order all but loops are in place after one go, and at rest in the next)
+    let few = 3;
+    let moved = place_in_turn(bodies, &units, few);
+    if !crate::linkage::close(bodies, &stood) {
+        // mates that pull against each other are left where a good many goes take them
+        let more = units.len().saturating_sub(few - 1);
+        return moved && (place_in_turn(bodies, &units, more) || moved);
+    }
+    place_in_turn(bodies, &units, units.len() + 1);
+    // (a loop is taken from where it stood: it may be back there)
+    gaps(bodies) != had
+        || bodies.iter().zip(&stood).any(|(b, (pos, rot))| {
+            let far = 1e-9 * (1.0 + b.offset().length());
+            (0..3).any(|k| (b.pos[k] - pos[k]).abs() > far || (b.rot[k] - rot[k]).abs() > 1e-9)
+        })
+}
+
+/// Units in the order they are placed in: each after those its mates lead to. Those on a loop
+/// come last, as they are.
+fn in_order(bodies: &[Body], units: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+    let mut of: HashMap<u64, usize> = HashMap::new();
+    for (u, unit) in units.iter().enumerate() {
+        of.extend(unit.iter().map(|&i| (bodies[i].id, u)));
+    }
+    // how many others each waits for, and who waits for it
+    let mut waits = vec![0usize; units.len()];
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
+    for (u, unit) in units.iter().enumerate() {
+        for (i, k) in outward(bodies, unit) {
+            if let Some(&v) = of.get(&bodies[i].mates[k].to).filter(|v| **v != u) {
+                waits[u] += 1;
+                next[v].push(u);
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..units.len()).filter(|&u| waits[u] == 0).collect();
+    let mut k = 0;
+    while k < order.len() {
+        for &u in &next[order[k]] {
+            waits[u] -= 1;
+            if waits[u] == 0 {
+                order.push(u);
+            }
+        }
+        k += 1;
+    }
+    order.extend((0..units.len()).filter(|&u| waits[u] > 0));
+    let mut units: Vec<Option<Vec<usize>>> = units.into_iter().map(Some).collect();
+    order.iter().filter_map(|&u| units[u].take()).collect()
+}
+
+/// Every unit put where its own mates hold it, one after another, in up to `passes` goes;
+/// whether anything moved.
+fn place_in_turn(bodies: &mut [Body], units: &[Vec<usize>], passes: usize) -> bool {
     let mut moved = couple(bodies);
-    let units = mated_units(bodies);
-    for _ in 0..=units.len() {
+    for _ in 0..passes {
         let mut changed = false;
-        for unit in &units {
+        for unit in units {
             let own = outward(bodies, unit);
             let next = match own[..] {
                 [] => None,
@@ -1794,22 +1857,22 @@ pub fn solve_mates(bodies: &mut [Body]) -> bool {
 
 /// A mate's two features in the world: the body's own (point, unit direction) and its
 /// anchor's, with the value it holds.
-struct Held {
-    kind: MateKind,
+pub(crate) struct Held {
+    pub(crate) kind: MateKind,
     /// The body's feature in its own frame.
-    own: (Vec3, Vec3),
-    ao: Vec3,
-    ad: Vec3,
-    value: f64,
+    pub(crate) own: (Vec3, Vec3),
+    pub(crate) ao: Vec3,
+    pub(crate) ad: Vec3,
+    pub(crate) value: f64,
 }
 
-fn unit_or(v: Vec3) -> Vec3 {
+pub(crate) fn unit_or(v: Vec3) -> Vec3 {
     v * (1.0 / v.length().max(1e-300))
 }
 
 /// The mates of the bodies `unit` (which move as one) to others, each by its body and its
 /// number there.
-fn outward(bodies: &[Body], unit: &[usize]) -> Vec<(usize, usize)> {
+pub(crate) fn outward(bodies: &[Body], unit: &[usize]) -> Vec<(usize, usize)> {
     let own = |id: u64| unit.iter().any(|&i| bodies[i].id == id);
     let mates = |&i: &usize| (0..bodies[i].mates.len()).map(move |k| (i, k));
     unit.iter()
@@ -1857,7 +1920,7 @@ fn held(bodies: &[Body], unit: &[usize]) -> Vec<Held> {
 
 /// How far the mates `rows` are from holding, their features at `feats` (world point and
 /// unit direction of each): directions as they are, distances over the length `scale`.
-fn mate_errors(rows: &[Held], feats: &[(Vec3, Vec3)], scale: f64) -> Vec<f64> {
+pub(crate) fn mate_errors(rows: &[Held], feats: &[(Vec3, Vec3)], scale: f64) -> Vec<f64> {
     let mut out = Vec::new();
     let vec3 = |out: &mut Vec<f64>, v: Vec3| out.extend([v.x, v.y, v.z]);
     for (h, &(o, d)) in rows.iter().zip(feats) {
@@ -1903,7 +1966,7 @@ fn mate_errors(rows: &[Held], feats: &[(Vec3, Vec3)], scale: f64) -> Vec<f64> {
 }
 
 /// The solution `x` of the square system `a x = b` (Gauss elimination with pivoting).
-fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+pub(crate) fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for col in 0..n {
         let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
@@ -3693,6 +3756,8 @@ pub struct ClashReport {
 pub struct MotionStep {
     /// The driven mate's slide (or angle) at this step.
     pub value: f64,
+    /// Whether that is what it was driven to (a linkage stops where its loop would open).
+    pub reached: bool,
     /// The overlapping pairs of visible bodies and their shared volume.
     pub clashes: Vec<(u64, u64, f64)>,
     /// Where the middle of every visible body is.
@@ -3725,12 +3790,14 @@ pub fn motion_study(
         .limits
         .ok_or("the mate needs limits to be driven between")?;
     let steps = steps.clamp(1, 1000);
+    // (each step goes on from the one before: a linkage keeps the way it is put together)
+    let mut posed = bodies.to_vec();
     (0..=steps)
         .map(|k| {
             let value = lo + (hi - lo) * k as f64 / steps as f64;
-            let mut posed = bodies.to_vec();
             posed[at].mates[mate].gap = value;
             solve_mates(&mut posed);
+            let got = posed[at].mates[mate].gap;
             let report = interferences(&posed, cache);
             let centres = posed
                 .iter()
@@ -3741,7 +3808,8 @@ pub fn motion_study(
                 })
                 .collect();
             Ok(MotionStep {
-                value,
+                value: got,
+                reached: (got - value).abs() < 1e-6,
                 clashes: report
                     .clashes
                     .iter()
