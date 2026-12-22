@@ -210,34 +210,58 @@ impl NurbixApp {
         if !self.bom_open {
             return;
         }
-        let lines = bom_lines(&self.bodies, |b| self.body_mass(b));
+        let parts = self.bodies.assembly.comps.is_empty() || !self.bom_tree;
+        let lines: Vec<(usize, BomLine)> = if parts {
+            let lines = bom_lines(&self.bodies, |b| self.body_mass(b));
+            lines.into_iter().map(|l| (0, l)).collect()
+        } else {
+            crate::model::bom_tree(&self.bodies, |b| self.body_mass(b))
+        };
         let mut open = true;
         let mut save = false;
         crate::ui::task_window(tr("Bill of materials"))
             .open(&mut open)
             .floating(620.0, 360.0)
             .show(ctx, |ui| {
+                if !self.bodies.assembly.comps.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.bom_tree, false, tr("Parts"))
+                            .on_hover_text(tr("every body counted, wherever it is"));
+                        ui.selectable_value(&mut self.bom_tree, true, tr("By component"))
+                            .on_hover_text(tr("each component with what one of it holds"));
+                    });
+                    ui.add_space(4.0);
+                }
                 egui::Grid::new("bom").striped(true).show(ui, |ui| {
                     for h in ["#", "Name", "Qty", "Material", "Unit mass", "Total"] {
                         ui.strong(tr(h));
                     }
                     ui.end_row();
-                    for (i, l) in lines.iter().enumerate() {
+                    for (i, (depth, l)) in lines.iter().enumerate() {
                         let num = |m: Option<f64>| m.map_or("-".into(), |m| format!("{m:.4}"));
                         ui.label((i + 1).to_string());
-                        ui.label(&l.name);
+                        ui.horizontal(|ui| {
+                            ui.add_space(*depth as f32 * 16.0);
+                            ui.label(&l.name);
+                        });
                         ui.label(l.qty.to_string());
-                        ui.label(tr(material_name(l.density)));
+                        ui.label(if l.density.is_nan() {
+                            "-"
+                        } else {
+                            tr(material_name(l.density))
+                        });
                         ui.label(num(l.unit_mass));
                         ui.label(num(l.total_mass()));
                         ui.end_row();
                     }
                 });
-                let total: f64 = lines.iter().filter_map(BomLine::total_mass).sum::<f64>() + 0.0;
+                let top = lines.iter().filter(|(depth, _)| *depth == 0);
+                let top: Vec<&BomLine> = top.map(|(_, l)| l).collect();
+                let total: f64 = top.iter().filter_map(|l| l.total_mass()).sum::<f64>() + 0.0;
                 ui.separator();
                 ui.label(tf!(
                     "{} parts, total mass {:.4}",
-                    lines.iter().map(|l| l.qty).sum::<usize>(),
+                    top.iter().map(|l| l.qty).sum::<usize>(),
                     total
                 ));
                 save = ui.button(tr("Export CSV…")).clicked();
@@ -248,7 +272,13 @@ impl NurbixApp {
                 .set_file_name("bom.csv")
                 .save_file()
             {
-                let csv = bom_csv(&lines, |d| material_name(d).to_string());
+                let material = |d| material_name(d).to_string();
+                let csv = if parts {
+                    let flat: Vec<BomLine> = lines.iter().map(|(_, l)| l.clone()).collect();
+                    bom_csv(&flat, material)
+                } else {
+                    crate::model::bom_tree_csv(&lines, material)
+                };
                 self.status = match std::fs::write(&path, csv) {
                     Ok(()) => tf!("BOM written to {}", path.display()),
                     Err(e) => tf!("BOM export failed: {}", e),

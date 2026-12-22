@@ -495,6 +495,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            member: None,
         };
         let up = Vec3::new(0.0, 0.0, 1.0);
         let at = seat_on(std::slice::from_ref(&washer), Vec3::new(5.0, 5.0, 10.0), up);

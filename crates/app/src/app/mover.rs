@@ -4,8 +4,8 @@
 //! afterwards. Bodies joined by mates go together.
 
 use super::NurbixApp;
+use crate::assembly::Model;
 use crate::i18n::tr;
-use crate::model::Body;
 use eframe::egui::{self, pos2, Color32, PointerButton, Pos2, Rect, Shape, Stroke, Vec2};
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
@@ -42,7 +42,7 @@ struct Grab {
     value: [f64; 2],
     stood: Vec<Stood>,
     /// The bodies as they were, until the move is an undo step.
-    before: Option<Vec<Body>>,
+    before: Option<Model>,
     held: bool,
     /// The undo steps and edits there were after the move: others since end it.
     stamp: (usize, u64),

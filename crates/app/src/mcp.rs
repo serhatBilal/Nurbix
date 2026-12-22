@@ -6,6 +6,7 @@
 //! Register it with a client, for example Claude Code: `claude mcp add nurbix -- nurbix mcp`.
 //! The tools read and write files where the client asks: run it where that is wanted.
 
+use crate::assembly::Model;
 use crate::files::{self, PALETTE};
 use crate::model::{refresh_cache, Body, BuiltCache, Geometry, Pmi};
 use nurbix_brep::tess::{tessellate_part_tagged, TessParams};
@@ -24,12 +25,12 @@ const KNOWN: [&str; 4] = ["2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"
 /// The bodies of the session.
 #[derive(Default)]
 pub struct Session {
-    pub(crate) bodies: Vec<Body>,
+    pub(crate) bodies: Model,
     pub(crate) cache: BuiltCache,
     pmi: Pmi,
     pub(crate) next_id: u64,
     /// The bodies before each change, the latest last (for `undo`).
-    undo: Vec<Vec<Body>>,
+    undo: Vec<Model>,
 }
 
 /// Serves `input` until it ends, writing a reply to `output` for every request.
@@ -790,6 +791,7 @@ impl Session {
             rev: id,
             tail: Default::default(),
             used: false,
+            member: None,
         });
         name
     }
@@ -1185,7 +1187,7 @@ impl Session {
     /// The bodies named in `args.bodies` (all when none are).
     pub(crate) fn chosen(&self, args: &Value) -> Result<Vec<Body>, String> {
         match args.get("bodies").and_then(Value::as_array) {
-            None => Ok(self.bodies.clone()),
+            None => Ok(self.bodies.to_vec()),
             Some(names) => names
                 .iter()
                 .map(|n| {

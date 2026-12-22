@@ -1,6 +1,7 @@
 //! Application shell: menus, feature tree, properties and the 3D viewport.
 
 use self::properties::material_name;
+use crate::assembly::Model;
 use crate::camera::Camera;
 use crate::gpu::{GpuResources, SceneCpu, Uniforms, ViewCallback};
 use crate::i18n::{tf, tr};
@@ -14,6 +15,7 @@ use nurbix_nurbs::Vec3;
 
 mod cam;
 mod checks;
+mod components;
 mod cut2d;
 mod demos;
 mod deviation;
@@ -303,7 +305,9 @@ struct ShellJob {
 }
 
 pub struct NurbixApp {
-    bodies: Vec<Body>,
+    bodies: Model,
+    /// The model as its components last came to rest.
+    at_rest: crate::assembly::Rest,
     cache: BuiltCache,
     selected: Option<u64>,
     /// The bodies selected beside that one, and the one they were picked with.
@@ -312,8 +316,8 @@ pub struct NurbixApp {
     next_id: u64,
     next_rev: u64,
     /// Undo and redo steps: the bodies and the parameters (rows, bindings) as they were.
-    undo: Vec<(Vec<Body>, ParamState)>,
-    redo: Vec<(Vec<Body>, ParamState)>,
+    undo: Vec<(Model, ParamState)>,
+    redo: Vec<(Model, ParamState)>,
     camera: Camera,
     scene: Option<Arc<SceneCpu>>,
     upload_pending: bool,
@@ -366,6 +370,8 @@ pub struct NurbixApp {
     /// The Mate tool, while open.
     mate_tool: Option<mates::MateTool>,
     bom_open: bool,
+    /// The bill of materials by components, not by parts.
+    bom_tree: bool,
     /// Project settings saved with the bodies (drawing tolerances).
     settings: crate::doc::Settings,
     /// File ▸ Export drawing: the window of tolerance values before the file dialog.
@@ -608,7 +614,8 @@ impl NurbixApp {
 
         let screenshot_free = screenshot.is_none();
         let mut app = Self {
-            bodies: Vec::new(),
+            bodies: Model::default(),
+            at_rest: Default::default(),
             cache: BuiltCache::default(),
             selected: None,
             also: Default::default(),
@@ -659,6 +666,7 @@ impl NurbixApp {
             edge_mode: false,
             mate_tool: None,
             bom_open: false,
+            bom_tree: true,
             settings: Default::default(),
             drawing_open: false,
             drawing_preview: Default::default(),
@@ -807,6 +815,7 @@ impl NurbixApp {
             .count()
             + 1;
         let rev = self.rev();
+        let member = self.bodies.assembly.open.map(crate::assembly::Member::new);
         self.bodies.push(Body {
             id,
             // (named in the interface's language: "Kutu 1" in Turkish)
@@ -822,6 +831,8 @@ impl NurbixApp {
             rev,
             tail: Default::default(),
             used: false,
+            // (what is made while a component is open is made in it)
+            member,
         });
         self.selected = Some(id);
         self.upload_pending = true;
@@ -829,12 +840,12 @@ impl NurbixApp {
     }
 
     /// An undo step back to bodies `before` (the parameters as they are now).
-    fn push_undo(&mut self, before: Vec<Body>) {
+    fn push_undo(&mut self, before: Model) {
         let params = self.param_state();
         self.push_undo_with(before, params);
     }
 
-    fn push_undo_with(&mut self, before: Vec<Body>, params: ParamState) {
+    fn push_undo_with(&mut self, before: Model, params: ParamState) {
         self.dirty = true;
         self.edits += 1;
         self.undo.push((before, params));
@@ -855,7 +866,7 @@ impl NurbixApp {
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
     /// step.
-    fn swap_step(&mut self, step: (Vec<Body>, ParamState)) -> (Vec<Body>, ParamState) {
+    fn swap_step(&mut self, step: (Model, ParamState)) -> (Model, ParamState) {
         let (bodies, (rows, bindings, refs)) = step;
         let was = (
             std::mem::replace(&mut self.bodies, bodies),
@@ -1208,6 +1219,7 @@ impl eframe::App for NurbixApp {
         if solve_mates(&mut self.bodies) {
             self.upload_pending = true;
         }
+        self.settle_components();
         // what is made from other bodies follows them (once a drag is let go)
         if self.work.inline || !ctx.input(|i| i.pointer.any_down()) {
             let next = &mut self.next_rev;
@@ -1217,6 +1229,8 @@ impl eframe::App for NurbixApp {
             });
             self.upload_pending |= moved;
             self.follow_places();
+            // (before any of it is built: once for all the components of a part)
+            self.settle_components();
         }
         if self
             .sketch

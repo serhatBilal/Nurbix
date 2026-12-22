@@ -919,6 +919,7 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d)) if d.starts_with("components") => app.demo_components(d),
             (_, Some(d)) if d == "loft-sections" || d == "loft-sections-ui" => {
                 app.demo_loft_sections(d == "loft-sections-ui")
             }
@@ -2113,6 +2114,110 @@ impl NurbixApp {
 
     /// A round pipe end, a square flange face and what goes between them, and a bend through
     /// three sections. `open`: the first with its window open on it.
+    /// Pipe flanges joined by bolts, all of them components of one part ("components"), one
+    /// joint open for editing in place ("components-open").
+    fn demo_components(&mut self, demo: &str) {
+        use crate::fastener::{Fastener, FastenerKind};
+        let n = 12;
+        let pipe = |app: &mut Self, up: bool| {
+            // a flange with its holes, and the pipe on it
+            let s = if up { 1.0 } else { -1.0 };
+            let mut d = SketchData::new(SketchPlane::Xy);
+            let c = d.sk.add_point(0.0, 0.0);
+            d.sk.add_circle(c, 60.0);
+            d.sk.add_circle(c, 26.0);
+            for k in 0..n {
+                let a = k as f64 * std::f64::consts::TAU / n as f64;
+                let p = d.sk.add_point(47.0 * a.cos(), 47.0 * a.sin());
+                d.sk.add_circle(p, 4.5);
+            }
+            let op = SketchOp::Extrude { depth: 12.0 * s };
+            let data = Arc::new(d);
+            let flange = app.add(Geometry::Sketch { data, op }, [0.0; 3]);
+            let mut d = SketchData::new(SketchPlane::Xy);
+            let c = d.sk.add_point(0.0, 0.0);
+            d.sk.add_circle(c, 32.0);
+            d.sk.add_circle(c, 26.0);
+            let op = SketchOp::Extrude { depth: 60.0 * s };
+            let data = Arc::new(d);
+            let tube = app.add(Geometry::Sketch { data, op }, [0.0; 3]);
+            app.combine(flange, tube, BoolOp::Union);
+            let id = app.bodies.last().map_or(0, |b| b.id);
+            app.bodies.retain(|b| b.id != flange && b.id != tube);
+            if let Some(b) = app.bodies.last_mut() {
+                b.name = if up {
+                    tr("Upper pipe")
+                } else {
+                    tr("Lower pipe")
+                }
+                .into();
+                b.color = [0.55, 0.62, 0.70];
+            }
+            id
+        };
+        let (upper, lower) = (pipe(self, true), pipe(self, false));
+        let part = |app: &mut Self, kind, z: f64, turn: f64, color: [f32; 3]| {
+            let fastener = Fastener {
+                kind,
+                size: "M8".into(),
+                length: 35.0,
+            };
+            let id = app.add(Geometry::Fastener(fastener), [47.0, 0.0, z]);
+            if let Some(b) = app.bodies.last_mut() {
+                (b.color, b.rot[0]) = (color, turn);
+            }
+            id
+        };
+        let bolt = part(self, FastenerKind::HexBolt, 12.0, 0.0, [0.82, 0.68, 0.34]);
+        let nut = part(self, FastenerKind::HexNut, -12.0, 180.0, [0.40, 0.42, 0.46]);
+        self.pick_bodies(&[bolt, nut]);
+        self.make_component();
+        let set = self.bodies.assembly.comps.last().map_or(0, |c| c.id);
+        self.rename_component(set, tr("Bolt set"));
+        self.selected = Some(bolt);
+        self.apply_pattern(super::PatternDialog {
+            circular: true,
+            count: n,
+            axis: [0.0, 0.0, 1.0],
+            angle: 360.0,
+            ..Default::default()
+        });
+        let all: Vec<u64> = self.bodies.iter().map(|b| b.id).collect();
+        self.pick_bodies(&all);
+        self.make_component();
+        let joint = self
+            .bodies
+            .iter()
+            .find(|b| b.id == upper)
+            .and_then(|b| b.member);
+        let joint = joint.map_or(0, |m| m.comp);
+        self.rename_component(joint, tr("Flange joint"));
+        for k in 1..3 {
+            let step = Vec3::new(150.0 * k as f64, 0.0, 0.0);
+            self.insert_like(joint, nurbix_brep::Xform::translation(step));
+        }
+        self.settle_components();
+        if demo == "components-open" {
+            self.open_component(Some(joint));
+            self.settle_components();
+            self.pick_bodies(&[lower]);
+        } else {
+            self.pick_bodies(&self.whole_unit(upper));
+            // one bolt made longer: all of them are
+            if let Some(b) = self.bodies.iter_mut().find(|b| b.id == bolt) {
+                if let Geometry::Fastener(f) = &mut b.geom {
+                    f.length = 45.0;
+                }
+                self.next_rev += 1;
+                b.rev = self.next_rev;
+            }
+            self.settle_components();
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.camera.set_view(-62.0, 26.0);
+        self.fit_view();
+    }
+
     fn demo_loft_sections(&mut self, open: bool) {
         let at = |o: [f64; 3], n: [f64; 3]| SketchPlane::Custom {
             origin: o,

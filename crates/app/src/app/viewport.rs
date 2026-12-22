@@ -262,10 +262,12 @@ impl NurbixApp {
                 let (o, dir) = self.camera.ray(nx, ny, aspect as f64);
                 let hit = pick(&self.shown_bodies(), &self.cache, o, dir);
                 match hit {
-                    Some(id) if mods.command => self.toggle_body(id),
+                    Some(id) if mods.command => self.toggle_bodies(&self.whole_unit(id)),
                     None if mods.command => {}
                     _ if hit != self.selected || !self.also().is_empty() => {
-                        self.pick_bodies(hit.as_slice());
+                        // a component is picked whole, the body under the pointer first
+                        let ids = hit.map_or_else(Vec::new, |id| self.whole_unit(id));
+                        self.pick_bodies(&ids);
                     }
                     _ => {}
                 }
@@ -531,6 +533,7 @@ impl NurbixApp {
         self.draw_select_box(ui, rect);
         self.view_cube(ui, rect);
         self.view_bar(ui, rect);
+        self.open_component_bar(ui, rect);
         self.welcome_ui(ui, rect);
     }
 
@@ -559,16 +562,24 @@ impl NurbixApp {
     /// The bodies as shown: moved apart while the exploded view is on (picking goes by them
     /// too, so what is clicked is what is seen).
     pub(super) fn shown_bodies(&self) -> std::borrow::Cow<'_, [Body]> {
-        if self.explode == 0.0 {
-            std::borrow::Cow::Borrowed(&self.bodies)
-        } else {
-            std::borrow::Cow::Owned(exploded(
-                &self.bodies,
-                &self.cache,
-                self.explode,
-                self.explode_axes,
-            ))
+        let open = self.bodies.assembly.open;
+        if self.explode == 0.0 && open.is_none() {
+            return std::borrow::Cow::Borrowed(&self.bodies);
         }
+        let mut out = exploded(&self.bodies, &self.cache, self.explode, self.explode_axes);
+        if let Some(open) = open {
+            // what is not of the open component stands back
+            let back = match self.theme.mode {
+                crate::ui::theme::Mode::Light => 0.86,
+                _ => 0.30,
+            };
+            let under = self.bodies.assembly.under(open);
+            let its = |b: &Body| b.member.is_some_and(|p| under.contains(&p.comp));
+            for b in out.iter_mut().filter(|b| !its(b)) {
+                b.color = b.color.map(|c| 0.22 * c + 0.78 * back);
+            }
+        }
+        std::borrow::Cow::Owned(out)
     }
 
     /// The Exploded view window: how far apart, along which axes.

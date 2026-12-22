@@ -1,6 +1,7 @@
 //! The command line: `nurbix convert` and `nurbix info` read and write files without opening a
 //! window, through the same code as the File menu ([`crate::files`]).
 
+use crate::assembly::Model;
 use crate::files::{self, PALETTE};
 use crate::model::{refresh_cache, Body, BuiltCache, Pmi};
 use nurbix_mesh::threemf;
@@ -94,7 +95,7 @@ fn extension(path: &Path) -> String {
 
 /// The bodies of a file, built, with their PMI and what the reader said of the file.
 struct Loaded {
-    bodies: Vec<Body>,
+    bodies: Model,
     cache: BuiltCache,
     pmi: Pmi,
     /// A project's settings (the defaults for other files).
@@ -155,6 +156,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
                     rev: 0,
                     tail: Default::default(),
                     used: false,
+                    member: None,
                 }
             })
             .collect();

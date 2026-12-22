@@ -245,6 +245,7 @@ impl NurbixApp {
         });
         let result = read.map(|imported| {
             // (pushed as they are: named from the file, not numbered as made ones are)
+            let member = self.bodies.assembly.open.map(crate::assembly::Member::new);
             self.bodies.reserve(imported.bodies.len());
             for nb in imported.bodies {
                 let id = self.next_id;
@@ -264,6 +265,7 @@ impl NurbixApp {
                     rev,
                     tail: Default::default(),
                     used: false,
+                    member,
                 });
                 if let Some(p) = nb.pmi {
                     self.pmi.insert(id, p);

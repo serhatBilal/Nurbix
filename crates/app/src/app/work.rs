@@ -395,7 +395,7 @@ impl NurbixApp {
 
     /// A copy of the bodies and what is built of them, for work in the background.
     pub(super) fn model_copy(&self) -> (Vec<crate::model::Body>, BuiltCache) {
-        (self.bodies.clone(), self.cache.clone())
+        (self.bodies.to_vec(), self.cache.clone())
     }
 
     /// The work going on, in the status bar: how long, how far, and a way out.

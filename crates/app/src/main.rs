@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod assembly;
 #[cfg(test)]
 mod assembly_measure;
 mod autosave;

@@ -3,6 +3,7 @@
 
 use super::palette::Cmd;
 use super::NurbixApp;
+use crate::assembly::Comp;
 use crate::i18n::{tf, tr, tr_lead};
 use crate::model::{feature_tree, leaf_name, AssemblyGroup, Body};
 use crate::ui::icons::{self, Icon};
@@ -15,9 +16,17 @@ const STEP: f32 = 14.0;
 /// What a click in the model tree asks for.
 #[derive(Clone)]
 pub(super) enum TreeAction {
-    Select(u64),
+    Select(Vec<u64>),
     /// Added to the selection, or taken from it.
-    Toggle(u64),
+    Toggle(Vec<u64>),
+    /// Open a component for editing in place, or finish that.
+    Open(Option<u64>),
+    /// One more of a component.
+    More(u64),
+    Separate(u64),
+    Dissolve(u64),
+    RenameComponent(u64),
+    DeleteComponent(u64),
     /// Show these bodies only.
     Isolate(Vec<u64>),
     Show(Vec<u64>, bool),
@@ -42,7 +51,9 @@ pub(super) struct TreeState {
     folded: HashSet<String>,
     used_open: bool,
     filter: String,
-    /// The body being renamed and its new name.
+    /// The components whose content is shown (the open one's always is).
+    comps: HashSet<u64>,
+    /// The body or component being renamed and its new name.
     rename: Option<(u64, String, bool)>,
 }
 
@@ -205,9 +216,169 @@ struct Rows<'a> {
     needs: HashMap<u64, Vec<(String, bool)>>,
     act: Option<TreeAction>,
     state: TreeState,
+    /// The components and bodies in each component (none: in the model), and the open ones.
+    kids: HashMap<Option<u64>, Vec<usize>>,
+    bodies: HashMap<u64, Vec<usize>>,
+    open: Vec<u64>,
 }
 
 impl Rows<'_> {
+    /// The components directly in `parent`, each with what is in it when it is unfolded.
+    fn components(&mut self, ui: &mut egui::Ui, parent: Option<u64>, depth: f32) {
+        let app = self.app;
+        for i in self.kids.get(&parent).cloned().unwrap_or_default() {
+            let c = &app.bodies.assembly.comps[i];
+            let editing = self.open.contains(&c.id);
+            let unfolded = editing || self.state.comps.contains(&c.id);
+            let size = vec2(ui.available_width(), ROW);
+            let renaming = self.state.rename.as_ref().is_some_and(|r| r.0 == c.id);
+            if !unfolded && !renaming {
+                // (out of sight it takes its place without being drawn)
+                if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+                    ui.allocate_space(size);
+                    continue;
+                }
+            }
+            if self.renaming(ui, c.id, depth) {
+                continue;
+            }
+            self.component(ui, c, depth, unfolded);
+            if unfolded {
+                self.components(ui, Some(c.id), depth + 1.0);
+                for k in self.bodies.get(&c.id).cloned().unwrap_or_default() {
+                    if !app.bodies[k].used {
+                        self.body(ui, &app.bodies[k], depth + 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The bodies in component `id` and in those in it.
+    fn inside(&self, id: u64) -> Vec<usize> {
+        let (mut out, mut stack) = (Vec::new(), vec![id]);
+        while let Some(at) = stack.pop() {
+            out.extend(self.bodies.get(&at).into_iter().flatten());
+            let kids = self.kids.get(&Some(at)).into_iter().flatten();
+            stack.extend(kids.map(|&i| self.app.bodies.assembly.comps[i].id));
+        }
+        out.sort_unstable();
+        out
+    }
+
+    fn component(&mut self, ui: &mut egui::Ui, c: &Comp, depth: f32, unfolded: bool) {
+        let app = self.app;
+        let inside = self.inside(c.id);
+        let shown = inside.iter().any(|&i| app.bodies[i].visible);
+        let ids: Vec<u64> = inside.iter().map(|&i| app.bodies[i].id).collect();
+        let is_open = app.bodies.assembly.open == Some(c.id);
+        let picked = app.selected.is_some_and(|id| ids.contains(&id));
+        let picked = picked && ids.iter().all(|id| app.is_picked(*id));
+        let signs: &[Icon] = if is_open { &[Icon::Pencil] } else { &[] };
+        let hit = row(
+            ui,
+            &Row {
+                depth,
+                fold: Some(unfolded),
+                icon: Icon::Component,
+                text: &c.name,
+                selected: picked,
+                faint: !shown,
+                bad: false,
+                eye: Some(shown),
+                signs,
+            },
+        );
+        if hit.eye {
+            self.act = Some(TreeAction::Show(ids.clone(), !shown));
+        } else if hit.fold {
+            if !self.state.comps.remove(&c.id) {
+                self.state.comps.insert(c.id);
+            }
+        } else if hit.resp.double_clicked() {
+            self.act = Some(TreeAction::Open((!is_open).then_some(c.id)));
+        } else if hit.resp.clicked() {
+            let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            self.act = Some(if add {
+                TreeAction::Toggle(ids.clone())
+            } else {
+                TreeAction::Select(ids.clone())
+            });
+        }
+        let count = app.bodies.assembly.count(c.def);
+        let resp = hit.resp.on_hover_ui(|ui| {
+            ui.label(&c.name);
+            ui.weak(tf!("{} bodies", ids.len()));
+            if count > 1 {
+                ui.weak(tf!("one of {}", count));
+            }
+        });
+        resp.context_menu(|ui| {
+            use super::components::{OPEN_HELP, SEPARATE_HELP};
+            let open = if is_open {
+                (Icon::Check, "Finish editing", TreeAction::Open(None))
+            } else {
+                (
+                    Icon::Component,
+                    "Edit in place",
+                    TreeAction::Open(Some(c.id)),
+                )
+            };
+            let entries = [
+                (open, true, OPEN_HELP),
+                (
+                    (Icon::Copy, "Put in another", TreeAction::More(c.id)),
+                    true,
+                    "",
+                ),
+                (
+                    (Icon::Split, "Make independent", TreeAction::Separate(c.id)),
+                    count > 1,
+                    SEPARATE_HELP,
+                ),
+                (
+                    (Icon::Explode, "Take apart", TreeAction::Dissolve(c.id)),
+                    true,
+                    "its bodies stand by themselves again",
+                ),
+                (
+                    (Icon::Pencil, "Rename", TreeAction::RenameComponent(c.id)),
+                    true,
+                    "",
+                ),
+                (
+                    (
+                        Icon::Eye,
+                        "Isolate (hide others)",
+                        TreeAction::Isolate(ids.clone()),
+                    ),
+                    true,
+                    "",
+                ),
+                (
+                    (Icon::Trash, "Delete", TreeAction::DeleteComponent(c.id)),
+                    true,
+                    "",
+                ),
+            ];
+            for ((icon, name, a), on, help) in entries {
+                if !on {
+                    continue;
+                }
+                let r = icons::row(ui, icon, tr(name), false);
+                let r = if help.is_empty() {
+                    r
+                } else {
+                    r.on_hover_text(tr(help))
+                };
+                if r.clicked() {
+                    self.act = Some(a);
+                    ui.close();
+                }
+            }
+        });
+    }
+
     fn group(&mut self, ui: &mut egui::Ui, node: &AssemblyGroup, depth: f32) {
         for g in &node.groups {
             let bodies = &self.app.bodies;
@@ -256,7 +427,7 @@ impl Rows<'_> {
         }
         let app = self.app;
         for &i in &node.bodies {
-            if !app.bodies[i].used {
+            if !app.bodies[i].used && app.bodies[i].member.is_none() {
                 self.body(ui, &app.bodies[i], depth);
             }
         }
@@ -273,7 +444,7 @@ impl Rows<'_> {
                 return;
             }
         }
-        if self.renaming(ui, b, depth) {
+        if self.renaming(ui, b.id, depth) {
             return;
         }
         let (features, active) = if open {
@@ -313,9 +484,9 @@ impl Rows<'_> {
         } else if resp.clicked() {
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
             self.act = Some(if add {
-                TreeAction::Toggle(b.id)
+                TreeAction::Toggle(vec![b.id])
             } else {
-                TreeAction::Select(b.id)
+                TreeAction::Select(vec![b.id])
             });
         }
         let resp = resp.on_hover_ui(|ui| {
@@ -412,11 +583,11 @@ impl Rows<'_> {
     }
 
     /// The row as a field while the body is renamed.
-    fn renaming(&mut self, ui: &mut egui::Ui, b: &Body, depth: f32) -> bool {
+    fn renaming(&mut self, ui: &mut egui::Ui, of: u64, depth: f32) -> bool {
         let Some((id, text, fresh)) = &mut self.state.rename else {
             return false;
         };
-        if *id != b.id {
+        if *id != of {
             return false;
         }
         let r = ui
@@ -454,7 +625,7 @@ impl Rows<'_> {
             },
         );
         if hit.resp.clicked() {
-            self.act = Some(TreeAction::Select(id));
+            self.act = Some(TreeAction::Select(vec![id]));
         }
         hit.resp.context_menu(|ui| {
             for (icon, text, a, ok) in [
@@ -528,6 +699,10 @@ impl NurbixApp {
     }
 
     /// Every body selected, the main one first.
+    pub(super) fn is_picked(&self, id: u64) -> bool {
+        self.selected == Some(id) || self.also().contains(&id)
+    }
+
     pub(super) fn picked_bodies(&self) -> Vec<u64> {
         self.selected
             .into_iter()
@@ -542,13 +717,13 @@ impl NurbixApp {
         self.upload_pending = true;
     }
 
-    /// Body `id` added to the selection, or taken from it.
-    pub(super) fn toggle_body(&mut self, id: u64) {
+    /// These bodies added to the selection, or taken from it when the first is in it.
+    pub(super) fn toggle_bodies(&mut self, these: &[u64]) {
         let mut ids = self.picked_bodies();
-        if ids.contains(&id) {
-            ids.retain(|x| *x != id);
-        } else {
-            ids.insert(0, id);
+        let in_it = these.first().is_some_and(|id| ids.contains(id));
+        ids.retain(|x| !these.contains(x));
+        if !in_it {
+            ids.splice(0..0, these.iter().copied());
         }
         self.pick_bodies(&ids);
     }
@@ -604,12 +779,29 @@ impl NurbixApp {
                 }
             }
         }
-        let tree = AssemblyGroup::of(self.bodies.iter().map(|b| b.name.as_str()));
+        // (the bodies of components are under those, not under the groups their names make)
+        let tree = AssemblyGroup::of(self.bodies.iter().map(|b| match b.member {
+            None => b.name.as_str(),
+            Some(_) => "",
+        }));
+        let mut kids: HashMap<Option<u64>, Vec<usize>> = HashMap::new();
+        for (i, c) in self.bodies.assembly.comps.iter().enumerate() {
+            kids.entry(c.parent).or_default().push(i);
+        }
+        let mut within: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, b) in self.bodies.iter().enumerate() {
+            if let Some(p) = b.member {
+                within.entry(p.comp).or_default().push(i);
+            }
+        }
         let mut rows = Rows {
             app: self,
             needs,
             act: None,
             state,
+            kids,
+            bodies: within,
+            open: self.bodies.assembly.chain(),
         };
         let mut gone = None;
         let mut change = None;
@@ -655,6 +847,7 @@ impl NurbixApp {
                 let wanted = rows.state.filter.to_lowercase();
                 let app = rows.app;
                 if wanted.trim().is_empty() {
+                    rows.components(ui, None, 0.0);
                     rows.group(ui, &tree, 0.0);
                 } else {
                     for b in &app.bodies {
@@ -707,7 +900,9 @@ impl NurbixApp {
             });
             let (id, name) = (*id, name.trim().to_string());
             if enter || esc || away || !ui.ctx().egui_wants_keyboard_input() {
-                if !esc && !name.is_empty() {
+                if !esc && !name.is_empty() && self.bodies.assembly.comp(id).is_some() {
+                    self.rename_component(id, &name);
+                } else if !esc && !name.is_empty() {
                     let before = self.bodies.clone();
                     if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
                         if b.name != name {
@@ -743,8 +938,20 @@ impl NurbixApp {
 
     pub(super) fn tree_act(&mut self, a: TreeAction) {
         match a {
-            TreeAction::Select(id) => self.pick_bodies(&[id]),
-            TreeAction::Toggle(id) => self.toggle_body(id),
+            TreeAction::Select(ids) => self.pick_bodies(&ids),
+            TreeAction::Toggle(ids) => self.toggle_bodies(&ids),
+            TreeAction::Open(comp) => self.open_component(comp),
+            TreeAction::More(comp) => self.duplicate_components(&[comp]),
+            TreeAction::Separate(comp) => self.separate_component(comp),
+            TreeAction::Dissolve(comp) => self.dissolve_component(comp),
+            TreeAction::RenameComponent(comp) => {
+                let name = self.bodies.assembly.def_of(comp).map(|d| d.name.clone());
+                self.tree.rename = name.map(|n| (comp, n, true));
+            }
+            TreeAction::DeleteComponent(comp) => {
+                self.pick_component(comp);
+                self.run_cmd(Cmd::Delete);
+            }
             TreeAction::Roll(id, keep) => self.roll_body(id, keep),
             TreeAction::Release(id) => {
                 self.change_history(id, |b, _| match crate::derived::released(&b.geom) {

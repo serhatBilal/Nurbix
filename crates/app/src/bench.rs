@@ -59,6 +59,7 @@ pub fn grid(n: usize, parts: &[Arc<Part>], first_id: u64) -> Vec<Body> {
                 rev: 1,
                 tail: Default::default(),
                 used: false,
+                member: None,
             }
         })
         .collect()

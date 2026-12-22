@@ -56,10 +56,12 @@ impl NurbixApp {
             steps: Vec<String>,
             tools: Vec<Vec<u32>>,
         }
+        // (of the bodies that are one part in several components, the first)
+        let first: std::collections::HashSet<u64> = crate::assembly::leaders(&self.bodies);
         let shown: std::collections::HashMap<u64, Shown> = self
             .bodies
             .iter()
-            .filter(|b| b.visible)
+            .filter(|b| b.visible && first.contains(&b.id))
             .map(|b| {
                 let shown = Shown {
                     name: b.name.clone(),
@@ -73,7 +75,7 @@ impl NurbixApp {
         let histories: Vec<(u64, String, Vec<String>)> = self
             .bodies
             .iter()
-            .filter(|b| b.visible)
+            .filter(|b| b.visible && first.contains(&b.id))
             .map(|b| {
                 let whole = crate::model::whole_geometry(b);
                 (b.id, b.name.clone(), crate::model::history(&whole))
@@ -169,7 +171,7 @@ impl NurbixApp {
                     let mut hidden = 0;
                     for (k, b) in self.settings.bindings.iter().enumerate() {
                         let Some(body) = shown.get(&b.body) else {
-                            hidden += usize::from(self.bodies.iter().any(|x| x.id == b.body));
+                            hidden += usize::from(first.contains(&b.body));
                             continue;
                         };
                         // the body itself, a step of its history, or one of its sketch tools
@@ -366,9 +368,13 @@ impl NurbixApp {
     pub(super) fn activate_configuration(&mut self, k: Option<usize>) {
         self.settings.active = k.filter(|k| *k < self.settings.configurations.len());
         let rev = self.rev();
-        let settings = &self.settings;
-        for b in &mut self.bodies {
-            if crate::model::suppress(b, &settings.suppressed_of(b.id)) {
+        let skip: Vec<Vec<usize>> = self
+            .bodies
+            .iter()
+            .map(|b| self.settings.left_out(&self.bodies, b.id))
+            .collect();
+        for (b, skip) in self.bodies.iter_mut().zip(skip) {
+            if crate::model::suppress(b, &skip) {
                 b.rev = rev;
             }
         }

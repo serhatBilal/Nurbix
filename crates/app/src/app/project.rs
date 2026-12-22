@@ -55,7 +55,7 @@ impl NurbixApp {
             Ok((bodies, settings)) => {
                 self.settings = settings;
                 self.param_values.clear();
-                self.next_id = bodies.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+                self.next_id = bodies.last_id() + 1;
                 self.next_rev = rev + bodies.len() as u64 + 1;
                 self.bodies = bodies;
                 self.selected = None;
@@ -232,9 +232,7 @@ impl NurbixApp {
                 let before = self.bodies.clone();
                 self.settings = settings;
                 self.param_values.clear();
-                self.next_id = self
-                    .next_id
-                    .max(bodies.iter().map(|b| b.id).max().unwrap_or(0) + 1);
+                self.next_id = self.next_id.max(bodies.last_id() + 1);
                 self.next_rev = rev + bodies.len() as u64 + 1;
                 self.bodies = bodies;
                 self.selected = None;

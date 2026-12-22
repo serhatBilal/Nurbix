@@ -129,6 +129,13 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
             "Assembly",
             vec![
                 (
+                    "Components",
+                    vec![
+                        (Run(Cmd::Component), Icon::Component, "Component"),
+                        (Run(Cmd::EditInPlace), Icon::Pencil, "Edit in place"),
+                    ],
+                ),
+                (
                     "Mates",
                     vec![
                         (Run(Cmd::Mate), Icon::Mate, "Mate"),

@@ -36,11 +36,15 @@ pub struct Face {
     pub body: Option<u64>,
     /// The face and its plane, in the body's coordinates.
     pub on: On,
-    /// Where the body was in the world.
+    /// Where the body was, by way of `to`.
     pub at: Xform,
+    /// From the world into the coordinates of what lies on the face: they part when both are
+    /// moved together, as the bodies of a component are.
+    pub to: Xform,
 }
 
-/// What a sketch lies on.
+/// What a sketch lies on. (One to a sketch: its size is no matter.)
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Base {
     Face(Face),
@@ -122,16 +126,17 @@ impl Face {
             body: Some(b.id),
             on: on_face(part, index, &Xform::IDENTITY)?,
             at: b.world_xform(),
+            to: Xform::IDENTITY,
         })
     }
 
-    /// How the face has moved since (in the world), for what lies about the point `about`; and
+    /// How the face has moved since (in the coordinates of what lies on it), for what lies about the point `about`; and
     /// the face as it is now. None while it is where it was.
     fn moved(&self, scene: &Scene, about: Vec3) -> Option<(Xform, Face)> {
         let (b, part) = scene.body(self.body)?;
-        let (back, at) = (self.at.inverse(), b.world_xform());
+        let (back, at) = (self.at.inverse(), b.world_xform().then(&self.to));
         let own = motion(&self.on, back.point(about), &Xform::IDENTITY, part);
-        if own.is_none() && at == self.at {
+        if own.is_none() && crate::derived::near(&at, &self.at) {
             return None;
         }
         let (m, on) = match own {
@@ -556,6 +561,7 @@ mod tests {
                 rev: self.rev,
                 tail: Default::default(),
                 used: false,
+                member: None,
             });
             self.settle();
             id
@@ -821,7 +827,7 @@ mod tests {
             let text = crate::doc::save_project(bodies, &set);
             let (bodies, set) = crate::doc::load_project(&text, 100).unwrap();
             let mut t = Shop {
-                bodies,
+                bodies: bodies.to_vec(),
                 refs: set.references,
                 rev: 1000,
                 ..Default::default()

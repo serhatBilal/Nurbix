@@ -1132,6 +1132,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            member: None,
         }];
         let mut cache = BuiltCache::default();
         refresh_cache(&bodies, &mut cache);

@@ -1,5 +1,6 @@
 //! Native project file (`.nbx`): JSON with parametric definitions; B-Rep solids are embedded as STEP.
 
+use crate::assembly::{Assembly, Comp, Def, Joint, Member, Model, Piece, Place};
 use crate::model::{Body, Coupling, Follow, Geometry, Mate, MateKind, Operand};
 use crate::sketch::{SketchData, SketchOp, SketchPlane};
 use nurbix_brep::ProfileAxis;
@@ -8,9 +9,12 @@ use nurbix_mesh::csg::BoolOp;
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-const VERSION: u32 = 1;
+/// The newest file version read. Files are written in the oldest that can hold them: only
+/// components need version 2.
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct XformDto {
@@ -49,9 +53,12 @@ struct LainDto {
     origin: [f64; 3],
     normal: [f64; 3],
     at: XformDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<XformDto>,
 }
 
-/// What a sketch lies on (see `crate::place::Base`).
+/// What a sketch lies on (see `crate::place::Base`; a handful of them in a project).
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize)]
 enum BaseDto {
     Face(LainDto),
@@ -90,6 +97,7 @@ fn lain_to(f: &crate::place::Face, live: &Live) -> LainDto {
         origin: f.on.origin,
         normal: f.on.normal,
         at: xf_to(&f.at),
+        to: (!f.to.is_identity()).then(|| xf_to(&f.to)),
     }
 }
 
@@ -102,6 +110,7 @@ fn lain_from(f: LainDto) -> crate::place::Face {
             normal: f.normal,
         },
         at: xf_from(&f.at),
+        to: f.to.map_or(Xform::IDENTITY, |x| xf_from(&x)),
     }
 }
 
@@ -718,7 +727,9 @@ struct OperandDto {
 struct BodyDto {
     id: u64,
     name: String,
-    geom: GeomDto,
+    /// None: as its component's definition has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geom: Option<GeomDto>,
     xf: XformDto,
     pos: [f64; 3],
     #[serde(default)]
@@ -738,6 +749,59 @@ struct BodyDto {
     /// How many of the last features of `geom` are rolled back.
     #[serde(default, skip_serializing_if = "is_zero")]
     rolled_back: usize,
+    /// The component it belongs to and its place there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    member: Option<(u64, u32)>,
+}
+
+/// The components of a project (see `crate::assembly`).
+#[derive(Serialize, Deserialize)]
+struct AssemblyDto {
+    definitions: Vec<DefDto>,
+    components: Vec<CompDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DefDto {
+    id: u64,
+    name: String,
+    /// Its bodies, in its own frame, each numbered by its place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bodies: Vec<BodyDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bindings: Vec<Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<PlaceDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mates: Vec<JointDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PlaceDto {
+    slot: u32,
+    definition: u64,
+    name: String,
+    at: XformDto,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JointDto {
+    from: Vec<u32>,
+    to: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lead: Option<Vec<u32>>,
+    mate: MateDto,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompDto {
+    id: u64,
+    definition: u64,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<u64>,
+    slot: u32,
+    at: XformDto,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -840,6 +904,8 @@ struct FileDto {
     format: String,
     version: u32,
     bodies: Vec<BodyDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assembly: Option<AssemblyDto>,
     /// Written only when not the defaults (files without it read as the defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     drawing: Option<DrawingDto>,
@@ -1113,6 +1179,21 @@ impl Settings {
                 (name.clone(), over.unwrap_or(expr).clone())
             })
             .collect()
+    }
+
+    /// The features the active configuration leaves out of body `id`, or of a body of the
+    /// same shape in another component.
+    pub fn left_out(&self, bodies: &[Body], id: u64) -> Vec<usize> {
+        if self.active.is_none() {
+            return Vec::new();
+        }
+        let mut out: Vec<usize> = crate::assembly::alike(bodies, id)
+            .into_iter()
+            .flat_map(|id| self.suppressed_of(id))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The features the active configuration leaves out of body `id`.
@@ -1789,8 +1870,289 @@ pub fn save_string(bodies: &[Body]) -> String {
     save_project(bodies, &Settings::default())
 }
 
+/// Bodies to save: a model, or a list of them without components.
+pub trait Bodies {
+    fn bodies(&self) -> &[Body];
+    fn assembly(&self) -> Option<&Assembly> {
+        None
+    }
+}
+
+impl Bodies for [Body] {
+    fn bodies(&self) -> &[Body] {
+        self
+    }
+}
+
+impl<const N: usize> Bodies for [Body; N] {
+    fn bodies(&self) -> &[Body] {
+        self
+    }
+}
+
+impl Bodies for Vec<Body> {
+    fn bodies(&self) -> &[Body] {
+        self
+    }
+}
+
+impl Bodies for Model {
+    fn bodies(&self) -> &[Body] {
+        self
+    }
+    fn assembly(&self) -> Option<&Assembly> {
+        Some(&self.assembly)
+            .filter(|a| !a.comps.is_empty())
+            .map(|a| &**a)
+    }
+}
+
+fn mate_to(m: &Mate) -> MateDto {
+    MateDto {
+        kind: m.kind.code().into(),
+        origin: m.origin,
+        dir: m.dir,
+        to: m.to,
+        to_origin: m.to_origin,
+        to_dir: m.to_dir,
+        gap: m.gap,
+        twist: m.twist,
+        limits: m.limits,
+        along: m.along,
+        follow: m.follow.as_ref().map(|f| FollowDto {
+            kind: f.kind.code().into(),
+            body: f.body,
+            mate: f.mate,
+            a: f.a,
+            b: f.b,
+            offset: f.offset,
+        }),
+    }
+}
+
+fn mate_from(m: MateDto) -> Mate {
+    Mate {
+        kind: MateKind::from_code(&m.kind),
+        origin: m.origin,
+        dir: m.dir,
+        to: m.to,
+        to_origin: m.to_origin,
+        to_dir: m.to_dir,
+        gap: m.gap,
+        twist: m.twist,
+        limits: m.limits,
+        along: m.along,
+        follow: m.follow.and_then(|f| {
+            Some(Follow {
+                kind: Coupling::from_code(&f.kind)?,
+                body: f.body,
+                mate: f.mate,
+                a: f.a,
+                b: f.b,
+                offset: f.offset,
+            })
+        }),
+    }
+}
+
+/// A body as the file has it, among the bodies `live`; `thin`: without its shape.
+fn body_to(b: &Body, live: &Live, thin: bool) -> BodyDto {
+    BodyDto {
+        id: b.id,
+        name: b.name.clone(),
+        // the whole history, with how much of it is rolled back
+        geom: (!thin).then(|| geom_dto(&crate::model::whole_geometry(b), live)),
+        xf: xf_to(&b.xf),
+        pos: b.pos,
+        rot: b.rot,
+        color: b.color,
+        density: b.density,
+        mate: None,
+        mates: b.mates.iter().map(mate_to).collect(),
+        visible: b.visible,
+        used: b.used,
+        rolled_back: if thin { 0 } else { b.tail.len() },
+        member: b.member.map(|m| (m.comp, m.slot)),
+    }
+}
+
+/// A body of a file and how many of its features are rolled back (put back on here; what it
+/// follows is seen to when all are read).
+fn body_from(b: BodyDto) -> Result<(Body, usize), String> {
+    let body = Body {
+        id: b.id,
+        name: b.name,
+        geom: match b.geom {
+            Some(g) => geom_from(g)?,
+            None => Geometry::Mesh(Arc::default()),
+        },
+        xf: xf_from(&b.xf),
+        pos: b.pos,
+        rot: b.rot,
+        color: b.color,
+        density: b.density,
+        mates: b.mate.into_iter().chain(b.mates).map(mate_from).collect(),
+        visible: b.visible,
+        // (a passing one: see `wake`)
+        rev: u64::MAX,
+        tail: Default::default(),
+        used: b.used,
+        member: b.member.map(|(comp, slot)| Member {
+            slot,
+            ..Member::new(comp)
+        }),
+    };
+    Ok((body, b.rolled_back))
+}
+
+/// Bodies just read get what they are made from, first whole, so that steps rolled back hold
+/// it too, then as they stand; `skip` tells the features a body is left without.
+fn wake(bodies: &mut [Body], rolled: &[usize], skip: impl Fn(&[Body], usize) -> Vec<usize>) {
+    crate::derived::relink(bodies, |b| b.rev);
+    for i in 0..bodies.len() {
+        let skip = skip(bodies, i);
+        let body = &mut bodies[i];
+        if rolled[i] > 0 {
+            let all = crate::model::history(&body.geom).len();
+            crate::model::roll_to(body, all.saturating_sub(rolled[i]));
+        }
+        if !skip.is_empty() {
+            crate::model::suppress(body, &skip);
+        }
+    }
+}
+
+fn assembly_to(a: &Assembly) -> AssemblyDto {
+    let place = |p: &Place| PlaceDto {
+        slot: p.slot,
+        definition: p.def,
+        name: p.name.clone(),
+        at: xf_to(&p.at),
+    };
+    let joint = |j: &Joint| JointDto {
+        from: j.from.clone(),
+        to: j.to.clone(),
+        lead: j.lead.clone(),
+        mate: mate_to(&j.mate),
+    };
+    let def = |d: &Def| {
+        let live: Live = d.pieces.iter().map(|p| p.slot as u64).collect();
+        let bind = |p: &Piece| {
+            let body = p.slot as u64;
+            let all = p.bindings.iter().cloned();
+            all.map(move |b| Binding { body, ..b }).collect::<Vec<_>>()
+        };
+        DefDto {
+            id: d.id,
+            name: d.name.clone(),
+            bodies: d
+                .pieces
+                .iter()
+                .map(|p| body_to(&p.body, &live, false))
+                .collect(),
+            bindings: d.pieces.iter().flat_map(bind).collect(),
+            parts: d.parts.iter().map(place).collect(),
+            mates: d.joints.iter().map(joint).collect(),
+        }
+    };
+    AssemblyDto {
+        definitions: a.defs.iter().map(def).collect(),
+        components: a
+            .comps
+            .iter()
+            .map(|c| CompDto {
+                id: c.id,
+                definition: c.def,
+                name: c.name.clone(),
+                parent: c.parent,
+                slot: c.slot,
+                at: xf_to(&c.at),
+            })
+            .collect(),
+    }
+}
+
+fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
+    let def = |d: DefDto| {
+        let bodies: Result<Vec<(Body, usize)>, String> =
+            d.bodies.into_iter().map(body_from).collect();
+        let (mut bodies, rolled): (Vec<Body>, Vec<usize>) = bodies?.into_iter().unzip();
+        wake(&mut bodies, &rolled, |_, _| Vec::new());
+        crate::derived::relink(&mut bodies, |b| b.rev);
+        let piece = |body: Body| Piece {
+            slot: body.id as u32,
+            bindings: d
+                .bindings
+                .iter()
+                .filter(|b| b.body == body.id)
+                .cloned()
+                .collect(),
+            body,
+        };
+        Ok(Def {
+            id: d.id,
+            name: d.name,
+            pieces: bodies.into_iter().map(piece).collect(),
+            parts: d
+                .parts
+                .into_iter()
+                .map(|p| Place {
+                    slot: p.slot,
+                    def: p.definition,
+                    name: p.name,
+                    at: xf_from(&p.at),
+                })
+                .collect(),
+            joints: d
+                .mates
+                .into_iter()
+                .map(|j| Joint {
+                    from: j.from,
+                    to: j.to,
+                    lead: j.lead,
+                    mate: mate_from(j.mate),
+                })
+                .collect(),
+        })
+    };
+    let defs: Result<Vec<Def>, String> = a.definitions.into_iter().map(def).collect();
+    Ok(Assembly {
+        defs: defs?,
+        comps: a
+            .components
+            .into_iter()
+            .map(|c| Comp {
+                id: c.id,
+                def: c.definition,
+                name: c.name,
+                parent: c.parent,
+                slot: c.slot,
+                at: xf_from(&c.at),
+            })
+            .collect(),
+        open: None,
+    })
+}
+
 /// The project file of `bodies` with its `settings`.
-pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
+pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> String {
+    let (bodies, assembly) = (bodies.bodies(), bodies.assembly());
+    // a body as its definition has it is written there alone
+    let mut beside: HashMap<u64, HashSet<u64>> = HashMap::new();
+    for b in bodies {
+        if let Some(m) = b.member {
+            beside.entry(m.comp).or_default().insert(b.id);
+        }
+    }
+    let thin = |b: &Body| {
+        let known = b.member.and_then(|m| {
+            let piece = assembly?.def(m.def)?.piece(m.slot)?;
+            Some((piece.body.rev == b.rev, beside.get(&m.comp)?))
+        });
+        known.is_some_and(|(same, beside)| {
+            same && crate::assembly::within(&crate::model::whole_geometry(b), beside)
+        })
+    };
     let d = &settings.drawing;
     let t = &d.tolerances;
     let drawing = (*d != nurbix_mesh::drawing::Setup::default()).then(|| DrawingDto {
@@ -1842,53 +2204,9 @@ pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
     let live: Live = bodies.iter().map(|b| b.id).collect();
     let dto = FileDto {
         format: "nurbix".into(),
-        version: VERSION,
-        bodies: bodies
-            .iter()
-            .map(|b| BodyDto {
-                id: b.id,
-                name: b.name.clone(),
-                // the whole history, with how much of it is rolled back
-                geom: geom_dto(&crate::model::whole_geometry(b), &live),
-                xf: XformDto {
-                    r: b.xf.r,
-                    t: [b.xf.t.x, b.xf.t.y, b.xf.t.z],
-                    s: b.xf.s,
-                },
-                pos: b.pos,
-                rot: b.rot,
-                color: b.color,
-                density: b.density,
-                mate: None,
-                mates: b
-                    .mates
-                    .iter()
-                    .map(|m| MateDto {
-                        kind: m.kind.code().into(),
-                        origin: m.origin,
-                        dir: m.dir,
-                        to: m.to,
-                        to_origin: m.to_origin,
-                        to_dir: m.to_dir,
-                        gap: m.gap,
-                        twist: m.twist,
-                        limits: m.limits,
-                        along: m.along,
-                        follow: m.follow.as_ref().map(|f| FollowDto {
-                            kind: f.kind.code().into(),
-                            body: f.body,
-                            mate: f.mate,
-                            a: f.a,
-                            b: f.b,
-                            offset: f.offset,
-                        }),
-                    })
-                    .collect(),
-                visible: b.visible,
-                used: b.used,
-                rolled_back: b.tail.len(),
-            })
-            .collect(),
+        version: if assembly.is_some() { 2 } else { 1 },
+        bodies: bodies.iter().map(|b| body_to(b, &live, thin(b))).collect(),
+        assembly: assembly.map(assembly_to),
         drawing,
         references: settings
             .references
@@ -1929,11 +2247,11 @@ pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
 /// Parse a project file. Body revisions are assigned `rev_start + index`.
 #[cfg(test)]
 pub fn load_string(text: &str, rev_start: u64) -> Result<Vec<Body>, String> {
-    load_project(text, rev_start).map(|(bodies, _)| bodies)
+    load_project(text, rev_start).map(|(bodies, _)| bodies.to_vec())
 }
 
 /// Parse a project file, bodies and settings. Body revisions are assigned `rev_start + index`.
-pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings), String> {
+pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), String> {
     let dto: FileDto = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if dto.format != "nurbix" {
         return Err("not a Nurbix project file".into());
@@ -2049,77 +2367,39 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings),
         active: dto.active.filter(|k| *k < dto.configurations.len()),
         configurations: dto.configurations,
     };
-    let bodies: Result<Vec<(Body, usize)>, String> = dto
-        .bodies
-        .into_iter()
-        .map(|b| {
-            Ok(Body {
-                id: b.id,
-                name: b.name,
-                geom: geom_from(b.geom)?,
-                xf: Xform {
-                    r: b.xf.r,
-                    t: Vec3::new(b.xf.t[0], b.xf.t[1], b.xf.t[2]),
-                    s: b.xf.s,
-                },
-                pos: b.pos,
-                rot: b.rot,
-                color: b.color,
-                density: b.density,
-                mates: b
-                    .mate
-                    .into_iter()
-                    .chain(b.mates)
-                    .map(|m| Mate {
-                        kind: MateKind::from_code(&m.kind),
-                        origin: m.origin,
-                        dir: m.dir,
-                        to: m.to,
-                        to_origin: m.to_origin,
-                        to_dir: m.to_dir,
-                        gap: m.gap,
-                        twist: m.twist,
-                        limits: m.limits,
-                        along: m.along,
-                        follow: m.follow.and_then(|f| {
-                            Some(Follow {
-                                kind: Coupling::from_code(&f.kind)?,
-                                body: f.body,
-                                mate: f.mate,
-                                a: f.a,
-                                b: f.b,
-                                offset: f.offset,
-                            })
-                        }),
-                    })
-                    .collect(),
-                visible: b.visible,
-                // (a passing one: see below)
-                rev: u64::MAX,
-                tail: Default::default(),
-                used: b.used,
-            })
-            .map(|body| (body, b.rolled_back))
-        })
-        .collect();
+    let mut settings = settings;
+    let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();
+    let bodies: Result<Vec<(Body, usize)>, String> =
+        dto.bodies.into_iter().map(body_from).collect();
     let (mut bodies, rolled): (Vec<Body>, Vec<usize>) = bodies?.into_iter().unzip();
-    // what is made from other bodies gets them: first whole, so that steps rolled back hold
-    // them too, then as they stand
-    crate::derived::relink(&mut bodies, |b| b.rev);
-    for (i, (body, back)) in bodies.iter_mut().zip(rolled).enumerate() {
-        if back > 0 {
-            let all = crate::model::history(&body.geom).len();
-            crate::model::roll_to(body, all.saturating_sub(back));
-        }
-        // the features the configuration in force leaves out
-        let skip = settings.suppressed_of(body.id);
-        if !skip.is_empty() {
-            crate::model::suppress(body, &skip);
-        }
+    let mut assembly = dto
+        .assembly
+        .map(assembly_from)
+        .transpose()?
+        .unwrap_or_default();
+    crate::assembly::fill(&mut bodies, &assembly, &thin)?;
+    wake(&mut bodies, &rolled, |all, i| {
+        settings.left_out(all, all[i].id)
+    });
+    // the bodies of one shape have one revision, and so does their definition
+    let mut revs: HashMap<(u64, u32), u64> = HashMap::new();
+    for (i, body) in bodies.iter_mut().enumerate() {
         body.rev = rev_start + i as u64;
+        if let Some(m) = body.member.filter(|_| thin[i]) {
+            body.rev = *revs.entry((m.def, m.slot)).or_insert(body.rev);
+        }
+    }
+    for d in &mut assembly.defs {
+        for p in &mut d.pieces {
+            p.body.rev = revs.get(&(d.id, p.slot)).copied().unwrap_or(p.body.rev);
+        }
     }
     crate::derived::relink(&mut bodies, |b| b.rev);
-    Ok((bodies, settings))
+    let mut model = Model::from(bodies);
+    model.assembly = Arc::new(assembly);
+    let mut next_id = model.last_id() + 1;
+    crate::assembly::settle(&mut model, &mut settings.bindings, &mut next_id);
+    Ok((model, settings))
 }
 
 /// A geometry written to a file and read back.
@@ -2168,6 +2448,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            member: None,
         }
     }
 

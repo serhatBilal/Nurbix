@@ -1738,20 +1738,49 @@ fn couple(bodies: &mut [Body]) -> bool {
     changed
 }
 
-/// Moves mated bodies onto the features they follow; returns whether anything moved. Mates
-/// that depend on one another settle in a few passes (cycles stop after one pass per body).
+/// The bodies with mates, each with those that move as one with it (the bodies of its
+/// component), itself among them.
+fn mated_units(bodies: &[Body]) -> Vec<Vec<usize>> {
+    let mut of: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (i, b) in bodies.iter().enumerate() {
+        if let Some(u) = b.unit() {
+            of.entry(u).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (i, b) in bodies.iter().enumerate() {
+        if b.mates.is_empty() {
+            continue;
+        }
+        match b.unit() {
+            None => out.push(vec![i]),
+            Some(u) => out.extend(of.remove(&u)),
+        }
+    }
+    out
+}
+
+/// Moves mated bodies onto the features they follow, each with its component; returns whether
+/// anything moved. Mates that depend on one another settle in a few passes (cycles stop after
+/// one pass per body).
 pub fn solve_mates(bodies: &mut [Body]) -> bool {
     let mut moved = couple(bodies);
-    for _ in 0..=bodies.len() {
+    let units = mated_units(bodies);
+    for _ in 0..=units.len() {
         let mut changed = false;
-        for i in 0..bodies.len() {
-            let next = match bodies[i].mates.as_slice() {
+        for unit in &units {
+            let own = outward(bodies, unit);
+            let next = match own[..] {
                 [] => None,
-                [m] if m.kind.snaps() => snapped(bodies, i, m.clone()),
-                _ => settled(bodies, i),
+                [(i, k)] if bodies[i].mates[k].kind.snaps() => {
+                    let m = bodies[i].mates[k].clone();
+                    snapped(bodies, i, m).map(|b| (i, b))
+                }
+                _ => settled(bodies, unit).map(|b| (unit[0], b)),
             };
-            if let Some(b) = next {
-                bodies[i] = b;
+            if let Some((i, b)) = next {
+                let was = std::mem::replace(&mut bodies[i], b);
+                take_along(bodies, &was, i, unit);
                 changed = true;
                 moved = true;
             }
@@ -1778,20 +1807,42 @@ fn unit_or(v: Vec3) -> Vec3 {
     v * (1.0 / v.length().max(1e-300))
 }
 
-/// What the mates of body `i` hold, for those whose anchors are there.
-fn held(bodies: &[Body], i: usize) -> Vec<Held> {
+/// The mates of the bodies `unit` (which move as one) to others, each by its body and its
+/// number there.
+fn outward(bodies: &[Body], unit: &[usize]) -> Vec<(usize, usize)> {
+    let own = |id: u64| unit.iter().any(|&i| bodies[i].id == id);
+    let mates = |&i: &usize| (0..bodies[i].mates.len()).map(move |k| (i, k));
+    unit.iter()
+        .flat_map(mates)
+        .filter(|&(i, k)| unit.len() == 1 || !own(bodies[i].mates[k].to))
+        .collect()
+}
+
+/// What the mates of the bodies `unit` hold, for those whose anchors are there; their own
+/// features in the frame of the first body.
+fn held(bodies: &[Body], unit: &[usize]) -> Vec<Held> {
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
-    bodies[i]
-        .mates
-        .iter()
-        .filter_map(|m| {
+    let first = &bodies[unit[0]];
+    outward(bodies, unit)
+        .into_iter()
+        .filter_map(|(i, k)| {
+            let m = &bodies[i].mates[k];
             let anchor = bodies
                 .iter()
                 .find(|b| b.id == m.to && b.id != bodies[i].id)?;
             let aw = anchor.world_xform();
+            let own = if i == unit[0] {
+                (v(m.origin), v(m.dir))
+            } else {
+                let w = bodies[i].world_xform();
+                (
+                    first.local(w.point(v(m.origin)), false),
+                    first.local(w.dir(v(m.dir)), true),
+                )
+            };
             Some(Held {
                 kind: m.kind,
-                own: (v(m.origin), v(m.dir)),
+                own,
                 ao: aw.point(v(m.to_origin)),
                 ad: unit_or(aw.dir(v(m.to_dir))),
                 value: if m.kind == MateKind::Revolute {
@@ -1881,10 +1932,12 @@ fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// How far the mates of body `i` are from holding (0 when they all hold; directions as
-/// sines, distances over the body's size).
+/// How far the mates of body `i` (and of those that move with it) are from holding (0 when
+/// they all hold; directions as sines, distances over the body's size).
 pub fn mates_error(bodies: &[Body], i: usize) -> f64 {
-    let rows = held(bodies, i);
+    let unit = unit_of(bodies, i);
+    let i = unit[0];
+    let rows = held(bodies, &unit);
     let w = bodies[i].world_xform();
     let feats: Vec<(Vec3, Vec3)> = rows
         .iter()
@@ -1899,12 +1952,13 @@ pub fn mates_error(bodies: &[Body], i: usize) -> f64 {
         .fold(0.0, |m, e| m.max(e.abs()))
 }
 
-/// Body `i` moved as little as it takes for all its mates to hold (its anchors staying
-/// where they are): Newton steps on what the mates are off by, each the smallest motion
+/// The first of the bodies `unit`, which move as one, moved as little as it takes for all
+/// their mates to hold (the anchors staying where they are): Newton steps on what the mates are off by, each the smallest motion
 /// (a shift and a turn about the body's own origin) that takes it away. `None` when the
 /// mates hold already. Mates that cannot all hold leave the body where they are off least.
-fn settled(bodies: &[Body], i: usize) -> Option<Body> {
-    let rows = held(bodies, i);
+fn settled(bodies: &[Body], unit: &[usize]) -> Option<Body> {
+    let i = unit[0];
+    let rows = held(bodies, unit);
     if rows.is_empty() {
         return None;
     }
@@ -2282,6 +2336,92 @@ pub fn bom_groups(
     (lines, of)
 }
 
+/// The bill of materials by components, each line with how deep it lies: the components of
+/// one definition on one line, what one of them holds under it, then the bodies of none.
+pub fn bom_tree(
+    m: &crate::assembly::Model,
+    mass_of: impl Fn(&Body) -> Option<f64>,
+) -> Vec<(usize, BomLine)> {
+    let a = &m.assembly;
+    let mut kids: HashMap<Option<u64>, Vec<&crate::assembly::Comp>> = HashMap::new();
+    for c in &a.comps {
+        kids.entry(c.parent).or_default().push(c);
+    }
+    let mut own: HashMap<Option<u64>, Vec<Body>> = HashMap::new();
+    for b in m.iter().filter(|b| b.visible) {
+        own.entry(b.member.map(|p| p.comp))
+            .or_default()
+            .push(b.clone());
+    }
+    type Kids<'a> = HashMap<Option<u64>, Vec<&'a crate::assembly::Comp>>;
+    fn level(
+        at: Option<u64>,
+        depth: usize,
+        (a, kids, own): (
+            &crate::assembly::Assembly,
+            &Kids,
+            &HashMap<Option<u64>, Vec<Body>>,
+        ),
+        mass_of: &dyn Fn(&Body) -> Option<f64>,
+    ) -> Vec<(usize, BomLine)> {
+        let all = (a, kids, own);
+        let mut out: Vec<(usize, BomLine)> = Vec::new();
+        let mut seen: Vec<(u64, usize)> = Vec::new();
+        for c in kids.get(&at).into_iter().flatten() {
+            if let Some((_, line)) = seen.iter().find(|(d, _)| *d == c.def) {
+                out[*line].1.qty += 1;
+                continue;
+            }
+            let inside = level(Some(c.id), depth + 1, all, mass_of);
+            if inside.is_empty() {
+                // (hidden)
+                continue;
+            }
+            let direct = inside.iter().filter(|(d, _)| *d == depth + 1);
+            let mass: Option<f64> = direct.map(|(_, l)| l.total_mass()).sum();
+            seen.push((c.def, out.len()));
+            let name = a.def(c.def).map_or(String::new(), |d| d.name.clone());
+            let of_one = inside.first().map_or(1.0, |(_, l)| l.density);
+            let one = inside.iter().all(|(_, l)| l.density == of_one);
+            out.push((
+                depth,
+                BomLine {
+                    name,
+                    qty: 1,
+                    density: if one { of_one } else { f64::NAN },
+                    unit_mass: mass,
+                },
+            ));
+            // (a part of one body is that body)
+            if inside.len() > 1 || inside[0].1.qty > 1 {
+                out.extend(inside);
+            }
+        }
+        let bodies = own.get(&at).map_or(&[][..], |v| v);
+        let lines = bom_lines(bodies, mass_of);
+        out.extend(lines.into_iter().map(|l| (depth, l)));
+        out
+    }
+    level(None, 0, (a, &kids, &own), &mass_of)
+}
+
+/// [`bom_tree`] as CSV text: the first column is the level, from 1.
+pub fn bom_tree_csv(lines: &[(usize, BomLine)], material: impl Fn(f64) -> String) -> String {
+    let flat: Vec<BomLine> = lines.iter().map(|(_, l)| l.clone()).collect();
+    let text = bom_csv(&flat, |d| {
+        if d.is_nan() {
+            String::new()
+        } else {
+            material(d)
+        }
+    });
+    let levels = std::iter::once("Level".to_string());
+    let levels = levels.chain(lines.iter().map(|(d, _)| (d + 1).to_string()));
+    let rows = text.lines().zip(levels);
+    rows.map(|(row, level)| format!("{level},{row}\n"))
+        .collect()
+}
+
 /// The bill of materials as CSV text (`material` names a density).
 pub fn bom_csv(lines: &[BomLine], material: impl Fn(f64) -> String) -> String {
     let quote = |t: &str| {
@@ -2347,25 +2487,25 @@ pub fn rotation_between(a: Vec3, b: Vec3) -> Xform {
         Xform::rotation_about(axis * (1.0 / axis.length()), std::f64::consts::PI)
     } else {
         let k = u.cross(v);
-        Xform::rotation_about(k * (1.0 / k.length()), c.acos())
+        Xform::rotation_about(k * (1.0 / k.length()), k.length().atan2(c))
     }
 }
 
 /// Inverse of [`Body::rot_matrix`] (angles in degrees, `|y| < 90°`).
 pub fn euler_from_matrix(m: &[[f64; 3]; 3]) -> [f64; 3] {
-    let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
+    let flat = m[0][0].hypot(m[1][0]);
+    let y = (-m[2][0]).atan2(flat);
     // at y = ±90° the x and z turns act about the same axis: only their sum / difference is
     // defined, so all of it goes into x
-    if m[2][0].abs() > 1.0 - 1e-12 {
-        let x = if m[2][0] < 0.0 {
-            m[0][1].atan2(m[1][1])
-        } else {
-            (-m[0][1]).atan2(m[1][1])
-        };
-        return [x.to_degrees(), y.to_degrees(), 0.0];
-    }
-    let x = m[2][1].atan2(m[2][2]);
-    let z = m[1][0].atan2(m[0][0]);
+    let z = if flat < 1e-12 {
+        0.0
+    } else {
+        m[1][0].atan2(m[0][0])
+    };
+    // what is left once z is taken back is the turn about x: near ±90° this makes up for what
+    // rounding does to z
+    let (s, c) = z.sin_cos();
+    let x = (s * m[0][2] - c * m[1][2]).atan2(c * m[1][1] - s * m[0][1]);
     [x.to_degrees(), y.to_degrees(), z.to_degrees()]
 }
 
@@ -2403,6 +2543,8 @@ pub struct Body {
     pub tail: Tail,
     /// Hidden because a boolean took it in: the tree folds it away.
     pub used: bool,
+    /// The component it belongs to (see `crate::assembly`).
+    pub member: Option<crate::assembly::Member>,
 }
 
 /// The features of a body that are rolled back (see [`roll_to`]), oldest first, and those a
@@ -2535,6 +2677,11 @@ pub fn dependencies(bodies: &[Body]) -> Vec<(u64, u64, &'static str)> {
 }
 
 impl Body {
+    /// The component it moves with.
+    pub fn unit(&self) -> Option<u64> {
+        self.member?.unit
+    }
+
     pub fn has_mates(&self) -> bool {
         !self.mates.is_empty()
     }
@@ -3024,6 +3171,25 @@ pub struct BuildJob {
     pub id: u64,
     pub rev: u64,
     pub geom: Geometry,
+    /// The place in a component's definition it has its shape from.
+    place: Option<(u64, u32)>,
+}
+
+/// What several bodies are built from but once: an imported part, or the place in a
+/// component's definition, at a revision.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Shared {
+    Part(usize),
+    Place((u64, u32), u64),
+}
+
+impl BuildJob {
+    fn shared(&self) -> Option<Shared> {
+        match &self.geom {
+            Geometry::Brep(p) => Some(Shared::Part(Arc::as_ptr(p) as usize)),
+            _ => self.place.map(|p| Shared::Place(p, self.rev)),
+        }
+    }
 }
 
 /// Finished tessellation, ready to be stored with [`BuiltCache::accept`].
@@ -3039,13 +3205,30 @@ impl BuiltCache {
     /// Bodies that need (re)building; entries of deleted bodies are dropped.
     pub fn missing(&mut self, bodies: &[Body]) -> Vec<BuildJob> {
         self.keep_only(bodies);
+        let place = |b: &Body| Some((b.member?.def, b.member?.slot));
+        let stale = |c: &Self, b: &Body| c.bodies.get(&b.id).map(|(rev, _)| *rev) != Some(b.rev);
+        if bodies.iter().any(|b| b.member.is_some() && stale(self, b)) {
+            // one more component of a part that is built already
+            let mut have: HashMap<((u64, u32), u64), Arc<Built>> = HashMap::new();
+            for b in bodies {
+                if let (Some(p), Some(built)) = (place(b), self.current(b)) {
+                    have.entry((p, b.rev)).or_insert_with(|| built.clone());
+                }
+            }
+            for b in bodies.iter().filter(|b| stale(self, b)).collect::<Vec<_>>() {
+                if let Some(built) = place(b).and_then(|p| have.get(&(p, b.rev))) {
+                    self.bodies.insert(b.id, (b.rev, built.clone()));
+                }
+            }
+        }
         bodies
             .iter()
-            .filter(|b| self.bodies.get(&b.id).map(|(rev, _)| *rev) != Some(b.rev))
+            .filter(|b| stale(self, b))
             .map(|b| BuildJob {
                 id: b.id,
                 rev: b.rev,
                 geom: b.geom.clone(),
+                place: place(b),
             })
             .collect()
     }
@@ -3112,45 +3295,46 @@ pub fn run_jobs_told(
     one_done: impl Fn() + Sync,
 ) -> Vec<BuildResult> {
     use rayon::prelude::*;
-    let key_of = |j: &BuildJob| match &j.geom {
-        Geometry::Brep(p) => Some(Arc::as_ptr(p) as usize),
-        _ => None,
-    };
-    // one representative geometry per unseen shared part
-    let mut unique: HashMap<usize, Geometry> = HashMap::new();
+    let known: HashMap<Shared, Arc<Built>> = known
+        .into_iter()
+        .map(|(k, b)| (Shared::Part(k), b))
+        .collect();
+    // one representative geometry per unseen shared shape
+    let mut unique: HashMap<Shared, Geometry> = HashMap::new();
     for j in &jobs {
-        if let Some(k) = key_of(j) {
+        if let Some(k) = j.shared() {
             if !known.contains_key(&k) {
                 unique.entry(k).or_insert_with(|| j.geom.clone());
             }
         }
     }
-    total(unique.len() + jobs.iter().filter(|j| key_of(j).is_none()).count());
+    total(unique.len() + jobs.iter().filter(|j| j.shared().is_none()).count());
     let build_one = |g: &Geometry| {
         let b = Arc::new(build_safely(g));
         one_done();
         b
     };
-    let mut shared: HashMap<usize, Arc<Built>> = known;
-    let built: Vec<(usize, Arc<Built>)> = unique
+    let mut shared = known;
+    let built: Vec<(Shared, Arc<Built>)> = unique
         .into_par_iter()
         .map(|(k, g)| (k, build_one(&g)))
         .collect();
     shared.extend(built);
     jobs.into_par_iter()
-        .map(|j| match (&j.geom, key_of(&j)) {
-            (Geometry::Brep(p), Some(k)) => BuildResult {
+        .map(|j| {
+            let key = j.shared();
+            BuildResult {
                 id: j.id,
                 rev: j.rev,
-                built: shared[&k].clone(),
-                part: Some((k, p.clone())),
-            },
-            _ => BuildResult {
-                id: j.id,
-                rev: j.rev,
-                built: build_one(&j.geom),
-                part: None,
-            },
+                built: match key {
+                    Some(k) => shared[&k].clone(),
+                    None => build_one(&j.geom),
+                },
+                part: match (&j.geom, key) {
+                    (Geometry::Brep(p), Some(Shared::Part(k))) => Some((k, p.clone())),
+                    _ => None,
+                },
+            }
         })
         .collect()
 }
@@ -3639,7 +3823,17 @@ pub fn exploded(bodies: &[Body], cache: &BuiltCache, amount: f64, axes: [bool; 3
         hi = Vec3::new(hi.x.max(c.x), hi.y.max(c.y), hi.z.max(c.z));
     }
     let mid = (lo + hi) * 0.5;
+    // a component stays together: it goes by the middle of its bodies' middles
+    let mut of: HashMap<u64, (Vec3, f64)> = HashMap::new();
+    for (i, c) in &centres {
+        if let Some(u) = bodies[*i].unit() {
+            let sum = of.entry(u).or_insert((Vec3::ZERO, 0.0));
+            *sum = (sum.0 + *c, sum.1 + 1.0);
+        }
+    }
     for (i, c) in centres {
+        let all = bodies[i].unit().and_then(|u| of.get(&u));
+        let c = all.map_or(c, |(sum, n)| *sum * (1.0 / n));
         let d = c - mid;
         let d = [d.x, d.y, d.z];
         for k in 0..3 {
@@ -4370,7 +4564,8 @@ pub fn mate_group(bodies: &[Body], id: u64) -> Vec<usize> {
         let b = &bodies[group[k]];
         for (j, other) in bodies.iter().enumerate() {
             let joined = b.mates.iter().any(|m| m.to == other.id)
-                || other.mates.iter().any(|m| m.to == b.id);
+                || other.mates.iter().any(|m| m.to == b.id)
+                || (b.unit().is_some() && b.unit() == other.unit());
             if joined && !group.contains(&j) {
                 group.push(j);
             }
@@ -4379,6 +4574,14 @@ pub fn mate_group(bodies: &[Body], id: u64) -> Vec<usize> {
     }
     group.sort_unstable();
     group
+}
+
+/// Body `i` with those that move as one with it, by their indices: it is first.
+fn unit_of(bodies: &[Body], i: usize) -> Vec<usize> {
+    let unit = bodies[i].unit();
+    let others = bodies.iter().enumerate();
+    let others = others.filter(|(k, b)| *k != i && unit.is_some() && b.unit() == unit);
+    std::iter::once(i).chain(others.map(|(k, _)| k)).collect()
 }
 
 /// Body `id` was moved by hand from where it stood (`pos`, `rot` before): the bodies joined
@@ -4393,6 +4596,14 @@ pub fn move_group(bodies: &mut [Body], id: u64, pos: [f64; 3], rot: [f64; 3]) {
         rot,
         ..bodies[i].clone()
     };
+    take_along(bodies, &was, i, &mate_group(bodies, id));
+}
+
+/// Body `i` stood where `was` stands: the others of `group` make the move it made.
+fn take_along(bodies: &mut [Body], was: &Body, i: usize, group: &[usize]) {
+    if group == [i] {
+        return;
+    }
     // the motion: q about the origin, then t
     let (r0, r1) = (was.rot_matrix(), bodies[i].rot_matrix());
     let mut q = [[0.0; 3]; 3];
@@ -4409,7 +4620,7 @@ pub fn move_group(bodies: &mut [Body], id: u64, pos: [f64; 3], rot: [f64; 3]) {
         )
     };
     let t = bodies[i].offset() - turn(was.offset());
-    for j in mate_group(bodies, id) {
+    for &j in group {
         if j == i {
             continue;
         }
@@ -4589,6 +4800,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            member: None,
         }
     }
 

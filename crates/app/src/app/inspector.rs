@@ -675,7 +675,7 @@ impl NurbixApp {
             });
         }
         // a body held by mates moved by hand takes the bodies joined to it along
-        if (b.pos, b.rot) != stood && b.has_mates() {
+        if (b.pos, b.rot) != stood && (b.has_mates() || b.unit().is_some()) {
             self.group_moved = Some((b.id, stood.0, stood.1));
         }
 
@@ -943,6 +943,7 @@ impl NurbixApp {
             self.upload_pending = true;
         }
 
+        self.component_section(ui, id);
         self.mates_ui(ui, id);
         self.measurements_ui(ui, id);
     }

@@ -75,6 +75,7 @@ pub enum Icon {
     Unify,
     Knit,
     Loft,
+    Component,
     StandardPart,
     PanelLeft,
     PanelRight,
@@ -784,6 +785,27 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.64, 0.22), (0.90, 0.70)]);
             thin_line(&[(0.50, 0.30), (0.50, 0.90)]);
         }
+        Icon::Component => {
+            // a block held in the corners of a frame
+            fill(
+                &[(0.50, 0.24), (0.74, 0.37), (0.50, 0.50), (0.26, 0.37)],
+                soft,
+            );
+            closed(&[
+                (0.50, 0.24),
+                (0.74, 0.37),
+                (0.74, 0.63),
+                (0.50, 0.76),
+                (0.26, 0.63),
+                (0.26, 0.37),
+            ]);
+            line(&[(0.26, 0.37), (0.50, 0.50), (0.74, 0.37)]);
+            line(&[(0.50, 0.50), (0.50, 0.76)]);
+            for (x, y) in [(0.10, 0.10), (0.90, 0.10), (0.90, 0.90), (0.10, 0.90)] {
+                let (dx, dy) = (0.16 * (0.5f32 - x).signum(), 0.16 * (0.5f32 - y).signum());
+                thin_line(&[(x + dx, y), (x, y), (x, y + dy)]);
+            }
+        }
         Icon::PanelLeft | Icon::PanelRight => {
             closed(&[(0.12, 0.20), (0.88, 0.20), (0.88, 0.80), (0.12, 0.80)]);
             let (x0, x1) = if icon == Icon::PanelLeft {
@@ -1031,7 +1053,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 129] = [
+pub const ALL: [Icon; 130] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1101,6 +1123,7 @@ pub const ALL: [Icon; 129] = [
     Icon::Unify,
     Icon::Knit,
     Icon::Loft,
+    Icon::Component,
     Icon::StandardPart,
     Icon::PanelLeft,
     Icon::PanelRight,

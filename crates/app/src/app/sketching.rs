@@ -1,6 +1,7 @@
 //! Sketches and the model: what a sketch takes from it, what a finished one makes.
 
 use super::*;
+use crate::assembly::Model;
 use crate::derived::{Make, Source};
 
 impl NurbixApp {
@@ -468,6 +469,7 @@ impl NurbixApp {
                     body: Some(b.id),
                     on: on.placed(&at.inverse()),
                     at,
+                    to: nurbix_brep::Xform::IDENTITY,
                 }));
             }
         }
@@ -642,7 +644,7 @@ impl NurbixApp {
     }
 
     /// The rib is in body `id`: an undo step, taken back if no solid comes of it.
-    fn rib_made(&mut self, before: Vec<Body>, id: u64, thickness: f64, name: String) {
+    fn rib_made(&mut self, before: Model, id: u64, thickness: f64, name: String) {
         self.selected = Some(id);
         self.push_undo(before);
         self.apply_parameters();

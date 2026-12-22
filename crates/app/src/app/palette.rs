@@ -56,6 +56,8 @@ pub(super) enum Cmd {
     StandardPart,
     Knit,
     Loft,
+    Component,
+    EditInPlace,
     Mirror,
     MirrorX,
     MirrorY,
@@ -380,6 +382,16 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Bom,
         "Assembly > Bill of materials",
         "malzeme listesi bom",
+    ),
+    (
+        Cmd::Component,
+        "Assembly > Make a component",
+        "bileşen parça alt montaj grup kopya örnek",
+    ),
+    (
+        Cmd::EditInPlace,
+        "Assembly > Edit in place",
+        "yerinde düzenle bileşen aç montaj içinde",
     ),
     (
         Cmd::Interference,
@@ -715,7 +727,11 @@ impl NurbixApp {
             | Cmd::SurfThicken
             | Cmd::SurfTrim
             | Cmd::SurfIntersect
+            | Cmd::Component
             | Cmd::SmoothMesh => self.selected.is_some(),
+            Cmd::EditInPlace => {
+                self.bodies.assembly.open.is_some() || !self.picked_units().0.is_empty()
+            }
             Cmd::Fillet | Cmd::Chamfer | Cmd::Thread | Cmd::SurfExtend => {
                 self.selected_edge.is_some()
             }
@@ -898,6 +914,8 @@ impl NurbixApp {
             Cmd::MeshToSolid => self.mesh_to_solid(),
             Cmd::Knit => self.open_knit(),
             Cmd::Loft => self.open_loft(),
+            Cmd::Component => self.make_component(),
+            Cmd::EditInPlace => self.toggle_open_component(),
             Cmd::Roughing => {
                 self.cam.open = true;
                 if self.cam.op == super::cam::CamOp::Finish {

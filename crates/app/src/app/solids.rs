@@ -4,7 +4,11 @@ use super::*;
 
 impl NurbixApp {
     pub(super) fn duplicate_selected(&mut self) {
-        let ids = self.picked_bodies();
+        let (units, ids) = self.picked_units();
+        if !units.is_empty() {
+            self.duplicate_components(&units);
+            return;
+        }
         let sources: Vec<Body> = self
             .bodies
             .iter()
@@ -47,10 +51,15 @@ impl NurbixApp {
         if ids.is_empty() {
             return;
         }
-        let before = self.bodies.clone();
+        self.settle_components();
+        let (before, params) = (self.bodies.clone(), self.param_state());
+        // a component picked whole goes whole; bodies picked in one go alone
+        let (mut units, _) = self.picked_units();
+        units.retain(|u| self.bodies_in(*u).iter().all(|id| ids.contains(id)));
+        self.remove_components(&units);
         self.bodies.retain(|b| !ids.contains(&b.id));
         self.pick_bodies(&[]);
-        self.push_undo(before);
+        self.push_undo_with(before, params);
     }
 
     pub(super) fn boolean_dialog_ui(&mut self, ctx: &egui::Context) {
@@ -802,6 +811,33 @@ impl NurbixApp {
         } else {
             d.angle / (n - 1) as f64
         };
+        if let Some(unit) = src.unit() {
+            // of a component: more of it
+            let params = self.param_state();
+            let at = self.bodies.assembly.comp(unit).map(|c| c.at);
+            let offset = nurbix_nurbs::Vec3::new(d.offset[0], d.offset[1], d.offset[2]);
+            for i in 1..n {
+                let by = if d.circular {
+                    let [x, y, z] = d.axis;
+                    let axis = nurbix_nurbs::Vec3::new(x, y, z);
+                    let axis = axis * (1.0 / axis.length().max(1e-12));
+                    let turn = (step * i as f64).to_radians();
+                    nurbix_brep::Xform::rotation_about(axis, turn)
+                } else {
+                    nurbix_brep::Xform::translation(offset * i as f64)
+                };
+                if at
+                    .and_then(|at| self.insert_like(unit, at.then(&by)))
+                    .is_none()
+                {
+                    break;
+                }
+            }
+            self.push_undo_with(before, params);
+            self.upload_pending = true;
+            self.status = tf!("Pattern: {} instances", n);
+            return;
+        }
         for i in 1..n {
             let mut copy = if d.circular {
                 src.rotated_about(d.axis, step * i as f64)

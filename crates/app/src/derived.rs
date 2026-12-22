@@ -78,8 +78,27 @@ impl Source {
 
     /// Whether `b` is no longer as this source holds it.
     fn stale(&self, b: &Body) -> bool {
-        self.seen != Some(b.rev) || self.of.xf != b.world_xform().then(&self.to)
+        self.seen != Some(b.rev) || !near(&self.of.xf, &b.world_xform().then(&self.to))
     }
+}
+
+/// Whether two placements are one as far as numbers go: a component's bodies are placed anew
+/// from its own place, which rounds.
+pub fn near(a: &Xform, b: &Xform) -> bool {
+    let turn = (0..3).all(|i| (0..3).all(|j| (a.r[i][j] - b.r[i][j]).abs() <= 1e-10));
+    let room = 1e-10 * (1.0 + a.t.length().max(b.t.length()));
+    turn && (a.s - b.s).abs() <= 1e-10 * a.s.abs() && (a.t - b.t).length() <= room
+}
+
+/// What becomes of a body a history follows when the history is taken elsewhere.
+pub enum Taken {
+    /// Followed as it is.
+    Stays,
+    /// Followed no more: what it last was stays.
+    Gone,
+    /// Followed under this number, by way of this placement: it goes before the way from the
+    /// world into the feature's coordinates.
+    As(u64, Xform),
 }
 
 /// The surfaces made through curves.
@@ -766,6 +785,38 @@ pub fn renumbered(g: &Geometry, new: &HashMap<u64, u64>) -> Option<Geometry> {
     bases.or(own)
 }
 
+/// `g` taken elsewhere, `f` telling what becomes of each body it follows; `None` when nothing
+/// changes.
+pub fn taken(g: &Geometry, f: &dyn Fn(u64) -> Taken) -> Option<Geometry> {
+    let own = changed(g, &|s| match f(s.body?) {
+        Taken::Stays => None,
+        Taken::Gone => Some(Source {
+            body: None,
+            ..s.clone()
+        }),
+        Taken::As(id, by) => Some(Source {
+            body: Some(id),
+            to: by.then(&s.to),
+            ..s.clone()
+        }),
+    });
+    let bases = rebased(own.as_ref().unwrap_or(g), &|b| {
+        let Base::Face(face) = b else {
+            return None;
+        };
+        match f(face.body?) {
+            Taken::Stays => None,
+            Taken::Gone => Some(None),
+            Taken::As(id, by) => Some(Some(Base::Face(crate::place::Face {
+                body: Some(id),
+                to: by.then(&face.to),
+                ..*face
+            }))),
+        }
+    });
+    bases.or(own)
+}
+
 /// What followed body `old` follows body `new`, which `old` went into as its main line (a
 /// hole cut, a boss added): all but `new` itself and what it is made from.
 pub fn hand_over(bodies: &mut [Body], old: u64, new: u64) {
@@ -823,6 +874,7 @@ mod tests {
             rev: id,
             tail: Default::default(),
             used: false,
+            member: None,
         }
     }
 

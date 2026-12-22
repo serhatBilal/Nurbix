@@ -31,7 +31,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   through three and more, or square to the first and the last. It follows its sections.
 - The sketch operation **Flat face** leaves a sketch as it is drawn, for a loft to go through.
 
+- **Components (Assembly ▸ Make a component)**: a part or a sub-assembly that is in the model any
+  number of times. Duplicate and Pattern put in more of it; a change to one changes all, and it
+  moves, is picked and is mated as one. Components nest, with their own mates.
+- **Edit in place**: a component opened where it is, the rest drawn back; what is moved, added or
+  deleted in it is so in every other one. **Make independent** parts one from the others,
+  **Take apart** gives its bodies back.
+- The bill of materials lists the components with what each holds, or all parts counted.
+
 ### Changed
+- Numbers in project files are read back to the last bit, so saving again changes nothing.
 - Cuts through lofted and other ruled free-form faces are up to ten times faster.
 - Thicken, Extend, Trim and Match surface are steps of the body's history like rounds are: their
   values can be changed later, bound to parameters, moved and removed. (They made a new body

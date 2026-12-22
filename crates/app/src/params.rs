@@ -537,6 +537,7 @@ mod tests {
             rev: 0,
             tail: Default::default(),
             used: false,
+            member: None,
         }
     }
 
