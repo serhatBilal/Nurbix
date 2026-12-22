@@ -6,6 +6,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+
+### Changed
+
+## 0.1.0-beta.3 (2026-12-22)
+
+A big one: a new interface, long work in the background with a way to cancel it, and a kernel
+gone over with thousands of random solids. If you have 0.1.0-beta.1, please download this by
+hand: beta.1 cannot tell you of newer betas.
+
+### Added
 - Inches: lengths can be shown and typed in inches (Settings ▸ Units); files stay in
   millimetres. A length field also takes units and sums: `12mm`, `1/2in`, `3*4 + 0.5in`.
 - Mouse: the view turned and moved as in SolidWorks, Fusion, Onshape, Blender or Rhino
@@ -27,7 +37,6 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   it is, and Cancel stops it; cancelling the building of a change takes the change back.
 - Several bodies can be selected (Ctrl+click in the model tree) to hide, isolate, move,
   duplicate or delete them together; the tree has a filter by name.
-
 - Chamfers of rims that another hole or pocket cuts short, of a cone's or a sphere's rim and
   of curved edges; the rim of a hole or a boss is chamfered exactly and at once.
 
