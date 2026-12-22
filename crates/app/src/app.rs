@@ -46,6 +46,7 @@ mod pointing;
 mod project;
 mod properties;
 mod quality;
+pub(crate) use deviation::measured as deviation_measured;
 pub(crate) use quality::between;
 mod references;
 mod relief;

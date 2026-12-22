@@ -156,25 +156,22 @@ impl Reference {
         self.nearest(p).0
     }
 
-    /// The signed distance from `p` to the surface (positive outside) and the surface's
-    /// outward normal (unit) at the nearest point.
-    pub fn nearest(&self, p: Vec3) -> (f64, Vec3) {
+    /// Every triangle met over rings of cells out from the one of `p`, until the nearest found
+    /// is nearer by `slack` than the next ring can be: `see` is told the distance, the
+    /// triangle, its point nearest to `p` and which feature of it that is.
+    fn search(&self, p: Vec3, slack: f64, mut see: impl FnMut(f64, u32, Vec3, u8)) {
         nurbix_nurbs::work::checkpoint();
         let c = [
             ((p.x - self.lo.x) / self.cell).floor() as i64,
             ((p.y - self.lo.y) / self.cell).floor() as i64,
             ((p.z - self.lo.z) / self.cell).floor() as i64,
         ];
-        let mut best: Option<(f64, Vec3, Vec3)> = None;
-        // rings of cells out from the point's, until the nearest found is nearer than the
-        // next ring can be
+        let mut least = f64::MAX;
         let reach = self.dims.iter().copied().max().unwrap_or(1)
             + c.iter().map(|v| v.abs()).max().unwrap_or(0);
         for ring in 0..=reach {
-            if let Some((d, _, _)) = best {
-                if d < (ring as f64 - 1.0).max(0.0) * self.cell {
-                    break;
-                }
+            if least < f64::MAX && least + slack < (ring as f64 - 1.0).max(0.0) * self.cell {
+                break;
             }
             for x in c[0] - ring..=c[0] + ring {
                 for y in c[1] - ring..=c[1] + ring {
@@ -193,30 +190,56 @@ impl Reference {
                             let [a, b, cc] = tri.map(|i| self.m.vertices[i as usize]);
                             let (q, feature) = closest_on_triangle(p, a, b, cc);
                             let d = (p - q).length();
-                            if best.is_none_or(|(bd, _, _)| d < bd) {
-                                let n = match feature {
-                                    0 => self.tri_n[t as usize],
-                                    1..=3 => {
-                                        let k = (feature - 1) as usize;
-                                        let (i, j) = (tri[k], tri[(k + 1) % 3]);
-                                        self.edge_n[&(i.min(j), i.max(j))]
-                                    }
-                                    _ => self.vert_n[tri[(feature - 4) as usize] as usize],
-                                };
-                                best = Some((d, q, n));
-                            }
+                            least = least.min(d);
+                            see(d, t, q, feature);
                         }
                     }
                 }
             }
         }
-        match best {
-            Some((d, q, n)) => {
-                let n = n * (1.0 / n.length().max(1e-300));
-                (if (p - q).dot(n) < 0.0 { -d } else { d }, n)
+    }
+
+    /// The signed distance from `p` to the surface (positive outside) and the surface's
+    /// outward normal (unit) at the nearest point.
+    pub fn nearest(&self, p: Vec3) -> (f64, Vec3) {
+        let mut best: Option<(f64, u32, Vec3, u8)> = None;
+        self.search(p, 0.0, |d, t, q, feature| {
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, t, q, feature));
             }
-            None => (f64::NAN, Vec3::ZERO),
-        }
+        });
+        let Some((d, t, q, feature)) = best else {
+            return (f64::NAN, Vec3::ZERO);
+        };
+        let tri = self.m.triangles[t as usize];
+        let n = match feature {
+            0 => self.tri_n[t as usize],
+            1..=3 => {
+                let k = (feature - 1) as usize;
+                let (i, j) = (tri[k], tri[(k + 1) % 3]);
+                self.edge_n[&(i.min(j), i.max(j))]
+            }
+            _ => self.vert_n[tri[(feature - 4) as usize] as usize],
+        };
+        let n = n * (1.0 / n.length().max(1e-300));
+        (if (p - q).dot(n) < 0.0 { -d } else { d }, n)
+    }
+
+    /// The triangles no farther from `p` than the nearest one and `slack`, each with its point
+    /// nearest to `p`, the nearest first.
+    pub fn near(&self, p: Vec3, slack: f64) -> Vec<(u32, Vec3)> {
+        let mut seen: Vec<(f64, u32, Vec3)> = Vec::new();
+        let mut least = f64::MAX;
+        self.search(p, slack, |d, t, q, _| {
+            least = least.min(d);
+            if d <= least + slack {
+                seen.push((d, t, q));
+            }
+        });
+        seen.retain(|s| s.0 <= least + slack);
+        seen.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        seen.dedup_by_key(|s| s.1);
+        seen.into_iter().map(|(_, t, q)| (t, q)).collect()
     }
 }
 

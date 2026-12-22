@@ -5,7 +5,7 @@ use crate::math::{binomial, Vec3, Vec4};
 use crate::Error;
 
 /// Rational B-spline curve stored in homogeneous coordinates.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NurbsCurve {
     degree: usize,
     knots: Vec<f64>,

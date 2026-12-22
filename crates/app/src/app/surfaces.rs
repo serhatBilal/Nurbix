@@ -44,6 +44,8 @@ pub struct ContinuityDialog {
     pub tension_first: f64,
     pub tension_second: f64,
     pub keep_far: bool,
+    /// All round the smooth closed borders the edges belong to, where they do.
+    pub ring: bool,
 }
 
 impl ContinuityDialog {
@@ -55,6 +57,7 @@ impl ContinuityDialog {
             tension_first: 1.0,
             tension_second: 1.0,
             keep_far: true,
+            ring: true,
         }
     }
 }
@@ -551,7 +554,13 @@ impl NurbixApp {
         };
         let edges = [(ka, a), (kb, b)];
         let ends = [(d.first, d.tension_first), (d.second, d.tension_second)];
-        let fit = match blended(&from, &edges, &ends) {
+        let whole = |k: usize, e: &EdgeRef| {
+            let part = from[k].part().ok()?;
+            let edge = part.edges().get(e.resolve(&part)?)?.clone();
+            nurbix_brep::continuity::Rail::ring(&part, &edge)
+        };
+        let ring = d.ring && whole(ka, &a).is_some() && whole(kb, &b).is_some();
+        let fit = match blended(&from, &edges, &ends, ring) {
             Ok((_, fit)) => fit,
             Err(e) => {
                 self.status = tf!("Blend failed: {}", e);
@@ -560,7 +569,7 @@ impl NurbixApp {
         };
         self.add_linked(
             from,
-            Make::Blend { edges, ends },
+            Make::Blend { edges, ends, ring },
             |e| tf!("Blend failed: {}", e),
             move |app, id, _| {
                 app.rename(id, tf!("Blend {}", id));
@@ -658,6 +667,8 @@ impl NurbixApp {
                                 .range(0.05..=5.0),
                         );
                     });
+                    ui.checkbox(&mut d.ring, tr("All round the closed borders"))
+                        .on_hover_text(tr("where both edges are part of a border that runs smoothly round, the blend goes all the way round it"));
                 }
                 ui.horizontal_wrapped(|ui| {
                     apply = ui.button(tr("Apply")).clicked();

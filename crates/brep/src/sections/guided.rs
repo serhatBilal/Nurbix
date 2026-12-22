@@ -823,7 +823,7 @@ pub(super) fn loft_guided(
                 let end = |k: usize, i: usize| {
                     let next = if k == 0 { i + 1 } else { i - 1 };
                     let turn = placed[i].n.dot(placed[next].n).clamp(-1.0, 1.0).acos();
-                    how.square[k].map(|w| placed[i].n * (w / (turn / 4.0).cos().powi(2)))
+                    how.square[k].map(|w| Way::All(placed[i].n * (w / (turn / 4.0).cos().powi(2))))
                 };
                 skin_through(&curves, &params, 3, end(0, 0), end(1, n - 1)).map_err(bad)?
             };

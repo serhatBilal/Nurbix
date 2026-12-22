@@ -941,7 +941,9 @@ impl Session {
 
     pub(crate) fn summary_at(&self, i: usize, name: &str) -> String {
         let b = &self.bodies[i];
-        let faces = b.geom.part().map_or(0, |p| p.faces.len());
+        // (what is built already is not made again)
+        let built = self.cache.get(b.id).and_then(|c| c.part.clone());
+        let faces = built.or_else(|| b.geom.part()).map_or(0, |p| p.faces.len());
         let hidden = if b.visible { "" } else { " (hidden)" };
         let name = format!("{name}{hidden}");
         match self.cache.get(b.id) {

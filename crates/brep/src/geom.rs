@@ -757,6 +757,26 @@ impl Surface {
         }
     }
 
+    /// [`Surface::inverse`] for a point next to the one `hint` was found for, both within
+    /// `reach` of the surface: what a search from there comes to is taken where it is that near
+    /// (an edge a hair beside a B-spline surface has it searched all over at every point
+    /// otherwise).
+    pub fn inverse_beside(&self, p: Vec3, hint: Option<(f64, f64)>, reach: f64) -> (f64, f64) {
+        if let (Surface::Nurbs(n), Some(h)) = (self, hint) {
+            let (mut u, mut v) = nurbs_surface_newton(n, p, h, 0.0);
+            if (n.point_at(u, v) - p).length() <= reach {
+                if let Some(per) = self.period_u() {
+                    u = unwrap_near(u, h.0, per);
+                }
+                if let Some(per) = self.period_v() {
+                    v = unwrap_near(v, h.1, per);
+                }
+                return (u, v);
+            }
+        }
+        self.inverse(p, hint)
+    }
+
     /// Parameters of the point on the surface closest to `p`.
     /// `hint` is the previous (u, v) along a boundary; periodic parameters are
     /// unwrapped to be continuous with it, and `u` at a pole keeps the hint's `u`.

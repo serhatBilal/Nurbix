@@ -8,16 +8,18 @@
 //! leave the first section and arrive at the last square to it.
 
 mod along;
+mod beside;
 mod guided;
 
 pub use along::{sweep_along, Along, AlongError, Hold, Shape};
+pub use beside::Wall;
 pub use guided::Guide;
 
 use crate::geom::{Curve, Frame, Surface};
 use crate::loft::{co, oriented, seg_edge};
 use crate::profile::{Profile, ProfileError};
 use crate::topo::{Edge, Face, Loop, Part};
-use nurbix_nurbs::construct::skin_through;
+use nurbix_nurbs::construct::{skin_through, Way};
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -27,6 +29,8 @@ use std::sync::Arc;
 pub struct Section {
     pub plane: Frame,
     pub loops: Vec<Vec<Edge>>,
+    /// The faces beside it, where it is a face of a body.
+    pub walls: Vec<Wall>,
 }
 
 /// How a loft goes through its sections.
@@ -37,6 +41,9 @@ pub struct LoftHow {
     /// Square to the first and to the last section there, with this weight (1: as strong as
     /// it is far to the next section, a bend then as round as a circle); not with `ruled`.
     pub square: [Option<f64>; 2],
+    /// There the sides run on from the faces beside the section, tangent to them, instead of
+    /// square to it (as strongly as `square` says, 1 where it says nothing).
+    pub beside: [bool; 2],
     /// From the last section on to the first again: a ring without ends.
     pub ring: bool,
 }
@@ -97,6 +104,7 @@ impl Section {
                 .iter()
                 .map(|l| l.segs.iter().map(edge).collect())
                 .collect(),
+            walls: Vec::new(),
         })
     }
 
@@ -124,6 +132,7 @@ impl Section {
                     real.map(edge).collect()
                 })
                 .collect(),
+            walls: Wall::beside(part, fi),
         })
     }
 }
@@ -780,6 +789,11 @@ pub fn loft_sections(
     if sections.len() < 2 {
         return Err(SectionsError::TooFew);
     }
+    if how.beside != [false; 2] && !guides.is_empty() {
+        return Err(SectionsError::Side(
+            "with guides the sides cannot run on from the faces beside".into(),
+        ));
+    }
     if how.ring || !guides.is_empty() {
         return guided::loft_guided(sections, how, guides);
     }
@@ -792,7 +806,12 @@ pub fn loft_sections(
         run.push(run[run.len() - 1] + (w[1] - w[0]).length());
     }
     let long = run[last];
-    let square = if how.ruled { [None; 2] } else { how.square };
+    // how strongly each end is felt, and where the sides run on from the faces beside it
+    let beside = if how.ruled { [false; 2] } else { how.beside };
+    let square = [0, 1].map(|k| match beside[k] {
+        true => Some(how.square[k].unwrap_or(1.0)),
+        false => how.square[k].filter(|_| !how.ruled),
+    });
     // the stretches made of one side each, by their sections
     let straight = how.ruled || (last == 1 && square == [None; 2]);
     let stretches: Vec<(usize, usize)> = if straight {
@@ -849,6 +868,12 @@ pub fn loft_sections(
                     .collect()
             })
             .collect();
+        let mut on = [Vec::new(), Vec::new()];
+        for (k, i) in [(0, 0), (1, last)] {
+            if beside[k] {
+                on[k] = beside::RunOn::all(&pieces[i], &sections[i].walls, placed[i].n, long)?;
+            }
+        }
         for &(s0, s1) in &stretches {
             let params: Vec<f64> = (s0..=s1)
                 .map(|i| (run[i] - run[s0]) / (run[s1] - run[s0]))
@@ -857,7 +882,7 @@ pub fn loft_sections(
             let end = |k: usize, i: usize| {
                 let next = if k == 0 { i + 1 } else { i - 1 };
                 let turn = placed[i].n.dot(placed[next].n).clamp(-1.0, 1.0).acos();
-                square[k].map(|w| placed[i].n * (w / (turn / 4.0).cos().powi(2)))
+                square[k].map(|w| w / (turn / 4.0).cos().powi(2))
             };
             let side = |k: usize| -> Result<NurbsSurface, SectionsError> {
                 let curves: Vec<NurbsCurve> = (s0..=s1)
@@ -865,7 +890,20 @@ pub fn loft_sections(
                     .collect::<Option<_>>()
                     .ok_or_else(|| failed("an edge has no curve form"))?;
                 let q = if straight { 1 } else { 3 };
-                skin_through(&curves, &params, q, end(0, s0), end(1, s1))
+                let each = [(0, s0), (1, s1)].map(|(e, i)| {
+                    let (strong, on) = (end(e, i).unwrap_or(1.0), on[e].get(k));
+                    move |u: f64, p: Vec3| {
+                        on.map_or(Vec3::ZERO, |w: &beside::RunOn| w.at(u, p) * strong)
+                    }
+                });
+                let way = |e: usize, i: usize| {
+                    let strong = end(e, i)?;
+                    Some(match beside[e] {
+                        true => Way::Each(&each[e]),
+                        false => Way::All(placed[i].n * strong),
+                    })
+                };
+                skin_through(&curves, &params, q, way(0, s0), way(1, s1))
                     .map_err(|e| SectionsError::Side(e.to_string()))
             };
             let made: Vec<NurbsSurface> = (0..m).map(side).collect::<Result<_, _>>()?;
@@ -1030,7 +1068,7 @@ pub(super) mod tests {
         LoftHow {
             ruled: false,
             square: [a, b],
-            ring: false,
+            ..LoftHow::default()
         }
     }
 
@@ -1156,6 +1194,66 @@ pub(super) mod tests {
         let v = volume(&p);
         let bend = std::f64::consts::PI * 25.0 * 30.0 * TAU / 4.0;
         assert!((v - bend).abs() < 2e-3 * bend, "{v} beside {bend}");
+    }
+
+    /// The most the sides of `loft` turn from the faces of `body` along its face `fi`.
+    fn turn(body: &Part, fi: usize, loft: &Part) -> f64 {
+        let mut worst = 0.0f64;
+        for w in Wall::beside(body, fi) {
+            let (a, b) = w.edge.range();
+            for i in 1..40 {
+                let p = w.edge.curve.point(a + (b - a) * i as f64 / 40.0);
+                let n = |s: &Surface| {
+                    let (u, v) = s.inverse(p, None);
+                    (unit(s.normal(u, v)), (s.point(u, v) - p).length())
+                };
+                let sides = loft.faces[2..].iter().map(|f| n(&f.surface));
+                let near = sides.min_by(|x, y| x.1.total_cmp(&y.1)).unwrap();
+                assert!(near.1 < 1e-6, "{}", near.1);
+                worst = worst.max(near.0.cross(n(&w.surface).0).length());
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn it_runs_on_from_the_faces_beside_its_sections() {
+        let run = |a: Section, b: Section| loft_sections(&[a, b], &LoftHow::default(), &[]);
+        let how = LoftHow {
+            beside: [true, false],
+            ..LoftHow::default()
+        };
+        let rounded = |w: f64, r: f64, z: f64| on(slab(w, w, r), vec![], up(z));
+        // off the top of a tapered block, of a cone, and of a tapered block with round corners
+        for body in [
+            run(
+                on(rect(30.0, 30.0), vec![], up(0.0)),
+                on(rect(20.0, 20.0), vec![], up(20.0)),
+            ),
+            run(
+                on(circle([0.0; 2], 15.0, 0.0), vec![], up(0.0)),
+                on(circle([0.0; 2], 10.0, 0.0), vec![], up(20.0)),
+            ),
+            run(rounded(30.0, 6.0, 0.0), rounded(20.0, 4.0, 20.0)),
+        ] {
+            let body = body.unwrap();
+            let s = [
+                Section::of_face(&body, 1).unwrap(),
+                on(circle([4.0, 0.0], 6.0, 0.3), vec![], up(45.0)),
+            ];
+            let free = loft_sections(&s, &LoftHow::default(), &[]).unwrap();
+            assert!(turn(&body, 1, &free) > 0.05);
+            let p = loft_sections(&s, &how, &[]).unwrap();
+            assert!(volume(&p) > 2000.0);
+            let off = turn(&body, 1, &p);
+            assert!(off < 2e-5, "{off}");
+        }
+        // nothing beside a drawn section, and a face that lies along the section
+        let flat = [
+            on(rect(9.0, 9.0), vec![], up(0.0)),
+            on(rect(5.0, 5.0), vec![], up(9.0)),
+        ];
+        assert!(loft_sections(&flat, &how, &[]).is_err());
     }
 
     #[test]
@@ -1299,6 +1397,7 @@ pub(super) mod tests {
                     })
                     .collect();
                 let how = LoftHow {
+                    beside: [false; 2],
                     ruled: next() < 0.3,
                     square: [0, 1].map(|_| (next() < 0.5).then_some(1.0)),
                     ring: false,

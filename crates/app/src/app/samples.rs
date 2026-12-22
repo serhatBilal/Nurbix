@@ -42,6 +42,11 @@ pub const SAMPLES: &[(&str, &str, &str)] = &[
         "parts placed by mates",
         include_str!("../../../../assets/samples/assembly.nbx"),
     ),
+    (
+        "Computer mouse",
+        "free-form surfaces, trimmed, blended with continuous curvature and knit into a solid",
+        include_str!("../../../../assets/samples/mouse.nbx"),
+    ),
 ];
 
 impl NurbixApp {
@@ -81,6 +86,41 @@ mod tests {
                 assert!(!built.is_empty() || !b.visible, "{name}: {} empty", b.name);
             }
         }
+    }
+
+    /// Free-form work from its curves to a solid: closed, its faces running on into each other
+    /// with one curvature, through the points it was drawn by.
+    #[test]
+    fn the_mouse_is_a_solid_of_continuous_curvature_through_its_points() {
+        let text = SAMPLES.last().unwrap().2;
+        let (bodies, _) = crate::doc::load_project(text, 1).unwrap();
+        let mouse = bodies.iter().find(|b| b.name == "Mouse").unwrap();
+        let part = mouse.geom.part().unwrap();
+        assert!(!part.is_sheet());
+        let joins = nurbix_brep::continuity::joins(&part, 30.0);
+        assert!(joins.len() >= 8, "{}", joins.len());
+        for (e, j) in &joins {
+            let two = nurbix_brep::continuity::Continuity::G2;
+            assert!(j.report.within(two, 1e-6), "edge {e}: {:?}", j.report);
+        }
+        // the points of its back that lie on the cap, and of its outline
+        let mut points = Vec::new();
+        for (name, up) in [("Top 3", 0.0), ("Top 4", 0.0), ("Outline", 1.5)] {
+            let curve = bodies.iter().find(|b| b.name == name).unwrap();
+            let e = curve.geom.part().unwrap().wires[0].clone();
+            let (a, b) = e.range();
+            for k in 0..=40 {
+                let mut p = e.curve.point(a + (b - a) * k as f64 / 40.0);
+                p.z += up;
+                if up > 0.0 || p.x.abs() < 15.0 {
+                    points.push(p);
+                }
+            }
+        }
+        assert!(points.len() > 60);
+        let (off, _) = nurbix_brep::deviation::distances(&part, &points);
+        let most = off.iter().fold(0.0f64, |m, d| m.max(d.abs()));
+        assert!(most < 1e-3, "{most}");
     }
 
     #[test]

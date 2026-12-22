@@ -41,6 +41,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   at a guide curve. Its size, its turn and the dimensions of its sketch follow **laws** along the
   way: constant, linear, a smooth step, through points, or a formula. It follows its section and
   its path.
+- An end of a loft can run **on from the faces beside it**, tangent to them all along its outline. A
+  loft with guides says how far it is off them.
+- A **blend goes all round** two closed borders in one piece, however many edges they are made of and
+  wherever they begin: a cap and a wall become a solid with continuous curvature.
+- The sample **Computer mouse**: free-form curves to a closed solid whose faces meet with continuous
+  curvature.
 - Blends and matched surfaces go up to **G3**: the rate at which the curvature changes across the
   edge agrees as well.
 - **Curvature comb** on picked curves, on the lines of a face and on curves in space.
@@ -82,7 +88,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   picked curves and stay as they were.
 - STEP files say what is in them: an open surface goes out as a surface, not as a solid.
 - Numbers in project files are read back to the last bit, so saving again changes nothing.
-- Cuts through lofted and other ruled free-form faces are up to ten times faster.
+- Cuts through lofted and other ruled free-form faces are up to ten times faster, and cuts between
+  free-form surfaces three times.
+- A surface made from others is worked out once for everything that follows it, not again for each.
 - Thicken, Extend, Trim and Match surface are steps of the body's history like rounds are: their
   values can be changed later, bound to parameters, moved and removed. (They made a new body
   before and hid the old one.) The body that trims, or that is matched to, is followed.
@@ -90,6 +98,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- Deviation is measured to a body's faces themselves. In the MCP and Python tools it was measured to
+  the triangles that show the body, which stand off a rounded face by up to 0.1 mm on a part of
+  100 mm.
+- A surface or a solid with a border that is one closed spline could not be cut across that border.
 - STEP: names that a file breaks between two lines no longer keep the line break.
 - MCP: a project's bodies that were moved or turned are where the project has them, sizes of turned
   bodies are exact, and bodies hidden in a project stay hidden.

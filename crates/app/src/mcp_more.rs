@@ -333,7 +333,7 @@ impl Session {
     /// `deviation`: distances of scanned points from a body.
     pub(crate) fn deviation(&mut self, args: &Value) -> Result<Value, String> {
         let name = string(args, "body")?.to_string();
-        let reference = self.world_mesh(&name)?;
+        self.world_mesh(&name)?;
         let path = Path::new(string(args, "points")?);
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let ext = path
@@ -350,7 +350,9 @@ impl Session {
             .and_then(Value::as_f64)
             .filter(|t| *t > 0.0)
             .unwrap_or(0.1);
-        let d = nurbix_mesh::deviation::distances(&reference, &cloud.points);
+        let b = &self.bodies[self.index(&name)?];
+        let built = self.cache.get(b.id).ok_or("the body is not built")?;
+        let (d, _) = crate::app::deviation_measured(built, &b.world_xform(), &cloud.points);
         let s = nurbix_mesh::deviation::summary(&d, tol);
         Ok(text(
             json!({"points": s.count, "min": round(s.min), "max": round(s.max), "mean": round(s.mean),

@@ -18,6 +18,9 @@ use nurbix_nurbs::ops::{elevate, map_u, refine_u, refine_v, reversed_v, transpos
 use nurbix_nurbs::{NurbsSurface, Vec3, Vec4};
 use std::sync::Arc;
 
+mod rail;
+pub use rail::Rail;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Continuity {
     G0,
@@ -208,7 +211,7 @@ impl FaceEdge {
             self.edge.curve.point(t)
         };
         let tangent = unit(self.edge.curve.tangent(t) * if tb >= ta { 1.0 } else { -1.0 });
-        let uv = self.surface.inverse(p, *hint);
+        let uv = self.surface.inverse_beside(p, *hint, 1e-4 * self.length);
         *hint = Some(uv);
         let normal = unit(self.surface.normal(uv.0, uv.1) * self.sense);
         let along = if self.forward {
@@ -362,7 +365,7 @@ impl ContinuityReport {
 }
 
 /// Continuity of a patch at the point of its boundary `(u, v)` (where `S_v` crosses into the
-/// patch) against the face sample `e`.
+/// patch) against the face sample `e`, as far as the continuity of the order `k` is about it.
 fn measure(
     s: &NurbsSurface,
     u: f64,
@@ -370,21 +373,28 @@ fn measure(
     e: &EdgeSample,
     face: &FaceEdge,
     scale: f64,
+    k: usize,
 ) -> ContinuityReport {
+    if k == 0 {
+        return ContinuityReport {
+            gap: (s.point_at(u, v) - e.p).length(),
+            ..Default::default()
+        };
+    }
     let d = s.derivs_at(u, v, 3);
     let (p, su, sv, svv, svvv) = (d[0][0], d[1][0], d[0][1], d[0][2], d[0][3]);
     let gap = (p - e.p).length();
     let ns = unit(su.cross(sv));
     let angle = ns.dot(e.normal).abs().min(1.0).acos().to_degrees();
     let l2 = sv.dot(sv);
-    let (ks, kt) = if l2 > 1e-300 {
+    let (ks, kt) = if l2 > 1e-300 && k >= 2 {
         (e.normal.dot(svv) / l2, face.curvature(e, sv))
     } else {
         (0.0, 0.0)
     };
     // the side's own cross curve against one on the face with the same two derivatives
     let l3 = l2 * l2.sqrt();
-    let (rs, rt) = if l2 > 1e-300 {
+    let (rs, rt) = if l2 > 1e-300 && k >= 3 {
         let bent = 3.0 * face.surface.bend(e.uv, sv, svv) * face.sense;
         let along = face.third(e, sv, Vec3::ZERO);
         ((e.normal.dot(svvv) - bent) / l3, along / l3)
@@ -397,6 +407,7 @@ fn measure(
         curvature: apart(ks, kt, 1.0 / scale),
         rate: apart(rs, rt, 1.0 / (scale * scale)),
     }
+    .up_to(k)
 }
 
 /// How far `a` and `b` differ, relative to the larger of them or to `least`.
@@ -791,11 +802,13 @@ pub fn match_side(
             };
             let d2 = {
                 let tangential = svv - e.normal * svv.dot(e.normal);
-                tangential + e.normal * (target.curvature(e, d1) * d1.dot(d1))
+                let bend = if k >= 2 { target.curvature(e, d1) } else { 0.0 };
+                tangential + e.normal * (bend * d1.dot(d1))
             };
             let d3 = {
                 let tangential = svvv - e.normal * svvv.dot(e.normal);
-                tangential + e.normal * target.third(e, d1, d2)
+                let rate = if k >= 3 { target.third(e, d1, d2) } else { 0.0 };
+                tangential + e.normal * rate
             };
             us.push(u);
             targets.push([e.p, d1, d2, d3]);
@@ -805,7 +818,7 @@ pub fn match_side(
         let mut report = ContinuityReport::default();
         let mut bad_spans = std::collections::BTreeSet::new();
         for (i, &u) in all.iter().enumerate() {
-            let r = measure(&candidate, u, v0, &samples[i], target, scale).up_to(k);
+            let r = measure(&candidate, u, v0, &samples[i], target, scale, k);
             report.add(r);
             if !r.within(cont, tol) {
                 let span = find_span(nu - 1, p, u.clamp(knots[p], knots[nu]), &knots);
@@ -848,44 +861,70 @@ pub struct BlendSide<'a> {
     pub tension: f64,
 }
 
-/// Blend surface from edge `a` to edge `b`: `u` runs along the edges, `v` across from `a`
-/// (v = 0) to `b` (v = 1); across, each station is a Bézier curve of degree
-/// `order(a) + order(b) + 1` whose end control points give the position, tangent, normal
-/// curvature and its change across the edge of each face, as far as the continuity asks. Stations are added until both sides are within `tol` (and 0.05°,
-/// 2 %, 5 %) between them.
+/// [`blend_rails`] between two edges.
 pub fn blend(
     a: BlendSide,
     b: BlendSide,
     tol: f64,
 ) -> Result<(NurbsSurface, [ContinuityReport; 2]), String> {
-    let (ka, kb) = (a.continuity.order(), b.continuity.order());
+    let rails = [Rail::one(a.edge), Rail::one(b.edge)];
+    let ends = [(a.continuity, a.tension), (b.continuity, b.tension)];
+    blend_rails([&rails[0], &rails[1]], ends, tol)
+}
+
+/// Blend surface from border `a` to border `b`, each with the continuity it is met with and
+/// how strongly (`ends`): `u` runs along the borders, `v` across from `a`
+/// (v = 0) to `b` (v = 1); across, each station is a Bézier curve of degree
+/// `order(a) + order(b) + 1` whose end control points give the position, tangent, normal
+/// curvature and its change across the edge of each face, as far as the continuity asks.
+/// Stations are added where they are needed until both sides are within `tol` (and 0.005°,
+/// 0.5 %, 2 %) between them.
+/// Two closed borders make a closed ring, as smooth where it closes as elsewhere.
+pub fn blend_rails(
+    rails: [&Rail; 2],
+    ends: [(Continuity, f64); 2],
+    tol: f64,
+) -> Result<(NurbsSurface, [ContinuityReport; 2]), String> {
+    let [a, b] = rails;
+    let ring = a.is_closed();
+    if ring != b.is_closed() {
+        return Err("one border closes and the other does not".into());
+    }
+    let turned;
+    let b = if ring {
+        turned = b.beside(a);
+        &turned
+    } else {
+        b
+    };
+    let [(ca, ta), (cb, tb)] = ends;
+    let (ka, kb) = (ca.order(), cb.order());
     let deg = ka + kb + 1;
-    let (a0, a1) = (
-        a.edge.sample(0.0, &mut None).p,
-        a.edge.sample(1.0, &mut None).p,
-    );
-    let (b0, b1) = (
-        b.edge.sample(0.0, &mut None).p,
-        b.edge.sample(1.0, &mut None).p,
-    );
-    let flip = (a0 - b1).length() + (a1 - b0).length() < (a0 - b0).length() + (a1 - b1).length();
-    let scale = (a0 - a1)
+    let at = |r: &Rail, s: f64| r.sample(s, &mut None).0.p;
+    let (a0, a1, b0, b1) = (at(a, 0.0), at(a, 1.0), at(b, 0.0), at(b, 1.0));
+    let flip =
+        !ring && (a0 - b1).length() + (a1 - b0).length() < (a0 - b0).length() + (a1 - b1).length();
+    let mut scale = (a0 - a1)
         .length()
         .max((b0 - b1).length())
         .max((a0 - b0).length())
         .max(1e-9);
+    if ring {
+        scale = scale.max(a.length().max(b.length()) / std::f64::consts::PI);
+    }
     let mut last = None;
-    for &m in &[33usize, 65, 129, 257] {
-        let params: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-        let sa = a.edge.samples(m);
-        let mut sb = b.edge.samples(m);
-        if flip {
-            sb.reverse();
-        }
+    // (closer together only where they have to be: at the ends of an oval, say)
+    let mut params: Vec<f64> = (0..33).map(|i| i as f64 / 32.0).collect();
+    for _ in 0..8 {
+        let m = params.len();
+        let (mut ha, mut hb) = (None, None);
+        let sa: Vec<_> = params.iter().map(|s| a.sample(*s, &mut ha)).collect();
+        let way = |s: f64| if flip { 1.0 - s } else { s };
+        let sb: Vec<_> = params.iter().map(|s| b.sample(way(*s), &mut hb)).collect();
         let mut rows: Vec<Vec<Vec3>> = vec![Vec::with_capacity(m); deg + 1];
-        for (ea, eb) in sa.iter().zip(&sb) {
+        for ((ea, fa), (eb, fb)) in sa.iter().zip(&sb) {
             let dist = (eb.p - ea.p).length();
-            let (al, bl) = (a.tension * dist, b.tension * dist);
+            let (al, bl) = (ta * dist, tb * dist);
             let d = deg as f64;
             let mut q = vec![Vec3::ZERO; deg + 1];
             q[0] = ea.p;
@@ -897,71 +936,91 @@ pub fn blend(
                 q[deg - 1] = q[deg] + eb.out * (bl / d);
             }
             if ka >= 2 {
-                let s2 = ea.normal * (a.edge.curvature(ea, ea.out) * al * al);
+                let s2 = ea.normal * (fa.curvature(ea, ea.out) * al * al);
                 q[2] = q[1] * 2.0 - q[0] + s2 * (1.0 / (d * (d - 1.0)));
             }
             if kb >= 2 {
-                let s2 = eb.normal * (b.edge.curvature(eb, eb.out) * bl * bl);
+                let s2 = eb.normal * (fb.curvature(eb, eb.out) * bl * bl);
                 q[deg - 2] = q[deg - 1] * 2.0 - q[deg] + s2 * (1.0 / (d * (d - 1.0)));
             }
             let third = 1.0 / (d * (d - 1.0) * (d - 2.0));
             if ka >= 3 {
-                let s3 = ea.normal * a.edge.third(ea, ea.out * al, Vec3::ZERO);
+                let s3 = ea.normal * fa.third(ea, ea.out * al, Vec3::ZERO);
                 q[3] = (q[2] - q[1]) * 3.0 + q[0] + s3 * third;
             }
             if kb >= 3 {
-                let s3 = eb.normal * b.edge.third(eb, eb.out * bl, Vec3::ZERO);
+                let s3 = eb.normal * fb.third(eb, eb.out * bl, Vec3::ZERO);
                 q[deg - 3] = (q[deg - 2] - q[deg - 1]) * 3.0 + q[deg] + s3 * third;
             }
             for (j, r) in rows.iter_mut().enumerate() {
                 r.push(q[j]);
             }
         }
-        let curves = rows
-            .iter()
-            .map(|r| interpolate_curve_at(r, &params, 3))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        let nu = curves[0].control_points().len();
         let nv = deg + 1;
-        let mut ctrl = vec![Vec4::ZERO; nu * nv];
-        for (j, c) in curves.iter().enumerate() {
-            for (i, h) in c.control_points().iter().enumerate() {
-                ctrl[i * nv + j] = *h;
+        let (ku, ctrl) = if ring {
+            // (the last station is the first again, to the last digit)
+            let mut all = Vec::with_capacity(m * nv);
+            for i in 0..m {
+                all.extend(rows.iter().map(|r| r[i % (m - 1)]));
             }
-        }
+            nurbix_nurbs::pieces::closed_cubic(&params, &all, nv).map_err(|e| e.to_string())?
+        } else {
+            let curves = rows
+                .iter()
+                .map(|r| interpolate_curve_at(r, &params, 3))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            let nu = curves[0].control_points().len();
+            let at = |i: usize, j: usize| curves[j].control_points()[i].project();
+            let all = (0..nu).flat_map(|i| (0..nv).map(move |j| (i, j)));
+            (
+                curves[0].knots().to_vec(),
+                all.map(|(i, j)| at(i, j)).collect(),
+            )
+        };
+        let nu = ctrl.len() / nv;
+        let ctrl: Vec<Vec4> = ctrl.iter().map(|p| Vec4::new(p.x, p.y, p.z, 1.0)).collect();
         let mut kv = vec![0.0; nv];
         kv.extend(std::iter::repeat_n(1.0, nv));
-        let surf = NurbsSurface::from_homogeneous(
-            (3, deg),
-            (curves[0].knots().to_vec(), kv),
-            (nu, nv),
-            ctrl,
-        )
-        .map_err(|e| e.to_string())?;
+        let surf = NurbsSurface::from_homogeneous((3, deg), (ku, kv), (nu, nv), ctrl)
+            .map_err(|e| e.to_string())?;
         // between the stations
+        let ok = |r: &ContinuityReport, k: usize| {
+            r.gap <= tol
+                && (k < 1 || r.angle_deg <= 0.005)
+                && (k < 2 || r.curvature <= 0.005)
+                && (k < 3 || r.rate <= 0.02)
+        };
         let mut ra = ContinuityReport::default();
         let mut rb = ContinuityReport::default();
+        let mut bad = vec![false; m - 1];
         let (mut ha, mut hb) = (None, None);
         for i in 0..m - 1 {
             let s = (params[i] + params[i + 1]) * 0.5;
-            let ea = a.edge.sample(s, &mut ha);
-            let eb = b.edge.sample(if flip { 1.0 - s } else { s }, &mut hb);
-            ra.add(measure(&surf, s, 0.0, &ea, a.edge, scale).up_to(ka));
+            let (ea, fa) = a.sample(s, &mut ha);
+            let (eb, fb) = b.sample(way(s), &mut hb);
+            let ma = measure(&surf, s, 0.0, &ea, fa, scale, ka);
             // at v = 1 the patch's S_v points into face b: the measure is symmetric in it
-            rb.add(measure(&surf, s, 1.0, &eb, b.edge, scale).up_to(kb));
+            let mb = measure(&surf, s, 1.0, &eb, fb, scale, kb);
+            bad[i] = !ok(&ma, ka) || !ok(&mb, kb);
+            ra.add(ma);
+            rb.add(mb);
         }
-        let ok = |r: &ContinuityReport, k: usize| {
-            r.gap <= tol
-                && (k < 1 || r.angle_deg <= 0.05)
-                && (k < 2 || r.curvature <= 0.02)
-                && (k < 3 || r.rate <= 0.05)
-        };
-        let done = ok(&ra, ka) && ok(&rb, kb);
         last = Some((surf, [ra, rb]));
-        if done {
+        if !bad.contains(&true) || m > 700 {
             break;
         }
+        // (with the ones beside them, so that the steps change gently)
+        let near = |i: usize| bad[i.saturating_sub(1)..(i + 2).min(m - 1)].contains(&true);
+        let mut next = Vec::with_capacity(2 * m);
+        for i in 0..m - 1 {
+            next.push(params[i]);
+            if near(i) {
+                next.push((params[i] + params[i + 1]) * 0.5);
+            }
+        }
+        next.push(1.0);
+        params = next;
     }
     last.ok_or_else(|| "no blend".into())
 }

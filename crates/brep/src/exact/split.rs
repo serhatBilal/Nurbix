@@ -12,6 +12,7 @@
 //! put together ([`Split::part`]) is one surface.
 
 use super::*;
+use crate::topo::{rings_whole, Halved};
 use std::collections::HashSet;
 
 /// Why a body could not be cut by another.
@@ -60,6 +61,8 @@ pub struct Split {
     /// Of each whether the cuts on it all run out inside it: it stays whole.
     joined: [bool; 2],
     cuts: HashSet<Key>,
+    /// The bodies' edges that are closed curves, in halves meanwhile.
+    halves: Vec<Halved>,
     size: f64,
 }
 
@@ -103,6 +106,7 @@ impl Split {
             return Err(SplitError::Nothing);
         }
         join_edges(&mut faces, self.cuts.clone(), self.size);
+        rings_whole(&mut faces, &self.halves);
         Ok(Part {
             faces,
             ..Default::default()
@@ -188,7 +192,10 @@ fn one_way(wires: &Part) -> Part {
 /// `a` (a solid or a surface) and `b` (the same, or curves laid on `a`) cut where they cross.
 pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
     let laid = b.is_wire().then(|| one_way(b));
-    let parts = [a, laid.as_ref().unwrap_or(b)];
+    let ((a, mut halves), (b, more)) =
+        (a.rings_halved(), laid.as_ref().unwrap_or(b).rings_halved());
+    halves.extend(more);
+    let parts = [&*a, &*b];
     let mut uses: [Uses; 2] = Default::default();
     // whether a body has a border
     let mut open = [false; 2];
@@ -345,6 +352,7 @@ pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
         sides: out,
         joined,
         cuts: work.cuts.iter().map(|c| Arc::as_ptr(&c.edge)).collect(),
+        halves,
         size,
     };
     // (a solid cuts away nothing or everything of what it does not cross)

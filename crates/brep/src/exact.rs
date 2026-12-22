@@ -2620,6 +2620,9 @@ fn cut_up<'a>(
 /// The boolean of two closed solids on their faces themselves; `Err` where that is not
 /// taken on (see the module).
 pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
+    let ((a, mut halves), (b, more)) = (a.rings_halved(), b.rings_halved());
+    halves.extend(more);
+    let (a, b) = (&*a, &*b);
     let parts = [a, b];
     if parts
         .iter()
@@ -2835,6 +2838,7 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
         work.cuts.iter().map(|c| Arc::as_ptr(&c.edge)).collect(),
         size,
     );
+    crate::topo::rings_whole(&mut faces, &halves);
     // closed, and of a volume the operands allow (the three tessellated side by side)
     let measured = |part: &Part| -> Option<f64> {
         let (mut mesh, report) = tessellate_part(part, &TessParams::for_part(part));

@@ -50,28 +50,27 @@ fn colour(d: f64, tol: f64, far: f64) -> Color32 {
     }
 }
 
-/// The surface of a body placed by `wx` as a closed mesh in world space, fine enough for `tol`.
-fn reference_mesh(
+/// The signed distance of each of `points` to a body placed by `wx`, and its normals nearest
+/// them: to its faces themselves, or to its triangles where it has no others.
+pub fn measured(
     built: &crate::model::Built,
     wx: &nurbix_brep::Xform,
-    tol: f64,
-) -> nurbix_mesh::TriMesh {
-    let mut mesh = match &built.part {
-        Some(part) => {
-            // the surface within a quarter of the tolerance
-            let base = nurbix_brep::TessParams::for_part(part);
-            let p = nurbix_brep::TessParams {
-                deflection: (0.25 * tol).min(base.deflection).max(1e-4),
-                ..base
-            };
-            nurbix_brep::tessellate_part(part, &p).0
-        }
-        None => (*built.mesh).clone(),
-    };
+    points: &[Vec3],
+) -> (Vec<f64>, Vec<Vec3>) {
+    if let Some(part) = &built.part {
+        let back = wx.inverse();
+        let local: Vec<Vec3> = points.iter().map(|p| back.point(*p)).collect();
+        let (d, n) = nurbix_brep::deviation::distances(part, &local);
+        return (
+            d.into_iter().map(|d| d * wx.s.abs()).collect(),
+            n.into_iter().map(|n| wx.dir(n)).collect(),
+        );
+    }
+    let mut mesh = (*built.mesh).clone();
     mesh.vertices = mesh.vertices.iter().map(|v| wx.point(*v)).collect();
     let size = mesh.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
     mesh.weld(1e-7 * size);
-    mesh
+    distances_normals(&mesh, points)
 }
 
 impl NurbixApp {
@@ -93,8 +92,7 @@ impl NurbixApp {
         let points = self.deviation.points.clone();
         self.run_task(tr("Deviation").into(), &[id], move || {
             let t = std::time::Instant::now();
-            let reference = reference_mesh(&built, &wx, tol);
-            let (d, normals) = distances_normals(&reference, &points);
+            let (d, normals) = measured(&built, &wx, &points);
             let s = summary(&d, tol);
             let took = t.elapsed();
             Box::new(move |app| app.deviation_take(tol, d, normals, s, took))

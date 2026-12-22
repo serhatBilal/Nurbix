@@ -2,10 +2,10 @@
 //! `surface`, `loft`), and for how surfaces meet (`blend`, `match_edge`, `joins`). Split from `mcp.rs`, whose `Session` they extend.
 
 use crate::derived::{Carried, Curve, Make, Net, Source, Sweep, Wires};
-use crate::law::Law;
+use crate::law::{Driven, Law};
 use crate::mcp::{num, plane_xform, profile, string, text, vec3, Session};
 use crate::model::{FaceEdit, FaceRef, Geometry, Operand};
-use nurbix_brep::continuity::{self, Continuity, ContinuityReport};
+use nurbix_brep::continuity::{self, Continuity, ContinuityReport, Rail};
 use nurbix_brep::sections::{flat_face, LoftHow};
 use nurbix_brep::{wire, EdgeRef, Frame, Part, Xform};
 use nurbix_nurbs::Vec3;
@@ -21,8 +21,9 @@ pub(crate) fn tools() -> Vec<Value> {
         json!({"type": "array", "items": {"type": "string"}, "description": "bodies' names"});
     let edge = json!({"type": "object", "properties": {"body": {"type": "string"}, "edge": {"type": "integer"}, "continuity": {"type": "integer", "minimum": 0, "maximum": 3}, "tension": {"type": "number"}}, "required": ["body", "edge"], "description": "an edge of a body (its number from `edges`)"});
     vec![
-        json!({"name": "blend", "description": "A surface body bridging two edges `a` and `b`, meeting the face at each with `continuity` 0 (position), 1 (tangent), 2 (curvature, the default) or 3 (its rate too); `tension` (default 1): how far it goes on straight. It follows both bodies. Says how well it meets them.",
-            "inputSchema": {"type": "object", "properties": {"a": edge, "b": edge, "name": name},
+        json!({"name": "blend", "description": "A surface body bridging two edges `a` and `b`, meeting the face at each with `continuity` 0 (position), 1 (tangent), 2 (curvature, the default) or 3 (its rate too); `tension` (default 1): how far it goes on straight. `ring` (default: where both edges are part of one): all round the smooth closed borders the edges belong to. It follows both bodies. Says how well it meets them.",
+            "inputSchema": {"type": "object", "properties": {"a": edge, "b": edge,
+                "ring": {"type": "boolean"}, "name": name},
                 "required": ["a", "b"]}}),
         json!({"name": "match_edge", "description": "Moves a side of a one-face B-spline surface body (`a`) onto the edge `b` of another body, meeting its face with `a`'s `continuity` (0 to 3, default 2); `keep_far` (default true): the opposite side stays as it is.",
             "inputSchema": {"type": "object", "properties": {"a": edge, "b": edge,
@@ -43,11 +44,12 @@ pub(crate) fn tools() -> Vec<Value> {
                 "kind": {"type": "string", "enum": ["skin", "coons", "gordon", "fill", "extrude"]},
                 "curves": names, "direction": point, "from": {"type": "number"},
                 "to": {"type": "number"}, "name": name}, "required": ["kind", "curves"]}}),
-        json!({"name": "sweep", "description": "A section carried along the curves of the curve bodies `path` (one smooth run, open or closed; also {\"body\", \"edges\": [numbers]} for edges of a body). `section`: {\"profile\", \"at\", \"plane\" or \"normal\"} or {\"body\", \"face\"} for a solid, {\"curves\": name} for a surface; drawn where the path starts, square to it. It turns with the path as little as it can, or keeps `up` up, or looks at the curves `guide` (`grows`: and grows with how far they are). `size` (1: as drawn) and `turn` (degrees) are a number or a law along the path: {\"linear\": [from, to]}, {\"smooth\": [from, to]}, {\"through\": [[share 0..1, value], ...]} or {\"formula\": \"1 + 0.5*s^2\"} with s the share run.",
+        json!({"name": "sweep", "description": "A section carried along the curves of the curve bodies `path` (one smooth run, open or closed; also {\"body\", \"edges\": [numbers]} for edges of a body). `section`: {\"profile\", \"at\", \"plane\" or \"normal\"} or {\"body\", \"face\"} for a solid, {\"curves\": name} for a surface; drawn where the path starts, square to it. It turns with the path as little as it can, or keeps `up` up, or looks at the curves `guide` (`grows`: and grows with how far they are). `size` (1: as drawn) and `turn` (degrees) are a number or a law along the path: {\"linear\": [from, to]}, {\"smooth\": [from, to]}, {\"through\": [[share 0..1, value], ...]} or {\"formula\": \"1 + 0.5*s^2\"} with s the share run. `dims`: dimensions of the sketch the section's body is made of that change along the way, [{\"dimension\": number, \"value\": number or law}, ...].",
             "inputSchema": {"type": "object", "properties": {
                 "section": {"type": "object"}, "path": {"type": ["array", "object"]}, "up": point,
                 "guide": names, "grows": {"type": "boolean"},
                 "size": {"type": ["number", "object"]}, "turn": {"type": ["number", "object"]},
+                "dims": {"type": "array", "items": {"type": "object"}},
                 "name": name}, "required": ["section", "path"]}}),
         json!({"name": "trim", "description": "The surface `body` cut by the body `by` (a surface, a solid, or curves laid on it with `curve` project) with one side kept, as a new body; the cut is the exact curve in which the two meet. `keep`: ahead (default: the side the cutting surface faces, outside a solid, left of a curve) or behind. `join` (ahead or behind): the cutting surface is cut by the first as well, that side of it kept, and the two joined along the cut.",
             "inputSchema": {"type": "object", "properties": {
@@ -70,11 +72,12 @@ pub(crate) fn tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "bodies": names, "tolerance": {"type": "number"}, "heal": {"type": "boolean"},
                 "holes": {"type": "number"}, "name": name}, "required": ["bodies"]}}),
-        json!({"name": "loft", "description": "A solid through flat sections one after another, each {\"profile\": ..., \"at\": [x, y, z], \"plane\": \"xy\" or \"normal\": [x, y, z]} or {\"body\": name, \"face\": number}. `guides`: curve bodies, every one of whose curves meets each section's outline and leads the sides between them. `ring`: from the last on to the first again. `ruled`: straight between sections. `square` [first, last]: how strongly the sides leave the end sections square to them (0: free).",
+        json!({"name": "loft", "description": "A solid through flat sections one after another, each {\"profile\": ..., \"at\": [x, y, z], \"plane\": \"xy\" or \"normal\": [x, y, z]} or {\"body\": name, \"face\": number}. `guides`: curve bodies, every one of whose curves meets each section's outline and leads the sides between them. `ring`: from the last on to the first again. `ruled`: straight between sections. `square` [first, last]: how strongly the sides leave the end sections square to them (0: free). `beside` [first, last]: true: they run on tangent to the faces of the section's body that meet it there (not with guides).",
             "inputSchema": {"type": "object", "properties": {
                 "sections": {"type": "array", "items": {"type": "object"}}, "guides": names,
                 "ring": {"type": "boolean"}, "ruled": {"type": "boolean"},
-                "square": {"type": "array", "items": {"type": "number"}}, "name": name},
+                "square": {"type": "array", "items": {"type": "number"}},
+                "beside": {"type": "array", "items": {"type": "boolean"}}, "name": name},
                 "required": ["sections"]}}),
     ]
 }
@@ -221,12 +224,22 @@ impl Session {
         from: Vec<Source>,
         make: Make,
     ) -> Result<Value, String> {
-        make.part(&from)
-            .map_err(|e| format!("{kind} failed: {e}"))?;
         let want = args.get("name").and_then(Value::as_str).unwrap_or(kind);
-        let geom = Geometry::Linked { from, make };
+        let geom = Geometry::Linked {
+            from: from.clone(),
+            make: make.clone(),
+        };
         let name = self.push(want, geom, Xform::IDENTITY, None);
+        let id = self.next_id;
         self.refresh();
+        if self.cache.get(id).is_none_or(|b| b.error.is_some()) {
+            // (made once where it goes well; again only to say why not)
+            self.bodies.retain(|b| b.id != id);
+            self.refresh();
+            let why = make.part(&from).err();
+            let why = why.unwrap_or("nothing comes of it".into());
+            return Err(format!("{kind} failed: {why}"));
+        }
         Ok(text(self.summary(&name)))
     }
 
@@ -253,8 +266,15 @@ impl Session {
         };
         let ends = [end("a"), end("b")];
         let from = vec![sa, sb];
-        let (_, fit) = crate::derived::blended(&from, &edges, &ends)?;
-        let out = self.linked(args, "blend", from, Make::Blend { edges, ends })?;
+        // (asked for, or where both are part of one)
+        let rings = [(&pa, ea), (&pb, eb)].map(|(p, e)| {
+            let edges = p.edges();
+            edges.get(e).is_some_and(|e| Rail::ring(p, e).is_some())
+        });
+        let ring = args.get("ring").and_then(Value::as_bool);
+        let ring = ring.unwrap_or(rings == [true; 2]);
+        let (_, fit) = crate::derived::blended(&from, &edges, &ends, ring)?;
+        let out = self.linked(args, "blend", from, Make::Blend { edges, ends, ring })?;
         let said = out["content"][0]["text"].as_str().unwrap_or("").to_string();
         let [a, b] = [&fit[0], &fit[1]].map(|r| told(r).to_string());
         Ok(text(format!("{said}\nat a: {a}\nat b: {b}")))
@@ -430,6 +450,39 @@ impl Session {
             from.push(s);
             Carried::Face(from.len() - 1, face)
         };
+        let mut dims = Vec::new();
+        if let Some(asked) = args.get("dims").and_then(Value::as_array) {
+            let sketch = match &section {
+                Carried::Face(k, _) => match &from[*k].of.geom {
+                    Geometry::Sketch { data, .. } => Some(data.clone()),
+                    _ => None,
+                },
+                Carried::Curves(_) => None,
+            };
+            let sketch = sketch.ok_or("'dims': the section is not the face of a sketch's body")?;
+            let all = || {
+                let one = |k: usize| {
+                    let (what, v) = crate::law::dimension(&sketch.sk, k)?;
+                    Some(format!("{k}: {what} {v:.3}"))
+                };
+                let all: Vec<String> = (0..sketch.sk.constraints().len()).filter_map(one).collect();
+                all.join(", ")
+            };
+            for d in asked {
+                let at = d
+                    .get("dimension")
+                    .and_then(Value::as_u64)
+                    .map(|k| k as usize);
+                let found = at.and_then(|k| Some((k, crate::law::dimension(&sketch.sk, k)?)));
+                let (at, (what, now)) = found
+                    .ok_or_else(|| format!("'dimension' is one of the sketch's: {}", all()))?;
+                dims.push(Driven {
+                    at,
+                    what: what.to_string(),
+                    law: law(d, "value", now)?,
+                });
+            }
+        }
         let sweep = Sweep {
             section,
             path,
@@ -439,7 +492,7 @@ impl Session {
             grows: flag(args, "grows"),
             size: law(args, "size", 1.0)?,
             turn: law(args, "turn", 0.0)?,
-            dims: Vec::new(),
+            dims,
         };
         self.linked(args, "sweep", from, Make::Sweep(Box::new(sweep)))
     }
@@ -597,7 +650,8 @@ impl Session {
         }
         let on = args.get("heal").and_then(Value::as_bool).unwrap_or(true);
         let heal = on.then(|| number("holes").unwrap_or(0.0));
-        let (pieces, said) = crate::model::knit_of(&parts, tol, heal);
+        let knit = crate::derived::knitted(&from, tol, heal)?;
+        let (pieces, said) = (&knit.0, knit.1);
         let want = args.get("name").and_then(Value::as_str).unwrap_or("knit");
         let mut out = Vec::new();
         for (piece, (_, free, _)) in pieces.iter().enumerate() {
@@ -644,13 +698,24 @@ impl Session {
             from.push(source);
         }
         let square = args.get("square").and_then(Value::as_array);
+        let beside = args.get("beside").and_then(Value::as_array);
+        let beside = |k: usize| beside?.get(k)?.as_bool();
         let weight = |k: usize| square?.get(k)?.as_f64().filter(|w| *w > 0.0);
         let how = LoftHow {
             ruled: flag(args, "ruled"),
+            beside: [0, 1].map(|k| beside(k).unwrap_or(false)),
             square: [weight(0), weight(1)],
             ring: flag(args, "ring"),
         };
-        self.linked(args, "loft", from, Make::Loft { faces, how, guides })
+        let make = Make::Loft { faces, how, guides };
+        let made = make.part(&from).ok();
+        let off = made.and_then(|p| crate::derived::off_guides(&make, &from, &p));
+        let mut out = self.linked(args, "loft", from, make)?;
+        let said = out.pointer_mut("/content/0/text");
+        if let (Some(off), Some(Value::String(said))) = (off, said) {
+            *said += &format!("; at the most {off:.2e} mm off its guides");
+        }
+        Ok(out)
     }
 }
 
@@ -665,6 +730,99 @@ mod tests {
         let said = out["result"]["content"][0]["text"].as_str().unwrap_or("");
         let failed = out["result"]["isError"].as_bool().unwrap_or(false);
         format!("{}{said}", if failed { "error: " } else { "" })
+    }
+
+    #[test]
+    fn a_cut_leaves_a_closed_curves_sheet_by_its_border_and_a_blend_goes_all_round() {
+        let mut s = Session::default();
+        let ring = |r: f64| -> Value {
+            let at = |k: usize| std::f64::consts::TAU * k as f64 / 12.0;
+            let p = |k: usize| json!([1.4 * r * at(k).cos(), r * at(k).sin(), 0]);
+            (0..12).map(p).collect::<Vec<_>>().into()
+        };
+        let flat = |s: &mut Session, name: &str, z: [f64; 2]| {
+            let points = json!([[-60, 0, z[0]], [60, 0, z[1]]]);
+            run(s, "curve", json!({"through": points, "name": "line"}));
+            let args = json!({"kind": "extrude", "curves": ["line"], "direction": [0, 1, 0],
+                "from": -60, "to": 60, "name": name});
+            run(s, "surface", args);
+            run(s, "delete", json!({"body": "line"}));
+        };
+        for (name, r) in [("wide", 30.0), ("tight", 20.0)] {
+            run(
+                &mut s,
+                "curve",
+                json!({"through": ring(r), "closed": true, "name": "ring"}),
+            );
+            let args = json!({"kind": "extrude", "curves": ["ring"], "to": 40, "name": name});
+            run(&mut s, "surface", args);
+            run(&mut s, "delete", json!({"body": "ring"}));
+        }
+        // out over the bottom border, which is one closed spline
+        flat(&mut s, "steep", [-20.0, 20.0]);
+        for keep in ["ahead", "behind"] {
+            let said = run(
+                &mut s,
+                "trim",
+                json!({"body": "wide", "by": "steep", "keep": keep}),
+            );
+            assert!(said.contains("open surface"), "{said}");
+        }
+        // clear of it: that border stays the one edge it was
+        flat(&mut s, "level", [14.0, 18.0]);
+        flat(&mut s, "lid", [28.0, 30.0]);
+        let args = json!({"body": "wide", "by": "level", "keep": "behind", "name": "wall"});
+        let said = run(&mut s, "trim", args.clone());
+        assert!(said.contains("open surface"), "{said}");
+        let edges = |s: &mut Session, name: &str| -> Vec<Value> {
+            serde_json::from_str(&run(s, "edges", json!({"body": name}))).unwrap()
+        };
+        let mut low = edges(&mut s, "wall");
+        if low.iter().all(|e| e["middle"][2] != json!(0.0)) {
+            // (the plane faces the other way)
+            run(&mut s, "delete", json!({"body": "wall"}));
+            let args = json!({"body": "wide", "by": "level", "keep": "ahead", "name": "wall"});
+            run(&mut s, "trim", args);
+            low = edges(&mut s, "wall");
+        }
+        let bottom = low.iter().filter(|e| e["middle"][2] == json!(0.0)).count();
+        assert_eq!(bottom, 1, "{low:?}");
+        let mut cap = Vec::new();
+        for keep in ["ahead", "behind"] {
+            let args = json!({"body": "lid", "by": "tight", "keep": keep, "name": "cap"});
+            run(&mut s, "trim", args);
+            cap = edges(&mut s, "cap");
+            if cap
+                .iter()
+                .all(|e| e["middle"][1].as_f64().unwrap().abs() < 30.0)
+            {
+                break;
+            }
+            run(&mut s, "delete", json!({"body": "cap"}));
+        }
+        let top = low.iter().find(|e| e["middle"][2].as_f64().unwrap() > 1.0);
+        let args = json!({"a": {"body": "cap", "edge": cap[0]["index"]},
+            "b": {"body": "wall", "edge": top.unwrap()["index"]}, "name": "round"});
+        let said = run(&mut s, "blend", args);
+        assert!(said.contains("2 faces"), "{said}");
+        let args = json!({"bodies": ["cap", "round", "wall"], "tolerance": 0.01,
+            "holes": 500, "name": "whole"});
+        let said = run(&mut s, "knit", args);
+        assert!(
+            said.contains("volume") && said.contains("0 free edges"),
+            "{said}"
+        );
+        let said = run(&mut s, "joins", json!({"body": "whole", "angle": 30}));
+        let joins: Vec<Value> = serde_json::from_str(&said).unwrap();
+        assert!(joins.len() >= 6, "{said}");
+        for j in &joins {
+            assert!(j["reached"] == "G2" || j["reached"] == "G3", "{j}");
+        }
+        // the work is done once: a body that cannot be made leaves none behind
+        let n = s.bodies.len();
+        let said = run(&mut s, "trim", json!({"body": "cap", "by": "wall"}));
+        assert!(said.starts_with("error: trim failed"), "{said}");
+        assert_eq!(s.bodies.len(), n);
     }
 
     #[test]
@@ -899,6 +1057,11 @@ mod tests {
             json!({"sections": [section(0.0), section(30.0)], "guides": ["left", "right"], "name": "vase"}),
         );
         assert!(said.contains("to [14.0, 10.0, 30.0]"), "{said}");
+        let off = said
+            .split("at the most ")
+            .nth(1)
+            .and_then(|t| t.split(' ').next());
+        assert!(off.unwrap().parse::<f64>().unwrap() < 1e-4, "{said}");
         let box_ =
             json!({"shape": "box", "size": [60, 60, 12], "at": [-30, -30, 0], "name": "slab"});
         run(&mut s, "create", box_);

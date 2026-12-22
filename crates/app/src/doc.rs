@@ -19,6 +19,11 @@ use std::sync::Arc;
 /// components need version 2.
 const VERSION: u32 = 2;
 
+/// Whether neither end is set.
+fn no_end(v: &[bool; 2]) -> bool {
+    *v == [false; 2]
+}
+
 #[derive(Serialize, Deserialize)]
 struct XformDto {
     r: [[f64; 3]; 3],
@@ -296,6 +301,8 @@ enum MakeDto {
     Blend {
         edges: [(usize, EdgeDto); 2],
         ends: [(usize, f64); 2],
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ring: bool,
     },
     Knit {
         tol: f64,
@@ -317,6 +324,8 @@ enum MakeDto {
         ruled: bool,
         #[serde(default)]
         square: [Option<f64>; 2],
+        #[serde(default, skip_serializing_if = "no_end")]
+        beside: [bool; 2],
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ring: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -462,7 +471,8 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             curves: curves(c),
             bulge: *bulge,
         },
-        M::Blend { edges, ends } => MakeDto::Blend {
+        M::Blend { edges, ends, ring } => MakeDto::Blend {
+            ring: *ring,
             edges: edges.map(|(k, e)| (k, edge_to(&e))),
             ends: ends.map(|(c, t)| (c.order(), t)),
         },
@@ -470,6 +480,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             faces: faces.iter().map(|(k, f)| (*k, face_to(f))).collect(),
             ruled: how.ruled,
             square: how.square,
+            beside: how.beside,
             ring: how.ring,
             guides: curves(guides),
         },
@@ -613,7 +624,8 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             curves: curves(c)?,
             bulge,
         },
-        MakeDto::Blend { edges, ends } => M::Blend {
+        MakeDto::Blend { edges, ends, ring } => M::Blend {
+            ring,
             edges: edges.map(|(k, e)| (k, edge_from(e))),
             ends: ends.map(|(c, t)| (Continuity::of_order(c), t)),
         },
@@ -621,6 +633,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             faces,
             ruled,
             square,
+            beside,
             ring,
             guides,
         } => M::Loft {
@@ -628,6 +641,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             how: nurbix_brep::sections::LoftHow {
                 ruled,
                 square,
+                beside,
                 ring,
             },
             guides: curves(guides)?,

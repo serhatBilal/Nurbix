@@ -1,0 +1,165 @@
+//! How far points lie from a body, measured to its faces themselves: its triangles only tell
+//! which faces are near (a triangle on a rounded face lies beside it by as much as the
+//! tolerances asked about).
+
+use crate::tess::{face_outline, outline_contains, tessellate_part_tagged, well_placed};
+use crate::topo::{Edge, Face, Part};
+use crate::{Surface, TessParams};
+use nurbix_mesh::deviation::Reference;
+use nurbix_nurbs::Vec3;
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+
+/// A face as it is asked about: laid out well, with its outline in its parameters.
+struct Laid {
+    face: Face,
+    outline: Option<Vec<Vec<[f64; 2]>>>,
+    edges: Vec<Arc<Edge>>,
+}
+
+impl Laid {
+    fn new(f: &Face, fine: f64) -> Laid {
+        let face = well_placed(f).unwrap_or_else(|| f.clone());
+        let mut seen = HashSet::new();
+        let edges = face.loops.iter().flat_map(|l| &l.coedges);
+        let edges = edges
+            .filter(|ce| seen.insert(Arc::as_ptr(&ce.edge)) && !ce.edge.is_degenerate())
+            .map(|ce| ce.edge.clone())
+            .collect();
+        Laid {
+            outline: face_outline(&face, fine),
+            edges,
+            face,
+        }
+    }
+
+    /// The point of the face nearest to `p` (`foot`: about where), and the face's normal
+    /// there; none where it is on the face's border.
+    fn nearest(&self, p: Vec3, foot: Vec3) -> (Vec3, Option<Vec3>) {
+        let s = &self.face.surface;
+        if matches!(s, Surface::Mesh(_)) {
+            return (foot, None);
+        }
+        let hint = s.inverse(foot, None);
+        let (u, v) = s.inverse(p, Some(hint));
+        let q = s.point(u, v);
+        let within = match &self.outline {
+            Some(o) => outline_contains(&self.face, o, q),
+            None => return (foot, None),
+        };
+        if within {
+            let n = s.normal(u, v) * if self.face.same_sense { 1.0 } else { -1.0 };
+            let l = n.length();
+            return (q, (l > 1e-300).then(|| n * (1.0 / l)));
+        }
+        let on = |e: &Arc<Edge>| {
+            let (ta, tb) = e.range();
+            let (lo, hi) = (ta.min(tb), ta.max(tb));
+            let mut t = e.curve.inverse(p);
+            if let Some(per) = e.curve.period() {
+                let mid = 0.5 * (lo + hi);
+                t = mid + (t - mid + 0.5 * per).rem_euclid(per) - 0.5 * per;
+            }
+            // (an end may be nearer than where the curve's own nearest point was cut off)
+            [t.clamp(lo, hi), lo, hi]
+                .map(|t| e.curve.point(t))
+                .into_iter()
+                .min_by(|a, b| (*a - p).length().total_cmp(&(*b - p).length()))
+        };
+        let border = self.edges.iter().filter_map(on);
+        let nearest = border.min_by(|a, b| (*a - p).length().total_cmp(&(*b - p).length()));
+        (nearest.unwrap_or(foot), None)
+    }
+}
+
+/// The signed distance of each of `points` to `part` (positive outside; of an open surface, on
+/// the side its normals point to) and the part's outward normal nearest each.
+pub fn distances(part: &Part, points: &[Vec3]) -> (Vec<f64>, Vec<Vec3>) {
+    let params = TessParams::for_part(part);
+    let (mut mesh, tags, _) = tessellate_part_tagged(part, &params);
+    // (faces have the very same points along an edge they share: one each, the triangles
+    // staying in their order)
+    let mut at: HashMap<[u64; 3], u32> = HashMap::new();
+    let one: Vec<u32> = mesh
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            // (0 and -0 are one)
+            let key = [p.x, p.y, p.z].map(|x| (x + 0.0).to_bits());
+            *at.entry(key).or_insert(i as u32)
+        })
+        .collect();
+    for t in &mut mesh.triangles {
+        *t = t.map(|i| one[i as usize]);
+    }
+    let reference = Reference::new(&mesh);
+    let laid: Vec<OnceLock<Laid>> = part.faces.iter().map(|_| OnceLock::new()).collect();
+    let fine = 0.02 * params.deflection;
+    points
+        .par_iter()
+        .map(|&p| {
+            let (d, n) = reference.nearest(p);
+            let mut best: Option<(f64, Vec3, Option<Vec3>)> = None;
+            let mut asked: Vec<u32> = Vec::new();
+            for (t, foot) in reference.near(p, 2.0 * params.deflection) {
+                let f = tags[t as usize];
+                if asked.contains(&f) {
+                    continue;
+                }
+                asked.push(f);
+                let l = laid[f as usize].get_or_init(|| Laid::new(&part.faces[f as usize], fine));
+                let (q, normal) = l.nearest(p, foot);
+                let off = (p - q).length();
+                if best.is_none_or(|b| off < b.0) {
+                    best = Some((off, q, normal));
+                }
+            }
+            match best {
+                Some((off, q, Some(m))) => (if (p - q).dot(m) < 0.0 { -off } else { off }, m),
+                Some((off, _, None)) => (off.copysign(d), n),
+                None => (d, n),
+            }
+        })
+        .unzip()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::{box_part, cylinder_part, sphere_part};
+
+    #[test]
+    fn points_are_measured_to_the_faces_themselves() {
+        let off = |part: &Part, p: [f64; 3]| distances(part, &[Vec3::new(p[0], p[1], p[2])]).0[0];
+        // round a cylinder of radius 10: exactly on it, and 0.001 either way
+        let part = cylinder_part(10.0, 30.0);
+        let (lo, hi) = part.bounds().unwrap();
+        let c = (lo + hi) * 0.5;
+        for k in 0..50 {
+            let a = 0.1234 + k as f64 * 0.7;
+            let z = lo.z + 5.0 + (k % 7) as f64;
+            for d in [-0.001, 0.0, 0.001] {
+                let r = 10.0 + d;
+                let got = off(&part, [c.x + r * a.cos(), c.y + r * a.sin(), z]);
+                assert!((got - d).abs() < 1e-9, "{k} {d}: {got}");
+            }
+        }
+        // beyond its rim: to the edge
+        let got = off(&part, [c.x + 13.0, c.y, hi.z + 4.0]);
+        assert!((got - 5.0).abs() < 1e-9, "{got}");
+        let part = sphere_part(7.0);
+        let (lo, hi) = part.bounds().unwrap();
+        let c = (lo + hi) * 0.5;
+        let u = Vec3::new(0.3, -0.5, 0.8);
+        let p = c + u * (6.5 / u.length());
+        assert!((off(&part, [p.x, p.y, p.z]) + 0.5).abs() < 1e-9);
+        let part = box_part(10.0, 10.0, 10.0);
+        let (_, hi) = part.bounds().unwrap();
+        let got = off(&part, [hi.x + 1.0, hi.y + 1.0, hi.z + 1.0]);
+        assert!((got - 3f64.sqrt()).abs() < 1e-9, "{got}");
+        let got = off(&part, [hi.x - 1.0, hi.y - 3.0, hi.z - 4.0]);
+        assert!((got + 1.0).abs() < 1e-9, "{got}");
+    }
+}

@@ -326,7 +326,10 @@ impl NurbixApp {
                         M::Fill { bulge, .. } => {
                             dv(ui, "Bulge", bulge, -2.0, &mut geom_changed);
                         }
-                        M::Blend { ends, .. } => {
+                        M::Blend { ends, ring, .. } => {
+                            ui.label(tr("All round the closed borders"));
+                            geom_changed |= ui.checkbox(ring, "").changed();
+                            ui.end_row();
                             for ((c, tension), (at, name)) in ends.iter_mut().zip([
                                 ("At edge 1", "Tension 1"),
                                 ("At edge 2", "Tension 2"),

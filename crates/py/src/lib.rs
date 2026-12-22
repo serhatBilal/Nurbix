@@ -379,7 +379,7 @@ impl PyPart {
         }
         positive(&[tolerance], "the tolerance")?;
         let pts: Vec<Vec3> = points.into_iter().map(v3).collect();
-        let d = nurbix_mesh::deviation::distances(&self.meshed().mesh, &pts);
+        let d = nurbix_brep::deviation::distances(&self.part, &pts).0;
         let s = nurbix_mesh::deviation::summary(&d, tolerance);
         Ok([
             ("count", s.count as f64),

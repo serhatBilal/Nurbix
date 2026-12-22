@@ -69,7 +69,7 @@ pub(super) fn how_rows(ui: &mut egui::Ui, how: &mut LoftHow, weights: bool) -> b
             "on from the last section to the first again: three sections or more, no ends",
         ));
     if how.ring {
-        (how.ruled, how.square) = (false, [None; 2]);
+        (how.ruled, how.square, how.beside) = (false, [None; 2], [false; 2]);
         return before != *how;
     }
     ui.checkbox(&mut how.ruled, tr("Straight between sections"))
@@ -77,21 +77,30 @@ pub(super) fn how_rows(ui: &mut egui::Ui, how: &mut LoftHow, weights: bool) -> b
             "ruled from each section to the next, with an edge at every section; else it runs smoothly through them",
         ));
     ui.add_enabled_ui(!how.ruled, |ui| {
-        for (w, name) in how
-            .square
-            .iter_mut()
-            .zip(["Square to the first", "Square to the last"])
-        {
-            ui.horizontal(|ui| {
-                let mut on = w.is_some();
-                if ui
-                    .checkbox(&mut on, tr(name))
-                    .on_hover_text(tr("the sides leave this section square to it"))
-                    .changed()
-                {
-                    *w = on.then_some(1.0);
+        for (k, name) in ["At the first", "At the last"].into_iter().enumerate() {
+            let now = match (how.beside[k], how.square[k].is_some()) {
+                (true, _) => 2,
+                (_, true) => 1,
+                _ => 0,
+            };
+            let words = ["free", "square to the section", "on from the faces beside it"];
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr(name));
+                let mut new = now;
+                egui::ComboBox::from_id_salt(("loft-end", k))
+                    .selected_text(tr(words[now]))
+                    .show_ui(ui, |ui| {
+                        for (i, word) in words.into_iter().enumerate() {
+                            ui.selectable_value(&mut new, i, tr(word));
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr("how the sides leave this section: as they come, square to it, or tangent to the faces of its body that meet it (G1)"));
+                if new != now {
+                    how.beside[k] = new == 2;
+                    how.square[k] = (new > 0).then_some(how.square[k].unwrap_or(1.0));
                 }
-                if let (Some(w), true) = (w, weights) {
+                if let (Some(w), true) = (&mut how.square[k], weights) {
                     ui.add(egui::DragValue::new(w).speed(0.01).range(0.05..=5.0))
                         .on_hover_text(tr("how far that is felt"));
                 }
@@ -405,9 +414,18 @@ impl NurbixApp {
         let make = Make::Loft { faces, how, guides };
         let reads: Vec<u64> = from.iter().filter_map(|s| s.body).chain(d.edit).collect();
         self.run_task(tr(make.label()).into(), &reads, move || {
-            let made = make.part(&from);
+            let made = make.part(&from).map(|p| {
+                let off = crate::derived::off_guides(&make, &from, &p);
+                (p, off)
+            });
             Box::new(move |app| match made {
-                Ok(_) => app.loft_take(Geometry::Linked { from, make }, &d),
+                Ok((_, off)) => {
+                    app.loft_take(Geometry::Linked { from, make }, &d);
+                    if let Some(off) = off {
+                        let off = crate::expr::show((off * 1e6).round() / 1e6);
+                        app.status += &tf!(", at the most {} mm off its guides", off);
+                    }
+                }
                 Err(e) => {
                     app.status = tf!("Loft: {}", crate::i18n::tr_said(&e));
                     app.loft_dialog = Some(d);

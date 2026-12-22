@@ -5,7 +5,7 @@
 use super::NurbixApp;
 use crate::derived::{Make, Source};
 use crate::i18n::{tf, tr};
-use crate::model::{is_open, knit_of, refresh_cache, Geometry, Piece};
+use crate::model::{is_open, refresh_cache, Geometry, Piece};
 use eframe::egui;
 use nurbix_brep::heal::Healed;
 
@@ -242,14 +242,10 @@ impl NurbixApp {
         let (tol, heal) = (d.tol, d.heal.then_some(d.holes));
         let reads = taken.clone();
         self.run_task(tr("Knit").into(), &reads, move || {
-            let made = from
-                .iter()
-                .map(Source::part)
-                .collect::<Result<Vec<_>, _>>()
-                .map(|parts| {
-                    let (knit, said) = knit_of(&parts, tol, heal);
-                    (pieces(knit, &from, tol, heal), said)
-                });
+            let made = crate::derived::knitted(&from, tol, heal).map(|knit| {
+                let (knit, said) = (*knit).clone();
+                (pieces(knit, &from, tol, heal), said)
+            });
             Box::new(move |app| match made {
                 Ok((made, said)) => {
                     app.knit_take(&taken, made);

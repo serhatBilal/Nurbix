@@ -13,7 +13,8 @@ use crate::model::{evaluated, Body, FaceRef, Geometry, Operand};
 use crate::place::Base;
 use crate::sketch::SketchData;
 use nurbix_brep::continuity::{
-    blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
+    blend, blend_rails, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
+    Rail,
 };
 use nurbix_brep::exact::split;
 use nurbix_brep::sections::{
@@ -126,7 +127,7 @@ impl Net {
 }
 
 /// A curve a surface goes through: an edge of a source, or a curve of its own.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Curve {
     Edge { from: usize, edge: EdgeRef },
     Fixed(Arc<NurbsCurve>),
@@ -160,7 +161,7 @@ impl MirrorPlane {
 }
 
 /// Curves in space made of the sources, or of points.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Wires {
     /// The spline through points, closed or leaving its ends along the directions given.
     Through {
@@ -188,8 +189,45 @@ pub enum Wires {
     },
 }
 
+/// The pieces surfaces are knit into, and what healing them did.
+type Knitted = (Vec<crate::model::Piece>, Option<nurbix_brep::heal::Healed>);
+
+/// The sources sewn within `tol` (see [`crate::model::knit_of`]), the last few remembered: the
+/// pieces are bodies each, and all of them come of one sewing.
+pub fn knitted(from: &[Source], tol: f64, heal: Option<f64>) -> Result<Arc<Knitted>, String> {
+    type Known = (Vec<Source>, f64, Option<f64>, Arc<Knitted>);
+    static LAST: std::sync::Mutex<Vec<Known>> = std::sync::Mutex::new(Vec::new());
+    let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let same = |k: &&Known| k.0 == from && k.1 == tol && k.2 == heal;
+    if let Some(k) = last().iter().find(same) {
+        return Ok(k.3.clone());
+    }
+    let parts: Vec<Part> = from.iter().map(Source::part).collect::<Result<_, _>>()?;
+    let made = Arc::new(crate::model::knit_of(&parts, tol, heal));
+    let mut last = last();
+    if last.len() >= 6 {
+        last.remove(0);
+    }
+    last.push((from.to_vec(), tol, heal, made.clone()));
+    Ok(made)
+}
+
+/// Something made, with what it was made of (which holds the sources in their places in
+/// memory, by which they are told apart).
+struct Made {
+    from: Vec<Source>,
+    make: Make,
+    part: Result<Part, String>,
+}
+
+impl Made {
+    /// The most of them remembered, and the most faces they have in all.
+    const MOST: usize = 64;
+    const FACES: usize = 20_000;
+}
+
 /// What is made of the sources.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Make {
     /// Curves in space.
     Wires(Wires),
@@ -213,6 +251,8 @@ pub enum Make {
     Blend {
         edges: [(usize, EdgeRef); 2],
         ends: [(Continuity, f64); 2],
+        /// Round the whole smooth borders the edges belong to.
+        ring: bool,
     },
     /// One of the pieces the sources are sewn into.
     Knit {
@@ -246,7 +286,7 @@ pub enum Make {
 }
 
 /// What a sweep carries: a flat face of a source (a solid), or curves (a surface).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Carried {
     Face(usize, FaceRef),
     Curves(Vec<Curve>),
@@ -254,7 +294,7 @@ pub enum Carried {
 
 /// A section carried along a smooth curve, its size, its turn and the dimensions of its sketch
 /// by laws.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sweep {
     pub section: Carried,
     /// The path: curves that make one chain, run from the end nearest to the section (or,
@@ -308,8 +348,42 @@ impl Make {
         }
     }
 
-    /// The solid or surface made of `from`.
+    /// The solid or surface made of `from`: what was made last is remembered (a window shows
+    /// it, the body is built of it, what follows the body asks for it again).
     pub fn part(&self, from: &[Source]) -> Result<Part, String> {
+        // (curves cost nothing and change with every move of the hand)
+        if matches!(self, Make::Wires(_)) {
+            return self.made(from);
+        }
+        static LAST: std::sync::Mutex<Vec<Made>> = std::sync::Mutex::new(Vec::new());
+        let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let same = |m: &Made| m.from == from && m.make == *self;
+        {
+            let mut last = last();
+            if let Some(k) = last.iter().position(same) {
+                last[k..].rotate_left(1);
+                return last[last.len() - 1].part.clone();
+            }
+        }
+        // (with the store open: two threads may both make it, neither waits)
+        let part = self.made(from);
+        let mut last = last();
+        if !last.iter().any(same) {
+            last.push(Made {
+                from: from.to_vec(),
+                make: self.clone(),
+                part: part.clone(),
+            });
+        }
+        let faces = |m: &Made| 1 + m.part.as_ref().map_or(0, |p| p.faces.len());
+        let mut all: usize = last.iter().map(faces).sum();
+        while last.len() > 1 && (last.len() > Made::MOST || all > Made::FACES) {
+            all -= faces(&last.remove(0));
+        }
+        part
+    }
+
+    fn made(&self, from: &[Source]) -> Result<Part, String> {
         let first = || from.first().ok_or("nothing to make it from".to_string());
         match self {
             Make::Wires(w) => wires(w, from).map(|e| wire::wire_part(e, "curves")),
@@ -335,14 +409,13 @@ impl Make {
                 nurbix_brep::fill::fill(&curves_of(curves, from)?, *bulge)
                     .map_err(|e| e.to_string())
             }
-            Make::Blend { edges, ends } => blended(from, edges, ends).map(|(p, _)| p),
+            Make::Blend { edges, ends, ring } => blended(from, edges, ends, *ring).map(|(p, _)| p),
             Make::Knit { tol, piece, heal } => {
-                let parts: Vec<Part> = from.iter().map(Source::part).collect::<Result<_, _>>()?;
-                let mut pieces = crate::model::knit_of(&parts, *tol, *heal).0;
-                if *piece >= pieces.len() {
-                    return Err("the surfaces no longer make this many pieces".into());
-                }
-                Ok(pieces.swap_remove(*piece).0)
+                let knit = knitted(from, *tol, *heal)?;
+                let piece = knit.0.get(*piece);
+                piece
+                    .map(|p| p.0.clone())
+                    .ok_or("the surfaces no longer make this many pieces".into())
             }
             Make::Mold {
                 pull,
@@ -399,6 +472,38 @@ impl Make {
             }
         }
     }
+}
+
+/// How far the guides of the loft `made` lie off its sides, at the most; none without guides.
+pub fn off_guides(make: &Make, from: &[Source], made: &Part) -> Option<f64> {
+    use rayon::prelude::*;
+    let Make::Loft { guides, .. } = make else {
+        return None;
+    };
+    let parts: Vec<Part> = from
+        .iter()
+        .map(Source::part)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let mut points = Vec::new();
+    for g in guides {
+        for e in guide_of(g, from, &parts).ok()?.edges {
+            let (a, b) = e.range();
+            let at = |i: usize| e.curve.point(a + (b - a) * i as f64 / 48.0);
+            points.extend((0..=48).map(at));
+        }
+    }
+    if points.is_empty() {
+        return None;
+    }
+    let far = |p: &Vec3| {
+        let off = made.faces.iter().map(|f| {
+            let (u, v) = f.surface.inverse(*p, None);
+            (f.surface.point(u, v) - *p).length()
+        });
+        off.fold(f64::MAX, f64::min)
+    };
+    Some(points.par_iter().map(far).reduce(|| 0.0, f64::max))
 }
 
 /// `part` cut by `tool` (a solid, a surface, or curves laid on it), with the side ahead of it
@@ -760,11 +865,32 @@ fn face_edge(part: &Part, edge: &Arc<Edge>, toward: Vec3) -> Option<FaceEdge> {
     })
 }
 
-/// The surface bridging two edges, and how well it meets the face at each.
+/// A surface that closes along u as two faces side by side.
+fn halves(s: &NurbsSurface) -> Result<Part, String> {
+    use nurbix_nurbs::ops::{map_u, sub_curve};
+    let (a, b) = s.domain_u();
+    let mid = 0.5 * (a + b);
+    let mut out = Part {
+        name: "Blend".into(),
+        ..Default::default()
+    };
+    for (a, b) in [(a, mid), (mid, b)] {
+        let half = map_u(s, &|c| Some(sub_curve(c, a, b))).ok_or("the ring cannot be parted")?;
+        out.faces
+            .extend(nurbix_brep::primitives::surface_part(half, "Blend").faces);
+    }
+    let size = out.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+    nurbix_brep::sew::sew(&mut out.faces, 1e-7 * size);
+    Ok(out)
+}
+
+/// The surface bridging two edges (`ring`: the smooth closed borders they belong to), and how
+/// well it meets the face at each.
 pub fn blended(
     from: &[Source],
     edges: &[(usize, EdgeRef); 2],
     ends: &[(Continuity, f64); 2],
+    ring: bool,
 ) -> Result<(Part, [ContinuityReport; 2]), String> {
     let side = |(k, r): &(usize, EdgeRef)| -> Result<(Part, Arc<Edge>, Vec3), String> {
         let part = from.get(*k).ok_or("an edge's body is missing")?.part()?;
@@ -774,6 +900,15 @@ pub fn blended(
         Ok((part, edge, mid))
     };
     let ((pa, ea, ma), (pb, eb, mb)) = (side(&edges[0])?, side(&edges[1])?);
+    if ring {
+        let of = |p: &Part, e: &Arc<Edge>| {
+            Rail::ring(p, e).ok_or("an edge is not part of a smooth closed border".to_string())
+        };
+        let (a, b) = (of(&pa, &ea)?, of(&pb, &eb)?);
+        let size = 0.3 * a.length().max(b.length());
+        let (s, reports) = blend_rails([&a, &b], *ends, size * 1e-6)?;
+        return Ok((halves(&s)?, reports));
+    }
     let none = || "the edges have no faces".to_string();
     let fa = face_edge(&pa, &ea, mb).ok_or_else(none)?;
     let fb = face_edge(&pb, &eb, ma).ok_or_else(none)?;
@@ -1841,6 +1976,7 @@ mod tests {
         let faces = from.iter().map(top).enumerate().collect();
         let guides = Vec::new();
         let how = LoftHow {
+            beside: [false; 2],
             ruled: true,
             square: [None; 2],
             ring: false,

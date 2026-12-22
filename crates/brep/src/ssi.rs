@@ -931,9 +931,13 @@ fn stray_points(
     size: f64,
 ) -> (Vec<(usize, Vec3)>, bool) {
     let limit = (4.0 * tol).max(1e-9 * size);
+    // (looked for from the place before: a search that does not land on the surface from there
+    // is made anew over all of it)
+    let feet = std::cell::Cell::new((None, None));
     let off = |q: Vec3| {
-        let (u, v) = a.inverse(q, None);
-        let (s, t) = b.inverse(q, None);
+        let (at_a, at_b) = feet.get();
+        let ((u, v), (s, t)) = (a.inverse(q, at_a), b.inverse(q, at_b));
+        feet.set((Some((u, v)), Some((s, t))));
         (a.point(u, v) - q)
             .length()
             .max((b.point(s, t) - q).length())

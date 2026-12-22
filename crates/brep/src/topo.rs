@@ -334,10 +334,84 @@ pub struct Part {
     pub wires: Vec<Arc<Edge>>,
 }
 
+/// An edge that is one closed curve, and its two halves.
+pub(crate) type Halved = (Arc<Edge>, [Arc<Edge>; 2]);
+
+/// The halves of [`Part::rings_halved`] as the one edge again, wherever every face still walks
+/// one right after the other.
+pub(crate) fn rings_whole(faces: &mut [Face], halves: &[Halved]) {
+    for (whole, [a, b]) in halves {
+        let half = |ce: &CoEdge| Arc::ptr_eq(&ce.edge, a) || Arc::ptr_eq(&ce.edge, b);
+        // the place in a loop of the half walked first (the other after it, round the end)
+        let pair = |l: &Loop| -> Option<usize> {
+            let n = l.coedges.len();
+            (0..n).find(|&i| {
+                let (x, y) = (&l.coedges[i], &l.coedges[(i + 1) % n]);
+                let (p, q) = if x.forward { (a, b) } else { (b, a) };
+                x.forward == y.forward && Arc::ptr_eq(&x.edge, p) && Arc::ptr_eq(&y.edge, q)
+            })
+        };
+        let loops = || faces.iter().flat_map(|f| &f.loops);
+        let whole_in = |l: &Loop| match l.coedges.iter().filter(|ce| half(ce)).count() {
+            0 => true,
+            2 => pair(l).is_some(),
+            _ => false,
+        };
+        if !loops().all(whole_in) {
+            continue;
+        }
+        for l in faces.iter_mut().flat_map(|f| &mut f.loops) {
+            let Some(i) = pair(l) else { continue };
+            let n = l.coedges.len();
+            l.coedges[i].edge = whole.clone();
+            l.coedges.remove((i + 1) % n);
+        }
+    }
+}
+
 impl Part {
     /// Whether it is curves alone.
     pub fn is_wire(&self) -> bool {
         self.faces.is_empty() && !self.wires.is_empty()
+    }
+
+    /// The part with every edge that is one closed free-form curve in two halves (such an edge
+    /// begins and ends in one point with no period to tell the way between: it is taken for a
+    /// point otherwise), and those edges with their halves.
+    pub(crate) fn rings_halved(&self) -> (std::borrow::Cow<'_, Part>, Vec<Halved>) {
+        let mut halves: Vec<Halved> = Vec::new();
+        for e in self.edges() {
+            let (ta, tb) = e.range();
+            let mid = 0.5 * (ta + tb);
+            let p = e.curve.point(mid);
+            let away = [e.curve.point(0.5 * (ta + mid)), p]
+                .iter()
+                .any(|q| (*q - e.start).length() > 1e-9);
+            if ta != tb && e.is_degenerate() && away {
+                let first = Edge::spanning(e.curve.clone(), e.start, p, ta, mid);
+                let second = Edge::spanning(e.curve.clone(), p, e.end, mid, tb);
+                halves.push((e, [Arc::new(first), Arc::new(second)]));
+            }
+        }
+        if halves.is_empty() {
+            return (std::borrow::Cow::Borrowed(self), halves);
+        }
+        let mut out = self.clone();
+        for l in out.faces.iter_mut().flat_map(|f| &mut f.loops) {
+            let walked = std::mem::take(&mut l.coedges);
+            for ce in walked {
+                let Some((_, [a, b])) = halves.iter().find(|h| Arc::ptr_eq(&h.0, &ce.edge)) else {
+                    l.coedges.push(ce);
+                    continue;
+                };
+                let order = if ce.forward { [a, b] } else { [b, a] };
+                l.coedges.extend(order.map(|e| CoEdge {
+                    edge: e.clone(),
+                    forward: ce.forward,
+                }));
+            }
+        }
+        (std::borrow::Cow::Owned(out), halves)
     }
 
     /// Whether it is a surface with a border (an edge only one face uses).
