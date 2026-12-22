@@ -2725,6 +2725,12 @@ pub fn whole_geometry(b: &Body) -> Geometry {
     rechain(base, &steps)
 }
 
+/// The features a configuration leaves out of the body are gone for good: for a body that goes
+/// where the configuration does not.
+pub fn forget_suppressed(b: &mut Body) {
+    b.tail.suppressed.clear();
+}
+
 /// Leaves the features at the places `skip` of the body's whole history (the base solid, 0,
 /// always stays) out of the body, after putting back those left out before; features rolled
 /// back come forward. Returns whether anything changed.

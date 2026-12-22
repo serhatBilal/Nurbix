@@ -22,6 +22,15 @@ use std::sync::Arc;
 pub struct Link {
     pub path: PathBuf,
     pub mark: u64,
+    /// The member of the family in the file (none: the project as it is saved).
+    pub member: Option<String>,
+}
+
+impl Link {
+    /// Whether both are the same part, whatever was in the file.
+    pub fn alike(&self, o: &Link) -> bool {
+        self.path == o.path && self.member == o.member
+    }
 }
 
 /// A number for the text of a file (FNV-1a).
@@ -39,15 +48,22 @@ pub struct Read {
     pub link: Link,
 }
 
-/// The project at `path` as a part. `around`: the files it is to be in, which it must not be
-/// or hold itself.
-pub fn read(path: &Path, around: &[PathBuf]) -> Result<Read, String> {
+/// The members of the family in the project at `path` (none: it is no family).
+pub fn members(path: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (_, s) = crate::doc::load_project(&text, 1)?;
+    Ok(s.configurations.into_iter().map(|c| c.name).collect())
+}
+
+/// The project at `path` as a part, as the `member` of its family if one is named. `around`:
+/// the files it is to be in, which it must not be or hold itself.
+pub fn read(path: &Path, member: Option<&str>, around: &[PathBuf]) -> Result<Read, String> {
     let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if around.contains(&path) {
         return Err("A file cannot be put into itself".into());
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (mut m, _) = crate::doc::load_project(&text, 1)?;
+    let (mut m, mut settings) = crate::doc::load_project(&text, 1)?;
     if m.is_empty() {
         return Err("There is nothing in the file".into());
     }
@@ -63,13 +79,69 @@ pub fn read(path: &Path, around: &[PathBuf]) -> Result<Read, String> {
         }
     }
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-    let (def, subs) = definition(m, name.unwrap_or_default());
+    let mut name = name.unwrap_or_default();
+    let mut own = None;
+    if let Some(member) = member {
+        let k = crate::family::member(&settings, member).ok_or_else(|| {
+            let names: Vec<&str> = settings
+                .configurations
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            crate::i18n::tf!(
+                "there is no '{}' in the table (it has: {})",
+                member,
+                names.join(", ")
+            )
+        })?;
+        let wrong = crate::family::activate(&mut m, &mut settings, Some(k), rev + 1);
+        if let Some(why) = wrong.first() {
+            return Err(why.clone());
+        }
+        rev += 1;
+        let mut cache = Default::default();
+        crate::family::bring_up(&mut m, &mut settings, &mut cache, &mut id, &mut rev);
+        let member = settings.configurations[k].name.trim().to_string();
+        name = match member.to_lowercase().starts_with(&name.to_lowercase()) {
+            true => member.clone(),
+            false => format!("{name} {member}"),
+        };
+        own = Some(member);
+    }
+    drop_used(&mut m);
+    // (what the file's configuration leaves out is not in the part: its table stays behind)
+    let a = Arc::make_mut(&mut m.assembly);
+    let kept = a.defs.iter_mut().flat_map(|d| &mut d.pieces);
+    kept.for_each(|p| crate::model::forget_suppressed(&mut p.body));
+    m.iter_mut().for_each(crate::model::forget_suppressed);
+    let (def, subs) = definition(m, name);
     let mark = mark(&text);
     Ok(Read {
         def,
         subs,
-        link: Link { path, mark },
+        link: Link {
+            path,
+            mark,
+            member: own,
+        },
     })
+}
+
+/// Leaves out the bodies that went into others by booleans, where nothing hangs on them: the
+/// others have their shapes in them, and an assembly has no use for them.
+fn drop_used(m: &mut Model) {
+    loop {
+        let needed: HashSet<u64> = crate::model::dependencies(m)
+            .into_iter()
+            .map(|(_, on, _)| on)
+            .collect();
+        let was = m.len();
+        // (what is in a component of the file is as its definition has it)
+        m.retain(|b| !b.used || b.visible || b.member.is_some() || needed.contains(&b.id));
+        if m.len() == was {
+            return;
+        }
+    }
 }
 
 /// All of `m` as one definition in the frame of the model, everything at its top in the place
@@ -207,15 +279,80 @@ pub fn put(
     a.defs.retain(|d| !ids.contains(&d.id));
     a.defs.extend(new);
     if old.is_some() {
-        renew(m, bindings, next_id, &ids);
+        renew(m, bindings, next_id, &|c| ids.contains(&c.def));
         settle(m, bindings, next_id);
     }
     top
 }
 
-/// The components of the definitions `ids` made again as these are now, their bodies keeping
-/// their numbers, and what others do with them.
-fn renew(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, ids: &HashSet<u64>) {
+/// Component `comp` is of definition `def` from now on, where it is: the bodies and components
+/// in the places both definitions have keep their numbers, and what others do with them.
+pub fn exchange(
+    m: &mut Model,
+    bindings: &mut Vec<Binding>,
+    next_id: &mut u64,
+    comp: u64,
+    def: u64,
+) -> Result<(), &'static str> {
+    let a = &m.assembly;
+    let (Some(new), Some(c)) = (a.def(def), a.comp(comp)) else {
+        return Err("The part is gone");
+    };
+    if c.parent != a.open {
+        return Err("Edit in place the component it is in first");
+    }
+    let around = c.parent.and_then(|p| Some(a.comp(p)?.def));
+    let chain = a.chain();
+    let chain = chain.iter().filter_map(|x| a.comp(*x));
+    if chain
+        .into_iter()
+        .any(|x| x.def == new.id || a.contains(new.id, x.def))
+    {
+        return Err("A component cannot be put into itself");
+    }
+    if c.def == def {
+        return Ok(());
+    }
+    // a name that was made from the part's goes with it
+    let was = a.def(c.def).map(|d| format!("{}:", d.name));
+    let named = was.is_some_and(|w| c.name.starts_with(&w));
+    let name = named.then(|| a.next_name(def));
+    let slot = c.slot;
+    // the same place in every other component around it goes with it
+    let places: HashSet<u64> = a
+        .comps
+        .iter()
+        .filter(|k| {
+            let outer = k.parent.and_then(|p| Some(a.comp(p)?.def));
+            k.id == comp || (around.is_some() && k.slot == slot && outer == around)
+        })
+        .map(|k| k.id)
+        .collect();
+    let before = m.assembly.clone();
+    let a = Arc::make_mut(&mut m.assembly);
+    for c in a.comps.iter_mut().filter(|c| places.contains(&c.id)) {
+        c.def = def;
+        c.name = name.clone().unwrap_or_else(|| c.name.clone());
+    }
+    let outer = a.defs.iter_mut().find(|d| Some(d.id) == around);
+    if let Some(p) = outer.and_then(|d| d.parts.iter_mut().find(|p| p.slot == slot)) {
+        p.def = def;
+        p.name = name.unwrap_or_else(|| p.name.clone());
+    }
+    renew(m, bindings, next_id, &|c| places.contains(&c.id));
+    settle(m, bindings, next_id);
+    crate::assembly::release(m, &before);
+    Ok(())
+}
+
+/// The components `these` made again as their definitions are now, their bodies keeping their
+/// numbers, and what others do with them.
+fn renew(
+    m: &mut Model,
+    bindings: &mut Vec<Binding>,
+    next_id: &mut u64,
+    these: &dyn Fn(&Comp) -> bool,
+) {
     // where each is now, and those no longer there; the outer ones first
     let ix = Index::of(m);
     let a = Arc::make_mut(&mut m.assembly);
@@ -247,7 +384,7 @@ fn renew(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, ids: &Ha
     }
     a.comps.retain(|c| !gone.contains(&c.id));
     let a = m.assembly.clone();
-    let mine: Vec<&Comp> = a.comps.iter().filter(|c| ids.contains(&c.def)).collect();
+    let mine: Vec<&Comp> = a.comps.iter().filter(|c| these(c)).collect();
     let mut changed: HashSet<u64> = HashSet::new();
     let mut lost: HashSet<u64> = HashSet::new();
     for c in &mine {
@@ -378,7 +515,7 @@ pub fn refresh(
         if mark(&text) == link.mark {
             continue;
         }
-        match read(&link.path, around) {
+        match read(&link.path, link.member.as_deref(), around) {
             Ok(r) => {
                 put(m, bindings, next_id, next_rev, r, Some(id));
                 notes.push(Note::Taken(name));
@@ -635,7 +772,7 @@ mod tests {
     }
 
     fn put_in(s: &mut Shop, path: &Path, places: &[Xform]) -> u64 {
-        let r = read(path, &[]).unwrap();
+        let r = read(path, None, &[]).unwrap();
         let mut rev = 1000;
         let def = put(&mut s.m, &mut s.bindings, &mut s.next, &mut rev, r, None);
         for x in places {
@@ -778,7 +915,7 @@ mod tests {
         let file = dir.join("lever.nbx");
         save(&file, &m, &own);
         let text = std::fs::read_to_string(&file).unwrap();
-        let again = read(&file, &[]).unwrap();
+        let again = read(&file, None, &[]).unwrap();
         let mut rev = 20_000;
         let old: Vec<u64> = s.m.iter().map(|b| b.id).collect();
         tie(&mut s.m, &mut s.bindings, &mut s.next, &mut rev, def, again);
@@ -874,8 +1011,207 @@ mod tests {
         let cube = |v: &&f64| (**v - 512.0).abs() < 1e-6;
         assert_eq!(volumes(&s).iter().filter(cube).count(), 2);
         // the frame put into the lever's file would be in itself
-        assert!(read(&outer, std::slice::from_ref(&inner)).is_err());
-        assert!(read(&outer, std::slice::from_ref(&outer)).is_err());
+        assert!(read(&outer, None, std::slice::from_ref(&inner)).is_err());
+        assert!(read(&outer, None, std::slice::from_ref(&outer)).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A bar of `long` by 10 by 5 with a pin on its end, and a family of two of it.
+    fn family(dir: &Path) -> PathBuf {
+        let mut s = lever(40.0);
+        s.settle();
+        let row = |n: &str, e: &str| (n.to_string(), e.to_string());
+        let mut settings = Settings {
+            parameters: vec![row("long", "40")],
+            bindings: vec![Binding {
+                body: 1,
+                at: vec![0],
+                field: "Length X".into(),
+                expr: "long".into(),
+            }],
+            ..Default::default()
+        };
+        crate::family::take_csv(&mut settings, &s.m, "Name,long\nShort,20\nLong,80\n").unwrap();
+        let file = dir.join("bar.nbx");
+        save(&file, &s.m, &settings);
+        file
+    }
+
+    #[test]
+    fn members_of_a_family_are_parts_of_one_file() {
+        let dir = folder("family");
+        let file = family(&dir);
+        assert_eq!(members(&file).unwrap(), ["Short", "Long"]);
+        assert!(read(&file, Some("Middle"), &[]).is_err());
+        let mut s = Shop::new(vec![body(1, block(100.0, 100.0, 2.0), [0.0; 3])]);
+        let mut rev = 1000;
+        let mut defs = Vec::new();
+        for name in ["Short", "long"] {
+            let r = read(&file, Some(name), &[]).unwrap();
+            let def = put(&mut s.m, &mut s.bindings, &mut s.next, &mut rev, r, None);
+            let x = at(0.0, 0.0, 50.0);
+            crate::assembly::insert(&mut s.m, &mut s.bindings, &mut s.next, def, x).unwrap();
+            defs.push(def);
+        }
+        s.settle();
+        let bars = |s: &Shop| -> Vec<f64> {
+            let v = volumes(s).into_iter();
+            v.filter(|v| *v > 900.0 && *v < 9000.0).collect()
+        };
+        let near = |a: Vec<f64>, b: &[f64]| {
+            assert!(
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6),
+                "{a:?} {b:?}"
+            );
+        };
+        near(bars(&s), &[1000.0, 4000.0]);
+        let names: Vec<&str> = s.m.assembly.defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(
+            names.contains(&"bar Short") && names.contains(&"bar Long"),
+            "{names:?}"
+        );
+        assert_eq!(look(&mut s), []);
+        // saved and opened they are the members they were
+        let project = dir.join("all.nbx");
+        save(&project, &s.m, &Settings::default());
+        let text = std::fs::read_to_string(&project).unwrap();
+        let (m, _) = crate::doc::load_project(&text, 1).unwrap();
+        let mut own: Vec<_> = m
+            .assembly
+            .defs
+            .iter()
+            .filter_map(|d| d.file.clone()?.member)
+            .collect();
+        own.sort();
+        assert_eq!(own, ["Long", "Short"]);
+        // the short one becomes the long one where it is, its bar the same body to a mate
+        let comp =
+            s.m.assembly
+                .comps
+                .iter()
+                .find(|c| c.def == defs[0])
+                .unwrap()
+                .clone();
+        let bar = |s: &Shop| {
+            let mut b = s.m.iter().filter(|b| b.name == "b1");
+            b.find(|b| b.member.is_some_and(|m| m.comp == comp.id))
+                .unwrap()
+                .id
+        };
+        let was = bar(&s);
+        let k = s.m.iter().position(|b| b.id == was).unwrap();
+        let up = (Default::default(), nurbix_nurbs::Vec3::new(0.0, 0.0, 1.0));
+        let mate = s.m[k].mate_to(crate::model::MateKind::Parallel, up, &s.m[0].clone(), up);
+        s.m[k].mates.push(mate);
+        s.settle();
+        exchange(&mut s.m, &mut s.bindings, &mut s.next, comp.id, defs[1]).unwrap();
+        s.settle();
+        near(bars(&s), &[4000.0, 4000.0]);
+        assert_eq!(bar(&s), was);
+        let c = s.m.assembly.comp(comp.id).unwrap();
+        assert_eq!(c.name, "bar Long:2");
+        assert_eq!(s.m.iter().find(|b| b.id == was).unwrap().mates.len(), 1);
+        assert_eq!(
+            s.m.iter()
+                .filter(|b| b.member.is_some_and(|m| m.comp == comp.id))
+                .count(),
+            1
+        );
+        assert!(s.m.assembly.defs.iter().all(|d| d.id != defs[0]));
+        assert_eq!(look(&mut s), []);
+        // the table changed: so does the member
+        let text = std::fs::read_to_string(&file).unwrap();
+        let (m, mut settings) = crate::doc::load_project(&text, 1).unwrap();
+        crate::family::take_csv(&mut settings, &m, "Name;long\nLong;60\n").unwrap();
+        save(&file, &m, &settings);
+        assert!(matches!(&look(&mut s)[..], [Note::Taken(_)]));
+        near(bars(&s), &[3000.0, 3000.0]);
+        // and one that is there no longer stays as it was
+        crate::family::take_csv(&mut settings, &m, "Name;long\nOther;60\n").unwrap();
+        save(&file, &m, &settings);
+        assert!(matches!(&look(&mut s)[..], [Note::Failed(..)]));
+        near(bars(&s), &[3000.0, 3000.0]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_feature_left_out_of_a_member_stays_out_of_the_assembly_s_file() {
+        let dir = folder("left-out");
+        let op = |geom| {
+            Arc::new(crate::model::Operand {
+                geom,
+                xf: Xform::IDENTITY,
+            })
+        };
+        let drilled = Geometry::Boolean {
+            a: op(block(20.0, 20.0, 5.0)),
+            b: op(block(10.0, 10.0, 10.0)),
+            op: nurbix_mesh::csg::BoolOp::Subtract,
+        };
+        let own = Shop::new(vec![body(1, drilled, [0.0; 3])]);
+        let mut settings = Settings::default();
+        let table = "Name,b1 #1\nCut,on\nWhole,off\n";
+        crate::family::take_csv(&mut settings, &own.m, table).unwrap();
+        let file = dir.join("corner.nbx");
+        save(&file, &own.m, &settings);
+        for (member, volume) in [("Cut", 1500.0), ("Whole", 2000.0)] {
+            let mut s = Shop::new(Vec::new());
+            let mut rev = 1000;
+            let r = read(&file, Some(member), &[]).unwrap();
+            let def = put(&mut s.m, &mut s.bindings, &mut s.next, &mut rev, r, None);
+            for x in [Xform::IDENTITY, at(50.0, 0.0, 0.0)] {
+                crate::assembly::insert(&mut s.m, &mut s.bindings, &mut s.next, def, x).unwrap();
+            }
+            let near = |v: Vec<f64>| assert!(v.iter().all(|v| (v - volume).abs() < 1e-6), "{v:?}");
+            near(volumes(&s));
+            let project = dir.join("all.nbx");
+            save(&project, &s.m, &Settings::default());
+            let text = std::fs::read_to_string(&project).unwrap();
+            let (m, _) = crate::doc::load_project(&text, 1).unwrap();
+            let mut back = Shop::new(Vec::new());
+            back.m = m;
+            assert_eq!(back.m.len(), 2);
+            near(volumes(&back));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_member_exchanged_in_a_component_is_so_in_all_of_that() {
+        let dir = folder("exchange");
+        let file = family(&dir);
+        let mut s = Shop::new(vec![body(1, block(100.0, 100.0, 2.0), [0.0; 3])]);
+        let mut rev = 1000;
+        let mut new = |s: &mut Shop, name: &str| {
+            let r = read(&file, Some(name), &[]).unwrap();
+            put(&mut s.m, &mut s.bindings, &mut s.next, &mut rev, r, None)
+        };
+        let short = new(&mut s, "Short");
+        let x = at(0.0, 0.0, 50.0);
+        let c = crate::assembly::insert(&mut s.m, &mut s.bindings, &mut s.next, short, x).unwrap();
+        let frame = s.make(&[1], &[c], "Frame");
+        s.insert(frame, at(0.0, 500.0, 0.0));
+        s.settle();
+        let long = new(&mut s, "Long");
+        // (it is changed from within only)
+        assert!(exchange(&mut s.m, &mut s.bindings, &mut s.next, c, long).is_err());
+        crate::assembly::open(&mut s.m, &mut s.bindings, &mut s.next, Some(frame));
+        let long = new(&mut s, "Long");
+        exchange(&mut s.m, &mut s.bindings, &mut s.next, c, long).unwrap();
+        crate::assembly::open(&mut s.m, &mut s.bindings, &mut s.next, None);
+        s.settle();
+        let v = volumes(&s);
+        assert_eq!(
+            v.iter().filter(|v| (*v - 4000.0).abs() < 1e-6).count(),
+            2,
+            "{v:?}"
+        );
+        assert_eq!(
+            v.iter().filter(|v| (*v - 1000.0).abs() < 1e-6).count(),
+            0,
+            "{v:?}"
+        );
+        assert_eq!(s.m.len(), 2 * 4);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -23,6 +23,7 @@ mod dims;
 pub(crate) mod drawing;
 mod exchange;
 mod faces;
+mod family;
 mod fasteners;
 mod fea;
 mod gview;
@@ -483,6 +484,9 @@ pub struct NurbixApp {
     face_hit: Option<nurbix_nurbs::Vec3>,
     /// Edit ▸ Parameters: the window, the values last worked out, and the row that failed.
     params_open: bool,
+    family: family::FamilyTool,
+    /// Which member of a part file's family is to be put in.
+    member_pick: Option<components::MemberPick>,
     /// Parameters or bindings changed: work them out again.
     params_dirty: bool,
     param_values: std::collections::HashMap<String, f64>,
@@ -754,6 +758,8 @@ impl NurbixApp {
             demo_face: None,
             face_hit: None,
             params_open: false,
+            family: Default::default(),
+            member_pick: None,
             params_dirty: false,
             param_values: Default::default(),
             param_error: None,
@@ -1340,6 +1346,8 @@ impl eframe::App for NurbixApp {
         self.split_ui(ctx);
         self.references_ui(ctx);
         self.parameters_ui(ctx);
+        self.family_ui(ctx);
+        self.member_pick_ui(ctx);
         self.hole_dialog_ui(ctx);
         self.plastic_dialog_ui(ctx);
         self.feature_pattern_ui(ctx);

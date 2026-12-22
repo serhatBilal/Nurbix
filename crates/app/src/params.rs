@@ -206,6 +206,73 @@ pub fn node_at_mut<'a>(g: &'a mut Geometry, at: &[u32]) -> Option<&'a mut Geomet
     }
 }
 
+/// Every value of `g` that can be bound: its place, its name and what it is now.
+pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, &'static str, f64)> {
+    const FIELDS: &[&str] = &[
+        "Length X",
+        "Length Y",
+        "Length Z",
+        "Radius",
+        "Height",
+        "Length",
+        "Width",
+        "Thickness",
+        "Bend radius",
+        "K-factor",
+        "Major radius",
+        "Minor radius",
+        "Wall",
+        "Distance",
+        "Bulge",
+        "From",
+        "To",
+        "Share across",
+        "Tension 1",
+        "Tension 2",
+        "Weight at the first",
+        "Weight at the last",
+        "Size at the start",
+        "Size at the end",
+        "Turn at the start (°)",
+        "Turn at the end (°)",
+        "Block margin",
+        "Parting plane at",
+        "Count",
+        "Spacing",
+        "Count 2",
+        "Spacing 2",
+        "Angle (°)",
+        "Corner radius",
+        "End size",
+        "Hole depth",
+        "Depth",
+        "Pitch",
+        "Turns",
+        "Rise",
+        "Twist (°)",
+        "End scale",
+        "Draft (°)",
+        "Floor",
+    ];
+    let mut out = Vec::new();
+    for k in 0..line_len(g) as u32 {
+        let Some(node) = node_at(g, &[k]) else {
+            continue;
+        };
+        for &f in FIELDS {
+            if let Some(v) = value(node, f) {
+                out.push((vec![k], f, v));
+            }
+        }
+        if let Geometry::Boolean { b, .. } = node {
+            for (at, f, v) in values_in(&b.geom) {
+                out.push((std::iter::once(k).chain(at).collect(), f, v));
+            }
+        }
+    }
+    out
+}
+
 /// The places of the sketch tools of `g`, in the order of [`crate::model::sketch_tool_mut`].
 pub fn sketch_tool_places(g: &Geometry) -> Vec<Vec<u32>> {
     fn walk(g: &Geometry, prefix: &[u32], out: &mut Vec<Vec<u32>>) {

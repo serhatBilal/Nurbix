@@ -43,6 +43,11 @@ pub const SAMPLES: &[(&str, &str, &str)] = &[
         include_str!("../../../../assets/samples/assembly.nbx"),
     ),
     (
+        "Hex bolt family",
+        "one model and a table of its sizes, any of them for an assembly",
+        include_str!("../../../../assets/samples/hex-bolt.nbx"),
+    ),
+    (
         "Computer mouse",
         "free-form surfaces, trimmed, blended with continuous curvature and knit into a solid",
         include_str!("../../../../assets/samples/mouse.nbx"),

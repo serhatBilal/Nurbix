@@ -35,6 +35,7 @@ pub(super) enum Cmd {
     Move,
     Delete,
     Parameters,
+    Family,
     AddBox,
     AddCylinder,
     AddSphere,
@@ -228,6 +229,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Parameters,
         "Edit > Parameters…",
         "parametre değişken denklem ifade",
+    ),
+    (
+        Cmd::Family,
+        "Edit > Part family…",
+        "parça ailesi tablo tasarım tablosu yapılandırma cıvata excel csv design table",
     ),
     (Cmd::AddBox, "Create > Box", "kutu prizma"),
     (Cmd::AddCylinder, "Create > Cylinder", "silindir"),
@@ -862,6 +868,7 @@ impl NurbixApp {
             Cmd::PmiList => self.pmi_open,
             Cmd::Tolerances => self.tol_tool.is_some(),
             Cmd::Bom => self.bom_open,
+            Cmd::Family => self.family.open,
             Cmd::Mate => self.mate_tool.is_some(),
             Cmd::ExportDrawing => self.drawing_open,
             _ => false,
@@ -913,6 +920,7 @@ impl NurbixApp {
             Cmd::Move => self.mover.on = !self.mover.on,
             Cmd::Delete => self.delete_selected(),
             Cmd::Parameters => self.params_open = true,
+            Cmd::Family => self.family.open = !self.family.open,
             Cmd::AddBox => add(
                 self,
                 Geometry::Box {

@@ -34,7 +34,7 @@ pub struct Session {
     /// Those of the project it was opened as.
     pub(crate) settings: Settings,
     /// The bodies before each change, the latest last (for `undo`).
-    undo: Vec<(Model, Settings)>,
+    pub(crate) undo: Vec<(Model, Settings)>,
 }
 
 /// Serves `input` until it ends, writing a reply to `output` for every request.
@@ -231,6 +231,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_wires::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
+    all.extend(crate::mcp_family::tools());
     // what each tool does to the session, for the client to judge before calling it
     for t in list.as_array_mut().expect("a list") {
         let name = t["name"].as_str().unwrap_or("").to_string();
@@ -246,7 +247,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "export" | "drawing" | "cam" | "deviation" | "relief"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "deviation" | "relief"
             ),
         });
     }
@@ -477,7 +478,8 @@ impl Session {
                         or extrude / revolve / roof a profile; combine with boolean, drill with \
                         hole, copy with pattern or mirror. List edges or faces before rounding \
                         or shelling. Check with measure, mass, section, interference and render; \
-                        write files with export, drawing (PDF/SVG/DXF) and cam (G-code); undo \
+                        write files with export, drawing (PDF/SVG/DXF) and cam (G-code); drive \
+                        sizes with parameters and make a family of parts from a table; undo \
                         takes back a change."
                 })
             }
@@ -505,8 +507,10 @@ impl Session {
             self.refresh();
             return Ok(text(format!("undone; {} bodies", self.bodies.len())));
         }
-        let before = (!READ_ONLY.contains(&name) && !WRITES_ONLY.contains(&name))
-            .then(|| (self.bodies.clone(), self.settings.clone()));
+        let asks = READ_ONLY.contains(&name)
+            || WRITES_ONLY.contains(&name)
+            || crate::mcp_family::only_asks(name, args);
+        let before = (!asks).then(|| (self.bodies.clone(), self.settings.clone()));
         let out = self.run(name, args);
         match (&out, before) {
             (Ok(_), Some(b)) => {
@@ -586,6 +590,9 @@ impl Session {
             "sheets" => self.sheets(args),
             "dimensions" => self.dimensions(args),
             "tolerances" => self.tolerances(args),
+            "parameters" => self.parameters(args),
+            "family" => self.family(args),
+            "exchange" => self.exchange(args),
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),
@@ -892,6 +899,8 @@ impl Session {
     }
 
     pub(crate) fn refresh(&mut self) {
+        let rows = self.settings.effective_parameters();
+        let vars = crate::expr::eval_table(&rows).unwrap_or_default();
         // mates, components, and sketches lying on faces of other bodies, body after body
         for _ in 0..16 {
             let mut any = crate::model::solve_mates(&mut self.bodies);
@@ -904,8 +913,7 @@ impl Session {
             any |= crate::derived::relink(&mut self.bodies, |_| rev());
             refresh_cache(&self.bodies, &mut self.cache);
             let refs = &mut self.settings.references;
-            let none = std::collections::HashMap::new();
-            any |= crate::place::follow(&mut self.bodies, refs, &self.cache, &none, &mut rev);
+            any |= crate::place::follow(&mut self.bodies, refs, &self.cache, &vars, &mut rev);
             if !any {
                 break;
             }
@@ -1005,7 +1013,6 @@ impl Session {
     }
 
     fn create(&mut self, args: &Value) -> Result<Value, String> {
-        use nurbix_brep::primitives as prim;
         let shape = string(args, "shape")?;
         let size: Vec<f64> = args
             .get("size")
@@ -1015,13 +1022,13 @@ impl Session {
         if size.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
             return Err("sizes must be positive".into());
         }
-        let part =
+        let geom =
             match (shape, size.as_slice()) {
-                ("box", [x, y, z]) => prim::box_part(*x, *y, *z),
-                ("cylinder", [r, h]) => prim::cylinder_part(*r, *h),
-                ("cone", [r, h]) => prim::cone_part(*r, *h),
-                ("sphere", [r]) => prim::sphere_part(*r),
-                ("torus", [big, r]) if big > r => prim::torus_part(*big, *r),
+                ("box", &[sx, sy, sz]) => Geometry::Box { sx, sy, sz },
+                ("cylinder", &[r, h]) => Geometry::Cylinder { r, h },
+                ("cone", &[r, h]) => Geometry::Cone { r, h },
+                ("sphere", &[r]) => Geometry::Sphere { r },
+                ("torus", &[major, minor]) if major > minor => Geometry::Torus { major, minor },
                 _ => return Err(
                     "sizes: box [x, y, z], cylinder [r, h], cone [r, h], sphere [r], torus [R, r] \
                      (R > r)"
@@ -1029,9 +1036,8 @@ impl Session {
                 ),
             };
         let at = vec3(args.get("at"), "at")?.unwrap_or(Vec3::ZERO);
-        let part = part.transformed(&Xform::translation(at));
         let name = args.get("name").and_then(Value::as_str).unwrap_or(shape);
-        let name = self.push(name, Geometry::Brep(Arc::new(part)), Xform::IDENTITY, None);
+        let name = self.push(name, geom, Xform::translation(at), None);
         self.refresh();
         Ok(text(self.summary(&name)))
     }

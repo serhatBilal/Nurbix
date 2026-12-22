@@ -121,6 +121,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     vec![
                         (Run(Cmd::Reference), Icon::Axes, "Reference"),
                         (Run(Cmd::Parameters), Icon::Parameters, "Parameters"),
+                        (Run(Cmd::Family), Icon::Bom, "Family"),
                     ],
                 ),
             ],

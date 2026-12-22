@@ -1,18 +1,37 @@
 //! Expressions for parameters and the values bound to them: numbers, names of parameters,
 //! `+ - * / ^`, parentheses, and the functions `sin cos tan` (degrees), `asin acos atan`
-//! (giving degrees), `sqrt abs min max round floor ceil`, with `pi`. `^` binds tighter than
+//! (giving degrees), `sqrt abs min max round floor ceil`, with `pi`; conditions (`< <= > >= =
+//! !=`, `and or not`, 1 where they hold and 0 where not) and `if(condition, a, b)`. Rules may
+//! also ask of the model, with the names of bodies in quotes: `volume("Plate")`. `^` binds tighter than
 //! a sign and from the right, as in mathematics: `-2^2` is −4, `2^-1` is 0.5, `2^3^2` is 512.
 
 use std::collections::HashMap;
 
 /// The value of `text`, its names looked up in `vars`.
 pub fn eval(text: &str, vars: &HashMap<String, f64>) -> Result<f64, String> {
+    eval_with(text, vars, &|what, _| {
+        Err(format!("{what} is for rules only"))
+    })
+}
+
+/// What a rule asks of the model: `volume("Plate")` calls it with ("volume", ["Plate"]).
+pub type Asked<'a> = &'a dyn Fn(&str, &[String]) -> Result<f64, String>;
+
+/// Whether a truth value is true (a comparison gives 1 or 0).
+pub fn holds(v: f64) -> bool {
+    v != 0.0
+}
+
+/// The value of an expression that may ask of the model by `ask`.
+pub fn eval_with(text: &str, vars: &HashMap<String, f64>, ask: Asked) -> Result<f64, String> {
     let mut p = Parser {
         s: text.as_bytes(),
         i: 0,
         vars,
+        ask,
+        deep: 0,
     };
-    let v = p.sum()?;
+    let v = p.either()?;
     p.ws();
     if p.i < p.s.len() {
         return Err(format!("unexpected '{}'", p.s[p.i] as char));
@@ -58,7 +77,7 @@ pub fn is_name(s: &str) -> bool {
     c.next().is_some_and(|f| f.is_alphabetic() || f == '_')
         && c.all(|x| x.is_alphanumeric() || x == '_')
         && !FUNCTIONS.contains(&s)
-        && s != "pi"
+        && !WORDS.contains(&s)
 }
 
 /// `text` with every use of the parameter `old` named `new` instead; numbers, functions and
@@ -69,7 +88,15 @@ pub fn rename(text: &str, old: &str, new: &str) -> String {
     let mut i = 0;
     while i < s.len() {
         let start = i;
-        if s[i].is_ascii_digit() || s[i] == b'.' {
+        if s[i] == b'"' {
+            // (a body's name, no expression)
+            i += 1;
+            while i < s.len() && s[i] != b'"' {
+                i += 1;
+            }
+            i = (i + 1).min(s.len());
+            out.push_str(&text[start..i]);
+        } else if s[i].is_ascii_digit() || s[i] == b'.' {
             // a number, with an exponent that is no name (1e3)
             while i < s.len() && (s[i].is_ascii_digit() || s[i] == b'.') {
                 i += 1;
@@ -112,10 +139,22 @@ const FUNCTIONS: [&str; 13] = [
     "ceil",
 ];
 
+const WORDS: [&str; 5] = ["pi", "if", "and", "or", "not"];
+
+/// How deep parentheses may lie in one another.
+const DEEPEST: usize = 200;
+
+/// Two values as good as equal: what was worked out two ways differs in its last digits.
+fn equal(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1e-3)
+}
+
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
     vars: &'a HashMap<String, f64>,
+    ask: Asked<'a>,
+    deep: usize,
 }
 
 impl Parser<'_> {
@@ -128,6 +167,113 @@ impl Parser<'_> {
     fn peek(&mut self) -> Option<u8> {
         self.ws();
         self.s.get(self.i).copied()
+    }
+
+    /// The word `w` next, taken.
+    fn word(&mut self, w: &str) -> bool {
+        self.ws();
+        let end = self.i + w.len();
+        let there = self.s.get(self.i..end) == Some(w.as_bytes())
+            && self
+                .s
+                .get(end)
+                .is_none_or(|c| !name_byte(*c) && !c.is_ascii_digit());
+        if there {
+            self.i = end;
+        }
+        there
+    }
+
+    fn either(&mut self) -> Result<f64, String> {
+        self.deep += 1;
+        if self.deep > DEEPEST {
+            return Err("too many parentheses in one another".into());
+        }
+        let mut v = self.both()?;
+        while self.word("or") {
+            let w = self.both()?;
+            v = f64::from(holds(v) || holds(w));
+        }
+        self.deep -= 1;
+        Ok(v)
+    }
+
+    fn both(&mut self) -> Result<f64, String> {
+        let mut v = self.denied()?;
+        while self.word("and") {
+            let w = self.denied()?;
+            v = f64::from(holds(v) && holds(w));
+        }
+        Ok(v)
+    }
+
+    fn denied(&mut self) -> Result<f64, String> {
+        let mut no = false;
+        while self.word("not") {
+            no = !no;
+        }
+        let v = self.compared()?;
+        Ok(if no { f64::from(!holds(v)) } else { v })
+    }
+
+    /// `a < b`, also as a range `a <= b <= c`.
+    fn compared(&mut self) -> Result<f64, String> {
+        let mut a = self.sum()?;
+        let (mut all, mut any) = (true, false);
+        while let Some(c @ (b'<' | b'>' | b'=' | b'!')) = self.peek() {
+            let next = self.s.get(self.i + 1).copied();
+            let (op, long) = match (c, next) {
+                (b'<', Some(b'=')) => ("<=", true),
+                (b'>', Some(b'=')) => (">=", true),
+                (b'<', Some(b'>')) | (b'!', Some(b'=')) => ("!=", true),
+                (b'=', Some(b'=')) => ("=", true),
+                (b'<', _) => ("<", false),
+                (b'>', _) => (">", false),
+                (b'=', _) => ("=", false),
+                _ => break,
+            };
+            self.i += 1 + usize::from(long);
+            let b = self.sum()?;
+            all &= match op {
+                "<=" => a < b || equal(a, b),
+                ">=" => a > b || equal(a, b),
+                "<" => a < b && !equal(a, b),
+                ">" => a > b && !equal(a, b),
+                "=" => equal(a, b),
+                _ => !equal(a, b),
+            };
+            any = true;
+            a = b;
+        }
+        Ok(if any { f64::from(all) } else { a })
+    }
+
+    /// The names in quotes between the parentheses of what is asked of the model.
+    fn quoted(&mut self, of: &str) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        loop {
+            if self.peek() != Some(b'"') {
+                return Err(format!("{of} takes names in quotes"));
+            }
+            self.i += 1;
+            let start = self.i;
+            while self.i < self.s.len() && self.s[self.i] != b'"' {
+                self.i += 1;
+            }
+            if self.i == self.s.len() {
+                return Err("a quote is not closed".into());
+            }
+            out.push(String::from_utf8_lossy(&self.s[start..self.i]).into_owned());
+            self.i += 1;
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b')') => {
+                    self.i += 1;
+                    return Ok(out);
+                }
+                _ => return Err(format!("missing ')' after the arguments of {of}")),
+            }
+        }
     }
 
     fn sum(&mut self) -> Result<f64, String> {
@@ -152,6 +298,16 @@ impl Parser<'_> {
 
     /// A signed power: the sign applies to the whole power (`-2^2` is −4).
     fn unary(&mut self) -> Result<f64, String> {
+        self.deep += 1;
+        if self.deep > DEEPEST {
+            return Err("too many signs in a row".into());
+        }
+        let v = self.signed();
+        self.deep -= 1;
+        v
+    }
+
+    fn signed(&mut self) -> Result<f64, String> {
         match self.peek() {
             Some(b'-') => {
                 self.i += 1;
@@ -181,7 +337,7 @@ impl Parser<'_> {
             None => Err("expression ends too soon".into()),
             Some(b'(') => {
                 self.i += 1;
-                let v = self.sum()?;
+                let v = self.either()?;
                 if self.peek() != Some(b')') {
                     return Err("missing ')'".into());
                 }
@@ -223,10 +379,18 @@ impl Parser<'_> {
                 let name = String::from_utf8_lossy(&self.s[start..self.i]).into_owned();
                 if self.peek() == Some(b'(') {
                     self.i += 1;
-                    let mut args = vec![self.sum()?];
+                    if self.peek() == Some(b'"') {
+                        let names = self.quoted(&name)?;
+                        return (self.ask)(&name, &names);
+                    }
+                    if self.peek() == Some(b')') {
+                        self.i += 1;
+                        return (self.ask)(&name, &[]);
+                    }
+                    let mut args = vec![self.either()?];
                     while self.peek() == Some(b',') {
                         self.i += 1;
-                        args.push(self.sum()?);
+                        args.push(self.either()?);
                     }
                     if self.peek() != Some(b')') {
                         return Err(format!("missing ')' after the arguments of {name}"));
@@ -252,9 +416,9 @@ fn call(name: &str, a: &[f64]) -> Result<f64, String> {
         [x] => Ok(*x),
         _ => Err(format!("{name} takes one value")),
     };
-    let two = || match a {
-        [x, y] => Ok((*x, *y)),
-        _ => Err(format!("{name} takes two values")),
+    let many = |f: fn(f64, f64) -> f64| match a {
+        [first, rest @ ..] if !rest.is_empty() => Ok(rest.iter().fold(*first, |x, y| f(x, *y))),
+        _ => Err(format!("{name} takes two values or more")),
     };
     Ok(match name {
         "sin" => one()?.to_radians().sin(),
@@ -268,14 +432,19 @@ fn call(name: &str, a: &[f64]) -> Result<f64, String> {
         "round" => one()?.round(),
         "floor" => one()?.floor(),
         "ceil" => one()?.ceil(),
-        "min" => {
-            let (x, y) = two()?;
-            x.min(y)
-        }
-        "max" => {
-            let (x, y) = two()?;
-            x.max(y)
-        }
+        "min" => many(f64::min)?,
+        "max" => many(f64::max)?,
+        // (a value that cannot be, as 1/0, is no matter in the branch not taken)
+        "if" => match a {
+            [c, yes, no] => {
+                if holds(*c) {
+                    *yes
+                } else {
+                    *no
+                }
+            }
+            _ => return Err("if takes a condition and two values".into()),
+        },
         _ => return Err(format!("no function '{name}'")),
     })
 }
@@ -303,6 +472,49 @@ mod tests {
         assert!((v("atan(1)") - 45.0).abs() < 1e-12);
         assert_eq!(v("max(3, sqrt(16)) + min(1, 2)"), 5.0);
         assert!((v("2 * pi") - std::f64::consts::TAU).abs() < 1e-15);
+    }
+
+    #[test]
+    fn conditions_choose_values() {
+        assert_eq!(v("if(2 < 3, 10, 20)"), 10.0);
+        assert_eq!(v("if(2 < 3 and not 1 > 5, 10, 20)"), 10.0);
+        assert_eq!(v("if(2 = 3 or 1 >= 5, 10, 20)"), 20.0);
+        assert_eq!(v("if(0 > 1, 1 / 0, 7)"), 7.0);
+        assert_eq!(v("0.1 * 3 <= 0.3"), 1.0);
+        assert_eq!(v("0.1 * 3 < 0.3"), 0.0);
+        assert_eq!(v("0.1 + 0.2 = 0.3"), 1.0);
+        assert_eq!(v("1 < 2 <= 2"), 1.0);
+        assert_eq!(v("1 < 2 < 2"), 0.0);
+        assert_eq!(v("3 != 4") + v("3 <> 4") + v("3 == 3"), 3.0);
+        assert_eq!(v("max(1, 5, 3) - min(4, 2, 9)"), 3.0);
+        assert!(eval("1 < ", &HashMap::new()).is_err());
+        assert!(eval("if(1, 2)", &HashMap::new()).is_err());
+        assert!(eval("volume(\"Plate\")", &HashMap::new()).is_err());
+        assert!(eval(&"(".repeat(100_000), &HashMap::new()).is_err());
+        assert!(eval(&"-".repeat(100_000), &HashMap::new()).is_err());
+        // names that begin like a word are names
+        let vars = HashMap::from([("order".to_string(), 4.0), ("android".to_string(), 2.0)]);
+        assert_eq!(eval("order + android", &vars), Ok(6.0));
+        assert!(!is_name("and") && is_name("order"));
+    }
+
+    #[test]
+    fn rules_ask_of_the_model_by_names_in_quotes() {
+        let ask = |what: &str, of: &[String]| match (what, of) {
+            ("volume", [b]) if b == "w plate" => Ok(12.0),
+            ("count", []) => Ok(3.0),
+            ("gap", [a, b]) => Ok((a.len() + b.len()) as f64),
+            _ => Err(format!("no {what}")),
+        };
+        let vars = HashMap::from([("w".to_string(), 2.0)]);
+        let e = |s: &str| eval_with(s, &vars, &ask);
+        assert_eq!(e("volume(\"w plate\") * w"), Ok(24.0));
+        assert_eq!(e("count() + gap(\"a\", \"bc\")"), Ok(6.0));
+        assert!(e("volume(\"x\")").is_err() && e("volume(\"w plate").is_err());
+        assert_eq!(
+            rename("volume(\"w plate\") * w", "w", "wide"),
+            "volume(\"w plate\") * wide"
+        );
     }
 
     #[test]

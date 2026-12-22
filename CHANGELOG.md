@@ -107,6 +107,21 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - MCP: the `sheets` tool sets up the drawing, `dimensions` places dimensions on it; `drawing`
   writes it.
 
+- **Families of parts (Edit ▸ Part family…)**: one model and a table of its members, the
+  parameters (and features some do not have) in its columns. The table is opened from and saved
+  to CSV, copied from and pasted into a spreadsheet; a column that is no parameter yet becomes
+  one. **Write all members** puts each in a file of its own: STEP, IGES, STL, 3MF, OBJ, glTF,
+  projects or drawings.
+- A part file that is a family asks which member goes into the assembly. A component is made
+  another member where it is, with its mates: **Member** in Properties ▸ Component.
+- Expressions take conditions: `if(d < 10, 1, 1.5)`, `< <= > >= = !=`, `and`, `or`, `not`; `min`
+  and `max` take any number of values.
+- `nurbix convert --member <name>` and `--members` write one or all members of a family; `nurbix
+  info` names them.
+- MCP: `parameters` (named values, and what they drive), `family` (the table, the member shown,
+  all of them written) and `exchange` (a component made another member); `insert` takes a member.
+- Sample project: a family of hexagon bolts, M5 to M20.
+
 ### Changed
 - **Intersection curves** are a body of curves that follows both bodies; they used to join the
   picked curves and stay as they were.
@@ -149,6 +164,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   worked out where it is, and one between two sample points is looked for.
 - A cut whose end was moved onto a corner close by could turn back on itself there, by less than
   a thousandth of a millimetre, and leave the solid open when drawn very finely.
+- A part file put into an assembly kept the features its active configuration leaves out, once
+  the assembly was saved and opened again. Bodies used up by booleans no longer come along.
 
 ## 0.1.0-beta.3 (2026-12-22)
 

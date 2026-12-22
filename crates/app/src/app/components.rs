@@ -10,6 +10,14 @@ use eframe::egui;
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
 
+/// A member of the family in a part file to be chosen, for a new component or for one there is.
+pub(super) struct MemberPick {
+    path: std::path::PathBuf,
+    names: Vec<String>,
+    find: String,
+    comp: Option<u64>,
+}
+
 impl NurbixApp {
     /// Bodies and components brought into one after what was done to either.
     pub(super) fn settle_components(&mut self) {
@@ -277,8 +285,153 @@ impl NurbixApp {
             .collect()
     }
 
+    /// The project at `path` put in; of a family, the member is asked for first.
     pub(super) fn insert_part_from(&mut self, path: &std::path::Path) {
-        let read = match crate::partfile::read(path, &self.own_files()) {
+        match crate::partfile::members(path) {
+            Ok(names) if !names.is_empty() => self.ask_member(path, names, None),
+            _ => self.insert_member(path, None),
+        }
+    }
+
+    fn ask_member(&mut self, path: &std::path::Path, names: Vec<String>, comp: Option<u64>) {
+        self.member_pick = Some(MemberPick {
+            path: path.to_path_buf(),
+            names,
+            find: String::new(),
+            comp,
+        });
+    }
+
+    /// The window that asks which member of a family it is to be.
+    pub(super) fn member_pick_ui(&mut self, ctx: &egui::Context) {
+        let Some(pick) = &mut self.member_pick else {
+            return;
+        };
+        let now = pick.comp.and_then(|c| {
+            let link = self.bodies.assembly.def_of(c)?.file.as_ref()?;
+            link.member.clone()
+        });
+        let mut open = true;
+        let mut chosen: Option<Option<String>> = None;
+        let title = pick.path.file_stem().map(|n| n.to_string_lossy());
+        egui::Window::new(tf!("Which {}?", title.unwrap_or_default()))
+            .id(egui::Id::unique("member-pick"))
+            .fade_in(false)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(300.0);
+                if pick.names.len() > 12 {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut pick.find)
+                            .hint_text(tr("Search"))
+                            .desired_width(f32::INFINITY),
+                    );
+                    if ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
+                }
+                let find = pick.find.trim().to_lowercase();
+                let names = pick.names.iter();
+                let names: Vec<&String> =
+                    names.filter(|n| n.to_lowercase().contains(&find)).collect();
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if let ([one], true) = (&names[..], enter) {
+                    chosen = Some(Some(one.to_string()));
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .auto_shrink([false, true])
+                    .show_rows(ui, 24.0, names.len(), |ui, shown| {
+                        for n in &names[shown] {
+                            let on = now.as_ref() == Some(*n);
+                            let w = egui::vec2(ui.available_width(), 24.0);
+                            let b = egui::Button::selectable(on, n.as_str()).min_size(w);
+                            if ui.add(b).clicked() {
+                                chosen = Some(Some(n.to_string()));
+                            }
+                        }
+                    });
+                ui.separator();
+                if ui
+                    .button(tr("As the project is"))
+                    .on_hover_text(tr("the member it was saved with, whichever that is later"))
+                    .clicked()
+                {
+                    chosen = Some(None);
+                }
+            });
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if let Some(member) = chosen {
+            let (path, comp) = (pick.path.clone(), pick.comp);
+            self.member_pick = None;
+            match comp {
+                Some(c) => self.exchange_member(c, &path, member.as_deref()),
+                None => self.insert_member(&path, member.as_deref()),
+            }
+        } else if !open || esc {
+            self.member_pick = None;
+        }
+    }
+
+    /// The definition `read` is, put among those of the model if it is not there as it is.
+    fn definition_of(&mut self, read: crate::partfile::Read) -> u64 {
+        // a file that is here already is the same part
+        // (written since it was read, it is taken over first)
+        let same = |d: &&assembly::Def| d.file.as_ref().is_some_and(|f| f.alike(&read.link));
+        let known = self.bodies.assembly.defs.iter().find(same);
+        let fresh = known.is_some_and(|d| d.file.as_ref() == Some(&read.link));
+        let known = known.map(|d| d.id);
+        known.filter(|_| fresh).unwrap_or_else(|| {
+            crate::partfile::put(
+                &mut self.bodies,
+                &mut self.settings.bindings,
+                &mut self.next_id,
+                &mut self.next_rev,
+                read,
+                known,
+            )
+        })
+    }
+
+    /// Component `comp` becomes another member of the family in the file at `path`.
+    pub(super) fn exchange_member(
+        &mut self,
+        comp: u64,
+        path: &std::path::Path,
+        member: Option<&str>,
+    ) {
+        let read = match crate::partfile::read(path, member, &self.own_files()) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status = tf!("Import failed: {}", tr(&e));
+                return;
+            }
+        };
+        self.change_components(|app| {
+            let def = app.definition_of(read);
+            let done = crate::partfile::exchange(
+                &mut app.bodies,
+                &mut app.settings.bindings,
+                &mut app.next_id,
+                comp,
+                def,
+            );
+            app.settle_components();
+            app.pick_component(comp);
+            app.status = match (done, app.bodies.assembly.comp(comp)) {
+                (Err(e), _) => tr(e).into(),
+                (_, Some(c)) => tf!("It is {} now", c.name),
+                _ => String::new(),
+            };
+        });
+        self.part_files.0 = self.part_stamps();
+    }
+
+    pub(super) fn insert_member(&mut self, path: &std::path::Path, member: Option<&str>) {
+        let read = match crate::partfile::read(path, member, &self.own_files()) {
             Ok(r) => r,
             Err(e) => {
                 self.status = tf!("Import failed: {}", tr(&e));
@@ -286,26 +439,11 @@ impl NurbixApp {
             }
         };
         self.settle_components();
-        // a file that is here already is the same part
-        // (written since it was read, it is taken over first)
-        let same = |d: &&assembly::Def| d.file.as_ref().is_some_and(|f| f.path == read.link.path);
-        let known = self.bodies.assembly.defs.iter().find(same);
-        let fresh = known.is_some_and(|d| d.file.as_ref() == Some(&read.link));
-        let known = known.map(|d| d.id);
         // beside what there is
         refresh_cache(&self.bodies, &mut self.cache);
         let there = world_bounds(&self.bodies, &self.cache, true);
         self.change_components(|app| {
-            let def = known.filter(|_| fresh).unwrap_or_else(|| {
-                crate::partfile::put(
-                    &mut app.bodies,
-                    &mut app.settings.bindings,
-                    &mut app.next_id,
-                    &mut app.next_rev,
-                    read,
-                    known,
-                )
-            });
+            let def = app.definition_of(read);
             let made = assembly::insert(
                 &mut app.bodies,
                 &mut app.settings.bindings,
@@ -370,7 +508,7 @@ impl NurbixApp {
             self.status = tf!("Save failed: {}", e);
             return;
         }
-        let read = match crate::partfile::read(path, &self.own_files()) {
+        let read = match crate::partfile::read(path, None, &self.own_files()) {
             Ok(r) => r,
             Err(e) => {
                 self.status = tf!("Save failed: {}", tr(&e));
@@ -557,6 +695,17 @@ impl NurbixApp {
                 ui.label(tf!("Follows {}", name.unwrap_or_default()))
                     .on_hover_text(link.path.display().to_string());
                 let there = link.path.exists();
+                if let Some(m) = &link.member {
+                    let r = ui.add_enabled(there, egui::Button::new(tf!("Member: {} ▾", m)));
+                    if r.on_hover_text(tr("make it another member of the family"))
+                        .clicked()
+                    {
+                        match crate::partfile::members(&link.path) {
+                            Ok(names) => self.ask_member(&link.path, names, Some(shown)),
+                            Err(e) => self.status = tf!("Open failed: {}", e),
+                        }
+                    }
+                }
                 if ui
                     .add_enabled(there, egui::Button::new(tr("Open its file")))
                     .on_hover_text(tr("in another window; saved there, it changes here"))

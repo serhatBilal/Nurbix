@@ -206,7 +206,16 @@ impl NurbixApp {
                     }
                 }
                 ui.separator();
-                ui.strong(tr("Configurations"));
+                ui.horizontal(|ui| {
+                    ui.strong(tr("Configurations"));
+                    if ui
+                        .small_button(tr("As a table…"))
+                        .on_hover_text(tr("all of them at once: a family of parts"))
+                        .clicked()
+                    {
+                        self.family.open = true;
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .radio(self.settings.active.is_none(), tr("as the table is"))
@@ -366,18 +375,8 @@ impl NurbixApp {
     /// its features left out of the bodies, those of the one before put back, its values
     /// driving the parameters' bindings.
     pub(super) fn activate_configuration(&mut self, k: Option<usize>) {
-        self.settings.active = k.filter(|k| *k < self.settings.configurations.len());
         let rev = self.rev();
-        let skip: Vec<Vec<usize>> = self
-            .bodies
-            .iter()
-            .map(|b| self.settings.left_out(&self.bodies, b.id))
-            .collect();
-        for (b, skip) in self.bodies.iter_mut().zip(skip) {
-            if crate::model::suppress(b, &skip) {
-                b.rev = rev;
-            }
-        }
+        crate::family::activate(&mut self.bodies, &mut self.settings, k, rev);
         self.dirty = true;
         self.upload_pending = true;
         self.apply_parameters();

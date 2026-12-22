@@ -262,7 +262,7 @@ impl NurbixApp {
                 ui.separator();
                 self.items(ui, &[Cmd::Duplicate, Cmd::Delete]);
                 ui.separator();
-                self.items(ui, &[Cmd::Parameters, Cmd::Settings]);
+                self.items(ui, &[Cmd::Parameters, Cmd::Family, Cmd::Settings]);
             });
             ui.menu_button(tr("Create"), |ui| {
                 ui.menu_button(sub("Sketch on plane"), |ui| self.sketch_planes_menu(ui));

@@ -18,6 +18,10 @@ usage:
   nurbix convert <input> <output>  convert a file to another format, without a window
   nurbix convert <input> <output.pdf> --3d
                                    a 3D PDF: the model to turn and zoom in a PDF reader
+  nurbix convert <project.nbx> <output> --member <name>
+                                   one member of the project's family of parts
+  nurbix convert <project.nbx> <output> --members
+                                   all of them, each in a file of its own (bolt.step: bolt-M8.step, ...)
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -198,25 +202,141 @@ fn load(path: &Path) -> Result<Loaded, String> {
     })
 }
 
-fn convert(args: &[String]) -> Result<String, String> {
-    let (three_d, args) = match args {
-        [a, b, flag] if flag == "--3d" => (true, [a.clone(), b.clone()]),
-        [a, b] => (false, [a.clone(), b.clone()]),
-        _ => return Err("usage: nurbix convert <input> <output> [--3d]".into()),
-    };
-    let [input, output] = &args;
-    let (input, output) = (Path::new(input), Path::new(output));
+/// `output`, if it is named as a file that can be written.
+pub fn writable(output: &Path) -> Result<&Path, String> {
     let ext = extension(output);
-    if three_d && ext != "pdf" {
-        return Err("--3d writes a .pdf".into());
-    }
     if !OUTPUTS.contains(&ext.as_str()) {
         return Err(format!(
             "cannot write '.{ext}' files (output: .{})",
             OUTPUTS.join(" .")
         ));
     }
-    let loaded = load(input)?;
+    Ok(output)
+}
+
+/// What `convert` is asked to do.
+struct Asked<'a> {
+    input: &'a Path,
+    output: &'a Path,
+    three_d: bool,
+    /// The member of the family to write (`--member`).
+    member: Option<&'a str>,
+    /// Every member, each in a file of its own (`--members`).
+    all: bool,
+}
+
+fn asked(args: &[String]) -> Result<Asked<'_>, String> {
+    const USAGE: &str =
+        "usage: nurbix convert <input> <output> [--3d] [--member <name> | --members]";
+    let (mut files, mut three_d, mut member, mut all) = (Vec::new(), false, None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--3d" => three_d = true,
+            "--members" => all = true,
+            "--member" => member = Some(it.next().ok_or(USAGE)?.as_str()),
+            f => files.push(Path::new(f)),
+        }
+    }
+    let [input, output] = files[..] else {
+        return Err(USAGE.into());
+    };
+    if all && member.is_some() {
+        return Err(USAGE.into());
+    }
+    let ext = extension(output);
+    if three_d && ext != "pdf" {
+        return Err("--3d writes a .pdf".into());
+    }
+    writable(output)?;
+    Ok(Asked {
+        input,
+        output,
+        three_d,
+        member,
+        all,
+    })
+}
+
+fn convert(args: &[String]) -> Result<String, String> {
+    let a = asked(args)?;
+    let mut loaded = load(a.input)?;
+    if !a.all && a.member.is_none() {
+        return write(&loaded, a.output, a.three_d);
+    }
+    let family = &loaded.settings.configurations;
+    if family.is_empty() {
+        return Err(format!(
+            "{}: there is no family of parts in it",
+            a.input.display()
+        ));
+    }
+    let Some(name) = a.member else {
+        let done = write_members(
+            &loaded.bodies,
+            &loaded.settings,
+            a.output,
+            a.three_d,
+            |_| {},
+        );
+        let bad = done.iter().filter(|d| d.is_err()).count();
+        let told: Vec<String> = done.into_iter().map(|d| d.unwrap_or_else(|e| e)).collect();
+        let told = told.join("\n");
+        return if bad == 0 { Ok(told) } else { Err(told) };
+    };
+    let Some(k) = crate::family::member(&loaded.settings, name) else {
+        let names: Vec<&str> = family.iter().map(|c| c.name.as_str()).collect();
+        return Err(format!(
+            "there is no '{name}' in the table (it has: {})",
+            names.join(", ")
+        ));
+    };
+    let (bodies, settings, cache, wrong) =
+        crate::family::as_member(&loaded.bodies, &loaded.settings, k);
+    if let Some(why) = wrong.first() {
+        return Err(format!("{name}: {why}"));
+    }
+    (loaded.bodies, loaded.settings, loaded.cache) = (bodies, settings, cache);
+    write(&loaded, a.output, a.three_d)
+}
+
+/// Each member of the family in the project written to a file of its own beside `output`
+/// (`bolt.step`: `bolt-M8.step`, ...), and what came of each. `at` hears which is being made.
+/// A member that cannot be built as the table has it is not written.
+pub fn write_members(
+    bodies: &Model,
+    settings: &crate::doc::Settings,
+    output: &Path,
+    three_d: bool,
+    mut at: impl FnMut(usize),
+) -> Vec<Result<String, String>> {
+    let all = &settings.configurations;
+    let names: Vec<String> = all.iter().map(|c| c.name.clone()).collect();
+    let mut out = Vec::new();
+    for (k, path) in crate::family::files(output, &names).iter().enumerate() {
+        at(k);
+        let (bodies, settings, cache, wrong) = crate::family::as_member(bodies, settings, k);
+        let done = match wrong.first() {
+            Some(why) => Err(why.clone()),
+            None => {
+                let one = Loaded {
+                    bodies,
+                    cache,
+                    pmi: Pmi::default(),
+                    settings,
+                    facts: Vec::new(),
+                };
+                write(&one, path, three_d)
+            }
+        };
+        out.push(done.map_err(|e| format!("{}: {e}", names[k])));
+    }
+    out
+}
+
+/// Writes what was loaded to `output`, in the format its name says; what was done.
+fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String> {
+    let ext = extension(output);
     const NOTHING: &str = "nothing to write: no body of the input could be built";
     let stem = output
         .file_stem()
@@ -333,6 +453,11 @@ fn info(args: &[String]) -> Result<String, String> {
     let mut rows: Vec<(&str, String)> = vec![("file", path.display().to_string())];
     rows.extend(loaded.facts.iter().map(|(k, v)| (*k, v.clone())));
 
+    let family = &loaded.settings.configurations;
+    if !family.is_empty() {
+        let names: Vec<&str> = family.iter().map(|c| c.name.as_str()).collect();
+        rows.push(("family", names.join(", ")));
+    }
     let (mut brep, mut meshes, mut tris, mut closed) = (0, 0, 0, 0);
     let mut open: Vec<&str> = Vec::new();
     let mut parts: HashSet<*const nurbix_brep::Part> = HashSet::new();
@@ -548,7 +673,7 @@ mod tests {
             convert(&args(&[path.to_str().unwrap(), nbx.to_str().unwrap()])).unwrap();
             nbx
         };
-        let part = crate::partfile::read(&step(10.0), &[]).unwrap();
+        let part = crate::partfile::read(&step(10.0), None, &[]).unwrap();
         let (mut m, mut bound, mut id, mut rev) = (Model::default(), Vec::new(), 1, 1);
         let def = crate::partfile::put(&mut m, &mut bound, &mut id, &mut rev, part, None);
         for x in [0.0, 100.0] {

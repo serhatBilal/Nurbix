@@ -56,8 +56,8 @@ pub(crate) fn tools() -> Vec<Value> {
          "inputSchema": schema(json!({}), &[])}),
         json!({"name": "component", "description": "Make bodies (and components) one component, a part that can be in the model many times: `copy` and `pattern` of a component put in more of it, and a change to a body in one (fillet, hole, boolean, ...) changes all. A component moves, and is mated, as one. Its bodies are then named by the way to them, e.g. \"Bolt:1/Head\".",
          "inputSchema": schema(json!({"bodies": {"type": "array", "items": any}, "name": {"type": "string", "description": "the part's name; its components are numbered, \"Bolt:1\", \"Bolt:2\""}}), &["bodies"])}),
-        json!({"name": "insert", "description": "Put a Nurbix project (.nbx) into the model as a component that follows its file, turned by `angle` degrees about `axis` and moved to `at`. The same file again gives another component of the same part.",
-         "inputSchema": schema(json!({"path": {"type": "string"}, "at": point, "axis": point, "angle": {"type": "number"}}), &["path"])}),
+        json!({"name": "insert", "description": "Put a Nurbix project (.nbx) into the model as a component that follows its file, turned by `angle` degrees about `axis` and moved to `at`. The same file again gives another component of the same part. Where the project is a family of parts, `member` says which it is to be.",
+         "inputSchema": schema(json!({"path": {"type": "string"}, "member": {"type": "string"}, "at": point, "axis": point, "angle": {"type": "number"}}), &["path"])}),
         json!({"name": "separate", "description": "Make a component a part of its own: what is changed in it changes in no other one.",
          "inputSchema": schema(json!({"component": name}), &["component"])}),
         json!({"name": "take_apart", "description": "Take a component away and leave its bodies where they are.",
@@ -168,7 +168,7 @@ impl Session {
     }
 
     /// `f` with component `comp` open for editing in place.
-    fn inside<R>(&mut self, comp: Option<u64>, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn inside<R>(&mut self, comp: Option<u64>, f: impl FnOnce(&mut Self) -> R) -> R {
         self.with_ids(|m, b, id| assembly::open(m, b, id, comp));
         let r = f(self);
         self.refresh();
@@ -218,7 +218,7 @@ impl Session {
                 }
                 self.bodies = m;
             } else if mated || !m.assembly.comps.is_empty() {
-                let read = crate::partfile::read(path, &[])?;
+                let read = crate::partfile::read(path, None, &[])?;
                 let def = self.put_part(read, None);
                 self.with_ids(|m, b, id| assembly::insert(m, b, id, def, Xform::IDENTITY))?;
                 crate::partfile::untie(&mut self.bodies, def);
@@ -295,6 +295,19 @@ impl Session {
         def
     }
 
+    /// The number of the part `read` is, put in if it is not here as it is.
+    pub(crate) fn definition_of(&mut self, read: crate::partfile::Read) -> u64 {
+        // a file that is here already is the same part
+        let known = self.bodies.assembly.defs.iter();
+        let known = known
+            .filter_map(|d| Some((d.id, d.file.clone()?)))
+            .find(|(_, f)| f.alike(&read.link));
+        match known {
+            Some((def, f)) if f == read.link => def,
+            old => self.put_part(read, old.map(|o| o.0)),
+        }
+    }
+
     pub(crate) fn insert_part(&mut self, args: &Value) -> Result<Value, String> {
         let at = vec3(args.get("at"), "at")?.unwrap_or(Vec3::ZERO);
         let turn = match vec3(args.get("axis"), "axis")? {
@@ -304,16 +317,9 @@ impl Session {
             Some(_) => return Err("the axis needs a direction".into()),
             None => Xform::IDENTITY,
         };
-        let read = crate::partfile::read(Path::new(string(args, "path")?), &[])?;
-        // a file that is here already is the same part
-        let known = self.bodies.assembly.defs.iter();
-        let known = known
-            .filter_map(|d| Some((d.id, d.file.clone()?)))
-            .find(|(_, f)| f.path == read.link.path);
-        let def = match known {
-            Some((def, f)) if f == read.link => def,
-            old => self.put_part(read, old.map(|o| o.0)),
-        };
+        let member = args.get("member").and_then(Value::as_str);
+        let read = crate::partfile::read(Path::new(string(args, "path")?), member, &[])?;
+        let def = self.definition_of(read);
         let at = turn.then(&Xform::translation(at));
         let comp = self.with_ids(|m, b, id| assembly::insert(m, b, id, def, at))?;
         self.refresh();
@@ -321,7 +327,7 @@ impl Session {
     }
 
     /// What there is to say of a component just made.
-    fn told(&self, comp: u64) -> Value {
+    pub(crate) fn told(&self, comp: u64) -> Value {
         let names = self.names();
         let ids: HashSet<u64> = self.bodies_under(comp).into_iter().collect();
         let its = self.bodies.iter().zip(&names.bodies).enumerate();

@@ -287,7 +287,7 @@ impl Assembly {
     }
 
     /// A name for another component of `def`.
-    fn next_name(&self, def: u64) -> String {
+    pub(crate) fn next_name(&self, def: u64) -> String {
         let base = self.def(def).map_or("", |d| d.name.as_str());
         let last = self
             .comps
@@ -1303,7 +1303,7 @@ pub fn settle(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> 
 
 /// A definition of a file that is no longer as it was `before` is of that file no longer, nor
 /// is any that holds it by a file of its own.
-fn release(m: &mut Model, before: &Assembly) {
+pub(crate) fn release(m: &mut Model, before: &Assembly) {
     let tied = |d: &Def| d.file.is_some() || d.within.is_some();
     if !before.defs.iter().any(tied) {
         return;

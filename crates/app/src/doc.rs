@@ -1041,6 +1041,9 @@ struct DefDto {
     /// The file it is of, and a number for what was in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file: Option<(String, u64)>,
+    /// The member of the family in that file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    family_member: Option<String>,
     /// The definition whose file it came with, and its number there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     within: Option<(u64, u64)>,
@@ -2965,6 +2968,7 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
                 };
                 (path, l.mark)
             }),
+            family_member: d.file.as_ref().and_then(|l| l.member.clone()),
             within: d.within,
         }
     };
@@ -3029,6 +3033,7 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
             file: d.file.map(|(path, mark)| crate::partfile::Link {
                 path: path.into(),
                 mark,
+                member: d.family_member,
             }),
             within: d.within,
         })

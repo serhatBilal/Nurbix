@@ -1017,6 +1017,12 @@ impl NurbixApp {
                 app.camera.set_view(-60.0, 30.0);
                 app.fit_view();
             }
+            (_, Some(kind @ ("family" | "family-table"))) => {
+                app.hex_bolt();
+                app.family.open = kind == "family-table";
+                app.camera.set_view(-60.0, 20.0);
+                app.fit_view();
+            }
             (_, Some("references")) => {
                 // a block, a plane 30 above XY with a disc sketched on it, a plane turned 45°
                 // about X and an axis
