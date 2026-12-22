@@ -17,7 +17,7 @@ const MATERIALS: [(&str, f64); 7] = [
 
 /// The density bodies start with: a mark that no material was chosen (no material is a
 /// kilogram per cubic centimetre), not a weight to show.
-pub(super) const UNSET: f64 = 1.0;
+pub(super) const UNSET: f64 = crate::model::NO_MATERIAL;
 
 /// The preset whose density matches, else "Custom" ("Not set" for a body fresh made).
 pub(super) fn material_name(density: f64) -> &'static str {

@@ -468,6 +468,7 @@ impl NurbixApp {
         self.fea_legend(ui, rect);
         self.draw_mode_shape(ui, rect);
 
+        self.rules_overlay(ui, rect);
         // --- measurement overlay ---
         if self.measure_mode {
             let painter = ui.painter_at(rect);

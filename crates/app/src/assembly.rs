@@ -1564,10 +1564,14 @@ pub fn bring_in(
     for (k, d) in brought.defs.into_iter().enumerate() {
         let bodies = d.bodies.into_iter().enumerate();
         let pieces: Vec<Piece> = bodies
-            .map(|(i, body)| Piece {
-                slot: i as u32 + 1,
-                body,
-                bindings: Vec::new(),
+            .map(|(i, mut body)| {
+                // (a definition's body has its place there for a number)
+                body.id = i as u64 + 1;
+                Piece {
+                    slot: i as u32 + 1,
+                    body,
+                    bindings: Vec::new(),
+                }
             })
             .collect();
         let after = pieces.len() as u32 + 1;
@@ -2434,6 +2438,23 @@ pub(crate) mod tests {
             let mut back = Shop::new(Vec::new());
             let ids = bring_in(&mut back.m, &mut back.bindings, &mut back.next, brought);
             assert_eq!(ids.len(), 8);
+            // it can be saved at once, and opened again
+            let text = crate::doc::save_project(&back.m, &Default::default());
+            let (again, _) = crate::doc::load_project(&text, 1).unwrap();
+            assert_eq!(again.len(), 8);
+            // as can what was written with its bodies without numbers
+            let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for d in old["assembly"]["definitions"].as_array_mut().unwrap() {
+                for b in d
+                    .get_mut("bodies")
+                    .into_iter()
+                    .flat_map(|b| b.as_array_mut().unwrap())
+                {
+                    b["id"] = 0.into();
+                }
+            }
+            let (again, _) = crate::doc::load_project(&old.to_string(), 1).unwrap();
+            assert_eq!(again.len(), 8);
             back.settle();
             assert_eq!(back.m.len(), 8);
             // every body is where it was

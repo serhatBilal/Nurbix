@@ -229,6 +229,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::Measure), Icon::Measure, "Measure"),
                         (Run(Cmd::Section), Icon::Section, "Section"),
                         (Run(Cmd::Interference), Icon::Interference, "Interference"),
+                        (Run(Cmd::Rules), Icon::Check, "Rules"),
                     ],
                 ),
                 (

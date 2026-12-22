@@ -90,6 +90,7 @@ pub(super) enum Cmd {
     Tolerances,
     Bom,
     Interference,
+    Rules,
     Zebra,
     AnalysisOff,
     Gaussian,
@@ -424,6 +425,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::EditInPlace,
         "Assembly > Edit in place",
         "yerinde düzenle bileşen aç montaj içinde",
+    ),
+    (
+        Cmd::Rules,
+        "Analysis > Rules…",
+        "kural denetim kontrol et kalınlığı duvar ağırlık boşluk check wall thickness knowledge",
     ),
     (
         Cmd::Interference,
@@ -858,6 +864,7 @@ impl NurbixApp {
             Cmd::Measure => self.measure_mode,
             Cmd::Move => self.mover.on,
             Cmd::Interference => self.interference_open,
+            Cmd::Rules => self.rules.open,
             Cmd::Gaussian => self.analysis == Analysis::Gaussian,
             Cmd::Mean => self.analysis == Analysis::Mean,
             Cmd::Draft => self.analysis == Analysis::Draft,
@@ -899,11 +906,16 @@ impl NurbixApp {
             Cmd::Render => self.render.open = true,
             Cmd::Mold => self.open_mold(),
             Cmd::New => {
-                let before = self.bodies.clone();
+                let (before, was) = (self.bodies.clone(), self.param_state());
                 self.bodies.clear();
+                // (nothing of the old project stays, and saving asks where: its file is not
+                // written over)
+                self.settings = Default::default();
+                self.param_values.clear();
+                self.path = None;
                 self.selected = None;
                 self.upload_pending = true;
-                self.push_undo(before);
+                self.push_undo_with(before, was);
             }
             Cmd::Import => self.import(),
             Cmd::ExportStep => self.export_cad(false),
@@ -1038,6 +1050,7 @@ impl NurbixApp {
             Cmd::Tolerances if self.tol_tool.is_some() => self.close_tolerances(),
             Cmd::Tolerances => self.open_tolerances(),
             Cmd::Bom => self.bom_open = !self.bom_open,
+            Cmd::Rules => self.rules.open = !self.rules.open,
             Cmd::Interference => {
                 self.interference_open = !self.interference_open;
                 self.upload_pending = true;

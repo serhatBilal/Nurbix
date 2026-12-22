@@ -3,6 +3,7 @@
 
 pub mod boolean;
 pub mod circles;
+pub mod clearance;
 pub mod continuity;
 pub mod cutaway;
 pub mod deviation;

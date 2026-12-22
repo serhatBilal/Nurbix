@@ -84,14 +84,14 @@ pub struct Image {
     pub rgb: Vec<u8>,
 }
 
-struct Tri {
-    v: [Vec3; 3],
-    n: Option<[Vec3; 3]>,
-    obj: u32,
+pub(crate) struct Tri {
+    pub v: [Vec3; 3],
+    pub n: Option<[Vec3; 3]>,
+    pub obj: u32,
 }
 
 #[derive(Clone, Copy)]
-struct Aabb {
+pub(crate) struct Aabb {
     lo: Vec3,
     hi: Vec3,
 }
@@ -106,6 +106,16 @@ impl Aabb {
     fn grow(&mut self, p: Vec3) {
         self.lo = Vec3::new(self.lo.x.min(p.x), self.lo.y.min(p.y), self.lo.z.min(p.z));
         self.hi = Vec3::new(self.hi.x.max(p.x), self.hi.y.max(p.y), self.hi.z.max(p.z));
+    }
+    /// How far `p` is from the box (0 in it).
+    pub fn off(&self, p: Vec3) -> f64 {
+        let out = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).max(0.0);
+        Vec3::new(
+            out(p.x, self.lo.x, self.hi.x),
+            out(p.y, self.lo.y, self.hi.y),
+            out(p.z, self.lo.z, self.hi.z),
+        )
+        .length()
     }
     /// The entry distance of the ray (origin, 1/direction) if it meets the box before `far`.
     fn hit(&self, o: Vec3, inv: Vec3, far: f64) -> bool {
@@ -128,19 +138,19 @@ impl Aabb {
 }
 
 /// A node: its box, and either two children or a run of triangles.
-struct Node {
-    bound: Aabb,
-    left: u32,
-    count: u32,
+pub(crate) struct Node {
+    pub bound: Aabb,
+    pub left: u32,
+    pub count: u32,
 }
 
-struct Bvh {
-    nodes: Vec<Node>,
-    tris: Vec<Tri>,
+pub(crate) struct Bvh {
+    pub nodes: Vec<Node>,
+    pub tris: Vec<Tri>,
 }
 
 impl Bvh {
-    fn new(mut tris: Vec<Tri>) -> Bvh {
+    pub fn new(mut tris: Vec<Tri>) -> Bvh {
         let mut nodes = Vec::new();
         let n = tris.len();
         if n > 0 {
@@ -194,7 +204,7 @@ impl Bvh {
     }
 
     /// The nearest hit along the ray within `far`: distance, triangle, barycentric (u, v).
-    fn hit(&self, o: Vec3, d: Vec3, far: f64) -> Option<(f64, usize, f64, f64)> {
+    pub fn hit(&self, o: Vec3, d: Vec3, far: f64) -> Option<(f64, usize, f64, f64)> {
         if self.nodes.is_empty() {
             return None;
         }

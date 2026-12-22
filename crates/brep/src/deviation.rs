@@ -12,14 +12,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 /// A face as it is asked about: laid out well, with its outline in its parameters.
-struct Laid {
+pub(crate) struct Laid {
     face: Face,
     outline: Option<Vec<Vec<[f64; 2]>>>,
     edges: Vec<Arc<Edge>>,
 }
 
 impl Laid {
-    fn new(f: &Face, fine: f64) -> Laid {
+    pub fn new(f: &Face, fine: f64) -> Laid {
         let face = well_placed(f).unwrap_or_else(|| f.clone());
         let mut seen = HashSet::new();
         let edges = face.loops.iter().flat_map(|l| &l.coedges);
@@ -36,7 +36,7 @@ impl Laid {
 
     /// The point of the face nearest to `p` (`foot`: about where), and the face's normal
     /// there; none where it is on the face's border.
-    fn nearest(&self, p: Vec3, foot: Vec3) -> (Vec3, Option<Vec3>) {
+    pub fn nearest(&self, p: Vec3, foot: Vec3) -> (Vec3, Option<Vec3>) {
         let s = &self.face.surface;
         if matches!(s, Surface::Mesh(_)) {
             return (foot, None);

@@ -2643,6 +2643,10 @@ pub fn rotation(rot: [f64; 3]) -> [[f64; 3]; 3] {
     ]
 }
 
+/// The density of a body no material was chosen for (none weighs a kilogram per cubic
+/// centimetre).
+pub const NO_MATERIAL: f64 = 1.0;
+
 #[derive(Clone, Debug)]
 pub struct Body {
     pub id: u64,

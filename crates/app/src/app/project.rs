@@ -58,6 +58,7 @@ impl NurbixApp {
                     crate::partfile::resolve(&mut bodies, dir);
                 }
                 self.settings = settings;
+                self.drawing_rest = self.settings.drawing.clone();
                 self.param_values.clear();
                 self.next_id = bodies.last_id() + 1;
                 self.next_rev = rev + bodies.len() as u64 + 1;
@@ -236,14 +237,14 @@ impl NurbixApp {
                 if let Some(dir) = path.parent() {
                     crate::partfile::resolve(&mut bodies, dir);
                 }
-                let before = self.bodies.clone();
+                let (before, was) = (self.bodies.clone(), self.param_state());
                 self.settings = settings;
                 self.param_values.clear();
                 self.next_id = self.next_id.max(bodies.last_id() + 1);
                 self.next_rev = rev + bodies.len() as u64 + 1;
                 self.bodies = bodies;
                 self.selected = None;
-                self.push_undo(before);
+                self.push_undo_with(before, was);
                 self.upload_pending = true;
                 self.fit_pending = true;
                 // not the project file any more: saving asks where

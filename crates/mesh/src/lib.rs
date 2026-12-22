@@ -31,6 +31,7 @@ pub mod stock;
 pub mod tessellate;
 pub mod threemf;
 pub mod timing;
+pub mod tree;
 pub mod u3d;
 pub mod vcarve;
 mod xml;

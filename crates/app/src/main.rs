@@ -48,6 +48,7 @@ mod place;
 mod plugins;
 mod prefs;
 mod revisions;
+mod rules;
 mod seat;
 mod sectionio;
 mod sketch;

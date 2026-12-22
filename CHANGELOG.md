@@ -118,6 +118,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   and `max` take any number of values.
 - `nurbix convert --member <name>` and `--members` write one or all members of a family; `nurbix
   info` names them.
+- **Rules (Analysis ▸ Rules…)**: conditions the project has to meet, such as
+  `wall("Case") >= 1.2` or `gap("Lid", "Case") >= 0.2`, over the parameters and what the bodies
+  measure: thinnest wall, smallest hole, mass, volume, sizes, gaps and overlaps. They are watched
+  while you work, broken ones are marked in the view with the advice given for them, and members
+  of a family that break one are not written.
+- `nurbix check <project>` tells of a project's rules and fails when one is broken; MCP: `rules`.
+- Undo takes back changes of the part family table, the rules and the drawing as well.
 - MCP: `parameters` (named values, and what they drive), `family` (the table, the member shown,
   all of them written) and `exchange` (a component made another member); `insert` takes a member.
 - Sample project: a family of hexagon bolts, M5 to M20.
@@ -137,6 +144,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- An assembly read from STEP and saved as a project could not be opened again ("its component has
+  no shape for it"). Projects saved so open now.
+- File ▸ New kept the old project's file, parameters and drawing, so that saving wrote the new
+  model over the old project.
 - The Delete key deleted the selected body while the drawing was open in the model's place.
 - Sections of drawings: a cut face could stay without hatching when its outline ran along the
   seam of a face or met itself only within the tolerance of an imported file; the bend of an

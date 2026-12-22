@@ -1196,6 +1196,8 @@ struct FileDto {
     configurations: Vec<Configuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<crate::rules::Rule>,
 }
 
 /// A reference plane (`a` origin, `b` normal, `c` x), axis (`a` point, `b` direction) or
@@ -2019,6 +2021,8 @@ pub struct Settings {
     pub configurations: Vec<Configuration>,
     /// The configuration in force (none: the parameters as the table has them, every feature).
     pub active: Option<usize>,
+    /// What the project has to meet.
+    pub rules: Vec<crate::rules::Rule>,
 }
 
 /// A configuration of the project: parameters with other expressions, and features left out
@@ -2994,6 +2998,12 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
         let bodies: Result<Vec<(Body, usize)>, String> =
             d.bodies.into_iter().map(body_from).collect();
         let (mut bodies, rolled): (Vec<Body>, Vec<usize>) = bodies?.into_iter().unzip();
+        // (of assemblies read from STEP they were once written without a number, in order)
+        if bodies.iter().all(|b| b.id == 0) {
+            for (k, b) in bodies.iter_mut().enumerate() {
+                b.id = k as u64 + 1;
+            }
+        }
         wake(&mut bodies, &rolled, |_, _| Vec::new());
         crate::derived::relink(&mut bodies, |b| b.rev);
         let piece = |body: Body| Piece {
@@ -3120,6 +3130,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
             .collect(),
         configurations: settings.configurations.clone(),
         active: settings.active,
+        rules: settings.rules.clone(),
     };
     serde_json::to_string(&dto).expect("document serialises")
 }
@@ -3181,6 +3192,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         bindings: dto.bindings,
         active: dto.active.filter(|k| *k < dto.configurations.len()),
         configurations: dto.configurations,
+        rules: dto.rules,
     };
     let mut settings = settings;
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();

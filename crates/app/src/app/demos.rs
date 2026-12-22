@@ -1017,6 +1017,47 @@ impl NurbixApp {
                 app.camera.set_view(-60.0, 30.0);
                 app.fit_view();
             }
+            (_, Some("rules")) => {
+                // the toleranced plate with a hole too near its side, a rod beside it
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 60.0,
+                        sy: 40.0,
+                        sz: 8.0,
+                    },
+                    [0.0; 3],
+                );
+                let hole = app.add(Geometry::Cylinder { r: 5.0, h: 20.0 }, [54.0, 20.0, -5.0]);
+                app.combine(plate, hole, BoolOp::Subtract);
+                if let Some(b) = app.bodies.last_mut() {
+                    b.name = "Plate".into();
+                    b.density = 2.7e-3;
+                }
+                let rod = app.add(Geometry::Cylinder { r: 4.0, h: 30.0 }, [20.0, 47.0, 0.0]);
+                if let Some(b) = app.bodies.iter_mut().find(|b| b.id == rod) {
+                    b.name = "Rod".into();
+                }
+                let rule = |name: &str, holds: &str, advice: &str| crate::rules::Rule {
+                    name: name.into(),
+                    holds: holds.into(),
+                    advice: advice.into(),
+                    mild: false,
+                };
+                app.settings.rules = vec![
+                    rule("Walls", "wall(\"Plate\") >= 2", "Move the hole in"),
+                    rule("Weight", "mass(\"Plate\") <= 60", ""),
+                    rule(
+                        "Room for the rod",
+                        "gap(\"Plate\", \"Rod\") >= 5",
+                        "Move the rod out",
+                    ),
+                    rule("Screw", "hole(\"Plate\") >= 9", ""),
+                ];
+                app.rules.open = true;
+                app.selected = app.bodies.iter().find(|b| b.name == "Plate").map(|b| b.id);
+                app.camera.set_view(-60.0, 40.0);
+                app.fit_view();
+            }
             (_, Some(kind @ ("family" | "family-table"))) => {
                 app.hex_bolt();
                 app.family.open = kind == "family-table";

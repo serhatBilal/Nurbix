@@ -22,6 +22,9 @@ usage:
                                    one member of the project's family of parts
   nurbix convert <project.nbx> <output> --members
                                    all of them, each in a file of its own (bolt.step: bolt-M8.step, ...)
+  nurbix check <project.nbx> [--members]
+                                   the project's rules (of every member of its family); fails when
+                                   one is broken
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -48,7 +51,7 @@ pub fn version() -> String {
 pub fn is_command(first: &str) -> bool {
     matches!(
         first,
-        "-h" | "--help" | "help" | "-V" | "--version" | "convert" | "info" | "mcp"
+        "-h" | "--help" | "help" | "-V" | "--version" | "convert" | "check" | "info" | "mcp"
     )
 }
 
@@ -67,6 +70,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             version()
         )),
         "convert" => convert(rest),
+        "check" => check(rest),
         "info" => info(rest),
         "mcp" => {
             let stdin = std::io::stdin();
@@ -318,20 +322,88 @@ pub fn write_members(
         let (bodies, settings, cache, wrong) = crate::family::as_member(bodies, settings, k);
         let done = match wrong.first() {
             Some(why) => Err(why.clone()),
-            None => {
-                let one = Loaded {
-                    bodies,
-                    cache,
-                    pmi: Pmi::default(),
-                    settings,
-                    facts: Vec::new(),
-                };
-                write(&one, path, three_d)
-            }
+            // (what must hold and does not is no part to be made)
+            None => match broken(&bodies, &settings, &cache) {
+                Some(why) => Err(why),
+                None => {
+                    let one = Loaded {
+                        bodies,
+                        cache,
+                        pmi: Pmi::default(),
+                        settings,
+                        facts: Vec::new(),
+                    };
+                    write(&one, path, three_d)
+                }
+            },
         };
         out.push(done.map_err(|e| format!("{}: {e}", names[k])));
     }
     out
+}
+
+/// The project's rules that must hold and do not.
+fn broken(m: &Model, s: &crate::doc::Settings, cache: &BuiltCache) -> Option<String> {
+    let told = crate::rules::look(m, s, cache, &mut Default::default());
+    crate::rules::against(s, &told)
+}
+
+/// The rules of a project, each with what became of it; an error when one that must hold does
+/// not.
+fn check(args: &[String]) -> Result<String, String> {
+    const USAGE: &str = "usage: nurbix check <project.nbx> [--members]";
+    let (file, all) = match args {
+        [f] => (f, false),
+        [f, m] | [m, f] if m == "--members" => (f, true),
+        _ => return Err(USAGE.into()),
+    };
+    let loaded = load(Path::new(file))?;
+    let s = &loaded.settings;
+    if s.rules.is_empty() {
+        return Err(format!("{file}: there are no rules in it"));
+    }
+    let count = s.configurations.len();
+    if all && count == 0 {
+        return Err(format!("{file}: there is no family of parts in it"));
+    }
+    let mut rows = Vec::new();
+    let mut fine = true;
+    let mut look = |m: &Model, s: &crate::doc::Settings, cache: &BuiltCache, wrong: &[String]| {
+        if let Some(k) = s.active.filter(|_| all) {
+            rows.push(format!("{}:", s.configurations[k].name));
+        }
+        if let Some(why) = wrong.first() {
+            fine = false;
+            rows.push(format!("  FAILED   {why}"));
+            return;
+        }
+        let told = crate::rules::look(m, s, cache, &mut Default::default());
+        for (r, t) in s.rules.iter().zip(&told) {
+            use crate::rules::Verdict;
+            let said = crate::rules::said(r, t);
+            rows.push(match &t.verdict {
+                Verdict::Holds => format!("  ok       {} {}", r.name, t.seen_text()),
+                Verdict::Broken if r.mild => format!("  warning  {said}"),
+                Verdict::Broken => format!("  BROKEN   {said}"),
+                Verdict::Unknown(e) => format!("  unknown  {}: {e}", r.name),
+            });
+        }
+        fine &= crate::rules::against(s, &told).is_none();
+    };
+    if all {
+        for k in 0..count {
+            let (m, s, cache, wrong) = crate::family::as_member(&loaded.bodies, s, k);
+            look(&m, &s, &cache, &wrong);
+        }
+    } else {
+        look(&loaded.bodies, s, &loaded.cache, &[]);
+    }
+    let text = rows.join("\n");
+    if fine {
+        Ok(text)
+    } else {
+        Err(text)
+    }
 }
 
 /// Writes what was loaded to `output`, in the format its name says; what was done.

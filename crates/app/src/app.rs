@@ -54,6 +54,9 @@ mod references;
 mod relief;
 mod render;
 mod ribbon;
+mod rules;
+#[cfg(test)]
+pub(crate) use rules::READY as READY_RULES;
 mod samples;
 mod script;
 pub(crate) mod sheet_pmi;
@@ -485,6 +488,11 @@ pub struct NurbixApp {
     /// Edit ▸ Parameters: the window, the values last worked out, and the row that failed.
     params_open: bool,
     family: family::FamilyTool,
+    rules: rules::RulesTool,
+    /// The drawing as the last undo step left it: what is changed on it since is one more.
+    drawing_rest: nurbix_mesh::drawing::Drawing,
+    /// A step was made this frame.
+    drawing_stepped: bool,
     /// Which member of a part file's family is to be put in.
     member_pick: Option<components::MemberPick>,
     /// Parameters or bindings changed: work them out again.
@@ -568,12 +576,9 @@ pub struct NurbixApp {
 /// the body's mesh and its placement.
 type EdgeHintsKey = (u64, Vec<usize>, usize, usize, nurbix_brep::Xform);
 
-/// The parameters' rows (name, expression) and bindings, as an undo step keeps them.
-type ParamState = (
-    Vec<(String, String)>,
-    Vec<crate::doc::Binding>,
-    Vec<crate::model::RefGeom>,
-);
+/// All an undo step keeps besides the bodies: parameters and what they drive, reference
+/// geometry, the family of parts, rules, and the drawing.
+type ParamState = crate::doc::Settings;
 
 /// Which side panels a window `width` wide has room for: (tree, properties).
 fn panels_fit(width: f32) -> (bool, bool) {
@@ -759,6 +764,9 @@ impl NurbixApp {
             face_hit: None,
             params_open: false,
             family: Default::default(),
+            rules: Default::default(),
+            drawing_rest: Default::default(),
+            drawing_stepped: false,
             member_pick: None,
             params_dirty: false,
             param_values: Default::default(),
@@ -896,7 +904,10 @@ impl NurbixApp {
         self.push_undo_with(before, params);
     }
 
-    fn push_undo_with(&mut self, before: Model, params: ParamState) {
+    fn push_undo_with(&mut self, before: Model, mut params: ParamState) {
+        // (what the step itself does to the drawing is part of it)
+        params.drawing = self.drawing_rest.clone();
+        self.drawing_stepped = true;
         self.dirty = true;
         self.edits += 1;
         self.undo.push((before, params));
@@ -906,27 +917,39 @@ impl NurbixApp {
         self.redo.clear();
     }
 
-    /// The parameters' rows and bindings, as an undo step keeps them.
+    /// What an undo step keeps besides the bodies.
     fn param_state(&self) -> ParamState {
-        (
-            self.settings.parameters.clone(),
-            self.settings.bindings.clone(),
-            self.settings.references.clone(),
-        )
+        self.settings.clone()
+    }
+
+    /// Changes of the drawing alone become an undo step, once a drag is let go and a field
+    /// left.
+    fn drawing_step(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.drawing_stepped) {
+            self.drawing_rest = self.settings.drawing.clone();
+            return;
+        }
+        if self.settings.drawing == self.drawing_rest
+            || ctx.input(|i| i.pointer.any_down())
+            || ctx.memory(|m| m.focused().is_some())
+        {
+            return;
+        }
+        self.push_undo_with(self.bodies.clone(), self.settings.clone());
+        self.drawing_stepped = false;
+        self.drawing_rest = self.settings.drawing.clone();
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
     /// step.
     fn swap_step(&mut self, step: (Model, ParamState)) -> (Model, ParamState) {
-        let (bodies, (rows, bindings, refs)) = step;
+        let (bodies, settings) = step;
+        // (what is on the sheet and no step yet goes back with the step before it)
         let was = (
             std::mem::replace(&mut self.bodies, bodies),
-            (
-                std::mem::replace(&mut self.settings.parameters, rows),
-                std::mem::replace(&mut self.settings.bindings, bindings),
-                std::mem::replace(&mut self.settings.references, refs),
-            ),
+            std::mem::replace(&mut self.settings, settings),
         );
+        self.drawing_rest = self.settings.drawing.clone();
         self.evaluate_parameters();
         self.upload_pending = true;
         was
@@ -1230,6 +1253,7 @@ impl eframe::App for NurbixApp {
                         .map(|c| c.mesh.triangles.len())
                         .sum();
                     ui.weak(tf!("{} bodies · {} triangles", self.bodies.len(), tris));
+                    self.rules_status(ui);
                 });
             });
         });
@@ -1347,6 +1371,7 @@ impl eframe::App for NurbixApp {
         self.references_ui(ctx);
         self.parameters_ui(ctx);
         self.family_ui(ctx);
+        self.rules_ui(ctx);
         self.member_pick_ui(ctx);
         self.hole_dialog_ui(ctx);
         self.plastic_dialog_ui(ctx);
@@ -1422,9 +1447,12 @@ impl eframe::App for NurbixApp {
         if std::mem::take(&mut self.params_dirty) && self.apply_parameters() {
             self.edit_started = true;
         }
+        self.rules_follow_names(&before);
         if self.edit_started {
             self.push_undo_with(before, params_before);
         }
+        self.drawing_step(ctx);
+        self.rules_tick(ctx);
         let title = format!(
             "{}{} — Nurbix",
             self.path

@@ -398,6 +398,7 @@ impl NurbixApp {
                         Cmd::Section,
                         Cmd::Interference,
                         Cmd::Deviation,
+                        Cmd::Rules,
                     ],
                 );
                 ui.separator();

@@ -592,6 +592,7 @@ impl Session {
             "tolerances" => self.tolerances(args),
             "parameters" => self.parameters(args),
             "family" => self.family(args),
+            "rules" => self.rules(args),
             "exchange" => self.exchange(args),
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),

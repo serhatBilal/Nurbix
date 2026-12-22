@@ -28,6 +28,17 @@ pub(crate) fn tools() -> Vec<Value> {
             "table": {"type": "string"}, "file": {"type": "string"},
             "show": {"type": ["string", "null"]}, "write": {"type": "string"}
         }}}),
+        json!({"name": "rules", "description": format!("What the model has to meet, kept with the project: conditions such as wall(\"Case\") >= 1.2 or mass(\"Arm\") <= least * 2 over the parameters and what the bodies measure, each with advice for when it is broken. Answers with what became of every rule and what was measured. Members of a family that break a rule are not written. Measures: {}.",
+            crate::rules::MEASURES.map(|(w, n, says)| format!("{w}({}) {says}", ["", "\"Body\"", "\"A\", \"B\""][n])).join("; ")),
+        "inputSchema": {"type": "object", "properties": {
+            "set": {"type": "array", "items": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "a rule of that name is replaced"},
+                "holds": {"type": "string", "description": "the condition"},
+                "advice": {"type": "string"},
+                "warning": {"type": "boolean", "description": "it only should hold"}
+            }, "required": ["name", "holds"]}},
+            "remove": texts.clone()
+        }}}),
         json!({"name": "exchange", "description": "Make a component that was put in from a family's file another member of it, where it is and with its mates (as a longer bolt in the same hole).",
                "inputSchema": {"type": "object", "properties": {
                    "component": {"type": "string", "description": "its name, as `tree` gives it"},
@@ -43,6 +54,7 @@ pub(crate) fn only_asks(name: &str, args: &Value) -> bool {
         "parameters" => none(&["set", "remove", "bind"]),
         "family" => none(&["table", "file", "show"]),
         "tolerances" => none(&["add", "remove"]),
+        "rules" => none(&["set", "remove"]),
         _ => false,
     }
 }
@@ -246,6 +258,65 @@ impl Session {
             None => "the model is as the parameters say".into(),
         });
         Ok(text(said.join("\n")))
+    }
+
+    pub(crate) fn rules(&mut self, args: &Value) -> Result<Value, String> {
+        use crate::rules::{look, Rule, Verdict};
+        let list = |k: &str| args.get(k).and_then(Value::as_array).into_iter().flatten();
+        for n in list("remove") {
+            let n = n.as_str().ok_or("'remove' is names")?;
+            let was = self.settings.rules.len();
+            self.settings.rules.retain(|r| r.name != n);
+            if self.settings.rules.len() == was {
+                return Err(format!("no rule '{n}'"));
+            }
+        }
+        for r in list("set") {
+            let word = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default();
+            let rule = Rule {
+                name: string(r, "name")?.trim().into(),
+                holds: string(r, "holds")?.trim().into(),
+                advice: word("advice").into(),
+                mild: r.get("warning").and_then(Value::as_bool).unwrap_or(false),
+            };
+            let all = &mut self.settings.rules;
+            match all.iter_mut().find(|x| x.name == rule.name) {
+                Some(x) => *x = rule,
+                None => all.push(rule),
+            }
+        }
+        self.refresh();
+        if self.settings.rules.is_empty() {
+            return Ok(text("no rules"));
+        }
+        let told = look(
+            &self.bodies,
+            &self.settings,
+            &self.cache,
+            &mut Default::default(),
+        );
+        let rules = self.settings.rules.iter().zip(&told);
+        let rows = rules.map(|(r, t)| {
+            let word = match (&t.verdict, r.mild) {
+                (Verdict::Holds, _) => "ok".to_string(),
+                (Verdict::Broken, false) => "BROKEN".into(),
+                (Verdict::Broken, true) => "broken (a warning)".into(),
+                (Verdict::Unknown(e), _) => format!("cannot be told: {e}"),
+            };
+            let mut row = format!("{} [{}]: {word}", r.name, r.holds);
+            if !t.seen.is_empty() {
+                row += &format!("; {}", t.seen_text());
+            }
+            for s in &t.spans {
+                let p = (s.from + s.to) * 0.5;
+                row += &format!(", at [{:.3}, {:.3}, {:.3}]", p.x, p.y, p.z);
+            }
+            if t.verdict == Verdict::Broken && !r.advice.is_empty() {
+                row += &format!(". {}", r.advice);
+            }
+            row
+        });
+        Ok(text(rows.collect::<Vec<_>>().join("\n")))
     }
 
     pub(crate) fn exchange(&mut self, args: &Value) -> Result<Value, String> {
