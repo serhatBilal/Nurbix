@@ -33,7 +33,7 @@ pub struct MoldState {
 impl NurbixApp {
     fn mold_part(&self, id: u64) -> Option<nurbix_brep::Part> {
         let b = self.bodies.iter().find(|b| b.id == id)?;
-        Some(b.geom.part()?.transformed(&b.world_xform()))
+        Some(self.part_of(id)?.transformed(&b.world_xform()))
     }
 
     fn pull(&self) -> Vec3 {
@@ -80,8 +80,17 @@ impl NurbixApp {
             self.status = tr("The body has no B-Rep faces").into();
             return;
         };
-        let t = std::time::Instant::now();
-        match nurbix_brep::mold::mold(&part, self.pull(), self.mold.at, self.mold.margin) {
+        let (pull, at, margin) = (self.pull(), self.mold.at, self.mold.margin);
+        self.run_task(tr("Mold").into(), &[id], move || {
+            let t = std::time::Instant::now();
+            let made = nurbix_brep::mold::mold(&part, pull, at, margin).map_err(|e| e.to_string());
+            let secs = t.elapsed().as_secs_f64();
+            Box::new(move |app| app.mold_take(made, secs))
+        });
+    }
+
+    fn mold_take(&mut self, made: Result<nurbix_brep::mold::Mold, String>, secs: f64) {
+        match made {
             Ok(m) => {
                 let before = self.bodies.clone();
                 for (half, name, color) in [
@@ -99,7 +108,7 @@ impl NurbixApp {
                 self.mold.undercuts = Some(m.undercuts.len());
                 self.status = tf!(
                     "Mold made in {:.1} s: {} undercut faces, {} cores moved across",
-                    t.elapsed().as_secs_f64(),
+                    secs,
                     m.undercuts.len(),
                     m.moved
                 );
@@ -170,7 +179,7 @@ impl NurbixApp {
             }
         }
         if make {
-            self.make_mold();
+            self.when_built(Self::make_mold);
         }
         if close {
             self.mold.open = false;

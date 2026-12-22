@@ -188,6 +188,7 @@ fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], zz: &mut [f64]) {
 
 /// Distance (in model units) from every cell to the nearest blocked cell.
 pub(crate) fn distance(blocked: &[bool], g: &Grid) -> Vec<f64> {
+    nurbix_nurbs::work::checkpoint();
     let big = 1e20;
     let mut d: Vec<f64> = blocked.iter().map(|&b| if b { 0.0 } else { big }).collect();
     let n = g.nx.max(g.ny);
@@ -508,6 +509,7 @@ fn offset_paths(field: &[f64], g: &Grid, base: f64, step: f64) -> Vec<Vec<[f64; 
     loop {
         let level = base + k as f64 * step;
         if level < top {
+            nurbix_nurbs::work::checkpoint();
             for c in contours(field, g, level) {
                 let p = simplify(&c, g.cell * 0.5);
                 if p.len() >= 3 && path_length(&p) > g.cell * 4.0 {

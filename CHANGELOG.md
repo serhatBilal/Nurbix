@@ -21,6 +21,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   it touches (Ctrl + left drag, or just left drag in the other mouse styles). Ctrl+click adds
   a body to the selection.
 - A right click in the view opens a menu of what suits the face, edge or body under it.
+- Long work goes on in the background with the window free: exports, toolpaths and stock
+  simulation, drawings, interference and motion studies, rounds, shells, knitting, molds,
+  mesh repair, analyses and renders. The status bar shows how long it has taken and how far
+  it is, and Cancel stops it; cancelling the building of a change takes the change back.
 - Several bodies can be selected (Ctrl+click in the model tree) to hide, isolate, move,
   duplicate or delete them together; the tree has a filter by name.
 
@@ -40,6 +44,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   triangles shown: within one part in 100,000 on the reference parts, and one in 10,000 where
   they have free-form faces (it was up to one in a thousand). They are shown with their
   units, and masses once a material is chosen.
+- Copies and patterns share what is built of their original: they appear at once.
+- Checking for interference is several times faster on finely curved bodies.
 - The wheel zooms towards the cursor.
 - The colour scale of FEA results stands at the left on its own card, with steps between its
   ends; the solver's report is translated.

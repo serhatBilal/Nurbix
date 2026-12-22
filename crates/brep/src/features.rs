@@ -42,6 +42,7 @@ fn ray_hits(o: Vec3, d: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
 
 /// Inside the closed mesh: odd crossings on most of three skew rays.
 pub(crate) fn inside(mesh: &TriMesh, p: Vec3) -> bool {
+    nurbix_nurbs::work::checkpoint();
     let rays = [
         Vec3::new(0.5773, 0.5774, 0.5776),
         Vec3::new(-0.6123, 0.3122, 0.7263),

@@ -124,6 +124,7 @@ impl Depth<'_> {
             }
         }
         let open = |d: &Depth, k: usize| d.allowed(d.centre(k));
+        nurbix_nurbs::work::checkpoint();
         while let Some(k) = queue.pop_front() {
             let (i, j) = ((k % nx) as i64, (k / nx) as i64);
             for (di, dj) in [
@@ -331,6 +332,7 @@ pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
             };
             // cut on until nothing is left within reach, then on through what is cut
             loop {
+                nurbix_nurbs::work::checkpoint();
                 guard += 1;
                 if guard > limit {
                     return Err("adaptive clearing did not finish".into());

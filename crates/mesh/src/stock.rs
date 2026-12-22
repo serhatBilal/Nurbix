@@ -272,6 +272,7 @@ impl Sim {
     pub fn run(&mut self, prog: &Program, tools: &[(u32, Tool)], first: Tool) {
         self.tool = first;
         for m in &prog.moves {
+            nurbix_nurbs::work::checkpoint();
             match *m {
                 Move::Note(_) | Move::Spindle { .. } | Move::Dwell(_) => {}
                 // (thermal cutting: not simulated as milling)

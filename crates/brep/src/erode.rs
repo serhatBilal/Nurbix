@@ -448,14 +448,14 @@ impl<'a> Field<'a> {
             .faces
             .par_iter()
             .map(|f| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                nurbix_nurbs::work::catch(|| {
                     let piece = tessellate_face_uv(f, &coarse)?;
                     if strays(f, &piece, 3.0 * defl) {
                         tessellate_face_uv(f, &fine)
                     } else {
                         Ok(piece)
                     }
-                }))
+                })
                 .unwrap_or(Err("triangulation failed"))
             })
             .collect();
@@ -959,6 +959,7 @@ impl<'a> Field<'a> {
     }
 
     fn nearest(&self, p: Vec3, among: Among) -> Hit {
+        nurbix_nurbs::work::checkpoint();
         let mut best = Hit {
             q: p,
             d2: f64::INFINITY,
@@ -1920,6 +1921,7 @@ impl<'a> Field<'a> {
     /// The element nearest to `x`, with a triangle and a point of the tessellation near its
     /// foot.
     fn classify(&self, x: Vec3) -> (Gen, Option<(u32, Vec3)>) {
+        nurbix_nurbs::work::checkpoint();
         let h = self.nearest(x, Among::Walls);
         if h.tri == u32::MAX {
             return (Gen::Face(0), None);

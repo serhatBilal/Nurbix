@@ -72,6 +72,7 @@ fn report_text(r: &ContinuityReport) -> String {
 
 /// A surface tool's window: which tool, its distance or thickness, and for trimming the
 /// solid that cuts and which side is kept.
+#[derive(Clone)]
 pub struct SurfaceTool {
     kind: ToolKind,
     value: f64,
@@ -374,7 +375,8 @@ impl NurbixApp {
                 });
             });
         if apply {
-            self.apply_surface_tool(&d);
+            let d = d.clone();
+            self.when_built(move |app| app.apply_surface_tool(&d));
         }
         if open {
             self.surface_tool = Some(d);
@@ -541,7 +543,7 @@ impl NurbixApp {
     /// A picked edge in world space: the body's part placed in the world and the edge there.
     fn world_edge(&self, id: u64, ei: usize) -> Option<(Part, Arc<nurbix_brep::Edge>)> {
         let b = self.bodies.iter().find(|b| b.id == id)?;
-        let part = b.geom.part()?.transformed(&b.world_xform());
+        let part = self.part_of(id)?.transformed(&b.world_xform());
         let edge = part.edges().get(ei)?.clone();
         Some((part, edge))
     }

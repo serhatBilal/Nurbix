@@ -1,7 +1,8 @@
 //! `NURBIX_POINTER`: the mouse and the keyboard played before a screenshot is taken, one step
 //! a frame, so that what is done by dragging can be looked at and checked. Steps are parted by
 //! `;`: `at X Y` (points), `down`, `up`, `rdown`, `rup`, `key T`, `hold ctrl` / `hold shift`,
-//! `free` (the modifiers let go), `wait`.
+//! `free` (the modifiers let go), `type some text`, `rest 1.5` (seconds), `now` (the picture
+//! even while work goes on in the background), `wait`.
 
 use eframe::egui::{pos2, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 use std::collections::VecDeque;
@@ -13,6 +14,9 @@ pub(super) struct Script {
     mods: Modifiers,
     /// Frames since the last step: what it set off is drawn before the picture.
     rest: u32,
+    until: Option<std::time::Instant>,
+    /// Work in the background is not waited for.
+    pub now: bool,
 }
 
 impl Script {
@@ -34,6 +38,9 @@ impl Script {
 
     /// The next step put among the frame's events.
     pub fn play(&mut self, raw: &mut RawInput) {
+        if self.until.is_some_and(|t| std::time::Instant::now() < t) {
+            return;
+        }
         let Some(step) = self.steps.pop_front() else {
             self.rest += 1;
             return;
@@ -62,6 +69,15 @@ impl Script {
                 };
                 raw.events.push(Event::ModifiersChanged(self.mods));
             }
+            "type" => raw
+                .events
+                .push(Event::Text(words.collect::<Vec<_>>().join(" "))),
+            "rest" => {
+                let secs = words.next().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+                self.until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs_f64(secs));
+            }
+            "now" => self.now = true,
             "free" => {
                 self.mods = Modifiers::NONE;
                 raw.events.push(Event::ModifiersChanged(self.mods));

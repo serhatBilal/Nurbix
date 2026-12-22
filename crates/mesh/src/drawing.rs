@@ -840,6 +840,7 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&Cut>) -> View {
     let step = size / 400.0;
     let mut lines = Vec::new();
     let mut add = |a: Vec3, b: Vec3| {
+        nurbix_nurbs::work::checkpoint();
         let n = (((b - a).length() / step).ceil() as usize).clamp(1, 400);
         let mut run: Option<([f64; 2], bool)> = None;
         let mut last = fr.map(a).0;

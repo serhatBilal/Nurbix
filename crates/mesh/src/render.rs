@@ -527,6 +527,7 @@ pub fn render_linear(objects: &[Object], view: &View, s: &Settings) -> Vec<[f64;
     (0..w * h)
         .into_par_iter()
         .map(|k| {
+            nurbix_nurbs::work::checkpoint();
             let (x, y) = (k % w, k / w);
             let mut rng = Rng(s
                 .seed

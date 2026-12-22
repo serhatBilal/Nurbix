@@ -243,6 +243,7 @@ impl Node {
     }
 
     fn build(&mut self, polys: Vec<Polygon>, sp: &Splitter) {
+        nurbix_nurbs::work::checkpoint();
         if polys.is_empty() || sp.spent() {
             return;
         }

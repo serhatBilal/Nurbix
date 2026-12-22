@@ -601,7 +601,12 @@ pub fn export_parts(bodies: &[Body], cache: &BuiltCache) -> (Vec<Part>, Vec<u64>
     let mut ids = Vec::new();
     let mut faceted = 0;
     for b in bodies.iter().filter(|b| b.visible) {
-        match b.geom.part() {
+        // (what is built of the body as it is saves working it out again)
+        let part = match cache.current(b) {
+            Some(built) if built.error.is_none() => built.part.clone(),
+            _ => b.geom.part(),
+        };
+        match part {
             Some(p) => {
                 let mut moved = p.transformed(&b.world_xform());
                 moved.name = b.name.clone();

@@ -632,6 +632,44 @@ impl Palette {
     }
 }
 
+/// Whether the command reads the bodies' faces and meshes at once (others ask for them where
+/// their windows need them).
+fn needs_bodies(c: Cmd) -> bool {
+    matches!(
+        c,
+        Cmd::ExportStep
+            | Cmd::ExportIges
+            | Cmd::ExportStl
+            | Cmd::ExportObj
+            | Cmd::Export3mf
+            | Cmd::ExportGlb
+            | Cmd::ExportPdf3d
+            | Cmd::Duplicate
+            | Cmd::MirrorX
+            | Cmd::MirrorY
+            | Cmd::MirrorZ
+            | Cmd::StandardPart
+            | Cmd::Hole
+            | Cmd::FeaturePattern
+            | Cmd::Split
+            | Cmd::Unify
+            | Cmd::Knit
+            | Cmd::Mold
+            | Cmd::Thread
+            | Cmd::Boss
+            | Cmd::Lip
+            | Cmd::MoveFace
+            | Cmd::DraftFaces
+            | Cmd::DeleteFace
+            | Cmd::SurfOffset
+            | Cmd::SurfThicken
+            | Cmd::SurfExtend
+            | Cmd::SurfTrim
+            | Cmd::SurfIntersect
+            | Cmd::SurfFill
+    )
+}
+
 impl NurbixApp {
     /// The planar face picked to sketch on, as the sketch's plane.
     pub(super) fn picked_face_plane(&self) -> Option<SketchPlane> {
@@ -723,6 +761,11 @@ impl NurbixApp {
     /// Runs a command as its menu entry does.
     pub(super) fn run_cmd(&mut self, c: Cmd) {
         if !self.cmd_enabled(c) {
+            return;
+        }
+        if needs_bodies(c) && !self.cache.holds(&self.bodies) {
+            // once they are built, rather than building them here with the window waiting
+            self.when_built(move |app| app.run_cmd(c));
             return;
         }
         let add = |app: &mut NurbixApp, g: Geometry| {

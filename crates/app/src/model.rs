@@ -2567,7 +2567,8 @@ impl Built {
         (self.rough_measures(), false)
     }
 
-    fn empty() -> Built {
+    /// A body with nothing to show.
+    pub fn empty() -> Built {
         Built {
             mesh: Arc::new(TriMesh::default()),
             edges: Vec::new(),
@@ -2765,7 +2766,7 @@ fn finish_colored(
 }
 
 /// Per-body tessellations, shared between bodies that reference the same `Part`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct BuiltCache {
     bodies: HashMap<u64, (u64, Arc<Built>)>,
     parts: HashMap<usize, (Arc<Part>, Arc<Built>)>,
@@ -2774,6 +2775,27 @@ pub struct BuiltCache {
 impl BuiltCache {
     pub fn get(&self, id: u64) -> Option<&Arc<Built>> {
         self.bodies.get(&id).map(|(_, b)| b)
+    }
+
+    /// What is built of `b` as it is now.
+    pub fn current(&self, b: &Body) -> Option<&Arc<Built>> {
+        self.bodies
+            .get(&b.id)
+            .filter(|(rev, _)| *rev == b.rev)
+            .map(|(_, built)| built)
+    }
+
+    /// Body `id` at `rev` has the shape of `of` (a copy of it): what is built of `of` serves
+    /// both.
+    pub fn same_shape(&mut self, of: &Body, id: u64, rev: u64) {
+        if let Some(built) = self.current(of).cloned() {
+            self.bodies.insert(id, (rev, built));
+        }
+    }
+
+    /// Whether all of `bodies` are built as they are.
+    pub fn holds(&self, bodies: &[Body]) -> bool {
+        bodies.iter().all(|b| self.current(b).is_some())
     }
 }
 
@@ -2849,7 +2871,7 @@ impl BuiltCache {
 /// [`build`], a failure inside the kernel told as the body's error: without this the job would
 /// end without an answer and be started again for ever.
 fn build_safely(geom: &Geometry) -> Built {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(geom))).unwrap_or_else(|_| {
+    nurbix_nurbs::work::catch(|| build(geom)).unwrap_or_else(|| {
         let mut b = Built::empty();
         b.error =
             Some("internal error while building this body (see Help ▸ Report a problem)".into());
@@ -2859,6 +2881,16 @@ fn build_safely(geom: &Geometry) -> Built {
 
 /// Tessellate `jobs` in parallel; imported parts that several bodies instance are built once.
 pub fn run_jobs(jobs: Vec<BuildJob>, known: HashMap<usize, Arc<Built>>) -> Vec<BuildResult> {
+    run_jobs_told(jobs, known, |_| (), || ())
+}
+
+/// [`run_jobs`], telling how many bodies there are to build and when each is.
+pub fn run_jobs_told(
+    jobs: Vec<BuildJob>,
+    known: HashMap<usize, Arc<Built>>,
+    total: impl Fn(usize),
+    one_done: impl Fn() + Sync,
+) -> Vec<BuildResult> {
     use rayon::prelude::*;
     let key_of = |j: &BuildJob| match &j.geom {
         Geometry::Brep(p) => Some(Arc::as_ptr(p) as usize),
@@ -2873,10 +2905,16 @@ pub fn run_jobs(jobs: Vec<BuildJob>, known: HashMap<usize, Arc<Built>>) -> Vec<B
             }
         }
     }
+    total(unique.len() + jobs.iter().filter(|j| key_of(j).is_none()).count());
+    let build_one = |g: &Geometry| {
+        let b = Arc::new(build_safely(g));
+        one_done();
+        b
+    };
     let mut shared: HashMap<usize, Arc<Built>> = known;
     let built: Vec<(usize, Arc<Built>)> = unique
         .into_par_iter()
-        .map(|(k, g)| (k, Arc::new(build_safely(&g))))
+        .map(|(k, g)| (k, build_one(&g)))
         .collect();
     shared.extend(built);
     jobs.into_par_iter()
@@ -2890,7 +2928,7 @@ pub fn run_jobs(jobs: Vec<BuildJob>, known: HashMap<usize, Arc<Built>>) -> Vec<B
             _ => BuildResult {
                 id: j.id,
                 rev: j.rev,
-                built: Arc::new(build_safely(&j.geom)),
+                built: build_one(&j.geom),
                 part: None,
             },
         })
@@ -3477,14 +3515,23 @@ pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
             if !a.closed || !b.closed {
                 return None;
             }
-            let (mesh, _) = nurbix_mesh::csg::boolean_tagged_within(
-                &a.mesh,
-                &[],
-                &b.mesh,
-                &[],
-                nurbix_mesh::csg::BoolOp::Intersect,
-                CLASH_BUDGET,
-            )?;
+            // exactly along the crossings first; bodies that touch or share faces are left to
+            // the slower way
+            let both = nurbix_mesh::csg::BoolOp::Intersect;
+            let mesh = match nurbix_mesh::corefine::boolean(&a.mesh, &b.mesh, both) {
+                Ok(mesh) => mesh,
+                Err(_) => {
+                    nurbix_mesh::csg::boolean_tagged_within(
+                        &a.mesh,
+                        &[],
+                        &b.mesh,
+                        &[],
+                        both,
+                        CLASH_BUDGET,
+                    )?
+                    .0
+                }
+            };
             let volume = mesh.signed_volume();
             let sliver = 1e-6 * a.volume.abs().min(b.volume.abs());
             Some((volume > sliver).then_some(Clash {
@@ -4243,6 +4290,23 @@ mod tests {
             };
         }
         g
+    }
+
+    #[test]
+    fn a_copy_shares_what_is_built_until_either_changes() {
+        let ball = Geometry::Sphere { r: 2.0 };
+        let (a, mut b) = (body(1, ball.clone(), [0.0; 3]), body(2, ball, [5.0; 3]));
+        let mut cache = BuiltCache::default();
+        refresh_cache(std::slice::from_ref(&a), &mut cache);
+        cache.same_shape(&a, b.id, b.rev);
+        assert!(cache.holds(&[a.clone(), b.clone()]));
+        assert!(Arc::ptr_eq(cache.get(1).unwrap(), cache.get(2).unwrap()));
+        b.rev = 3;
+        assert!(!cache.holds(&[a, b.clone()]));
+        // a copy of something not built yet is built like anything else
+        let mut empty = BuiltCache::default();
+        empty.same_shape(&b, 9, 9);
+        assert!(empty.get(9).is_none());
     }
 
     #[test]

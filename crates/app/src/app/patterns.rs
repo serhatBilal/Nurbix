@@ -330,7 +330,7 @@ impl NurbixApp {
             }
             3 => {
                 let (id, edge) = self.selected_edge.filter(|(id, _)| *id == d.body)?;
-                let part = self.bodies.iter().find(|b| b.id == id)?.geom.part()?;
+                let part = self.part_of(id)?;
                 let r = nurbix_brep::EdgeRef::of(&part, edge);
                 PatternKind::Path {
                     edge: r.index,
@@ -370,21 +370,17 @@ impl NurbixApp {
             kind,
         };
         b.rev = rev;
-        refresh_cache(&self.bodies, &mut self.cache);
-        if self.cache.get(id).is_none_or(|c| c.error.is_some()) {
-            self.bodies = before;
-            self.status = match kind {
-                PatternKind::Mirror { .. } => {
-                    "Feature pattern: this feature cannot be mirrored, or its mirror image fails"
-                        .into()
-                }
-                _ => "Feature pattern: a copy leaves the body or fails".into(),
-            };
-            self.upload_pending = true;
-            return;
-        }
         self.status = tf!("{} added", kind.name());
         self.push_undo(before);
         self.upload_pending = true;
+        self.on_trial(vec![id], 0.0, move |app| {
+            app.status = tr(match kind {
+                PatternKind::Mirror { .. } => {
+                    "Feature pattern: this feature cannot be mirrored, or its mirror image fails"
+                }
+                _ => "Feature pattern: a copy leaves the body or fails",
+            })
+            .into();
+        });
     }
 }

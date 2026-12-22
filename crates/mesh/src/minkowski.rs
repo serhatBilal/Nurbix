@@ -104,6 +104,7 @@ pub fn hull(points: &[Vec3]) -> Option<TriMesh> {
     }
     let mut todo: Vec<usize> = (0..4).collect();
     while let Some(k) = todo.pop() {
+        nurbix_nurbs::work::checkpoint();
         if !faces[k].alive || faces[k].outside.is_empty() {
             continue;
         }

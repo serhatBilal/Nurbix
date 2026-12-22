@@ -71,7 +71,7 @@ impl NurbixApp {
         }
         self.push_undo(before);
         self.selected = Some(id);
-        self.fit_view();
+        self.fit_pending = true;
         self.status = tf!(
             "Relief of {} × {} samples, {} triangles",
             map.w,

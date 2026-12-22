@@ -237,6 +237,7 @@ impl Tracer<'_> {
         let mut h = h0;
         let mut jumps = 0;
         for _ in 0..200_000 {
+            nurbix_nurbs::work::checkpoint();
             let (next, jumped) = match self.step(&at, dir, h) {
                 Some(next) => (next, false),
                 None => {
@@ -595,6 +596,7 @@ impl Tracer<'_> {
         let mut curves: Vec<Branch> = Vec::new();
         let mut lines: Vec<Vec<Vec3>> = Vec::new();
         for seed in seeds {
+            nurbix_nurbs::work::checkpoint();
             // on a curve traced already
             if lines
                 .iter()
@@ -764,6 +766,7 @@ pub(crate) fn curve_through(
             'ways: for way in ways {
                 let mut tried = way(&pts);
                 for _ in 0..4 {
+                    nurbix_nurbs::work::checkpoint();
                     let Some(c) = &tried else { break };
                     let (extra, strays) = stray_points(c, &pts, a, b, tol, size);
                     if !strays {

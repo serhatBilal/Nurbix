@@ -690,7 +690,7 @@ fn stress_color(t: f64) -> [f32; 3] {
 impl NurbixApp {
     fn fea_part(&self, id: u64) -> Option<Part> {
         let b = self.bodies.iter().find(|b| b.id == id)?;
-        Some(b.geom.part()?.transformed(&b.world_xform()))
+        Some(self.part_of(id)?.transformed(&b.world_xform()))
     }
 
     fn fea_start(&mut self) {
@@ -727,23 +727,25 @@ impl NurbixApp {
             self.status = tr("Fix at least one face").into();
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if parts.len() > 1 {
-                    run_bonded(&parts, h, material, &bcs, contact)
-                } else {
-                    run(&part, h, material, &bcs)
-                }
-            }))
-            .unwrap_or_else(|_| Err("the analysis failed".into()))
-            .map(|mut r| {
-                r.body = id;
-                r.rev = rev;
-                r
-            });
-            let _ = tx.send(outcome);
-        });
+        let rx = self.work.spawn(
+            super::work::ANALYSIS,
+            tr("Analysis").into(),
+            move |_| {
+                let outcome = {
+                    if parts.len() > 1 {
+                        run_bonded(&parts, h, material, &bcs, contact)
+                    } else {
+                        run(&part, h, material, &bcs)
+                    }
+                };
+                outcome.map(|mut r| {
+                    r.body = id;
+                    r.rev = rev;
+                    r
+                })
+            },
+            || Err("the analysis failed".into()),
+        );
         self.fea.job = Some(rx);
         self.status = tr("Meshing and solving…").into();
     }
@@ -814,19 +816,19 @@ impl NurbixApp {
             self.fea.heat_bcs.clone(),
             self.fea.made,
         );
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_thermal(&part, h, k, &bcs, made)
-            }))
-            .unwrap_or_else(|_| Err("the analysis failed".into()))
-            .map(|mut r| {
-                r.body = id;
-                r.rev = rev;
-                r
-            });
-            let _ = tx.send(outcome);
-        });
+        let rx = self.work.spawn(
+            super::work::ANALYSIS,
+            tr("Analysis").into(),
+            move |_| {
+                let outcome = { run_thermal(&part, h, k, &bcs, made) };
+                outcome.map(|mut r| {
+                    r.body = id;
+                    r.rev = rev;
+                    r
+                })
+            },
+            || Err("the analysis failed".into()),
+        );
         self.fea.thermal_job = Some(rx);
         self.status = tr("Meshing and solving…").into();
     }
@@ -1051,23 +1053,25 @@ impl NurbixApp {
             .collect();
         let (h, material, bcs, count) =
             (self.fea.size, self.fea.material, own, self.fea.mode_count);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if buckle {
-                    run_buckling(&part, h, material, &bcs, count)
-                } else {
-                    run_modes(&part, h, material, &bcs, count)
-                }
-            }))
-            .unwrap_or_else(|_| Err("the analysis failed".into()))
-            .map(|mut r| {
-                r.body = id;
-                r.rev = rev;
-                r
-            });
-            let _ = tx.send(outcome);
-        });
+        let rx = self.work.spawn(
+            super::work::ANALYSIS,
+            tr("Analysis").into(),
+            move |_| {
+                let outcome = {
+                    if buckle {
+                        run_buckling(&part, h, material, &bcs, count)
+                    } else {
+                        run_modes(&part, h, material, &bcs, count)
+                    }
+                };
+                outcome.map(|mut r| {
+                    r.body = id;
+                    r.rev = rev;
+                    r
+                })
+            },
+            || Err("the analysis failed".into()),
+        );
         self.fea.modal_job = Some(rx);
         self.status = if buckle {
             tr("Meshing and finding buckling loads…").into()

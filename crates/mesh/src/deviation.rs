@@ -159,6 +159,7 @@ impl Reference {
     /// The signed distance from `p` to the surface (positive outside) and the surface's
     /// outward normal (unit) at the nearest point.
     pub fn nearest(&self, p: Vec3) -> (f64, Vec3) {
+        nurbix_nurbs::work::checkpoint();
         let c = [
             ((p.x - self.lo.x) / self.cell).floor() as i64,
             ((p.y - self.lo.y) / self.cell).floor() as i64,

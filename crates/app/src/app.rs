@@ -43,6 +43,7 @@ mod tools;
 mod tree;
 mod viewcube;
 mod welcome;
+mod work;
 use crate::files::PALETTE;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -333,6 +334,8 @@ pub struct NurbixApp {
     /// Section plane: (axis 0..3, offset, keep the far side).
     section: Option<(usize, f64, bool)>,
     build_rx: Option<std::sync::mpsc::Receiver<Vec<BuildResult>>>,
+    /// Work in the background: what runs, what waits for it.
+    work: work::Work,
     /// Files being read in the background, in the order asked for (see `import_later`).
     imports: Vec<(
         PathBuf,
@@ -515,6 +518,22 @@ fn wgpu_need() -> egui_wgpu::wgpu::Features {
     egui_wgpu::wgpu::Features::INDIRECT_FIRST_INSTANCE
 }
 
+/// `m` with every triangle a hair out of its plane: drawn over the surface it lies on it does
+/// not flicker through it.
+fn lifted(m: &nurbix_mesh::TriMesh) -> nurbix_mesh::TriMesh {
+    let out = 1e-4 * m.bounds().map_or(0.0, |(lo, hi)| (hi - lo).length());
+    let mut r = nurbix_mesh::TriMesh::default();
+    for t in 0..m.triangles.len() {
+        let [a, b, c] = m.triangle_vertices(t);
+        let n = (b - a).cross(c - a);
+        let up = n * (out / n.length().max(1e-300));
+        let k = r.vertices.len() as u32;
+        r.vertices.extend([a + up, b + up, c + up]);
+        r.triangles.push([k, k + 1, k + 2]);
+    }
+    r
+}
+
 impl NurbixApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -604,6 +623,7 @@ impl NurbixApp {
             measure: Vec::new(),
             section: None,
             build_rx: None,
+            work: work::Work::new(cc.egui_ctx.clone(), demo.is_some()),
             imports: Vec::new(),
             shell_job: None,
             fit_pending: false,
@@ -2211,6 +2231,7 @@ impl NurbixApp {
             app.update = crate::update::known();
             app.update_rx = crate::update::start(false);
         }
+        app.work.inline = false;
         app
     }
 
@@ -3322,6 +3343,11 @@ impl NurbixApp {
     }
 
     fn fit_view(&mut self) {
+        if !self.work.inline && !self.cache.holds(&self.bodies) {
+            // once the bodies are built
+            self.fit_pending = true;
+            return;
+        }
         refresh_cache(&self.bodies, &mut self.cache);
         // what is shown: the exploded view's places too
         let bounds = world_bounds(&self.shown_bodies(), &self.cache, true);
@@ -3338,6 +3364,10 @@ impl NurbixApp {
         self.pmi_view = None;
         self.upload_pending = true;
         let Some((id, vi)) = view else { return };
+        if !self.work.inline && !self.cache.holds(&self.bodies) {
+            self.when_built(move |app| app.set_saved_view(view));
+            return;
+        }
         refresh_cache(&self.bodies, &mut self.cache);
         let (Some(b), Some(p)) = (
             self.bodies.iter().find(|b| b.id == id),
@@ -3727,9 +3757,8 @@ impl NurbixApp {
             return;
         };
         refresh_cache(&self.bodies, &mut self.cache);
-        let input = crate::files::cad_file(&self.bodies, &self.cache, &self.pmi, "model", false)
-            .map(|f| f.text)
-            .unwrap_or_default();
+        let (bodies, cache) = self.model_copy();
+        let pmi = self.pmi.clone();
         let work = std::env::temp_dir().join(format!(
             "nurbix-plugin-{}-{}",
             std::process::id(),
@@ -3738,6 +3767,9 @@ impl NurbixApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let name = plugin.name.clone();
         std::thread::spawn(move || {
+            let input = crate::files::cad_file(&bodies, &cache, &pmi, "model", false)
+                .map(|f| f.text)
+                .unwrap_or_default();
             let r = crate::plugins::run(&plugin, &work, &input, &python);
             let _ = tx.send((name, r));
         });
@@ -3850,7 +3882,8 @@ impl NurbixApp {
             }
         }
         if let Some(i) = run {
-            self.run_plugin(found[i].clone());
+            let p = found[i].clone();
+            self.when_built(move |app| app.run_plugin(p));
         }
         if close {
             self.plugins_open = false;
@@ -4084,130 +4117,145 @@ impl NurbixApp {
 
     /// [`Self::export_cad`] to `path`.
     fn export_cad_to(&mut self, path: &std::path::Path, iges: bool) {
-        refresh_cache(&self.bodies, &mut self.cache);
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "model".into());
-        let Some(file) = crate::files::cad_file(&self.bodies, &self.cache, &self.pmi, &stem, iges)
-        else {
+        let path = path.to_path_buf();
+        self.when_built(move |app| {
+            refresh_cache(&app.bodies, &mut app.cache);
+            let (bodies, cache) = app.model_copy();
+            let pmi = app.pmi.clone();
+            app.export_task(path, move |path| {
+                let file = crate::files::cad_file(&bodies, &cache, &pmi, &stem, iges)?;
+                let said = file.written(path);
+                Some((file.text.into_bytes(), said))
+            });
+        });
+    }
+
+    /// Writes a file in the background: `make` gives its bytes and what to say of it (`None`:
+    /// nothing to export).
+    fn export_task(
+        &mut self,
+        path: PathBuf,
+        make: impl FnOnce(&std::path::Path) -> Option<(Vec<u8>, String)> + Send + 'static,
+    ) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.run_task(tf!("Export {}", name), &[], move || {
+            let said = match make(&path) {
+                None => tr("Nothing to export").into(),
+                Some((bytes, said)) => {
+                    // (cancelled by now: no file)
+                    nurbix_nurbs::work::checkpoint();
+                    match std::fs::write(&path, bytes) {
+                        Ok(()) => said,
+                        Err(e) => tf!("Export failed: {}", e),
+                    }
+                }
+            };
+            Box::new(move |app| app.status = said)
+        });
+    }
+
+    /// The file an export goes to, asked for when there is something to export.
+    fn export_path(&mut self, kind: &str, ext: &str) -> Option<PathBuf> {
+        if !self.bodies.iter().any(|b| b.visible) {
             self.status = tr("Nothing to export").into();
-            return;
-        };
-        self.status = match std::fs::write(path, &file.text) {
-            Ok(()) => file.written(path),
-            Err(e) => tf!("Export failed: {}", e),
-        };
+            return None;
+        }
+        rfd::FileDialog::new()
+            .add_filter(kind, &[ext])
+            .set_file_name(format!("model.{ext}"))
+            .save_file()
     }
 
     /// Each visible body as its own named, coloured 3MF object.
     fn export_3mf(&mut self) {
-        refresh_cache(&self.bodies, &mut self.cache);
-        let objects = crate::files::export_objects(&self.bodies, &self.cache);
-        if objects.is_empty() {
-            self.status = tr("Nothing to export").into();
-            return;
-        }
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("3MF", &["3mf"])
-            .set_file_name("model.3mf")
-            .save_file()
-        else {
+        let Some(path) = self.export_path("3MF", "3mf") else {
             return;
         };
-        let tris: usize = objects.iter().map(|o| o.mesh.triangles.len()).sum();
-        self.status = match std::fs::write(&path, nurbix_mesh::threemf::write_3mf(&objects)) {
-            Ok(()) => tf!(
-                "Exported {} ({} bodies, {} triangles)",
-                path.display(),
-                objects.len(),
-                tris
-            ),
-            Err(e) => tf!("Export failed: {}", e),
-        };
+        let (bodies, cache) = self.model_copy();
+        self.export_task(path, move |path| {
+            let objects = crate::files::export_objects(&bodies, &cache);
+            if objects.is_empty() {
+                return None;
+            }
+            let tris: usize = objects.iter().map(|o| o.mesh.triangles.len()).sum();
+            Some((
+                nurbix_mesh::threemf::write_3mf(&objects),
+                tf!(
+                    "Exported {} ({} bodies, {} triangles)",
+                    path.display(),
+                    objects.len(),
+                    tris
+                ),
+            ))
+        });
     }
 
     fn export(&mut self, obj: bool) {
-        refresh_cache(&self.bodies, &mut self.cache);
-        let Some((bytes, tris)) = crate::files::mesh_file(&self.bodies, &self.cache, obj) else {
-            self.status = tr("Nothing to export").into();
-            return;
-        };
         let (ext, name) = if obj { ("obj", "OBJ") } else { ("stl", "STL") };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(name, &[ext])
-            .set_file_name(format!("model.{ext}"))
-            .save_file()
-        else {
+        let Some(path) = self.export_path(name, ext) else {
             return;
         };
-        self.status = match std::fs::write(&path, bytes) {
-            Ok(()) => tf!("Exported {} ({} triangles)", path.display(), tris),
-            Err(e) => tf!("Export failed: {}", e),
-        };
+        let (bodies, cache) = self.model_copy();
+        self.export_task(path, move |path| {
+            let (bytes, tris) = crate::files::mesh_file(&bodies, &cache, obj)?;
+            Some((
+                bytes,
+                tf!("Exported {} ({} triangles)", path.display(), tris),
+            ))
+        });
     }
 
     /// The visible bodies as one glTF 2.0 binary file (web viewers, presentations).
     fn export_glb(&mut self) {
-        refresh_cache(&self.bodies, &mut self.cache);
-        let Some((bytes, n)) = crate::files::glb_file(&self.bodies, &self.cache) else {
-            self.status = tr("Nothing to export").into();
+        let Some(path) = self.export_path(tr("glTF binary"), "glb") else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(tr("glTF binary"), &["glb"])
-            .set_file_name("model.glb")
-            .save_file()
-        else {
-            return;
-        };
-        self.status = match std::fs::write(&path, bytes) {
-            Ok(()) => tf!("Exported {} ({} bodies)", path.display(), n),
-            Err(e) => tf!("Export failed: {}", e),
-        };
+        let (bodies, cache) = self.model_copy();
+        self.export_task(path, move |path| {
+            let (bytes, n) = crate::files::glb_file(&bodies, &cache)?;
+            Some((bytes, tf!("Exported {} ({} bodies)", path.display(), n)))
+        });
     }
 
     /// The visible bodies as a 3D PDF: the current view is its first view, and a rendered
     /// picture of it stands in where a reader does not show 3D.
     fn export_pdf3d(&mut self) {
-        refresh_cache(&self.bodies, &mut self.cache);
-        let any = self.bodies.iter().filter(|b| b.visible).any(|b| {
-            self.cache
-                .get(b.id)
-                .is_some_and(|c| !c.mesh.triangles.is_empty())
+        let Some(path) = self.export_path("PDF", "pdf") else {
+            return;
+        };
+        let (bodies, cache) = self.model_copy();
+        let (view, settings) = self.pdf3d_view();
+        self.export_task(path, move |path| {
+            let title = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (bytes, n) =
+                crate::files::pdf3d_file(&bodies, &cache, Some(view), &settings, &title)?;
+            Some((bytes, tf!("Exported {} ({} bodies)", path.display(), n)))
         });
-        if !any {
-            self.status = tr("Nothing to export").into();
-            return;
-        }
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PDF", &["pdf"])
-            .set_file_name("model.pdf")
-            .save_file()
-        else {
-            return;
-        };
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let Some((bytes, n)) = self.pdf3d_of_view(&title) else {
-            self.status = tr("Nothing to export").into();
-            return;
-        };
-        self.status = match std::fs::write(&path, bytes) {
-            Ok(()) => tf!("Exported {} ({} bodies)", path.display(), n),
-            Err(e) => tf!("Export failed: {}", e),
-        };
+    }
+
+    /// The current view and the settings of a 3D PDF's poster (the render size, at most 16
+    /// samples).
+    fn pdf3d_view(&self) -> (nurbix_mesh::render::View, nurbix_mesh::render::Settings) {
+        let mut settings = self.render.settings();
+        settings.samples = settings.samples.min(16);
+        (self.render_view(), settings)
     }
 
     /// The 3D PDF of the visible bodies from the current view (its poster at the render
     /// size, at most 16 samples).
     fn pdf3d_of_view(&mut self, title: &str) -> Option<(Vec<u8>, usize)> {
         refresh_cache(&self.bodies, &mut self.cache);
-        let mut settings = self.render.settings();
-        settings.samples = settings.samples.min(16);
-        let view = self.render_view();
+        let (view, settings) = self.pdf3d_view();
         crate::files::pdf3d_file(&self.bodies, &self.cache, Some(view), &settings, title)
     }
 
@@ -4255,6 +4303,7 @@ impl NurbixApp {
             let new_id = self.next_id;
             self.next_id += 1;
             let rev = self.rev();
+            self.cache.same_shape(&src, new_id, rev);
             self.bodies.push(Body {
                 id: new_id,
                 name: tf!("{} copy", src.name),
@@ -5315,7 +5364,7 @@ impl NurbixApp {
                         push_flat(
                             &mut scene.overlay_tris,
                             &mut scene.overlay_indices,
-                            &c.mesh,
+                            &lifted(&c.mesh),
                             color,
                         );
                     }
@@ -5792,9 +5841,31 @@ impl NurbixApp {
     fn run_motion_study(&mut self, id: u64, mate: usize) {
         self.stop_mate_motion();
         self.close_motion_study();
-        refresh_cache(&self.bodies, &mut self.cache);
-        let t = std::time::Instant::now();
-        match crate::model::motion_study(&self.bodies, &self.cache, id, mate, self.motion_steps) {
+        self.when_built(move |app| {
+            refresh_cache(&app.bodies, &mut app.cache);
+            let (bodies, cache) = app.model_copy();
+            let (n, all) = (
+                app.motion_steps,
+                app.bodies.iter().map(|b| b.id).collect::<Vec<_>>(),
+            );
+            app.run_task(tr("Motion study").into(), &all, move || {
+                let t = std::time::Instant::now();
+                let made = crate::model::motion_study(&bodies, &cache, id, mate, n)
+                    .map_err(|e| e.to_string());
+                let secs = t.elapsed().as_secs_f64();
+                Box::new(move |app| app.motion_take(id, mate, made, secs))
+            });
+        });
+    }
+
+    fn motion_take(
+        &mut self,
+        id: u64,
+        mate: usize,
+        made: Result<Vec<crate::model::MotionStep>, String>,
+        secs: f64,
+    ) {
+        match made {
             Ok(steps) => {
                 let before = self
                     .bodies
@@ -5807,7 +5878,7 @@ impl NurbixApp {
                     "Motion study: {} steps, overlaps at {}, in {:.1} s",
                     steps.len(),
                     hits,
-                    t.elapsed().as_secs_f64()
+                    secs
                 );
                 self.motion = Some(MotionStudy {
                     body: id,
@@ -6059,14 +6130,15 @@ impl NurbixApp {
                 }
             });
         self.split = open.then_some(d);
-        if apply && self.apply_split(id, d, face) {
+        if apply {
             self.split = None;
+            self.when_built(move |app| app.apply_split(id, d, face));
         }
     }
 
-    /// Splits body `id` as the dialog `d` says (`face`: the picked face's plane); whether it
-    /// did (a plane missing the body leaves it whole).
-    fn apply_split(&mut self, id: u64, d: SplitDialog, face: Option<SketchPlane>) -> bool {
+    /// Splits body `id` as the dialog `d` says (`face`: the picked face's plane); a plane
+    /// missing the body leaves it whole and the dialog open.
+    fn apply_split(&mut self, id: u64, d: SplitDialog, face: Option<SketchPlane>) {
         refresh_cache(&self.bodies, &mut self.cache);
         let plane = match (d.plane, face) {
             (k @ 0..=2, _) => {
@@ -6090,7 +6162,7 @@ impl NurbixApp {
             self.bodies.iter().find(|b| b.id == id).cloned(),
             self.cache.get(id).cloned(),
         ) else {
-            return false;
+            return;
         };
         let (plus, minus) = split_by_plane(&body, &built, p, n);
         let before = self.bodies.clone();
@@ -6106,19 +6178,6 @@ impl NurbixApp {
                 made.push(new);
             }
         }
-        refresh_cache(&self.bodies, &mut self.cache);
-        let whole = built.volume.abs().max(1e-300);
-        let empty = made.iter().any(|m| {
-            self.cache
-                .get(*m)
-                .is_none_or(|c| c.error.is_some() || c.volume.abs() < 1e-9 * whole)
-        });
-        if empty {
-            self.bodies = before;
-            self.status = tr("The plane does not cut the body").into();
-            self.upload_pending = true;
-            return false;
-        }
         if let Some(x) = self.bodies.iter_mut().find(|x| x.id == id) {
             x.visible = false;
         }
@@ -6130,7 +6189,12 @@ impl NurbixApp {
         self.push_undo(before);
         self.upload_pending = true;
         self.status = tf!("Split {} into {} bodies", body.name, made.len());
-        true
+        let least = 1e-9 * built.volume.abs().max(1e-300);
+        self.on_trial(made, least, move |app| {
+            app.selected = Some(id);
+            app.split = Some(d);
+            app.status = tr("The plane does not cut the body").into();
+        });
     }
 
     /// Model edges a new sketch on `plane` can take in (Use model edges): the outline of the
@@ -6957,15 +7021,23 @@ impl NurbixApp {
                 }
             });
         if check {
-            refresh_cache(&self.bodies, &mut self.cache);
-            let report = interferences(&self.bodies, &self.cache);
-            self.status = match report.clashes.len() {
-                0 => tf!("No interference among {} bodies", report.bodies),
-                n => tf!("{} overlapping pairs among {} bodies", n, report.bodies),
-            };
-            self.clash = Some((key, report));
-            pick = None;
-            self.upload_pending = true;
+            self.when_built(|app| {
+                refresh_cache(&app.bodies, &mut app.cache);
+                let key = app.bodies_fingerprint();
+                let (bodies, cache) = app.model_copy();
+                app.run_task(tr("Interference").into(), &app.visible_ids(), move || {
+                    let report = interferences(&bodies, &cache);
+                    Box::new(move |app| {
+                        app.status = match report.clashes.len() {
+                            0 => tf!("No interference among {} bodies", report.bodies),
+                            n => tf!("{} overlapping pairs among {} bodies", n, report.bodies),
+                        };
+                        app.clash = Some((key, report));
+                        app.clash_pick = None;
+                        app.upload_pending = true;
+                    })
+                });
+            });
         }
         if pick != self.clash_pick {
             self.clash_pick = pick;
@@ -7006,10 +7078,12 @@ impl NurbixApp {
         if self.analysis != Analysis::Draft {
             return;
         }
-        refresh_cache(&self.bodies, &mut self.cache);
+        // (while bodies are built, the areas of before)
+        let built = self.cache.holds(&self.bodies);
         let key = self.draft_fingerprint();
         let areas = match self.draft_areas {
-            Some((k, a)) if k == key => a,
+            Some((k, a)) if k == key || !built => a,
+            None if !built => Default::default(),
             _ => {
                 let (pull, min) = self.draft_params();
                 let a = draft_areas(&self.bodies, &self.cache, pull, min);
@@ -7075,7 +7149,6 @@ impl NurbixApp {
         if !self.bom_open {
             return;
         }
-        refresh_cache(&self.bodies, &mut self.cache);
         let lines = bom_lines(&self.bodies, |b| self.body_mass(b));
         let mut open = true;
         let mut save = false;
@@ -7403,7 +7476,7 @@ impl NurbixApp {
             return;
         }
         self.round_chain_edges = want.and_then(|(id, ei, rev)| {
-            let part = self.bodies.iter().find(|b| b.id == id)?.geom.part()?;
+            let part = self.part_of(id)?;
             Some(((id, ei, rev), nurbix_brep::fillet_chain_edges(&part, ei)))
         });
         self.upload_pending = true;
@@ -7416,17 +7489,11 @@ impl NurbixApp {
         let Some(idx) = self.bodies.iter().position(|b| b.id == id) else {
             return;
         };
-        let Some(part) = self.bodies[idx].geom.part() else {
+        let Some(part) = self.part_of(id) else {
             self.status = tr("This body has no B-Rep edges").into();
             return;
         };
         let vertex = nurbix_nurbs::Vec3::new(v[0], v[1], v[2]);
-        if let Err(e) = nurbix_brep::fillet_corner(&part, vertex, size) {
-            self.status = tf!("Cannot round this corner: {}", e);
-            return;
-        }
-        let before = self.bodies.clone();
-        let rev = self.rev();
         let geom = Geometry::FilletCorner {
             base: Arc::new(Operand {
                 geom: self.bodies[idx].geom.clone(),
@@ -7435,13 +7502,14 @@ impl NurbixApp {
             vertex: v,
             size,
         };
-        self.bodies[idx].geom = geom;
-        self.bodies[idx].rev = rev;
-        self.selected_edge = None;
-        self.selected_corner = None;
-        self.push_undo(before);
-        self.upload_pending = true;
-        self.status = tr("Corner rounded").into();
+        self.change_body(
+            tr("Corner round").into(),
+            id,
+            move || match nurbix_brep::fillet_corner(&part, vertex, size) {
+                Ok(_) => Ok((geom, tr("Corner rounded").into())),
+                Err(e) => Err(tf!("Cannot round this corner: {}", e)),
+            },
+        );
     }
 
     /// Modify ▸ Merge faces on one surface: the selected body's faces on one surface made one
@@ -7451,44 +7519,40 @@ impl NurbixApp {
         let Some(id) = self.selected else {
             return;
         };
-        let Some(idx) = self.bodies.iter().position(|b| b.id == id) else {
-            return;
-        };
         // PMI points at faces by their number
         if self.pmi.contains_key(&id) {
             self.status =
                 tr("This body carries PMI that refers to its faces: they are kept").into();
             return;
         }
-        let Some(part) = self.bodies[idx].geom.part() else {
+        let Some(part) = self.part_of(id) else {
             self.status = tr("This body has no B-Rep edges").into();
             return;
         };
-        let out = nurbix_brep::unify(&part);
-        let (was, now) = (part.faces.len(), out.faces.len());
-        // a solid that closed must still close
-        let closes = |p: &nurbix_brep::Part| {
-            let (mut m, rep) =
-                nurbix_brep::tessellate_part(p, &nurbix_brep::TessParams::for_part(p));
-            m.weld(1e-6 * p.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length()));
-            rep.failed_faces == 0 && m.is_watertight()
-        };
-        if now != was && closes(&part) && !closes(&out) {
-            self.status =
-                tr("Merging the faces would leave the solid open: it is kept as it is").into();
-            return;
-        }
-        if now == was && out.edges().len() == part.edges().len() {
-            self.status = tf!("No faces to merge ({} faces)", was);
-            return;
-        }
-        let before = self.bodies.clone();
-        let rev = self.rev();
-        self.bodies[idx].geom = Geometry::Brep(Arc::new(out));
-        self.bodies[idx].rev = rev;
-        self.push_undo(before);
-        self.upload_pending = true;
-        self.status = tf!("Merged faces: {} → {}", was, now);
+        self.change_body(tr("Merge faces").into(), id, move || {
+            let out = nurbix_brep::unify(&part);
+            let (was, now) = (part.faces.len(), out.faces.len());
+            // a solid that closed must still close
+            let closes = |p: &nurbix_brep::Part| {
+                let (mut m, rep) =
+                    nurbix_brep::tessellate_part(p, &nurbix_brep::TessParams::for_part(p));
+                m.weld(1e-6 * p.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length()));
+                rep.failed_faces == 0 && m.is_watertight()
+            };
+            if now != was && closes(&part) && !closes(&out) {
+                return Err(tr(
+                    "Merging the faces would leave the solid open: it is kept as it is",
+                )
+                .into());
+            }
+            if now == was && out.edges().len() == part.edges().len() {
+                return Err(tf!("No faces to merge ({} faces)", was));
+            }
+            Ok((
+                Geometry::Brep(Arc::new(out)),
+                tf!("Merged faces: {} → {}", was, now),
+            ))
+        });
     }
 
     /// Modify ▸ Mesh to solid: the selected mesh body made a solid of planes, cylinders, cones,
@@ -7503,7 +7567,7 @@ impl NurbixApp {
         let Some(body) = self.bodies.iter().find(|b| b.id == id) else {
             return;
         };
-        let Some(part) = body.geom.part() else {
+        let Some(part) = self.part_of(id) else {
             self.status = tr("Thread: the body has no exact boundary").into();
             return;
         };
@@ -7607,7 +7671,10 @@ impl NurbixApp {
             self.status = tr("Select a mesh body (read from STL, OBJ, 3MF or JT)").into();
             return;
         };
-        let mut mesh = (**m).clone();
+        let m = m.clone();
+        let label = tr(if smooth { "Smooth mesh" } else { "Repair mesh" });
+        self.change_body(label.into(), id, move || {
+        let mut mesh = (*m).clone();
         let size = mesh
             .bounds()
             .map_or(1.0, |(lo, hi)| (hi - lo).length())
@@ -7639,13 +7706,8 @@ impl NurbixApp {
             };
             msg
         };
-        let before = self.bodies.clone();
-        let rev = self.rev();
-        self.bodies[idx].geom = Geometry::Mesh(Arc::new(mesh));
-        self.bodies[idx].rev = rev;
-        self.push_undo(before);
-        self.upload_pending = true;
-        self.status = msg;
+        Ok((Geometry::Mesh(Arc::new(mesh)), msg))
+        });
     }
 
     pub(super) fn mesh_to_solid(&mut self) {
@@ -7660,41 +7722,39 @@ impl NurbixApp {
                 tr("Mesh to solid: select a mesh body (read from STL, OBJ, 3MF or JT)").into();
             return;
         };
-        let mut mesh = (**m).clone();
-        let size = mesh
-            .bounds()
-            .map_or(1.0, |(lo, hi)| (hi - lo).length())
-            .max(1e-9);
-        mesh.weld(size * 1e-7);
-        if !mesh.is_watertight() {
-            self.status = tr("Mesh to solid: the mesh is not closed").into();
-            return;
-        }
+        let m = m.clone();
         let name = self.bodies[idx].name.clone();
-        let (part, count) =
-            nurbix_brep::mesh_to_brep(&mesh.vertices, &mesh.triangles, &name, 2e-5 * size);
-        let (mut check, rep) =
-            nurbix_brep::tessellate_part(&part, &nurbix_brep::TessParams::for_part(&part));
-        check.weld(size * 1e-7);
-        if rep.failed_faces > 0 || !check.is_watertight() {
-            self.status = tr("Mesh to solid: the solid would not close; the mesh is kept").into();
-            return;
-        }
-        let before = self.bodies.clone();
-        let rev = self.rev();
-        self.bodies[idx].geom = Geometry::Brep(Arc::new(part));
-        self.bodies[idx].rev = rev;
-        self.push_undo(before);
-        self.upload_pending = true;
-        self.status = tf!(
-            "Mesh to solid: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} facets",
-            count.planes,
-            count.cylinders,
-            count.cones,
-            count.spheres,
-            count.tori,
-            count.facets
-        );
+        self.change_body(tr("Mesh to solid").into(), id, move || {
+            let mut mesh = (*m).clone();
+            let size = mesh
+                .bounds()
+                .map_or(1.0, |(lo, hi)| (hi - lo).length())
+                .max(1e-9);
+            mesh.weld(size * 1e-7);
+            if !mesh.is_watertight() {
+                return Err(tr("Mesh to solid: the mesh is not closed").into());
+            }
+            let (part, count) =
+                nurbix_brep::mesh_to_brep(&mesh.vertices, &mesh.triangles, &name, 2e-5 * size);
+            let (mut check, rep) =
+                nurbix_brep::tessellate_part(&part, &nurbix_brep::TessParams::for_part(&part));
+            check.weld(size * 1e-7);
+            if rep.failed_faces > 0 || !check.is_watertight() {
+                return Err(
+                    tr("Mesh to solid: the solid would not close; the mesh is kept").into(),
+                );
+            }
+            let said = tf!(
+                "Mesh to solid: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} facets",
+                count.planes,
+                count.cylinders,
+                count.cones,
+                count.spheres,
+                count.tori,
+                count.facets
+            );
+            Ok((Geometry::Brep(Arc::new(part)), said))
+        });
     }
 
     fn apply_round(&mut self, chamfer: bool, size: f64, size_end: Option<f64>, chain: bool) {
@@ -7704,44 +7764,39 @@ impl NurbixApp {
         let Some(idx) = self.bodies.iter().position(|b| b.id == id) else {
             return;
         };
+        let Some(part) = self.part_of(id) else {
+            self.status = tr("This body has no B-Rep edges").into();
+            return;
+        };
         let geom = Geometry::Fillet {
             base: Arc::new(Operand {
                 geom: self.bodies[idx].geom.clone(),
                 xf: nurbix_brep::Xform::IDENTITY,
             }),
-            edge: nurbix_brep::EdgeRef::of(&self.bodies[idx].geom.part().unwrap_or_default(), edge),
+            edge: nurbix_brep::EdgeRef::of(&part, edge),
             size,
             size_end,
             chamfer,
             chain,
         };
-        // evaluate once up front so a failure can be reported instead of emptying the body
-        let Some(part) = self.bodies[idx].geom.part() else {
-            self.status = tr("This body has no B-Rep edges").into();
-            return;
-        };
-        let attempt = match size_end {
-            Some(end) => nurbix_brep::fillet_edge_var(&part, edge, size, end, chamfer),
-            None if chain => nurbix_brep::fillet_chain(&part, edge, size, chamfer),
-            None => nurbix_brep::fillet_edge(&part, edge, size, chamfer),
-        };
-        if let Err(e) = attempt {
-            self.status = tf!("Cannot round this edge: {}", e);
-            return;
-        }
-        let before = self.bodies.clone();
-        let rev = self.rev();
-        self.bodies[idx].geom = geom;
-        self.bodies[idx].rev = rev;
-        self.selected_edge = None;
-        self.push_undo(before);
-        self.upload_pending = true;
-        self.status = tr(if chamfer {
-            "Chamfer applied"
-        } else {
-            "Fillet applied"
-        })
-        .into();
+        let label = tr(if chamfer { "Chamfer" } else { "Fillet" });
+        // worked out once up front so a failure can be told instead of emptying the body
+        self.change_body(label.into(), id, move || {
+            let attempt = match size_end {
+                Some(end) => nurbix_brep::fillet_edge_var(&part, edge, size, end, chamfer),
+                None if chain => nurbix_brep::fillet_chain(&part, edge, size, chamfer),
+                None => nurbix_brep::fillet_edge(&part, edge, size, chamfer),
+            };
+            let said = tr(if chamfer {
+                "Chamfer applied"
+            } else {
+                "Fillet applied"
+            });
+            match attempt {
+                Ok(_) => Ok((geom, said.into())),
+                Err(e) => Err(tf!("Cannot round this edge: {}", e)),
+            }
+        });
     }
 
     fn shell_dialog_ui(&mut self, ctx: &egui::Context) {
@@ -7775,8 +7830,7 @@ impl NurbixApp {
         &mut self,
     ) -> Option<(u64, Arc<nurbix_brep::Part>, Vec<crate::model::PlaneRef>)> {
         let id = self.selected?;
-        let idx = self.bodies.iter().position(|b| b.id == id)?;
-        let Some(part) = self.bodies[idx].geom.part() else {
+        let Some(part) = self.part_of(id) else {
             self.status = tr("This body has no B-Rep faces").into();
             return None;
         };
@@ -7815,14 +7869,17 @@ impl NurbixApp {
             return;
         };
         let faces: Vec<usize> = open.iter().filter_map(|r| r.resolve(&part)).collect();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // the result stays in the shell's memory: building the body takes it from there
-            let outcome = nurbix_brep::shell_body(&part, thickness, &faces)
-                .map(|_| ())
-                .map_err(|e| e.to_string());
-            let _ = tx.send(outcome);
-        });
+        let rx = self.work.spawn(
+            work::SHELL,
+            tr("Shelling").into(),
+            move |_| {
+                // the result stays in the shell's memory: building the body takes it from there
+                nurbix_brep::shell_body(&part, thickness, &faces)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+            || Err("the work stopped".into()),
+        );
         self.shell_job = Some(ShellJob {
             id,
             rev,
@@ -7830,7 +7887,7 @@ impl NurbixApp {
             open,
             rx,
         });
-        self.status = tr("Shelling…").into();
+        self.status.clear();
     }
 
     /// Take the outcome of a background shell once it is there.
@@ -7852,6 +7909,9 @@ impl NurbixApp {
             .iter()
             .any(|b| b.id == job.id && b.rev == job.rev);
         match outcome {
+            _ if self.work.cancelled(work::SHELL) => {
+                self.status = tf!("{}: cancelled", tr("Shelling"));
+            }
             Ok(()) if unchanged => self.commit_shell(job.id, job.thickness, job.open),
             Ok(()) => self.status = tr("Shell dropped: the body changed meanwhile").into(),
             Err(e) => self.status = tf!("Cannot shell this body: {}", e),
@@ -7957,6 +8017,7 @@ impl NurbixApp {
             self.next_id += 1;
             copy.rev = self.rev();
             copy.name = format!("{} #{}", src.name, i + 1);
+            self.cache.same_shape(&src, copy.id, copy.rev);
             self.bodies.push(copy);
         }
         self.push_undo(before);
@@ -8279,6 +8340,7 @@ impl NurbixApp {
     /// Collect finished background tessellations and start new ones for stale bodies.
     fn poll_builds(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.build_rx {
+            use work::BUILD;
             match rx.try_recv() {
                 Ok(results) => {
                     for r in results {
@@ -8295,14 +8357,28 @@ impl NurbixApp {
                     ctx.request_repaint();
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    // nothing of what is being built is wanted any more (undone, edited on):
+                    // it makes way
+                    let wanted = |&(id, rev): &(u64, u64)| {
+                        self.bodies.iter().any(|b| b.id == id && b.rev == rev)
+                    };
+                    if self.work.seconds(BUILD) > 1.0 && !self.work.building.iter().any(wanted) {
+                        self.work.stop(BUILD);
+                    }
                     ctx.request_repaint_after(std::time::Duration::from_millis(60));
                     return;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.build_rx = None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.build_rx = None;
+                    if self.work.cancelled(BUILD) {
+                        self.give_up_build();
+                    }
+                }
             }
         }
         let jobs = self.cache.missing(&self.bodies);
         if jobs.is_empty() {
+            self.run_waiting();
             if self.fit_pending {
                 self.fit_pending = false;
                 self.fit_view();
@@ -8310,13 +8386,23 @@ impl NurbixApp {
             return;
         }
         let known = self.cache.part_snapshot();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx2 = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(run_jobs(jobs, known));
-            ctx2.request_repaint();
-        });
-        self.build_rx = Some(rx);
+        self.work.building = jobs.iter().map(|j| (j.id, j.rev)).collect();
+        let count = std::sync::atomic::Ordering::Relaxed;
+        self.build_rx = Some(self.work.spawn(
+            work::BUILD,
+            tr("Building bodies").into(),
+            move |p| {
+                run_jobs_told(
+                    jobs,
+                    known,
+                    |n| p.total.store(n, count),
+                    || {
+                        p.done.fetch_add(1, count);
+                    },
+                )
+            },
+            Vec::new,
+        ));
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -8372,7 +8458,7 @@ impl NurbixApp {
             self.mover.on = false;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::D)) {
-            self.duplicate_selected();
+            self.when_built(Self::duplicate_selected);
         }
         if save {
             self.save();
@@ -8433,7 +8519,7 @@ impl NurbixApp {
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
         let Some(shot) = &mut self.shot else { return };
         ctx.request_repaint();
-        if self.build_rx.is_some() {
+        if (self.build_rx.is_some() || self.work.busy()) && !shot.script.now {
             return;
         }
         if shot.frame == 6 && !shot.script.done() {
@@ -8669,10 +8755,8 @@ impl eframe::App for NurbixApp {
             .show(ui, |ui| self.ribbon_ui(ui));
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if self.build_rx.is_some() {
-                    ui.spinner();
-                    ui.label(tr("Tessellating…"));
-                } else if !self.imports.is_empty() {
+                self.work_ui(ui);
+                if !self.imports.is_empty() {
                     ui.spinner();
                 }
                 ui.label(&self.status);
@@ -8703,6 +8787,7 @@ impl eframe::App for NurbixApp {
         if !self.drawing_open {
             self.tree_open = open;
         }
+        self.poll_work();
         self.poll_shell(ctx);
         self.poll_imports(ctx);
         self.poll_builds(ctx);
@@ -8716,7 +8801,7 @@ impl eframe::App for NurbixApp {
         let ask = self
             .sketch
             .as_ref()
-            .filter(|s| !s.reference_asked && s.body.is_none())
+            .filter(|s| !s.reference_asked && s.body.is_none() && self.cache.holds(&self.bodies))
             .map(|s| s.data.plane);
         if let Some(plane) = ask {
             let refs = self.sketch_reference(plane);

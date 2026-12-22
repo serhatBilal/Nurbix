@@ -122,23 +122,52 @@ impl NurbixApp {
     }
 
     pub(super) fn cam_generate(&mut self) {
+        self.when_built(Self::cam_generate_built);
+    }
+
+    fn cam_generate_built(&mut self) {
         let mesh = self.cam_mesh();
-        let t = std::time::Instant::now();
-        let (what, result) = match self.cam.op {
-            CamOp::Rest => (
-                tf!("Rest roughing after D{}", self.cam.prev.tool_diameter),
-                rest_rough(&mesh, &self.cam.params, &self.cam.prev),
-            ),
-            CamOp::Finish => (
-                tr("Finishing").to_string(),
-                finish_walls_floors(&mesh, &self.cam.params, self.cam.walls, self.cam.floors),
-            ),
-            CamOp::Rough => (tr("Roughing").to_string(), rough(&mesh, &self.cam.params)),
+        let (op, params, prev) = (self.cam.op, self.cam.params.clone(), self.cam.prev.clone());
+        let (walls, floors) = (self.cam.walls, self.cam.floors);
+        let what = match op {
+            CamOp::Rest => tf!("Rest roughing after D{}", prev.tool_diameter),
+            CamOp::Finish => tr("Finishing").to_string(),
+            CamOp::Rough => tr("Roughing").to_string(),
         };
+        self.run_task(what.clone(), &self.visible_ids(), move || {
+            let t = std::time::Instant::now();
+            let result = match op {
+                CamOp::Rest => rest_rough(&mesh, &params, &prev),
+                CamOp::Finish => finish_walls_floors(&mesh, &params, walls, floors),
+                CamOp::Rough => rough(&mesh, &params),
+            };
+            let took = t.elapsed();
+            Box::new(move |app| app.cam_take(op, what, params, result, took))
+        });
+    }
+
+    /// The bodies shown.
+    pub(super) fn visible_ids(&self) -> Vec<u64> {
+        self.bodies
+            .iter()
+            .filter(|b| b.visible)
+            .map(|b| b.id)
+            .collect()
+    }
+
+    /// Paths worked out with `params` taken into the dialog.
+    fn cam_take(
+        &mut self,
+        op: CamOp,
+        what: String,
+        params: CamParams,
+        result: Result<Toolpath, String>,
+        took: std::time::Duration,
+    ) {
         match result {
             Ok(tp) => {
                 let paths: usize = tp.passes.iter().map(|p| p.paths.len()).sum();
-                let prog = nurbix_mesh::cam::program(&tp, &self.cam.params, "timing");
+                let prog = nurbix_mesh::cam::program(&tp, &params, "timing");
                 self.status = tf!(
                     "{}: {} depths, {} paths, cut {} mm ({}), in {}",
                     what,
@@ -146,11 +175,11 @@ impl NurbixApp {
                     paths,
                     format!("{:.0}", tp.cut_length),
                     self.time_text(&prog),
-                    format!("{:.1?}", t.elapsed())
+                    format!("{took:.1?}")
                 );
-                if self.cam.op == CamOp::Rough {
+                if op == CamOp::Rough {
                     // a rest pass after this one starts from this tool
-                    let p = &self.cam.params;
+                    let p = &params;
                     self.cam.prev = PreviousTool {
                         tool_diameter: p.tool_diameter,
                         stepdown: p.stepdown,
@@ -422,28 +451,50 @@ impl NurbixApp {
     }
 
     pub(super) fn finish_generate(&mut self) {
+        self.when_built(Self::finish_generate_built);
+    }
+
+    fn finish_generate_built(&mut self) {
         let mesh = self.cam_mesh();
-        let t = std::time::Instant::now();
-        let result = if self.cam.finish_rest {
-            rest_finish(&mesh, &self.cam.finish, self.cam.finish_prev)
-        } else {
-            finish(&mesh, &self.cam.finish)
-        };
+        let (rest, params, prev) = (
+            self.cam.finish_rest,
+            self.cam.finish.clone(),
+            self.cam.finish_prev,
+        );
+        self.run_task(tr("Finishing").into(), &self.visible_ids(), move || {
+            let t = std::time::Instant::now();
+            let result = if rest {
+                rest_finish(&mesh, &params, prev)
+            } else {
+                finish(&mesh, &params)
+            };
+            let took = t.elapsed();
+            Box::new(move |app| app.finish_take(rest, params, result, took))
+        });
+    }
+
+    fn finish_take(
+        &mut self,
+        rest: bool,
+        params: FinishParams,
+        result: Result<Finish, String>,
+        took: std::time::Duration,
+    ) {
         match result {
             Ok(f) => {
-                if !self.cam.finish_rest {
+                if !rest {
                     // a rest pass after this one starts from this tool
-                    self.cam.finish_prev = (self.cam.finish.cutter, self.cam.finish.tool_diameter);
+                    self.cam.finish_prev = (params.cutter, params.tool_diameter);
                 }
                 let points: usize = f.paths.iter().map(|p| p.len()).sum();
-                let prog = nurbix_mesh::finish::program(&f, &self.cam.finish, "timing");
+                let prog = nurbix_mesh::finish::program(&f, &params, "timing");
                 self.status = tf!(
                     "Finishing: {} paths, {} points, cut {} mm ({}), in {}",
                     f.paths.len(),
                     points,
                     format!("{:.0}", f.cut_length),
                     self.time_text(&prog),
-                    format!("{:.1?}", t.elapsed())
+                    format!("{took:.1?}")
                 );
                 self.cam.finish_paths = Some(f);
             }
@@ -467,6 +518,10 @@ impl NurbixApp {
 
     /// The holes a drill reaches from above in the visible bodies.
     pub(super) fn drill_find(&mut self) {
+        self.when_built(Self::drill_find_built);
+    }
+
+    fn drill_find_built(&mut self) {
         refresh_cache(&self.bodies, &mut self.cache);
         let mut holes = Vec::new();
         let mut top = f64::MIN;
@@ -708,12 +763,15 @@ impl NurbixApp {
     /// (or rest roughing, or 2.5D finishing), 3-axis finishing, drilling.
     pub(super) fn sim_run(&mut self) {
         self.cam.sim_open = true;
+        self.when_built(Self::sim_run_built);
+    }
+
+    fn sim_run_built(&mut self) {
         let mesh = self.cam_mesh();
         let Some((lo, hi)) = mesh.bounds() else {
             self.status = tr("Simulate stock: nothing visible to machine").into();
             return;
         };
-        let t = std::time::Instant::now();
         let flute = |d: f64| self.cam.sim_flute.max(0.0) * d;
         let end_mill = |shape: Shape, d: f64| Tool {
             shape,
@@ -819,16 +877,36 @@ impl NurbixApp {
         let area = (hi.x - lo.x + 2.0 * margin) * (hi.y - lo.y + 2.0 * margin);
         let cell = (smallest / 8.0).max((area / 2.0e6).sqrt());
         let tol = (2.0 * self.cam.finish.tolerance).max(0.02);
-        let Some(mut sim) = Sim::new(&mesh, margin, self.cam.sim_above, cell, tol) else {
+        let above = self.cam.sim_above;
+        self.run_task(
+            tr("Stock simulation").into(),
+            &self.visible_ids(),
+            move || {
+                let t = std::time::Instant::now();
+                let sim = Sim::new(&mesh, margin, above, cell, tol).map(|mut sim| {
+                    let mut ran = Vec::new();
+                    for (what, prog, tools, first) in &runs {
+                        sim.run(prog, tools, *first);
+                        ran.push(what.clone());
+                    }
+                    SimResult {
+                        report: sim.report(),
+                        ran,
+                        stock: sim.stock,
+                        seconds: t.elapsed().as_secs_f64(),
+                    }
+                });
+                Box::new(move |app| app.sim_take(sim))
+            },
+        );
+    }
+
+    fn sim_take(&mut self, sim: Option<SimResult>) {
+        let Some(sim) = sim else {
             self.status = tr("Simulate stock: nothing visible to machine").into();
             return;
         };
-        let mut ran = Vec::new();
-        for (what, prog, tools, first) in &runs {
-            sim.run(prog, tools, *first);
-            ran.push(what.clone());
-        }
-        let report = sim.report();
+        let report = &sim.report;
         let warn = report.gouges + report.rapid_hits + report.shank_hits;
         self.status = if warn == 0 {
             tf!(
@@ -845,12 +923,7 @@ impl NurbixApp {
                 report.shank_hits
             )
         };
-        self.cam.sim = Some(SimResult {
-            report,
-            ran,
-            stock: sim.stock,
-            seconds: t.elapsed().as_secs_f64(),
-        });
+        self.cam.sim = Some(sim);
     }
 
     /// The stock simulation's window: its settings and what it found.

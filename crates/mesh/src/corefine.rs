@@ -220,6 +220,7 @@ pub fn surfaces_pierce(a: &TriMesh, b: &TriMesh, depth: f64) -> bool {
         })
     };
     for ta in 0..a.triangles.len() {
+        nurbix_nurbs::work::checkpoint();
         let pa = tri(a, ta);
         let (l, h) = bounds_of(pa);
         let (cl, ch) = (cell(l), cell(h));
@@ -252,6 +253,7 @@ pub fn surfaces_pierce(a: &TriMesh, b: &TriMesh, depth: f64) -> bool {
 /// The generalized winding number of the closed mesh about `q` (1 inside, 0 outside).
 fn winding(m: &Welded, q: Vec3) -> f64 {
     let mut sum = 0.0;
+    nurbix_nurbs::work::checkpoint();
     for t in &m.tris {
         let (a, b, c) = (m.pts[t[0]] - q, m.pts[t[1]] - q, m.pts[t[2]] - q);
         let (la, lb, lc) = (a.length(), b.length(), c.length());
@@ -320,6 +322,7 @@ pub fn boolean_tagged(
     let mut points: HashMap<Key, Vec3> = HashMap::new();
     let mut seen = std::collections::HashSet::new();
     for ta in 0..meshes[0].tris.len() {
+        nurbix_nurbs::work::checkpoint();
         let pa = tri3(0, ta);
         let (l, h) = bounds_of(pa);
         let (cl, ch) = (cell(l), cell(h));
@@ -420,6 +423,7 @@ pub fn boolean_tagged(
     for w in 0..2 {
         let m = &meshes[w];
         for (t, tri) in m.tris.iter().enumerate() {
+            nurbix_nurbs::work::checkpoint();
             let tag = m.tags[t];
             let corner = tri.map(|i| Vid::Of(w as u8, i));
             let cuts = segs[w].get(&t);

@@ -179,6 +179,7 @@ impl DropCutter {
 
     /// Height of the tool tip at `(x, y)` resting on the part (or on the floor beside it).
     pub fn height(&self, x: f64, y: f64) -> f64 {
+        nurbix_nurbs::work::checkpoint();
         let i = ((x - self.lo[0]) / self.cell).floor();
         let j = ((y - self.lo[1]) / self.cell).floor();
         let mut z = self.floor;

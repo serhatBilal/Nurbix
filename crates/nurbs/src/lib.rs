@@ -12,6 +12,7 @@ pub mod math;
 pub mod ops;
 pub mod primitives;
 pub mod surface;
+pub mod work;
 
 pub use curve::NurbsCurve;
 pub use math::{Vec3, Vec4};

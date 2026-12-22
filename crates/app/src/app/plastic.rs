@@ -172,9 +172,8 @@ impl NurbixApp {
             };
             match edit {
                 Some(e) => {
-                    if self.commit_face_edit(d.body, e) {
-                        return;
-                    }
+                    let id = d.body;
+                    self.when_built(move |app| app.commit_face_edit(id, e));
                 }
                 None => self.status = tf!("{}: the face is no longer found", tr("Lip / groove")),
             }

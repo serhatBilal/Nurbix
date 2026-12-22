@@ -24,8 +24,22 @@ impl NurbixApp {
         let (Some(ma), Some(mb)) = (self.world_mesh_of(a), self.world_mesh_of(b)) else {
             return;
         };
-        let t = std::time::Instant::now();
-        match nurbix_mesh::minkowski::minkowski(&ma, &mb) {
+        self.run_task(tr("Minkowski sum").into(), &[a, b], move || {
+            let t = std::time::Instant::now();
+            let sum = nurbix_mesh::minkowski::minkowski(&ma, &mb);
+            let took = t.elapsed();
+            Box::new(move |app| app.minkowski_take(a, b, sum, took))
+        });
+    }
+
+    fn minkowski_take(
+        &mut self,
+        a: u64,
+        b: u64,
+        sum: Result<nurbix_mesh::TriMesh, String>,
+        took: std::time::Duration,
+    ) {
+        match sum {
             Ok(sum) => {
                 let before = self.bodies.clone();
                 let tris = sum.triangles.len();
@@ -53,7 +67,7 @@ impl NurbixApp {
                 self.status = tf!(
                     "Minkowski sum: {} triangles, in {}",
                     tris,
-                    format!("{:.1?}", t.elapsed())
+                    format!("{took:.1?}")
                 );
             }
             Err(e) => self.status = tf!("Minkowski sum failed: {}", e),
@@ -93,7 +107,7 @@ impl NurbixApp {
         self.minkowski_dialog = if close || apply { None } else { Some((a, b)) };
         if apply {
             if let (Some(a), Some(b)) = (a, b) {
-                self.minkowski_apply(a, b);
+                self.when_built(move |app| app.minkowski_apply(a, b));
             }
         }
     }

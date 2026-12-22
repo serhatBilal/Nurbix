@@ -107,36 +107,50 @@ impl NurbixApp {
     }
 
     /// Make `edit` the next step of body `id`'s history, if it can be made on the body as it
-    /// is; says why not otherwise.
-    pub(super) fn commit_face_edit(&mut self, id: u64, edit: FaceEdit) -> bool {
+    /// is; says why not otherwise. The tool's window goes once it is made.
+    pub(super) fn commit_face_edit(&mut self, id: u64, edit: FaceEdit) {
         refresh_cache(&self.bodies, &mut self.cache);
         let Some(part) = self.cache.get(id).and_then(|c| c.part.clone()) else {
             self.status = tr("This body has no B-Rep faces").into();
-            return false;
+            return;
         };
-        if let Err(why) = edit.apply(&part) {
-            self.status = tf!("{} failed: {}", tr(edit.label()), why);
-            return false;
-        }
-        let Some(idx) = self.bodies.iter().position(|b| b.id == id) else {
-            return false;
+        let Some(geom) = self
+            .bodies
+            .iter()
+            .find(|b| b.id == id)
+            .map(|b| b.geom.clone())
+        else {
+            return;
         };
-        let before = self.bodies.clone();
-        let rev = self.rev();
-        let label = edit.label();
-        self.bodies[idx].geom = Geometry::FaceEdit {
-            base: Arc::new(Operand {
-                geom: self.bodies[idx].geom.clone(),
-                xf: nurbix_brep::Xform::IDENTITY,
-            }),
-            edit,
-        };
-        self.bodies[idx].rev = rev;
-        self.selected_face = None;
-        self.push_undo(before);
-        self.upload_pending = true;
-        self.status = tf!("{} made", tr(label));
-        true
+        let label = tr(edit.label()).to_string();
+        self.run_task(label.clone(), &[id], move || {
+            let tried = edit.apply(&part).map(|_| ()).map_err(|e| e.to_string());
+            Box::new(move |app| {
+                if let Err(why) = tried {
+                    app.status = tf!("{} failed: {}", label, why);
+                    return;
+                }
+                let before = app.bodies.clone();
+                let rev = app.rev();
+                let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) else {
+                    return;
+                };
+                b.geom = Geometry::FaceEdit {
+                    base: Arc::new(Operand {
+                        geom,
+                        xf: nurbix_brep::Xform::IDENTITY,
+                    }),
+                    edit,
+                };
+                b.rev = rev;
+                app.selected_face = None;
+                app.face_tool = None;
+                app.plastic = None;
+                app.push_undo(before);
+                app.upload_pending = true;
+                app.status = tf!("{} made", label);
+            })
+        });
     }
 
     /// Delete face: the feature of the face picked taken away.
@@ -217,9 +231,8 @@ impl NurbixApp {
             });
         if apply {
             if let Some(edit) = self.face_edit_of(&d) {
-                if self.commit_face_edit(d.body, edit) {
-                    return;
-                }
+                let id = d.body;
+                self.when_built(move |app| app.commit_face_edit(id, edit));
             }
         }
         if open {

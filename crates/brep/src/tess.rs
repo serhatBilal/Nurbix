@@ -73,9 +73,8 @@ fn tessellate_part_with(
     use std::collections::{HashMap, HashSet};
     let mesh_face = |f: &Face| -> FaceMesh {
         CROSSED.with(|c| c.set(false));
-        let r =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_tessellate_face(f, p)))
-                .unwrap_or(Err("triangulation failed"));
+        let r = nurbix_nurbs::work::catch(|| try_tessellate_face(f, p))
+            .unwrap_or(Err("triangulation failed"));
         (r, CROSSED.with(|c| c.get()))
     };
     let mut results: Vec<FaceMesh> = part.faces.par_iter().map(mesh_face).collect();
@@ -2234,6 +2233,7 @@ pub fn tessellate_face(face: &Face, p: &TessParams) -> Option<TriMesh> {
 }
 
 pub fn try_tessellate_face(face: &Face, p: &TessParams) -> Result<TriMesh, &'static str> {
+    nurbix_nurbs::work::checkpoint();
     tessellate_face_uv(face, p).map(|(m, _)| m)
 }
 

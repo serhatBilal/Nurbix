@@ -9,6 +9,7 @@ use eframe::egui;
 use std::sync::Arc;
 
 /// The Knit window: the surface bodies shown (id, name, taken), and the tolerance.
+#[derive(Clone)]
 pub(super) struct KnitDialog {
     picks: Vec<(u64, String, bool)>,
     tol: f64,
@@ -106,7 +107,8 @@ impl NurbixApp {
                 });
             });
         if apply {
-            self.apply_knit(&d);
+            let d = d.clone();
+            self.when_built(move |app| app.apply_knit(&d));
             return;
         }
         if open && !cancel {
@@ -129,8 +131,16 @@ impl NurbixApp {
         if parts.is_empty() {
             return;
         }
+        let tol = d.tol;
+        let reads = taken.clone();
+        self.run_task(tr("Knit").into(), &reads, move || {
+            let pieces = knit(&parts, tol);
+            Box::new(move |app| app.knit_take(&taken, pieces))
+        });
+    }
+
+    fn knit_take(&mut self, taken: &[u64], pieces: Vec<(nurbix_brep::Part, usize)>) {
         let before = self.bodies.clone();
-        let pieces = knit(&parts, d.tol);
         let (mut solids, mut open, mut free) = (0, 0, 0);
         let mut last = None;
         for (part, left) in pieces {

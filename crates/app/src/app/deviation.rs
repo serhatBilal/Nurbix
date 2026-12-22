@@ -50,30 +50,55 @@ fn colour(d: f64, tol: f64, far: f64) -> Color32 {
     }
 }
 
+/// The surface of a body placed by `wx` as a closed mesh in world space, fine enough for `tol`.
+fn reference_mesh(
+    built: &crate::model::Built,
+    wx: &nurbix_brep::Xform,
+    tol: f64,
+) -> nurbix_mesh::TriMesh {
+    let mut mesh = match &built.part {
+        Some(part) => {
+            // the surface within a quarter of the tolerance
+            let base = nurbix_brep::TessParams::for_part(part);
+            let p = nurbix_brep::TessParams {
+                deflection: (0.25 * tol).min(base.deflection).max(1e-4),
+                ..base
+            };
+            nurbix_brep::tessellate_part(part, &p).0
+        }
+        None => (*built.mesh).clone(),
+    };
+    mesh.vertices = mesh.vertices.iter().map(|v| wx.point(*v)).collect();
+    let size = mesh.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+    mesh.weld(1e-7 * size);
+    mesh
+}
+
 impl NurbixApp {
-    /// The selected body's surface as a closed mesh in world space, fine enough for `tol`.
-    fn deviation_reference(&mut self, tol: f64) -> Option<nurbix_mesh::TriMesh> {
-        let id = self.selected?;
+    pub(super) fn deviation_compute(&mut self) {
+        self.when_built(Self::deviation_compute_built);
+    }
+
+    fn deviation_compute_built(&mut self) {
+        let tol = self.deviation.tol.max(1e-6);
         refresh_cache(&self.bodies, &mut self.cache);
-        let body = self.bodies.iter().find(|b| b.id == id)?;
-        let built = self.cache.get(id)?;
-        let wx = body.world_xform();
-        let mut mesh = match &built.part {
-            Some(part) => {
-                // the surface within a quarter of the tolerance
-                let base = nurbix_brep::TessParams::for_part(part);
-                let p = nurbix_brep::TessParams {
-                    deflection: (0.25 * tol).min(base.deflection).max(1e-4),
-                    ..base
-                };
-                nurbix_brep::tessellate_part(part, &p).0
-            }
-            None => (*built.mesh).clone(),
+        let found = self.selected.and_then(|id| {
+            let body = self.bodies.iter().find(|b| b.id == id)?;
+            Some((id, body.world_xform(), self.cache.get(id)?.clone()))
+        });
+        let Some((id, wx, built)) = found else {
+            self.status = tr("Deviation: select the reference body first").into();
+            return;
         };
-        mesh.vertices = mesh.vertices.iter().map(|v| wx.point(*v)).collect();
-        let size = mesh.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
-        mesh.weld(1e-7 * size);
-        Some(mesh)
+        let points = self.deviation.points.clone();
+        self.run_task(tr("Deviation").into(), &[id], move || {
+            let t = std::time::Instant::now();
+            let reference = reference_mesh(&built, &wx, tol);
+            let (d, normals) = distances_normals(&reference, &points);
+            let s = summary(&d, tol);
+            let took = t.elapsed();
+            Box::new(move |app| app.deviation_take(tol, d, normals, s, took))
+        });
     }
 
     fn deviation_open_scan(&mut self) {
@@ -128,15 +153,14 @@ impl NurbixApp {
         }
     }
 
-    pub(super) fn deviation_compute(&mut self) {
-        let tol = self.deviation.tol.max(1e-6);
-        let Some(reference) = self.deviation_reference(tol) else {
-            self.status = tr("Deviation: select the reference body first").into();
-            return;
-        };
-        let t = std::time::Instant::now();
-        let (d, normals) = distances_normals(&reference, &self.deviation.points);
-        let s = summary(&d, tol);
+    fn deviation_take(
+        &mut self,
+        tol: f64,
+        d: Vec<f64>,
+        normals: Vec<nurbix_nurbs::Vec3>,
+        s: nurbix_mesh::deviation::Summary,
+        took: std::time::Duration,
+    ) {
         self.status = tf!(
             "Deviation of {} points: {} within ±{} ({}%), range {} … {}, RMS {}, in {}",
             s.count,
@@ -146,7 +170,7 @@ impl NurbixApp {
             format!("{:.4}", s.min),
             format!("{:.4}", s.max),
             format!("{:.4}", s.rms),
-            format!("{:.1?}", t.elapsed())
+            format!("{took:.1?}")
         );
         self.deviation.dist = d;
         self.deviation.normals = normals;

@@ -187,7 +187,11 @@ pub(crate) struct Preview {
     /// What is being dragged: a view (its name and offset at the start) or an item (its
     /// index in the sheet and shift at the start), and the pointer's place then (sheet mm).
     drag: Option<(Dragged, [f64; 2])>,
+    /// The views being worked out, and what of.
+    job: Option<(String, std::sync::mpsc::Receiver<Views>)>,
 }
+
+type Views = Option<(Vec<View>, Annotations)>;
 
 #[derive(Clone)]
 enum Dragged {
@@ -1002,7 +1006,10 @@ impl NurbixApp {
     /// Bring the Drawing window's sheet up to date: the views when the model or the views
     /// asked for changed, the layout when anything of the setup did.
     fn refresh_preview(&mut self) {
-        refresh_cache(&self.bodies, &mut self.cache);
+        let built = self.work.inline || self.cache.holds(&self.bodies);
+        if self.work.inline {
+            refresh_cache(&self.bodies, &mut self.cache);
+        }
         let title = self.drawing_title();
         let setup = &self.settings.drawing;
         let made_of = format!(
@@ -1016,10 +1023,46 @@ impl NurbixApp {
             setup.detail
         ) + &format!("{:?} {:?}", setup.auxiliary, setup.broken);
         let p = &mut self.drawing_preview;
-        if p.made_of != made_of || p.views.is_none() {
-            p.views = drawing_views_of(&self.bodies, &self.cache, setup);
-            p.made_of = made_of;
-            p.laid = None;
+        // the views in the background, the sheet of before shown until they are there
+        if let Some((of, rx)) = &p.job {
+            use std::sync::mpsc::TryRecvError;
+            match rx.try_recv() {
+                Ok(views) => {
+                    p.views = views;
+                    p.made_of = of.clone();
+                    p.laid = None;
+                    p.job = None;
+                }
+                Err(TryRecvError::Empty) => {
+                    if *of != made_of {
+                        self.work.stop(super::work::SHEET);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    if self.work.cancelled(super::work::SHEET) {
+                        // (not begun again until something changes)
+                        p.made_of = of.clone();
+                    }
+                    p.job = None;
+                }
+            }
+        }
+        if p.made_of != made_of && p.job.is_none() && built {
+            if self.work.inline {
+                p.views = drawing_views_of(&self.bodies, &self.cache, setup);
+                p.made_of = made_of;
+                p.laid = None;
+            } else {
+                let (bodies, cache) = (self.bodies.clone(), self.cache.clone());
+                let setup = setup.clone();
+                let rx = self.work.spawn(
+                    super::work::SHEET,
+                    tr("Drawing").into(),
+                    move |_| drawing_views_of(&bodies, &cache, &setup),
+                    || None,
+                );
+                p.job = Some((made_of, rx));
+            }
         }
         if p.laid.as_ref() != Some(setup) {
             p.sheet = match &p.views {
@@ -1050,17 +1093,18 @@ impl NurbixApp {
             return;
         };
         let format = DrawingFormat::of_path(&path);
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "drawing".into());
-        self.status = match self.drawing_file(&title, format) {
-            None => "Nothing to draw".into(),
-            Some(text) => match std::fs::write(&path, text) {
-                Ok(()) => tf!("Drawing written to {}", path.display()),
-                Err(e) => tf!("Export failed: {}", e),
-            },
-        };
+        self.when_built(move |app| {
+            let (bodies, cache) = app.model_copy();
+            let setup = app.settings.drawing.clone();
+            app.export_task(path, move |path| {
+                let title = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "drawing".into());
+                let bytes = drawing_file_of(&bodies, &cache, &setup, &title, format)?;
+                Some((bytes, tf!("Drawing written to {}", path.display())))
+            });
+        });
     }
 }
 

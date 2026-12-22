@@ -336,21 +336,17 @@ impl NurbixApp {
                 self.status = tf!("Drilled {}", name);
             }
         }
-        // a hole that leaves no solid is taken back
-        refresh_cache(&self.bodies, &mut self.cache);
         let made = match d.edit {
             Some(_) => d.body,
             None => self.bodies.last().map_or(d.body, |b| b.id),
         };
-        if self.cache.get(made).is_none_or(|c| c.error.is_some()) {
-            self.bodies = before;
-            self.status = tf!("Cannot drill {} there", name);
-            self.upload_pending = true;
-            return;
-        }
         self.selected = Some(made);
         self.selected_face = None;
         self.push_undo(before);
         self.upload_pending = true;
+        // a hole that leaves no solid is taken back
+        self.on_trial(vec![made], 0.0, move |app| {
+            app.status = tf!("Cannot drill {} there", name);
+        });
     }
 }

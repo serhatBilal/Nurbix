@@ -461,7 +461,7 @@ impl NurbixApp {
                 .clicked()
             {
                 ui.close();
-                self.run_plugin(p);
+                self.when_built(move |app| app.run_plugin(p));
             }
         }
     }

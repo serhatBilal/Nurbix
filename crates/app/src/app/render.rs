@@ -25,7 +25,7 @@ pub struct RenderState {
     pub exposure: f64,
     pub image: Option<Image>,
     pub texture: Option<egui::TextureHandle>,
-    pub job: Option<Receiver<(Image, f64)>>,
+    pub job: Option<Receiver<Option<(Image, f64)>>>,
 }
 
 impl Default for RenderState {
@@ -113,20 +113,30 @@ impl NurbixApp {
 
     /// Renders in the background.
     pub(super) fn render_start(&mut self) {
+        if !self.work.inline && !self.cache.holds(&self.bodies) {
+            self.when_built(Self::render_start);
+            return;
+        }
+        if self.work.running(super::work::RENDER) {
+            return;
+        }
         let objects = self.render_objects();
         if objects.is_empty() {
             self.status = tr("Nothing to render").into();
             return;
         }
         let (view, settings) = (self.render_view(), self.render.settings());
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let t = std::time::Instant::now();
-            let img = render(&objects, &view, &settings);
-            let _ = tx.send((img, t.elapsed().as_secs_f64()));
-        });
-        self.render.job = Some(rx);
-        self.status = tr("Rendering…").into();
+        self.render.job = Some(self.work.spawn(
+            super::work::RENDER,
+            tr("Render").into(),
+            move |_| {
+                let t = std::time::Instant::now();
+                let img = render(&objects, &view, &settings);
+                Some((img, t.elapsed().as_secs_f64()))
+            },
+            || None,
+        ));
+        self.status.clear();
     }
 
     /// Renders now and writes the PNG (for the screenshot hook).
@@ -141,7 +151,14 @@ impl NurbixApp {
     pub(super) fn render_ui(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.render.job {
             match rx.try_recv() {
-                Ok((img, secs)) => {
+                Ok(None) => {
+                    self.render.job = None;
+                    self.status = tf!(
+                        "{}: internal error (see Help ▸ Report a problem)",
+                        tr("Render")
+                    );
+                }
+                Ok(Some((img, secs))) => {
                     self.render.job = None;
                     self.status = tf!(
                         "Rendered {} × {} at {} samples in {:.1} s",
@@ -156,7 +173,10 @@ impl NurbixApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(std::time::Duration::from_millis(150));
                 }
-                Err(_) => self.render.job = None,
+                Err(_) => {
+                    self.render.job = None;
+                    self.status = tf!("{}: cancelled", tr("Render"));
+                }
             }
         }
         if !self.render.open {
