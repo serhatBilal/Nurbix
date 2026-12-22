@@ -1234,6 +1234,113 @@ impl NurbixApp {
                 }
                 app.drawing_preview.at = k;
             }
+            (_, Some("drawing-dims")) => {
+                // a slotted, countersunk block dimensioned by hand on its own faces and edges
+                use crate::holding::{held, target, Piece};
+                use nurbix_mesh::drawing::placed::{Held, Look, Placed};
+                use nurbix_mesh::drawing::{Drawn, Section, Shown, Side};
+                let mut part = app.add(
+                    Geometry::Box {
+                        sx: 90.0,
+                        sy: 50.0,
+                        sz: 25.0,
+                    },
+                    [0.0; 3],
+                );
+                for (tool, at) in [
+                    (Geometry::Cylinder { r: 8.0, h: 60.0 }, [30.0, 25.0, -10.0]),
+                    (Geometry::Cylinder { r: 4.0, h: 60.0 }, [72.0, 25.0, -10.0]),
+                ] {
+                    let tool = app.add(tool, at);
+                    app.apply_boolean(part, tool, BoolOp::Subtract);
+                    part = app.bodies.last().map_or(part, |b| b.id);
+                }
+                app.selected = None;
+                app.drawing_open = true;
+                refresh_cache(&app.bodies, &mut app.cache);
+                let solid = app.cache.get(part).and_then(|c| c.part.clone());
+                let sheet = &mut app.settings.drawing.sheets[0];
+                sheet.bare = true;
+                sheet.views = vec![
+                    Shown::side(Side::Front),
+                    Shown::side(Side::Top),
+                    Shown::new(
+                        "A",
+                        Drawn::Section(Section {
+                            of: Side::Top,
+                            horizontal: true,
+                            ..Section::default()
+                        }),
+                    ),
+                ];
+                if let Some(solid) = solid {
+                    let (edges, x) = (solid.edges(), nurbix_brep::Xform::IDENTITY);
+                    let face = |fits: &dyn Fn(&Held) -> bool| {
+                        let i = (0..solid.faces.len()).find(|i| {
+                            held(&solid, &edges, &x, Piece::Face(*i)).is_some_and(|h| fits(&h))
+                        })?;
+                        target(part, &solid, Piece::Face(i))
+                    };
+                    let flat = |k: usize, at: f64| {
+                        move |h: &Held| match h {
+                            Held::Plane { rim, .. } => {
+                                rim.iter().all(|p| ([p.x, p.y, p.z][k] - at).abs() < 1e-6)
+                            }
+                            _ => false,
+                        }
+                    };
+                    let hole = |r: f64| move |h: &Held| matches!(h, Held::Cylinder { radius, .. } if (radius - r).abs() < 1e-6);
+                    let (left, right) = (face(&flat(0, 0.0)), face(&flat(0, 90.0)));
+                    let (front, bottom) = (face(&flat(1, 0.0)), face(&flat(2, 0.0)));
+                    let (back, top) = (face(&flat(1, 50.0)), face(&flat(2, 25.0)));
+                    let (large, small) = (face(&hole(8.0)), face(&hole(4.0)));
+                    let mut add = |view: &str, of: [Option<_>; 2], place, d: Placed| {
+                        sheet.placed.push(Placed {
+                            view: view.into(),
+                            of: of.into_iter().flatten().collect(),
+                            place,
+                            ..d
+                        });
+                    };
+                    let limits = |up, low| Placed {
+                        limits: Some([up, low]),
+                        ..Placed::default()
+                    };
+                    let look = |look| Placed {
+                        look,
+                        ..Placed::default()
+                    };
+                    add("Front", [left, right], [0.0, -14.0, 0.0], limits(0.1, -0.1));
+                    add(
+                        "Front",
+                        [bottom, top],
+                        [0.0, -14.0, 0.0],
+                        limits(0.0, -0.05),
+                    );
+                    add("Top", [left, large], [1.0, 12.0, 0.0], look(Look::Basic));
+                    add("Top", [large, small], [1.0, 12.0, 0.0], look(Look::Basic));
+                    add(
+                        "Top",
+                        [front, back],
+                        [1.0, 14.0, 0.0],
+                        look(Look::Reference),
+                    );
+                    add("Top", [large, None], [215.0, 14.0, 0.0], {
+                        Placed {
+                            after: " H7".into(),
+                            limits: Some([0.018, 0.0]),
+                            ..Placed::default()
+                        }
+                    });
+                    add(
+                        "Section A-A",
+                        [small, None],
+                        [1.0, 9.0, 0.0],
+                        Placed::default(),
+                    );
+                }
+                app.drawing_preview.pick_placed("Top", 5);
+            }
             (_, Some("drawing-more")) => {
                 // a long bar with two holes: a stepped section through both, a broken view,
                 // an auxiliary view, ordinate dimensions, a roughness and a weld symbol

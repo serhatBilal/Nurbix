@@ -19,6 +19,7 @@ mod components;
 mod cut2d;
 mod demos;
 mod deviation;
+mod dims;
 pub(crate) mod drawing;
 mod exchange;
 mod faces;
@@ -1124,7 +1125,13 @@ impl NurbixApp {
         if redo {
             self.do_redo();
         }
-        if del {
+        if del && self.drawing_open {
+            // the sheet stands in the model's place: what is picked there, never a body
+            let at = self.drawing_preview.at;
+            if let Some(sheet) = self.settings.drawing.sheets.get_mut(at) {
+                self.dirty |= dims::remove_picked(sheet, &mut self.drawing_preview);
+            }
+        } else if del {
             self.delete_selected();
         }
         if fit {

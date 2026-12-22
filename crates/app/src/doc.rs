@@ -1259,6 +1259,121 @@ struct DrawingDto {
     dim_style: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     symbols: Vec<SymbolDto>,
+    /// Without the dimensions the program makes by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bare: bool,
+    /// The dimensions placed by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    placed: Vec<PlacedDto>,
+}
+
+/// A dimension placed by hand (see `nurbix_mesh::drawing::placed::Placed`).
+#[derive(Serialize, Deserialize)]
+struct PlacedDto {
+    view: String,
+    of: Vec<TargetDto>,
+    /// "horizontal" when absent, "vertical", "aligned".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    way: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    radius: Option<bool>,
+    place: [f64; 3],
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    before: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    after: String,
+    /// "plain" when absent, "basic", "reference".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    look: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limits: Option<[f64; 2]>,
+}
+
+/// What of a body a dimension holds to: an edge, one of its ends ("start", "end") or a face.
+#[derive(Serialize, Deserialize)]
+struct TargetDto {
+    body: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge: Option<EdgeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    face: Option<FaceDto>,
+}
+
+fn target_dto(t: &nurbix_mesh::drawing::placed::Target) -> TargetDto {
+    use crate::holding::{edge_ref, face_ref};
+    use nurbix_mesh::drawing::placed::On;
+    let (edge, end, face) = match &t.on {
+        On::Edge(e) => (Some(edge_to(&edge_ref(e))), None, None),
+        On::End(e, end) => {
+            let which = if *end { "end" } else { "start" };
+            (Some(edge_to(&edge_ref(e))), Some(which.into()), None)
+        }
+        On::Face(f) => (None, None, Some(face_to(&face_ref(f)))),
+    };
+    TargetDto {
+        body: t.body,
+        edge,
+        end,
+        face,
+    }
+}
+
+fn target_of(t: TargetDto) -> Option<nurbix_mesh::drawing::placed::Target> {
+    use crate::holding::{edge_key, face_key};
+    use nurbix_mesh::drawing::placed::{On, Target};
+    let on = match (t.edge, t.face) {
+        (Some(e), _) => {
+            let e = edge_key(&edge_from(e));
+            match t.end.as_deref() {
+                Some(which) => On::End(e, which == "end"),
+                None => On::Edge(e),
+            }
+        }
+        (None, Some(f)) => On::Face(face_key(&face_from(f))),
+        _ => return None,
+    };
+    Some(Target { body: t.body, on })
+}
+
+fn placed_dto(d: &nurbix_mesh::drawing::placed::Placed) -> PlacedDto {
+    use nurbix_mesh::drawing::placed::{Look, Way};
+    let unless = |usual: bool, name: &str| {
+        if usual {
+            String::new()
+        } else {
+            name.into()
+        }
+    };
+    PlacedDto {
+        view: d.view.clone(),
+        of: d.of.iter().map(target_dto).collect(),
+        way: unless(d.way == Way::default(), d.way.name()),
+        radius: d.radius,
+        place: d.place,
+        before: d.before.clone(),
+        after: d.after.clone(),
+        look: unless(d.look == Look::default(), d.look.name()),
+        limits: d.limits,
+    }
+}
+
+fn placed_of(d: PlacedDto) -> Option<nurbix_mesh::drawing::placed::Placed> {
+    use nurbix_mesh::drawing::placed::{Look, Placed, Way};
+    let of: Vec<_> = d.of.into_iter().map(target_of).collect::<Option<_>>()?;
+    let sound = finite(&d.place) && d.limits.is_none_or(|l| finite(&l));
+    (sound && (1..=2).contains(&of.len())).then(|| Placed {
+        view: d.view,
+        of,
+        way: Way::of_name(&d.way).unwrap_or_default(),
+        radius: d.radius,
+        place: d.place,
+        before: d.before,
+        after: d.after,
+        look: Look::of_name(&d.look).unwrap_or_default(),
+        limits: d.limits,
+    })
 }
 
 /// The paper of a sheet, its scale and its projection.
@@ -1450,6 +1565,8 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
             DimStyle::Ordinate => "ordinate".into(),
         },
         symbols: d.symbols.iter().map(symbol_dto).collect(),
+        bare: d.bare,
+        placed: d.placed.iter().map(placed_dto).collect(),
     }
 }
 
@@ -1531,6 +1648,8 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
             _ => DimStyle::Baseline,
         },
         symbols: d.symbols.into_iter().filter_map(symbol_of).collect(),
+        bare: d.bare,
+        placed: d.placed.into_iter().filter_map(placed_of).collect(),
     }
 }
 
@@ -3864,6 +3983,40 @@ mod tests {
                                 },
                             },
                         ],
+                        bare: true,
+                        placed: {
+                            use nurbix_mesh::drawing::placed::*;
+                            let edge = EdgeKey {
+                                index: 3,
+                                sig: Some(([1.0, 2.0, 3.0], [0.0, 1.0, 0.0])),
+                                faces: Some(([5, 9], 1)),
+                            };
+                            let face = FaceKey {
+                                index: 2,
+                                at: [4.0, 5.0, 6.0],
+                                name: Some(77),
+                            };
+                            let on = |on| Target { body: 1, on };
+                            vec![
+                                Placed {
+                                    view: "Front".into(),
+                                    of: vec![on(On::End(edge, true)), on(On::Face(face))],
+                                    way: Way::Along,
+                                    place: [1.0, 12.5, 3.0],
+                                    before: "2× ".into(),
+                                    after: " H7".into(),
+                                    look: Look::Reference,
+                                    limits: Some([0.1, -0.05]),
+                                    radius: None,
+                                },
+                                Placed {
+                                    view: "Top".into(),
+                                    of: vec![on(On::Edge(edge))],
+                                    radius: Some(true),
+                                    ..Placed::default()
+                                },
+                            ]
+                        },
                     },
                 ],
             },

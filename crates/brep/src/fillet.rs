@@ -1746,6 +1746,47 @@ impl EdgeRef {
     }
 }
 
+impl EdgeRef {
+    /// Index of the referenced edge in `part` when it is there for certain: between the same
+    /// two faces, or in the very same place. Never another that only runs like it, as
+    /// [`EdgeRef::resolve`] may give.
+    pub fn found(&self, part: &Part) -> Option<usize> {
+        let edges = part.edges();
+        let ring = |d: [f64; 3]| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > 1.5;
+        if let Some(([a, b], nth)) = self.faces {
+            let between = crate::naming::edges_between(part, a, b);
+            let one = match between[..] {
+                [one] => Some(one),
+                _ => between.get(nth as usize).copied(),
+            };
+            // (of the same kind: a line has not become a ring)
+            let kind = |i: usize| edges.get(i).and_then(|e| edge_sig(e)).map(|s| ring(s.1));
+            if let Some(i) = one.filter(|i| kind(*i) == self.sig.map(|s| ring(s.1))) {
+                return Some(i);
+            }
+        }
+        let Some((mid, dir)) = self.sig else {
+            return (self.faces.is_none() && self.index < edges.len()).then_some(self.index);
+        };
+        let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+        let same = |i: usize| {
+            edges
+                .get(i)
+                .and_then(|e| edge_sig(e))
+                .is_some_and(|(m, d)| {
+                    let near = |a: [f64; 3], b: [f64; 3], tol: f64| {
+                        (0..3).all(|k| (a[k] - b[k]).abs() <= tol)
+                    };
+                    near(m, mid, 1e-6 * size)
+                        && (near(d, dir, 1e-6) || near(d.map(|x| -x), dir, 1e-6))
+                })
+        };
+        std::iter::once(self.index)
+            .chain(0..edges.len())
+            .find(|i| same(*i))
+    }
+}
+
 fn edge_sig(e: &Edge) -> Option<([f64; 3], [f64; 3])> {
     if let Curve::Circle { frame, .. } = &e.curve {
         // a full ring is identified by a point on it and its axis
@@ -2816,6 +2857,27 @@ mod chained {
                 .signed_volume()
         };
         assert!(vol(&p1) < 24000.0 && vol(&p2) < vol(&p1) && vol(&p3) < vol(&p2));
+    }
+
+    #[test]
+    fn an_edge_is_found_only_when_it_is_there() {
+        use crate::primitives::box_part;
+        let named = |x: f64| {
+            let mut p = box_part(x, 30.0, 20.0);
+            crate::naming::name_base(&mut p);
+            p
+        };
+        let (small, large) = (named(40.0), named(70.0));
+        for i in 0..12 {
+            let r = EdgeRef::of(&small, i);
+            assert_eq!(r.found(&large), Some(i));
+            // without the names only the edges that stayed where they were
+            let bare = EdgeRef { faces: None, ..r };
+            assert_eq!(bare.found(&small), Some(i));
+            let moved = (small.edges()[i].start - large.edges()[i].start).length()
+                + (small.edges()[i].end - large.edges()[i].end).length();
+            assert_eq!(bare.found(&large).is_some(), moved < 1e-9, "{i}");
+        }
     }
 
     #[test]

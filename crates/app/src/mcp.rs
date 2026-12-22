@@ -583,6 +583,7 @@ impl Session {
             "section" => self.section(args),
             "mass" => self.mass(args),
             "sheets" => self.sheets(args),
+            "dimensions" => self.dimensions(args),
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),

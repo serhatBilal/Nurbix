@@ -9,6 +9,7 @@
 //! with their indicators and form tolerances (ISO 5459), and holes and bosses get a position
 //! tolerance whose locating dimensions are theoretically exact, boxed (ISO 1101).
 
+use super::placed::{self, Held, Placed};
 use super::{
     arrange, fmt_num, scale_label, CutPlane, DimStyle, Kind, Line, Removal, Sheet, Symbol,
     SymbolKind, Text, View, WeldKind,
@@ -158,6 +159,11 @@ pub struct Annotations {
     pub dim_style: DimStyle,
     /// Surface texture and weld symbols on the views.
     pub symbols: Vec<Symbol>,
+    /// Without the dimensions, callouts and tolerances the program makes by itself.
+    pub bare: bool,
+    /// The dimensions placed by hand whose edges and faces were found: which of the sheet's
+    /// each is, and what it holds to as it lies now.
+    pub placed: Vec<(usize, Placed, Vec<Held>)>,
 }
 
 /// Where a section cuts the view it is taken from, in that view's coordinates.
@@ -201,7 +207,7 @@ pub struct ArrowMark {
 const HATCH: f64 = 2.5;
 
 /// Text height on the sheet (mm).
-const TEXT: f64 = 3.5;
+pub(super) const TEXT: f64 = 3.5;
 /// Arrowhead length (its width is a third of it).
 const ARROW: f64 = 3.0;
 /// The first dimension line this far from its view, the next ones this much farther each.
@@ -269,7 +275,7 @@ fn full(sweep: f64) -> bool {
 }
 
 /// Width of `text` at height `h` (sans-serif, on the generous side).
-fn text_width(text: &str, h: f64) -> f64 {
+pub(super) fn text_width(text: &str, h: f64) -> f64 {
     text.chars().count() as f64 * 0.62 * h
 }
 
@@ -661,7 +667,7 @@ impl Ctx<'_> {
     }
 }
 
-fn line(sh: &mut Sheet, a: [f64; 2], b: [f64; 2], kind: Kind) {
+pub(super) fn line(sh: &mut Sheet, a: [f64; 2], b: [f64; 2], kind: Kind) {
     sh.lines.push(Line { a, b, kind });
 }
 
@@ -689,6 +695,17 @@ fn round(sh: &mut Sheet, c: [f64; 2], r: f64) {
         r,
         a0: 0.0,
         a1: TAU,
+        kind: Kind::Thin,
+    });
+}
+
+/// A thin arc from the angle `a0` to `a1`, as the arc it is.
+pub(super) fn arc_thin(sh: &mut Sheet, c: [f64; 2], r: f64, a0: f64, a1: f64) {
+    sh.arcs.push(super::CircArc {
+        c,
+        r,
+        a0,
+        a1,
         kind: Kind::Thin,
     });
 }
@@ -796,7 +813,7 @@ fn arc(sh: &mut Sheet, c: [f64; 2], r: f64, from: f64, to: f64, kind: Kind) {
 }
 
 /// A filled arrowhead with its tip at `tip`, pointing away from `from`.
-fn arrow(sh: &mut Sheet, tip: [f64; 2], from: [f64; 2]) {
+pub(super) fn arrow(sh: &mut Sheet, tip: [f64; 2], from: [f64; 2]) {
     let (dx, dy) = (tip[0] - from[0], tip[1] - from[1]);
     let l = dx.hypot(dy).max(1e-12);
     let (ux, uy) = (dx / l, dy / l);
@@ -887,7 +904,7 @@ fn dim(
 /// Start an item named by `stem` (and how many with that stem came before it): `None` when
 /// it is hidden by hand (it is recorded, drawing nothing), else how far it was moved. What is
 /// drawn until [`end_item`] is the item's.
-fn begin_item(sh: &mut Sheet, stem: &str, vertical: bool, movable: bool) -> Option<f64> {
+pub(super) fn begin_item(sh: &mut Sheet, stem: &str, vertical: bool, movable: bool) -> Option<f64> {
     let n = sh
         .items
         .iter()
@@ -902,6 +919,7 @@ fn begin_item(sh: &mut Sheet, stem: &str, vertical: bool, movable: bool) -> Opti
         key,
         vertical,
         movable,
+        placed: None,
         lines: [l, l],
         texts: [t, t],
         solids: [s, s],
@@ -910,7 +928,7 @@ fn begin_item(sh: &mut Sheet, stem: &str, vertical: bool, movable: bool) -> Opti
 }
 
 /// End the item begun last: it holds what was drawn since.
-fn end_item(sh: &mut Sheet) {
+pub(super) fn end_item(sh: &mut Sheet) {
     let (l, t, s) = (sh.lines.len(), sh.texts.len(), sh.solids.len());
     if let Some(i) = sh.items.last_mut() {
         i.lines[1] = l;
@@ -1750,8 +1768,17 @@ pub(super) fn annotate_view(
             ]
         }));
     }
+    // the room the program's own dimensions need stays when they are left out
+    let bare = lines && ctx.ann.bare;
     if ctx.principal[vi].is_some() && !(v.lines.is_empty() && v.arcs.is_empty()) {
-        annotate_principal(&mut sh, v, vi, ctx, s, w, h, &map);
+        annotate_principal(&mut sh, v, vi, ctx, s, w, h, &map, bare);
+    }
+    // (like the changes by hand they leave the views where they are)
+    for (k, d, held) in ctx.ann.placed.iter().filter(|_| lines) {
+        if d.view == v.name {
+            // (one that cannot be measured in the view is told of where it is placed)
+            let _ = placed::draw(&mut sh, v, s, d, held, *k);
+        }
     }
     if v.name == "Isometric" && !ctx.ann.parts.is_empty() {
         balloons(&mut sh, &ctx.ann.parts, w, h, &map);
@@ -1798,7 +1825,9 @@ pub(super) fn annotate_view(
             }
         }
         let length = v.max[0] - v.min[0] + v.breaks.iter().map(|b| b[2]).sum::<f64>();
-        dim(&mut sh, false, 0.0, w, 0.0, 0.0, -DIM_FIRST, length, false);
+        if !bare {
+            dim(&mut sh, false, 0.0, w, 0.0, 0.0, -DIM_FIRST, length, false);
+        }
     }
     // surface texture and weld symbols
     if lines {
@@ -1854,6 +1883,7 @@ fn annotate_principal(
     w: f64,
     h: f64,
     map: &dyn Fn(Vec3) -> [f64; 2],
+    bare: bool,
 ) {
     let feats = &ctx.ann.features;
     // centre marks on circles seen end-on, centre lines along axes seen side-on
@@ -1935,6 +1965,9 @@ fn annotate_principal(
                 );
             }
         }
+    }
+    if bare {
+        return;
     }
     // baseline dimensions: along sheet x below the view, along y left of it
     for horizontal in [true, false] {

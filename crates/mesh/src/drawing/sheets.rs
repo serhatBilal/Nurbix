@@ -2,6 +2,7 @@
 //! and those views made from the model ([`compose`]).
 
 use super::annotate::{ArrowMark, DetailMark, SectionMark};
+use super::placed::Placed;
 use super::{
     broken_view, cut_view, detail_view, joined, without_steps, Annotations, Body, CutSpec,
     DimStyle, Edit, Frame, Scaled, Symbol, TitleBlock, Tolerances, Turn, View, ViewSpec,
@@ -321,6 +322,10 @@ pub struct Setup {
     pub edits: Vec<Edit>,
     pub dim_style: DimStyle,
     pub symbols: Vec<Symbol>,
+    /// Without the dimensions, callouts and tolerances the program makes by itself.
+    pub bare: bool,
+    /// The dimensions placed by hand.
+    pub placed: Vec<Placed>,
 }
 
 impl Default for Setup {
@@ -338,6 +343,8 @@ impl Default for Setup {
             edits: Vec::new(),
             dim_style: DimStyle::default(),
             symbols: Vec::new(),
+            bare: false,
+            placed: Vec::new(),
         }
     }
 }
@@ -357,6 +364,7 @@ impl Setup {
         self.offsets.retain(|(n, _)| *n != name);
         self.edits.retain(|e| e.view != name);
         self.symbols.retain(|s| s.view != name);
+        self.placed.retain(|d| d.view != name);
     }
 }
 

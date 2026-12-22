@@ -916,6 +916,11 @@ impl NurbixApp {
             for x in sheet.bodies.iter_mut().flatten().filter(|x| **x == a) {
                 *x = id;
             }
+            // (its dimensions measure the same edges and faces of the new body)
+            let on = sheet.placed.iter_mut().flat_map(|d| &mut d.of);
+            for t in on.filter(|t| t.body == a) {
+                t.body = id;
+            }
         }
         true
     }

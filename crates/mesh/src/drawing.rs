@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 mod annotate;
 mod arrange;
 mod pdf;
+pub mod placed;
 mod sheets;
 pub use annotate::{
     layout_annotated, Annotations, ArrowMark, DetailMark, Feature, HoleNote, PartRow, SectionMark,
@@ -1088,6 +1089,8 @@ pub struct Item {
     pub vertical: bool,
     /// A dimension (its line can be moved); else a callout.
     pub movable: bool,
+    /// A dimension placed by hand: which of the sheet's.
+    pub placed: Option<usize>,
     pub lines: [usize; 2],
     pub texts: [usize; 2],
     pub solids: [usize; 2],

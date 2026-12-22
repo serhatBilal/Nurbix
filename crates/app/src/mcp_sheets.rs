@@ -1,17 +1,18 @@
-//! The MCP server's drawing tools: `sheets` says what the drawing's sheets are, `drawing`
-//! writes them to a file.
+//! The MCP server's drawing tools: `sheets` says what the drawing's sheets are, `dimensions`
+//! places dimensions on them, `drawing` writes them to a file.
 
 use crate::app::drawing::{
-    drawing_files_of, drawing_views_of, sheet_of, sheet_path, DrawingFormat,
+    drawing_files_of, drawing_views_of, held_of, sheet_of, sheet_path, DrawingFormat,
 };
 use crate::mcp::{num, string, text, vec3, Session};
+use nurbix_mesh::drawing::placed::{self, Measured, Placed, Way};
 use nurbix_mesh::drawing::{
     scale_label, Broken, Detail, DimStyle, Drawing, Drawn, Paper, Section, Setup, Shown, Side,
 };
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// The two tools as `tools/list` has them.
+/// The tools as `tools/list` has them.
 pub(crate) fn tools() -> Vec<Value> {
     let pair = json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2});
     let point = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
@@ -55,6 +56,24 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({"name": "sheets", "description": "Say what the technical drawing's sheets are (all of them, in order), each with its paper, scale, bodies and views; a sheet without `views` gets front, top, left and isometric. Sections: `step` [where along the line, the plane's place past it], `bend` [where, degrees]. Details: `centre` as shares of the view's width and height (0 to 1). Broken views: the band taken out `from`, `to` as shares of the width. A section or detail may be of a view on another sheet of the same bodies; it is marked there. Says how each sheet came out. Without `sheets`: says what they are. Kept with the session's project; `drawing` writes them.",
                "inputSchema": schema(json!({"sheets": {"type": "array", "items": sheet}}), &[])}),
+        json!({"name": "dimensions", "description": "Dimensions placed by hand on a view of a sheet of the drawing (`sheets`), measuring the model's own edges and faces, so that they follow it. Each of `add` is on a `view` (as Front or Section A-A; any but the isometric) and measures `of`: one thing (an edge's length, a circle's or a round face's diameter or radius) or two (the distance or the angle between them). A thing is a body with an `edge` (numbers from `edges`), one `end` of that edge, or a `face` (numbers from `faces`; a flat one seen from the side). `way` is for two points and for one edge: horizontal, vertical or aligned; the one that measures if left out. Says what each on the sheet measures, by number.",
+               "inputSchema": schema(json!({
+                   "sheet": {"type": "integer", "description": "1 if left out"},
+                   "add": {"type": "array", "items": {"type": "object", "properties": {
+                       "view": {"type": "string"},
+                       "of": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "object", "properties": {
+                           "body": {"type": "string"}, "edge": {"type": "integer"},
+                           "end": {"type": "string", "enum": ["start", "end"]}, "face": {"type": "integer"}}, "required": ["body"]}},
+                       "way": {"type": "string", "enum": placed::Way::ALL.map(placed::Way::name)},
+                       "radius": {"type": "boolean", "description": "a radius rather than a diameter, or the other way round"},
+                       "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "where the value stands: mm on the sheet from the view's lower left corner; clear of the view if left out"},
+                       "before": {"type": "string", "description": "as \"4× \""}, "after": {"type": "string", "description": "as \" H7\""},
+                       "look": {"type": "string", "enum": placed::Look::ALL.map(placed::Look::name), "description": "basic: boxed; reference: in brackets"},
+                       "plus": {"type": "number", "description": "the upper deviation"}, "minus": {"type": "number", "description": "the lower deviation, below 0 for less"}
+                   }, "required": ["view", "of"]}},
+                   "remove": {"type": "array", "items": {"type": "integer"}, "description": "numbers of dimensions to take off, as last listed"},
+                   "automatic": {"type": "boolean", "description": "whether the program's own dimensions, callouts and tolerances stand on the sheet too"}
+               }), &[])}),
         json!({"name": "drawing", "description": "Write the technical drawing to `path`, as .pdf (every sheet a page), .svg or .dxf (a file for each sheet: name.svg, name-2.svg): the sheets set with `sheets`, or with `bodies` one sheet of those bodies, with dimensions and a title block.",
                "inputSchema": schema(json!({"path": {"type": "string"}, "bodies": names}), &["path"])}),
     ]
@@ -276,6 +295,13 @@ impl Session {
                     }
                 }
             }
+            // what was placed by hand stays on the views that are still there
+            for (new, old) in drawing.sheets.iter_mut().zip(&self.settings.drawing.sheets) {
+                new.bare = old.bare;
+                new.placed = old.placed.clone();
+                let views: Vec<String> = new.views.iter().map(Shown::name).collect();
+                new.placed.retain(|d| views.contains(&d.view));
+            }
             self.settings.drawing = drawing;
         }
         self.refresh();
@@ -306,7 +332,8 @@ impl Session {
             match made {
                 None => line += "; nothing to draw",
                 Some((views, ann)) => {
-                    let sheet = sheet_of(&views, &ann, &self.settings.drawing, k, "");
+                    let held = held_of(&self.bodies, &self.cache, s);
+                    let sheet = sheet_of(&views, &ann, &self.settings.drawing, k, "", &held);
                     let there: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
                     line += &format!("; scale {}", scale_label(sheet.scale));
                     line += &format!("; views {}", there.join(", "));
@@ -326,6 +353,202 @@ impl Session {
             }
             lines.push(line);
         }
+        Ok(text(lines.join("\n")))
+    }
+
+    /// What a dimension is to hold to: `{body, edge}`, `{body, edge, end}` or `{body, face}`.
+    fn target(&self, v: &Value) -> Result<placed::Target, String> {
+        use crate::holding::{target, Piece};
+        let name = string(v, "body")?;
+        let b = &self.bodies[self.index(name)?];
+        let part = self
+            .cache
+            .get(b.id)
+            .and_then(|c| c.part.as_ref())
+            .ok_or_else(|| format!("'{name}' has no exact edges and faces"))?;
+        let at = |key: &str| -> Result<Option<usize>, String> {
+            match v.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(n) => match n.as_u64() {
+                    Some(n) => Ok(Some(n as usize)),
+                    None => Err(format!("'{key}' must be a number")),
+                },
+            }
+        };
+        let piece = match (at("edge")?, at("face")?) {
+            (Some(e), None) => match v.get("end").and_then(Value::as_str) {
+                None => Piece::Edge(e),
+                Some("start") => Piece::End(e, false),
+                Some("end") => Piece::End(e, true),
+                Some(w) => return Err(format!("'{w}' is no end: start or end")),
+            },
+            (None, Some(f)) => Piece::Face(f),
+            _ => return Err("a dimension holds to an 'edge' or a 'face'".into()),
+        };
+        target(b.id, part, piece).ok_or_else(|| format!("'{name}' has no such edge or face"))
+    }
+
+    /// `dimensions`: dimensions placed by hand on a sheet.
+    pub(crate) fn dimensions(&mut self, args: &Value) -> Result<Value, String> {
+        self.refresh();
+        let k = match args.get("sheet") {
+            None | Some(Value::Null) => 0,
+            Some(_) => (num(args, "sheet")? as usize).wrapping_sub(1),
+        };
+        let mut drawing = self.settings.drawing.clone();
+        let sheets = drawing.sheets.len();
+        let setup = drawing
+            .sheets
+            .get_mut(k)
+            .ok_or_else(|| format!("there are {sheets} sheets"))?;
+        let there = setup.placed.len();
+        if let Some(list) = args.get("remove") {
+            let mut gone = crate::mcp::indices(args, "remove")?;
+            if list.is_null() {
+                gone.clear();
+            }
+            if let Some(n) = gone.iter().find(|n| **n < 1 || **n > there) {
+                return Err(format!("there is no dimension {n}"));
+            }
+            let mut i = 0;
+            setup.placed.retain(|_| {
+                i += 1;
+                !gone.contains(&i)
+            });
+        }
+        if let Some(on) = args.get("automatic").and_then(Value::as_bool) {
+            setup.bare = !on;
+        }
+        let made = drawing_views_of(&self.bodies, &self.cache, &drawing, k);
+        let (views, ann) = made.ok_or("nothing is drawn on that sheet")?;
+        // the scale the sheet comes out at, for the places given on it
+        let laid = sheet_of(&views, &ann, &drawing, k, "", &[]);
+        let setup = &mut drawing.sheets[k];
+        let find = |t: &placed::Target| crate::holding::find(&self.bodies, &self.cache, t);
+        for (n, v) in args
+            .get("add")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let bad = |e: String| format!("dimension {} of 'add': {e}", n + 1);
+            let name = string(v, "view").map_err(bad)?;
+            let view = views
+                .iter()
+                .find(|w| w.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| bad(format!("the sheet has no view '{name}'")))?;
+            let of = v
+                .get("of")
+                .and_then(Value::as_array)
+                .filter(|of| (1..=2).contains(&of.len()))
+                .ok_or_else(|| bad("'of' is one thing or two".into()))?
+                .iter()
+                .map(|t| self.target(t))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(bad)?;
+            let held = of
+                .iter()
+                .map(find)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| bad("a free-form edge or face cannot be measured from".into()))?;
+            let word = |key: &str| {
+                let w = v.get(key).and_then(Value::as_str);
+                w.filter(|w| !w.is_empty())
+            };
+            let ways = match word("way") {
+                None => Way::ALL.to_vec(),
+                Some(w) => vec![Way::of_name(w)
+                    .ok_or_else(|| bad("'way' is horizontal, vertical or aligned".into()))?],
+            };
+            let mut why = "";
+            let (way, m) = ways
+                .into_iter()
+                .find_map(|w| match placed::measure(view, &held, w) {
+                    Ok(m) => Some((w, m)),
+                    Err(e) => {
+                        why = e;
+                        None
+                    }
+                })
+                .ok_or_else(|| bad(why.into()))?;
+            let place = match pair(v, "at").map_err(bad)? {
+                Some(p) => {
+                    let s = laid.frames.iter().find(|f| f.name == view.name).map(|f| {
+                        let k = usize::from(view.max[0] - view.min[0] <= 0.0);
+                        (f.max[k] - f.min[k]) / (view.max[k] - view.min[k])
+                    });
+                    placed::place_at(view, s.unwrap_or(laid.scale), &m, p)
+                }
+                None => match m {
+                    // over the others that are there, a row for each
+                    Measured::Distance { .. } => {
+                        let rows = setup.placed.iter().filter(|d| d.view == view.name).count();
+                        [1.0, 12.0 + 8.0 * rows as f64, 0.0]
+                    }
+                    Measured::Round { arc, .. } => {
+                        [arc.map_or(45.0, |a| a.0.to_degrees()), 10.0, 0.0]
+                    }
+                    Measured::Angle { .. } => [0.5, 20.0, 0.0],
+                },
+            };
+            let given = |key: &str| v.get(key).and_then(Value::as_f64);
+            let words = |key: &str| {
+                let w = v.get(key).and_then(Value::as_str);
+                w.unwrap_or_default().to_string()
+            };
+            setup.placed.push(Placed {
+                view: view.name.clone(),
+                of,
+                way,
+                radius: v.get("radius").and_then(Value::as_bool),
+                place,
+                before: words("before"),
+                after: words("after"),
+                look: match word("look") {
+                    None => placed::Look::Plain,
+                    Some(w) => placed::Look::of_name(w)
+                        .ok_or_else(|| bad("'look' is plain, basic or reference".into()))?,
+                },
+                limits: match (given("plus"), given("minus")) {
+                    (None, None) => None,
+                    (up, low) => Some([up.unwrap_or(0.0), low.unwrap_or(0.0)]),
+                },
+            });
+        }
+        let setup = &drawing.sheets[k];
+        let held = held_of(&self.bodies, &self.cache, setup);
+        let sheet = sheet_of(&views, &ann, &drawing, k, "", &held);
+        let mut lines = vec![format!(
+            "sheet {}: {} dimensions placed{}",
+            k + 1,
+            setup.placed.len(),
+            if setup.bare {
+                ", none by the program"
+            } else {
+                " beside the program's own"
+            }
+        )];
+        for (i, d) in setup.placed.iter().enumerate() {
+            let says = match held.iter().find(|h| h.0 == i) {
+                None => "what it measured is gone".to_string(),
+                Some((_, _, held)) => match views.iter().find(|v| v.name == d.view) {
+                    None => "its view shows nothing".to_string(),
+                    Some(v) => match placed::measure(v, held, d.way) {
+                        Err(e) => e.to_string(),
+                        Ok(_) => {
+                            let it = sheet.items.iter().find(|it| it.placed == Some(i));
+                            let texts =
+                                it.map_or(&[][..], |it| &sheet.texts[it.texts[0]..it.texts[1]]);
+                            let texts: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
+                            texts.join(" ")
+                        }
+                    },
+                },
+            };
+            lines.push(format!("{} on {}: {says}", i + 1, d.view));
+        }
+        self.settings.drawing = drawing;
         Ok(text(lines.join("\n")))
     }
 
@@ -422,7 +645,7 @@ mod tests {
                 {"kind": "detail", "of": "Section A-A", "times": 4.0},
                 {"kind": "right"}]}
         ]);
-        let (t, e) = call(&mut s, "sheets", json!({"sheets": sheets}));
+        let (t, e) = call(&mut s, "sheets", json!({"sheets": &sheets}));
         assert!(!e, "{t}");
         assert!(
             t.contains("sheet 1 (Plate): A3, of plate; scale 1:1"),
@@ -446,6 +669,46 @@ mod tests {
         let mut again = Session::default();
         call(&mut again, "open", json!({"path": file("d.nbx")}));
         assert_eq!(again.settings.drawing, s.settings.drawing);
+        // dimensions placed on the plate's own edges and faces, kept with the views
+        let (t, e) = call(&mut s, "faces", json!({"body": "plate"}));
+        assert!(!e, "{t}");
+        let all = json!([{"view": "Top", "of": [{"body": "plate", "edge": 0}]}]);
+        let two = |a: usize, b: usize| {
+            json!([{"view": "Front", "of": [{"body": "plate", "face": a}, {"body": "plate", "face": b}],
+                "after": " h9", "plus": 0.0, "minus": -0.05}])
+        };
+        let across = (1..6).find_map(|b| {
+            let (t, e) = call(
+                &mut s,
+                "dimensions",
+                json!({"add": two(0, b), "automatic": false}),
+            );
+            (!e).then_some(t)
+        });
+        assert!(
+            across.as_ref().unwrap().contains("1 on Front:"),
+            "{across:?}"
+        );
+        assert!(across.unwrap().contains(" h9 0 -0.05"));
+        let (t, e) = call(&mut s, "dimensions", json!({"add": all}));
+        assert!(!e && t.contains("2 on Top:"), "{t}");
+        let (t, e) = call(&mut s, "dimensions", json!({"remove": [1]}));
+        assert!(!e && t.contains("1 on Top:") && !t.contains("Front"), "{t}");
+        for bad in [
+            json!({"sheet": 5}),
+            json!({"remove": [4]}),
+            json!({"add": [{"view": "Isometric", "of": [{"body": "plate", "edge": 0}]}]}),
+            json!({"add": [{"view": "Front", "of": [{"body": "plate", "edge": 99}]}]}),
+            json!({"add": [{"view": "Front", "of": [{"body": "plate"}]}]}),
+        ] {
+            let (t, e) = call(&mut s, "dimensions", bad);
+            assert!(e, "{t}");
+        }
+        let kept = s.settings.drawing.sheets[0].placed.clone();
+        assert_eq!(kept.len(), 1);
+        let (t, e) = call(&mut s, "sheets", json!({"sheets": sheets}));
+        assert!(!e && s.settings.drawing.sheets[0].placed == kept, "{t}");
+        again.settings.drawing = s.settings.drawing.clone();
         // what cannot be drawn is refused, the sheets staying as they were
         for bad in [
             json!([{"paper": "A9"}]),

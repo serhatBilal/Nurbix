@@ -20,6 +20,7 @@ mod expr;
 mod fastener;
 mod files;
 mod gpu;
+mod holding;
 mod hole;
 mod i18n;
 mod linkage;

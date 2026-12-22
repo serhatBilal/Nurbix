@@ -187,6 +187,22 @@ impl FaceRef {
         })
     }
 
+    /// The face of `part` this names when it is there for certain: by its name, or in the very
+    /// same place; never the nearest one, as [`FaceRef::resolve`] may give.
+    pub fn found(&self, part: &Part) -> Option<usize> {
+        let named = self
+            .name
+            .and_then(|n| nurbix_brep::naming::face_named(part, n));
+        let at = Vec3::new(self.at[0], self.at[1], self.at[2]);
+        named.or_else(|| {
+            let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+            std::iter::once(self.index)
+                .chain(0..part.faces.len())
+                .filter(|i| *i < part.faces.len())
+                .find(|i| (Self::middle(&part.faces[*i]) - at).length() <= 1e-6 * size)
+        })
+    }
+
     /// The face of `part` this names: the one with that number if its middle is where it
     /// was, else the one whose middle is nearest.
     pub fn resolve(&self, part: &Part) -> Option<usize> {

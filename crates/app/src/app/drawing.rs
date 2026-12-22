@@ -6,6 +6,7 @@ use super::NurbixApp;
 use crate::i18n::{tf, tr};
 use crate::model::{refresh_cache, BuiltCache};
 use eframe::egui;
+use nurbix_mesh::drawing::placed::{Held, Placed, Target};
 use nurbix_mesh::drawing::{
     compose, layout_annotated, to_dxf, to_pdf_pages, to_svg, Annotations, Body, DimStyle, Drawing,
     Edit, Kind, Removal, Setup, Sheet, Side, Symbol, SymbolKind, Tolerances, View, WeldKind,
@@ -54,7 +55,8 @@ pub(crate) fn drawing_files_of(
         .filter(|k| only.is_none_or(|o| o == *k))
         .filter_map(|k| {
             let (views, ann) = drawing_views_of(bodies, cache, drawing, k)?;
-            Some(sheet_of(&views, &ann, drawing, k, title))
+            let held = held_of(bodies, cache, &drawing.sheets[k]);
+            Some(sheet_of(&views, &ann, drawing, k, title, &held))
         })
         .collect();
     if sheets.is_empty() {
@@ -78,13 +80,15 @@ pub(crate) fn sheet_path(first: &std::path::Path, n: usize) -> std::path::PathBu
 }
 
 /// The sheet `k` of `views` with what was changed by hand: the title block's fields, the views
-/// moved, the dimensions and callouts hidden or moved.
+/// moved, the dimensions and callouts hidden or moved, and those placed (`held`: see
+/// [`held_of`]).
 pub(crate) fn sheet_of(
     views: &[View],
     ann: &Annotations,
     drawing: &Drawing,
     k: usize,
     title: &str,
+    held: &[Placement],
 ) -> Sheet {
     let setup = &drawing.sheets[k];
     let many = drawing.sheets.len();
@@ -97,9 +101,33 @@ pub(crate) fn sheet_of(
         symbols: setup.symbols.clone(),
         format: setup.format,
         page: (many > 1).then_some([k + 1, many]),
+        bare: setup.bare,
+        placed: held.to_vec(),
         ..ann.clone()
     };
     layout_annotated(views, &ann, title)
+}
+
+/// A dimension placed by hand: which of its sheet's, and what it holds to as it lies now.
+pub(crate) type Placement = (usize, Placed, Vec<Held>);
+
+/// The dimensions placed by hand on the sheet `setup` with what they hold to, those left out
+/// for which some of that is gone.
+pub(crate) fn held_of(
+    bodies: &[crate::model::Body],
+    cache: &BuiltCache,
+    setup: &Setup,
+) -> Vec<Placement> {
+    let find = |t: &Target| crate::holding::find(bodies, cache, t);
+    setup
+        .placed
+        .iter()
+        .enumerate()
+        .filter_map(|(k, d)| {
+            let held = d.of.iter().map(find).collect::<Option<Vec<Held>>>()?;
+            Some((k, d.clone(), held))
+        })
+        .collect()
 }
 
 /// Whether the sheet `setup` draws the body `b`: one it names, else any visible.
@@ -190,15 +218,22 @@ pub(crate) fn drawing_views_of(
 #[derive(Default)]
 pub(crate) struct Preview {
     /// What the views were made of: the visible bodies as they stood, the section and detail.
-    made_of: String,
-    views: Option<(Vec<View>, Annotations)>,
+    pub(super) made_of: String,
+    pub(super) views: Option<(Vec<View>, Annotations)>,
     /// The sheet as it was laid out, and which of how many it is.
     laid: Option<(Setup, usize, usize)>,
-    sheet: Sheet,
+    pub(super) sheet: Sheet,
+    /// The dimensions placed on it whose edges and faces were found.
+    pub(super) held: Vec<Placement>,
+    /// The dimension being placed, while that tool is on, and what it can hold to.
+    pub(super) tool: Option<super::dims::Tool>,
+    pub(super) near: super::dims::Near,
+    /// How it is looked at, when not whole.
+    zoom: Option<Zoom>,
     /// The sheet open in the window.
     pub(super) at: usize,
     /// The item picked: its view and key.
-    picked: Option<(String, String)>,
+    pub(super) picked: Option<(String, String)>,
     /// What is being dragged: a view (its name and offset at the start) or an item (its
     /// index in the sheet and shift at the start), and the pointer's place then (sheet mm).
     drag: Option<(Dragged, [f64; 2])>,
@@ -212,6 +247,8 @@ type Views = Option<(Vec<View>, Annotations)>;
 enum Dragged {
     View(String, [f64; 2]),
     Item(String, String, bool, f64),
+    /// A dimension placed by hand.
+    Placed(usize),
 }
 
 /// The box of an item's lines and texts on the sheet: `[x0, y0, x1, y1]`.
@@ -348,28 +385,175 @@ fn ray_hits(o: Vec3, d: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
     v >= 0.0 && u + v <= 1.0 && e2.dot(q) * inv > 0.0
 }
 
+/// What is picked, or about to be.
+pub(super) const ACCENT: egui::Color32 = egui::Color32::from_rgb(0, 110, 220);
+
+/// Draw `sheet` in `ink`, what the item `picked` draws in the accent colour; `k` points a
+/// millimetre, `to` a place of the sheet on the screen.
+pub(super) fn paint(
+    painter: &egui::Painter,
+    sheet: &Sheet,
+    k: f32,
+    to: &dyn Fn([f64; 2]) -> egui::Pos2,
+    ink: egui::Color32,
+    picked: Option<&nurbix_mesh::drawing::Item>,
+) {
+    use egui::{pos2, Stroke};
+    let in_pick = |range: [usize; 2], i: usize| i >= range[0] && i < range[1];
+    let accent = ACCENT;
+    for (i, l) in sheet.lines.iter().enumerate() {
+        let color = if picked.is_some_and(|p| in_pick(p.lines, i)) {
+            accent
+        } else {
+            ink
+        };
+        let (a, b) = (to(l.a), to(l.b));
+        match l.kind {
+            Kind::Visible => {
+                painter.line_segment([a, b], Stroke::new((0.5 * k).max(1.2), color));
+            }
+            Kind::Thin => {
+                painter.line_segment([a, b], Stroke::new((0.18 * k).max(0.6), color));
+            }
+            Kind::Hidden => {
+                painter.extend(egui::Shape::dashed_line(
+                    &[a, b],
+                    Stroke::new((0.25 * k).max(0.6), color),
+                    2.0 * k,
+                    1.0 * k,
+                ));
+            }
+            Kind::Center => {
+                painter.extend(egui::Shape::dashed_line_with_offset(
+                    &[a, b],
+                    Stroke::new((0.18 * k).max(0.6), color),
+                    &[6.0 * k, 0.8 * k],
+                    &[1.2 * k, 1.2 * k],
+                    0.0,
+                ));
+            }
+        }
+    }
+    // the views' arcs, as chords a tenth of a sheet millimetre off them at most
+    for a in &sheet.arcs {
+        let pts: Vec<egui::Pos2> = a.polyline(0.1).into_iter().map(to).collect();
+        match a.kind {
+            Kind::Hidden => painter.extend(egui::Shape::dashed_line(
+                &pts,
+                Stroke::new((0.25 * k).max(0.6), ink),
+                2.0 * k,
+                1.0 * k,
+            )),
+            Kind::Visible => {
+                painter.add(egui::Shape::line(pts, Stroke::new((0.5 * k).max(1.2), ink)));
+            }
+            _ => {
+                painter.add(egui::Shape::line(
+                    pts,
+                    Stroke::new((0.18 * k).max(0.6), ink),
+                ));
+            }
+        }
+    }
+    for (i, t) in sheet.solids.iter().enumerate() {
+        let color = if picked.is_some_and(|p| in_pick(p.solids, i)) {
+            accent
+        } else {
+            ink
+        };
+        painter.add(egui::Shape::convex_polygon(
+            t.iter().map(|p| to(*p)).collect(),
+            color,
+            Stroke::NONE,
+        ));
+    }
+    for (i, t) in sheet.texts.iter().enumerate() {
+        let color = if picked.is_some_and(|p| in_pick(p.texts, i)) {
+            accent
+        } else {
+            ink
+        };
+        // the height given is that of the capitals: the font's size is larger
+        let px = (t.height as f32 * k * 1.38).max(4.0);
+        let galley = painter.layout_no_wrap(t.text.clone(), egui::FontId::proportional(px), color);
+        // (from the top of the text's box to the line it stands on)
+        let first = galley.rows.first();
+        let rise = first
+            .and_then(|r| Some(r.pos.y + r.glyphs.first()?.pos.y))
+            .unwrap_or(px * 0.78);
+        let w = galley.size().x;
+        let at = to(t.at);
+        let shift = if t.centred { 0.5 * w } else { 0.0 };
+        if t.angle.abs() > 0.01 {
+            // turned about where it starts on its line: back along it, then up over it
+            let (sin, cos) = (t.angle as f32).to_radians().sin_cos();
+            let pos = pos2(
+                at.x - shift * cos - rise * sin,
+                at.y + shift * sin - rise * cos,
+            );
+            painter.add(
+                egui::epaint::TextShape::new(pos, galley, color)
+                    .with_angle(-(t.angle as f32).to_radians()),
+            );
+        } else {
+            painter.galley(pos2(at.x - shift, at.y - rise), galley, color);
+        }
+    }
+}
+
+/// How many times larger than fitting a sheet is looked at, and its place (mm) in the middle.
+type Zoom = (f32, [f64; 2]);
+
+/// `was` after the wheel (it zooms about the pointer) and a drag with the middle or the right
+/// button (it moves the sheet) over `area`, where `fit` points make a millimetre when the
+/// whole sheet is seen; none for the whole sheet.
+fn zoomed(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    area: egui::Rect,
+    fit: f32,
+    (times, mut c): Zoom,
+) -> Option<Zoom> {
+    let mut now = times;
+    if let Some(p) = resp.hover_pos() {
+        let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        now = (times * (wheel / 300.0).exp() * pinch).clamp(1.0, 30.0);
+        let off = (p - area.center()) / fit;
+        let by = 1.0 / times - 1.0 / now;
+        c = [c[0] + (off.x * by) as f64, c[1] - (off.y * by) as f64];
+    }
+    let hand = [egui::PointerButton::Middle, egui::PointerButton::Secondary];
+    if hand.iter().any(|b| resp.dragged_by(*b)) {
+        let d = resp.drag_delta() / (fit * now);
+        c = [c[0] - d.x as f64, c[1] + d.y as f64];
+    }
+    (now > 1.0 + 1e-4).then_some((now, c))
+}
+
 impl Preview {
-    /// The sheet drawn to fit what is left of `ui`; dragging a view moves it (`offsets`),
-    /// dragging a dimension moves its line (`edits`), a click picks a dimension or callout.
-    fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        offsets: &mut Vec<(String, [f64; 2])>,
-        edits: &mut Vec<Edit>,
-    ) {
-        use egui::{pos2, Color32, Pos2, Sense, Stroke};
+    /// The sheet drawn to fit what is left of `ui`; dragging a view moves it, dragging a
+    /// dimension moves its line, a click picks a dimension or callout. While a dimension is
+    /// being placed the pointer picks what it holds to (`key` names it) and where it stands.
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, setup: &mut Setup, key: &super::dims::Key) {
+        use egui::{pos2, Color32, Pos2, Sense};
         let sheet = &self.sheet;
         let avail = ui.available_size();
         if sheet.width <= 0.0 {
             ui.weak(tr("Nothing to draw"));
             return;
         }
-        let k = ((avail.x - 4.0) / sheet.width as f32)
+        let fit = ((avail.x - 4.0) / sheet.width as f32)
             .min((avail.y - 4.0) / sheet.height as f32)
             .max(0.2);
-        let size = egui::vec2(sheet.width as f32 * k, sheet.height as f32 * k);
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
+        let (area, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+        let whole = (1.0, [0.5 * sheet.width, 0.5 * sheet.height]);
+        self.zoom = zoomed(ui, &resp, area, fit, self.zoom.unwrap_or(whole));
+        let (times, centre) = self.zoom.unwrap_or(whole);
+        let k = fit * times;
+        let corner = area.center() - egui::vec2(centre[0] as f32, -centre[1] as f32) * k;
+        let size = egui::vec2(sheet.width as f32, sheet.height as f32) * k;
+        let rect = egui::Rect::from_min_size(corner - egui::vec2(0.0, size.y), size);
+        let painter = ui.painter_at(area);
         painter.rect_filled(rect, 0.0, Color32::WHITE);
         let to = |p: [f64; 2]| -> Pos2 {
             pos2(
@@ -388,99 +572,24 @@ impl Preview {
             .picked
             .as_ref()
             .and_then(|(v, key)| sheet.items.iter().find(|i| i.view == *v && i.key == *key));
-        let in_pick = |range: [usize; 2], i: usize| i >= range[0] && i < range[1];
-        let ink = Color32::from_gray(30);
-        let accent = Color32::from_rgb(0, 110, 220);
-        for (i, l) in sheet.lines.iter().enumerate() {
-            let color = if picked.is_some_and(|p| in_pick(p.lines, i)) {
-                accent
-            } else {
-                ink
+        paint(&painter, sheet, k, &to, Color32::from_gray(30), picked);
+        if self.tool.is_some() {
+            let on = super::dims::Paper {
+                painter: &painter,
+                resp: &resp,
+                k,
+                to: &to,
+                from: &from,
             };
-            let (a, b) = (to(l.a), to(l.b));
-            match l.kind {
-                Kind::Visible => {
-                    painter.line_segment([a, b], Stroke::new((0.5 * k).max(1.2), color));
-                }
-                Kind::Thin => {
-                    painter.line_segment([a, b], Stroke::new((0.18 * k).max(0.6), color));
-                }
-                Kind::Hidden => {
-                    painter.extend(egui::Shape::dashed_line(
-                        &[a, b],
-                        Stroke::new((0.25 * k).max(0.6), color),
-                        2.0 * k,
-                        1.0 * k,
-                    ));
-                }
-                Kind::Center => {
-                    painter.extend(egui::Shape::dashed_line_with_offset(
-                        &[a, b],
-                        Stroke::new((0.18 * k).max(0.6), color),
-                        &[6.0 * k, 0.8 * k],
-                        &[1.2 * k, 1.2 * k],
-                        0.0,
-                    ));
-                }
-            }
+            self.place(ui, &on, setup, key);
+            return;
         }
-        // the views' arcs, as chords a tenth of a sheet millimetre off them at most
-        for a in &sheet.arcs {
-            let pts: Vec<egui::Pos2> = a.polyline(0.1).into_iter().map(to).collect();
-            match a.kind {
-                Kind::Hidden => painter.extend(egui::Shape::dashed_line(
-                    &pts,
-                    Stroke::new((0.25 * k).max(0.6), ink),
-                    2.0 * k,
-                    1.0 * k,
-                )),
-                Kind::Visible => {
-                    painter.add(egui::Shape::line(pts, Stroke::new((0.5 * k).max(1.2), ink)));
-                }
-                _ => {
-                    painter.add(egui::Shape::line(
-                        pts,
-                        Stroke::new((0.18 * k).max(0.6), ink),
-                    ));
-                }
-            }
-        }
-        for (i, t) in sheet.solids.iter().enumerate() {
-            let color = if picked.is_some_and(|p| in_pick(p.solids, i)) {
-                accent
-            } else {
-                ink
-            };
-            painter.add(egui::Shape::convex_polygon(
-                t.iter().map(|p| to(*p)).collect(),
-                color,
-                Stroke::NONE,
-            ));
-        }
-        for (i, t) in sheet.texts.iter().enumerate() {
-            let color = if picked.is_some_and(|p| in_pick(p.texts, i)) {
-                accent
-            } else {
-                ink
-            };
-            // the height given is that of the capitals: the font's size is larger
-            let px = (t.height as f32 * k * 1.38).max(4.0);
-            let galley =
-                painter.layout_no_wrap(t.text.clone(), egui::FontId::proportional(px), color);
-            let (w, rise) = (galley.size().x, px * 0.78);
-            let at = to(t.at);
-            let shift = if t.centred { 0.5 * w } else { 0.0 };
-            if t.angle.abs() > 1.0 {
-                // turned to read from the right: upwards on the sheet
-                let pos = pos2(at.x - rise, at.y + shift);
-                painter.add(
-                    egui::epaint::TextShape::new(pos, galley, color)
-                        .with_angle(-(t.angle as f32).to_radians()),
-                );
-            } else {
-                painter.galley(pos2(at.x - shift, at.y - rise), galley, color);
-            }
-        }
+        let Setup {
+            offsets,
+            edits,
+            placed,
+            ..
+        } = setup;
         // what lies under the pointer: an item first (its box, a little larger), then a view
         let hit = |p: [f64; 2]| -> Option<Dragged> {
             for it in &sheet.items {
@@ -492,6 +601,9 @@ impl Preview {
                     && p[1] >= b[1] - 1.5
                     && p[1] <= b[3] + 1.5
                 {
+                    if let Some(k) = it.placed {
+                        return Some(Dragged::Placed(k));
+                    }
                     let shift = edits
                         .iter()
                         .find(|e| e.view == it.view && e.key == it.key)
@@ -518,23 +630,45 @@ impl Preview {
                     Dragged::View(f.name.clone(), o)
                 })
         };
+        let item_of = |k: usize| {
+            let it = sheet.items.iter().find(|i| i.placed == Some(k))?;
+            Some((it.view.clone(), it.key.clone()))
+        };
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos()).map(from);
         let under: Option<Dragged> = pointer.and_then(hit);
-        if resp.drag_started() {
+        if resp.drag_started_by(egui::PointerButton::Primary) {
             self.drag = under.clone().zip(pointer);
-            if let Some((Dragged::Item(v, key, ..), _)) = &self.drag {
-                self.picked = Some((v.clone(), key.clone()));
+            match &self.drag {
+                Some((Dragged::Item(v, key, ..), _)) => {
+                    self.picked = Some((v.clone(), key.clone()));
+                }
+                Some((Dragged::Placed(k), _)) => self.picked = item_of(*k),
+                _ => {}
             }
+        }
+        if resp.double_clicked() && under.is_none() {
+            self.zoom = None;
         }
         if resp.clicked() {
             self.picked = match under.clone() {
                 Some(Dragged::Item(v, key, ..)) => Some((v, key)),
+                Some(Dragged::Placed(k)) => item_of(k),
                 _ => None,
             };
         }
         if let (Some((what, start)), Some(now)) = (&self.drag, pointer) {
             let d = [now[0] - start[0], now[1] - start[1]];
             match what {
+                // (its value goes where the pointer is)
+                Dragged::Placed(k) if d[0].hypot(d[1]) > 0.5 => {
+                    if let (Some(to), Some(p)) = (
+                        super::dims::moved(&self.views, sheet, &self.held, *k, now),
+                        placed.get_mut(*k),
+                    ) {
+                        p.place = to;
+                    }
+                }
+                Dragged::Placed(_) => {}
                 Dragged::View(name, o) => {
                     offsets.retain(|(n, _)| n != name);
                     let moved = [o[0] + d[0], o[1] + d[1]];
@@ -612,6 +746,7 @@ impl NurbixApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 super::sheets::sheet_tabs(ui, drawing, &mut preview.at);
+                super::dims::dims_ui(ui, &mut drawing.sheets[preview.at], &mut preview);
                 super::sheets::format_ui(ui, drawing, preview.at, &chosen, &drawn, overfull);
                 super::sheets::views_ui(ui, drawing, preview.at, &look);
                 let views: Vec<String> = drawing.sheets[preview.at]
@@ -793,9 +928,10 @@ impl NurbixApp {
                 });
                 ui.separator();
                 ui.weak(tr(
-                    "In the sheet: drag a view to move it, drag a dimension to move its line, click a dimension or callout to pick it.",
+                    "In the sheet: drag a view to move it, drag a dimension to move its line, click a dimension or callout to pick it. The wheel zooms, the middle or right button moves the sheet, a double click shows it whole.",
                 ));
-                if let Some((v, key)) = preview.picked.clone() {
+                let by_hand = |key: &str| key.starts_with('P');
+                if let Some((v, key)) = preview.picked.clone().filter(|p| !by_hand(&p.1)) {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{} · {}", super::sheets::said(&v), key.split('#').next().unwrap_or("")));
                         if ui.button(tr("Hide")).clicked() {
@@ -853,11 +989,18 @@ impl NurbixApp {
     pub(super) fn drawing_sheet_ui(&mut self, ui: &mut egui::Ui) {
         let before = self.settings.drawing.clone();
         let mut preview = std::mem::take(&mut self.drawing_preview);
+        preview.near_up_to_date(&self.bodies, &self.cache, &self.settings.drawing);
+        let (bodies, cache) = (&self.bodies, &self.cache);
+        let key = |id: u64, piece: crate::holding::Piece| {
+            let part = cache.get(id)?.part.as_ref()?;
+            let there = bodies.iter().any(|b| b.id == id);
+            there.then(|| crate::holding::target(id, part, piece))?
+        };
         egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
             let at = preview.at.min(self.settings.drawing.sheets.len() - 1);
             let setup = &mut self.settings.drawing.sheets[at];
             ui.centered_and_justified(|ui| {
-                preview.show(ui, &mut setup.offsets, &mut setup.edits);
+                preview.show(ui, setup, &key);
             });
         });
         self.drawing_preview = preview;
@@ -936,8 +1079,9 @@ impl NurbixApp {
         }
         let laid = (setup.clone(), k, drawing.sheets.len());
         if p.laid.as_ref() != Some(&laid) {
+            p.held = held_of(&self.bodies, &self.cache, setup);
             p.sheet = match &p.views {
-                Some((views, ann)) => sheet_of(views, ann, drawing, k, &title),
+                Some((views, ann)) => sheet_of(views, ann, drawing, k, &title, &p.held),
                 None => Sheet::default(),
             };
             p.laid = Some(laid);

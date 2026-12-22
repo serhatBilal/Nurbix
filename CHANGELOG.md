@@ -91,7 +91,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   there. Sections show centre lines, and details of sections are hatched.
 - Section views are cut on the surfaces themselves: straight hole walls, true arcs, exact
   outlines of the cut faces.
-- MCP: the `sheets` tool sets up the drawing; `drawing` writes it.
+- **Dimensions placed by hand on drawings**: lengths, distances, diameters, radii and angles
+  between the edges and faces picked on the sheet, with tolerances, fits and boxed or reference
+  values. They hold to the model and follow its changes; one whose edge is gone says so instead of
+  measuring something else. The program's own dimensions can be switched off.
+- The drawing sheet can be zoomed and moved in the window.
+- MCP: the `sheets` tool sets up the drawing, `dimensions` places dimensions on it; `drawing`
+  writes it.
 
 ### Changed
 - **Intersection curves** are a body of curves that follows both bodies; they used to join the
@@ -108,6 +114,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls as they are when the body changes.
 
 ### Fixed
+- The Delete key deleted the selected body while the drawing was open in the model's place.
 - Sections of drawings: a cut face could stay without hatching when its outline ran along the
   seam of a face or met itself only within the tolerance of an imported file; the bend of an
   aligned section is no longer drawn as a line across the cut face.
