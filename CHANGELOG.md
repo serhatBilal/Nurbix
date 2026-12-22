@@ -145,7 +145,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ### Changed
 - Chamfers are made at far more edges: along curved edges (a hole through a cylinder, a dimple in a
   wall), all the way round a rim, and where the edge ends at a wall, at a corner or at another
-  feature. In a survey of 600 made-up parts what was refused fell from 142 to 25.
+  feature. In a survey of 600 made-up parts what was refused fell from 142 to 26.
 - Shells keep exact faces where features overlap by less than the wall (a boss cut by a hole, two
   bosses into each other, a dimple into a pocket); their cavities were left as triangles before.
 - Parallel cylinders are cut along straight lines and two balls along a circle, exactly.
