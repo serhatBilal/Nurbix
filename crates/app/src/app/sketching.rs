@@ -1,6 +1,7 @@
 //! Sketches and the model: what a sketch takes from it, what a finished one makes.
 
 use super::*;
+use crate::derived::{Make, Source};
 
 impl NurbixApp {
     /// Sweep paths along the picked edges (tangent chain, outline, the Ctrl+click set), made
@@ -156,35 +157,20 @@ impl NurbixApp {
         let Geometry::SheetMetal(s) = &b.geom else {
             return;
         };
-        let (s, name, pos, xf, rot) = (s.clone(), b.name.clone(), b.pos, b.xf, b.rot);
+        let (s, name) = (s.clone(), b.name.clone());
         if as_body {
-            match s.flat_part() {
-                Ok(part) => {
-                    let before = self.bodies.clone();
-                    let (lo, hi) = part.bounds().unwrap_or((Vec3::ZERO, Vec3::ZERO));
-                    // beside the part, clear of its flanges (in the base's plane: a sheet made
-                    // on a sketch's plane keeps its flat pattern there)
-                    let shift = -(hi.y - lo.y) - 30.0 - lo.y;
-                    let plain = xf.is_identity() && rot == [0.0; 3];
-                    let at = if plain {
-                        [pos[0], pos[1] + shift, pos[2]]
-                    } else {
-                        pos
-                    };
-                    let new = self.add(Geometry::Brep(Arc::new(part)), at);
-                    if let Some(nb) = self.bodies.iter_mut().find(|x| x.id == new) {
-                        nb.name = format!("{name} flat");
-                        if !plain {
-                            nb.xf = nurbix_brep::Xform::translation(Vec3::new(0.0, shift, 0.0))
-                                .then(&xf);
-                            nb.rot = rot;
-                        }
+            // beside the part, clear of its flanges
+            self.add_linked(
+                vec![Source::new(b, nurbix_brep::Xform::IDENTITY)],
+                Make::Flat,
+                |e| tf!("Flat pattern: {}", e),
+                move |app, id, _| {
+                    if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                        b.name = format!("{name} flat");
                     }
-                    self.push_undo(before);
-                    self.status = tf!("Flat pattern of {} added", name);
-                }
-                Err(e) => self.status = tf!("Flat pattern: {}", e),
-            }
+                    app.status = tf!("Flat pattern of {} added", name);
+                },
+            );
             return;
         }
         let flat = match s.flat() {
@@ -539,62 +525,75 @@ impl NurbixApp {
     /// Finishes a rib sketch: the open line fills up to the walls of the body it is drawn on
     /// (the sketch's target, else the selected body), joined to that body.
     pub(super) fn finish_rib(&mut self, session: SketchSession, thickness: f64) {
+        let sketch = |s: &SketchSession| Geometry::Sketch {
+            data: Arc::new(s.data.clone()),
+            op: SketchOp::Rib { thickness },
+        };
+        let before = self.bodies.clone();
+        // a rib opened again: its new shape in the place of the old
+        if let Some((id, k)) = session.body.zip(session.tool_index) {
+            let rev = self.rev();
+            let tool = sketch(&session);
+            let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) else {
+                return;
+            };
+            let Some(at) = sketch_tool_mut(&mut b.geom, k) else {
+                return;
+            };
+            *at = tool;
+            b.rev = rev;
+            let name = b.name.clone();
+            self.rib_made(before, id, thickness, name);
+            return;
+        }
         let target = session
             .target
             .or(self.selected)
-            .filter(|id| self.bodies.iter().any(|b| b.id == *id && b.visible));
+            .and_then(|id| self.bodies.iter().find(|b| b.id == id && b.visible));
         let Some(target) = target else {
             self.status = tr("Rib: select the body it stands on, then Finish sketch").into();
             self.sketch = Some(session);
             return;
         };
+        // tried on the body first: the sketch stays open while it does not reach the walls
         refresh_cache(&self.bodies, &mut self.cache);
-        let frame = session.data.plane.frame();
-        let section: Vec<Vec<[f64; 2]>> = match (
-            self.bodies.iter().find(|b| b.id == target),
-            self.cache.get(target),
-        ) {
-            (Some(b), Some(built)) => {
-                let wx = b.world_xform();
-                built
-                    .mesh
-                    .section_loops(frame.z, frame.z.dot(frame.o), |p| wx.point(p))
-                    .into_iter()
-                    .map(|l| {
-                        l.into_iter()
-                            .map(|q| {
-                                let d = q - frame.o;
-                                [d.dot(frame.x), d.dot(frame.y)]
-                            })
-                            .collect()
-                    })
-                    .collect()
-            }
-            _ => Vec::new(),
+        let on = self
+            .cache
+            .get(target.id)
+            .and_then(|c| c.part.as_ref())
+            .map(|p| p.transformed(&target.world_xform()));
+        let tool = Arc::new(Operand {
+            geom: sketch(&session),
+            xf: nurbix_brep::Xform::IDENTITY,
+        });
+        let tried = match &on {
+            Some(on) => crate::model::tool_part(&tool, &tool.xf, on).map(|_| ()),
+            None => Err(tr("This body has no B-Rep faces").to_string()),
         };
-        match crate::sketch::rib_part(&session.data, thickness, &section) {
-            Err(e) => {
-                self.status = tf!("Rib: {}", e);
-                self.sketch = Some(session);
-            }
-            Ok(part) => {
-                let before = self.bodies.clone();
-                let name = self
-                    .bodies
-                    .iter()
-                    .find(|b| b.id == target)
-                    .map(|b| b.name.clone())
-                    .unwrap_or_default();
-                let rib = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
-                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == rib) {
-                    b.name = "Rib".into();
-                }
-                self.combine(target, rib, BoolOp::Union);
-                self.push_undo(before);
-                self.selected_face = None;
-                self.upload_pending = true;
-                self.status = tf!("Rib {} thick added to {}", thickness, name);
-            }
+        if let Err(e) = tried {
+            self.status = tf!("Rib: {}", tr(&e));
+            self.sketch = Some(session);
+            return;
         }
+        let (target, name) = (target.id, target.name.clone());
+        let rib = self.add(sketch(&session), [0.0; 3]);
+        self.combine(target, rib, BoolOp::Union);
+        // (the sketch is a step of the body now, and is nothing without it)
+        self.bodies.retain(|b| b.id != rib);
+        let id = self.bodies.last().map_or(target, |b| b.id);
+        self.rib_made(before, id, thickness, name);
+    }
+
+    /// The rib is in body `id`: an undo step, taken back if no solid comes of it.
+    fn rib_made(&mut self, before: Vec<Body>, id: u64, thickness: f64, name: String) {
+        self.selected = Some(id);
+        self.push_undo(before);
+        self.apply_parameters();
+        self.selected_face = None;
+        self.upload_pending = true;
+        self.status = tf!("Rib {} thick added to {}", thickness, name);
+        self.on_trial(vec![id], 0.0, |app| {
+            app.status = tr("Rib: it could not be joined to the body").into();
+        });
     }
 }

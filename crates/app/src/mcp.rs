@@ -795,6 +795,11 @@ impl Session {
     }
 
     pub(crate) fn refresh(&mut self) {
+        let next = &mut self.next_id;
+        crate::derived::relink(&mut self.bodies, |_| {
+            *next += 1;
+            *next
+        });
         refresh_cache(&self.bodies, &mut self.cache);
     }
 
@@ -855,8 +860,17 @@ impl Session {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let (bodies, _) = crate::doc::load_project(&text, 1)?;
+            let mut new = std::collections::HashMap::new();
             for b in bodies {
                 names.push(self.push(&b.name, b.geom, b.xf, Some(b.color)));
+                new.insert(b.id, self.bodies.last().expect("pushed").id);
+            }
+            for b in &mut self.bodies {
+                if new.values().any(|id| *id == b.id) {
+                    if let Some(g) = crate::derived::renumbered(&b.geom, &new) {
+                        b.geom = g;
+                    }
+                }
             }
         } else {
             if !path.exists() {

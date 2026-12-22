@@ -29,6 +29,8 @@ pub(super) enum TreeAction {
     /// Take a feature out, or move it one earlier.
     Remove(u64, usize),
     Raise(u64, usize),
+    /// The body no longer follows those it is made from.
+    Release(u64),
 }
 
 /// What the tree keeps between frames.
@@ -62,6 +64,12 @@ fn body_icon(label: &str) -> Icon {
         "Standard part" => Icon::StandardPart,
         "Thread" => Icon::Thread,
         "Surface" => Icon::Plane,
+        "Skin surface" | "Coons surface" | "Gordon surface" | "Fill" | "Blend surface"
+        | "Offset surface" | "Extend surface" | "Trim surface" | "Match surface" => Icon::Plane,
+        "Thicken" => Icon::Thicken,
+        "Mirror image" | "Mirror and join" => Icon::Mirror,
+        "Mold core" | "Mold cavity" => Icon::Mold,
+        "Flat pattern" => Icon::Sheet,
         "Sheet metal" => Icon::Sheet,
         _ => Icon::Box,
     }
@@ -69,6 +77,9 @@ fn body_icon(label: &str) -> Icon {
 
 /// The icon of a feature, by how the history names it (in English).
 fn feature_icon(name: &str) -> Icon {
+    if name.contains(" surface") {
+        return Icon::Plane;
+    }
     let first = name.split_whitespace().next().unwrap_or("");
     match first {
         "Fillet" | "Corner" => Icon::Fillet,
@@ -191,7 +202,7 @@ fn row(ui: &mut egui::Ui, r: &Row) -> Hit {
 struct Rows<'a> {
     app: &'a NurbixApp,
     /// What each body hangs on, by name.
-    needs: HashMap<u64, Vec<String>>,
+    needs: HashMap<u64, Vec<(String, bool)>>,
     act: Option<TreeAction>,
     state: TreeState,
 }
@@ -324,14 +335,24 @@ impl Rows<'_> {
             }
         }
         if let Some(needs) = self.needs.get(&b.id) {
-            for name in needs {
+            // (one line for a body sewn of many surfaces)
+            let followed = needs.iter().filter(|(_, follows)| *follows).count();
+            let many = (followed > 3).then(|| (tf!("{} bodies", followed), true));
+            let shown = needs
+                .iter()
+                .filter(|(_, follows)| !(*follows && followed > 3));
+            for (name, follows) in shown.chain(&many) {
                 row(
                     ui,
                     &Row {
                         depth: depth + 1.0,
                         fold: None,
-                        icon: Icon::Mate,
-                        text: &tf!("needs {} (mate)", name),
+                        icon: if *follows { Icon::Copy } else { Icon::Mate },
+                        text: &if *follows {
+                            tf!("follows {}", name)
+                        } else {
+                            tf!("needs {} (mate)", name)
+                        },
                         selected: false,
                         faint: true,
                         bad: false,
@@ -372,6 +393,19 @@ impl Rows<'_> {
         for (icon, name, a) in entries {
             if icons::row(ui, icon, tr(name), false).clicked() {
                 self.act = Some(a);
+                ui.close();
+            }
+        }
+        let follows = self
+            .needs
+            .get(&b.id)
+            .is_some_and(|n| n.iter().any(|(_, follows)| *follows));
+        if follows {
+            let r = icons::row(ui, Icon::Check, tr("Stop following"), false).on_hover_text(tr(
+                "keep the shape as it is now, whatever becomes of the bodies it is made from",
+            ));
+            if r.clicked() {
+                self.act = Some(TreeAction::Release(b.id));
                 ui.close();
             }
         }
@@ -547,7 +581,7 @@ impl NurbixApp {
             state.filter.clear();
         }
         // what each body hangs on (by name), for the rows under it
-        let mut needs: HashMap<u64, Vec<String>> = HashMap::new();
+        let mut needs: HashMap<u64, Vec<(String, bool)>> = HashMap::new();
         let deps = crate::model::dependencies(&self.bodies);
         if !deps.is_empty() {
             let names: HashMap<u64, &str> = self
@@ -555,10 +589,10 @@ impl NurbixApp {
                 .iter()
                 .map(|b| (b.id, b.name.as_str()))
                 .collect();
-            for (from, to, _) in deps {
+            for (from, to, how) in deps {
                 if let Some(name) = names.get(&to) {
                     let list = needs.entry(from).or_default();
-                    list.push(leaf_name(name).to_string());
+                    list.push((leaf_name(name).to_string(), how == "link"));
                 }
             }
         }
@@ -689,6 +723,15 @@ impl NurbixApp {
             TreeAction::Select(id) => self.pick_bodies(&[id]),
             TreeAction::Toggle(id) => self.toggle_body(id),
             TreeAction::Roll(id, keep) => self.roll_body(id, keep),
+            TreeAction::Release(id) => {
+                self.change_history(id, |b, _| match crate::derived::released(&b.geom) {
+                    Some(g) => {
+                        b.geom = g;
+                        true
+                    }
+                    None => false,
+                });
+            }
             TreeAction::Rename(id) => {
                 self.pick_bodies(&[id]);
                 let name = self.bodies.iter().find(|b| b.id == id);

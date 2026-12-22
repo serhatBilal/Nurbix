@@ -30,6 +30,7 @@ mod knit;
 mod mates;
 mod menus;
 mod minkowski;
+mod mirror;
 mod mold;
 mod motion;
 mod mover;
@@ -440,6 +441,7 @@ pub struct NurbixApp {
     standard_part: Option<fasteners::StandardPartDialog>,
     /// Modify ▸ Knit surfaces…, while open.
     knit_dialog: Option<knit::KnitDialog>,
+    mirror_dialog: Option<mirror::MirrorDialog>,
     /// A face a demo keeps picked.
     demo_face: Option<(u64, usize)>,
     /// Where the picked face was clicked (world).
@@ -689,6 +691,7 @@ impl NurbixApp {
             feature_pattern: None,
             standard_part: None,
             knit_dialog: None,
+            mirror_dialog: None,
             demo_face: None,
             face_hit: None,
             params_open: false,
@@ -1185,6 +1188,15 @@ impl eframe::App for NurbixApp {
         if solve_mates(&mut self.bodies) {
             self.upload_pending = true;
         }
+        // what is made from other bodies follows them (once a drag is let go)
+        if self.work.inline || !ctx.input(|i| i.pointer.any_down()) {
+            let next = &mut self.next_rev;
+            let moved = crate::derived::relink(&mut self.bodies, |_| {
+                *next += 1;
+                *next
+            });
+            self.upload_pending |= moved;
+        }
         if self
             .sketch
             .as_ref()
@@ -1238,6 +1250,7 @@ impl eframe::App for NurbixApp {
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.knit_ui(ctx);
+        self.mirror_ui(ctx);
         self.mate_ui(ctx);
         if self.about_open {
             let mut open = true;

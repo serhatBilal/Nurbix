@@ -1683,7 +1683,9 @@ impl EdgeRef {
         // by where it comes from: between the two faces it was between
         if let Some(([a, b], nth)) = self.faces {
             let between = crate::naming::edges_between(part, a, b);
-            if let Some(i) = between.get(nth as usize).or(between.first()) {
+            // (of a face's own free edges another is not a stand-in)
+            let other = between.first().filter(|_| a != b);
+            if let Some(i) = between.get(nth as usize).or(other) {
                 // taken only if it still runs the way the edge ran (a straight edge along
                 // the same line direction, a ring about the same axis): faces named by an
                 // order that has changed under them (a sketch drawn again) put other faces

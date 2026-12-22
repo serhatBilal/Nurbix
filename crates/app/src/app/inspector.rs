@@ -2,6 +2,30 @@
 
 use super::*;
 
+/// The values of Properties that are counts and factors, not lengths.
+const PLAIN: [&str; 8] = [
+    "Ribs",
+    "Count",
+    "Count 2",
+    "Turns",
+    "End scale",
+    "Bulge",
+    "Tension 1",
+    "Tension 2",
+];
+
+/// The choice of continuity as a row of buttons; whether it was changed.
+fn continuity_row(ui: &mut egui::Ui, c: &mut nurbix_brep::continuity::Continuity) -> bool {
+    use nurbix_brep::continuity::Continuity as C;
+    let was = *c;
+    ui.horizontal(|ui| {
+        for (name, v) in [("G0", C::G0), ("G1", C::G1), ("G2", C::G2)] {
+            ui.radio_value(c, v, name);
+        }
+    });
+    *c != was
+}
+
 impl NurbixApp {
     /// The right side panel: Properties (or the sketch's page) and a tab for each tool open.
     /// Folded away it comes out for a tool.
@@ -93,8 +117,7 @@ impl NurbixApp {
                     ui.label(tr(label));
                     let now = *v;
                     // (angles and counts go by their own numbers)
-                    let plain = label.contains('°')
-                        || matches!(label, "Ribs" | "Count" | "Count 2" | "Turns" | "End scale");
+                    let plain = label.contains('°') || PLAIN.contains(&label);
                     let drag = if plain {
                         egui::DragValue::new(v)
                     } else {
@@ -137,6 +160,34 @@ impl NurbixApp {
                     }
                     crate::model::FaceEdit::Draft { angle, .. } => {
                         dv(ui, "Draft (°)", angle, -89.0, &mut geom_changed);
+                    }
+                    crate::model::FaceEdit::Thicken { d } => {
+                        dv(ui, "Thickness", d, f64::MIN, &mut geom_changed);
+                    }
+                    crate::model::FaceEdit::Extend { d, .. } => {
+                        dv(ui, "Distance", d, 1e-4, &mut geom_changed);
+                    }
+                    crate::model::FaceEdit::Trim { inside, .. } => {
+                        ui.label(tr("keep what lies inside it"));
+                        geom_changed |= ui.checkbox(inside, "").changed();
+                        ui.end_row();
+                    }
+                    crate::model::FaceEdit::Match {
+                        continuity,
+                        keep_far,
+                        ..
+                    } => {
+                        ui.label(tr("Continuity"));
+                        geom_changed |= continuity_row(ui, continuity);
+                        ui.end_row();
+                        ui.label(tr("Keep the opposite side and its continuity"));
+                        geom_changed |= ui.checkbox(keep_far, "").changed();
+                        ui.end_row();
+                    }
+                    crate::model::FaceEdit::Mirror(_) => {
+                        ui.label(tr("Operation"));
+                        ui.label(tr("Mirror and join"));
+                        ui.end_row();
                     }
                     crate::model::FaceEdit::Move { shift, .. } => {
                         for (axis, v) in ["X", "Y", "Z"].iter().zip(shift.iter_mut()) {
@@ -245,6 +296,43 @@ impl NurbixApp {
                     }
                     if f.kind.has_length() {
                         dv(ui, "Length", &mut f.length, 1.0, &mut geom_changed);
+                    }
+                }
+                Geometry::Linked { make, .. } => {
+                    use crate::derived::Make as M;
+                    ui.label(tr("Operation"));
+                    ui.label(tr(make.label()));
+                    ui.end_row();
+                    match make {
+                        M::Offset { d } => dv(ui, "Distance", d, f64::MIN, &mut geom_changed),
+                        M::Fill { bulge, .. } => {
+                            dv(ui, "Bulge", bulge, -2.0, &mut geom_changed);
+                        }
+                        M::Blend { ends, .. } => {
+                            for ((c, tension), (at, name)) in ends.iter_mut().zip([
+                                ("At edge 1", "Tension 1"),
+                                ("At edge 2", "Tension 2"),
+                            ]) {
+                                ui.label(tr(at));
+                                geom_changed |= continuity_row(ui, c);
+                                ui.end_row();
+                                dv(ui, name, tension, 0.05, &mut geom_changed);
+                            }
+                        }
+                        M::Mold { margin, at, .. } => {
+                            dv(ui, "Block margin", margin, 1e-3, &mut geom_changed);
+                            match at {
+                                Some(at) => {
+                                    dv(ui, "Parting plane at", at, f64::MIN, &mut geom_changed);
+                                }
+                                None => {
+                                    ui.label(tr("Parting plane at"));
+                                    ui.label(tr("the top of the part"));
+                                    ui.end_row();
+                                }
+                            }
+                        }
+                        M::Mirror(_) | M::Net { .. } | M::Knit { .. } | M::Flat => {}
                     }
                 }
                 Geometry::Pattern { kind, .. } => {
@@ -575,7 +663,20 @@ impl NurbixApp {
                     let step = round_at.get(i).map_or(i + 1, |(at, _)| at[0] as usize + 1);
                     ui.label(format!("{} · {step}", tr(name)));
                     let now = *size;
-                    let drag = crate::units::len(size).speed(0.05).range(1e-4..=1e6);
+                    // (counts and angles go by their own numbers; a move goes either way)
+                    let plain = ["count", "angle", "Draft"].iter().any(|w| name.contains(w));
+                    let size_only = ["Fillet", "Chamfer", "Corner", "Shell"]
+                        .iter()
+                        .any(|w| name.starts_with(w));
+                    let drag = if plain {
+                        egui::DragValue::new(size)
+                    } else {
+                        crate::units::len(size)
+                    };
+                    let drag = drag
+                        .speed(0.05)
+                        .range(if size_only { 1e-4 } else { -1e6 }..=1e6)
+                        .clamp_existing_to_range(false);
                     let r = match round_at.get(i) {
                         Some((at, field)) => {
                             bindable(ui, now, drag, (at, field), &bind, &mut binds)

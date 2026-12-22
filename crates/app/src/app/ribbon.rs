@@ -98,6 +98,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         ),
                         (
                             List(&[
+                                (Cmd::Mirror, Icon::Mirror),
                                 (Cmd::MirrorX, Icon::SketchYz),
                                 (Cmd::MirrorY, Icon::SketchXz),
                                 (Cmd::MirrorZ, Icon::SketchXy),

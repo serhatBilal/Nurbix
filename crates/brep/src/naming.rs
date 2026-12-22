@@ -187,7 +187,8 @@ pub fn inherit(result: &mut Part, base: &Part, tool: Option<&Part>, place: usize
 }
 
 /// The edges of `part` (indices into [`Part::edges`]) lying between the faces named (by
-/// hash) `a` and `b`, in the edges' order.
+/// hash) `a` and `b`, in the edges' order; for `a` and `b` the same, those on that face alone
+/// (a surface's free edges, a closed face's seam).
 pub fn edges_between(part: &Part, a: u64, b: u64) -> Vec<usize> {
     if part.names.len() != part.faces.len() {
         return Vec::new();
@@ -207,9 +208,11 @@ pub fn edges_between(part: &Part, a: u64, b: u64) -> Vec<usize> {
         .enumerate()
         .filter(|(_, e)| {
             let fs = &users[&Arc::as_ptr(e)];
-            fs.len() == 2
-                && ((hashes[fs[0]] == a && hashes[fs[1]] == b)
-                    || (hashes[fs[0]] == b && hashes[fs[1]] == a))
+            match fs[..] {
+                [f] => a == b && hashes[f] == a,
+                [f, g] => (hashes[f] == a && hashes[g] == b) || (hashes[f] == b && hashes[g] == a),
+                _ => false,
+            }
         })
         .map(|(i, _)| i)
         .collect()
@@ -233,8 +236,10 @@ pub fn edge_name(part: &Part, index: usize) -> Option<([u64; 2], u32)> {
             faces.push(fi);
         }
     }
-    let [fa, fb] = faces[..] else {
-        return None;
+    let (fa, fb) = match faces[..] {
+        [f] => (f, f),
+        [f, g] => (f, g),
+        _ => return None,
     };
     let (a, b) = (name_hash(&part.names[fa]), name_hash(&part.names[fb]));
     let nth = edges_between(part, a, b).iter().position(|i| *i == index)?;

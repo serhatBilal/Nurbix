@@ -91,6 +91,11 @@ pub enum Geometry {
     Thread(crate::thread::Thread),
     /// A sheet metal part: a base with flanges bent from its edges.
     SheetMetal(nurbix_brep::sheet::SheetMetal),
+    /// Made from other bodies, which it follows (see `derived`).
+    Linked {
+        from: Vec<crate::derived::Source>,
+        make: crate::derived::Make,
+    },
     /// B-Rep imported from STEP.
     Brep(Arc<Part>),
     /// Faceted mesh imported from STL / OBJ.
@@ -226,9 +231,55 @@ pub enum FaceEdit {
         face: FaceRef,
         lip: nurbix_brep::plastic::Lip,
     },
+    /// A surface made a solid: between it and its parallel at `d`.
+    Thicken { d: f64 },
+    /// A surface run on past its free edge `edge`.
+    Extend { edge: nurbix_brep::EdgeRef, d: f64 },
+    /// A surface with what lies inside another solid cut away (or only that kept).
+    Trim {
+        tool: crate::derived::Source,
+        inside: bool,
+    },
+    /// A B-spline surface's side moved onto another body's edge.
+    Match {
+        edge: nurbix_brep::EdgeRef,
+        to: crate::derived::Source,
+        onto: nurbix_brep::EdgeRef,
+        continuity: nurbix_brep::continuity::Continuity,
+        keep_far: bool,
+    },
+    /// The body joined with its own mirror image.
+    Mirror(crate::derived::MirrorPlane),
 }
 
 impl FaceEdit {
+    /// The other body the step uses.
+    pub fn source(&self) -> Option<&crate::derived::Source> {
+        match self {
+            FaceEdit::Trim { tool, .. } => Some(tool),
+            FaceEdit::Match { to, .. } => Some(to),
+            _ => None,
+        }
+    }
+
+    pub fn source_mut(&mut self) -> Option<&mut crate::derived::Source> {
+        match self {
+            FaceEdit::Trim { tool, .. } => Some(tool),
+            FaceEdit::Match { to, .. } => Some(to),
+            _ => None,
+        }
+    }
+
+    /// The step's one value and its name, where it has one.
+    pub fn value_mut(&mut self) -> Option<(&'static str, &mut f64)> {
+        match self {
+            FaceEdit::Offset { d, .. } | FaceEdit::Extend { d, .. } => Some(("Distance", d)),
+            FaceEdit::Draft { angle, .. } => Some(("Draft (°)", angle)),
+            FaceEdit::Thicken { d } => Some(("Thickness", d)),
+            _ => None,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             FaceEdit::Offset { .. } | FaceEdit::Move { .. } => "Move face",
@@ -242,6 +293,11 @@ impl FaceEdit {
                     "Lip"
                 }
             }
+            FaceEdit::Thicken { .. } => "Thicken",
+            FaceEdit::Extend { .. } => "Extend surface",
+            FaceEdit::Trim { .. } => "Trim surface",
+            FaceEdit::Match { .. } => "Match surface",
+            FaceEdit::Mirror(_) => "Mirror and join",
         }
     }
 
@@ -270,6 +326,40 @@ impl FaceEdit {
             FaceEdit::Lip { face, lip } => {
                 return nurbix_brep::plastic::lip(part, find(face)?, lip).map_err(|e| e.to_string())
             }
+            FaceEdit::Thicken { d } => {
+                return nurbix_brep::surfacing::thicken(part, *d).map_err(|e| e.to_string())
+            }
+            FaceEdit::Extend { edge, d } => {
+                let i = edge.resolve(part).ok_or("the edge is no longer found")?;
+                return nurbix_brep::surfacing::extend(part, i, *d).map_err(|e| e.to_string());
+            }
+            FaceEdit::Trim { tool, inside } => {
+                return nurbix_brep::trim_by_solid(part, &tool.part()?, *inside)
+                    .map_err(|e| format!("{e:?}"))
+            }
+            FaceEdit::Match {
+                edge,
+                to,
+                onto,
+                continuity,
+                keep_far,
+            } => {
+                return crate::derived::matched(
+                    part,
+                    edge,
+                    &to.part()?,
+                    onto,
+                    *continuity,
+                    *keep_far,
+                )
+                .map(|(p, _)| p)
+            }
+            FaceEdit::Mirror(plane) => {
+                let image = plane.image(part)?;
+                let both = nurbix_brep::boolean(part, &image, nurbix_mesh::csg::BoolOp::Union)
+                    .map_err(|e| format!("{e:?}"))?;
+                return Ok(nurbix_brep::unify(&both));
+            }
         }
         .map_err(|e| e.to_string())
     }
@@ -295,6 +385,10 @@ impl FaceEdit {
                 lip.width,
                 lip.height
             ),
+            FaceEdit::Thicken { d } => format!("Thicken {d:.3}"),
+            FaceEdit::Extend { d, .. } => format!("Extend surface {d:.3}"),
+            FaceEdit::Match { continuity, .. } => format!("Match surface {continuity:?}"),
+            FaceEdit::Trim { .. } | FaceEdit::Mirror(_) => self.label().to_string(),
         }
     }
 }
@@ -305,6 +399,19 @@ impl FaceEdit {
 /// (outwards when they close a volume), as one part per connected piece, with the number of
 /// its boundary edges that stay free (none: a closed solid).
 pub fn knit(parts: &[Part], tol: f64) -> Vec<(Part, usize)> {
+    knit_of(parts, tol)
+        .into_iter()
+        .map(|(part, free, _)| (part, free))
+        .collect()
+}
+
+/// [`knit`], with the parts (by number) each piece is made from.
+pub fn knit_of(parts: &[Part], tol: f64) -> Vec<(Part, usize, Vec<usize>)> {
+    let of: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .flat_map(|(k, p)| std::iter::repeat_n(k, p.faces.len()))
+        .collect();
     let mut faces: Vec<nurbix_brep::Face> =
         parts.iter().flat_map(|p| p.faces.iter().cloned()).collect();
     nurbix_iges::sew::sew(&mut faces, tol);
@@ -318,7 +425,10 @@ pub fn knit(parts: &[Part], tol: f64) -> Vec<(Part, usize)> {
             };
             nurbix_iges::sew::orient(&mut part);
             let free = free_edges(&part);
-            (part, free)
+            let mut from: Vec<usize> = group.iter().map(|&i| of[i]).collect();
+            from.sort_unstable();
+            from.dedup();
+            (part, free, from)
         })
         .collect()
 }
@@ -369,6 +479,7 @@ impl Geometry {
             Geometry::Thread(_) => "Thread",
             Geometry::SheetMetal(_) => "Sheet metal",
             Geometry::Sketch { .. } => "Sketch",
+            Geometry::Linked { ref make, .. } => make.label(),
             Geometry::Brep(p) if is_open(p) => "Surface",
             Geometry::Brep(_) => "Solid",
             Geometry::Mesh(_) => "Mesh",
@@ -429,11 +540,20 @@ impl Geometry {
             Geometry::Brep(ref p) => Some(p.clone()),
             Geometry::Fastener(ref f) => base(f.part()?),
             Geometry::Thread(ref t) => base(t.part()?),
+            Geometry::Linked { ref from, ref make } => {
+                let p = make.part(from).ok()?;
+                // an image or a parallel keeps the names of the faces it is of
+                if p.names.len() == p.faces.len() {
+                    Some(Arc::new(p))
+                } else {
+                    base(p)
+                }
+            }
             Geometry::SheetMetal(ref s) => base(s.part().ok()?),
             Geometry::Boolean { ref a, ref b, op } => {
                 // exact B-Rep result when both operands are B-Reps
-                let (pa, pb) = (evaluated(a)?, evaluated(b)?);
-                let (pa, pb) = (pa.transformed(&a.xf), pb.transformed(&b.xf));
+                let pa = evaluated(a)?.transformed(&a.xf);
+                let pb = tool_part(b, &b.xf, &pa).ok()?;
                 // the faces a boolean leaves split on one surface made one again
                 let out = nurbix_brep::unify(&nurbix_brep::boolean(&pa, &pb, op).ok()?);
                 onto(out, &pa, Some(&pb))
@@ -505,6 +625,49 @@ impl Geometry {
             Geometry::Mesh(_) => None,
         }
     }
+}
+
+/// The solid of the tool of a boolean step at `place`, for the body `onto` it is used on (both
+/// in one set of coordinates). Most tools are what they are; a rib fills up to the walls it
+/// finds.
+pub fn tool_part(tool: &Arc<Operand>, place: &Xform, onto: &Part) -> Result<Part, String> {
+    if let Geometry::Sketch {
+        data,
+        op: crate::sketch::SketchOp::Rib { thickness },
+    } = &tool.geom
+    {
+        let frame = place.frame(&data.plane.frame());
+        let (mesh, _) = nurbix_brep::tessellate_part(onto, &TessParams::for_part(onto));
+        let section: Vec<Vec<[f64; 2]>> = mesh
+            .section_loops(frame.z, frame.z.dot(frame.o), |p| p)
+            .into_iter()
+            .map(|l| {
+                l.into_iter()
+                    .map(|q| {
+                        let d = (q - frame.o) * (1.0 / place.s);
+                        [d.dot(frame.x), d.dot(frame.y)]
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut rib = crate::sketch::rib_part(data, *thickness, &section)?;
+        nurbix_brep::naming::name_base(&mut rib);
+        return Ok(rib.transformed(place));
+    }
+    evaluated(tool)
+        .map(|p| p.transformed(place))
+        .ok_or_else(|| explain_failure(&tool.geom))
+}
+
+/// Whether a boolean's tool takes its shape from the body it is used on.
+fn made_on_body(tool: &Geometry) -> bool {
+    matches!(
+        tool,
+        Geometry::Sketch {
+            op: crate::sketch::SketchOp::Rib { .. },
+            ..
+        }
+    )
 }
 
 /// Number of sketch-based tool solids inside a chain of booleans / fillets.
@@ -619,6 +782,13 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
                 walk(&mut Arc::make_mut(base).geom, out);
                 out.push(("Shell wall", thickness));
             }
+            Geometry::FaceEdit { base, edit } => {
+                walk(&mut Arc::make_mut(base).geom, out);
+                let name = edit.label();
+                if let Some((_, v)) = edit.value_mut() {
+                    out.push((name, v));
+                }
+            }
             _ => {}
         }
     }
@@ -656,7 +826,7 @@ enum Step {
         thickness: f64,
         open: Vec<PlaneRef>,
     },
-    Edit(FaceEdit),
+    Edit(Box<FaceEdit>),
     Boolean {
         tool: Arc<Operand>,
         op: nurbix_mesh::csg::BoolOp,
@@ -711,7 +881,7 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
         }
         Geometry::FaceEdit { base, edit } => {
             let (b, mut steps) = unchain(&base.geom);
-            steps.push(Step::Edit(edit.clone()));
+            steps.push(Step::Edit(Box::new(edit.clone())));
             (b, steps)
         }
         Geometry::Boolean { a, b, op } => {
@@ -768,7 +938,7 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
             },
             Step::Edit(edit) => Geometry::FaceEdit {
                 base: inner,
-                edit: edit.clone(),
+                edit: (**edit).clone(),
             },
             Step::Boolean { tool, op, xf } => Geometry::Boolean {
                 a: Arc::new(Operand {
@@ -2346,6 +2516,11 @@ pub fn dependencies(bodies: &[Body]) -> Vec<(u64, u64, &'static str)> {
                 out.push((b.id, m.to, "mate"));
             }
         }
+        for to in crate::derived::followed(&b.geom) {
+            if ids.contains(&to) && to != b.id {
+                out.push((b.id, to, "link"));
+            }
+        }
     }
     out
 }
@@ -2640,6 +2815,17 @@ pub fn explain_failure(geom: &Geometry) -> String {
                     .to_string()
             }
         },
+        Geometry::Linked { from, make } => match make.part(from) {
+            Err(e) => format!("{} failed: {e}", make.label().to_lowercase()),
+            Ok(_) => "no solid".to_string(),
+        },
+        Geometry::Boolean { a, b, .. } if made_on_body(&b.geom) => match evaluated(a) {
+            None => format!("previous feature failed: {}", explain_failure(&a.geom)),
+            Some(part) => match tool_part(b, &b.xf, &part.transformed(&a.xf)) {
+                Err(e) => format!("rib failed: {e}"),
+                Ok(_) => "the rib could not be joined to the body".to_string(),
+            },
+        },
         Geometry::Boolean { a, b, .. } => {
             if evaluated(a).is_none() {
                 format!("first operand failed: {}", explain_failure(&a.geom))
@@ -2657,6 +2843,12 @@ pub fn explain_failure(geom: &Geometry) -> String {
 pub fn build(geom: &Geometry) -> Built {
     let part = geom.part();
     if let (Geometry::Boolean { a, b, op }, None) = (geom, &part) {
+        // (no triangles stand in for a tool that has no shape without its body)
+        if made_on_body(&b.geom) {
+            let mut b = Built::empty();
+            b.error = Some(explain_failure(geom));
+            return b;
+        }
         let mesh = nurbix_mesh::csg::boolean(&a.world_mesh(), &b.world_mesh(), *op);
         let diag = mesh
             .bounds()

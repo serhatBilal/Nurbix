@@ -42,51 +42,6 @@ impl NurbixApp {
         self.status = tr("Duplicated").into();
     }
 
-    /// Add a mirrored (mesh) copy of the selected body across a world plane through the origin.
-    pub(super) fn mirror_selected(&mut self, n: [f64; 3]) {
-        let Some(id) = self.selected else { return };
-        let Some(src) = self.bodies.iter().find(|b| b.id == id).cloned() else {
-            return;
-        };
-        refresh_cache(&self.bodies, &mut self.cache);
-        let Some(built) = self.cache.get(id).cloned() else {
-            return;
-        };
-        let wx = src.world_xform();
-        let normal = nurbix_nurbs::Vec3::new(n[0], n[1], n[2]);
-        // a solid's mirror image is an exact solid (the plane through the origin); a mesh
-        // body's is a mesh
-        let exact = built.part.as_ref().and_then(|p| {
-            p.transformed(&wx)
-                .mirrored(nurbix_nurbs::Vec3::ZERO, normal)
-        });
-        let (geom, status) = match exact {
-            Some(part) => (Geometry::Brep(Arc::new(part)), tr("Mirrored copy added")),
-            None => {
-                let mut m = (*built.mesh).clone();
-                for v in &mut m.vertices {
-                    *v = wx.point(*v);
-                }
-                for nn in &mut m.normals {
-                    *nn = wx.dir(*nn);
-                }
-                (
-                    Geometry::Mesh(Arc::new(m.mirrored(normal))),
-                    tr("Mirrored copy added (as a mesh body)"),
-                )
-            }
-        };
-        let before = self.bodies.clone();
-        let new_id = self.add(geom, [0.0; 3]);
-        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == new_id) {
-            b.name = tf!("{} mirror", src.name);
-            b.color = src.color;
-        }
-        self.push_undo(before);
-        self.upload_pending = true;
-        self.status = status.into();
-    }
-
     pub(super) fn delete_selected(&mut self) {
         let ids = self.picked_bodies();
         if ids.is_empty() {
@@ -914,6 +869,8 @@ impl NurbixApp {
         if let Some(x) = self.bodies.iter_mut().find(|x| x.id == id) {
             x.name = format!("{name} {id}");
         }
+        // what was made from the first body is made from it as it is now
+        crate::derived::hand_over(&mut self.bodies, a, id);
         true
     }
 }

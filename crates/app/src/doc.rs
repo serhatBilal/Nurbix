@@ -40,6 +40,268 @@ struct FaceDto {
     name: Option<u64>,
 }
 
+/// An edge: its number, its middle and direction, and the names of its faces.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct EdgeDto {
+    index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sig: Option<([f64; 3], [f64; 3])>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    faces: Option<([u64; 2], u32)>,
+}
+
+fn edge_to(e: &nurbix_brep::EdgeRef) -> EdgeDto {
+    EdgeDto {
+        index: e.index,
+        sig: e.sig,
+        faces: e.faces,
+    }
+}
+
+fn edge_from(e: EdgeDto) -> nurbix_brep::EdgeRef {
+    nurbix_brep::EdgeRef {
+        index: e.index,
+        sig: e.sig,
+        faces: e.faces,
+    }
+}
+
+/// Another body as a feature uses it (see `crate::derived::Source`): the body, or once it is
+/// gone the geometry it last had.
+#[derive(Serialize, Deserialize)]
+struct SourceDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<Box<OperandDto>>,
+    to: XformDto,
+}
+
+fn source_to(s: &crate::derived::Source, live: &Live) -> SourceDto {
+    let body = s.body.filter(|id| live.contains(id));
+    SourceDto {
+        body,
+        of: body.is_none().then(|| Box::new(op_to(&s.of, live))),
+        to: xf_to(&s.to),
+    }
+}
+
+fn source_from(s: SourceDto) -> Result<crate::derived::Source, String> {
+    let of = s.of.map(|o| op_from(*o)).transpose()?;
+    Ok(crate::derived::Source::saved(s.body, of, xf_from(&s.to)))
+}
+
+/// The bodies written beside a geometry: what follows them need not carry a copy.
+type Live = std::collections::HashSet<u64>;
+
+/// A curve a surface goes through: an edge of a source, or a B-spline (degree, knots,
+/// homogeneous control points).
+#[derive(Serialize, Deserialize)]
+enum CurveDto {
+    Edge {
+        from: usize,
+        edge: EdgeDto,
+    },
+    Spline {
+        degree: usize,
+        knots: Vec<f64>,
+        points: Vec<[f64; 4]>,
+    },
+}
+
+/// What a body is made of others by (see `crate::derived::Make`); continuity as 0, 1 or 2.
+#[derive(Serialize, Deserialize)]
+enum MakeDto {
+    Mirror {
+        point: [f64; 3],
+        normal: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<FaceDto>,
+    },
+    Offset {
+        d: f64,
+    },
+    /// "Skin", "Coons" or "Gordon"
+    Net {
+        kind: String,
+        curves: Vec<CurveDto>,
+    },
+    Fill {
+        curves: Vec<CurveDto>,
+        bulge: f64,
+    },
+    Blend {
+        edges: [(usize, EdgeDto); 2],
+        ends: [(usize, f64); 2],
+    },
+    Knit {
+        tol: f64,
+        piece: usize,
+    },
+    Mold {
+        pull: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<f64>,
+        margin: f64,
+        core: bool,
+    },
+    Flat,
+}
+
+fn continuity_from(order: usize) -> nurbix_brep::continuity::Continuity {
+    use nurbix_brep::continuity::Continuity as C;
+    match order {
+        0 => C::G0,
+        1 => C::G1,
+        _ => C::G2,
+    }
+}
+
+fn make_to(m: &crate::derived::Make) -> MakeDto {
+    use crate::derived::{Curve, Make as M};
+    let curves = |cs: &[Curve]| {
+        cs.iter()
+            .map(|c| match c {
+                Curve::Edge { from, edge } => CurveDto::Edge {
+                    from: *from,
+                    edge: edge_to(edge),
+                },
+                Curve::Fixed(c) => CurveDto::Spline {
+                    degree: c.degree(),
+                    knots: c.knots().to_vec(),
+                    points: c
+                        .control_points()
+                        .iter()
+                        .map(|p| [p.x, p.y, p.z, p.w])
+                        .collect(),
+                },
+            })
+            .collect()
+    };
+    match m {
+        M::Mirror(p) => MakeDto::Mirror {
+            point: p.point,
+            normal: p.normal,
+            face: p.face.map(|f| FaceDto {
+                index: f.index,
+                at: f.at,
+                name: f.name,
+            }),
+        },
+        M::Offset { d } => MakeDto::Offset { d: *d },
+        M::Net { kind, curves: c } => MakeDto::Net {
+            kind: kind.name().into(),
+            curves: curves(c),
+        },
+        M::Fill { curves: c, bulge } => MakeDto::Fill {
+            curves: curves(c),
+            bulge: *bulge,
+        },
+        M::Blend { edges, ends } => MakeDto::Blend {
+            edges: edges.map(|(k, e)| (k, edge_to(&e))),
+            ends: ends.map(|(c, t)| (c.order(), t)),
+        },
+        M::Knit { tol, piece } => MakeDto::Knit {
+            tol: *tol,
+            piece: *piece,
+        },
+        M::Mold {
+            pull,
+            at,
+            margin,
+            core,
+        } => MakeDto::Mold {
+            pull: *pull,
+            at: *at,
+            margin: *margin,
+            core: *core,
+        },
+        M::Flat => MakeDto::Flat,
+    }
+}
+
+fn mirror_from(
+    point: [f64; 3],
+    normal: [f64; 3],
+    face: Option<FaceDto>,
+) -> crate::derived::MirrorPlane {
+    crate::derived::MirrorPlane {
+        point,
+        normal,
+        face: face.map(|f| crate::model::FaceRef {
+            index: f.index,
+            at: f.at,
+            name: f.name,
+        }),
+    }
+}
+
+fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
+    use crate::derived::{Curve, Make as M, Net};
+    let curves = |cs: Vec<CurveDto>| -> Result<Vec<Curve>, String> {
+        cs.into_iter()
+            .map(|c| {
+                Ok(match c {
+                    CurveDto::Edge { from, edge } => Curve::Edge {
+                        from,
+                        edge: edge_from(edge),
+                    },
+                    CurveDto::Spline {
+                        degree,
+                        knots,
+                        points,
+                    } => {
+                        let points = points
+                            .iter()
+                            .map(|p| nurbix_nurbs::Vec4::new(p[0], p[1], p[2], p[3]))
+                            .collect();
+                        Curve::Fixed(Arc::new(
+                            nurbix_nurbs::NurbsCurve::from_homogeneous(degree, knots, points)
+                                .map_err(|e| e.to_string())?,
+                        ))
+                    }
+                })
+            })
+            .collect()
+    };
+    Ok(match m {
+        MakeDto::Mirror {
+            point,
+            normal,
+            face,
+        } => M::Mirror(mirror_from(point, normal, face)),
+        MakeDto::Offset { d } => M::Offset { d },
+        MakeDto::Net { kind, curves: c } => M::Net {
+            kind: Net::ALL
+                .into_iter()
+                .find(|n| n.name() == kind)
+                .ok_or_else(|| format!("unknown surface '{kind}'"))?,
+            curves: curves(c)?,
+        },
+        MakeDto::Fill { curves: c, bulge } => M::Fill {
+            curves: curves(c)?,
+            bulge,
+        },
+        MakeDto::Blend { edges, ends } => M::Blend {
+            edges: edges.map(|(k, e)| (k, edge_from(e))),
+            ends: ends.map(|(c, t)| (continuity_from(c), t)),
+        },
+        MakeDto::Knit { tol, piece } => M::Knit { tol, piece },
+        MakeDto::Mold {
+            pull,
+            at,
+            margin,
+            core,
+        } => M::Mold {
+            pull,
+            at,
+            margin,
+            core,
+        },
+        MakeDto::Flat => M::Flat,
+    })
+}
+
 /// A direct edit of faces (see `crate::model::FaceEdit`).
 #[derive(Serialize, Deserialize)]
 enum FaceEditDto {
@@ -82,6 +344,30 @@ enum FaceEditDto {
         groove: bool,
         gap: f64,
         outside: bool,
+    },
+    Thicken {
+        d: f64,
+    },
+    Extend {
+        edge: EdgeDto,
+        d: f64,
+    },
+    Trim {
+        tool: SourceDto,
+        inside: bool,
+    },
+    Match {
+        edge: EdgeDto,
+        to: SourceDto,
+        onto: EdgeDto,
+        continuity: usize,
+        keep_far: bool,
+    },
+    Mirror {
+        point: [f64; 3],
+        normal: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<FaceDto>,
     },
 }
 
@@ -133,6 +419,9 @@ enum GeomDto {
         /// Present for roofs: the slope in degrees.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         roof: Option<f64>,
+        /// Present for ribs: the thickness.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rib: Option<f64>,
         /// True for swept sketches.
         #[serde(default)]
         sweep: bool,
@@ -155,6 +444,11 @@ enum GeomDto {
         /// A hole made to a standard, the sketch made from it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hole: Option<crate::hole::HoleSpec>,
+    },
+    /// Made from other bodies.
+    Linked {
+        from: Vec<SourceDto>,
+        make: MakeDto,
     },
     /// STEP text of a single solid.
     Brep {
@@ -695,9 +989,9 @@ fn xf_from(x: &XformDto) -> Xform {
     }
 }
 
-fn op_to(o: &Operand) -> OperandDto {
+fn op_to(o: &Operand, live: &Live) -> OperandDto {
     OperandDto {
-        geom: geom_to(&o.geom),
+        geom: geom_dto(&o.geom, live),
         xf: xf_to(&o.xf),
     }
 }
@@ -709,7 +1003,12 @@ fn op_from(o: OperandDto) -> Result<Arc<Operand>, String> {
     }))
 }
 
+#[cfg(test)]
 fn geom_to(g: &Geometry) -> GeomDto {
+    geom_dto(g, &Live::new())
+}
+
+fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
     match g {
         Geometry::FaceEdit { base, edit } => {
             use crate::model::FaceEdit as E;
@@ -720,7 +1019,7 @@ fn geom_to(g: &Geometry) -> GeomDto {
             };
             let all = |rs: &[crate::model::FaceRef]| rs.iter().map(f).collect();
             GeomDto::FaceEdit {
-                base: Box::new(op_to(base)),
+                base: Box::new(op_to(base, live)),
                 edit: match edit {
                     E::Offset { face, d } => FaceEditDto::Offset {
                         face: f(face),
@@ -763,9 +1062,44 @@ fn geom_to(g: &Geometry) -> GeomDto {
                         gap: lip.gap,
                         outside: lip.outside,
                     },
+                    E::Thicken { d } => FaceEditDto::Thicken { d: *d },
+                    E::Extend { edge, d } => FaceEditDto::Extend {
+                        edge: edge_to(edge),
+                        d: *d,
+                    },
+                    E::Trim { tool, inside } => FaceEditDto::Trim {
+                        tool: source_to(tool, live),
+                        inside: *inside,
+                    },
+                    E::Match {
+                        edge,
+                        to,
+                        onto,
+                        continuity,
+                        keep_far,
+                    } => FaceEditDto::Match {
+                        edge: edge_to(edge),
+                        to: source_to(to, live),
+                        onto: edge_to(onto),
+                        continuity: continuity.order(),
+                        keep_far: *keep_far,
+                    },
+                    E::Mirror(p) => FaceEditDto::Mirror {
+                        point: p.point,
+                        normal: p.normal,
+                        face: p.face.map(|f| FaceDto {
+                            index: f.index,
+                            at: f.at,
+                            name: f.name,
+                        }),
+                    },
                 },
             }
         }
+        Geometry::Linked { from, make } => GeomDto::Linked {
+            from: from.iter().map(|s| source_to(s, live)).collect(),
+            make: make_to(make),
+        },
         Geometry::Fastener(f) => GeomDto::Fastener {
             fastener: f.clone(),
         },
@@ -791,7 +1125,7 @@ fn geom_to(g: &Geometry) -> GeomDto {
             relief: s.relief,
         },
         Geometry::Pattern { base, seed, kind } => GeomDto::Pattern {
-            base: Box::new(op_to(base)),
+            base: Box::new(op_to(base, live)),
             seed: *seed,
             kind: *kind,
         },
@@ -800,7 +1134,7 @@ fn geom_to(g: &Geometry) -> GeomDto {
             thickness,
             open,
         } => GeomDto::Shell {
-            base: Box::new(op_to(base)),
+            base: Box::new(op_to(base, live)),
             thickness: *thickness,
             open: open.iter().map(|r| (r.normal, r.offset)).collect(),
             open_names: if open.iter().any(|r| r.name.is_some()) {
@@ -810,7 +1144,7 @@ fn geom_to(g: &Geometry) -> GeomDto {
             },
         },
         Geometry::FilletCorner { base, vertex, size } => GeomDto::FilletCorner {
-            base: Box::new(op_to(base)),
+            base: Box::new(op_to(base, live)),
             vertex: *vertex,
             size: *size,
         },
@@ -822,7 +1156,7 @@ fn geom_to(g: &Geometry) -> GeomDto {
             chamfer,
             chain,
         } => GeomDto::Fillet {
-            base: Box::new(op_to(base)),
+            base: Box::new(op_to(base, live)),
             edge: edge.index,
             edge_sig: edge.sig,
             edge_faces: edge.faces,
@@ -832,8 +1166,8 @@ fn geom_to(g: &Geometry) -> GeomDto {
             chain: *chain,
         },
         Geometry::Boolean { a, b, op } => GeomDto::Boolean {
-            a: Box::new(op_to(a)),
-            b: Box::new(op_to(b)),
+            a: Box::new(op_to(a, live)),
+            b: Box::new(op_to(b, live)),
             op: match op {
                 BoolOp::Union => "union",
                 BoolOp::Subtract => "subtract",
@@ -861,9 +1195,8 @@ fn geom_to(g: &Geometry) -> GeomDto {
                 | SketchOp::Loft { depth, .. }
                 | SketchOp::Draft { depth, .. }
                 | SketchOp::Shell { depth, .. } => *depth,
-                // a rib is made into its body, never kept as a sketch
-                SketchOp::Rib { thickness } => *thickness,
-                SketchOp::Revolve { .. }
+                SketchOp::Rib { .. }
+                | SketchOp::Revolve { .. }
                 | SketchOp::Pipe { .. }
                 | SketchOp::Weldment { .. }
                 | SketchOp::Helix { .. }
@@ -905,6 +1238,10 @@ fn geom_to(g: &Geometry) -> GeomDto {
             },
             roof: match op {
                 SketchOp::Roof { angle } => Some(*angle),
+                _ => None,
+            },
+            rib: match op {
+                SketchOp::Rib { thickness } => Some(*thickness),
                 _ => None,
             },
             shell: match op {
@@ -1039,9 +1376,43 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                             outside,
                         },
                     },
+                    FaceEditDto::Thicken { d } => E::Thicken { d },
+                    FaceEditDto::Extend { edge, d } => E::Extend {
+                        edge: edge_from(edge),
+                        d,
+                    },
+                    FaceEditDto::Trim { tool, inside } => E::Trim {
+                        tool: source_from(tool)?,
+                        inside,
+                    },
+                    FaceEditDto::Match {
+                        edge,
+                        to,
+                        onto,
+                        continuity,
+                        keep_far,
+                    } => E::Match {
+                        edge: edge_from(edge),
+                        to: source_from(to)?,
+                        onto: edge_from(onto),
+                        continuity: continuity_from(continuity),
+                        keep_far,
+                    },
+                    FaceEditDto::Mirror {
+                        point,
+                        normal,
+                        face,
+                    } => E::Mirror(mirror_from(point, normal, face)),
                 },
             }
         }
+        GeomDto::Linked { from, make } => Geometry::Linked {
+            from: from
+                .into_iter()
+                .map(source_from)
+                .collect::<Result<_, _>>()?,
+            make: make_from(make)?,
+        },
         GeomDto::Fastener { fastener } => Geometry::Fastener(fastener),
         GeomDto::Thread { thread } => Geometry::Thread(thread),
         GeomDto::SheetMetal {
@@ -1109,6 +1480,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             weldment,
             draft,
             roof,
+            rib,
             sweep,
             sweep_twist,
             sweep_rise,
@@ -1148,6 +1520,9 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         let (pitch, turns) = helix.unwrap_or_default();
                         SketchOp::Helix { pitch, turns }
                     }
+                    _ if rib.is_some() => SketchOp::Rib {
+                        thickness: rib.unwrap_or(1.0),
+                    },
                     _ if roof.is_some() => SketchOp::Roof {
                         angle: roof.unwrap_or(45.0),
                     },
@@ -1250,6 +1625,7 @@ pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
         },
         symbols: d.symbols.iter().map(symbol_dto).collect(),
     });
+    let live: Live = bodies.iter().map(|b| b.id).collect();
     let dto = FileDto {
         format: "nurbix".into(),
         version: VERSION,
@@ -1259,7 +1635,7 @@ pub fn save_project(bodies: &[Body], settings: &Settings) -> String {
                 id: b.id,
                 name: b.name.clone(),
                 // the whole history, with how much of it is rolled back
-                geom: geom_to(&crate::model::whole_geometry(b)),
+                geom: geom_dto(&crate::model::whole_geometry(b), &live),
                 xf: XformDto {
                     r: b.xf.r,
                     t: [b.xf.t.x, b.xf.t.y, b.xf.t.z],
@@ -1454,11 +1830,10 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings),
         active: dto.active.filter(|k| *k < dto.configurations.len()),
         configurations: dto.configurations,
     };
-    let bodies: Result<Vec<Body>, String> = dto
+    let bodies: Result<Vec<(Body, usize)>, String> = dto
         .bodies
         .into_iter()
-        .enumerate()
-        .map(|(i, b)| {
+        .map(|b| {
             Ok(Body {
                 id: b.id,
                 name: b.name,
@@ -1500,25 +1875,32 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Vec<Body>, Settings),
                     })
                     .collect(),
                 visible: b.visible,
-                rev: rev_start + i as u64,
+                // (a passing one: see below)
+                rev: u64::MAX,
                 tail: Default::default(),
                 used: b.used,
             })
-            .map(|mut body| {
-                if b.rolled_back > 0 {
-                    let all = crate::model::history(&body.geom).len();
-                    crate::model::roll_to(&mut body, all.saturating_sub(b.rolled_back));
-                }
-                // the features the configuration in force leaves out
-                let skip = settings.suppressed_of(body.id);
-                if !skip.is_empty() {
-                    crate::model::suppress(&mut body, &skip);
-                }
-                body
-            })
+            .map(|body| (body, b.rolled_back))
         })
         .collect();
-    Ok((bodies?, settings))
+    let (mut bodies, rolled): (Vec<Body>, Vec<usize>) = bodies?.into_iter().unzip();
+    // what is made from other bodies gets them: first whole, so that steps rolled back hold
+    // them too, then as they stand
+    crate::derived::relink(&mut bodies, |b| b.rev);
+    for (i, (body, back)) in bodies.iter_mut().zip(rolled).enumerate() {
+        if back > 0 {
+            let all = crate::model::history(&body.geom).len();
+            crate::model::roll_to(body, all.saturating_sub(back));
+        }
+        // the features the configuration in force leaves out
+        let skip = settings.suppressed_of(body.id);
+        if !skip.is_empty() {
+            crate::model::suppress(body, &skip);
+        }
+        body.rev = rev_start + i as u64;
+    }
+    crate::derived::relink(&mut bodies, |b| b.rev);
+    Ok((bodies, settings))
 }
 
 #[cfg(test)]

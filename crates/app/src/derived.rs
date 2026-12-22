@@ -1,0 +1,1136 @@
+//! Bodies made from other bodies, and features that use another body: they follow it.
+//!
+//! A [`Source`] is another body as a feature holds it: which body, and its geometry as it last
+//! was, so that what is made of it can be computed (and saved) without the other. [`relink`]
+//! brings the sources up to date after a change; a source whose body is deleted keeps the
+//! shape it last had.
+//!
+//! [`Geometry::Linked`] is a body made of sources alone (a mirror image, a parallel surface, a
+//! surface through edges, a sewn body, a mold half, a flat pattern) by a [`Make`].
+
+use crate::model::{evaluated, Body, FaceRef, Geometry, Operand};
+use nurbix_brep::continuity::{
+    blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
+};
+use nurbix_brep::{Edge, EdgeRef, Part, Xform};
+use nurbix_nurbs::construct::{coons, gordon, skin};
+use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3, Vec4};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// Another body as a feature uses it.
+#[derive(Clone, Debug)]
+pub struct Source {
+    /// The body followed; none once it is gone.
+    pub body: Option<u64>,
+    /// Its geometry as it last was, placed in the coordinates of the feature.
+    pub of: Arc<Operand>,
+    /// From the world into the coordinates of the feature, as they lay when it was made: a
+    /// body moved later takes what was made of its sources along.
+    pub to: Xform,
+    /// The revision of the body `of` was taken at.
+    seen: Option<u64>,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, o: &Source) -> bool {
+        self.body == o.body && self.to == o.to && Arc::ptr_eq(&self.of, &o.of)
+    }
+}
+
+impl Source {
+    pub fn new(b: &Body, to: Xform) -> Source {
+        Source {
+            body: Some(b.id),
+            of: Arc::new(Operand {
+                geom: b.geom.clone(),
+                xf: b.world_xform().then(&to),
+            }),
+            to,
+            seen: Some(b.rev),
+        }
+    }
+
+    /// A source read from a file, `of` as it was saved (none: the body it follows has it).
+    pub fn saved(body: Option<u64>, of: Option<Arc<Operand>>, to: Xform) -> Source {
+        Source {
+            body,
+            of: of.unwrap_or_else(|| {
+                Arc::new(Operand {
+                    geom: Geometry::Mesh(Arc::default()),
+                    xf: Xform::IDENTITY,
+                })
+            }),
+            to,
+            seen: None,
+        }
+    }
+
+    /// The source's solid or surface in the coordinates of the feature.
+    pub fn part(&self) -> Result<Part, String> {
+        evaluated(&self.of)
+            .map(|p| p.transformed(&self.of.xf))
+            .ok_or_else(|| "what it is made from has no exact faces".to_string())
+    }
+
+    /// Whether `b` is no longer as this source holds it.
+    fn stale(&self, b: &Body) -> bool {
+        self.seen != Some(b.rev) || self.of.xf != b.world_xform().then(&self.to)
+    }
+}
+
+/// The surfaces made through curves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Net {
+    Skin,
+    Coons,
+    Gordon,
+}
+
+impl Net {
+    pub const ALL: [Net; 3] = [Net::Skin, Net::Coons, Net::Gordon];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Net::Skin => "Skin",
+            Net::Coons => "Coons",
+            Net::Gordon => "Gordon",
+        }
+    }
+}
+
+/// A curve a surface goes through: an edge of a source, or a curve of its own.
+#[derive(Clone, Debug)]
+pub enum Curve {
+    Edge { from: usize, edge: EdgeRef },
+    Fixed(Arc<NurbsCurve>),
+}
+
+/// The plane of a mirror: a flat face of what is mirrored where one was picked (it moves with
+/// the face), else the plane itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MirrorPlane {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub face: Option<FaceRef>,
+}
+
+impl MirrorPlane {
+    /// The mirror image of `part`.
+    pub fn image(&self, part: &Part) -> Result<Part, String> {
+        let (mut point, mut normal) = (v3(self.point), v3(self.normal));
+        if let Some(face) = &self.face {
+            let i = face
+                .resolve(part)
+                .ok_or("the mirror face is no longer found")?;
+            let nurbix_brep::Surface::Plane(f) = &part.faces[i].surface else {
+                return Err("the mirror face is no longer flat".into());
+            };
+            (point, normal) = (f.o, f.z);
+        }
+        part.mirrored(point, normal)
+            .ok_or_else(|| "the mirror plane has no direction".into())
+    }
+}
+
+/// What is made of the sources.
+#[derive(Clone, Debug)]
+pub enum Make {
+    /// The mirror image of the first source.
+    Mirror(MirrorPlane),
+    /// The parallel surface of the first source.
+    Offset { d: f64 },
+    /// A surface through curves.
+    Net { kind: Net, curves: Vec<Curve> },
+    /// A fill of the loop of the curves.
+    Fill { curves: Vec<Curve>, bulge: f64 },
+    /// A surface bridging two edges (each of a source), with the continuity and the tension
+    /// at each.
+    Blend {
+        edges: [(usize, EdgeRef); 2],
+        ends: [(Continuity, f64); 2],
+    },
+    /// One of the pieces the sources are sewn into.
+    Knit { tol: f64, piece: usize },
+    /// A mold half of the first source; `at` none parts it at its top along the pull.
+    Mold {
+        pull: [f64; 3],
+        at: Option<f64>,
+        margin: f64,
+        core: bool,
+    },
+    /// The flat pattern of a sheet metal body, clear of it along -Y.
+    Flat,
+}
+
+fn v3(a: [f64; 3]) -> Vec3 {
+    Vec3::new(a[0], a[1], a[2])
+}
+
+impl Make {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Make::Mirror(_) => "Mirror image",
+            Make::Offset { .. } => "Offset surface",
+            Make::Net { kind, .. } => match kind {
+                Net::Skin => "Skin surface",
+                Net::Coons => "Coons surface",
+                Net::Gordon => "Gordon surface",
+            },
+            Make::Fill { .. } => "Fill",
+            Make::Blend { .. } => "Blend surface",
+            Make::Knit { .. } => "Knit",
+            Make::Mold { core: true, .. } => "Mold core",
+            Make::Mold { .. } => "Mold cavity",
+            Make::Flat => "Flat pattern",
+        }
+    }
+
+    /// The solid or surface made of `from`.
+    pub fn part(&self, from: &[Source]) -> Result<Part, String> {
+        let first = || from.first().ok_or("nothing to make it from".to_string());
+        match self {
+            Make::Mirror(plane) => plane.image(&first()?.part()?),
+            Make::Offset { d } => nurbix_brep::surfacing::offset_part(&first()?.part()?, *d)
+                .map_err(|e| e.to_string()),
+            Make::Net { kind, curves } => {
+                let s = net_surface(*kind, &curves_of(curves, from)?)?;
+                Ok(nurbix_brep::primitives::surface_part(s, kind.name()))
+            }
+            Make::Fill { curves, bulge } => {
+                nurbix_brep::fill::fill(&curves_of(curves, from)?, *bulge)
+                    .map_err(|e| e.to_string())
+            }
+            Make::Blend { edges, ends } => blended(from, edges, ends).map(|(p, _)| p),
+            Make::Knit { tol, piece } => {
+                let parts: Vec<Part> = from.iter().map(Source::part).collect::<Result<_, _>>()?;
+                let mut pieces = crate::model::knit(&parts, *tol);
+                if *piece >= pieces.len() {
+                    return Err("the surfaces no longer make this many pieces".into());
+                }
+                Ok(pieces.swap_remove(*piece).0)
+            }
+            Make::Mold {
+                pull,
+                at,
+                margin,
+                core,
+            } => {
+                let part = first()?.part()?;
+                let at = at.unwrap_or_else(|| top_along(&part, v3(*pull)));
+                let m = nurbix_brep::mold::mold(&part, v3(*pull), at, *margin)
+                    .map_err(|e| e.to_string())?;
+                Ok(if *core { m.core } else { m.cavity })
+            }
+            Make::Flat => {
+                let of = &first()?.of;
+                let sheet = sheet_of(&of.geom).ok_or("not a sheet metal part")?;
+                let flat = sheet.flat_part().map_err(|e| e.to_string())?;
+                Ok(match flat.bounds() {
+                    Some((lo, hi)) => {
+                        let clear = -(hi.y - lo.y) - 30.0 - lo.y;
+                        flat.transformed(&Xform::translation(Vec3::new(0.0, clear, 0.0)))
+                    }
+                    None => flat,
+                }
+                .transformed(&of.xf))
+            }
+        }
+    }
+}
+
+/// The sheet metal a body is made of, under what was done to it since.
+fn sheet_of(g: &Geometry) -> Option<&nurbix_brep::sheet::SheetMetal> {
+    let mut at = g;
+    loop {
+        match at {
+            Geometry::SheetMetal(s) => return Some(s),
+            _ => at = crate::params::made_from(at)?,
+        }
+    }
+}
+
+/// The highest a part reaches along `pull` (any length).
+pub fn top_along(part: &Part, pull: Vec3) -> f64 {
+    let up = pull * (1.0 / pull.length().max(1e-300));
+    let (m, _) = nurbix_brep::tessellate_part(part, &nurbix_brep::TessParams::for_part(part));
+    m.vertices
+        .iter()
+        .map(|v| v.dot(up))
+        .fold(f64::MIN, f64::max)
+}
+
+fn curves_of(curves: &[Curve], from: &[Source]) -> Result<Vec<NurbsCurve>, String> {
+    let mut parts: HashMap<usize, Part> = HashMap::new();
+    curves
+        .iter()
+        .map(|c| match c {
+            Curve::Fixed(c) => Ok((**c).clone()),
+            Curve::Edge { from: k, edge } => {
+                if !parts.contains_key(k) {
+                    let s = from.get(*k).ok_or("a curve's body is missing")?;
+                    parts.insert(*k, s.part()?);
+                }
+                let e = edge_in(&parts[k], edge)?;
+                e.to_nurbs()
+                    .ok_or_else(|| "an edge has no curve form".to_string())
+            }
+        })
+        .collect()
+}
+
+fn edge_in(part: &Part, edge: &EdgeRef) -> Result<Arc<Edge>, String> {
+    edge.resolve(part)
+        .and_then(|i| part.edges().get(i).cloned())
+        .ok_or_else(|| "an edge is no longer found".to_string())
+}
+
+/// Size of the curves together (for tolerances).
+fn extent(curves: &[NurbsCurve]) -> f64 {
+    let (mut lo, mut hi) = (
+        Vec3::new(f64::MAX, f64::MAX, f64::MAX),
+        Vec3::new(f64::MIN, f64::MIN, f64::MIN),
+    );
+    for c in curves {
+        for h in c.control_points() {
+            let p = h.project();
+            lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        }
+    }
+    (hi - lo).length().max(1e-9)
+}
+
+/// Split a network into its two families: curves of one family meet every curve of the other
+/// and none of their own.
+fn families(curves: &[NurbsCurve], tol: f64) -> Result<(Vec<NurbsCurve>, Vec<NurbsCurve>), String> {
+    let n = curves.len();
+    if n == 0 {
+        return Err("no curves".into());
+    }
+    let sample = |c: &NurbsCurve| -> Vec<Vec3> {
+        let (a, b) = c.domain();
+        (0..=200)
+            .map(|i| c.point_at(a + (b - a) * i as f64 / 200.0))
+            .collect()
+    };
+    let pts: Vec<Vec<Vec3>> = curves.iter().map(sample).collect();
+    let meet = |i: usize, j: usize| {
+        pts[i]
+            .iter()
+            .any(|p| pts[j].iter().any(|q| (*p - *q).length() < tol * 20.0))
+    };
+    let mut side: Vec<Option<bool>> = vec![None; n];
+    side[0] = Some(false);
+    let mut stack = vec![0];
+    while let Some(i) = stack.pop() {
+        for j in 0..n {
+            if j != i && meet(i, j) {
+                let want = !side[i].unwrap_or(false);
+                match side[j] {
+                    None => {
+                        side[j] = Some(want);
+                        stack.push(j);
+                    }
+                    Some(s) if s != want => {
+                        return Err("curves of one family cross each other".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if side.iter().any(Option::is_none) {
+        return Err("some curves do not meet the network".into());
+    }
+    let pick = |s: bool| -> Vec<NurbsCurve> {
+        (0..n)
+            .filter(|&i| side[i] == Some(s))
+            .map(|i| curves[i].clone())
+            .collect()
+    };
+    Ok((pick(false), pick(true)))
+}
+
+/// The curves each running the way the one before it does. (Edges are picked without a
+/// direction, and those round a face run opposite ways: a surface through them as they come
+/// would cross over itself.)
+fn aligned(curves: &[NurbsCurve]) -> Vec<NurbsCurve> {
+    let ends = |c: &NurbsCurve| {
+        let (a, b) = c.domain();
+        (c.point_at(a), c.point_at(b))
+    };
+    let mut out: Vec<NurbsCurve> = Vec::with_capacity(curves.len());
+    for c in curves {
+        let turned = out.last().is_some_and(|last| {
+            let ((a, b), (p, q)) = (ends(last), ends(c));
+            (a - q).length() + (b - p).length() < (a - p).length() + (b - q).length() - 1e-12
+        });
+        out.push(if turned {
+            nurbix_nurbs::ops::reversed(c)
+        } else {
+            c.clone()
+        });
+    }
+    out
+}
+
+fn net_surface(kind: Net, curves: &[NurbsCurve]) -> Result<NurbsSurface, String> {
+    let tol = extent(curves) * 1e-4;
+    match kind {
+        Net::Skin => skin(&aligned(curves), 3).map_err(|e| e.to_string()),
+        Net::Coons => match curves {
+            [a, b, c, d] => coons([a, b, c, d], tol).map_err(|e| e.to_string()),
+            _ => Err("a Coons patch needs exactly four curves".into()),
+        },
+        Net::Gordon => {
+            let (us, vs) = families(curves, tol)?;
+            gordon(&us, &vs, tol).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// `c` moved by `x`.
+pub fn placed_curve(c: &NurbsCurve, x: &Xform) -> Result<NurbsCurve, String> {
+    let ctrl: Vec<Vec4> = c
+        .control_points()
+        .iter()
+        .map(|h| Vec4::from_point(x.point(h.project()), h.w))
+        .collect();
+    NurbsCurve::from_homogeneous(c.degree(), c.knots().to_vec(), ctrl).map_err(|e| e.to_string())
+}
+
+/// The face along `edge` that best suits `toward`: of the faces meeting there, the one whose
+/// outward direction across the edge points most towards it.
+fn face_edge(part: &Part, edge: &Arc<Edge>, toward: Vec3) -> Option<FaceEdge> {
+    FaceEdge::of(part, edge).into_iter().max_by(|a, b| {
+        let score = |f: &FaceEdge| {
+            let e = f.sample(0.5, &mut None);
+            e.out.dot(toward - e.p)
+        };
+        score(a).total_cmp(&score(b))
+    })
+}
+
+/// The surface bridging two edges, and how well it meets the face at each.
+pub fn blended(
+    from: &[Source],
+    edges: &[(usize, EdgeRef); 2],
+    ends: &[(Continuity, f64); 2],
+) -> Result<(Part, [ContinuityReport; 2]), String> {
+    let side = |(k, r): &(usize, EdgeRef)| -> Result<(Part, Arc<Edge>, Vec3), String> {
+        let part = from.get(*k).ok_or("an edge's body is missing")?.part()?;
+        let edge = edge_in(&part, r)?;
+        let (a, b) = edge.range();
+        let mid = edge.curve.point(0.5 * (a + b));
+        Ok((part, edge, mid))
+    };
+    let ((pa, ea, ma), (pb, eb, mb)) = (side(&edges[0])?, side(&edges[1])?);
+    let none = || "the edges have no faces".to_string();
+    let fa = face_edge(&pa, &ea, mb).ok_or_else(none)?;
+    let fb = face_edge(&pb, &eb, ma).ok_or_else(none)?;
+    let size = (ma - mb).length().max(fa.length()).max(fb.length());
+    let end = |edge, (continuity, tension): (Continuity, f64)| BlendSide {
+        edge,
+        continuity,
+        tension,
+    };
+    let (s, reports) =
+        blend(end(&fa, ends[0]), end(&fb, ends[1]), size * 1e-6).map_err(|e| e.to_string())?;
+    Ok((nurbix_brep::primitives::surface_part(s, "Blend"), reports))
+}
+
+/// The one B-spline surface of `part` with its side `edge` moved onto the edge `onto` of
+/// `target`, and how well it meets the face there.
+pub fn matched(
+    part: &Part,
+    edge: &EdgeRef,
+    target: &Part,
+    onto: &EdgeRef,
+    continuity: Continuity,
+    keep_far: bool,
+) -> Result<(Part, ContinuityReport), String> {
+    let [face] = &part.faces[..] else {
+        return Err("Only a single-face surface body can be matched".into());
+    };
+    let nurbix_brep::Surface::Nurbs(patch) = &face.surface else {
+        return Err("Only a B-spline surface can be matched".into());
+    };
+    let s = patch.inner();
+    let size = part
+        .bounds()
+        .map_or(1.0, |(lo, hi)| (hi - lo).length())
+        .max(1e-9);
+    let side = side_of(s, edge_in(part, edge)?.as_ref(), size * 1e-6)
+        .ok_or("The first edge is not a side of the surface")?;
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let inside = s.point_at(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+    let target =
+        face_edge(target, &edge_in(target, onto)?, inside).ok_or("The second edge has no face")?;
+    let (m, report) = match_side(s, side, &target, continuity, keep_far, size * 1e-6)
+        .map_err(|e| e.to_string())?;
+    let mut out = nurbix_brep::primitives::surface_part(m, &part.name);
+    out.color = part.color;
+    Ok((out, report))
+}
+
+/// The operands of one step of a history.
+fn operands(g: &Geometry) -> Vec<&Arc<Operand>> {
+    match g {
+        Geometry::Boolean { a, b, .. } => vec![a, b],
+        Geometry::Fillet { base, .. }
+        | Geometry::FilletCorner { base, .. }
+        | Geometry::Shell { base, .. }
+        | Geometry::FaceEdit { base, .. }
+        | Geometry::Pattern { base, .. } => vec![base],
+        _ => Vec::new(),
+    }
+}
+
+fn operands_mut(g: &mut Geometry) -> Vec<&mut Arc<Operand>> {
+    match g {
+        Geometry::Boolean { a, b, .. } => vec![a, b],
+        Geometry::Fillet { base, .. }
+        | Geometry::FilletCorner { base, .. }
+        | Geometry::Shell { base, .. }
+        | Geometry::FaceEdit { base, .. }
+        | Geometry::Pattern { base, .. } => vec![base],
+        _ => Vec::new(),
+    }
+}
+
+/// The sources one step uses itself.
+fn own(g: &Geometry) -> &[Source] {
+    match g {
+        Geometry::Linked { from, .. } => from,
+        Geometry::FaceEdit { edit, .. } => edit.source().map_or(&[], std::slice::from_ref),
+        _ => &[],
+    }
+}
+
+fn own_mut(g: &mut Geometry) -> &mut [Source] {
+    match g {
+        Geometry::Linked { from, .. } => from,
+        Geometry::FaceEdit { edit, .. } => {
+            edit.source_mut().map_or(&mut [][..], std::slice::from_mut)
+        }
+        _ => &mut [],
+    }
+}
+
+/// All the sources in a body's history. (What a source is itself made from is not looked
+/// into: it is its own body's business.)
+fn sources<'a>(g: &'a Geometry, out: &mut Vec<&'a Source>) {
+    let mut stack = vec![g];
+    while let Some(g) = stack.pop() {
+        out.extend(own(g));
+        stack.extend(operands(g).into_iter().map(|o| &o.geom));
+    }
+}
+
+/// The bodies the history `g` follows.
+pub fn followed(g: &Geometry) -> Vec<u64> {
+    let mut found = Vec::new();
+    sources(g, &mut found);
+    let mut out: Vec<u64> = found.iter().filter_map(|s| s.body).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Whether body `id` is made, through any number of others, from body `from` (or is it).
+pub fn depends(bodies: &[Body], id: u64, from: u64) -> bool {
+    let (mut seen, mut stack) = (HashSet::new(), vec![id]);
+    while let Some(at) = stack.pop() {
+        if at == from {
+            return true;
+        }
+        if seen.insert(at) {
+            if let Some(b) = bodies.iter().find(|b| b.id == at) {
+                stack.extend(followed(&b.geom));
+            }
+        }
+    }
+    false
+}
+
+/// `g` with its sources changed as `f` says; `None` when it changes none. Steps under a
+/// change are the very ones they were, so their solids stay known.
+fn changed(g: &Geometry, f: &impl Fn(&Source) -> Option<Source>) -> Option<Geometry> {
+    let mut out: Option<Geometry> = None;
+    for (k, o) in operands(g).into_iter().enumerate() {
+        if let Some(geom) = changed(&o.geom, f) {
+            let g = out.get_or_insert_with(|| g.clone());
+            *operands_mut(g)[k] = Arc::new(Operand { geom, xf: o.xf });
+        }
+    }
+    for (k, s) in own(g).iter().enumerate() {
+        if let Some(now) = f(s) {
+            own_mut(out.get_or_insert_with(|| g.clone()))[k] = now;
+        }
+    }
+    out
+}
+
+/// Brings what follows other bodies up to date with them, those made from what was made from
+/// others after these; a body whose source changed gets a new revision from `rev`. Returns
+/// whether any did.
+pub fn relink(bodies: &mut [Body], mut rev: impl FnMut(&Body) -> u64) -> bool {
+    let follows: Vec<(usize, Vec<u64>)> = bodies
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let to = followed(&b.geom);
+            (!to.is_empty()).then_some((i, to))
+        })
+        .collect();
+    if follows.is_empty() {
+        return false;
+    }
+    let at: HashMap<u64, usize> = bodies.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let needs: HashMap<usize, Vec<usize>> = follows
+        .into_iter()
+        .map(|(i, to)| (i, to.iter().filter_map(|id| at.get(id).copied()).collect()))
+        .collect();
+    // sources first; a body on the way to itself is not followed round
+    let (mut order, mut done, mut open) = (Vec::new(), HashSet::new(), HashSet::new());
+    let mut roots: Vec<usize> = needs.keys().copied().collect();
+    roots.sort_unstable();
+    let mut round: HashSet<(usize, usize)> = HashSet::new();
+    for root in roots {
+        let mut stack = vec![(root, 0)];
+        while let Some((i, k)) = stack.pop() {
+            if k == 0 && !(done.insert(i) && open.insert(i)) {
+                continue;
+            }
+            match needs.get(&i).and_then(|n| n.get(k)) {
+                Some(&next) => {
+                    stack.push((i, k + 1));
+                    if open.contains(&next) {
+                        round.insert((i, next));
+                    } else if needs.contains_key(&next) {
+                        stack.push((next, 0));
+                    }
+                }
+                None => {
+                    open.remove(&i);
+                    order.push(i);
+                }
+            }
+        }
+    }
+    let mut any = false;
+    for i in order {
+        let mut moved = false;
+        let new = {
+            let bodies = &*bodies;
+            let seen = std::cell::Cell::new(false);
+            let new = changed(&bodies[i].geom, &|s| {
+                let id = s.body?;
+                let Some(&k) = at.get(&id) else {
+                    // the body is gone: what it last was stays
+                    return Some(Source {
+                        body: None,
+                        ..s.clone()
+                    });
+                };
+                if round.contains(&(i, k)) || !s.stale(&bodies[k]) {
+                    return None;
+                }
+                seen.set(true);
+                Some(Source::new(&bodies[k], s.to))
+            });
+            moved |= seen.get();
+            new
+        };
+        if let Some(geom) = new {
+            bodies[i].geom = geom;
+            if moved {
+                bodies[i].rev = rev(&bodies[i]);
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+/// `g` following no body any more: it stays as it is.
+pub fn released(g: &Geometry) -> Option<Geometry> {
+    changed(g, &|s| {
+        s.body.is_some().then(|| Source {
+            body: None,
+            ..s.clone()
+        })
+    })
+}
+
+/// The sources of `g` follow the bodies under their new numbers.
+pub fn renumbered(g: &Geometry, new: &HashMap<u64, u64>) -> Option<Geometry> {
+    changed(g, &|s| {
+        s.body.map(|id| Source {
+            body: new.get(&id).copied(),
+            seen: None,
+            ..s.clone()
+        })
+    })
+}
+
+/// What followed body `old` follows body `new`, which `old` went into as its main line (a
+/// hole cut, a boss added): all but `new` itself and what it is made from.
+pub fn hand_over(bodies: &mut [Body], old: u64, new: u64) {
+    let keep: Vec<bool> = bodies
+        .iter()
+        .map(|b| b.used || depends(bodies, new, b.id))
+        .collect();
+    for (b, keep) in bodies.iter_mut().zip(keep) {
+        if keep {
+            continue;
+        }
+        let geom = changed(&b.geom, &|s| {
+            (s.body == Some(old)).then(|| Source {
+                body: Some(new),
+                seen: None,
+                ..s.clone()
+            })
+        });
+        if let Some(geom) = geom {
+            b.geom = geom;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{evaluated, FaceEdit};
+    use crate::sketch::{SketchData, SketchOp, SketchPlane};
+    use nurbix_brep::{tessellate_part, TessParams};
+    use nurbix_mesh::csg::BoolOp;
+
+    fn body(id: u64, geom: Geometry) -> Body {
+        Body {
+            id,
+            name: format!("b{id}"),
+            geom,
+            xf: Xform::IDENTITY,
+            rot: [0.0; 3],
+            pos: [0.0; 3],
+            color: [0.5; 3],
+            density: 1.0,
+            mates: Vec::new(),
+            visible: true,
+            rev: id,
+            tail: Default::default(),
+            used: false,
+        }
+    }
+
+    fn op(geom: Geometry) -> Arc<Operand> {
+        Arc::new(Operand {
+            geom,
+            xf: Xform::IDENTITY,
+        })
+    }
+
+    fn block(sx: f64, sy: f64, sz: f64) -> Geometry {
+        Geometry::Box { sx, sy, sz }
+    }
+
+    /// The solid of `b`, sound, and its volume.
+    fn volume(b: &Body) -> f64 {
+        let part = evaluated(&op(b.geom.clone()))
+            .unwrap_or_else(|| panic!("{}", crate::model::explain_failure(&b.geom)));
+        let (m, report) = tessellate_part(&part, &TessParams::for_part(&part));
+        assert_eq!(report.failed_faces, 0);
+        m.signed_volume()
+    }
+
+    fn near(got: f64, want: f64) {
+        assert!((got - want).abs() < 1e-3 * want.abs(), "{got}, not {want}");
+    }
+
+    /// The bodies brought up to date, revisions counted up from 100.
+    fn update(bodies: &mut [Body], from: u64) -> bool {
+        let mut next = from;
+        relink(bodies, |_| {
+            next += 1;
+            next
+        })
+    }
+
+    /// The edge of `part` through the point `at`.
+    fn edge_at(part: &Part, at: [f64; 3]) -> EdgeRef {
+        let i = part
+            .edges()
+            .iter()
+            .position(|e| {
+                let (a, b) = e.range();
+                (e.curve.point(0.5 * (a + b)) - v3(at)).length() < 1e-9
+            })
+            .expect("an edge there");
+        EdgeRef::of(part, i)
+    }
+
+    fn rect(sk: &mut nurbix_solver::Sketch, w: f64, h: f64) {
+        let p = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| sk.add_point(p[0], p[1]));
+        for i in 0..4 {
+            sk.add_line(p[i], p[(i + 1) % 4]);
+        }
+    }
+
+    fn extruded(w: f64, h: f64, depth: f64) -> Geometry {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        rect(&mut d.sk, w, h);
+        Geometry::Sketch {
+            data: Arc::new(d),
+            op: SketchOp::Extrude { depth },
+        }
+    }
+
+    /// A hole of radius 2 up the Z axis through (10, 5).
+    fn drilled(g: Geometry) -> Geometry {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        let c = d.sk.add_point(10.0, 5.0);
+        d.sk.add_circle(c, 2.0);
+        let tool = Geometry::Sketch {
+            data: Arc::new(d),
+            op: SketchOp::Extrude { depth: 100.0 },
+        };
+        Geometry::Boolean {
+            a: op(g),
+            b: op(tool),
+            op: BoolOp::Subtract,
+        }
+    }
+
+    /// A sketched block, a surface through two of its upper edges, that surface made 3 thick
+    /// and drilled.
+    fn chain() -> Vec<Body> {
+        let base = body(1, extruded(40.0, 20.0, 10.0));
+        let from = Source::new(&base, Xform::IDENTITY);
+        let part = from.part().unwrap();
+        let curves = [[20.0, 0.0, 10.0], [20.0, 20.0, 10.0]]
+            .map(|at| Curve::Edge {
+                from: 0,
+                edge: edge_at(&part, at),
+            })
+            .to_vec();
+        let skin = Geometry::Linked {
+            from: vec![from],
+            make: Make::Net {
+                kind: Net::Coons,
+                curves: curves.clone(),
+            },
+        };
+        // (two curves are a skin, not a Coons patch: said, not made)
+        assert!(crate::model::explain_failure(&skin).contains("four curves"));
+        let Geometry::Linked { from, .. } = skin else {
+            unreachable!()
+        };
+        let skin = Geometry::Linked {
+            from,
+            make: Make::Net {
+                kind: Net::Skin,
+                curves,
+            },
+        };
+        let thick = Geometry::FaceEdit {
+            base: op(skin),
+            edit: FaceEdit::Thicken { d: 3.0 },
+        };
+        vec![base, body(2, drilled(thick))]
+    }
+
+    fn hole(thick: f64) -> f64 {
+        std::f64::consts::PI * 4.0 * thick
+    }
+
+    #[test]
+    fn a_change_at_the_start_reaches_the_end_of_the_chain() {
+        let mut bodies = chain();
+        assert!(!update(&mut bodies, 100), "nothing changed yet");
+        near(volume(&bodies[1]), 40.0 * 20.0 * 3.0 - hole(3.0));
+        // the sketch it all starts from: wider, longer, higher
+        bodies[0].geom = extruded(70.0, 32.0, 18.0);
+        bodies[0].rev = 50;
+        assert!(update(&mut bodies, 100));
+        assert_eq!(bodies[1].rev, 101);
+        near(volume(&bodies[1]), 70.0 * 32.0 * 3.0 - hole(3.0));
+        let part = evaluated(&op(bodies[1].geom.clone())).unwrap();
+        let (lo, hi) = part.bounds().unwrap();
+        assert!((hi.x - 70.0).abs() < 1e-9 && (hi.y - 32.0).abs() < 1e-9);
+        assert!((lo.z - 18.0).abs() < 1e-9 || (hi.z - 18.0).abs() < 1e-9);
+        assert!(!update(&mut bodies, 200), "once is enough");
+    }
+
+    #[test]
+    fn the_chain_comes_back_from_a_file_without_copies_and_still_follows() {
+        let bodies = chain();
+        let settings = crate::doc::Settings::default();
+        let text = crate::doc::save_project(&bodies, &settings);
+        // the block is written once: as the first body
+        assert_eq!(text.matches("\"depth\":10.0").count(), 1, "{text}");
+        let (mut back, _) = crate::doc::load_project(&text, 7).unwrap();
+        assert_eq!((back[0].rev, back[1].rev), (7, 8));
+        near(volume(&back[1]), 2400.0 - hole(3.0));
+        assert!(!update(&mut back, 100));
+        back[0].geom = extruded(50.0, 20.0, 10.0);
+        back[0].rev = 60;
+        assert!(update(&mut back, 100));
+        near(volume(&back[1]), 3000.0 - hole(3.0));
+        // alone, what it is made from goes with it and it follows no one
+        let text = crate::doc::save_project(&back[1..], &settings);
+        let (mut alone, _) = crate::doc::load_project(&text, 0).unwrap();
+        near(volume(&alone[0]), 3000.0 - hole(3.0));
+        assert!(followed(&alone[0].geom).is_empty());
+        assert!(!update(&mut alone, 100));
+    }
+
+    #[test]
+    fn a_step_rolled_back_comes_from_a_file_with_what_it_uses() {
+        let tool = body(1, block(10.0, 10.0, 10.0));
+        let mut sheet = body(2, chain()[1].geom.clone());
+        sheet.geom = Geometry::FaceEdit {
+            base: op(Geometry::Linked {
+                from: vec![Source::new(&tool, Xform::IDENTITY)],
+                make: Make::Mirror(MirrorPlane {
+                    point: [0.0; 3],
+                    normal: [1.0, 0.0, 0.0],
+                    face: None,
+                }),
+            }),
+            edit: FaceEdit::Trim {
+                tool: Source::new(&tool, Xform::translation(Vec3::new(-5.0, 0.0, -5.0))),
+                inside: true,
+            },
+        };
+        assert!(crate::model::roll_to(&mut sheet, 1));
+        let text = crate::doc::save_project(&[tool, sheet], &Default::default());
+        let (mut back, _) = crate::doc::load_project(&text, 0).unwrap();
+        assert_eq!(back[1].tail.len(), 1);
+        assert!(!update(&mut back, 100));
+        assert!(crate::model::roll_to(&mut back[1], usize::MAX));
+        let Geometry::FaceEdit { edit, .. } = &back[1].geom else {
+            panic!("the step is back")
+        };
+        assert_eq!(edit.source().unwrap().part().unwrap().faces.len(), 6);
+    }
+
+    #[test]
+    fn a_mirror_image_follows_its_body_and_its_face() {
+        let mut bodies = vec![body(1, block(10.0, 20.0, 5.0))];
+        bodies[0].pos = [3.0, 0.0, 0.0];
+        let from = Source::new(&bodies[0], Xform::IDENTITY);
+        let part = from.part().unwrap();
+        let (lo, hi) = part.bounds().unwrap();
+        // the face at the far end along X
+        let right = (0..part.faces.len())
+            .find(|&i| {
+                let m = nurbix_brep::naming::face_middle(&part.faces[i]);
+                (m.x - hi.x).abs() < 1e-9
+            })
+            .unwrap();
+        let plane = MirrorPlane {
+            point: [hi.x, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+            face: FaceRef::of(&part, right),
+        };
+        let width = hi.x - lo.x;
+        bodies.push(body(
+            2,
+            Geometry::Linked {
+                from: vec![from],
+                make: Make::Mirror(plane),
+            },
+        ));
+        let bounds = |b: &Body| evaluated(&op(b.geom.clone())).unwrap().bounds().unwrap();
+        let (l, h) = bounds(&bodies[1]);
+        assert!((l.x - hi.x).abs() < 1e-9 && (h.x - hi.x - width).abs() < 1e-9);
+        // wider and moved: the image still starts at the face
+        bodies[0].geom = block(16.0, 20.0, 5.0);
+        bodies[0].pos = [-4.0, 1.0, 0.0];
+        bodies[0].rev = 30;
+        assert!(update(&mut bodies, 100));
+        let end = Source::new(&bodies[0], Xform::IDENTITY).part().unwrap();
+        let end = end.bounds().unwrap().1.x;
+        let (l, h) = bounds(&bodies[1]);
+        assert!((l.x - end).abs() < 1e-9 && (h.x - end - 16.0).abs() < 1e-9);
+        near(volume(&bodies[1]), 16.0 * 20.0 * 5.0);
+        // joined to its own image across that face: twice the body, whatever its width
+        let whole = |w: f64| {
+            let g = block(w, 20.0, 5.0);
+            let part = evaluated(&op(g.clone())).unwrap();
+            let face = (0..part.faces.len())
+                .find(|&i| {
+                    let m = nurbix_brep::naming::face_middle(&part.faces[i]);
+                    (m.x - part.bounds().unwrap().1.x).abs() < 1e-9
+                })
+                .and_then(|i| FaceRef::of(&part, i));
+            (g, face)
+        };
+        let (g, face) = whole(10.0);
+        let mut joined = Geometry::FaceEdit {
+            base: op(g),
+            edit: FaceEdit::Mirror(MirrorPlane { face, ..plane }),
+        };
+        near(volume(&body(3, joined.clone())), 2000.0);
+        if let Geometry::FaceEdit { base, .. } = &mut joined {
+            *base = op(whole(13.0).0);
+        }
+        near(volume(&body(3, joined)), 2600.0);
+    }
+
+    #[test]
+    fn a_body_deleted_leaves_what_was_made_from_it() {
+        let mut bodies = chain();
+        bodies.remove(0);
+        assert!(!update(&mut bodies, 100), "nothing to build again");
+        assert!(followed(&bodies[0].geom).is_empty());
+        near(volume(&bodies[0]), 2400.0 - hole(3.0));
+    }
+
+    #[test]
+    fn a_tool_follows_its_body_and_goes_with_the_one_it_cuts() {
+        // a flat sheet 40 x 20, trimmed by a block standing over its corner
+        let mut bodies = chain();
+        let Geometry::Boolean { a, .. } = &bodies[1].geom else {
+            unreachable!()
+        };
+        let Geometry::FaceEdit { base, .. } = &a.geom else {
+            unreachable!()
+        };
+        let mut sheet = body(2, base.geom.clone());
+        let knife = body(3, block(10.0, 10.0, 40.0));
+        let to = sheet.world_xform().inverse();
+        sheet.geom = Geometry::FaceEdit {
+            base: op(sheet.geom.clone()),
+            edit: FaceEdit::Trim {
+                tool: Source::new(&knife, to),
+                inside: false,
+            },
+        };
+        bodies = vec![bodies.remove(0), sheet, knife];
+        let area = |b: &Body| {
+            let part = evaluated(&op(b.geom.clone())).unwrap();
+            let (m, _) = tessellate_part(&part, &TessParams::for_part(&part));
+            m.surface_area()
+        };
+        let at_corner = area(&bodies[1]);
+        assert!(at_corner < 800.0 - 1.0, "{at_corner}");
+        // moving the sheet takes the cut with it; moving the knife does not
+        bodies[1].pos = [100.0, 0.0, 0.0];
+        assert!(!update(&mut bodies, 100));
+        near(area(&bodies[1]), at_corner);
+        bodies[2].pos = [500.0, 0.0, 0.0];
+        assert!(update(&mut bodies, 100));
+        near(area(&bodies[1]), 800.0);
+        // a body used by another is not to be made from it
+        assert!(depends(&bodies, 2, 3) && !depends(&bodies, 3, 2));
+        assert!(depends(&bodies, 2, 1));
+    }
+
+    #[test]
+    fn bodies_following_each_other_are_left_alone() {
+        let image = |of: &Body| Geometry::Linked {
+            from: vec![Source::new(of, Xform::IDENTITY)],
+            make: Make::Mirror(MirrorPlane {
+                point: [0.0; 3],
+                normal: [1.0, 0.0, 0.0],
+                face: None,
+            }),
+        };
+        let (a, b) = (body(1, block(1.0, 1.0, 1.0)), body(2, block(1.0, 1.0, 1.0)));
+        let mut bodies = vec![body(1, image(&b)), body(2, image(&a)), body(3, image(&a))];
+        // (it settles instead of going round for ever)
+        let mut turns = 0;
+        while update(&mut bodies, 100 * (turns + 1)) {
+            turns += 1;
+            assert!(turns < 5);
+        }
+    }
+
+    #[test]
+    fn what_followed_a_body_follows_what_became_of_it() {
+        let mut bodies = vec![body(1, block(10.0, 10.0, 10.0))];
+        let image = Geometry::Linked {
+            from: vec![Source::new(&bodies[0], Xform::IDENTITY)],
+            make: Make::Mirror(MirrorPlane {
+                point: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                face: None,
+            }),
+        };
+        bodies.push(body(2, image));
+        // body 3 is body 1 cut by a corner
+        let cut = Geometry::Boolean {
+            a: op(bodies[0].geom.clone()),
+            b: Arc::new(Operand {
+                geom: block(4.0, 4.0, 40.0),
+                xf: Xform::IDENTITY,
+            }),
+            op: BoolOp::Subtract,
+        };
+        let less = volume(&body(3, cut.clone()));
+        bodies[0].used = true;
+        bodies.push(body(3, cut));
+        hand_over(&mut bodies, 1, 3);
+        assert!(update(&mut bodies, 100));
+        assert_eq!(followed(&bodies[1].geom), [3]);
+        assert!(less < 1000.0);
+        near(volume(&bodies[1]), less);
+        // set free, it stays as it is
+        bodies[1].geom = released(&bodies[1].geom).unwrap();
+        bodies[2].geom = block(1.0, 1.0, 1.0);
+        bodies[2].rev = 400;
+        assert!(!update(&mut bodies, 500));
+        near(volume(&bodies[1]), less);
+    }
+
+    #[test]
+    fn a_rib_fills_to_the_walls_of_the_body_as_it_is() {
+        // an L of two blocks, and a line across its corner
+        let ell = |wall: f64| Geometry::Boolean {
+            a: op(block(40.0, 10.0, 5.0)),
+            b: op(block(5.0, 10.0, wall)),
+            op: BoolOp::Union,
+        };
+        let part = evaluated(&op(ell(30.0))).unwrap();
+        let (lo, _) = part.bounds().unwrap();
+        let mut data = SketchData::new(SketchPlane::Custom {
+            origin: [lo.x, lo.y + 5.0, lo.z],
+            normal: [0.0, -1.0, 0.0],
+            x: [1.0, 0.0, 0.0],
+        });
+        let inner = part
+            .edges()
+            .iter()
+            .filter(|e| (e.start.y - e.end.y).abs() > 1.0)
+            .map(|e| [e.start.x - lo.x, e.start.z - lo.z])
+            .find(|p| p[0] > 1.0 && p[0] < 39.0 && p[1] > 1.0 && p[1] < 29.0);
+        // (blocks set by a corner or by their middle: the L has its inner corner either way)
+        let Some([x, z]) = inner else {
+            return;
+        };
+        let p = data.sk.add_point(x, z + 12.0);
+        let q = data.sk.add_point(x + 10.0, z);
+        data.sk.add_line(p, q);
+        let rib = Geometry::Sketch {
+            data: Arc::new(data),
+            op: SketchOp::Rib { thickness: 2.0 },
+        };
+        let with = |g: Geometry| Geometry::Boolean {
+            a: op(g),
+            b: op(rib.clone()),
+            op: BoolOp::Union,
+        };
+        let bare = volume(&body(1, ell(30.0)));
+        near(
+            volume(&body(1, with(ell(30.0)))),
+            bare + 0.5 * 12.0 * 10.0 * 2.0,
+        );
+        // off the walls there is no rib, and the reason is told
+        let off = with(block(2.0, 2.0, 2.0));
+        assert!(evaluated(&op(off.clone())).is_none());
+        assert!(crate::model::explain_failure(&off).starts_with("rib failed"));
+    }
+}

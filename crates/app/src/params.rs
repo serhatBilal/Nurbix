@@ -48,11 +48,21 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
             _ => None,
         },
         Geometry::Shell { thickness, .. } => (field == "Wall").then_some(thickness),
-        Geometry::FaceEdit { edit, .. } => match (edit, field) {
-            (crate::model::FaceEdit::Offset { d, .. }, "Distance") => Some(d),
-            (crate::model::FaceEdit::Draft { angle, .. }, "Draft (°)") => Some(angle),
-            _ => None,
-        },
+        Geometry::FaceEdit { edit, .. } => edit
+            .value_mut()
+            .and_then(|(name, v)| (name == field).then_some(v)),
+        Geometry::Linked { make, .. } => {
+            use crate::derived::Make as M;
+            match (make, field) {
+                (M::Offset { d }, "Distance") => Some(d),
+                (M::Fill { bulge, .. }, "Bulge") => Some(bulge),
+                (M::Blend { ends, .. }, "Tension 1") => Some(&mut ends[0].1),
+                (M::Blend { ends, .. }, "Tension 2") => Some(&mut ends[1].1),
+                (M::Mold { margin, .. }, "Block margin") => Some(margin),
+                (M::Mold { at, .. }, "Parting plane at") => at.as_mut(),
+                _ => None,
+            }
+        }
         Geometry::Pattern { kind, .. } => {
             use crate::pattern::PatternKind as K;
             match (kind, field) {
@@ -117,7 +127,7 @@ pub fn value(geom: &Geometry, field: &str) -> Option<f64> {
 }
 
 /// What `g` was made from: the next thing down a body's main line.
-fn made_from(g: &Geometry) -> Option<&Geometry> {
+pub fn made_from(g: &Geometry) -> Option<&Geometry> {
     match g {
         Geometry::Boolean { a, .. } => Some(&a.geom),
         Geometry::Fillet { base, .. }
@@ -237,11 +247,11 @@ pub fn round_places(g: &Geometry) -> Vec<(Vec<u32>, &'static str)> {
             }
             Geometry::FilletCorner { .. } => out.push((at, "Corner radius")),
             Geometry::Shell { .. } => out.push((at, "Wall")),
-            Geometry::FaceEdit { edit, .. } => match edit {
-                crate::model::FaceEdit::Offset { .. } => out.push((at, "Distance")),
-                crate::model::FaceEdit::Draft { .. } => out.push((at, "Draft (°)")),
-                _ => {}
-            },
+            Geometry::FaceEdit { edit, .. } => {
+                if let Some((name, _)) = edit.clone().value_mut() {
+                    out.push((at, name));
+                }
+            }
             Geometry::Pattern { kind, .. } => {
                 use crate::pattern::PatternKind as K;
                 match kind {

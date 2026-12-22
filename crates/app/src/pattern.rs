@@ -363,7 +363,7 @@ pub fn copies(base: &Geometry, seed: u32, kind: &PatternKind) -> Option<Vec<(Geo
         PatternKind::Path { .. } => {
             // along an edge of the body as it is before the pattern, from the seed's middle
             let part = base.part()?;
-            let seed = crate::model::evaluated(tool)?.transformed(&place);
+            let seed = crate::model::tool_part(tool, &place, &part).ok()?;
             let (lo, hi) = seed.bounds()?;
             kind.path_motions(&part, (lo + hi) * 0.5)?
                 .iter()
@@ -383,7 +383,11 @@ pub fn build(base: &Arc<Operand>, seed: u32, kind: &PatternKind) -> Option<Part>
     let mut part = (*crate::model::evaluated(base)?).clone();
     let (_, _, op) = seed_of(&base.geom, seed)?;
     for (geom, place) in copies(&base.geom, seed, kind)? {
-        let copy = geom.part()?.transformed(&place);
+        let tool = Arc::new(Operand {
+            geom,
+            xf: Xform::IDENTITY,
+        });
+        let copy = crate::model::tool_part(&tool, &place, &part).ok()?;
         part = nurbix_brep::boolean(&part, &copy, op).ok()?;
     }
     Some(part.transformed(&base.xf))

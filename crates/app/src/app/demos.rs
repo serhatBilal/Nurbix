@@ -919,6 +919,9 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d)) if d == "linked" || d == "mirror-tool" => {
+                app.demo_linked(d == "mirror-tool")
+            }
             (_, Some("parameters")) => {
                 // a plate w × d × t with a hole through its middle, all from Edit ▸ Parameters;
                 // NURBIX_W sets w
@@ -2006,6 +2009,62 @@ impl NurbixApp {
         self.sketch = Some(session);
         self.finish_sketch();
         self.fit_view();
+    }
+
+    /// A sketched block, a surface through two of its upper edges made 3 thick and drilled,
+    /// and the block's mirror image: then the sketch is made wider, and all of it follows.
+    /// With `mirror`, the Mirror window open on the block's face.
+    fn demo_linked(&mut self, mirror: bool) {
+        use nurbix_nurbs::Vec3;
+        let block = |w: f64| {
+            let mut d = SketchData::new(SketchPlane::Xy);
+            let p =
+                [[0.0, 0.0], [w, 0.0], [w, 24.0], [0.0, 24.0]].map(|p| d.sk.add_point(p[0], p[1]));
+            for i in 0..4 {
+                d.sk.add_line(p[i], p[(i + 1) % 4]);
+            }
+            Geometry::Sketch {
+                data: Arc::new(d),
+                op: SketchOp::Extrude { depth: 10.0 },
+            }
+        };
+        let base = self.add(block(30.0), [0.0; 3]);
+        refresh_cache(&self.bodies, &mut self.cache);
+        for y in [0.0, 24.0] {
+            if let Some(e) = self.edge_nearest(base, Vec3::new(15.0, y, 10.0)) {
+                self.pick_curve(base, e);
+            }
+        }
+        self.surface_cmd(super::palette::Cmd::SurfSkin);
+        let skin = self.bodies.last().map_or(0, |b| b.id);
+        self.commit_face_edit(skin, crate::model::FaceEdit::Thicken { d: 3.0 });
+        let pin = self.add(Geometry::Cylinder { r: 4.0, h: 40.0 }, [12.0, 12.0, -5.0]);
+        self.apply_boolean(skin, pin, BoolOp::Subtract);
+        let plate = self.bodies.last().map_or(0, |b| b.id);
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == plate) {
+            b.pos = [0.0, 0.0, 14.0];
+        }
+        self.selected = Some(base);
+        self.mirror_selected([0.0, 1.0, 0.0]);
+        // the first dimension changed
+        let rev = self.rev();
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == base) {
+            b.geom = block(55.0);
+            b.rev = rev;
+        }
+        let next = &mut self.next_rev;
+        crate::derived::relink(&mut self.bodies, |_| {
+            *next += 1;
+            *next
+        });
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = Some(plate);
+        self.camera.set_view(-50.0, 30.0);
+        self.fit_view();
+        if mirror {
+            self.selected = Some(base);
+            self.open_mirror();
+        }
     }
 
     /// Sweeps along model edges picked together, as Ctrl+click picks them: a round bar laid

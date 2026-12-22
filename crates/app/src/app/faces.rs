@@ -109,6 +109,16 @@ impl NurbixApp {
     /// Make `edit` the next step of body `id`'s history, if it can be made on the body as it
     /// is; says why not otherwise. The tool's window goes once it is made.
     pub(super) fn commit_face_edit(&mut self, id: u64, edit: FaceEdit) {
+        self.commit_face_edit_saying(id, edit, None);
+    }
+
+    /// [`Self::commit_face_edit`], saying `said` once it is made.
+    pub(super) fn commit_face_edit_saying(
+        &mut self,
+        id: u64,
+        edit: FaceEdit,
+        said: Option<String>,
+    ) {
         refresh_cache(&self.bodies, &mut self.cache);
         let Some(part) = self.cache.get(id).and_then(|c| c.part.clone()) else {
             self.status = tr("This body has no B-Rep faces").into();
@@ -144,11 +154,13 @@ impl NurbixApp {
                 };
                 b.rev = rev;
                 app.selected_face = None;
+                app.selected_edge = None;
                 app.face_tool = None;
+                app.surface_tool = None;
                 app.plastic = None;
                 app.push_undo(before);
                 app.upload_pending = true;
-                app.status = tf!("{} made", label);
+                app.status = said.unwrap_or_else(|| tf!("{} made", label));
             })
         });
     }

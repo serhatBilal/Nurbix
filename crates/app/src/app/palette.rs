@@ -55,6 +55,7 @@ pub(super) enum Cmd {
     FeaturePattern,
     StandardPart,
     Knit,
+    Mirror,
     MirrorX,
     MirrorY,
     MirrorZ,
@@ -277,6 +278,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Hole,
         "Modify > Hole…",
         "delik vida diş havşa kılavuz cıvata",
+    ),
+    (
+        Cmd::Mirror,
+        "Modify > Mirror…",
+        "ayna simetri birleştir yüz",
     ),
     (
         Cmd::MirrorX,
@@ -645,6 +651,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::ExportGlb
             | Cmd::ExportPdf3d
             | Cmd::Duplicate
+            | Cmd::Mirror
             | Cmd::MirrorX
             | Cmd::MirrorY
             | Cmd::MirrorZ
@@ -688,6 +695,7 @@ impl NurbixApp {
             | Cmd::Pattern
             | Cmd::FeaturePattern
             | Cmd::Shell
+            | Cmd::Mirror
             | Cmd::MirrorX
             | Cmd::MirrorY
             | Cmd::MirrorZ
@@ -869,6 +877,7 @@ impl NurbixApp {
             }
             Cmd::Hole => self.open_hole(),
             Cmd::FeaturePattern => self.open_feature_pattern(),
+            Cmd::Mirror => self.open_mirror(),
             Cmd::MirrorX => self.mirror_selected([1.0, 0.0, 0.0]),
             Cmd::MirrorY => self.mirror_selected([0.0, 1.0, 0.0]),
             Cmd::MirrorZ => self.mirror_selected([0.0, 0.0, 1.0]),

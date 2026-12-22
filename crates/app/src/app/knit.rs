@@ -3,16 +3,39 @@
 //! closes a volume.
 
 use super::NurbixApp;
+use crate::derived::{Make, Source};
 use crate::i18n::{tf, tr};
-use crate::model::{is_open, knit, refresh_cache, Geometry};
+use crate::model::{is_open, knit_of, refresh_cache, Geometry};
 use eframe::egui;
-use std::sync::Arc;
 
 /// The Knit window: the surface bodies shown (id, name, taken), and the tolerance.
 #[derive(Clone)]
 pub(super) struct KnitDialog {
     picks: Vec<(u64, String, bool)>,
     tol: f64,
+}
+
+/// The pieces of a sewing as bodies that follow the surfaces each is made from (all of them
+/// where one surface went into several pieces).
+fn pieces(
+    knit: Vec<(nurbix_brep::Part, usize, Vec<usize>)>,
+    from: &[Source],
+    tol: f64,
+) -> Vec<(Geometry, usize)> {
+    (0..knit.len())
+        .map(|k| {
+            let own = &knit[k].2;
+            let meets = |of: &[usize]| of.iter().any(|i| own.contains(i));
+            let alone = (0..knit.len()).all(|j| j == k || !meets(&knit[j].2));
+            let (from, piece) = if alone {
+                (own.iter().map(|&i| from[i].clone()).collect(), 0)
+            } else {
+                (from.to_vec(), k)
+            };
+            let make = Make::Knit { tol, piece };
+            (Geometry::Linked { from, make }, knit[k].1)
+        })
+        .collect()
 }
 
 impl NurbixApp {
@@ -120,31 +143,36 @@ impl NurbixApp {
     pub(super) fn apply_knit(&mut self, d: &KnitDialog) {
         refresh_cache(&self.bodies, &mut self.cache);
         let taken: Vec<u64> = d.picks.iter().filter(|p| p.2).map(|p| p.0).collect();
-        let parts: Vec<nurbix_brep::Part> = taken
+        let from: Vec<Source> = taken
             .iter()
-            .filter_map(|id| {
-                let b = self.bodies.iter().find(|b| b.id == *id)?;
-                let part = self.cache.get(*id)?.part.clone()?;
-                Some(part.transformed(&b.world_xform()))
-            })
+            .filter_map(|id| self.bodies.iter().find(|b| b.id == *id))
+            .map(|b| Source::new(b, nurbix_brep::Xform::IDENTITY))
             .collect();
-        if parts.is_empty() {
+        if from.is_empty() {
             return;
         }
         let tol = d.tol;
         let reads = taken.clone();
         self.run_task(tr("Knit").into(), &reads, move || {
-            let pieces = knit(&parts, tol);
-            Box::new(move |app| app.knit_take(&taken, pieces))
+            let made = from
+                .iter()
+                .map(Source::part)
+                .collect::<Result<Vec<_>, _>>()
+                .map(|parts| pieces(knit_of(&parts, tol), &from, tol));
+            Box::new(move |app| match made {
+                Ok(made) => app.knit_take(&taken, made),
+                Err(e) => app.status = format!("{}: {}", tr("Knit"), tr(&e)),
+            })
         });
     }
 
-    fn knit_take(&mut self, taken: &[u64], pieces: Vec<(nurbix_brep::Part, usize)>) {
+    /// Adds the pieces (each with how many free edges it has left).
+    fn knit_take(&mut self, taken: &[u64], pieces: Vec<(Geometry, usize)>) {
         let before = self.bodies.clone();
         let (mut solids, mut open, mut free) = (0, 0, 0);
         let mut last = None;
-        for (part, left) in pieces {
-            let id = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
+        for (geom, left) in pieces {
+            let id = self.add(geom, [0.0; 3]);
             if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
                 b.name = if left == 0 {
                     solids += 1;

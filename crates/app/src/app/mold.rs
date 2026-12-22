@@ -2,11 +2,11 @@
 //! plane ([`nurbix_brep::mold`]), its undercuts, and the parting line drawn on the view.
 
 use super::NurbixApp;
+use crate::derived::{Make, Source};
 use crate::i18n::{tf, tr};
 use crate::model::{refresh_cache, Geometry};
 use eframe::egui;
 use nurbix_nurbs::Vec3;
-use std::sync::Arc;
 
 /// The pull directions offered.
 const AXES: [(&str, [f64; 3]); 6] = [
@@ -85,19 +85,44 @@ impl NurbixApp {
             let t = std::time::Instant::now();
             let made = nurbix_brep::mold::mold(&part, pull, at, margin).map_err(|e| e.to_string());
             let secs = t.elapsed().as_secs_f64();
-            Box::new(move |app| app.mold_take(made, secs))
+            // parted at its top, it stays so as the part grows
+            let top = crate::derived::top_along(&part, pull);
+            let at = ((at - top).abs() > 1e-6 * top.abs().max(1.0)).then_some(at);
+            let plan = (id, [pull.x, pull.y, pull.z], at, margin);
+            Box::new(move |app| app.mold_take(made, plan, secs))
         });
     }
 
-    fn mold_take(&mut self, made: Result<nurbix_brep::mold::Mold, String>, secs: f64) {
+    /// Adds the halves made, as bodies that follow the part (`plan`: its number, the pull, the
+    /// parting plane's height, the margin).
+    fn mold_take(
+        &mut self,
+        made: Result<nurbix_brep::mold::Mold, String>,
+        plan: (u64, [f64; 3], Option<f64>, f64),
+        secs: f64,
+    ) {
+        let (id, pull, at, margin) = plan;
         match made {
             Ok(m) => {
+                let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
+                    return;
+                };
+                let source = Source::new(b, nurbix_brep::Xform::IDENTITY);
                 let before = self.bodies.clone();
-                for (half, name, color) in [
-                    (m.cavity, "Cavity", [0.55, 0.7, 0.95]),
-                    (m.core, "Core", [0.95, 0.7, 0.45]),
+                for (core, name, color) in [
+                    (false, "Cavity", [0.55, 0.7, 0.95]),
+                    (true, "Core", [0.95, 0.7, 0.45]),
                 ] {
-                    let nid = self.add(Geometry::Brep(Arc::new(half)), [0.0; 3]);
+                    let half = Geometry::Linked {
+                        from: vec![source.clone()],
+                        make: Make::Mold {
+                            pull,
+                            at,
+                            margin,
+                            core,
+                        },
+                    };
+                    let nid = self.add(half, [0.0; 3]);
                     if let Some(b) = self.bodies.iter_mut().find(|b| b.id == nid) {
                         b.name = tr(name).to_string();
                         b.color = color;

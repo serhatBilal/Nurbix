@@ -6,8 +6,25 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- Bodies made from other bodies follow them: mirror images, offset surfaces, surfaces through
+  edges (skin, Coons, Gordon, fill, blend), knitted bodies, mold halves and flat patterns are
+  worked out again when what they are made from changes, however long the chain. The model tree
+  shows what a body follows; a right click ▸ **Stop following** keeps it as it is, and so does
+  deleting what it is made from.
+- **Modify ▸ Mirror…**: a body's mirror image across a main plane, a flat face or a reference
+  plane, joined to the body as a step of its history or as a body that follows it. A mirror
+  across a face of the body moves with that face.
 
 ### Changed
+- Thicken, Extend, Trim and Match surface are steps of the body's history like rounds are: their
+  values can be changed later, bound to parameters, moved and removed. (They made a new body
+  before and hid the old one.) The body that trims, or that is matched to, is followed.
+- A rib is a step of its body: its sketch and thickness can be edited, and it fills up to the
+  walls as they are when the body changes.
+
+### Fixed
+- A skin through two opposite edges of a face crossed over itself: the curves are now turned to
+  run one way.
 
 ## 0.1.0-beta.3 (2026-12-22)
 

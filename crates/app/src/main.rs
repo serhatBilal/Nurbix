@@ -12,6 +12,7 @@ mod camera;
 mod cli;
 mod console;
 mod crash;
+mod derived;
 mod doc;
 mod dxfin;
 mod expr;
@@ -21,6 +22,7 @@ mod gpu;
 mod hole;
 mod i18n;
 mod links;
+
 mod mcp;
 mod mcp_more;
 mod model;

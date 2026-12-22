@@ -3,15 +3,13 @@
 
 use super::palette::Cmd;
 use super::NurbixApp;
+use crate::derived::{blended, matched, placed_curve, Curve, Make, Net, Source};
 use crate::i18n::{tf, tr};
-use crate::model::{refresh_cache, Geometry};
+use crate::model::{refresh_cache, FaceEdit, Geometry};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
-use nurbix_brep::continuity::{
-    blend, match_side, side_of, BlendSide, Continuity, ContinuityReport, FaceEdge,
-};
-use nurbix_brep::Part;
-use nurbix_nurbs::construct::{coons, gordon, skin};
-use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3, Vec4};
+use nurbix_brep::continuity::{Continuity, ContinuityReport};
+use nurbix_brep::{EdgeRef, Part, Xform};
+use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3};
 use std::sync::Arc;
 
 /// A picked curve in world space, with a polyline to draw it and the body edge it came from.
@@ -92,92 +90,6 @@ enum ToolKind {
     Intersect,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Skin,
-    Coons,
-    Gordon,
-}
-
-/// Size of the curves together (for tolerances).
-fn extent(curves: &[NurbsCurve]) -> f64 {
-    let (mut lo, mut hi) = (
-        Vec3::new(f64::MAX, f64::MAX, f64::MAX),
-        Vec3::new(f64::MIN, f64::MIN, f64::MIN),
-    );
-    for c in curves {
-        for h in c.control_points() {
-            let p = h.project();
-            lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-            hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-        }
-    }
-    (hi - lo).length().max(1e-9)
-}
-
-/// Split a network into its two families: curves of one family meet every curve of the other
-/// and none of their own.
-fn families(curves: &[NurbsCurve], tol: f64) -> Result<(Vec<NurbsCurve>, Vec<NurbsCurve>), String> {
-    let n = curves.len();
-    let sample = |c: &NurbsCurve| -> Vec<Vec3> {
-        let (a, b) = c.domain();
-        (0..=200)
-            .map(|i| c.point_at(a + (b - a) * i as f64 / 200.0))
-            .collect()
-    };
-    let pts: Vec<Vec<Vec3>> = curves.iter().map(sample).collect();
-    let meet = |i: usize, j: usize| {
-        pts[i]
-            .iter()
-            .any(|p| pts[j].iter().any(|q| (*p - *q).length() < tol * 20.0))
-    };
-    let mut side: Vec<Option<bool>> = vec![None; n];
-    side[0] = Some(false);
-    let mut stack = vec![0];
-    while let Some(i) = stack.pop() {
-        for j in 0..n {
-            if j != i && meet(i, j) {
-                let want = !side[i].unwrap_or(false);
-                match side[j] {
-                    None => {
-                        side[j] = Some(want);
-                        stack.push(j);
-                    }
-                    Some(s) if s != want => {
-                        return Err("curves of one family cross each other".into());
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    if side.iter().any(Option::is_none) {
-        return Err("some curves do not meet the network".into());
-    }
-    let pick = |s: bool| -> Vec<NurbsCurve> {
-        (0..n)
-            .filter(|&i| side[i] == Some(s))
-            .map(|i| curves[i].clone())
-            .collect()
-    };
-    Ok((pick(false), pick(true)))
-}
-
-fn build(kind: Kind, curves: &[NurbsCurve]) -> Result<NurbsSurface, String> {
-    let tol = extent(curves) * 1e-4;
-    match kind {
-        Kind::Skin => skin(curves, 3).map_err(|e| e.to_string()),
-        Kind::Coons => match curves {
-            [a, b, c, d] => coons([a, b, c, d], tol).map_err(|e| e.to_string()),
-            _ => Err("a Coons patch needs exactly four curves".into()),
-        },
-        Kind::Gordon => {
-            let (us, vs) = families(curves, tol)?;
-            gordon(&us, &vs, tol).map_err(|e| e.to_string())
-        }
-    }
-}
-
 impl NurbixApp {
     /// Add the picked edge `ei` of body `id` to the curve list (world placement).
     pub(super) fn pick_curve(&mut self, id: u64, ei: usize) {
@@ -198,12 +110,7 @@ impl NurbixApp {
             self.status = tr("This edge has no curve form").into();
             return;
         };
-        let ctrl: Vec<Vec4> = c
-            .control_points()
-            .iter()
-            .map(|h| Vec4::from_point(wx.point(h.project()), h.w))
-            .collect();
-        match NurbsCurve::from_homogeneous(c.degree(), c.knots().to_vec(), ctrl) {
+        match placed_curve(&c, &wx) {
             Ok(c) => {
                 let mut pc = PickedCurve::new(c);
                 pc.source = Some((id, ei));
@@ -214,27 +121,80 @@ impl NurbixApp {
         }
     }
 
-    fn make_surface(&mut self, kind: Kind) {
-        let curves: Vec<NurbsCurve> = self.curves.iter().map(|c| c.curve.clone()).collect();
-        let name = match kind {
-            Kind::Skin => "Skin",
-            Kind::Coons => "Coons",
-            Kind::Gordon => "Gordon",
-        };
-        match build(kind, &curves) {
-            Ok(s) => {
-                let before = self.bodies.clone();
-                let part = nurbix_brep::primitives::surface_part(s, name);
-                let id = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
-                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
-                    b.name = format!("{name} {id}");
+    /// The curves picked, as something made of them holds them: edges of the bodies they were
+    /// picked on (followed as the bodies change), or the curves themselves.
+    fn picked_sources(&self) -> (Vec<Source>, Vec<Curve>) {
+        let mut from: Vec<(Source, Part)> = Vec::new();
+        let curves = self
+            .curves
+            .iter()
+            .map(|c| {
+                let edge = c.source.and_then(|(id, ei)| {
+                    let k = match from.iter().position(|(s, _)| s.body == Some(id)) {
+                        Some(k) => k,
+                        None => {
+                            let b = self.bodies.iter().find(|b| b.id == id)?;
+                            from.push((Source::new(b, Xform::IDENTITY), self.world_part(id)?));
+                            from.len() - 1
+                        }
+                    };
+                    let part = &from[k].1;
+                    (ei < part.edges().len()).then(|| Curve::Edge {
+                        from: k,
+                        edge: EdgeRef::of(part, ei),
+                    })
+                });
+                edge.unwrap_or_else(|| Curve::Fixed(Arc::new(c.curve.clone())))
+            })
+            .collect();
+        (from.into_iter().map(|(s, _)| s).collect(), curves)
+    }
+
+    /// Adds a body made of others that follows them, worked out first in the background;
+    /// `done` names it and says what was made. `failed` is what is said otherwise.
+    pub(super) fn add_linked(
+        &mut self,
+        from: Vec<Source>,
+        make: Make,
+        failed: impl FnOnce(String) -> String + Send + 'static,
+        done: impl FnOnce(&mut NurbixApp, u64, &Part) + Send + 'static,
+    ) {
+        let reads: Vec<u64> = from.iter().filter_map(|s| s.body).collect();
+        self.run_task(tr(make.label()).into(), &reads, move || {
+            let made = make.part(&from);
+            Box::new(move |app| match made {
+                Ok(part) => {
+                    let before = app.bodies.clone();
+                    let id = app.add(Geometry::Linked { from, make }, [0.0; 3]);
+                    done(app, id, &part);
+                    app.push_undo(before);
+                    app.upload_pending = true;
                 }
-                self.push_undo(before);
-                self.curves.clear();
-                self.status = tf!("{} surface made from {} curves", name, curves.len());
-            }
-            Err(e) => self.status = tf!("{} failed: {}", name, e),
+                Err(e) => app.status = failed(e),
+            })
+        });
+    }
+
+    fn rename(&mut self, id: u64, name: String) {
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+            b.name = name;
         }
+    }
+
+    fn make_surface(&mut self, kind: Net) {
+        let name = kind.name();
+        let (from, curves) = self.picked_sources();
+        let n = curves.len();
+        self.add_linked(
+            from,
+            Make::Net { kind, curves },
+            move |e| tf!("{} failed: {}", name, e),
+            move |app, id, _| {
+                app.rename(id, format!("{name} {id}"));
+                app.curves.clear();
+                app.status = tf!("{} surface made from {} curves", name, n);
+            },
+        );
     }
 
     /// Runs one of the surface commands.
@@ -254,9 +214,9 @@ impl NurbixApp {
             Cmd::SurfTrim => self.surface_tool = tool(ToolKind::Trim, 1.0),
             Cmd::SurfIntersect => self.surface_tool = tool(ToolKind::Intersect, 1.0),
             Cmd::SurfFill => self.surface_tool = tool(ToolKind::Fill, 0.0),
-            Cmd::SurfSkin => self.make_surface(Kind::Skin),
-            Cmd::SurfCoons => self.make_surface(Kind::Coons),
-            Cmd::SurfGordon => self.make_surface(Kind::Gordon),
+            Cmd::SurfSkin => self.make_surface(Net::Skin),
+            Cmd::SurfCoons => self.make_surface(Net::Coons),
+            Cmd::SurfGordon => self.make_surface(Net::Gordon),
             Cmd::SurfBlend => self.continuity_dialog = Some(ContinuityDialog::new(false)),
             Cmd::SurfMatch => self.continuity_dialog = Some(ContinuityDialog::new(true)),
             Cmd::ClearCurves => self.curves.clear(),
@@ -390,30 +350,27 @@ impl NurbixApp {
         Some(part.transformed(&b.world_xform()))
     }
 
-    /// Run the surface tool on the selected body (the body of the picked edge for Extend):
-    /// its result is a new body, the body it was made from hidden, as one undo step.
+    /// Run the surface tool: a parallel surface and a fill are bodies of their own that
+    /// follow what they are made from; the others are steps of the selected body's history
+    /// (for Extend, of the body of the edge picked).
     fn apply_surface_tool(&mut self, d: &SurfaceTool) {
-        use nurbix_brep::surfacing;
         if d.kind == ToolKind::Fill {
-            // of the curves picked: a body of its own
-            let curves: Vec<NurbsCurve> = self.curves.iter().map(|c| c.curve.clone()).collect();
-            match nurbix_brep::fill::fill(&curves, d.value) {
-                Ok(part) => {
-                    let before = self.bodies.clone();
-                    let faces = part.faces.len();
-                    let id = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
-                    if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
-                        b.name = format!("Fill {id}");
-                    }
-                    self.selected = Some(id);
-                    self.push_undo(before);
-                    self.curves.clear();
-                    self.surface_tool = None;
-                    self.upload_pending = true;
-                    self.status = tf!("Fill made: {} patches", faces);
-                }
-                Err(e) => self.status = tf!("Surface tool: {}", e),
-            }
+            let (from, curves) = self.picked_sources();
+            self.add_linked(
+                from,
+                Make::Fill {
+                    curves,
+                    bulge: d.value,
+                },
+                |e| tf!("Surface tool: {}", e),
+                |app, id, part| {
+                    app.rename(id, format!("Fill {id}"));
+                    app.selected = Some(id);
+                    app.curves.clear();
+                    app.surface_tool = None;
+                    app.status = tf!("Fill made: {} patches", part.faces.len());
+                },
+            );
             return;
         }
         crate::model::refresh_cache(&self.bodies, &mut self.cache);
@@ -439,59 +396,64 @@ impl NurbixApp {
             ToolKind::Extend => self.selected_edge.map(|(id, _)| id),
             _ => self.selected,
         };
-        let Some((id, part)) = source.and_then(|id| Some((id, self.world_part(id)?))) else {
+        let Some((id, part)) = source.and_then(|id| Some((id, self.part_of(id)?))) else {
             self.status = tr("Select a body with exact faces first").into();
             return;
         };
-        let made: Result<(Part, &str), String> = match d.kind {
-            ToolKind::Offset => surfacing::offset_part(&part, d.value)
-                .map(|p| (p, "offset"))
-                .map_err(|e| e.to_string()),
-            ToolKind::Thicken => surfacing::thicken(&part, d.value)
-                .map(|p| (p, "thickened"))
-                .map_err(|e| e.to_string()),
-            ToolKind::Extend => {
-                let ei = self.selected_edge.map_or(0, |(_, ei)| ei);
-                surfacing::extend(&part, ei, d.value)
-                    .map(|p| (p, "extended"))
-                    .map_err(|e| e.to_string())
+        let edit = match d.kind {
+            ToolKind::Offset => {
+                let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
+                    return;
+                };
+                let (name, color) = (format!("{} offset", b.name), b.color);
+                self.add_linked(
+                    vec![Source::new(b, Xform::IDENTITY)],
+                    Make::Offset { d: d.value },
+                    |e| tf!("Surface tool: {}", e),
+                    move |app, new, _| {
+                        if let Some(b) = app.bodies.iter_mut().find(|b| b.id == new) {
+                            b.name = name.clone();
+                            b.color = color;
+                        }
+                        app.selected = Some(new);
+                        app.selected_edge = None;
+                        app.status = tf!("{} made", name);
+                    },
+                );
+                return;
             }
             ToolKind::Fill | ToolKind::Intersect => return,
-            ToolKind::Trim => match d.tool.and_then(|t| self.world_part(t)) {
-                Some(tool) => nurbix_brep::trim_by_solid(&part, &tool, d.inside)
-                    .map(|p| (p, "trimmed"))
-                    .map_err(|e| format!("{e:?}")),
-                None => Err("no cutting solid".into()),
+            ToolKind::Thicken => FaceEdit::Thicken { d: d.value },
+            ToolKind::Extend => FaceEdit::Extend {
+                edge: EdgeRef::of(&part, self.selected_edge.map_or(0, |(_, ei)| ei)),
+                d: d.value,
             },
-        };
-        match made {
-            Ok((part, what)) => {
-                let before = self.bodies.clone();
-                let (name, color) = self
-                    .bodies
-                    .iter()
-                    .find(|b| b.id == id)
-                    .map_or((String::new(), [0.7; 3]), |b| (b.name.clone(), b.color));
-                let new = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
-                for b in &mut self.bodies {
-                    if b.id == new {
-                        b.name = format!("{name} {what}");
-                        b.color = color;
-                    } else if b.id == id && d.kind != ToolKind::Offset {
-                        b.visible = false;
-                    }
-                }
-                self.selected = Some(new);
-                self.selected_edge = None;
-                self.push_undo(before);
-                self.upload_pending = true;
-                self.status = tf!("{} made", format!("{name} {what}"));
-                if d.kind != ToolKind::Offset {
-                    self.surface_tool = None;
+            ToolKind::Trim => {
+                let Some(tool) = d.tool.and_then(|t| self.source_for(id, t)) else {
+                    return;
+                };
+                FaceEdit::Trim {
+                    tool,
+                    inside: d.inside,
                 }
             }
-            Err(e) => self.status = tf!("Surface tool: {}", e),
+        };
+        self.commit_face_edit(id, edit);
+    }
+
+    /// Body `other` as a step of body `id` uses it: in `id`'s own coordinates. None (and the
+    /// status says why) when it is made from `id`.
+    fn source_for(&mut self, id: u64, other: u64) -> Option<Source> {
+        let find = |id: u64| self.bodies.iter().find(|b| b.id == id);
+        let (b, o) = (find(id)?, find(other)?);
+        if crate::derived::depends(&self.bodies, other, id) {
+            self.status = tf!(
+                "{} is made from this body: this body cannot follow it",
+                o.name
+            );
+            return None;
         }
+        Some(Source::new(o, b.world_xform().inverse()))
     }
 
     /// The surfaces made from the picked curves.
@@ -540,27 +502,6 @@ impl NurbixApp {
         }
     }
 
-    /// A picked edge in world space: the body's part placed in the world and the edge there.
-    fn world_edge(&self, id: u64, ei: usize) -> Option<(Part, Arc<nurbix_brep::Edge>)> {
-        let b = self.bodies.iter().find(|b| b.id == id)?;
-        let part = self.part_of(id)?.transformed(&b.world_xform());
-        let edge = part.edges().get(ei)?.clone();
-        Some((part, edge))
-    }
-
-    /// The face along a picked edge that best suits `toward`: of the faces meeting there, the
-    /// one whose outward direction across the edge points most towards it.
-    fn face_edge(&self, id: u64, ei: usize, toward: Vec3) -> Option<FaceEdge> {
-        let (part, edge) = self.world_edge(id, ei)?;
-        FaceEdge::of(&part, &edge).into_iter().max_by(|a, b| {
-            let score = |f: &FaceEdge| {
-                let e = f.sample(0.5, &mut None);
-                e.out.dot(toward - e.p)
-            };
-            score(a).total_cmp(&score(b))
-        })
-    }
-
     fn apply_continuity(&mut self, d: ContinuityDialog) {
         let (Some((ia, ea)), Some((ib, eb))) = (
             self.curves.first().and_then(|c| c.source),
@@ -573,101 +514,68 @@ impl NurbixApp {
             self.apply_match(d, (ia, ea), (ib, eb));
             return;
         }
-        let mid = |c: &PickedCurve| c.poly[c.poly.len() / 2];
-        let (ma, mb) = (mid(&self.curves[0]), mid(&self.curves[1]));
-        let (Some(fa), Some(fb)) = (self.face_edge(ia, ea, mb), self.face_edge(ib, eb, ma)) else {
+        let (from, curves) = self.picked_sources();
+        let [Curve::Edge { from: ka, edge: a }, Curve::Edge { from: kb, edge: b }, ..] = curves[..]
+        else {
             self.status = tr("The picked edges have no faces").into();
             return;
         };
-        let size = (ma - mb).length().max(fa.length()).max(fb.length());
-        let result = blend(
-            BlendSide {
-                edge: &fa,
-                continuity: d.first,
-                tension: d.tension_first,
-            },
-            BlendSide {
-                edge: &fb,
-                continuity: d.second,
-                tension: d.tension_second,
-            },
-            size * 1e-6,
-        );
-        match result {
-            Ok((s, [ra, rb])) => {
-                let before = self.bodies.clone();
-                let part = nurbix_brep::primitives::surface_part(s, "Blend");
-                let id = self.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
-                if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
-                    b.name = tf!("Blend {}", id);
-                }
-                self.push_undo(before);
-                self.curves.clear();
-                self.status = tf!(
-                    "Blend {}/{}: edge 1 {}; edge 2 {}",
-                    format!("{:?}", d.first),
-                    format!("{:?}", d.second),
-                    report_text(&ra),
-                    report_text(&rb)
-                );
-            }
-            Err(e) => self.status = tf!("Blend failed: {}", e),
-        }
-    }
-
-    fn apply_match(&mut self, d: ContinuityDialog, (ia, ea): (u64, usize), (ib, eb): (u64, usize)) {
-        let Some((part, edge)) = self.world_edge(ia, ea) else {
-            return;
-        };
-        let face = match &part.faces[..] {
-            [f] => f,
-            _ => {
-                self.status = tr("Only a single-face surface body can be matched").into();
+        let edges = [(ka, a), (kb, b)];
+        let ends = [(d.first, d.tension_first), (d.second, d.tension_second)];
+        let fit = match blended(&from, &edges, &ends) {
+            Ok((_, fit)) => fit,
+            Err(e) => {
+                self.status = tf!("Blend failed: {}", e);
                 return;
             }
         };
-        let nurbix_brep::Surface::Nurbs(patch) = &face.surface else {
-            self.status = tr("Only a B-spline surface can be matched").into();
-            return;
-        };
-        let s = patch.inner().clone();
-        let size = part
-            .bounds()
-            .map_or(1.0, |(lo, hi)| (hi - lo).length())
-            .max(1e-9);
-        let Some(side) = side_of(&s, &edge, size * 1e-6) else {
-            self.status = tr("The first edge is not a side of the surface").into();
-            return;
-        };
-        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
-        let inside = s.point_at(0.5 * (u0 + u1), 0.5 * (v0 + v1));
-        let Some(target) = self.face_edge(ib, eb, inside) else {
-            self.status = tr("The second edge has no face").into();
-            return;
-        };
-        match match_side(&s, side, &target, d.first, d.keep_far, size * 1e-6) {
-            Ok((m, rep)) => {
-                let Some(idx) = self.bodies.iter().position(|b| b.id == ia) else {
-                    return;
-                };
-                let before = self.bodies.clone();
-                let back = self.bodies[idx].world_xform().inverse();
-                let mut matched = nurbix_brep::primitives::surface_part(m, &part.name);
-                matched.color = part.color;
-                let local = matched.transformed(&back);
-                let b = &mut self.bodies[idx];
-                b.geom = Geometry::Brep(Arc::new(local));
-                b.rev += 1;
-                self.push_undo(before);
-                self.upload_pending = true;
-                self.curves.clear();
-                self.status = tf!(
-                    "Matched {}: {}",
+        self.add_linked(
+            from,
+            Make::Blend { edges, ends },
+            |e| tf!("Blend failed: {}", e),
+            move |app, id, _| {
+                app.rename(id, tf!("Blend {}", id));
+                app.curves.clear();
+                app.status = tf!(
+                    "Blend {}/{}: edge 1 {}; edge 2 {}",
                     format!("{:?}", d.first),
-                    report_text(&rep)
+                    format!("{:?}", d.second),
+                    report_text(&fit[0]),
+                    report_text(&fit[1])
+                );
+            },
+        );
+    }
+
+    fn apply_match(&mut self, d: ContinuityDialog, (ia, ea): (u64, usize), (ib, eb): (u64, usize)) {
+        let (Some(part), Some(to)) = (self.part_of(ia), self.source_for(ia, ib)) else {
+            return;
+        };
+        let made = to.part().and_then(|target| {
+            let (edge, onto) = (EdgeRef::of(&part, ea), EdgeRef::of(&target, eb));
+            let (_, fit) = matched(&part, &edge, &target, &onto, d.first, d.keep_far)?;
+            Ok((edge, onto, fit))
+        });
+        match made {
+            Ok((edge, onto, fit)) => {
+                self.curves.clear();
+                self.commit_face_edit_saying(
+                    ia,
+                    FaceEdit::Match {
+                        edge,
+                        to,
+                        onto,
+                        continuity: d.first,
+                        keep_far: d.keep_far,
+                    },
+                    Some(tf!(
+                        "Matched {}: {}",
+                        format!("{:?}", d.first),
+                        report_text(&fit)
+                    )),
                 );
             }
-            Err(e) => self.status = tf!("Match failed: {}", e),
+            Err(e) => self.status = tf!("Match failed: {}", tr(&e)),
         }
     }
 
@@ -733,7 +641,7 @@ impl NurbixApp {
     }
 
     /// The edge of body `id` whose middle lies nearest `p`.
-    fn edge_nearest(&self, id: u64, p: Vec3) -> Option<usize> {
+    pub(super) fn edge_nearest(&self, id: u64, p: Vec3) -> Option<usize> {
         let b = self.bodies.iter().find(|b| b.id == id)?;
         let part = b.geom.part()?.transformed(&b.world_xform());
         part.edges()
@@ -1025,7 +933,7 @@ impl NurbixApp {
             .into_iter()
             .map(PickedCurve::new)
             .collect();
-        self.make_surface(Kind::Skin);
+        self.make_surface(Net::Skin);
         // Coons: four curved sides of a patch
         let off = Vec3::new(40.0, 0.0, 0.0);
         let side =
@@ -1041,7 +949,7 @@ impl NurbixApp {
             )
         });
         self.curves = [s1, s2, s3, s4].into_iter().map(PickedCurve::new).collect();
-        self.make_surface(Kind::Coons);
+        self.make_surface(Net::Coons);
         // Gordon: a 3 × 3 network on a bump
         let off = Vec3::new(80.0, 0.0, 0.0);
         let bump = |x: f64, y: f64| {
@@ -1057,7 +965,7 @@ impl NurbixApp {
             net.push(interp((0..=20).map(|i| bump(k, i as f64)).collect()));
         }
         self.curves = net.into_iter().map(PickedCurve::new).collect();
-        self.make_surface(Kind::Gordon);
+        self.make_surface(Net::Gordon);
         self.selected = None;
         self.fit_view();
     }
