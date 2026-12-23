@@ -1915,6 +1915,11 @@ fn fingerprint(part: &Part, thickness: f64, open: &[usize]) -> u64 {
 /// that cannot be made, and for other surfaces, the face-by-face offset of a small solid or
 /// erosion ([`crate::erode::shell_erode`]: features thinner than two walls stay solid, inner
 /// corners opposite concave edges are round), each falling back on the other.
+///
+/// Whichever way the exact faces of such a solid are made, its walls are measured before it is
+/// handed on (`trim_shell::walls_right`); one with a wall too thin, too thick or missing is
+/// dropped for the next way.
+///
 /// The last few results are kept: asking again for one of them returns it at once.
 pub fn shell_body(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, ShellError> {
     let key = fingerprint(part, thickness, open);
@@ -1962,6 +1967,25 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
         }
         made.ok().filter(is_sound)
     };
+    let analytic = part.faces.iter().all(|f| {
+        matches!(
+            f.surface,
+            Surface::Plane(_)
+                | Surface::Cylinder { .. }
+                | Surface::Cone { .. }
+                | Surface::Sphere { .. }
+                | Surface::Torus { .. }
+        )
+    });
+    // (whichever way it is made it is checked from outside: a wrong one is not handed on)
+    let right = |p: &Part, what: &str| {
+        let wrong =
+            analytic && crate::trim_shell::walls_right(part, thickness, open, p) == Some(false);
+        if wrong && trace {
+            eprintln!("{what}: walls that are not right");
+        }
+        !wrong
+    };
     // the wall's inner side trimmed out of the moved faces, and checked: right wherever it can
     // be made. What follows is for the rest
     let sharp = part.faces.iter().all(|f| {
@@ -1975,21 +1999,11 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
     });
     if sharp {
         let made = crate::trim_shell::shell_trimmed(part, thickness, open);
-        if let Some(p) = taken(made, "shell_trimmed") {
+        if let Some(p) = taken(made, "shell_trimmed").filter(|p| right(p, "shell_trimmed")) {
             return Ok(p);
         }
     }
-    let simple = part.faces.len() <= 40
-        && part.faces.iter().all(|f| {
-            matches!(
-                f.surface,
-                Surface::Plane(_)
-                    | Surface::Cylinder { .. }
-                    | Surface::Cone { .. }
-                    | Surface::Sphere { .. }
-                    | Surface::Torus { .. }
-            )
-        });
+    let simple = analytic && part.faces.len() <= 40;
     // the wall face by face, exact with sharp inner corners, or from its definition, exact
     // with rounded ones, when the faces' own offsets cannot be joined (before erosion, whose
     // rounded parts are triangles)
@@ -1998,10 +2012,12 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
         let round = (part.faces.iter())
             .all(|f| matches!(f.surface, Surface::Plane(_) | Surface::Cylinder { .. }));
         let made = (few && sharp).then(|| crate::sharp_shell::shell_sharp(part, thickness, open));
-        made.and_then(|m| taken(m, "shell_sharp")).or_else(|| {
+        let sharp = made.and_then(|m| taken(m, "shell_sharp"));
+        sharp.filter(|p| right(p, "shell_sharp")).or_else(|| {
             let made =
                 (few && round).then(|| crate::round_shell::shell_round(part, thickness, open));
-            made.and_then(|m| taken(m, "shell_round"))
+            let made = made.and_then(|m| taken(m, "shell_round"));
+            made.filter(|p| right(p, "shell_round"))
         })
     };
     // (a shell of a closed solid is closed, whichever way it is made)
@@ -2010,7 +2026,13 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
         true => Ok(p),
         false => Err(ShellError::Boolean(BoolError::NotClosed("result"))),
     };
-    let planar = || shell_planar(part, thickness, open).and_then(whole);
+    let planar = || {
+        let made = shell_planar(part, thickness, open).and_then(whole)?;
+        match right(&made, "shell_planar") {
+            true => Ok(made),
+            false => Err(ShellError::Boolean(BoolError::NotClosed("walls"))),
+        }
+    };
     let eroded = || {
         let made = crate::erode::shell_erode(part, thickness, open)?;
         whole(made)

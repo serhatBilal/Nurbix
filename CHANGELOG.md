@@ -9,23 +9,28 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Shells are worked out in a new way, all faces of the inner side at once, and come out exact for
   almost everything made of flat, cylindrical, conical and spherical faces: features that cut or
   run into each other, walls that pass within a tenth of a millimetre of each other or stand
-  closer than twice the wall, corners that are cut away and come back as the walls are moved. In
-  a survey of 1,800 solids thrown together by chance (3,166 shells) none is refused and 3 are
-  left with faces of triangles; in 0.1.0-beta.4 it was 31 of the first 600 solids' shells.
+  closer than twice the wall, corners that are cut away and come back as the walls are moved,
+  and openings beside other features or in half of a floor. In a survey of 2,400 solids thrown
+  together by chance (4,220 shells) none is refused and 3 are left with faces of triangles; in
+  0.1.0-beta.4 it was 31 of the first 600 solids' shells.
+- Every exact shell of flat, cylindrical, conical, spherical and torus faces has its walls
+  measured before it is handed on. One with a wall too thin, too thick or missing is dropped, and
+  the next way of making it is tried.
 - They are quicker, too: solids that took up to a minute take about a second, and a plate with 30
   blind holes a fraction of a second instead of four or five.
 
 ### Fixed
 - Shells of some solids, most of them with a ball cut out of them, whose inner walls ran through
-  each other: too thin or too thick in places, though closed. The survey now compares every
-  cavity with its volume worked out on its own.
+  each other: too thin or too thick in places, though closed. The survey now compares the
+  cavities, of closed and of open shells, with their volume worked out on its own.
 - Side panels whose contents ran off to the right, some of them with a choice or a button out of
   reach: Stock simulation (its Close button), Draft faces (the pull along Z), Relief from image,
   FEA and the detail views of a drawing. The pre-release checks now measure every panel.
 - Unions, cuts and intersections that fell back on triangles: where a face of one solid lies on a
   round rim of the other, where walls pass very close to each other without meeting, where two
   faces of one solid lie on one plane but face opposite ways, where round faces meet in an arc
-  of more than half a turn, and where a ball is cut into two caps.
+  of more than half a turn, where a ball is cut into two caps, where a cut goes through the tip
+  of a cone, and where a cone's tip is left standing over a hole through it.
 
 ## 0.1.0-beta.4 (2026-12-23)
 

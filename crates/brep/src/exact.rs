@@ -46,7 +46,7 @@ use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod split;
@@ -180,6 +180,21 @@ type Outline = Vec<Vec<[f64; 2]>>;
 
 /// The faces of a solid an edge of it lies in, and whether each walks it forwards.
 type Uses = HashMap<Key, Vec<(usize, bool)>>;
+
+/// The tip of a cone one of the faces lies on, if it is within `reach` of `p`.
+fn cone_tip(p: Vec3, faces: [&Face; 2], reach: f64) -> Option<Vec3> {
+    faces.into_iter().find_map(|f| match &f.surface {
+        Surface::Cone {
+            frame,
+            radius,
+            semi_angle,
+        } => {
+            let tip = frame.o - frame.z * (radius / semi_angle.tan());
+            ((tip - p).length() < reach).then_some(tip)
+        }
+        _ => None,
+    })
+}
 
 struct Work<'a> {
     parts: [&'a Part; 2],
@@ -1092,6 +1107,11 @@ impl Work<'_> {
                     if found.is_err() && c.singular {
                         found = Ok(self.vertex_at(p));
                     }
+                    // (or at a cone's tip, which lies on the other surface: the curve comes in
+                    // on one side of the cone and goes on down another)
+                    if let (Err(_), Some(tip)) = (&found, cone_tip(p, [fa, fb], reach)) {
+                        found = Ok(self.vertex_at(tip));
+                    }
                     ends[slot] = found?;
                 }
                 marks.insert(0, (0.0, ends[0]));
@@ -1902,6 +1922,69 @@ fn caps_apart(f: &Face, rings: &[Vec<CoEdge>], size: f64) -> Option<Vec<Vec<usiz
     (groups.len() > 1).then_some(groups)
 }
 
+/// Rings on a cone with those that bound the piece round its tip apart from the others; `None`
+/// where there is no such piece, or nothing but it.
+///
+/// Rings that go round the axis bound bands two by two, from the wide end up; one left over
+/// at the top bounds what goes on over the tip.
+fn tip_apart(f: &Face, rings: &[Vec<CoEdge>], size: f64) -> Option<Vec<Vec<usize>>> {
+    let Surface::Cone {
+        frame, semi_angle, ..
+    } = &f.surface
+    else {
+        return None;
+    };
+    let up = -semi_angle.signum();
+    // each ring that goes round: how far up it lies, and whether its piece is above it
+    let round: Vec<(f64, usize, bool)> = (rings.iter().enumerate())
+        .filter_map(|(k, ring)| {
+            let (mut turn, mut high, mut n) = (0.0, 0.0, 0.0);
+            for ce in ring.iter().filter(|ce| !ce.edge.is_degenerate()) {
+                let (ta, tb) = ce.edge.range();
+                let (ta, tb) = if ce.forward { (ta, tb) } else { (tb, ta) };
+                let at = |i: usize| {
+                    let p = ce.edge.curve.point(ta + (tb - ta) * i as f64 / 32.0);
+                    let l = frame.local(p);
+                    (l.y.atan2(l.x), l.z * up)
+                };
+                for i in 0..32 {
+                    let (a, b) = (at(i), at(i + 1));
+                    turn += (b.0 - a.0 + PI).rem_euclid(TAU) - PI;
+                    (high, n) = (high + b.1, n + 1.0);
+                }
+            }
+            let above = (turn * up > 0.0) == f.same_sense;
+            (turn.abs() > PI).then_some((high / n, k, above))
+        })
+        .collect();
+    let top = round.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    if round.len() < 3 || !top.2 {
+        return None;
+    }
+    // (and the holes in that piece, by most of their points)
+    let face = Face {
+        surface: f.surface.clone(),
+        same_sense: f.same_sense,
+        loops: vec![Loop {
+            coedges: rings[top.1].clone(),
+        }],
+    };
+    let outline = crate::tess::face_outline(&face, 1e-4 * size)?;
+    let on = |k: usize| {
+        let points = rings[k].iter().flat_map(|ce| {
+            let (ta, tb) = ce.edge.range();
+            [0.2, 0.5, 0.8].map(|x| ce.edge.curve.point(ta + (tb - ta) * x))
+        });
+        let tell: Vec<bool> = points
+            .map(|p| crate::tess::outline_contains(&face, &outline, p))
+            .collect();
+        2 * tell.iter().filter(|x| **x).count() > tell.len()
+    };
+    let goes_round = |k: usize| round.iter().any(|r| r.1 == k);
+    let (tip, rest) = (0..rings.len()).partition(|k| *k == top.1 || (!goes_round(*k) && on(*k)));
+    Some(vec![tip, rest])
+}
+
 /// The rings of a cut face that are kept, sorted into the pieces they bound: the face of all
 /// of them is laid out and triangulated as for display, and the rings on one connected
 /// set of its triangles bound one piece (so the pieces are told apart just as they will be
@@ -1930,7 +2013,7 @@ pub(crate) fn regions(
             .collect()]);
     }
     let unfit = Exact::Unfit("a cut face's pieces cannot be told apart");
-    if let Some(apart) = caps_apart(f, &kept, size) {
+    if let Some(apart) = caps_apart(f, &kept, size).or_else(|| tip_apart(f, &kept, size)) {
         let mut out = Vec::new();
         for group in apart {
             let rings = group.iter().map(|k| kept[*k].clone()).collect();

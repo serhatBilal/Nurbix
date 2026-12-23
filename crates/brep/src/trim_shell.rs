@@ -18,7 +18,7 @@
 
 use crate::boolean::{boolean, BoolError};
 use crate::exact::{param_on, regions, turned};
-use crate::geom::Surface;
+use crate::geom::{Curve, Frame, Surface};
 use crate::naming::same_surface;
 use crate::round_shell::{outward, unit, RoundShellError};
 use crate::shell::{is_sound, Offsetable};
@@ -28,6 +28,7 @@ use crate::tess::{
 };
 use crate::topo::{CoEdge, Edge, Face, Part};
 use nurbix_mesh::csg::BoolOp;
+use nurbix_mesh::tree::Tree;
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
@@ -151,6 +152,25 @@ impl Sheet {
         (d + self.depth, n)
     }
 
+    /// Takes the sheet on as far as the points, and `spare` past them.
+    fn reach_to(&mut self, points: &[Vec3], spare: f64) {
+        let [u0, u1, v0, v1] = &mut self.range;
+        for p in points {
+            match &self.surface {
+                Surface::Plane(fr) => {
+                    let l = fr.local(*p);
+                    (*u0, *u1) = (u0.min(l.x - spare), u1.max(l.x + spare));
+                    (*v0, *v1) = (v0.min(l.y - spare), v1.max(l.y + spare));
+                }
+                Surface::Cylinder { frame, .. } | Surface::Cone { frame, .. } => {
+                    let z = frame.local(*p).z;
+                    (*v0, *v1) = (v0.min(z - spare), v1.max(z + spare));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Whether the sheet, taken on so far, reaches to `p` (a point of its surface).
     fn reaches(&self, p: Vec3) -> bool {
         let [u0, u1, v0, v1] = self.range;
@@ -184,8 +204,8 @@ type Taken = (bool, bool);
 /// A face of the cavity: its sheet, the face as its outline is laid out, and the outline.
 type Laid = (usize, Face, Vec<Vec<[f64; 2]>>);
 
-/// A hollow edge of the solid, with the faces it lies between.
-struct Hollow {
+/// An edge of the solid, with the faces it lies between.
+struct Between {
     edge: Arc<Edge>,
     bound: Bound,
     on: [usize; 2],
@@ -197,7 +217,10 @@ struct Trim<'a> {
     size: f64,
     own: Vec<Own>,
     sheets: Vec<Sheet>,
-    hollows: Vec<Hollow>,
+    /// The solid's hollow edges.
+    hollows: Vec<Between>,
+    /// Its sharp edges between a kept face and an open one, the kept one first.
+    rims: Vec<Between>,
     /// Its corners, with the faces that meet there.
     corners: Vec<(Vec3, Vec<usize>)>,
     mesh: TriMesh,
@@ -223,6 +246,142 @@ pub fn shell_trimmed(part: &Part, t: f64, open: &[usize]) -> Made<Part> {
         }
     }
     Err(first.unwrap_or(RoundShellError::TooThick))
+}
+
+/// Four ways square to `n` and to each other, `far` long.
+fn beside(n: Vec3, far: f64) -> [Vec3; 4] {
+    let across = unit(n.cross(match n.x.abs() < 0.6 {
+        true => Vec3::new(1.0, 0.0, 0.0),
+        false => Vec3::new(0.0, 1.0, 0.0),
+    }));
+    let along = n.cross(across);
+    [across, -across, along, -along].map(|d| d * far)
+}
+
+/// Whether the walls of `shell`, a shell of `part` made some other way, are what they should
+/// be; `None` where that cannot be told. Asked at places spread over the faces: the cavity's
+/// own lie nowhere nearer than `t` to a kept face and have wall right behind them, and behind
+/// every kept face there is wall as deep as `t` and, where the cavity begins there, no deeper.
+pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part) -> Option<bool> {
+    use rayon::prelude::*;
+    let trim = Trim::new(part, t, open, 3.0).ok()?;
+    let params = TessParams {
+        deflection: 5e-3 * t,
+        max_angle: 0.2,
+        refine: true,
+    };
+    let (mesh, tags, rep) = tessellate_part_tagged(shell, &params);
+    if rep.failed_faces > 0 {
+        return None;
+    }
+    let wrong = |what: &str, p: Vec3| {
+        if traced() {
+            eprintln!("shell check: {what} at {p:?}");
+        }
+        Some(false)
+    };
+    // (each face by itself: `None` where one cannot be told, else whether all are right)
+    let all = |told: Vec<Option<bool>>| -> Option<bool> {
+        match told.contains(&Some(false)) {
+            true => Some(false),
+            false => told.into_iter().collect::<Option<Vec<_>>>().map(|_| true),
+        }
+    };
+    let tol = 1e-5 * trim.size + 1e-3 * t;
+    let mut of: Vec<Vec<usize>> = vec![Vec::new(); shell.faces.len()];
+    for (k, f) in tags.iter().enumerate() {
+        of[*f as usize].push(k);
+    }
+    let cavity = |(f, mine): (&Face, &Vec<usize>)| -> Option<bool> {
+        let dist = Offsetable::of(f)?;
+        let placed = well_placed(f).unwrap_or_else(|| f.clone());
+        let outline = face_outline(&placed, 1e-5 * trim.size)?;
+        for t3 in mine.iter().step_by((mine.len() / 24).max(1)) {
+            let [a, b, c] = mesh.triangle_vertices(*t3);
+            let m = (a + b + c) * (1.0 / 3.0);
+            let (d, n) = dist.eval(m);
+            let p = m - n * d;
+            // (the solid's own faces, and where a wall ends at an open one, are left out)
+            let tiny = 1e-6 * trim.size;
+            let own = |o: &Own| {
+                let (d, out) = o.dist.eval(p);
+                d.abs() < tiny && out.dot(n) > 0.999
+            };
+            let end =
+                |s: &Sheet| s.open && s.at(p).0.abs() < tiny && s.at(p).1.dot(n).abs() > 0.999;
+            // (nor can a place right at a cone's tip be told)
+            if dist.eval(p).0.abs() > tiny
+                || !outline_contains(&placed, &outline, p)
+                || trim.own.iter().any(own)
+                || trim.sheets.iter().any(end)
+            {
+                continue;
+            }
+            if trim.near(p, t - tol) {
+                return wrong("a wall too thin", p);
+            }
+            // (all round it: right beside an edge either may be right)
+            let hollow = |d: Vec3| {
+                let wall = p - n * tol + d;
+                trim.hollow(wall) == Ok(true) && !trim.runs_out(wall)
+            };
+            let still = std::iter::once(Vec3::ZERO).chain(beside(n, 0.025 * t));
+            if !trim.near(p, t + tol) && still.into_iter().all(hollow) {
+                return wrong("a wall too thick", p);
+            }
+        }
+        Some(true)
+    };
+    let told = shell.faces.par_iter().zip(&of).map(cavity).collect();
+    if !all(told)? {
+        return Some(false);
+    }
+    // (well past the error of the mesh)
+    let room = 0.05 * t;
+    let filled = Tree::new(&mesh);
+    let behind = |(f, own): (usize, &Own)| -> Option<bool> {
+        for q in own.points.iter().filter(|_| !own.open) {
+            let n = own.dist.eval(*q).1;
+            let (before, past) = (*q - n * (t - room), *q - n * (t + room));
+            // (nothing begins or ends right beside them)
+            let round = beside(n, 0.5 * room);
+            let wall =
+                |p: Vec3| trim.within(p) && trim.near(p, t - 0.25 * room) && !trim.opened(f, p, *q);
+            let wall = wall(before) && round.iter().all(|d| wall(before + *d));
+            if wall && !filled.inside(before) {
+                return wrong("no wall", before);
+            }
+            let empty = |p: Vec3| !trim.near(p, t + 0.25 * room) && trim.hollow(p) == Ok(true);
+            let empty = empty(past) && round.iter().all(|d| empty(past + *d));
+            if empty && filled.inside(past) {
+                return wrong("no cavity", past);
+            }
+        }
+        Some(true)
+    };
+    all(trim.own.par_iter().enumerate().map(behind).collect())
+}
+
+/// The surface square to a flat face along one of its borders (the way out of the face `n`),
+/// its frame on the border: a plane from its start along a line, a cylinder through a circle.
+fn fence(edge: &Edge, n: Vec3, size: f64) -> Option<Surface> {
+    match &edge.curve {
+        Curve::Line { .. } => {
+            let along = unit(edge.end - edge.start);
+            // (a frame's `y` is `z` across `x`: along the line first, then along `n`)
+            Some(Surface::Plane(Frame::new(
+                edge.start,
+                along.cross(n),
+                along,
+            )))
+        }
+        Curve::Circle { frame, radius } if frame.z.cross(n).length() < 1e-9 => {
+            let frame = Frame::new(frame.o, n, frame.x);
+            let radius = *radius;
+            (radius > 1e-9 * size).then_some(Surface::Cylinder { frame, radius })
+        }
+        _ => None,
+    }
 }
 
 impl<'a> Trim<'a> {
@@ -262,15 +421,24 @@ impl<'a> Trim<'a> {
                     return no("an edge not between two faces");
                 };
                 let across = if a == fi { b } else { a };
+                // (told where the two faces part most clearly: at a cone's tip they do not)
                 let (ta, tb) = c.edge.range();
-                let tm = 0.5 * (ta + tb);
-                let m = c.edge.curve.point(tm);
-                let along = c.edge.curve.tangent(tm);
-                let along = unit(along) * if (tb >= ta) == c.forward { 1.0 } else { -1.0 };
-                let (n, k) = (outward(part, fi, m), outward(part, across, m));
-                let bend = match k.dot(n.cross(along)) {
-                    _ if n.cross(k).length() < 1e-4 && n.dot(k) > 0.0 => Bend::Smooth,
-                    x if x > 0.0 => Bend::Hollow,
+                let at = |x: f64| {
+                    let tm = ta + (tb - ta) * x;
+                    let m = c.edge.curve.point(tm);
+                    let along = c.edge.curve.tangent(tm);
+                    let along = unit(along) * if (tb >= ta) == c.forward { 1.0 } else { -1.0 };
+                    let (n, k) = (outward(part, fi, m), outward(part, across, m));
+                    (n.cross(k).length(), n.dot(k), k.dot(n.cross(along)))
+                };
+                let mut best = at(0.5);
+                if !matches!(c.edge.curve, Curve::Line { .. }) {
+                    let more = [0.2, 0.35, 0.65, 0.8].map(at);
+                    best = (more.into_iter()).fold(best, |a, b| if b.0 > a.0 { b } else { a });
+                }
+                let bend = match best {
+                    (sine, cosine, _) if sine < 1e-4 && cosine > 0.0 => Bend::Smooth,
+                    (_, _, x) if x > 0.0 => Bend::Hollow,
                     _ => Bend::Sharp,
                 };
                 borders.push(Border {
@@ -307,13 +475,16 @@ impl<'a> Trim<'a> {
                 points,
             });
         }
-        let mut hollows: Vec<Hollow> = Vec::new();
+        let (mut hollows, mut rims) = (Vec::new(), Vec::new());
         let mut corners: Vec<(Vec3, Vec<usize>)> = Vec::new();
         for (f, o) in own.iter().enumerate() {
             for b in &o.borders {
-                if b.bend == Bend::Hollow && f < b.across {
+                let hollow = b.bend == Bend::Hollow && f < b.across;
+                let rim = b.bend == Bend::Sharp && !o.open && own[b.across].open;
+                if hollow || rim {
                     let line = b.edge.polyline(1e-3 * size);
-                    hollows.push(Hollow {
+                    let to = if hollow { &mut hollows } else { &mut rims };
+                    to.push(Between {
                         edge: b.edge.clone(),
                         bound: Bound::of(line.into_iter(), 1e-3 * size),
                         on: [f, b.across],
@@ -417,6 +588,49 @@ impl<'a> Trim<'a> {
                 range,
             });
         }
+        // An open face that goes on smoothly in a kept one (a floor cut in two): the wall under
+        // that one ends square to it, right below the open face's outline.
+        let level = |h: usize| {
+            let smooth = |b: &&Border| b.bend == Bend::Smooth && !own[b.across].open;
+            own[h].open && own[h].borders.iter().any(|b| smooth(&b))
+        };
+        for h in (0..own.len()).filter(|h| level(*h)) {
+            for b in &own[h].borders {
+                let Some(surface) = fence(&b.edge, own[h].dist.eval(b.edge.start).1, size) else {
+                    return no("an open face with a border that cannot be moved down");
+                };
+                let (lo, hi) = (-(1.0 + reach) * t, (1.0 + reach) * t);
+                let known = (sheets.iter_mut()).find(|s| same_surface(&s.surface, &surface, size));
+                if let Some(s) = known {
+                    s.both = true;
+                    s.open = true;
+                    s.reach_to(&[b.edge.start, b.edge.end], hi);
+                    continue;
+                }
+                let range = match &surface {
+                    Surface::Plane(_) => {
+                        let long = (b.edge.end - b.edge.start).length();
+                        [lo, long + hi, lo, hi]
+                    }
+                    _ => [0.0, TAU, lo, hi],
+                };
+                let face = Face {
+                    surface: surface.clone(),
+                    same_sense: true,
+                    loops: Vec::new(),
+                };
+                sheets.push(Sheet {
+                    dist: Offsetable::of(&face).unwrap(),
+                    depth: 0.0,
+                    surface,
+                    same_sense: true,
+                    open: true,
+                    both: true,
+                    faces: Vec::new(),
+                    range,
+                });
+            }
+        }
         Ok(Trim {
             part,
             t,
@@ -424,6 +638,7 @@ impl<'a> Trim<'a> {
             own,
             sheets,
             hollows,
+            rims,
             corners,
             mesh,
         })
@@ -436,34 +651,45 @@ impl<'a> Trim<'a> {
     /// `s` lies before that one: there the face `k` goes on down past the opening.
     fn opened(&self, k: usize, s: Vec3, q: Vec3) -> bool {
         let tiny = 1e-7 * self.size;
+        // (`q` may lie a little within a border, and past another one at a corner)
+        let past = tiny.max(2e-3 * self.t);
         self.own[k].borders.iter().any(|b| {
             let h = b.across;
             let plane = &self.own[h];
             if !plane.open
                 || b.bend != Bend::Hollow
                 || plane.dist.eval(s).0 >= 0.0
-                || plane.dist.eval(q).0 < -tiny
+                || plane.dist.eval(q).0 < -past
             {
                 return false;
             }
             let foot = self.own[k].nearest(b, s).1;
             let ends = [b.edge.start, b.edge.end];
-            !ends.iter().any(|v| {
-                let close = (*v - foot).length() < 2.0 * self.t;
-                let whole = (ends[0] - ends[1]).length() < tiny;
-                let mut with = self.corners.iter().filter(|c| (c.0 - *v).length() < tiny);
-                close
-                    && !whole
-                    && with.any(|c| {
-                        c.1.iter().any(|j| {
-                            let mut meets = plane.borders.iter();
-                            *j != k
-                                && !self.own[*j].open
-                                && meets.any(|b| b.across == *j && b.bend == Bend::Sharp)
-                                && self.own[*j].dist.eval(s).0 > 0.0
-                        })
-                    })
-            })
+            let whole = (ends[0] - ends[1]).length() < tiny;
+            // (the kept faces the opening ends at close by: `s` in front of all of them)
+            let close = |v: &&Vec3| !whole && (**v - foot).length() < 2.0 * self.t;
+            let mut at = (ends.iter().filter(close))
+                .flat_map(|v| self.corners.iter().filter(|c| (c.0 - *v).length() < tiny))
+                .flat_map(|c| &c.1)
+                .filter(|j| {
+                    let mut meets = plane.borders.iter();
+                    **j != k
+                        && !self.own[**j].open
+                        && meets.any(|b| b.across == **j && b.bend == Bend::Sharp)
+                })
+                .peekable();
+            at.peek().is_none() || !at.all(|j| self.own[*j].dist.eval(s).0 > 0.0)
+        })
+    }
+
+    /// Whether `s` lies right below an open face that goes on smoothly in the kept face `k`.
+    fn under(&self, k: usize, s: Vec3) -> bool {
+        self.own[k].borders.iter().any(|b| {
+            let open = &self.own[b.across];
+            b.bend == Bend::Smooth && open.open && {
+                let (d, n) = open.dist.eval(s);
+                d < 0.0 && outline_contains(&open.placed, &open.outline, s - n * d)
+            }
         })
     }
 
@@ -474,7 +700,7 @@ impl<'a> Trim<'a> {
                 return false;
             }
             let (d, q, side) = f.distance(s, 1e-3 * self.t);
-            d < far && side.is_none_or(|d| d <= 0.0) && !self.opened(k, s, q)
+            d < far && side.is_none_or(|d| d <= 0.0) && !self.opened(k, s, q) && !self.under(k, s)
         })
     }
 
@@ -482,6 +708,7 @@ impl<'a> Trim<'a> {
     /// nearest edge.
     fn within(&self, s: Vec3) -> bool {
         let mut foot = (f64::MAX, true);
+        let mut torn = false;
         let mut edge = (f64::MAX, None);
         // (the nearest first, by their boxes)
         let mut order: Vec<(f64, usize)> = (self.own.iter().enumerate())
@@ -494,8 +721,11 @@ impl<'a> Trim<'a> {
             }
             let f = &self.own[k];
             let (d, n) = f.dist.eval(s);
-            if d.abs() < foot.0 && outline_contains(&f.placed, &f.outline, s - n * d) {
-                foot = (d.abs(), d < 0.0);
+            let near = d.abs() < foot.0 * (1.0 + 1e-6);
+            if near && outline_contains(&f.placed, &f.outline, s - n * d) {
+                // (two faces that touch there, with nothing between them, tell nothing)
+                torn = d.abs() > foot.0 * (1.0 - 1e-6) && foot.1 != (d < 0.0);
+                foot = (d.abs().min(foot.0), d < 0.0);
             }
             for b in &f.borders {
                 let (d, q, _) = f.nearest(b, s);
@@ -508,7 +738,10 @@ impl<'a> Trim<'a> {
             }
         }
         if foot.0 <= edge.0 * (1.0 + 1e-6) {
-            return foot.1;
+            return match torn {
+                true => crate::features::inside(&self.mesh, s),
+                false => foot.1,
+            };
         }
         let behind = |f: usize| self.own[f].dist.eval(s).0 < 0.0;
         match edge.1 {
@@ -528,6 +761,9 @@ impl<'a> Trim<'a> {
         if self.near(s, self.t) || !self.within(s) {
             return Ok(false);
         }
+        if self.flares(s) {
+            return Ok(false);
+        }
         // (a corner's tip is no further from its edge than this but between faces that all but
         // lie on each other)
         let most = 12.0 * self.t;
@@ -542,7 +778,9 @@ impl<'a> Trim<'a> {
         edges.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (far, q, k) in edges {
             let on = self.hollows[k].on;
-            if self.shut_off(s, q, on) || !self.joined(s, q, on) {
+            let under = on.iter().any(|f| self.under(*f, s));
+            let ended = self.ends_before(k, s, q);
+            if under || ended || self.shut_off(s, q, on) || !self.joined(s, q, on) {
                 continue;
             }
             // (faces further off may shut each other out: then the ones close by tell)
@@ -563,6 +801,86 @@ impl<'a> Trim<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether `s` lies in what goes on of a kept face's wall past its edge with an open face,
+    /// up to that one's plane: where the two make an obtuse edge.
+    fn flares(&self, s: Vec3) -> bool {
+        self.rims.iter().any(|e| {
+            if e.bound.off(s) > 12.0 * self.t {
+                return false;
+            }
+            let [k, h] = e.on;
+            let (d, n) = self.own[k].dist.eval(s);
+            let past = self.own[h].dist.eval(s - n * d).0 > 0.0;
+            if !(-self.t..0.0).contains(&d) || !past || self.own[h].dist.eval(s).0 > 0.0 {
+                return false;
+            }
+            let q = e.edge.curve.point(param_on(&e.edge, s));
+            if !self.goes_on(k, &e.edge, s, q) {
+                return false;
+            }
+            let clear = (1..8).all(|k| self.within(s + (q - s) * (k as f64 / 8.0)));
+            clear && !self.shut_off(s, q, e.on)
+        })
+    }
+
+    /// Whether the hollow edge `k` ends in the plane of an open face, at its point `q`, and what
+    /// fills it out does so before `s`: that lies past the plane, or the edge, coming down the
+    /// open face, would have gone into the solid behind it.
+    fn ends_before(&self, k: usize, s: Vec3, q: Vec3) -> bool {
+        let tiny = 1e-7 * self.size;
+        let edge = &self.hollows[k].edge;
+        let (ta, tb) = edge.range();
+        let middle = edge.curve.point(0.5 * (ta + tb));
+        let along = unit(edge.curve.tangent(param_on(edge, q)));
+        let on = q + along * (s - q).dot(along);
+        let mut at = (self.corners.iter()).filter(|c| (c.0 - q).length() < tiny);
+        at.any(|c| {
+            let mut open = c.1.iter().map(|f| &self.own[*f]).filter(|f| f.open);
+            open.any(|f| match f.dist.eval(middle).0 {
+                d if d < -tiny => f.dist.eval(s).0 > tiny,
+                d if d > tiny => f.dist.eval(on).0 < -tiny,
+                _ => false,
+            })
+        })
+    }
+
+    /// Whether `s` lies in what fills out a hollow edge past that one's end at an open face, up
+    /// to the plane of this.
+    fn runs_out(&self, s: Vec3) -> bool {
+        self.hollows.iter().any(|e| {
+            if e.bound.off(s) > 12.0 * self.t {
+                return false;
+            }
+            let q = e.edge.curve.point(param_on(&e.edge, s));
+            let filled = |f: &usize| self.own[*f].dist.eval(s).0 > -self.t;
+            let mut at = (self.corners.iter()).filter(|c| (c.0 - q).length() < 1e-7 * self.size);
+            e.on.iter().all(filled)
+                && at.any(|c| {
+                    let mut open = c.1.iter().map(|f| &self.own[*f]).filter(|f| f.open);
+                    open.any(|f| f.dist.eval(s).0 < 0.0)
+                })
+        })
+    }
+
+    /// Whether the wall of the face `k` goes on beside its border `edge` as far as `s`, whose
+    /// nearest point of that is `q`: past an end of it only where the face ends in a sharp edge.
+    fn goes_on(&self, k: usize, edge: &Arc<Edge>, s: Vec3, q: Vec3) -> bool {
+        let tiny = 1e-7 * self.size;
+        let at_end = |v: Vec3| (v - q).length() < tiny;
+        let whole = (edge.start - edge.end).length() < tiny;
+        if whole || !(at_end(edge.start) || at_end(edge.end)) {
+            return true;
+        }
+        let along = unit(edge.curve.tangent(param_on(edge, q)));
+        if (s - q).dot(along).abs() < 1e-6 * self.t {
+            return true;
+        }
+        let mut next = (self.own[k].borders.iter())
+            .filter(|b| !Arc::ptr_eq(&b.edge, edge))
+            .filter(|b| at_end(b.edge.start) || at_end(b.edge.end));
+        next.all(|b| b.bend == Bend::Sharp)
     }
 
     /// Whether another wall of the same hollow stands between the corner of the faces `on` at
@@ -650,12 +968,19 @@ impl<'a> Trim<'a> {
     /// The faces `on` of a hollow edge and those they meet, one through another, in edges no
     /// further than `reach` from the point `q` of it.
     fn about(&self, q: Vec3, on: [usize; 2], reach: f64) -> Vec<usize> {
+        // (not the open rest of a floor cut in two: the wall ends square to it)
+        let borders = on.iter().flat_map(|f| &self.own[*f].borders);
+        let level: Vec<usize> = borders
+            .filter(|b| b.bend == Bend::Smooth && self.own[b.across].open)
+            .map(|b| b.across)
+            .collect();
         let mut faces: Vec<usize> = on.to_vec();
         let mut k = 0;
         while k < faces.len() {
             let own = &self.own[faces[k]];
             for b in &own.borders {
-                if !faces.contains(&b.across) && own.nearest(b, q).0 < reach {
+                let known = faces.contains(&b.across) || level.contains(&b.across);
+                if !known && own.nearest(b, q).0 < reach {
                     faces.push(b.across);
                 }
             }
@@ -1283,5 +1608,48 @@ impl<'a> Trim<'a> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::{box_part, cylinder_part, sphere_part};
+    use crate::xform::Xform;
+
+    fn at(p: Part, x: f64, y: f64, z: f64) -> Part {
+        p.transformed(&Xform::translation(Vec3::new(x, y, z)))
+    }
+
+    #[test]
+    fn a_shell_with_walls_of_another_thickness_is_told() {
+        let block = at(box_part(40.0, 30.0, 12.0), -20.0, -15.0, 0.0);
+        let hole = at(cylinder_part(5.0, 20.0), 3.0, 2.0, 5.0);
+        let body = boolean(&block, &hole, BoolOp::Subtract).unwrap();
+        let top = (0..body.faces.len())
+            .find(|f| outward(&body, *f, Vec3::new(0.0, 0.0, 12.0)).z > 0.9)
+            .unwrap();
+        for open in [vec![], vec![top]] {
+            let shell = shell_trimmed(&body, 1.0, &open).unwrap();
+            assert_eq!(walls_right(&body, 1.0, &open, &shell), Some(true));
+            for other in [0.9, 0.99, 1.01, 1.1] {
+                let told = walls_right(&body, other, &open, &shell);
+                assert_eq!(told, Some(false), "taken for {other} thick, open {open:?}");
+            }
+            // (no cavity at all)
+            assert_eq!(walls_right(&body, 1.0, &open, &body), Some(false));
+        }
+    }
+
+    #[test]
+    fn walls_that_run_through_each_other_are_told() {
+        // a ball cut out of a thin block: moved face by face, its wall runs through the floor
+        let block = at(box_part(45.0, 57.0, 10.0), -22.5, -28.5, 0.0);
+        let ball = at(sphere_part(9.0), -1.0, -4.0, 10.0);
+        let body = boolean(&block, &ball, BoolOp::Subtract).unwrap();
+        let by_face = crate::shell::shell_planar(&body, 1.0, &[]).unwrap();
+        assert_eq!(walls_right(&body, 1.0, &[], &by_face), Some(false));
+        let shell = crate::shell::shell_body(&body, 1.0, &[]).unwrap();
+        assert_eq!(walls_right(&body, 1.0, &[], &shell), Some(true));
     }
 }

@@ -7,7 +7,7 @@
 //! is wrong and what was refused (each one with `NURBIX_STRESS_ALL`).
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
-use nurbix_brep::{boolean, fillet_edge, mass_props, shell_body, Part, Xform};
+use nurbix_brep::{boolean, fillet_edge, mass_props, shell_body, Face, Part, Surface, Xform};
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
@@ -48,36 +48,80 @@ enum Body {
     Ball(f64, [f64; 3]),
 }
 
+/// How far a body's flat faces are moved outward, by axis and end; `round` its curved one.
+#[derive(Clone, Copy)]
+struct Moves {
+    flat: [[f64; 2]; 3],
+    round: f64,
+}
+
 impl Body {
-    /// Where the upright line at `x`, `y` runs through the body, its faces moved outward by `m`.
-    fn upright(&self, m: f64, x: f64, y: f64) -> Option<(f64, f64)> {
+    /// Its flat faces: axis, end (0 low, 1 high) and place along the axis.
+    fn flats(&self) -> Vec<(usize, usize, f64)> {
+        match *self {
+            Body::Block(a, b) => (0..3).flat_map(|k| [(k, 0, a[k]), (k, 1, b[k])]).collect(),
+            Body::Rod(_, _, z) => vec![(2, 0, z[0]), (2, 1, z[1])],
+            Body::Cone(_, _, z, _) => vec![(2, 0, z)],
+            Body::Ball(..) => Vec::new(),
+        }
+    }
+
+    /// Where the upright line at `x`, `y` runs through the body with its faces moved.
+    fn upright(&self, m: &Moves, x: f64, y: f64) -> Option<(f64, f64)> {
         let off = |at: [f64; 2]| (x - at[0]).hypot(y - at[1]);
+        let [low, high] = m.flat[2];
         let (lo, hi) = match *self {
             Body::Block(a, b) => {
-                let within = |v: f64, k: usize| v > a[k] - m && v < b[k] + m;
-                (within(x, 0) && within(y, 1)).then_some((a[2] - m, b[2] + m))?
+                let within = |v: f64, k: usize| v > a[k] - m.flat[k][0] && v < b[k] + m.flat[k][1];
+                (within(x, 0) && within(y, 1)).then_some((a[2] - low, b[2] + high))?
             }
-            Body::Rod(r, at, z) => (off(at) < r + m).then_some((z[0] - m, z[1] + m))?,
+            Body::Rod(r, at, z) => (off(at) < r + m.round).then_some((z[0] - low, z[1] + high))?,
             Body::Cone(r, at, z, h) => {
-                let side = r + m * (1.0 + (r / h) * (r / h)).sqrt();
-                (z - m, z + h * (side - off(at)) / r)
+                let side = r + m.round * (1.0 + (r / h) * (r / h)).sqrt();
+                (z - low, z + h * (side - off(at)) / r)
             }
             Body::Ball(r, at) => {
-                let h2 = (r + m) * (r + m) - off([at[0], at[1]]).powi(2);
+                let h2 = (r + m.round).powi(2) - off([at[0], at[1]]).powi(2);
                 let h = (h2 > 0.0).then(|| h2.sqrt())?;
                 (at[2] - h, at[2] + h)
             }
         };
         (lo < hi).then_some((lo, hi))
     }
+
+    /// Its outline from above with its faces moved: a box, or a circle's radius and middle.
+    fn outline(&self, m: &Moves) -> Result<(f64, [f64; 2]), [[f64; 2]; 2]> {
+        match *self {
+            Body::Block(a, b) => Err([0, 1].map(|k| [a[k] - m.flat[k][0], b[k] + m.flat[k][1]])),
+            Body::Rod(r, at, _) => Ok((r + m.round, at)),
+            Body::Cone(r, at, _, h) => {
+                let side = m.round * (1.0 + (r / h) * (r / h)).sqrt();
+                Ok((r + side + m.flat[2][0] * r / h, at))
+            }
+            Body::Ball(r, at) => Ok((r + m.round, [at[0], at[1]])),
+        }
+    }
 }
 
 /// The volume of the cavity walls `t` thick leave in a solid of these bodies: each moved by the
 /// wall, inward if it is added and outward if it is taken away, and put together in turn. (A
-/// corner between two walls is filled out sharp.) Summed along upright lines, set between the
-/// outlines of the bodies as seen from above.
-fn cavity(bodies: &[(Body, bool)], t: f64) -> f64 {
-    let moved = |added: bool| if added { -t } else { t };
+/// corner between two walls is filled out sharp.) An open face, given by its body, axis and
+/// end, stays where it is: the walls beside it end on its plane. Summed along upright lines, set
+/// between the outlines of the bodies as seen from above.
+fn cavity(bodies: &Bodies, t: f64, open: Option<(usize, usize, usize)>) -> f64 {
+    let moved: Vec<(Body, bool, Moves)> = (bodies.iter().enumerate())
+        .map(|(k, (body, added))| {
+            let m = if *added { -t } else { t };
+            let mut moves = Moves {
+                flat: [[m; 2]; 3],
+                round: m,
+            };
+            if let Some((_, axis, end)) = open.filter(|o| o.0 == k) {
+                moves.flat[axis][end] = 0.0;
+            }
+            (*body, *added, moves)
+        })
+        .collect();
     // the middles of `n` steps between each two of the places, with the step's width
     let steps = |mut at: Vec<f64>, n: usize| -> Vec<(f64, f64)> {
         at.sort_by(f64::total_cmp);
@@ -88,21 +132,15 @@ fn cavity(bodies: &[(Body, bool)], t: f64) -> f64 {
         }
         out
     };
-    let outline = |body: &Body, m: f64| match *body {
-        Body::Block(a, b) => Err([[a[0] - m, b[0] + m], [a[1] - m, b[1] + m]]),
-        Body::Rod(r, at, _) => Ok((r + m, at)),
-        Body::Cone(r, at, _, h) => Ok((r + m * ((1.0 + (r / h) * (r / h)).sqrt() + r / h), at)),
-        Body::Ball(r, at) => Ok((r + m, [at[0], at[1]])),
-    };
-    let across: Vec<f64> = (bodies.iter())
-        .flat_map(|(b, added)| match outline(b, moved(*added)) {
+    let across: Vec<f64> = (moved.iter())
+        .flat_map(|(b, _, m)| match b.outline(m) {
             Err(block) => block[0],
             Ok((r, at)) => [at[0] - r, at[0] + r],
         })
         .collect();
     let mut sum = 0.0;
     for (x, dx) in steps(across, 60) {
-        let along = (bodies.iter()).filter_map(|(b, added)| match outline(b, moved(*added)) {
+        let along = moved.iter().filter_map(|(b, _, m)| match b.outline(m) {
             Err(block) => Some(block[1]),
             Ok((r, at)) => {
                 let h2 = r * r - (x - at[0]) * (x - at[0]);
@@ -111,8 +149,8 @@ fn cavity(bodies: &[(Body, bool)], t: f64) -> f64 {
         });
         for (y, dy) in steps(along.flatten().collect(), 40) {
             let mut inside: Vec<(f64, f64)> = Vec::new();
-            for (body, added) in bodies {
-                let Some((lo, hi)) = body.upright(moved(*added), x, y) else {
+            for (body, added, m) in &moved {
+                let Some((lo, hi)) = body.upright(m, x, y) else {
                     continue;
                 };
                 let parts = inside.iter();
@@ -125,6 +163,42 @@ fn cavity(bodies: &[(Body, bool)], t: f64) -> f64 {
         }
     }
     sum
+}
+
+/// Which body's which flat face a flat face of the solid is: the last one in its plane that
+/// looks its way and has a point of it. (At the solid's scale.)
+fn made_by(bodies: &Bodies, part: &Part, face: usize, scale: f64) -> Option<(usize, usize, usize)> {
+    let one = Part {
+        faces: vec![part.faces[face].clone()],
+        ..Part::default()
+    };
+    let params = nurbix_brep::TessParams::for_part(part);
+    let mesh = nurbix_brep::tessellate_part(&one, &params).0;
+    let area = |t: &usize| {
+        let [a, b, c] = mesh.triangle_vertices(*t);
+        (b - a).cross(c - a).length()
+    };
+    let big = (0..mesh.triangles.len()).max_by(|a, b| area(a).total_cmp(&area(b)))?;
+    let [a, b, c] = mesh.triangle_vertices(big);
+    let (p, n) = ((a + b + c) * (1.0 / 3.0 / scale), (b - a).cross(c - a));
+    let (p, n) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
+    let still = Moves {
+        flat: [[1e-6; 2]; 3],
+        round: 1e-6,
+    };
+    let mut found = None;
+    for (k, (body, added)) in bodies.iter().enumerate() {
+        for (axis, end, at) in body.flats() {
+            let out = if (end == 1) == *added { 1.0 } else { -1.0 };
+            let level = n[axis].abs() > 0.9 * (n[0].hypot(n[1]).hypot(n[2]));
+            let on = level && n[axis] * out > 0.0 && (p[axis] - at).abs() < 1e-6;
+            let within = body.upright(&still, p[0], p[1]);
+            if on && within.is_some_and(|(lo, hi)| p[2] > lo && p[2] < hi) {
+                found = Some((k, axis, end));
+            }
+        }
+    }
+    found
 }
 
 /// A block or a round stock with a boss, a hole or a pocket or two: what parts are made of.
@@ -295,8 +369,8 @@ fn expected(part: &Part, edge: usize, size: f64, chamfer: bool) -> Option<(f64, 
         })
         .fold(0.0, f64::max);
     // (along a straight edge between cylinders, the section's own sides are curved)
-    let curved = |f: &nurbix_brep::Face| match f.surface {
-        nurbix_brep::Surface::Cylinder { radius, .. } => 1.0 / radius,
+    let curved = |f: &Face| match f.surface {
+        Surface::Cylinder { radius, .. } => 1.0 / radius,
         _ => 0.0,
     };
     let bend = bend.max(curved(f1)).max(curved(f2));
@@ -482,7 +556,7 @@ fn shells(seed: u64, scale: f64) -> Found {
     let mut r = Rng(seed);
     let t = scale * [0.5, 1.0][r.below(2) as usize];
     let face = r.below(part.faces.len() as u64) as usize;
-    let flat = matches!(part.faces[face].surface, nurbix_brep::Surface::Plane { .. });
+    let flat = matches!(part.faces[face].surface, Surface::Plane { .. });
     for open in [vec![], if flat { vec![face] } else { vec![] }] {
         let what = format!("{seed} ({name}) shell {t} open {open:?}");
         let clock = Instant::now();
@@ -492,8 +566,7 @@ fn shells(seed: u64, scale: f64) -> Found {
             Err(why) => f.refused.entry(why.to_string()).or_default().push(what),
             Ok(p) => {
                 f.done += 1;
-                let meshed =
-                    |x: &nurbix_brep::Face| matches!(x.surface, nurbix_brep::Surface::Mesh(_));
+                let meshed = |x: &Face| matches!(x.surface, Surface::Mesh(_));
                 if p.faces.iter().any(meshed) {
                     f.meshed.push(what.clone());
                 }
@@ -519,8 +592,18 @@ fn shells(seed: u64, scale: f64) -> Found {
                                 "{what}: volume {v:.3} of {whole:.3}, walls about {wall:.3}"
                             ));
                         }
-                        if open.is_empty() && !p.faces.iter().any(meshed) {
-                            let want = cavity(&bodies, t / scale) * scale.powi(3);
+                        let from = |k: usize| made_by(&bodies, &part, k, scale);
+                        let gone = open.first().map(|k| from(*k));
+                        // (a face cut in two, the other half of which has its wall)
+                        let half = open.first().is_some_and(|k| {
+                            let mut flat = (0..part.faces.len()).filter(|f| f != k);
+                            flat.any(|f| from(f) == from(*k))
+                        });
+                        if gone == Some(None) {
+                            f.wrong.push(format!("{what}: whose face is open?"));
+                        } else if !half && !p.faces.iter().any(meshed) {
+                            let gone = gone.flatten();
+                            let want = cavity(&bodies, t / scale, gone) * scale.powi(3);
                             if (whole - v - want).abs() > 1e-3 * want {
                                 let got = whole - v;
                                 f.wrong
@@ -533,6 +616,68 @@ fn shells(seed: u64, scale: f64) -> Found {
         }
         if !flat {
             break;
+        }
+    }
+    f
+}
+
+/// Shells of the solid once two of its edges are rounded, closed and with an open face: closed
+/// solids with walls of about the right volume.
+fn rounded(seed: u64, scale: f64) -> Found {
+    let mut f = Found::default();
+    let Some((mut part, mut name)) = solid(seed, scale) else {
+        return f;
+    };
+    let mut r = Rng(seed);
+    let mut left = 2;
+    for _ in 0..12 {
+        let e = r.below(part.edges().len() as u64) as usize;
+        let size = scale * [1.0, 2.0, 3.0][r.below(3) as usize];
+        if left == 0 {
+            break;
+        }
+        let torus = |p: &Part| {
+            let ring = |f: &&Face| matches!(f.surface, Surface::Torus { .. });
+            p.faces.iter().filter(ring).count()
+        };
+        // (one round edge at least, if any will do)
+        if let Ok(p) = fillet_edge(&part, e, size, false) {
+            if measure(&p).is_ok() && (left == 1 || torus(&p) > torus(&part)) {
+                name += &format!(", round {size} of edge {e}");
+                (part, left) = (p, left - 1);
+            }
+        }
+    }
+    let Ok((whole, area)) = measure(&part) else {
+        return f;
+    };
+    let t = scale * [0.5, 1.0][r.below(2) as usize];
+    let flat = |k: &usize| matches!(part.faces[*k].surface, Surface::Plane { .. });
+    let flat: Vec<usize> = (0..part.faces.len()).filter(flat).collect();
+    let face = flat[r.below(flat.len() as u64) as usize];
+    for open in [vec![], vec![face]] {
+        let what = format!("{seed} ({name}) shell {t} open {open:?}");
+        let clock = Instant::now();
+        let made = shell_body(&part, t, &open);
+        f.times.push((clock.elapsed().as_secs_f64(), what.clone()));
+        match made {
+            Err(why) => f.refused.entry(why.to_string()).or_default().push(what),
+            Ok(p) => {
+                f.done += 1;
+                if p.faces
+                    .iter()
+                    .any(|x| matches!(x.surface, Surface::Mesh(_)))
+                {
+                    f.meshed.push(what.clone());
+                }
+                match measure(&p) {
+                    Err(why) => f.wrong.push(format!("{what}: {why}")),
+                    Ok((v, _)) if open.is_empty() && (v / (area * t) - 1.0).abs() > 0.25 => {
+                        f.wrong.push(format!("{what}: volume {v:.3} of {whole:.3}"));
+                    }
+                    Ok(_) => {}
+                }
+            }
         }
     }
     f
@@ -555,7 +700,11 @@ fn all(check: Check, seeds: Vec<u64>, scale: f64) -> Vec<(Found, f64, u64)> {
 fn survey() {
     let spec = std::env::var("NURBIX_STRESS").unwrap_or("rounds:0..100".into());
     let p: Vec<&str> = spec.split(':').collect();
-    let check: Check = if p[0] == "shells" { shells } else { rounds };
+    let check: Check = match p[0] {
+        "shells" => shells,
+        "rounded" => rounded,
+        _ => rounds,
+    };
     let seeds: Vec<u64> = match p[1].split_once("..") {
         Some((from, to)) => (from.parse().unwrap()..to.parse().unwrap()).collect(),
         None => p[1].split(',').map(|s| s.parse().unwrap()).collect(),
@@ -666,8 +815,8 @@ fn arcs_and_whole_rims_are_rounded_and_chamfered_exactly() {
             let out = fillet_edge(&part, edge, 1.0, chamfer).unwrap();
             assert_eq!(out.faces.len(), part.faces.len() + 1);
             assert!(out.faces.iter().any(|f| match f.surface {
-                nurbix_brep::Surface::Torus { minor, .. } => !chamfer && minor == 1.0,
-                nurbix_brep::Surface::Cone { .. } => chamfer,
+                Surface::Torus { minor, .. } => !chamfer && minor == 1.0,
+                Surface::Cone { .. } => chamfer,
                 _ => false,
             }));
             let (v, _) = measure(&out).unwrap();
@@ -758,7 +907,7 @@ fn shells_of_overlapping_features_are_exact() {
     let volume = |p: &Part| measure(p).unwrap().0;
     let check = |part: &Part, cavity: &Part| {
         let out = shell_body(part, 1.0, &[]).unwrap();
-        let mesh = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
+        let mesh = |f: &Face| matches!(f.surface, Surface::Mesh(_));
         assert!(!out.faces.iter().any(mesh), "left as triangles");
         let (got, want) = (volume(&out), volume(part) - volume(cavity));
         assert!(
@@ -888,7 +1037,7 @@ fn shells_of_cut_cones_and_balls_are_exact() {
     for (seed, t, cavity) in cases {
         let (part, name) = solid(seed, 1.0).unwrap();
         let out = shell_body(&part, t, &[]).expect(&name);
-        let mesh = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
+        let mesh = |f: &Face| matches!(f.surface, Surface::Mesh(_));
         assert!(!out.faces.iter().any(mesh), "{name}: left as triangles");
         let whole = measure(&part).unwrap().0;
         let got = whole - measure(&out).unwrap().0;
@@ -1040,7 +1189,7 @@ fn shells_with_walls_close_together_are_exact() {
     for (seed, t, features) in cases {
         let (part, name) = solid(seed, 1.0).unwrap();
         let out = shell_body(&part, t, &[]).expect(&name);
-        let mesh = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
+        let mesh = |f: &Face| matches!(f.surface, Surface::Mesh(_));
         assert!(!out.faces.iter().any(mesh), "{name}: left as triangles");
         let whole = measure(&part).unwrap().0;
         let (got, cavity) = (whole - measure(&out).unwrap().0, volume(&features));
@@ -1053,13 +1202,14 @@ fn shells_with_walls_close_together_are_exact() {
 
 /// Shells that were refused, left as triangles or had walls that ran through each other: cones
 /// and balls cut by pockets and holes or run into bosses, corners cut away that come back as the
-/// walls are moved, walls that end on an opening. Each closed one has the cavity its moved
-/// bodies leave (see [`cavity`]), worked out on its own.
+/// walls are moved, walls that end on an opening, half a floor opened, a cone's tip on another
+/// face. Each has the cavity its moved bodies leave (see [`cavity`]), worked out on its own.
 #[test]
 fn shells_of_hard_solids_are_exact() {
     let seeds = [
         5, 46, 137, 187, 239, 240, 276, 282, 289, 294, 322, 330, 348, 435, 470, 495, 545, 554, 580,
-        648, 694, 715, 893, 982, 986, 1011, 1062, 1398, 1569, 1708,
+        590, 648, 694, 704, 715, 749, 893, 982, 986, 1011, 1026, 1062, 1157, 1360, 1398, 1569,
+        1637, 1708, 1997, 2138,
     ];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| shells(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
@@ -1089,7 +1239,7 @@ fn a_shell_of_a_plate_with_many_holes_is_exact() {
     }
     let plate = box_part(100.0, 100.0, 12.0);
     let plate = boolean(&plate, &holes, BoolOp::Subtract).unwrap();
-    let below = |f: &nurbix_brep::Face| matches!(&f.surface, nurbix_brep::Surface::Plane(p) if p.z.z.abs() > 0.5 && p.o.z.abs() < 1e-9);
+    let below = |f: &Face| matches!(&f.surface, Surface::Plane(p) if p.z.z.abs() > 0.5 && p.o.z.abs() < 1e-9);
     let below = plate.faces.iter().position(below).unwrap();
     let pi = std::f64::consts::PI;
     let whole = 100.0 * 100.0 * 12.0 - 30.0 * pi * 16.0 * 7.0;
