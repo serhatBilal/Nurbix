@@ -397,6 +397,15 @@ pub(super) fn free_cutter(
             }
         }
     }
+    // what the ball touches is on the part: a section that reaches farther from the edge than
+    // the part is large found a foot where a face's surface runs away (two faces next to
+    // smooth, a surface past its border)
+    let runs_away = |(&(e, _), o): (&(Vec3, Vec3), &Outline)| {
+        o.iter().flatten().any(|p| (*p - e).length() > diag)
+    };
+    if st.iter().zip(&outlines).any(runs_away) {
+        return Err(FilletError::Degenerate);
+    }
     let n = st.len();
     let (e0, t0) = st[0];
     let (e1, t1) = st[n - 1];

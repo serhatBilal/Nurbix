@@ -1957,9 +1957,26 @@ pub fn fillet_corner(part: &Part, vertex: Vec3, size: f64) -> Result<Part, Fille
             let i = r.resolve(&cur).ok_or(FilletError::NotACorner)?;
             cur = fillet_edge(&cur, i, size, false)?;
         }
-        // the foot arcs first (they join the concave lines tangentially), then the lines
         let near = 2.0 * size + tol;
         let at_vertex = |p: Vec3| (p - vertex).length() < near;
+        // (one convex edge: the foot is one line, arc, line, made in one piece)
+        let foot = cur.edges().iter().position(|e| {
+            !matches!(e.curve, Curve::Line { .. }) && at_vertex(e.start) && at_vertex(e.end)
+        });
+        if let Some(i) = foot.filter(|_| adds.iter().filter(|a| **a).count() == 2) {
+            let chain = tangent_chain(&cur, i);
+            let whole = refs
+                .iter()
+                .filter(|(_, add)| *add)
+                .all(|(r, _)| r.resolve(&cur).is_some_and(|k| chain.contains(&k)));
+            if whole {
+                if let Ok(done) = fillet_chain(&cur, i, size, false) {
+                    return Ok(done);
+                }
+            }
+        }
+        // otherwise the foot arcs first (they join the concave lines tangentially), then the
+        // lines
         for _ in 0..4 {
             let arc = cur.edges().iter().enumerate().find_map(|(i, e)| {
                 (!matches!(e.curve, Curve::Line { .. })
@@ -4057,6 +4074,39 @@ mod chained {
         let (vol, closed, failed) = solid_volume(&out);
         assert_eq!(failed, 0);
         assert!(closed, "closed solid");
-        assert!((vol - want).abs() < 0.3, "{vol} vs {want}");
+        assert!((vol - want).abs() < 0.05, "{vol} vs {want}");
+        // 11 faces before, the round of the upright edge and the three pieces of the foot
+        assert_eq!(out.faces.len(), 15);
+    }
+
+    #[test]
+    fn a_strip_that_runs_away_from_the_part_is_refused() {
+        // the foot's arc rounded alone leaves short edges between faces next to smooth: the
+        // ball along one of them touched a face's surface two metres from a part of 32 mm
+        let slab = box_part(20.0, 20.0, 8.0);
+        let tower = box_part(8.0, 8.0, 8.0)
+            .transformed(&crate::xform::Xform::translation(Vec3::new(4.0, 4.0, 8.0)));
+        let l = crate::boolean(&slab, &tower, BoolOp::Union).unwrap();
+        let v = Vec3::new(12.0, 4.0, 8.0);
+        let upright = |e: &Arc<Edge>| {
+            (e.start - v).length().min((e.end - v).length()) < 1e-9
+                && (e.start.z - e.end.z).abs() > 7.0
+        };
+        let e = l.edges().iter().position(upright).expect("edge");
+        let one = fillet_edge(&l, e, 1.5, false).unwrap();
+        let near = |p: Vec3| (p - v).length() < 3.0;
+        let foot =
+            |e: &Arc<Edge>| !matches!(e.curve, Curve::Line { .. }) && near(e.start) && near(e.end);
+        let arc = one.edges().iter().position(foot).expect("arc");
+        let arc_alone = fillet_edge(&one, arc, 1.5, false).unwrap();
+        let mut served = 0;
+        for i in 0..arc_alone.edges().len() {
+            if let Ok(c) = edge_cutter(&arc_alone, i, 1.5, false) {
+                let (lo, hi) = c.part.bounds().expect("bounds");
+                assert!((hi - lo).length() < 100.0, "edge {i}: {lo:?} {hi:?}");
+                served += 1;
+            }
+        }
+        assert!(served > 10, "{served}");
     }
 }
