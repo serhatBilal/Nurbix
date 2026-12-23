@@ -5,9 +5,15 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ## Unreleased
 
-### Added
-
 ### Changed
+- Rounds and chamfers along a chain of lines and arcs are made of true cylinders and tori, planes
+  and cones, wherever the chain ends: at a slanted or curved face, or where a face goes on round
+  the end (the foot of a tower on a slab). They were spline surfaces there, up to a ten-thousandth
+  of a millimetre off. Their borders with the faces at the ends follow both faces all the way.
+
+### Fixed
+- The end of a chamfer along an arc that runs into a slanted face lay up to a thousandth of a
+  millimetre off.
 
 ## 0.1.0-beta.5 (2026-12-23)
 

@@ -1674,7 +1674,7 @@ fn ball_arc(c: Vec3, p1: Vec3, p2: Vec3, size: f64) -> Option<Vec<Vec3>> {
 }
 
 /// Centre of the circle through three points.
-fn circumcentre(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
+pub(super) fn circumcentre(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
     let (ab, ac) = (b - a, c - a);
     let n = ab.cross(ac);
     let d = 2.0 * n.dot(n);
@@ -1927,11 +1927,18 @@ fn rolled_chain(
         (e, exact(k, e, path.dir(s)))
     };
     // ... and `d` past it on the travel run on there: straight for a ball, for a chamfer bent
-    // as the edge is before it
+    // as the edge is before it (an arc on round its circle)
     let run_past = |k: usize, s: f64, d: f64| -> (Vec3, Vec3) {
         let (e, t) = station(k, s);
         if !chamfer {
             return (e + t * d, t);
+        }
+        if let Curve::Circle { frame, radius } = &links[k].edge.curve {
+            let out = e - frame.o;
+            let round = unit(frame.z.cross(out));
+            let (sin, cos) = (d / radius * t.dot(round).signum()).sin_cos();
+            let on = |v: Vec3| v * cos + frame.z.cross(v) * sin;
+            return (frame.o + on(out), on(t));
         }
         let (b, u) = station(k, s - d);
         (b + t * (2.0 * d), unit(t * 2.0 - u))
@@ -2897,20 +2904,56 @@ fn rolled_chain(
             [before, after]
         })
         .collect();
+    // a strip along a line or an arc whose sections all lie on a cylinder, a torus, a plane or a
+    // cone is that, not a spline through them
+    let fine = 1e-9 * diag.max(1.0);
+    let plain: Vec<Option<Surface>> = strips
+        .iter()
+        .enumerate()
+        .map(|(k, rows)| {
+            // (not one that tapers off to a point)
+            if rows.is_empty() || !shrink.is_empty() {
+                return None;
+            }
+            super::plain::surface(&links[k].edge.curve, rows, size, chamfer, fine)
+        })
+        .collect();
+    let border = |pts: Vec<Vec3>, plain: bool| {
+        let found = plain
+            .then(|| super::plain::border(&pts, fine, tol))
+            .flatten();
+        found.map_or_else(|| line(pts), Arc::new)
+    };
     // edges: one arc per joint and end, the contact curves of each strip
     let joint_arc: Vec<Option<Arc<Edge>>> = joints
         .iter()
-        .map(|j| j.as_ref().map(|j| line(j.row.clone())))
+        .enumerate()
+        .map(|(k, j)| {
+            let both = plain[k].is_some() && plain[(k + m - 1) % m].is_some();
+            j.as_ref().map(|j| border(j.row.clone(), both))
+        })
         .collect();
     // (none where the strip closes in a point; two pieces where two faces close it)
     let end_arcs: Vec<Vec<Arc<Edge>>> = closes
         .iter()
         .zip(&end_rows)
         .enumerate()
-        .map(|(i, (c, r))| match (c, corners[i]) {
-            (Close::Face { .. }, Some(k)) => vec![line(r[..=k].to_vec()), line(r[k..].to_vec())],
-            (Close::Face { .. }, None) => vec![line(r.clone())],
-            _ => Vec::new(),
+        .map(|(i, (c, r))| {
+            let Close::Face { end, cut } = c else {
+                return Vec::new();
+            };
+            // where a plain strip meets the end's face
+            let meets = |pts: &[Vec3], face: usize| match &plain[if i == 0 { k0 } else { k1 }] {
+                Some(_) if *cut == Cut::Square => border(pts.to_vec(), true),
+                Some(s) => super::plain::crossing(pts, s, &part.faces[face].surface, tol, diag),
+                None => line(pts.to_vec()),
+            };
+            match (corners[i], &end.split) {
+                (Some(k), Some((_, second))) => {
+                    vec![meets(&r[..=k], end.third), meets(&r[k..], *second)]
+                }
+                _ => vec![meets(r, end.third)],
+            }
         })
         .collect();
     let arc_at_start = |k: usize| -> Vec<Arc<Edge>> {
@@ -2929,7 +2972,11 @@ fn rolled_chain(
     };
     let contact: Vec<Option<[Arc<Edge>; 2]>> = sides
         .into_iter()
-        .map(|[a, b]| (!a.is_empty()).then(|| [line(a), line(b)]))
+        .zip(&plain)
+        .map(|([a, b], plain)| {
+            let plain = plain.is_some();
+            (!a.is_empty()).then(|| [border(a, plain), border(b, plain)])
+        })
         .collect();
     let mut out = part.clone();
     // 1. shortened seams and end neighbours everywhere they occur
@@ -3013,33 +3060,39 @@ fn rolled_chain(
         .into_iter()
         .flatten()
         .collect();
-        let [before, after] = &ghosts[k];
-        let fit: Vec<Vec<Vec3>> = before
-            .iter()
-            .chain(rows.iter())
-            .chain(after.iter())
-            .map(|r| {
-                // (a chamfer's rows are straight: their ends will do)
-                if chamfer {
-                    let (a, b) = (r[0], r[r.len() - 1]);
-                    let more = (b - a) * 0.15;
-                    return Some(vec![a - more, b + more]);
-                }
-                // a point's row stays a point
-                if r.iter()
-                    .all(|p| (*p - r[0]).length() <= 1e-12 * (1.0 + r[0].length()))
-                {
-                    Some(vec![r[0]; r.len() + 4])
-                } else {
-                    run_on(r)
-                }
-            })
-            .collect::<Option<_>>()?;
-        let nv = fit[0].len();
-        let grid: Vec<Vec3> = fit.iter().flat_map(|r| r.iter().copied()).collect();
-        let surf =
-            interpolate_surface(&grid, fit.len(), nv, 3, if chamfer { 1 } else { 3 }).ok()?;
-        let surface = Surface::nurbs(surf);
+        let spline = || -> Option<Surface> {
+            let [before, after] = &ghosts[k];
+            let fit: Vec<Vec<Vec3>> = before
+                .iter()
+                .chain(rows.iter())
+                .chain(after.iter())
+                .map(|r| {
+                    // (a chamfer's rows are straight: their ends will do)
+                    if chamfer {
+                        let (a, b) = (r[0], r[r.len() - 1]);
+                        let more = (b - a) * 0.15;
+                        return Some(vec![a - more, b + more]);
+                    }
+                    // a point's row stays a point
+                    if r.iter()
+                        .all(|p| (*p - r[0]).length() <= 1e-12 * (1.0 + r[0].length()))
+                    {
+                        Some(vec![r[0]; r.len() + 4])
+                    } else {
+                        run_on(r)
+                    }
+                })
+                .collect::<Option<_>>()?;
+            let nv = fit[0].len();
+            let grid: Vec<Vec3> = fit.iter().flat_map(|r| r.iter().copied()).collect();
+            let surf =
+                interpolate_surface(&grid, fit.len(), nv, 3, if chamfer { 1 } else { 3 }).ok()?;
+            Some(Surface::nurbs(surf))
+        };
+        let surface = match &plain[k] {
+            Some(s) => s.clone(),
+            None => spline()?,
+        };
         let mid = &rows[rows.len() / 2];
         let probe = mid[mid.len() / 2];
         let outward = {

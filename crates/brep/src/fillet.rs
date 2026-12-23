@@ -15,6 +15,7 @@ use std::sync::Arc;
 mod chain;
 mod direct_free;
 mod free;
+mod plain;
 mod rim_arc;
 
 pub use chain::{fillet_chain, fillet_chain_edges, fillet_ref_chain, tangent_chain};
@@ -4074,9 +4075,12 @@ mod chained {
         let (vol, closed, failed) = solid_volume(&out);
         assert_eq!(failed, 0);
         assert!(closed, "closed solid");
-        assert!((vol - want).abs() < 0.05, "{vol} vs {want}");
+        assert!((vol - want).abs() < 0.03, "{vol} vs {want}");
         // 11 faces before, the round of the upright edge and the three pieces of the foot
         assert_eq!(out.faces.len(), 15);
+        let count = |is: fn(&Surface) -> bool| out.faces.iter().filter(|f| is(&f.surface)).count();
+        assert_eq!(count(|s| matches!(s, Surface::Cylinder { .. })), 3);
+        assert_eq!(count(|s| matches!(s, Surface::Torus { .. })), 1);
     }
 
     #[test]

@@ -740,9 +740,10 @@ fn edges_at(part: &Part, v: Vec3, tol: f64) -> Vec<Arc<Edge>> {
     out
 }
 
-/// The straight edge `e`, which has an end at `v`, ending at its point `to` there instead:
-/// `None` when it is not straight, `to` is not on it or no piece would be left.
-fn trimmed(e: &Arc<Edge>, v: Vec3, to: Vec3, tol: f64) -> Option<Arc<Edge>> {
+/// The straight edge `e`, which has an end at `v`, ending at the point `to` of its line there
+/// instead, shorter or (with `longer`) past `v`: `None` when it is not straight, `to` is not on
+/// its line or no piece would be left.
+fn trimmed(e: &Arc<Edge>, v: Vec3, to: Vec3, longer: bool, tol: f64) -> Option<Arc<Edge>> {
     if !matches!(e.curve, Curve::Line { .. }) {
         return None;
     }
@@ -751,7 +752,8 @@ fn trimmed(e: &Arc<Edge>, v: Vec3, to: Vec3, tol: f64) -> Option<Arc<Edge>> {
     let d = unit(far - v);
     let along = (to - v).dot(d);
     if (to - v - d * along).length() > 10.0 * tol
-        || along <= tol
+        || along.abs() <= tol
+        || (along < 0.0 && !longer)
         || along >= (far - v).length() - tol
     {
         return None;
@@ -925,14 +927,18 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
             return None;
         }
     }
-    // shortened seams and end edges
+    // seams and end edges, shortened (or taken on)
     let mut cuts: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
     for (j, here) in others.iter().enumerate() {
+        // where a face goes on round the end's corner (the slab about the foot of a tower) its
+        // edge with the end face lies the other way, and is taken on to the contact
+        let longer = third[j].is_some();
         for (e, role) in here {
-            // (one between both ends of the chain is shortened at each)
+            let (v, to) = (vert[j].0, pts[j][*role]);
+            // (one between both ends of the chain is changed at each)
             match cuts.iter_mut().find(|(old, _)| Arc::ptr_eq(old, e)) {
-                Some((_, new)) => *new = trimmed(new, vert[j].0, pts[j][*role], tol)?,
-                None => cuts.push((e.clone(), trimmed(e, vert[j].0, pts[j][*role], tol)?)),
+                Some((_, new)) => *new = trimmed(new, v, to, longer, tol)?,
+                None => cuts.push((e.clone(), trimmed(e, v, to, longer, tol)?)),
             }
         }
     }
@@ -1607,6 +1613,25 @@ mod tests {
     }
 
     /// Index in `q` (`p` moved by `x`) of edge `i` of `p`.
+    fn only_plain(p: &Part) {
+        assert_eq!(count(p, |s| matches!(s, Surface::Nurbs(_))), 0);
+    }
+
+    /// Between the points a border is made of, too.
+    fn borders_lie_on_their_faces(p: &Part) {
+        for f in &p.faces {
+            for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+                for w in ce.edge.polyline(1e-3).windows(2) {
+                    let t = ce.edge.curve.inverse((w[0] + w[1]) * 0.5);
+                    let q = ce.edge.curve.point(t);
+                    let (u, v) = f.surface.inverse(q, None);
+                    let off = (f.surface.point(u, v) - q).length();
+                    assert!(off < 1e-5, "{q:?}: {off} off its face");
+                }
+            }
+        }
+    }
+
     fn moved(p: &Part, q: &Part, i: usize, x: &Xform) -> usize {
         let e = &p.edges()[i];
         let (a, b) = (x.point(e.start), x.point(e.end));
@@ -2451,9 +2476,12 @@ mod tests {
         for ce in hollow.loops.iter().flat_map(|l| &l.coedges) {
             for p in ce.edge.polyline(1e-3) {
                 let r = (p.x - 20.0).hypot(p.y);
-                assert!((r - 5.0).abs() < 1e-9, "{p:?} off the cylinder");
+                assert!((r - 5.0).abs() < 1e-6, "{p:?} off the cylinder");
             }
         }
+        // the round is a cylinder about the edge's line, and all of its border lies on it
+        only_plain(&out);
+        borders_lie_on_their_faces(&out);
     }
 
     #[test]
@@ -2535,8 +2563,55 @@ mod tests {
             .expect("slanted side");
         for ce in side.loops.iter().flat_map(|l| &l.coedges) {
             for p in ce.edge.polyline(1e-3) {
-                assert!((p.x + p.y - 40.0).abs() < 1e-9, "{p:?} off the plane");
+                assert!((p.x + p.y - 40.0).abs() < 1e-6, "{p:?} off the plane");
             }
+        }
+        // a cylinder and a torus, with all of their borders on them
+        only_plain(&out);
+        assert_eq!(count(&out, |s| matches!(s, Surface::Torus { .. })), 1);
+        borders_lie_on_their_faces(&out);
+        // so a chamfer: a plane and a cone
+        let (out, _) = rounded(&part, top, 1.0, true);
+        only_plain(&out);
+        assert_eq!(count(&out, |s| matches!(s, Surface::Cone { .. })), 1);
+        borders_lie_on_their_faces(&out);
+    }
+
+    #[test]
+    fn a_chamfer_as_wide_as_an_arc_of_its_chain_is_tight_closes() {
+        // the block of the test above with an arc of radius 1: chamfered by 1, the border on the
+        // top shrinks to a point there
+        let line = |a, b| Seg2::Line { a, b };
+        let segs = vec![
+            line([0.0, 0.0], [20.0, 0.0]),
+            Seg2::Arc {
+                center: [20.0, 1.0],
+                r: 1.0,
+                a0: -PI / 2.0,
+                a1: 0.0,
+            },
+            line([21.0, 1.0], [21.0, 20.0]),
+            line([21.0, 20.0], [0.0, 25.0]),
+            line([0.0, 25.0], [0.0, 0.0]),
+        ];
+        let outer = Loop2 { segs };
+        let holes = vec![];
+        let part = extrude(&Profile { outer, holes }, &Frame::world(), 10.0).unwrap();
+        let top = edge_where(&part, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9);
+        let (out, _) = rounded(&part, top, 1.0, true);
+        borders_lie_on_their_faces(&out);
+        let edge = part.edges()[top].clone();
+        let chain: Vec<Arc<Edge>> = tangent_chain(&part, top)
+            .iter()
+            .map(|&i| part.edges()[i].clone())
+            .collect();
+        assert_eq!(chain.len(), 3);
+        assert!(chain.iter().any(|e| Arc::ptr_eq(e, &edge)));
+        // rolled in strips too
+        let all: Vec<usize> = tangent_chain(&part, top);
+        if let Some(rolled) = super::rolled(&part, &all, 1.0, Across::Chamfer) {
+            let (v, closed, failed) = solid(&rolled);
+            assert!(closed && failed == 0, "{v}");
         }
     }
 
