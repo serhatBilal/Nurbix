@@ -1854,8 +1854,10 @@ fn a_rim_is_rounded_by_as_much_as_its_corners() {
                 let clock = Instant::now();
                 let more = nurbix_brep::fillet_chain(&body, e, 1.2 * r, chamfer);
                 assert!(more.is_err(), "{what}: more goes too?");
+                // (a build without optimisation on a busy machine takes some ten times as long)
+                let limit = if cfg!(debug_assertions) { 30.0 } else { 2.0 };
                 assert!(
-                    clock.elapsed().as_secs_f64() < 2.0,
+                    clock.elapsed().as_secs_f64() < limit,
                     "{what}: slow to refuse"
                 );
             }
