@@ -101,7 +101,7 @@ fn beside(f: &Face, p: Vec3, dir: Vec3) -> Shape {
 }
 
 /// The parameter of the point of the edge nearest `p`.
-fn param_on(e: &Edge, p: Vec3) -> f64 {
+pub(crate) fn param_on(e: &Edge, p: Vec3) -> f64 {
     let (ta, tb) = e.range();
     let (lo, hi) = (ta.min(tb), ta.max(tb));
     let mut t = e.curve.inverse(p);
@@ -1848,11 +1848,69 @@ fn rings(
     Ok(out)
 }
 
+/// Rings on a sphere that bound pieces with nothing in common, sorted into those that may share
+/// one; `None` where all may.
+///
+/// Two rings about one pole bound a band or a cap each, by the ways they run. Laid out together
+/// they always make the band: so each is laid out alone here, and two share a piece only where
+/// each lies on the other's.
+fn caps_apart(f: &Face, rings: &[Vec<CoEdge>], size: f64) -> Option<Vec<Vec<usize>>> {
+    if !matches!(f.surface, Surface::Sphere { .. }) {
+        return None;
+    }
+    let alone: Vec<_> = (rings.iter())
+        .map(|ring| {
+            let coedges = ring.clone();
+            let face = Face {
+                surface: f.surface.clone(),
+                same_sense: f.same_sense,
+                loops: vec![Loop { coedges }],
+            };
+            let face = crate::tess::well_placed(&face).unwrap_or(face);
+            let outline = crate::tess::face_outline(&face, 1e-4 * size)?;
+            Some((face, outline))
+        })
+        .collect::<Option<_>>()?;
+    // (by most of its points: rings may touch)
+    let on = |a: usize, b: usize| {
+        let points = rings[b].iter().flat_map(|ce| {
+            let (ta, tb) = ce.edge.range();
+            [0.2, 0.5, 0.8].map(|k| ce.edge.curve.point(ta + (tb - ta) * k))
+        });
+        let (face, outline) = &alone[a];
+        let tell: Vec<bool> = points
+            .map(|p| crate::tess::outline_contains(face, outline, p))
+            .collect();
+        2 * tell.iter().filter(|x| **x).count() > tell.len()
+    };
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for k in 0..rings.len() {
+        let with: Vec<bool> = (groups.iter())
+            .map(|g| g.iter().any(|j| on(*j, k) && on(k, *j)))
+            .collect();
+        let mut merged = vec![k];
+        let mut rest = Vec::new();
+        for (g, with) in groups.into_iter().zip(with) {
+            match with {
+                true => merged.extend(g),
+                false => rest.push(g),
+            }
+        }
+        rest.push(merged);
+        groups = rest;
+    }
+    (groups.len() > 1).then_some(groups)
+}
+
 /// The rings of a cut face that are kept, sorted into the pieces they bound: the face of all
 /// of them is laid out and triangulated as for display, and the rings on one connected
 /// set of its triangles bound one piece (so the pieces are told apart just as they will be
 /// drawn: a ring round a pole, a band between two rings, a hole in a piece).
-fn regions(f: &Face, kept: Vec<Vec<CoEdge>>, size: f64) -> Result<Vec<Vec<Loop>>, Exact> {
+pub(crate) fn regions(
+    f: &Face,
+    kept: Vec<Vec<CoEdge>>,
+    size: f64,
+) -> Result<Vec<Vec<Loop>>, Exact> {
     // a ring that walks each of its edges once each way bounds nothing: a line where the
     // other solid only touches the face (a cylinder against a wall), walked there and back
     let slit = |ring: &[CoEdge]| {
@@ -1872,6 +1930,14 @@ fn regions(f: &Face, kept: Vec<Vec<CoEdge>>, size: f64) -> Result<Vec<Vec<Loop>>
             .collect()]);
     }
     let unfit = Exact::Unfit("a cut face's pieces cannot be told apart");
+    if let Some(apart) = caps_apart(f, &kept, size) {
+        let mut out = Vec::new();
+        for group in apart {
+            let rings = group.iter().map(|k| kept[*k].clone()).collect();
+            out.extend(regions(f, rings, size)?);
+        }
+        return Ok(out);
+    }
     let face = Face {
         surface: f.surface.clone(),
         same_sense: f.same_sense,
@@ -2314,7 +2380,7 @@ fn join_edges(faces: &mut [Face], mut cuts: std::collections::HashSet<Key>, size
 }
 
 /// A face turned over: facing the other way, its loops walked backwards.
-fn turned(f: Face) -> Face {
+pub(crate) fn turned(f: Face) -> Face {
     Face {
         surface: f.surface,
         same_sense: !f.same_sense,

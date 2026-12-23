@@ -1909,10 +1909,12 @@ fn fingerprint(part: &Part, thickness: f64, open: &[usize]) -> u64 {
     h.finish()
 }
 
-/// Hollow any solid: the exact construction for a convex planar solid; for a small solid on
-/// analytic surfaces the face-by-face offset (sharp inner corners, exact edges); otherwise, or
-/// when that fails, erosion ([`crate::erode::shell_erode`]: features thinner than two walls
-/// stay solid, inner corners opposite concave edges are round). Each falls back on the other.
+/// Hollow any solid: the exact construction for a convex planar solid; for one of planes,
+/// cylinders, cones and spheres the cavity trimmed out of the moved faces
+/// (`trim_shell`: sharp inner corners, exact edges, checked against the wall). Where
+/// that cannot be made, and for other surfaces, the face-by-face offset of a small solid or
+/// erosion ([`crate::erode::shell_erode`]: features thinner than two walls stay solid, inner
+/// corners opposite concave edges are round), each falling back on the other.
 /// The last few results are kept: asking again for one of them returns it at once.
 pub fn shell_body(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, ShellError> {
     let key = fingerprint(part, thickness, open);
@@ -1953,6 +1955,30 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
         Err(ShellError::NotConvexPlanar) => {}
         other => return other,
     }
+    let trace = std::env::var_os("NURBIX_SHELL_TRACE").is_some();
+    let taken = |made: Result<Part, crate::round_shell::RoundShellError>, what: &str| {
+        if let (Err(e), true) = (&made, trace) {
+            eprintln!("{what}: {e:?}");
+        }
+        made.ok().filter(is_sound)
+    };
+    // the wall's inner side trimmed out of the moved faces, and checked: right wherever it can
+    // be made. What follows is for the rest
+    let sharp = part.faces.iter().all(|f| {
+        matches!(
+            f.surface,
+            Surface::Plane(_)
+                | Surface::Cylinder { .. }
+                | Surface::Cone { .. }
+                | Surface::Sphere { .. }
+        )
+    });
+    if sharp {
+        let made = crate::trim_shell::shell_trimmed(part, thickness, open);
+        if let Some(p) = taken(made, "shell_trimmed") {
+            return Ok(p);
+        }
+    }
     let simple = part.faces.len() <= 40
         && part.faces.iter().all(|f| {
             matches!(
@@ -1967,30 +1993,14 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
     // the wall face by face, exact with sharp inner corners, or from its definition, exact
     // with rounded ones, when the faces' own offsets cannot be joined (before erosion, whose
     // rounded parts are triangles)
-    let trace = std::env::var_os("NURBIX_SHELL_TRACE").is_some();
     let exact = || -> Option<Part> {
-        let of = |f: fn(&Surface) -> bool| {
-            part.faces.len() <= 80 && part.faces.iter().all(|x| f(&x.surface))
-        };
-        let taken = |made: Result<Part, crate::round_shell::RoundShellError>, what: &str| {
-            if let (Err(e), true) = (&made, trace) {
-                eprintln!("{what}: {e:?}");
-            }
-            made.ok().filter(is_sound)
-        };
-        let sharp = of(|s| {
-            matches!(
-                s,
-                Surface::Plane(_)
-                    | Surface::Cylinder { .. }
-                    | Surface::Cone { .. }
-                    | Surface::Sphere { .. }
-            )
-        });
-        let round = of(|s| matches!(s, Surface::Plane(_) | Surface::Cylinder { .. }));
-        let made = sharp.then(|| crate::sharp_shell::shell_sharp(part, thickness, open));
+        let few = part.faces.len() <= 80;
+        let round = (part.faces.iter())
+            .all(|f| matches!(f.surface, Surface::Plane(_) | Surface::Cylinder { .. }));
+        let made = (few && sharp).then(|| crate::sharp_shell::shell_sharp(part, thickness, open));
         made.and_then(|m| taken(m, "shell_sharp")).or_else(|| {
-            let made = round.then(|| crate::round_shell::shell_round(part, thickness, open));
+            let made =
+                (few && round).then(|| crate::round_shell::shell_round(part, thickness, open));
             made.and_then(|m| taken(m, "shell_round"))
         })
     };

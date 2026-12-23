@@ -33,8 +33,107 @@ impl Rng {
     }
 }
 
+/// What a solid is thrown together of: bodies, in turn added (`true`) or taken away.
+type Bodies = Vec<(Body, bool)>;
+
+#[derive(Clone, Copy)]
+enum Body {
+    /// From its lowest corner to its highest.
+    Block([f64; 3], [f64; 3]),
+    /// Radius, axis, and from where to where it goes up.
+    Rod(f64, [f64; 2], [f64; 2]),
+    /// Radius of the base, axis, height of the base and height over it.
+    Cone(f64, [f64; 2], f64, f64),
+    /// Radius and middle.
+    Ball(f64, [f64; 3]),
+}
+
+impl Body {
+    /// Where the upright line at `x`, `y` runs through the body, its faces moved outward by `m`.
+    fn upright(&self, m: f64, x: f64, y: f64) -> Option<(f64, f64)> {
+        let off = |at: [f64; 2]| (x - at[0]).hypot(y - at[1]);
+        let (lo, hi) = match *self {
+            Body::Block(a, b) => {
+                let within = |v: f64, k: usize| v > a[k] - m && v < b[k] + m;
+                (within(x, 0) && within(y, 1)).then_some((a[2] - m, b[2] + m))?
+            }
+            Body::Rod(r, at, z) => (off(at) < r + m).then_some((z[0] - m, z[1] + m))?,
+            Body::Cone(r, at, z, h) => {
+                let side = r + m * (1.0 + (r / h) * (r / h)).sqrt();
+                (z - m, z + h * (side - off(at)) / r)
+            }
+            Body::Ball(r, at) => {
+                let h2 = (r + m) * (r + m) - off([at[0], at[1]]).powi(2);
+                let h = (h2 > 0.0).then(|| h2.sqrt())?;
+                (at[2] - h, at[2] + h)
+            }
+        };
+        (lo < hi).then_some((lo, hi))
+    }
+}
+
+/// The volume of the cavity walls `t` thick leave in a solid of these bodies: each moved by the
+/// wall, inward if it is added and outward if it is taken away, and put together in turn. (A
+/// corner between two walls is filled out sharp.) Summed along upright lines, set between the
+/// outlines of the bodies as seen from above.
+fn cavity(bodies: &[(Body, bool)], t: f64) -> f64 {
+    let moved = |added: bool| if added { -t } else { t };
+    // the middles of `n` steps between each two of the places, with the step's width
+    let steps = |mut at: Vec<f64>, n: usize| -> Vec<(f64, f64)> {
+        at.sort_by(f64::total_cmp);
+        let mut out = Vec::new();
+        for w in at.windows(2).filter(|w| w[1] - w[0] > 1e-9) {
+            let d = (w[1] - w[0]) / n as f64;
+            out.extend((0..n).map(|k| (w[0] + (k as f64 + 0.5) * d, d)));
+        }
+        out
+    };
+    let outline = |body: &Body, m: f64| match *body {
+        Body::Block(a, b) => Err([[a[0] - m, b[0] + m], [a[1] - m, b[1] + m]]),
+        Body::Rod(r, at, _) => Ok((r + m, at)),
+        Body::Cone(r, at, _, h) => Ok((r + m * ((1.0 + (r / h) * (r / h)).sqrt() + r / h), at)),
+        Body::Ball(r, at) => Ok((r + m, [at[0], at[1]])),
+    };
+    let across: Vec<f64> = (bodies.iter())
+        .flat_map(|(b, added)| match outline(b, moved(*added)) {
+            Err(block) => block[0],
+            Ok((r, at)) => [at[0] - r, at[0] + r],
+        })
+        .collect();
+    let mut sum = 0.0;
+    for (x, dx) in steps(across, 60) {
+        let along = (bodies.iter()).filter_map(|(b, added)| match outline(b, moved(*added)) {
+            Err(block) => Some(block[1]),
+            Ok((r, at)) => {
+                let h2 = r * r - (x - at[0]) * (x - at[0]);
+                (h2 > 0.0).then(|| [at[1] - h2.sqrt(), at[1] + h2.sqrt()])
+            }
+        });
+        for (y, dy) in steps(along.flatten().collect(), 40) {
+            let mut inside: Vec<(f64, f64)> = Vec::new();
+            for (body, added) in bodies {
+                let Some((lo, hi)) = body.upright(moved(*added), x, y) else {
+                    continue;
+                };
+                let parts = inside.iter();
+                let parts = parts.flat_map(|&(a, b)| [(a, b.min(lo)), (a.max(hi), b)]);
+                let mut left: Vec<(f64, f64)> = parts.filter(|p| p.0 < p.1).collect();
+                left.extend(added.then_some((lo, hi)));
+                inside = left;
+            }
+            sum += inside.iter().map(|p| p.1 - p.0).sum::<f64>() * dx * dy;
+        }
+    }
+    sum
+}
+
 /// A block or a round stock with a boss, a hole or a pocket or two: what parts are made of.
 fn solid(seed: u64, scale: f64) -> Option<(Part, String)> {
+    thrown(seed, scale).map(|(part, name, _)| (part, name))
+}
+
+/// [`solid`], with the bodies it is made of (at scale 1).
+fn thrown(seed: u64, scale: f64) -> Option<(Part, String, Bodies)> {
     let mut r = Rng(seed.wrapping_mul(7919) + 17);
     let (a, b, c) = (r.pick(30, 60), r.pick(30, 60), r.pick(10, 30));
     let (mut part, mut name) = if r.below(3) == 0 {
@@ -48,6 +147,11 @@ fn solid(seed: u64, scale: f64) -> Option<(Part, String)> {
             format!("box {a} {b} {c}"),
         )
     };
+    let stock = match name.starts_with("box") {
+        true => Body::Block([-a / 2.0, -b / 2.0, 0.0], [a / 2.0, b / 2.0, c]),
+        false => Body::Rod(a / 2.0, [0.0, 0.0], [0.0, c]),
+    };
+    let mut bodies = vec![(stock, true)];
     let least = a.min(b);
     for _ in 0..1 + r.below(2) {
         let d = r.pick(6, (least * 0.4) as u64);
@@ -86,6 +190,18 @@ fn solid(seed: u64, scale: f64) -> Option<(Part, String)> {
             ),
             _ => (put(sphere_part(d / 2.0), c), BoolOp::Subtract, "dimple"),
         };
+        let (r, at) = (d / 2.0, [x, y]);
+        bodies.push(match what {
+            "hole" => (Body::Rod(r, at, [-5.0, c + 5.0]), false),
+            "blind hole" => (Body::Rod(r, at, [c - deep, 2.0 * c - deep]), false),
+            "boss" => (Body::Rod(r, at, [c - 2.0, c + deep]), true),
+            "pocket" => {
+                let far = [x + d, y + d + 2.0, 2.0 * c - deep];
+                (Body::Block([x, y, c - deep], far), false)
+            }
+            "cone" => (Body::Cone(r, at, c - 2.0, deep + 2.0), true),
+            _ => (Body::Ball(r, [x, y, c]), false),
+        });
         part = boolean(&part, &tool, op).ok()?;
         name += &format!(", {what} {d} at {x} {y} deep {deep}");
     }
@@ -95,7 +211,7 @@ fn solid(seed: u64, scale: f64) -> Option<(Part, String)> {
             ..Xform::IDENTITY
         });
     }
-    Some((part, name))
+    Some((part, name, bodies))
 }
 
 /// The volume and area of a closed solid; what is wrong with it otherwise.
@@ -356,7 +472,7 @@ fn rounds(seed: u64, scale: f64) -> Found {
 
 fn shells(seed: u64, scale: f64) -> Found {
     let mut f = Found::default();
-    let Some((part, name)) = solid(seed, scale) else {
+    let Some((part, name, bodies)) = thrown(seed, scale) else {
         return f;
     };
     let Ok((whole, area)) = measure(&part) else {
@@ -402,6 +518,14 @@ fn shells(seed: u64, scale: f64) -> Found {
                             f.wrong.push(format!(
                                 "{what}: volume {v:.3} of {whole:.3}, walls about {wall:.3}"
                             ));
+                        }
+                        if open.is_empty() && !p.faces.iter().any(meshed) {
+                            let want = cavity(&bodies, t / scale) * scale.powi(3);
+                            if (whole - v - want).abs() > 1e-3 * want {
+                                let got = whole - v;
+                                f.wrong
+                                    .push(format!("{what}: a cavity of {got:.3}, not {want:.3}"));
+                            }
                         }
                     }
                 }
@@ -924,5 +1048,56 @@ fn shells_with_walls_close_together_are_exact() {
             (got - cavity).abs() < 1e-4 * cavity,
             "{name}: a cavity of {got}, not {cavity}"
         );
+    }
+}
+
+/// Shells that were refused, left as triangles or had walls that ran through each other: cones
+/// and balls cut by pockets and holes or run into bosses, corners cut away that come back as the
+/// walls are moved, walls that end on an opening. Each closed one has the cavity its moved
+/// bodies leave (see [`cavity`]), worked out on its own.
+#[test]
+fn shells_of_hard_solids_are_exact() {
+    let seeds = [
+        5, 46, 137, 187, 239, 240, 276, 282, 289, 294, 322, 330, 348, 435, 470, 495, 545, 554, 580,
+        648, 694, 715, 893, 982, 986, 1011, 1062, 1398, 1569, 1708,
+    ];
+    let found: Vec<Found> = seeds.into_par_iter().map(|s| shells(s, 1.0)).collect();
+    for (f, seed) in found.iter().zip(seeds) {
+        assert!(
+            f.done > 0 && f.refused.is_empty(),
+            "{seed}: {:?}",
+            f.refused
+        );
+        assert!(f.wrong.is_empty(), "{:?}", f.wrong);
+        assert!(f.meshed.is_empty(), "left as triangles: {:?}", f.meshed);
+    }
+}
+
+/// A plate with thirty blind holes, its shell closed and open below: as large as the plate and
+/// the holes moved by the wall say.
+#[test]
+fn a_shell_of_a_plate_with_many_holes_is_exact() {
+    let mut holes = Part::default();
+    for k in 0..30 {
+        let at = Vec3::new(
+            10.0 + 20.0 * (k % 5) as f64,
+            10.0 + 16.0 * (k / 5) as f64,
+            5.0,
+        );
+        let hole = cylinder_part(4.0, 10.0).transformed(&Xform::translation(at));
+        holes.faces.extend(hole.faces);
+    }
+    let plate = box_part(100.0, 100.0, 12.0);
+    let plate = boolean(&plate, &holes, BoolOp::Subtract).unwrap();
+    let below = |f: &nurbix_brep::Face| matches!(&f.surface, nurbix_brep::Surface::Plane(p) if p.z.z.abs() > 0.5 && p.o.z.abs() < 1e-9);
+    let below = plate.faces.iter().position(below).unwrap();
+    let pi = std::f64::consts::PI;
+    let whole = 100.0 * 100.0 * 12.0 - 30.0 * pi * 16.0 * 7.0;
+    let holes = 30.0 * pi * 25.0 * 7.0;
+    for (open, high) in [(vec![], 10.0), (vec![below], 11.0)] {
+        let out = shell_body(&plate, 1.0, &open).unwrap();
+        let (v, _) = measure(&out).unwrap();
+        let want = whole - (98.0 * 98.0 * high - holes);
+        assert!((v - want).abs() < 1e-6 * whole, "{open:?}: {v}, not {want}");
     }
 }
