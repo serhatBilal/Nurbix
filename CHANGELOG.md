@@ -10,8 +10,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   and cones, wherever the chain ends: at a slanted or curved face, or where a face goes on round
   the end (the foot of a tower on a slab). They were spline surfaces there, up to a ten-thousandth
   of a millimetre off. Their borders with the faces at the ends follow both faces all the way.
+- So are those along an arc that ends where more than three faces meet, or at a wall that stops
+  short of the round. Shells of such solids are exact and take about a second; they took up to half
+  a minute, or were refused.
 
 ### Fixed
+- Rounds and chamfers along curved edges kept their size only at some places along the edge: between
+  them they could be off by a hundredth of the size, and by a tenth where the edge turns sharply.
+  They are now worked out on the edge itself (not on a polygon close to it), at up to ten times as
+  many places where that is what it takes.
+- A round or chamfer along an arc that ends at a wall that stops short of it, or runs into one,
+  cut a small step into the solid past that wall.
 - The end of a chamfer along an arc that runs into a slanted face lay up to a thousandth of a
   millimetre off.
 - Shells of rounded solids with an open face that goes on smoothly in a round: where the round ends

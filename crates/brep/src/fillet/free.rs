@@ -8,6 +8,7 @@ use super::{
     clip_half_space, clip_near, diag_of, faces_of, third_face_normal, Cutter, FilletError,
 };
 use crate::geom::{Curve, Frame, Surface};
+use crate::profile::{revolve, Loop2, Profile, ProfileAxis, Seg2};
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_nurbs::fit::{interpolate_curve, interpolate_surface};
 use nurbix_nurbs::Vec3;
@@ -32,7 +33,7 @@ pub(super) fn foot(part: &Part, fi: usize, p: Vec3, hint: &mut Option<(f64, f64)
     (f.surface.point(u, v), n)
 }
 
-/// `n` points of the edge at equal arc length, with unit tangents.
+/// `n` points of the edge at (nearly) equal arc length, with unit tangents.
 pub(super) fn stations(edge: &Edge, n: usize, diag: f64) -> Vec<(Vec3, Vec3)> {
     let poly = edge.polyline(diag * 5e-4);
     let mut cum = vec![0.0];
@@ -45,8 +46,25 @@ pub(super) fn stations(edge: &Edge, n: usize, diag: f64) -> Vec<(Vec3, Vec3)> {
         let t = ((s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-300)).clamp(0.0, 1.0);
         poly[k - 1] + (poly[k] - poly[k - 1]) * t
     };
+    // (on the curve itself, not on a chord of it; a curve given by points is its chords)
+    let given = matches!(edge.curve, Curve::Polyline(_));
+    let onto = |p: Vec3| {
+        let q = edge.curve.point(edge.curve.inverse(p));
+        if (q - p).length() < diag * 2e-3 {
+            q
+        } else {
+            p
+        }
+    };
     let pts: Vec<Vec3> = (0..n)
-        .map(|i| at(total * i as f64 / (n - 1) as f64))
+        .map(|i| (i, at(total * i as f64 / (n - 1) as f64)))
+        .map(|(i, p)| {
+            if given || i == 0 || i == n - 1 {
+                p
+            } else {
+                onto(p)
+            }
+        })
         .collect();
     (0..n)
         .map(|i| {
@@ -65,7 +83,8 @@ pub(super) fn stations(edge: &Edge, n: usize, diag: f64) -> Vec<(Vec3, Vec3)> {
             } else if i == n - 1 {
                 (pts[i], exact(poly[m - 1], poly[m - 1] - poly[m - 2]))
             } else {
-                (pts[i], unit(pts[i + 1] - pts[i - 1]))
+                let chord = unit(pts[i + 1] - pts[i - 1]);
+                (pts[i], if given { chord } else { exact(pts[i], chord) })
             }
         })
         .collect()
@@ -284,6 +303,154 @@ pub(super) fn end_section(o: &Outline, from: Vec3, t: Vec3, by: f64, lift: bool)
         .collect()
 }
 
+/// Where an edge ends at `v` (going on along `out`) on a flat face that the round, whose section
+/// there is `o`, reaches past the borders of, or on one it runs into: the way across that face,
+/// onwards. What lies beyond its plane is not all open there, and a cutter that went on past it
+/// would leave a step in the solid beside the face.
+fn wall_too_short(part: &Part, v: Vec3, out: Vec3, own: [usize; 2], o: &Outline) -> Option<Vec3> {
+    let diag = diag_of(part);
+    let tol = 1e-7 * diag;
+    let at = |f: &Face| {
+        let mut edges = f.loops.iter().flat_map(|l| &l.coedges);
+        edges.any(|c| (c.edge.start - v).length() < tol || (c.edge.end - v).length() < tol)
+    };
+    let mut thirds = (part.faces.iter().enumerate()).filter(|(k, f)| !own.contains(k) && at(f));
+    let (Some((_, face)), None) = (thirds.next(), thirds.next()) else {
+        return None;
+    };
+    let Surface::Plane(frame) = &face.surface else {
+        return None;
+    };
+    let n = frame.z * if face.same_sense { 1.0 } else { -1.0 };
+    let square = n.dot(out);
+    if square < -0.1 {
+        // (the edge ends in a hollow corner, at a wall it runs into: beyond it is all solid)
+        return Some(-n);
+    }
+    if square < 0.1 {
+        return None;
+    }
+    let outline = crate::tess::face_outline(face, 1e-5 * diag)?;
+    let arc = &o[2];
+    // (a little to the side of the borders it touches in those points)
+    let mid = arc[arc.len() / 2];
+    let outside = [arc[0], arc[arc.len() - 1]].into_iter().any(|p| {
+        let p = p + ((mid + v) * 0.5 - p) * 1e-2;
+        let q = p - out * ((p - v).dot(n) / square);
+        !crate::tess::outline_contains(face, &outline, q)
+    });
+    outside.then_some(n)
+}
+
+/// The cutter whose sections at the stations `st` of an arc (about `frame.z`) are `outlines`,
+/// run on by `margin` at both ends: one section turned about the axis, where they are all the
+/// same to within `tol`; `None` where they are not, or it does not stay beside the axis.
+fn turned_cutter(
+    frame: &Frame,
+    st: &[(Vec3, Vec3)],
+    outlines: &[Outline],
+    margin: f64,
+    tol: f64,
+) -> Option<Part> {
+    let axis = frame.z;
+    // (away from the axis, along it; and how far off the station's own meridian plane)
+    let flat = |p: Vec3, out: Vec3| {
+        let d = p - frame.o;
+        ([d.dot(out), d.dot(axis)], d.dot(axis.cross(out)).abs())
+    };
+    let outs: Vec<Vec3> = (st.iter())
+        .map(|(p, _)| {
+            let d = *p - frame.o;
+            unit(d - axis * d.dot(axis))
+        })
+        .collect();
+    let first: Vec<Vec<[f64; 2]>> = (outlines[0].iter())
+        .map(|s| s.iter().map(|p| flat(*p, outs[0]).0).collect())
+        .collect();
+    let same = |(o, out): (&Outline, &Vec3)| {
+        let mut both = o.iter().zip(&first);
+        both.all(|(s, f)| {
+            s.len() == f.len()
+                && s.iter().zip(f).all(|(p, m)| {
+                    let (q, off) = flat(*p, *out);
+                    off.max((q[0] - m[0]).hypot(q[1] - m[1])) <= tol
+                })
+        })
+    };
+    if !outlines.iter().zip(&outs).all(same) {
+        return None;
+    }
+    let at = |m: [f64; 2]| Vec3::new(m[0], m[1], 0.0);
+    let mut segs = Vec::new();
+    for s in &first {
+        let (a, b) = (s[0], s[s.len() - 1]);
+        if s.len() == 2 {
+            segs.push(Seg2::Line { a, b });
+            continue;
+        }
+        let m = s[s.len() / 2];
+        let c = circumcentre(at(a), at(m), at(b))?;
+        let c = [c.x, c.y];
+        let angle = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+        segs.push(super::arc_between(
+            c,
+            (a[0] - c[0]).hypot(a[1] - c[1]),
+            angle(a),
+            angle(b),
+        ));
+    }
+    let nearest = (first.iter().flatten()).fold(f64::MAX, |r, p| r.min(p[0]));
+    let radius = (st[0].0 - frame.o).dot(outs[0]);
+    if nearest <= 1e-3 * radius {
+        return None;
+    }
+    // (the steps from station to station are small: their turns add up)
+    let turn: f64 = outs
+        .windows(2)
+        .map(|w| w[0].cross(w[1]).dot(axis).atan2(w[0].dot(w[1])))
+        .sum();
+    let over = margin / radius;
+    let all = turn.abs() + 2.0 * over;
+    if all > std::f64::consts::TAU - over {
+        return None;
+    }
+    // turned the way the arc goes, from a little before its start
+    let back = over * -turn.signum();
+    let x = outs[0] * back.cos() + axis.cross(outs[0]) * back.sin();
+    let (y, segs) = if turn > 0.0 {
+        (axis, segs)
+    } else {
+        // (the axis turned over: heights change sign, and the way round the outline)
+        let over = |p: [f64; 2]| [p[0], -p[1]];
+        let segs = (segs.iter().rev())
+            .map(|s| match *s {
+                Seg2::Line { a, b } => Seg2::Line {
+                    a: over(b),
+                    b: over(a),
+                },
+                Seg2::Arc { center, r, a0, a1 } => Seg2::Arc {
+                    center: over(center),
+                    r,
+                    a0: -a1,
+                    a1: -a0,
+                },
+            })
+            .collect();
+        (-axis, segs)
+    };
+    let profile = Profile {
+        outer: Loop2 { segs },
+        holes: vec![],
+    };
+    let plane = Frame {
+        o: frame.o,
+        x,
+        y,
+        z: x.cross(y),
+    };
+    revolve(&profile, &plane, ProfileAxis::Y, all).ok()
+}
+
 /// Cutter for rounding `edge` with a ball of radius `size` rolling between its two faces, or
 /// for chamfering it `size` wide on both.
 pub(super) fn free_cutter(
@@ -345,6 +512,7 @@ pub(super) fn free_cutter(
             .filter(|n3| n3.dot(outward).abs() < 1.0 - 1e-3 && n3.dot(outward) > 1e-6)
     };
     let (v0, v1) = (st[0], st[n - 1]);
+    let sections = (outlines[0].clone(), outlines[n - 1].clone());
     for (at_start, (v, t)) in [(true, v0), (false, v1)] {
         let out = if at_start { t * -1.0 } else { t };
         if closed || !convex {
@@ -365,6 +533,38 @@ pub(super) fn free_cutter(
             .map(|&p| (v - p).dot(n3) / n3.dot(out))
             .fold(0.0, f64::max);
         let run = (1.2 * short).min(4.0 * size);
+        // (an arc turns: past where it runs level with the face it comes back through its plane)
+        let most = match &edge.curve {
+            Curve::Circle { frame, radius } => {
+                let to_centre = frame.o - v;
+                let to_centre = to_centre - frame.z * to_centre.dot(frame.z);
+                let level = n3.dot(out).atan2(-n3.dot(unit(to_centre)));
+                0.95 * level * radius
+            }
+            _ => f64::MAX,
+        };
+        let turns_back = run > most;
+        let run = run.min(most);
+        if turns_back {
+            let d = if run < 1e-3 * size { 0.0 } else { run };
+            let (p, t) = super::direct_free::run_on(part, [*f1, *f2], edge, v, out, d, t);
+            let mut none = [None, None];
+            let last = section_at(
+                part,
+                [*f1, *f2],
+                p,
+                t,
+                [*fw1, *fw2],
+                size,
+                chamfer,
+                pm,
+                &mut none,
+            );
+            let past = |p: &Vec3| (*p - v).dot(n3) > -1e-3 * size;
+            if !last.is_ok_and(|(o, _)| o.iter().flatten().all(past)) {
+                return Err(FilletError::BadSize);
+            }
+        }
         if run < margin {
             continue;
         }
@@ -409,7 +609,7 @@ pub(super) fn free_cutter(
     let n = st.len();
     let (e0, t0) = st[0];
     let (e1, t1) = st[n - 1];
-    let build = |lift: bool| -> Result<Cutter, FilletError> {
+    let build = |lift: bool| -> Result<Part, FilletError> {
         let mut outlines = outlines.clone();
         if closed {
             let first = outlines[0].clone();
@@ -533,17 +733,22 @@ pub(super) fn free_cutter(
                 });
             }
         }
-        let mut cutter = Part {
+        Ok(Part {
             name: "fillet cutter".into(),
             faces,
             ..Default::default()
-        };
+        })
+    };
+    let ended = |mut cutter: Part| -> Result<Cutter, FilletError> {
         if convex && !closed {
             for ((v, t), sign) in [(v0, -1.0), (v1, 1.0)] {
-                if let Some(n3) = closing(v, t * sign) {
+                let end = if sign < 0.0 { &sections.0 } else { &sections.1 };
+                let short = wall_too_short(part, v, t * sign, [*f1, *f2], end);
+                if let Some(n3) = short.or_else(|| closing(v, t * sign)) {
+                    let margin = if short.is_some() { 0.0 } else { margin };
                     // an edge that comes back through the face's plane farther on (a long arc):
                     // only what lies past the plane at this end goes
-                    let past = |p: Vec3| (p - v).dot(n3) > 0.5 * margin;
+                    let past = |p: Vec3| (p - v).dot(n3) > 0.05 * leg_factor * size;
                     let own = 6.0 * size;
                     let back = |p: Vec3| past(p) && (p - v).length() > own;
                     cutter = if st.iter().any(|(p, _)| back(*p)) {
@@ -559,7 +764,13 @@ pub(super) fn free_cutter(
             add: !convex,
         })
     };
-    let cutter = build(false)?;
+    // along an arc between faces of revolution about its axis: exactly a revolved section
+    if let (Curve::Circle { frame, .. }, false) = (&edge.curve, closed) {
+        if let Some(cutter) = turned_cutter(frame, &st, &outlines, margin, 1e-9 * diag) {
+            return ended(cutter);
+        }
+    }
+    let cutter = ended(build(false)?)?;
     // an end section that falls back onto its station (a foot on a curved face lying past the
     // plane of the overhang) pinches a corner of the round face to a point: it meshes into tens
     // of thousands of triangles, and the cut shatters (FTC-06: 200 s). Then its ends are
@@ -585,7 +796,7 @@ pub(super) fn free_cutter(
                 > 20_000
         };
     if pinched {
-        build(true)
+        ended(build(true)?)
     } else {
         Ok(cutter)
     }

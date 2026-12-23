@@ -726,6 +726,10 @@ pub(super) fn free_direct(
     })
 }
 
+/// Where the sections of a strip were taken (and the way along the edge there), the ball's
+/// centre and the points it touches at each, and whether the edge is convex.
+type Rolled = (Vec<(Vec3, Vec3)>, Vec<(Vec3, [Vec3; 2])>, bool);
+
 fn free_direct_by(
     part: &Part,
     edge_index: usize,
@@ -765,9 +769,11 @@ fn free_direct_by(
 
     // stations: along the edge, and a little past each end along its tangent there
     let len = (v1 - v0).length();
-    let n = ((len / r * 3.0) as usize).clamp(12, 60);
-    let st = stations(&edge, n, diag);
-    let (t0, tn) = (st[0].1, st[n - 1].1);
+    let least = ((len / r * 3.0) as usize).clamp(12, 60);
+    let (t0, tn) = {
+        let st = stations(&edge, least, diag);
+        (st[0].1, st[least - 1].1)
+    };
     // (far enough for an end face that meets the edge aslant: the round reaches past the
     // corner by about r over the tangent of the angle)
     let past = [1.0, 0.625, 0.3];
@@ -800,60 +806,100 @@ fn free_direct_by(
     } else {
         0
     };
-    let mut points: Vec<(Vec3, Vec3)> = Vec::with_capacity(n + 6);
-    points.extend(
-        past[..pre]
-            .iter()
-            .map(|f| run_on(v0, t0 * -1.0, f * ext, t0)),
-    );
-    points.extend(st.iter().copied());
-    points.extend(
-        past[..post]
-            .iter()
-            .rev()
-            .map(|f| run_on(v1, tn, f * ext, tn)),
-    );
-    let mut hints = [None, None];
-    let mut balls = Vec::with_capacity(points.len());
-    let mut convex = None;
-    for (k, &(e, t)) in points.iter().enumerate() {
-        // past the edge's ends a B-spline face is taken on by its tangent plane at its border,
-        // where the solve settles less tightly; those stations only shape what the end faces
-        // cut away
-        // (and at the ends themselves: the ball can touch a face just past its border there;
-        // not where the round stops at a smooth end: its section there closes it)
-        let past = (pre > 0 && k <= pre) || (post > 0 && k + post + 1 >= points.len());
-        let slack = if past { 2e-2 } else { 1e-6 };
-        let (c, q, cx) = need!(
-            if chamfer {
-                bevel(part, [f1, f2], e, t, [fw1, fw2], r, &mut hints)
-            } else {
-                ball(part, [f1, f2], e, t, [fw1, fw2], r, slack, &mut hints)
-            },
-            "no section at a station"
+    // the sections at `n` places along the edge, and past its ends
+    let rolled = |n: usize| -> Option<Rolled> {
+        let mut points: Vec<(Vec3, Vec3)> = Vec::with_capacity(n + 6);
+        points.extend(
+            past[..pre]
+                .iter()
+                .map(|f| run_on(v0, t0 * -1.0, f * ext, t0)),
         );
-        if convex.is_some_and(|x| x != cx) {
-            return None;
+        points.extend(stations(&edge, n, diag));
+        points.extend(
+            past[..post]
+                .iter()
+                .rev()
+                .map(|f| run_on(v1, tn, f * ext, tn)),
+        );
+        let mut hints = [None, None];
+        let mut balls = Vec::with_capacity(points.len());
+        let mut convex = None;
+        for (k, &(e, t)) in points.iter().enumerate() {
+            // past the edge's ends a B-spline face is taken on by its tangent plane at its border,
+            // where the solve settles less tightly; those stations only shape what the end faces
+            // cut away
+            // (and at the ends themselves: the ball can touch a face just past its border there;
+            // not where the round stops at a smooth end: its section there closes it)
+            let past = (pre > 0 && k <= pre) || (post > 0 && k + post + 1 >= points.len());
+            let slack = if past { 2e-2 } else { 1e-6 };
+            let (c, q, cx) = need!(
+                if chamfer {
+                    bevel(part, [f1, f2], e, t, [fw1, fw2], r, &mut hints)
+                } else {
+                    ball(part, [f1, f2], e, t, [fw1, fw2], r, slack, &mut hints)
+                },
+                "no section at a station"
+            );
+            if convex.is_some_and(|x| x != cx) {
+                return None;
+            }
+            convex = Some(cx);
+            balls.push((c, q));
         }
-        convex = Some(cx);
-        balls.push((c, q));
+        let convex = convex?;
+        Some((points, balls, convex))
+    };
+    let skinned = |balls: &[(Vec3, [Vec3; 2])]| {
+        let sections: Vec<NurbsCurve> = need!(
+            balls
+                .iter()
+                .map(|(c, q)| if chamfer {
+                    NurbsCurve::new_bspline(1, vec![0.0, 0.0, 1.0, 1.0], q).ok()
+                } else {
+                    arc(*c, q[0], q[1])
+                })
+                .collect::<Option<_>>(),
+            "an arc too flat or too wide"
+        );
+        let surf = need!(
+            nurbix_nurbs::construct::skin(&sections, 3).ok(),
+            "skinning failed"
+        );
+        Some((sections, surf))
+    };
+    // (as many as it takes for the surface through them to pass through those between, too)
+    let mut n = least;
+    let mut now = rolled(n)?;
+    let (mut sections, mut surf) = skinned(&now.1)?;
+    while n < 200 {
+        let Some(next) = rolled(2 * n - 1) else {
+            break;
+        };
+        let surface = Surface::nurbs(surf.clone());
+        let mut hint = None;
+        let on = pre..next.0.len() - post;
+        let off = on.skip(1).step_by(2).map(|k| {
+            let [a, b] = next.1[k].1;
+            let from = |p: Vec3, hint: Option<(f64, f64)>| {
+                let at = surface.inverse(p, hint);
+                ((surface.point(at.0, at.1) - p).length(), Some(at))
+            };
+            let (x, at) = from(a, hint);
+            hint = at;
+            x.max(from(b, None).0)
+        });
+        let off = off.fold(0.0, f64::max);
+        if off <= tol {
+            break;
+        }
+        let Some(finer) = skinned(&next.1) else {
+            break;
+        };
+        (sections, surf) = finer;
+        now = next;
+        n = 2 * n - 1;
     }
-    let convex = convex?;
-    let sections: Vec<NurbsCurve> = need!(
-        balls
-            .iter()
-            .map(|(c, q)| if chamfer {
-                NurbsCurve::new_bspline(1, vec![0.0, 0.0, 1.0, 1.0], q).ok()
-            } else {
-                arc(*c, q[0], q[1])
-            })
-            .collect::<Option<_>>(),
-        "an arc too flat or too wide"
-    );
-    let surf = need!(
-        nurbix_nurbs::construct::skin(&sections, 3).ok(),
-        "skinning failed"
-    );
+    let (points, balls, convex) = now;
     // the border rows: where the round meets face 1 (u = 0) and face 2 (u = 1)
     let (nu, nv) = surf.net_size();
     let row = |i: usize| -> Option<Curve> {

@@ -1267,9 +1267,9 @@ fn chamfers_of_curved_edges_and_at_corners_are_made() {
         let known = match seed {
             62 => Some([-2.0897, -6.783]),
             70 => Some([-1.7926, -2.6213]),
-            // (the space no ball of the radius gets into, counted at random points to 0.4 %; the
-            // chamfer's as it was made)
-            187 => Some([-3.7485, -2.786]),
+            // (the space no ball of the radius gets into, and the one beyond the chamfer's line in
+            // each section, counted at random points to 0.4 %)
+            187 => Some([-3.7485, -2.854]),
             _ => None,
         };
         if let Some(known) = known {
@@ -1638,8 +1638,8 @@ fn shells_of_hard_solids_are_exact() {
 #[test]
 fn shells_of_rounded_solids_are_exact() {
     let seeds = [
-        2, 7, 11, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111, 112, 117,
-        118, 120, 149,
+        2, 7, 9, 11, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111, 112, 117,
+        118, 120, 141, 149, 259, 275, 320,
     ];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
@@ -2082,4 +2082,55 @@ fn a_boss_foot_is_rounded_as_far_as_the_pocket_beside_it() {
         }
     }
     assert!((got - want).abs() < 2e-3 * want, "{got} for {want}");
+}
+
+/// A round along an arc that ends at a wall that stops short of it ends in that wall's plane:
+/// no step is cut beside the wall. (Before: one a tenth of the radius deep.)
+#[test]
+fn a_round_that_ends_at_a_short_wall_leaves_no_step() {
+    for (seed, edge, size) in [(275, 10, 3.0), (275, 10, 2.0)] {
+        let (part, name) = solid(seed, 1.0).unwrap();
+        let made = fillet_edge(&part, edge, size, false).expect(&name);
+        measure(&made).expect(&name);
+        let flat = |f: &Face| match &f.surface {
+            Surface::Plane(fr) => Some(*fr),
+            _ => None,
+        };
+        let new = (made.faces.iter().filter_map(flat)).filter(|a| {
+            let on = |b: nurbix_brep::Frame| {
+                a.z.cross(b.z).length() < 1e-6 && (a.o - b.o).dot(b.z).abs() < 1e-6
+            };
+            !part.faces.iter().filter_map(flat).any(on)
+        });
+        assert_eq!(new.count(), 0, "{name}: a face beside the round");
+        let ring = |f: &Face| matches!(f.surface, Surface::Torus { .. });
+        assert!(made.faces.iter().any(ring), "{name}: no true torus");
+    }
+}
+
+/// A round between curved faces has its radius all along, not only where its sections were
+/// taken.
+#[test]
+fn a_round_between_curved_faces_keeps_its_radius_all_along() {
+    let (part, name) = solid(32, 1.0).unwrap();
+    let size = 0.5;
+    let made = fillet_edge(&part, 7, size, false).expect(&name);
+    let strip = made.faces.iter().find_map(|f| match &f.surface {
+        Surface::Nurbs(s) => Some(s.inner()),
+        _ => None,
+    });
+    let strip = strip.expect("a strip");
+    let ((u0, u1), (v0, v1)) = (strip.domain_u(), strip.domain_v());
+    // (the ends lie past the edge's own)
+    for k in 60..=340 {
+        let v = v0 + (v1 - v0) * k as f64 / 400.0;
+        let at = |x: f64| strip.point_at(u0 + (u1 - u0) * x, v);
+        let (a, b, c) = (at(0.0), at(0.5), at(1.0));
+        let (x, y, z) = ((b - a).length(), (c - b).length(), (c - a).length());
+        let radius = x * y * z / (2.0 * (b - a).cross(c - a).length());
+        assert!(
+            (radius / size - 1.0).abs() < 1e-3,
+            "{name}: {radius} at {k}"
+        );
+    }
 }
