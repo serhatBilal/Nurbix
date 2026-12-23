@@ -78,6 +78,19 @@ fn face_normal(f: &Face, p: Vec3) -> Vec3 {
     }
 }
 
+/// Whether two faces lie on one surface and face the same way (told by their normals where the
+/// second is: a plane may be given from either side).
+fn one_way(a: &Face, b: &Face, size: f64) -> bool {
+    same_surface(&a.surface, &b.surface, size)
+        && (b.loops.iter().flat_map(|l| &l.coedges))
+            .find(|ce| !ce.edge.is_degenerate())
+            .is_some_and(|ce| {
+                let (ta, tb) = ce.edge.range();
+                let p = ce.edge.curve.point(ta + 0.37 * (tb - ta));
+                face_normal(a, p).dot(face_normal(b, p)) > 0.0
+            })
+}
+
 /// A curve laid on the face `f`, through `p` with the direction `dir`, as if a wall stood on
 /// it: what lies left of it, seen from outside, is ahead.
 fn beside(f: &Face, p: Vec3, dir: Vec3) -> Shape {
@@ -1117,6 +1130,17 @@ impl Work<'_> {
             let mut queue: Vec<(usize, usize, Vec<Vec3>)> = Vec::new();
             for (from, to, inner) in pieces {
                 let (pa, pb) = (self.vertices[from], self.vertices[to]);
+                // whether the stretch runs along the edge `e`: its points and the middles
+                // between them (between its two ends alone the middle of the chord tells, of an
+                // arc it lies far off)
+                let runs_along = |e: &Arc<Edge>| {
+                    let mut last = pa;
+                    inner.iter().chain([&pb]).all(|p| {
+                        let mid = (last + *p) * 0.5;
+                        last = *p;
+                        on_edge(e, mid) && on_edge(e, *p)
+                    }) && on_edge(e, pa)
+                };
                 // (a stretch between two vertices put on an edge of one of the faces, along
                 // that edge: the other surface touches the edge's there, the curves meeting
                 // tangent, with nothing between them. The edge's piece is the cut there, as
@@ -1152,8 +1176,7 @@ impl Work<'_> {
                                     (!e.is_degenerate()
                                         && split_at(k, other, e, from)
                                         && split_at(k, other, e, to)
-                                        && on_edge(e, (pa + pb) * 0.5)
-                                        && inner.iter().all(|p| on_edge(e, *p)))
+                                        && runs_along(e))
                                     .then(|| (k, e.clone(), other))
                                 })
                             })
@@ -1165,14 +1188,7 @@ impl Work<'_> {
                 }
                 // (a stretch along an edge lying on the other face: that edge's piece is the
                 // cut, not this)
-                if from != to
-                    && along.iter().any(|e| {
-                        on_edge(e, (pa + pb) * 0.5)
-                            && on_edge(e, pa)
-                            && on_edge(e, pb)
-                            && inner.iter().all(|p| on_edge(e, *p))
-                    })
-                {
+                if from != to && along.iter().any(runs_along) {
                     continue;
                 }
                 // points near an end go: those nearer than the end was moved to its vertex too,
@@ -2323,6 +2339,33 @@ fn turned(f: Face) -> Face {
     }
 }
 
+/// Prints the faces with their rings, and whether each can be triangulated.
+fn list_faces(faces: &[Face], params: &TessParams) {
+    for (i, f) in faces.iter().enumerate() {
+        let ring = |l: &Loop| {
+            let ends = |c: &CoEdge| {
+                let (a, b) = if c.forward {
+                    (c.edge.start, c.edge.end)
+                } else {
+                    (c.edge.end, c.edge.start)
+                };
+                format!(
+                    "({:.2},{:.2},{:.2})>({:.2},{:.2},{:.2})",
+                    a.x, a.y, a.z, b.x, b.y, b.z
+                )
+            };
+            l.coedges.iter().map(ends).collect::<Vec<_>>().join(" ")
+        };
+        let rings: Vec<String> = f.loops.iter().map(ring).collect();
+        let ok = crate::tess::try_tessellate_face(f, params).is_ok();
+        eprintln!(
+            "exact:  face {i} {:?} tess {ok} sense {} {rings:?}",
+            std::mem::discriminant(&f.surface),
+            f.same_sense
+        );
+    }
+}
+
 /// The volume of the faces where they make a closed solid: every edge walked once each
 /// way, and their triangles (as fine as for display: coarser ones may bridge a cylinder
 /// between two holes) closed with their volume inside.
@@ -2365,18 +2408,18 @@ fn sound(faces: &[Face], size: f64) -> Option<f64> {
                 crate::tess::tessellate_part_tagged(&part, &TessParams::for_part(&part));
             // weld keeps triangle order: tags stay
             m.weld(1e-7 * size);
-            let mut uses: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+            // (the faces of each edge that walk it up, and down)
+            let mut uses: HashMap<(u32, u32), [Vec<u32>; 2]> = HashMap::new();
             for (ti, t) in m.triangles.iter().enumerate() {
                 for k in 0..3 {
                     let (a, b) = (t[k], t[(k + 1) % 3]);
-                    uses.entry((a.min(b), a.max(b)))
-                        .or_default()
+                    uses.entry((a.min(b), a.max(b))).or_default()[(a < b) as usize]
                         .push(tags.get(ti).copied().unwrap_or(999));
                 }
             }
             let mut shown = 0;
             for ((a, b), who) in &uses {
-                if who.len() != 2 && shown < 12 {
+                if who.iter().any(|w| w.len() != 1) && shown < 12 {
                     shown += 1;
                     let (p, q) = (m.vertices[*a as usize], m.vertices[*b as usize]);
                     eprintln!(
@@ -2386,43 +2429,74 @@ fn sound(faces: &[Face], size: f64) -> Option<f64> {
                 }
             }
         }
-        for (i, f) in faces.iter().enumerate() {
-            let rings: Vec<String> = f
-                .loops
-                .iter()
-                .map(|l| {
-                    l.coedges
-                        .iter()
-                        .map(|c| {
-                            let (a, b) = if c.forward {
-                                (c.edge.start, c.edge.end)
-                            } else {
-                                (c.edge.end, c.edge.start)
-                            };
-                            format!(
-                                "({:.2},{:.2},{:.2})>({:.2},{:.2},{:.2})",
-                                a.x, a.y, a.z, b.x, b.y, b.z
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .collect();
-            let ok = crate::tess::try_tessellate_face(f, &TessParams::for_part(&part)).is_ok();
-            eprintln!(
-                "exact:  face {i} tess {ok} sense {} {:?}",
-                f.same_sense, rings
-            );
-        }
+        list_faces(faces, &TessParams::for_part(&part));
     }
     (report.failed_faces == 0 && mesh.is_watertight() && volume > 0.0).then_some(volume)
 }
 
-/// The side every ring of the solid `k` lies on: sides pass across the solid's own edges; a
-/// set no cut reaches is asked of `probe`, by points of it.
+/// A body's triangles, as fine as the points need whose side of it is asked.
+struct Sounding<'a> {
+    part: &'a Part,
+    /// The triangles, and how far they may stray from the faces.
+    mesh: Option<(nurbix_mesh::TriMesh, f64)>,
+}
+
+impl<'a> Sounding<'a> {
+    fn new(part: &'a Part) -> Self {
+        Sounding { part, mesh: None }
+    }
+
+    /// The triangles to ask about the points `at`, and how far from them each lies. Where all of
+    /// them lie close to the body (a wall a tenth of a millimetre from another), chords as wide
+    /// as a display's would tell their side, not the faces: then the triangles are made finer.
+    fn at(&mut self, at: &[Vec3]) -> Result<(&nurbix_mesh::TriMesh, Vec<f64>), Exact> {
+        let usual = TessParams::for_part(self.part);
+        let least = 0.01 * usual.deflection;
+        let apart = |mesh: &nurbix_mesh::TriMesh| -> Vec<f64> {
+            at.iter()
+                .map(|p| {
+                    let near = (0..mesh.triangles.len()).map(|t| {
+                        let [a, b, c] = mesh.triangle_vertices(t);
+                        let q = nurbix_mesh::deviation::closest_on_triangle(*p, a, b, c).0;
+                        (*p - q).length()
+                    });
+                    near.fold(f64::MAX, f64::min)
+                })
+                .collect()
+        };
+        let mut wanted = usual.deflection;
+        loop {
+            if self.mesh.as_ref().is_none_or(|m| m.1 > wanted) {
+                let params = TessParams {
+                    deflection: wanted,
+                    ..usual
+                };
+                let (mesh, report) = tessellate_part(self.part, &params);
+                if report.failed_faces > 0 {
+                    return Err(Exact::Unfit("an operand could not be tessellated"));
+                }
+                self.mesh = Some((mesh, wanted));
+            }
+            let (mesh, stray) = self.mesh.as_ref().unwrap();
+            let far = apart(mesh);
+            let most = far.iter().fold(0.0, |m: f64, d| m.max(*d));
+            if most >= 4.0 * stray || *stray <= least {
+                break;
+            }
+            wanted = (most / 8.0).max(least);
+        }
+        let mesh = &self.mesh.as_ref().unwrap().0;
+        Ok((mesh, apart(mesh)))
+    }
+}
+
+/// The side every ring of the solid `k` lies on: sides pass across the solid's own edges and
+/// over a face no cut touches (not in `touched`: it is one piece, however many rings it has);
+/// a set no cut reaches is asked of `probe`, by points of it.
 fn sides(
     k: usize,
     all: &mut [Vec<Ring>],
+    touched: &std::collections::HashSet<usize>,
     probe: &mut dyn FnMut(&[Vec3]) -> Result<Side, Exact>,
 ) -> Result<(), Exact> {
     let flat: Vec<(usize, usize)> = all
@@ -2440,6 +2514,10 @@ fn sides(
     }
     let mut owner: HashMap<Key, usize> = HashMap::new();
     for (id, (f, r)) in flat.iter().enumerate() {
+        if *r > 0 && !touched.contains(f) {
+            let (x, y) = (find(&mut group, id - 1), find(&mut group, id));
+            group[x.max(y)] = x.min(y);
+        }
         for key in &all[*f][*r].own {
             match owner.get(key) {
                 Some(&o) => {
@@ -2521,6 +2599,14 @@ fn cut_up<'a>(
     uses: [Uses; 2],
 ) -> Result<(Work<'a>, HashMap<Key, Vec<Sub>>), Exact> {
     let parts = [a, b];
+    // NURBIX_EXACT_CUTS lists the faces first, and the cuts once they are made
+    let listed = std::env::var_os("NURBIX_EXACT_CUTS").is_some();
+    if listed {
+        for (k, part) in parts.iter().enumerate() {
+            eprintln!("solid {k}:");
+            list_faces(&part.faces, &TessParams::for_part(part));
+        }
+    }
     let boxes = [a.bounds(), b.bounds()];
     let (Some((alo, ahi)), Some((blo, bhi))) = (boxes[0], boxes[1]) else {
         return Err(Exact::Unfit("an operand without extent"));
@@ -2640,8 +2726,8 @@ fn cut_up<'a>(
     for ((i, j), curves) in pairs.into_iter().zip(traced) {
         work.cut_pair(i, j, curves?)?;
     }
-    // NURBIX_EXACT_CUTS lists the cuts and the edges found lying on the other solid's faces
-    if std::env::var_os("NURBIX_EXACT_CUTS").is_some() {
+    // (the cuts, and the edges found lying on the other solid's faces)
+    if listed {
         for (k, e, f) in &work.lying {
             eprintln!(
                 "lying: solid {k} edge {:?}..{:?} on face {f} of the other",
@@ -2718,34 +2804,13 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
         }
     }
     // sides pass across the solids' own edges; a set no cut reaches asks the other solid
-    let mut meshes: [Option<nurbix_mesh::TriMesh>; 2] = [None, None];
     for k in 0..2 {
+        let mut other = Sounding::new(parts[1 - k]);
         let mut probe = |samples: &[Vec3]| -> Result<Side, Exact> {
-            if meshes[1 - k].is_none() {
-                let other = parts[1 - k];
-                let params = TessParams {
-                    refine: false,
-                    ..TessParams::for_part(other)
-                };
-                let (mesh, report) = tessellate_part(other, &params);
-                if report.failed_faces > 0 {
-                    return Err(Exact::Unfit("an operand could not be tessellated"));
-                }
-                meshes[1 - k] = Some(mesh);
-            }
+            let (other, apart) = other.at(samples)?;
             // the points furthest from the other's surface have the say
-            let other = meshes[1 - k].as_ref().unwrap();
-            let mut far: Vec<(f64, Vec3)> = samples
-                .iter()
-                .map(|p| {
-                    let near = (0..other.triangles.len()).map(|t| {
-                        let [a, b, c] = other.triangle_vertices(t);
-                        let q = nurbix_mesh::deviation::closest_on_triangle(*p, a, b, c).0;
-                        (*p - q).length()
-                    });
-                    (near.fold(f64::MAX, f64::min), *p)
-                })
-                .collect();
+            let mut far: Vec<(f64, Vec3)> =
+                apart.into_iter().zip(samples.iter().copied()).collect();
             far.sort_by(|x, y| y.0.total_cmp(&x.0));
             far.truncate(3);
             let within = far
@@ -2758,7 +2823,7 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
                 Side::Out
             })
         };
-        sides(k, &mut all[k], &mut probe)?;
+        sides(k, &mut all[k], &touched[k], &mut probe)?;
     }
     // the pieces wanted
     // (where faces of the two lie on one another the first solid's is the one kept: both
@@ -2787,10 +2852,7 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
             let fi = &parts[k].faces[i];
             for j in 0..n {
                 let fj = &parts[k].faces[j];
-                if j != i
-                    && fi.same_sense == fj.same_sense
-                    && same_surface(&fi.surface, &fj.surface, size)
-                {
+                if j != i && one_way(fi, fj, size) {
                     let (mut x, mut y) = (i, j);
                     while class[x] != x {
                         x = class[x];
@@ -3168,5 +3230,39 @@ mod tests {
         let cut = cut.unwrap();
         assert!((volume(&cut) - (1000.0 - PI * 4.0 * 6.0)).abs() < 0.02);
         assert_eq!(cut.faces.len(), 8);
+    }
+
+    /// A round solid a twentieth of a millimetre inside another: no face of the two meets, and
+    /// chords as wide as a display's would tell some of it to be outside.
+    #[test]
+    fn a_round_solid_just_inside_another() {
+        let pipe = |r: f64, z: f64, h: f64| {
+            cylinder_part_in(Frame::new(Vec3::new(0.0, 0.0, z), Z, X), r, h)
+        };
+        let (inner, outer) = (pipe(40.0, 0.05, 99.9), pipe(40.05, 0.0, 100.0));
+        for turn in [0.0, 0.03, 0.1] {
+            let inner = inner.transformed(&Xform::rotation_about(Z, turn));
+            let [union, common, cut] = all(&inner, &outer);
+            assert_eq!(union.unwrap().faces.len(), 3);
+            assert_eq!(common.unwrap().faces.len(), 3);
+            assert_eq!(cut.unwrap_err(), Exact::Empty);
+        }
+    }
+
+    /// Two faces of one solid on one plane, one facing up and one down (a step up on one side,
+    /// one down on the other), both cut by a drill: each stays a face of its own, facing its way.
+    #[test]
+    fn faces_on_one_plane_that_face_apart() {
+        let block = box_part(30.0, 10.0, 20.0);
+        let above = moved(box_part(12.0, 14.0, 20.0), 20.0, -2.0, 10.0);
+        let below = moved(box_part(12.0, 14.0, 12.0), -2.0, -2.0, -2.0);
+        let body = boolean_exact(&block, &above, BoolOp::Subtract).unwrap();
+        let body = boolean_exact(&body, &below, BoolOp::Subtract).unwrap();
+        assert!((volume(&body) - 4000.0).abs() < 1e-6);
+        for x in [5.0, 25.0] {
+            let drill = cylinder_part_in(Frame::new(Vec3::new(x, 5.0, -5.0), Z, X), 2.0, 40.0);
+            let cut = boolean_exact(&body, &drill, BoolOp::Subtract).unwrap();
+            assert!((volume(&cut) - (4000.0 - PI * 4.0 * 10.0)).abs() < 0.05);
+        }
     }
 }

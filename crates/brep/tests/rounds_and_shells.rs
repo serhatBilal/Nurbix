@@ -184,7 +184,41 @@ fn expected(part: &Part, edge: usize, size: f64, chamfer: bool) -> Option<(f64, 
         _ => 0.0,
     };
     let bend = bend.max(curved(f1)).max(curved(f2));
-    let loose = (0.05 + 0.8 * reach * bend) * volume.abs() + 1.5 * reach * reach * size;
+    // Where another edge goes on from its end almost the same way (a hole's rim out of a wider
+    // one's), the cut runs out along that one, tapering off as the two part.
+    let length: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let n = pts.len();
+    let outward = [
+        (pts[0], pts[0] - pts[1]),
+        (pts[n - 1], pts[n - 1] - pts[n - 2]),
+    ];
+    let runs_out: f64 = outward
+        .into_iter()
+        .map(|(end, way)| {
+            let on = |o: &std::sync::Arc<nurbix_brep::Edge>| -> f64 {
+                let mut line = o.polyline(1e-3 * size);
+                if (line[line.len() - 1] - end).length() < 1e-6 {
+                    line.reverse();
+                }
+                if (line[0] - end).length() > 1e-6 || std::sync::Arc::ptr_eq(o, e) {
+                    return 0.0;
+                }
+                let turn = unit(line[1] - line[0])
+                    .dot(unit(way))
+                    .clamp(-1.0, 1.0)
+                    .acos();
+                if turn < 0.5 {
+                    reach / turn.max(0.05).tan()
+                } else {
+                    0.0
+                }
+            };
+            edges.iter().map(on).fold(0.0, f64::max)
+        })
+        .sum();
+    let loose = (0.05 + 0.8 * reach * bend) * volume.abs()
+        + 1.5 * reach * reach * size
+        + 0.5 * volume.abs() / length.max(1e-300) * runs_out;
     Some((volume, loose))
 }
 
@@ -734,6 +768,158 @@ fn shells_of_cut_cones_and_balls_are_exact() {
         assert!(!out.faces.iter().any(mesh), "{name}: left as triangles");
         let whole = measure(&part).unwrap().0;
         let got = whole - measure(&out).unwrap().0;
+        assert!(
+            (got - cavity).abs() < 1e-4 * cavity,
+            "{name}: a cavity of {got}, not {cavity}"
+        );
+    }
+}
+
+/// Shells of solids with round walls that cross at a small angle, pass within a tenth of a
+/// millimetre of each other, or reach into each other by less than the walls are thick: exact,
+/// and as large as the moved faces make them. All of these solids stand upright: the cavity's
+/// volume is its section's area in each layer (each feature moved by the wall, added and taken
+/// away in turn), summed in chords along y.
+#[test]
+fn shells_with_walls_close_together_are_exact() {
+    /// A feature's outline, moved, seen from above: its chord along y at a given x.
+    enum Outline {
+        Round { r: f64, x: f64, y: f64 },
+        Box { x: [f64; 2], y: [f64; 2] },
+    }
+    use Outline::{Box, Round};
+    impl Outline {
+        fn chord(&self, at: f64) -> Option<(f64, f64)> {
+            match *self {
+                Round { r, x, y } => {
+                    let h = r * r - (at - x) * (at - x);
+                    (h > 0.0).then(|| (y - h.sqrt(), y + h.sqrt()))
+                }
+                Box { x, y } => (at > x[0] && at < x[1]).then_some((y[0], y[1])),
+            }
+        }
+    }
+    // (an outline, from where to where it goes up, and whether it is added)
+    type Feature = (Outline, [f64; 2], bool);
+    let block = |a: f64, b: f64| Box {
+        x: [-a, a],
+        y: [-b, b],
+    };
+    let round = |r: f64, x: f64, y: f64| Round { r, x, y };
+    let volume = |features: &[Feature]| -> f64 {
+        let mut levels: Vec<f64> = features.iter().flat_map(|f| f.1).collect();
+        levels.sort_by(f64::total_cmp);
+        let mut whole = 0.0;
+        for w in levels.windows(2) {
+            let (n, z) = (40_000, 0.5 * (w[0] + w[1]));
+            let here: Vec<&Feature> = (features.iter())
+                .filter(|(_, [lo, hi], _)| z > *lo && z < *hi)
+                .collect();
+            let dx = 60.0 / n as f64;
+            let mut area = 0.0;
+            for i in 0..n {
+                let x = -30.0 + (i as f64 + 0.5) * dx;
+                let chords: Vec<(f64, f64, bool)> = (here.iter())
+                    .filter_map(|f| f.0.chord(x).map(|(a, b)| (a, b, f.2)))
+                    .collect();
+                let mut ends: Vec<f64> = chords.iter().flat_map(|c| [c.0, c.1]).collect();
+                ends.sort_by(f64::total_cmp);
+                for e in ends.windows(2) {
+                    let y = 0.5 * (e[0] + e[1]);
+                    // (the last feature there has the say)
+                    let last = chords.iter().rev().find(|c| y > c.0 && y < c.1);
+                    if last.is_some_and(|c| c.2) {
+                        area += e[1] - e[0];
+                    }
+                }
+            }
+            whole += area * dx * (w[1] - w[0]);
+        }
+        whole
+    };
+    let cases: [(u64, f64, Vec<Feature>); 7] = [
+        // a boss with a hole beside its axis: the two moved walls cross at a small angle
+        (
+            93,
+            1.0,
+            vec![
+                (block(25.5, 18.0), [1.0, 21.0], true),
+                (round(6.5, 3.0, 0.0), [21.0, 36.0], true),
+                (round(8.0, 2.5, 4.5), [12.0, 36.0], false),
+            ],
+        ),
+        (
+            125,
+            0.5,
+            vec![
+                (round(25.5, 0.0, 0.0), [0.5, 16.5], true),
+                (round(5.5, 5.0, -8.0), [5.5, 23.5], false),
+                (round(2.5, 6.0, -4.0), [15.5, 21.5], true),
+            ],
+        ),
+        // a boss in a pocket's corner
+        (
+            212,
+            1.0,
+            vec![
+                (block(22.5, 17.5), [1.0, 14.0], true),
+                (
+                    Box {
+                        x: [-2.5, 12.5],
+                        y: [2.5, 17.5],
+                    },
+                    [6.0, 23.0],
+                    false,
+                ),
+                (round(3.5, -2.5, 1.5), [14.0, 19.0], true),
+            ],
+        ),
+        // a boss that reaches a little out of the hole it stands in: its inside is a chamber of
+        // its own (twice), and two bosses run together that part once they are moved
+        (
+            205,
+            0.5,
+            vec![
+                (block(14.5, 16.0), [0.5, 14.5], true),
+                (round(6.5, 2.0, 3.0), [-5.0, 25.0], false),
+                (round(5.0, 2.0, 2.0), [13.5, 18.5], true),
+            ],
+        ),
+        (
+            216,
+            0.5,
+            vec![
+                (round(22.5, 0.0, 0.0), [0.5, 16.5], true),
+                (round(6.5, -1.0, 2.0), [-5.0, 25.0], false),
+                (round(3.5, 0.0, 4.0), [15.5, 25.5], true),
+            ],
+        ),
+        (
+            269,
+            1.0,
+            vec![
+                (block(28.0, 21.5), [1.0, 16.0], true),
+                (round(3.0, 2.5, 4.5), [16.0, 27.0], true),
+                (round(7.0, -3.5, -4.5), [16.0, 21.0], true),
+            ],
+        ),
+        (
+            288,
+            1.0,
+            vec![
+                (block(27.5, 17.0), [1.0, 16.0], true),
+                (round(2.5, 1.5, 1.5), [16.0, 23.0], true),
+                (round(7.5, -4.0, 0.0), [3.0, 22.0], false),
+            ],
+        ),
+    ];
+    for (seed, t, features) in cases {
+        let (part, name) = solid(seed, 1.0).unwrap();
+        let out = shell_body(&part, t, &[]).expect(&name);
+        let mesh = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
+        assert!(!out.faces.iter().any(mesh), "{name}: left as triangles");
+        let whole = measure(&part).unwrap().0;
+        let (got, cavity) = (whole - measure(&out).unwrap().0, volume(&features));
         assert!(
             (got - cavity).abs() < 1e-4 * cavity,
             "{name}: a cavity of {got}, not {cavity}"

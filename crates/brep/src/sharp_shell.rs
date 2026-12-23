@@ -45,19 +45,28 @@ enum Past {
     To(Vec3, Vec3, usize),
     /// On the other face's own surface: an open one's, whose outline the opening keeps.
     On(usize),
+    /// Nowhere: two round walls side by side that the moved faces do not meet behind (see
+    /// [`Solid::neck`]).
+    Never(usize),
 }
 
 /// A border of a cylinder face laid out flat (angle, height), the face on its left.
 struct Border {
     /// Along the axis, not round it.
     upright: bool,
-    /// The angle (or the height) it is moved to.
+    /// The height it is moved to (of one round the axis).
     at: f64,
-    /// The angle it is moved to on the side out of the solid.
-    out: f64,
+    /// The slab's side at it (of one along the axis).
+    side: Side,
+    /// The other face, where this one's slab does not end here but goes on all round.
+    neck: Option<usize>,
     from: P2,
     to: P2,
 }
+
+/// A side of a round slab, along the axis: the radii and angles it goes through, in straight
+/// lines, from the side out of the solid to the one moved in.
+type Side = Vec<[f64; 2]>;
 
 struct Solid<'a> {
     part: &'a Part,
@@ -109,13 +118,15 @@ impl Solid<'_> {
         }
         // At a square corner (or one more closed) one of the two slabs fills it alone. The other
         // stops half way, inside the first, so that their ends do not lie on each other: a flat
-        // face's, whose end would be curved, or else the later one's.
-        let rank = |x: usize| {
-            let flat = matches!(self.part.faces[x].surface, Surface::Plane(_));
-            (flat, x)
-        };
-        if n.dot(k) < 1e-9 && rank(f) > rank(g) {
+        // face's, whose end would be curved, or else the later one's. (Two round ones side by
+        // side end aslant, each within the other: they fill it together.)
+        let rank = |x: usize| (self.is_flat(x), x);
+        let aslant = !self.is_flat(f) && !self.is_flat(g) && matches!(e.curve, Curve::Line { .. });
+        if n.dot(k) < 1e-9 && rank(f) > rank(g) && !aslant {
             return Ok(Past::By(0.5 * self.t));
+        }
+        if aslant && self.neck(f, g).is_some() {
+            return Ok(Past::Never(g));
         }
         // the moved faces' meeting: from the tangent planes', brought onto both
         let t = self.t;
@@ -148,6 +159,44 @@ impl Solid<'_> {
         }
         // (a face that vanishes when it is moved: by the tangent planes)
         Ok(Past::To(m, first, g))
+    }
+
+    /// Where two round faces side by side reach so little into each other that, moved in, they
+    /// do not meet (by less than twice the wall: two bosses run together, a boss at a pocket's
+    /// wall): all between them is wall. The slabs go round there, each less what lies deep in the
+    /// other's wall. The direction from `f`'s axis to where it lies deepest behind `g`, and how
+    /// deep in the other wall the slabs end: past half way, so that they lie over each other.
+    fn neck(&self, f: usize, g: usize) -> Option<(Vec3, f64)> {
+        let round = |f: usize| match &self.part.faces[f].surface {
+            Surface::Cylinder { frame, radius } => Some((frame.o, unit(frame.z), *radius)),
+            _ => None,
+        };
+        let ((o, z, r), (p, w, q)) = (round(f)?, round(g)?);
+        if z.cross(w).length() > 1e-9 {
+            return None;
+        }
+        let way = (p - o) - z * (p - o).dot(z);
+        if way.length() < 1e-9 * self.size {
+            return None;
+        }
+        let behind = |dir: Vec3| {
+            let deep = q - (dir * r - way).length();
+            (
+                if self.part.faces[g].same_sense {
+                    deep
+                } else {
+                    -deep
+                },
+                dir,
+            )
+        };
+        let (a, b) = (behind(unit(way)), behind(unit(way) * -1.0));
+        let (deep, dir) = if a.0 >= b.0 { a } else { b };
+        (deep > 0.0 && deep < 2.0 * self.t).then_some((dir, 0.25 * deep + 0.5 * self.t))
+    }
+
+    fn is_flat(&self, f: usize) -> bool {
+        matches!(self.part.faces[f].surface, Surface::Plane(_))
     }
 
     /// How far out of the solid face `f`'s slab goes.
@@ -198,7 +247,7 @@ impl Solid<'_> {
                     (e.end, e.start)
                 };
                 let by = match self.past(fi, e)? {
-                    Past::On(_) => 0.0,
+                    Past::On(_) | Past::Never(_) => 0.0,
                     Past::By(d) => d,
                     Past::To(m, x, _) => {
                         let (ta, tb) = e.range();
@@ -342,10 +391,21 @@ impl Solid<'_> {
                 let (a, h) = place(from);
                 let a = chain.last().map_or(a, |b| near_to(a, b.to[0]));
                 let border = match &e.curve {
+                    Curve::Line { .. } if matches!(past, Past::Never(_)) => Border {
+                        upright: true,
+                        at: 0.0,
+                        side: Vec::new(),
+                        neck: match past {
+                            Past::Never(g) => Some(g),
+                            _ => None,
+                        },
+                        from: [a, h],
+                        to: [a, place(to).1],
+                    },
                     Curve::Line { .. } if run.cross(z).length() < 1e-9 => {
                         let side = away.dot(z.cross(round(a))).signum();
                         let by = match past {
-                            Past::On(_) => 0.0,
+                            Past::On(_) | Past::Never(_) => 0.0,
                             Past::By(d) => d / r,
                             Past::To(m, x, _) => near_to(place(x).0, place(m).0) - place(m).0,
                         };
@@ -356,7 +416,12 @@ impl Solid<'_> {
                         };
                         // The slab's side goes from the meeting out to half way into the other
                         // face's slab, or along the open one: a side toward the axis would cut
-                        // past that slab, or leave some of its own.
+                        // past that slab, or leave some of its own. (Along the moved face of a
+                        // flat one that stops half way: this slab fills the corner alone.)
+                        let alone = |g: usize| {
+                            let n = outward(self.part, fi, m);
+                            self.is_flat(g) && n.dot(outward(self.part, g, m)) < 1e-9
+                        };
                         let (kept, moved) = if f.same_sense {
                             (far, near)
                         } else {
@@ -386,25 +451,78 @@ impl Solid<'_> {
                             }
                             Some(lo)
                         };
-                        let ends = match past {
-                            Past::By(_) => Some((by, by)),
-                            Past::To(_, _, g) => turned_to(g, kept, 0.5 * self.t).map(|o| (by, o)),
-                            Past::On(g) => turned_to(g, moved, 0.0).zip(turned_to(g, kept, 0.0)),
+                        // (where the two faces cross at a small angle the way out is long, and a
+                        // straight line would cut through the arc or leave the other's wall: it
+                        // goes there in steps)
+                        let gone = |steps: usize| -> Option<Side> {
+                            (0..=steps)
+                                .map(|k| {
+                                    let far = k as f64 / steps as f64;
+                                    let radius = kept + (moved - kept) * far;
+                                    let turn = match past {
+                                        Past::By(_) | Past::Never(_) => Some(by),
+                                        Past::To(..) if k == steps => Some(by),
+                                        Past::To(_, _, g) => {
+                                            let deep = if alone(g) { 1.0 } else { 0.5 + 0.5 * far };
+                                            turned_to(g, radius, deep * self.t)
+                                        }
+                                        Past::On(g) => turned_to(g, radius, 0.0),
+                                    };
+                                    Some([radius, a + turn?])
+                                })
+                                .collect()
                         };
-                        let Some((by, out)) = ends else {
+                        let holds = |side: &Side| {
+                            side.windows(2).all(|w| {
+                                let ([q, x], [p, y]) = (w[0], w[1]);
+                                // (outward all the way, and not all but along the arc)
+                                let steep = q.min(p) < q.max(p) * (x - y).cos()
+                                    && (q - p).abs() > 0.1 * r * (x - y).abs();
+                                let within = match past {
+                                    Past::To(_, _, g) => [0.25, 0.5, 0.75].iter().all(|k| {
+                                        let (b, c) = (round(x) * q, round(y) * p);
+                                        let p = frame.o + b + (c - b) * *k + z * place(m).1;
+                                        let s = &self.part.faces[g].surface;
+                                        let (u, v) = s.inverse(p, None);
+                                        let deep =
+                                            (s.point(u, v) - p).dot(outward(self.part, g, p));
+                                        // (as deep in the other's wall as in its own at the
+                                        // least: the other's side keeping to that too, there is
+                                        // nothing between them)
+                                        let own = r - (b + (c - b) * *k).length();
+                                        let own = if f.same_sense { own } else { -own };
+                                        deep > own - 1e-9 * r && deep < (1.0 + 1e-6) * self.t
+                                    }),
+                                    _ => true,
+                                };
+                                steep && within
+                            })
+                        };
+                        let steps = match past {
+                            Past::By(_) => 1..=1,
+                            _ => 1..=8,
+                        };
+                        let mut ways = steps.filter_map(gone);
+                        let first = ways.next();
+                        let side = match first {
+                            Some(side) if holds(&side) => Some(side),
+                            first => ways.find(holds).or(first),
+                        };
+                        let Some(side) = side else {
                             return no("a piece of a cylinder that ends aslant");
                         };
                         Border {
                             upright: true,
-                            at: a + by,
-                            out: a + out,
+                            at: 0.0,
+                            side,
+                            neck: None,
                             from: [a, h],
                             to: [a, place(to).1],
                         }
                     }
                     Curve::Circle { frame: c, .. } if unit(c.z).cross(z).length() < 1e-9 => {
                         let by = match past {
-                            Past::On(_) => 0.0,
+                            Past::On(_) | Past::Never(_) => 0.0,
                             Past::By(d) => d * away.dot(z).signum(),
                             Past::To(m, x, _) => (x - m).dot(z),
                         };
@@ -412,7 +530,8 @@ impl Solid<'_> {
                         Border {
                             upright: false,
                             at: h + by,
-                            out: 0.0,
+                            side: Vec::new(),
+                            neck: None,
                             from: [a, h],
                             to: [a + turn, h],
                         }
@@ -426,6 +545,143 @@ impl Solid<'_> {
             }
         }
         chains.retain(|c| !c.is_empty());
+        let bites =
+            self.round_necks(fi, &mut chains, |d| (d.dot(frame.y)).atan2(d.dot(frame.x)))?;
+        if !bites.is_empty() {
+            let slab = self.bent(fi, &frame, chains)?;
+            return bites.iter().try_fold(slab, |slab, (g, lo, hi)| {
+                let Surface::Cylinder { frame: other, .. } = &self.part.faces[*g].surface else {
+                    return no("not a cylinder");
+                };
+                let Some((_, deep)) = self.neck(fi, *g) else {
+                    return no("walls that meet");
+                };
+                let o = other.o + z * ((frame.o - other.o).dot(z) + lo);
+                let base = Frame::new(o, z, frame.x);
+                let (from, to) = self.deeper(*g, deep);
+                let tool = ring(base, from, to, hi - lo)?;
+                boolean(&slab, &tool, BoolOp::Subtract).map_err(RoundShellError::Boolean)
+            });
+        }
+        self.bent(fi, &frame, chains)
+    }
+
+    /// The radii deeper than `deep` behind round face `g`, as far as anything of the solid goes.
+    fn deeper(&self, g: usize, deep: f64) -> (f64, f64) {
+        let f = &self.part.faces[g];
+        let radius = match &f.surface {
+            Surface::Cylinder { radius, .. } => *radius,
+            _ => 0.0,
+        };
+        match f.same_sense {
+            true => (0.0, radius - deep),
+            false => (radius + deep, radius + 2.0 * self.size),
+        }
+    }
+
+    /// Lets face `fi`'s borders `chains` go on round over the necks between it and other walls:
+    /// the borders along those go, and what lies between them there. Gives the other faces, and
+    /// between which heights the slab is to end within their walls. (`angle`: a direction's.)
+    fn round_necks(
+        &self,
+        fi: usize,
+        chains: &mut Vec<Vec<Border>>,
+        angle: impl Fn(Vec3) -> f64,
+    ) -> Made<Vec<(usize, f64, f64)>> {
+        let heights: Vec<f64> = (chains.iter().flatten())
+            .filter(|b| !b.upright)
+            .map(|b| b.at)
+            .collect();
+        let past = 2.0 * self.t;
+        let lowest = heights.iter().fold(f64::MAX, |m, h| m.min(*h)) - past;
+        let highest = heights.iter().fold(f64::MIN, |m, h| m.max(*h)) + past;
+        let mut bites = Vec::new();
+        let mut done = 0;
+        while done < chains.len() {
+            let Some(i) = chains[done].iter().position(|b| b.neck.is_some()) else {
+                done += 1;
+                continue;
+            };
+            // the chain from past that border on, round to it
+            let mut chain = chains.remove(done);
+            let over = chain[chain.len() - 1].to[0] - chain[0].from[0];
+            let mut back = chain.split_off(i + 1);
+            for b in &mut chain {
+                b.from[0] += over;
+                b.to[0] += over;
+            }
+            back.extend(chain);
+            let Some(g) = back.pop().and_then(|b| b.neck) else {
+                return no("a border along no neck");
+            };
+            let Some(j) = back.iter().position(|b| b.neck == Some(g)) else {
+                return no("a neck open at one side");
+            };
+            let mut second = back.split_off(j + 1);
+            back.pop();
+            let mut first = back;
+            let (Some((dir, _)), false, false) =
+                (self.neck(fi, g), first.is_empty(), second.is_empty())
+            else {
+                return no("a neck without a border");
+            };
+            let deepest = angle(dir);
+            let ends = |c: &[Border]| (c[0].from[0], c[c.len() - 1].to[0]);
+            let over_neck = |c: &[Border]| {
+                let (a, b) = ends(c);
+                (deepest - a.min(b)).rem_euclid(TAU) < (a - b).abs()
+            };
+            // (once round, the way it goes)
+            let close = |c: &mut Vec<Border>| {
+                let (a, b) = ends(c);
+                let last = c.len() - 1;
+                c[last].to[0] = a + TAU * (b - a).signum();
+            };
+            match (over_neck(&first), over_neck(&second)) {
+                (false, false) => {
+                    close(&mut first);
+                    close(&mut second);
+                    chains.push(first);
+                    chains.push(second);
+                    bites.push((g, lowest, highest));
+                }
+                (true, true) => return no("a face over a neck"),
+                (at_first, _) => {
+                    let (neck, mut rest) = if at_first {
+                        (first, second)
+                    } else {
+                        (second, first)
+                    };
+                    let level = neck[0].at;
+                    if neck.iter().any(|b| b.upright || b.at != level) {
+                        return no("a neck of several heights");
+                    }
+                    let beside = &rest[rest.len() - 1];
+                    if beside.upright {
+                        return no("a neck beside another");
+                    }
+                    bites.push(match level > beside.at {
+                        true => (g, lowest, level),
+                        false => (g, level, highest),
+                    });
+                    close(&mut rest);
+                    chains.push(rest);
+                }
+            }
+        }
+        Ok(bites)
+    }
+
+    /// The slab of cylinder face `fi` with its borders `chains` (moved already) laid out flat
+    /// about `frame`.
+    fn bent(&self, fi: usize, frame: &Frame, chains: Vec<Vec<Border>>) -> Made<Part> {
+        let f = &self.part.faces[fi];
+        let Surface::Cylinder { radius: r, .. } = &f.surface else {
+            return no("not a cylinder");
+        };
+        let (z, r, frame) = (frame.z, *r, *frame);
+        let round = |a: f64| frame.x * a.cos() + frame.y * a.sin();
+        let (near, far) = self.between(fi, r, self.t);
         // whole, between two rims
         let rims: Vec<&Border> = chains.iter().flatten().collect();
         let whole = |c: &Vec<Border>| c.iter().all(|b| !b.upright && b.at == c[0].at);
@@ -445,10 +701,9 @@ impl Solid<'_> {
             true => (far, near),
             false => (near, far),
         };
-        // (a corner: its angle on the moved side, its height, its angle on the kept side)
-        type Corner = [f64; 3];
-        let outside = |p: Corner| frame.o + round(p[2]) * kept + z * p[1];
-        let inside = |p: Corner| frame.o + round(p[0]) * moved + z * p[1];
+        // (a corner: its height, and the slab's side there)
+        type Corner = (f64, Side);
+        let point = |h: f64, [radius, a]: [f64; 2]| frame.o + round(a) * radius + z * h;
         let sense = if f.same_sense { 1.0 } else { -1.0 };
         let mut faces = Vec::new();
         let (mut outer, mut inner) = (Vec::new(), Vec::new());
@@ -458,33 +713,40 @@ impl Solid<'_> {
             if (over.abs() - TAU).abs() > 1e-6 && over.abs() > 1e-6 {
                 return no("a border that does not close");
             }
+            let by = |side: &Side, turn: f64| -> Side {
+                side.iter().map(|[radius, a]| [*radius, a + turn]).collect()
+            };
             let mut corners: Vec<Corner> = Vec::new();
             for i in 0..n {
                 // where border i ends and the next begins (one turn on, past the last)
                 let (p, q) = (&c[i], &c[(i + 1) % n]);
                 let on = if i + 1 == n { over } else { 0.0 };
                 match (p.upright, q.upright) {
-                    (true, false) => corners.push([p.at, q.at, p.out]),
-                    (false, true) => corners.push([q.at + on, p.at, q.out + on]),
+                    (true, false) => corners.push((q.at, p.side.clone())),
+                    (false, true) => corners.push((p.at, by(&q.side, on))),
                     (true, true) => {
-                        corners.push([p.at, p.to[1], p.out]);
-                        corners.push([q.at + on, p.to[1], q.out + on]);
+                        corners.push((p.to[1], p.side.clone()));
+                        corners.push((p.to[1], by(&q.side, on)));
                     }
                     (false, false) => {
-                        corners.push([p.to[0], p.at, p.to[0]]);
-                        corners.push([p.to[0], q.at, p.to[0]]);
+                        let across = vec![[kept, p.to[0]], [moved, p.to[0]]];
+                        corners.push((p.at, across.clone()));
+                        corners.push((q.at, across));
                     }
                 }
             }
-            let same = |a: Corner, b: Corner| {
-                ((a[0] - b[0]).abs() + (a[2] - b[2]).abs()) * r + (a[1] - b[1]).abs() < 1e-9 * r
+            let level = |a: &Corner, b: &Corner| (a.0 - b.0).abs() < 1e-9 * r;
+            let above = |a: &Corner, b: &Corner| {
+                a.1.len() == b.1.len()
+                    && (a.1.iter().zip(&b.1)).all(|(x, y)| (x[1] - y[1]).abs() < 1e-9)
             };
-            let back_by = |l: Corner| [l[0] - over, l[1], l[2] - over];
-            let on_by = |l: Corner| [l[0] + over, l[1], l[2] + over];
-            corners.dedup_by(|a, b| same(*a, *b));
+            let same = |a: &Corner, b: &Corner| level(a, b) && above(a, b);
+            let back_by = |l: &Corner| (l.0, by(&l.1, -over));
+            let on_by = |l: &Corner| (l.0, by(&l.1, over));
+            corners.dedup_by(|a, b| same(a, b));
             // (one turn back to where it began)
-            let start = back_by(corners[corners.len() - 1]);
-            if corners.len() > 1 && same(start, corners[0]) {
+            let start = back_by(&corners[corners.len() - 1]);
+            if corners.len() > 1 && same(&start, &corners[0]) {
                 corners.remove(0);
             }
             // (borders that run on into each other are one)
@@ -492,89 +754,110 @@ impl Solid<'_> {
             while corners.len() > 1 && i < corners.len() {
                 let k = corners.len();
                 let before = if i == 0 {
-                    back_by(corners[k - 1])
+                    back_by(&corners[k - 1])
                 } else {
-                    corners[i - 1]
+                    corners[i - 1].clone()
                 };
                 let after = if i + 1 == k {
-                    on_by(corners[0])
+                    on_by(&corners[0])
                 } else {
-                    corners[i + 1]
+                    corners[i + 1].clone()
                 };
-                let p = corners[i];
-                let level = |x: usize| {
-                    let size = if x == 1 { r } else { 1.0 };
-                    (before[x] - p[x]).abs() < 1e-9 * size && (after[x] - p[x]).abs() < 1e-9 * size
-                };
+                let p = &corners[i];
                 // (a circle keeps one corner)
-                if (level(0) && level(2)) || level(1) {
+                if (above(&before, p) && above(&after, p))
+                    || (level(&before, p) && level(&after, p))
+                {
                     corners.remove(i);
                 } else {
                     i += 1;
                 }
             }
             let k = corners.len();
-            let post: Vec<Arc<Edge>> = corners
+            let line = |a: Vec3, b: Vec3| {
+                Arc::new(Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true))
+            };
+            // each corner's lines across the wall, from out of the solid inwards
+            let posts: Vec<Vec<Arc<Edge>>> = corners
                 .iter()
-                .map(|p| {
-                    let (a, b) = (outside(*p), inside(*p));
-                    Arc::new(Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true))
+                .map(|(h, side)| {
+                    let across = |w: &[[f64; 2]]| line(point(*h, w[0]), point(*h, w[1]));
+                    side.windows(2).map(across).collect()
                 })
                 .collect();
+            let on = |e: &Arc<Edge>, forward: bool| CoEdge {
+                edge: e.clone(),
+                forward,
+            };
             let (mut there, mut back) = (Vec::new(), Vec::new());
             for i in 0..k {
                 let p = if i == 0 {
-                    back_by(corners[k - 1])
+                    back_by(&corners[k - 1])
                 } else {
-                    corners[i - 1]
+                    corners[i - 1].clone()
                 };
-                let q = corners[i];
-                let (ip, iq) = ((i + k - 1) % k, i);
-                let upright = (p[0] - q[0]).abs().max((p[2] - q[2]).abs()) < 1e-9;
-                if !upright && (p[1] - q[1]).abs() > 1e-9 * r {
+                let q = &corners[i];
+                let (from, to) = (&posts[(i + k - 1) % k], &posts[i]);
+                if above(&p, q) {
+                    // up or down the axis: a flat side for each step across the wall
+                    let run = z * (q.0 - p.0).signum();
+                    let starts = |posts: &[Arc<Edge>]| -> Vec<Vec3> {
+                        let mut all: Vec<Vec3> = posts.iter().map(|e| e.start).collect();
+                        all.extend(posts.last().map(|e| e.end));
+                        all
+                    };
+                    let rungs: Vec<Arc<Edge>> = (starts(from).into_iter().zip(starts(to)))
+                        .map(|(a, b)| line(a, b))
+                        .collect();
+                    there.push(on(&rungs[0], true));
+                    back.push(on(&rungs[rungs.len() - 1], false));
+                    for (s, w) in rungs.windows(2).enumerate() {
+                        let o = (w[0].start + w[1].end) * 0.5;
+                        let n = unit(run.cross(w[0].start - w[1].start));
+                        faces.push(Face {
+                            surface: Surface::Plane(Frame::new(o, n, run)),
+                            same_sense: true,
+                            loops: vec![Loop {
+                                coedges: vec![
+                                    on(&w[0], false),
+                                    on(&from[s], true),
+                                    on(&w[1], true),
+                                    on(&to[s], false),
+                                ],
+                            }],
+                        });
+                    }
+                    continue;
+                }
+                if !level(&p, q) {
                     return no("a border that does not follow its face");
                 }
-                if !upright && (q[0] - p[0]) * (q[2] - p[2]) <= 0.0 {
+                let ends = |c: &Corner| (c.1[0][1], c.1[c.1.len() - 1][1]);
+                let ((p_out, p_in), (q_out, q_in)) = (ends(&p), ends(q));
+                if (q_in - p_in) * (q_out - p_out) <= 0.0 {
                     return no("a piece of a cylinder that vanishes");
                 }
-                let edge = |rad: f64, x: usize, a: Vec3, b: Vec3| {
-                    if upright {
-                        return Arc::new(Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true));
-                    }
-                    let curve = Curve::Circle {
-                        frame: Frame {
-                            o: frame.o + z * p[1],
-                            ..frame
-                        },
-                        radius: rad,
+                let rises = q_in >= p_in;
+                let edge = |radius: f64, (a, p): (f64, Vec3), (b, q): (f64, Vec3)| {
+                    let frame = Frame {
+                        o: frame.o + z * corners[i].0,
+                        ..frame
                     };
+                    let curve = Curve::Circle { frame, radius };
                     // (a circle's edges rise along it)
-                    if q[0] >= p[0] {
-                        Arc::new(Edge::spanning(curve, a, b, p[x], q[x]))
-                    } else {
-                        Arc::new(Edge::spanning(curve, b, a, q[x], p[x]))
-                    }
+                    Arc::new(match rises {
+                        true => Edge::spanning(curve, p, q, a, b),
+                        false => Edge::spanning(curve, q, p, b, a),
+                    })
                 };
-                let rises = upright || q[0] >= p[0];
-                let e = edge(kept, 2, post[ip].start, post[iq].start);
-                let g = edge(moved, 0, post[ip].end, post[iq].end);
-                let on = |e: &Arc<Edge>, forward: bool| CoEdge {
-                    edge: e.clone(),
-                    forward,
-                };
+                let last = |posts: &[Arc<Edge>]| posts[posts.len() - 1].end;
+                let e = edge(kept, (p_out, from[0].start), (q_out, to[0].start));
+                let g = edge(moved, (p_in, last(from)), (q_in, last(to)));
                 there.push(on(&e, rises));
                 back.push(on(&g, !rises));
-                let mid = [0, 1, 2].map(|x| 0.5 * (p[x] + q[x]));
-                let run = if upright {
-                    z * (q[1] - p[1]).signum()
-                } else {
-                    z.cross(round(mid[0])) * (q[0] - p[0]).signum()
-                };
-                let n = if upright {
-                    unit(run.cross(outside(mid) - inside(mid)))
-                } else {
-                    run.cross(round(mid[0]) * sense)
-                };
+                let mid = 0.5 * (p_in + q_in);
+                let run = z.cross(round(mid)) * (q_in - p_in).signum();
+                let n = run.cross(round(mid) * sense);
                 let loops = if k == 1 {
                     let (a, b) = (
                         Loop {
@@ -590,17 +873,14 @@ impl Solid<'_> {
                         vec![b, a]
                     }
                 } else {
-                    vec![Loop {
-                        coedges: vec![
-                            on(&e, !rises),
-                            on(&post[ip], true),
-                            on(&g, rises),
-                            on(&post[iq], false),
-                        ],
-                    }]
+                    let mut coedges = vec![on(&e, !rises)];
+                    coedges.extend(from.iter().map(|p| on(p, true)));
+                    coedges.push(on(&g, rises));
+                    coedges.extend(to.iter().rev().map(|p| on(p, false)));
+                    vec![Loop { coedges }]
                 };
                 faces.push(Face {
-                    surface: Surface::Plane(Frame::new(outside(mid), n, run)),
+                    surface: Surface::Plane(Frame::new(point(q.0, [r, mid]), n, run)),
                     same_sense: true,
                     loops,
                 });
@@ -746,7 +1026,7 @@ impl Solid<'_> {
                     n = [-n[0], -n[1]];
                 }
                 let by = |r: &Rim| match r.past {
-                    Past::On(_) => 0.0,
+                    Past::On(_) | Past::Never(_) => 0.0,
                     Past::By(d) => d,
                     // (cut off level below)
                     Past::To(..) if raw => 2.0 * t * (1.0 + semi_angle.tan().abs()),
@@ -801,7 +1081,7 @@ impl Solid<'_> {
                 }
                 let angle = |p: P2| p[1].atan2(p[0]);
                 let by = |r: &Rim| match r.past {
-                    Past::On(_) => 0.0,
+                    Past::On(_) | Past::Never(_) => 0.0,
                     Past::By(d) => d / radius,
                     Past::To(m, x, _) => (angle(flat(x)) - angle(flat(m))).abs(),
                 };
@@ -1444,7 +1724,7 @@ impl Solid<'_> {
                 continue;
             }
             let by = match self.past(f, e)? {
-                Past::On(_) => 0.0,
+                Past::On(_) | Past::Never(_) => 0.0,
                 Past::By(d) => d,
                 Past::To(m, x, _) => ((x - m).dot(z)).abs(),
             };

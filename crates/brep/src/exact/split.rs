@@ -230,24 +230,14 @@ pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
         // (a solid's border is nowhere: asked by its triangles; a surface parts only what it
         // crosses)
         let other = parts[1 - k];
-        let mut mesh: Option<nurbix_mesh::TriMesh> = None;
+        let mut sounding = Sounding::new(other);
         let closed = !open[1 - k] && !other.is_wire();
         let mut probe = |samples: &[Vec3]| -> Result<Side, Exact> {
-            if mesh.is_none() && !other.is_wire() {
-                let params = TessParams {
-                    refine: false,
-                    ..TessParams::for_part(other)
-                };
-                let (m, report) = tessellate_part(other, &params);
-                if report.failed_faces > 0 {
-                    return Err(Exact::Unfit("an operand could not be tessellated"));
-                }
-                mesh = Some(m);
-            }
             // (pieces a curve does not touch: ahead of it, as good as any)
-            let Some(mesh) = &mesh else {
+            if other.is_wire() {
                 return Ok(Side::Out);
-            };
+            }
+            let (mesh, _) = sounding.at(samples)?;
             let mut far: Vec<(f64, bool)> = samples.iter().map(|p| nearest(mesh, *p)).collect();
             far.sort_by(|x, y| y.0.total_cmp(&x.0));
             if closed {
@@ -295,7 +285,7 @@ pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
             joined[k] = true;
             continue;
         }
-        sides(k, &mut all, &mut probe)?;
+        sides(k, &mut all, &touched, &mut probe)?;
         let params = TessParams {
             deflection: 1e-4 * size,
             max_angle: 0.1,

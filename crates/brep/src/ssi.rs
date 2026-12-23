@@ -20,7 +20,7 @@ use nurbix_nurbs::fit::{
     approximate_curve_within, interpolate_curve, interpolate_curve_ends, interpolate_curve_local,
 };
 use nurbix_nurbs::Vec3;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 /// A surface within a range of its parameters: `[u0, u1, v0, v1]`.
@@ -434,6 +434,22 @@ fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
             .all(|p| (c.point(c.inverse(*p)) - *p).length() <= tol)
     };
     let (first, last) = (pts[0], pts[pts.len() - 1]);
+    // the plane's normal, or against it: the way the points run round `c`, all of them together
+    // (the first two may lie next to each other, the first moved to a vertex past the second)
+    let turning = |c: Vec3| {
+        let angle: f64 = pts
+            .windows(2)
+            .map(|w| {
+                let (p, q) = (w[0] - c, w[1] - c);
+                p.cross(q).dot(n).atan2(p.dot(q))
+            })
+            .sum();
+        if angle >= 0.0 {
+            n
+        } else {
+            n * -1.0
+        }
+    };
     let made = match other {
         Surface::Plane(g) => {
             let d = n.cross(unit(g.z));
@@ -456,9 +472,7 @@ fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
                 return None;
             }
             let c = frame.o - n * h;
-            // the way the points run round the plane's normal
-            let turn = (first - c).cross(pts[1] - c).dot(n);
-            let z = if turn >= 0.0 { n } else { n * -1.0 };
+            let z = turning(c);
             Curve::Circle {
                 frame: Frame::new(c, z, first - c),
                 radius: r2.sqrt(),
@@ -481,8 +495,7 @@ fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
                 // where the axis meets the plane; square to the axis a circle, else an
                 // ellipse whose long axis lies down the slope
                 let c = frame.o + axis * ((plane.o - frame.o).dot(n) / cos);
-                let turn = (first - c).cross(pts[1] - c).dot(n);
-                let z = if turn >= 0.0 { n } else { n * -1.0 };
+                let z = turning(c);
                 let down = axis - n * cos;
                 if down.length() < 1e-9 {
                     Curve::Circle {
@@ -510,9 +523,8 @@ fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
             if radius < tol {
                 return None;
             }
-            let turn = (first - c).cross(pts[1] - c).dot(n);
             Curve::Circle {
-                frame: Frame::new(c, if turn >= 0.0 { n } else { n * -1.0 }, first - c),
+                frame: Frame::new(c, turning(c), first - c),
                 radius,
             }
         }
@@ -551,9 +563,8 @@ fn conic(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64) -> Option<Curve> {
             if radius < tol {
                 return None;
             }
-            let turn = (first - c).cross(pts[1] - c).dot(n);
             Curve::Circle {
-                frame: Frame::new(c, if turn >= 0.0 { n } else { n * -1.0 }, first - c),
+                frame: Frame::new(c, turning(c), first - c),
                 radius,
             }
         }
@@ -935,10 +946,19 @@ pub(crate) fn curve_through(
             if closed {
                 (t0, t0 + TAU)
             } else {
-                // (by way of the middle point: an arc may be more than half a turn)
-                let mid = (curve.inverse(points[points.len() / 2]) - t0).rem_euclid(TAU);
-                let end = (curve.inverse(last) - t0).rem_euclid(TAU);
-                (t0, t0 + if end < mid { end + TAU } else { end })
+                // as far as the points turn, from each to the next (an arc may be more than
+                // half a turn; each step is less)
+                let mut at = t0;
+                let mut far = 0.0;
+                for p in &points[1..] {
+                    let t = curve.inverse(*p);
+                    far += (t - at + PI).rem_euclid(TAU) - PI;
+                    at = t;
+                }
+                if far <= 0.0 {
+                    far = (at - t0).rem_euclid(TAU);
+                }
+                (t0, t0 + far)
             }
         }
     };
@@ -1382,7 +1402,6 @@ pub fn intersect_parts(a: &Part, b: &Part, tol: f64) -> Vec<PartCurve> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::{PI, TAU};
 
     fn world(o: Vec3, z: Vec3, x: Vec3) -> Frame {
         Frame::new(o, z, x)
