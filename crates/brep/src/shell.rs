@@ -1910,7 +1910,7 @@ fn fingerprint(part: &Part, thickness: f64, open: &[usize]) -> u64 {
 }
 
 /// Hollow any solid: the exact construction for a convex planar solid; for one of planes,
-/// cylinders, cones and spheres the cavity trimmed out of the moved faces
+/// cylinders, cones, spheres and tori the cavity trimmed out of the moved faces
 /// (`trim_shell`: sharp inner corners, exact edges, checked against the wall). Where
 /// that cannot be made, and for other surfaces, the face-by-face offset of a small solid or
 /// erosion ([`crate::erode::shell_erode`]: features thinner than two walls stay solid, inner
@@ -1997,7 +1997,7 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
                 | Surface::Sphere { .. }
         )
     });
-    if sharp {
+    if analytic {
         let made = crate::trim_shell::shell_trimmed(part, thickness, open);
         if let Some(p) = taken(made, "shell_trimmed").filter(|p| right(p, "shell_trimmed")) {
             return Ok(p);

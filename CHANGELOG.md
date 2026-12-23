@@ -13,16 +13,24 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   and openings beside other features or in half of a floor. In a survey of 2,400 solids thrown
   together by chance (4,220 shells) none is refused and 3 are left with faces of triangles; in
   0.1.0-beta.4 it was 31 of the first 600 solids' shells.
-- Every exact shell of flat, cylindrical, conical, spherical and torus faces has its walls
-  measured before it is handed on. One with a wall too thin, too thick or missing is dropped, and
-  the next way of making it is tried.
+- Solids with rounded edges are hollowed in that way as well: a box rounded all over, a can or a
+  box with a round rim, pockets and bosses with rounds, closed or open at a face the rounds run
+  into. A round larger than the wall goes on inside, smaller by the wall; of one no larger than
+  the wall nothing is left inside, and the wall goes straight up to the opening. Before, many of
+  these took over 20 seconds or came out as triangles; most take about a second now, a rounded
+  box a fifth of one. (Where an edge is only partly rounded, or the round itself is left as
+  triangles, a shell can still be slow.)
+- Every exact shell of flat, cylindrical, conical, spherical and torus faces has its walls and
+  its opening measured before it is handed on. One with a wall too thin, too thick or missing, or
+  an opening too narrow, is dropped, and the next way of making it is tried.
 - They are quicker, too: solids that took up to a minute take about a second, and a plate with 30
   blind holes a fraction of a second instead of four or five.
 
 ### Fixed
 - Shells of some solids, most of them with a ball cut out of them, whose inner walls ran through
   each other: too thin or too thick in places, though closed. The survey now compares the
-  cavities, of closed and of open shells, with their volume worked out on its own.
+  cavities, of closed and of open shells, with their volume worked out on its own, and asks at
+  some thousands of places under the faces whether there is wall where there should be.
 - Side panels whose contents ran off to the right, some of them with a choice or a button out of
   reach: Stock simulation (its Close button), Draft faces (the pull along Z), Relief from image,
   FEA and the detail views of a drawing. The pre-release checks now measure every panel.

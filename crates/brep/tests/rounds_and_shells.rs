@@ -1,17 +1,22 @@
 //! Rounds, chamfers and shells of solids thrown together by a random number generator, checked
 //! by what must hold whatever the solid: the result is closed; a round or a chamfer takes off
 //! (or, in a hollow edge, fills in) the volume its section has along the edge; a thin
-//! wall's volume is near the area times its thickness.
+//! wall's volume is near the area times its thickness, and what lies nearer to a kept face than
+//! that is wall and the rest is not.
 //!
-//! `NURBIX_STRESS=rounds:0..300` or `shells:0..300[:scale]` (or `shells:5,72`) surveys a range and prints what
+//! `NURBIX_STRESS=rounds:0..300`, `rounded:0..100` or `shells:0..300[:scale]` (or `shells:5,72`) surveys a range and prints what
 //! is wrong and what was refused (each one with `NURBIX_STRESS_ALL`).
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
-use nurbix_brep::{boolean, fillet_edge, mass_props, shell_body, Face, Part, Surface, Xform};
+use nurbix_brep::{boolean, fillet_edge, mass_props, shell_body, Edge, Face, Part, Surface, Xform};
 use nurbix_mesh::csg::BoolOp;
+use nurbix_mesh::tree::Tree;
+use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
+use std::f64::consts::PI;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// SplitMix64: the same solids on every machine.
@@ -304,6 +309,85 @@ fn measure(p: &Part) -> Result<(f64, f64), String> {
     Ok((m.volume, m.area))
 }
 
+/// Places in `part` that `shell` (its shell with walls `t` thick, without the faces `open`) has
+/// on the wrong side: what lies nearer than `t` to a kept face is wall, and what lies farther
+/// off is not, but in a hollow corner, where walls meet in an edge and not in a round. By the
+/// meshes alone, at a few thousand places under the faces.
+fn misplaced(part: &Part, shell: &Part, t: f64, open: &[usize], seed: u64) -> Vec<String> {
+    let mut fine = nurbix_brep::TessParams::for_part(part);
+    fine.deflection = fine.deflection.min(0.01 * t);
+    let mesh = |p: &Part| nurbix_brep::tessellate_part(p, &fine).0;
+    let only = |opened: bool| {
+        let faces = part.faces.iter().enumerate();
+        let faces = faces.filter(|(k, _)| open.contains(k) == opened);
+        mesh(&Part {
+            faces: faces.map(|(_, f)| f.clone()).collect(),
+            ..Part::default()
+        })
+    };
+    let (skin, kept, lid) = (mesh(part), only(false), only(true));
+    let (whole, wall) = (Tree::new(&skin), Tree::new(&mesh(shell)));
+    let (near, opening) = (Tree::new(&kept), Tree::new(&lid));
+    let normal = |m: &TriMesh, k: usize| {
+        let [a, b, c] = m.triangle_vertices(k);
+        let n = (b - a).cross(c - a);
+        n * (1.0 / n.length().max(1e-300))
+    };
+    let mut areas = Vec::with_capacity(skin.triangles.len());
+    let mut sum = 0.0;
+    for k in 0..skin.triangles.len() {
+        let [a, b, c] = skin.triangle_vertices(k);
+        sum += (b - a).cross(c - a).length();
+        areas.push(sum);
+    }
+    let mut r = Rng(seed ^ 0x5e11);
+    let mut unit = || (r.next() >> 11) as f64 / (1u64 << 53) as f64;
+    let mut out = Vec::new();
+    for _ in 0..3000 {
+        let at = unit() * sum;
+        let k = areas.partition_point(|a| *a < at).min(areas.len() - 1);
+        let [a, b, c] = skin.triangle_vertices(k);
+        let (mut u, mut v) = (unit(), unit());
+        if u + v > 1.0 {
+            (u, v) = (1.0 - u, 1.0 - v);
+        }
+        let p = a + (b - a) * u + (c - a) * v - normal(&skin, k) * (2.5 * t * unit());
+        let around = near.near(p, 2.0 * t, f64::MAX);
+        let (d, k, q) = around[0];
+        // (the solid's own mesh is a little off its faces)
+        if d < 0.05 * t || (d - t).abs() < 0.05 * t || !whole.inside(p) {
+            continue;
+        }
+        let below = (p - q).dot(normal(&kept, k)) < -0.97 * d;
+        let is_wall = wall.inside(p);
+        // (past the rim of an opening the walls end square)
+        let above = opening.near(p, 0.0, f64::MAX).first().copied();
+        // (and the wall of what rises from an opened face ends at that one's plane)
+        let past = above.is_some_and(|(off, k, o)| {
+            let n = normal(&lid, k);
+            off < d + 0.02 * t || (p - o).dot(n) < 0.0 && (q - o).dot(n) > 0.0
+        });
+        if d < t && !is_wall && (open.is_empty() || below && !past) {
+            out.push(format!("{p:?} is {d:.3} below a face and no wall"));
+        }
+        // whether no face near by rises in front of another
+        let bulges = || {
+            let near = &around[..around.len().min(60)];
+            near.iter().all(|x| {
+                let (n, o) = (normal(&kept, x.1), x.2);
+                let of = |y: &(f64, usize, Vec3)| kept.triangle_vertices(y.1);
+                (near.iter().flat_map(of)).all(|v| (v - o).dot(n) < 0.02 * t)
+            })
+        };
+        let under =
+            above.is_some_and(|(d, k, q)| d < 2.0 * t && (p - q).dot(normal(&lid, k)) < -0.97 * d);
+        if d > t && is_wall && (below || under) && bulges() {
+            out.push(format!("{p:?} is {d:.3} below a face and still wall"));
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 struct Found {
     done: usize,
@@ -573,6 +657,16 @@ fn shells(seed: u64, scale: f64) -> Found {
                 match measure(&p) {
                     Err(why) => f.wrong.push(format!("{what}: {why}")),
                     Ok((v, _)) => {
+                        // (triangles are only about right)
+                        let rough = p.faces.iter().any(meshed);
+                        let off = match rough {
+                            true => Vec::new(),
+                            false => misplaced(&part, &p, t, &open, seed),
+                        };
+                        if let Some(first) = off.first() {
+                            f.wrong
+                                .push(format!("{what}: {} places, {first}", off.len()));
+                        }
                         // the open face has no wall
                         let gone = open.first().map_or(0.0, |&k| {
                             let one = Part {
@@ -675,7 +769,13 @@ fn rounded(seed: u64, scale: f64) -> Found {
                     Ok((v, _)) if open.is_empty() && (v / (area * t) - 1.0).abs() > 0.25 => {
                         f.wrong.push(format!("{what}: volume {v:.3} of {whole:.3}"));
                     }
-                    Ok(_) => {}
+                    Ok(_) => {
+                        let off = misplaced(&part, &p, t, &open, seed);
+                        if let Some(first) = off.first() {
+                            f.wrong
+                                .push(format!("{what}: {} places, {first}", off.len()));
+                        }
+                    }
                 }
             }
         }
@@ -1223,6 +1323,19 @@ fn shells_of_hard_solids_are_exact() {
     }
 }
 
+/// Two edges of each rounded, then hollowed, closed and with a face open: pockets, cones and
+/// balls beside the rounds, rounds beside the opening, rounds smaller than the wall.
+#[test]
+fn shells_of_rounded_solids_are_exact() {
+    let seeds = [2, 7, 37, 48, 50, 61, 68, 76, 85, 90, 93, 101, 117, 120, 149];
+    let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
+    for (f, seed) in found.iter().zip(seeds) {
+        assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
+        assert!(f.wrong.is_empty(), "{:?}", f.wrong);
+        assert!(f.meshed.is_empty(), "left as triangles: {:?}", f.meshed);
+    }
+}
+
 /// A plate with thirty blind holes, its shell closed and open below: as large as the plate and
 /// the holes moved by the wall say.
 #[test]
@@ -1250,4 +1363,123 @@ fn a_shell_of_a_plate_with_many_holes_is_exact() {
         let want = whole - (98.0 * 98.0 * high - holes);
         assert!((v - want).abs() < 1e-6 * whole, "{open:?}: {v}, not {want}");
     }
+}
+
+/// The top or the floor of `p`, at the height `z`.
+fn flat_at(p: &Part, z: f64) -> usize {
+    let level = |f: &Face| matches!(&f.surface, Surface::Plane(q) if q.z.z.abs() > 0.5 && (q.o.z - z).abs() < 1e-9);
+    p.faces.iter().position(level).unwrap()
+}
+
+/// The edge of `p` all of which lies where `at` holds.
+fn edge_at(p: &Part, at: impl Fn(Vec3) -> bool) -> usize {
+    let on = |e: &Arc<Edge>| {
+        let (a, b) = e.range();
+        [0.0, 0.3, 0.7, 1.0]
+            .iter()
+            .all(|x| at(e.curve.point(a + (b - a) * x)))
+    };
+    p.edges().iter().position(on).unwrap()
+}
+
+/// The shell of `part` with walls 2 thick: no triangles, every place on its right side, and a
+/// cavity of the volume `want`.
+fn hollowed(what: &str, part: &Part, open: &[usize], want: f64) {
+    let t = 2.0;
+    let out = shell_body(part, t, open).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let meshed = |f: &Face| matches!(f.surface, Surface::Mesh(_));
+    assert!(!out.faces.iter().any(meshed), "{what}: left as triangles");
+    let got = measure(part).unwrap().0 - measure(&out).unwrap().0;
+    assert!(
+        (got - want).abs() < 1e-5 * want,
+        "{what}: {got}, not {want}"
+    );
+    let off = misplaced(part, &out, t, open, 1);
+    assert!(off.is_empty(), "{what}: {off:?}");
+    // (the check itself: walls a tenth thicker or thinner would be seen)
+    for wrong in [0.9 * t, 1.1 * t] {
+        let off = misplaced(part, &out, wrong, open, 1);
+        assert!(!off.is_empty(), "{what}: {wrong} thick just as well?");
+    }
+}
+
+/// What rounding a rim by `r` takes off a cylinder of radius `big`.
+fn off_a_rim(big: f64, r: f64) -> f64 {
+    2.0 * PI * ((big - r) * (1.0 - PI / 4.0) * r * r + r * r * r / 6.0)
+}
+
+/// A can rounded at its top rim, closed and open at the top, for rounds larger than the wall,
+/// as large and smaller: of these nothing is left inside, and the wall goes straight up.
+#[test]
+fn a_can_with_a_round_rim_is_hollowed_exactly() {
+    let sizes = [5.0, 3.0, 2.5, 2.0, 1.5, 1.0, 0.5];
+    sizes.into_par_iter().for_each(|r| {
+        let can = cylinder_part(20.0, 20.0);
+        let rim = edge_at(&can, |p| (p.z - 20.0).abs() < 1e-9);
+        let can = fillet_edge(&can, rim, r, false).unwrap();
+        let closed = PI * 18.0 * 18.0 * 16.0 - off_a_rim(18.0, f64::max(r - 2.0, 0.0));
+        let mouth = f64::min(20.0 - r, 18.0);
+        hollowed(&format!("can {r}"), &can, &[], closed);
+        let open = [flat_at(&can, 20.0)];
+        let want = closed + PI * mouth * mouth * 2.0;
+        hollowed(&format!("can {r}, open"), &can, &open, want);
+    });
+}
+
+/// A box with every edge rounded, closed, open at the top and open below.
+#[test]
+fn a_box_round_all_over_is_hollowed_exactly() {
+    [5.0, 3.0, 2.0, 1.0].into_par_iter().for_each(|r: f64| {
+        let b = box_part(40.0, 30.0, 20.0);
+        let all: Vec<usize> = (0..b.edges().len()).collect();
+        let b = nurbix_brep::fillet_edges(&b, &all, r).unwrap();
+        let q = f64::max(r - 2.0, 0.0);
+        let long = 4.0 * (36.0 + 26.0 + 16.0 - 6.0 * q);
+        let corners = 8.0 * q * q * q * (1.0 - PI / 6.0);
+        let closed = 36.0 * 26.0 * 16.0 - long * (1.0 - PI / 4.0) * q * q - corners;
+        hollowed(&format!("box {r}"), &b, &[], closed);
+        let m = f64::max(r, 2.0);
+        let mouth = (40.0 - 2.0 * m) * (30.0 - 2.0 * m);
+        for z in [20.0, 0.0] {
+            let open = [flat_at(&b, z)];
+            hollowed(
+                &format!("box {r}, open at {z}"),
+                &b,
+                &open,
+                closed + mouth * 2.0,
+            );
+        }
+    });
+}
+
+/// A box with its standing edges rounded by 5, then round the top by less, open there: the
+/// mouth has round corners, and rings meet the rounds along the sides.
+#[test]
+fn a_box_with_round_corners_and_a_round_rim_is_hollowed_exactly() {
+    [0.0, 1.0, 2.0, 3.0].into_par_iter().for_each(|q: f64| {
+        let mut b = box_part(40.0, 30.0, 20.0);
+        for (x, y) in [(0.0, 0.0), (40.0, 0.0), (0.0, 30.0), (40.0, 30.0)] {
+            let e = edge_at(&b, |p| (p.x - x).hypot(p.y - y) < 1e-9);
+            b = fillet_edge(&b, e, 5.0, false).unwrap();
+        }
+        if q > 0.0 {
+            let e = edge_at(&b, |p| (p.z - 20.0).abs() < 1e-9);
+            b = nurbix_brep::fillet_edges(&b, &[e], q).unwrap();
+        }
+        // (inside: corners rounded by 3, the rim by what is left of `q`)
+        let i = f64::max(q - 2.0, 0.0);
+        let straight = 2.0 * (30.0 + 20.0) * (1.0 - PI / 4.0) * i * i;
+        let foot = 36.0 * 26.0 - (4.0 - PI) * 9.0;
+        let closed = foot * 16.0 - straight - off_a_rim(3.0, i);
+        hollowed(&format!("box, rim {q}"), &b, &[], closed);
+        let m = f64::max(q, 2.0);
+        let mouth = (40.0 - 2.0 * m) * (30.0 - 2.0 * m) - (4.0 - PI) * (5.0 - m).powi(2);
+        let open = [flat_at(&b, 20.0)];
+        hollowed(
+            &format!("box, rim {q}, open"),
+            &b,
+            &open,
+            closed + mouth * 2.0,
+        );
+    });
 }
