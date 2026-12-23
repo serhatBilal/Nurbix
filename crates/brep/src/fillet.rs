@@ -2585,7 +2585,14 @@ fn fillet_with_retries(
                 return Ok(out);
             }
             Ok(_) => last = FilletError::Degenerate,
-            Err(e) => last = FilletError::Boolean(e),
+            Err(e) => {
+                // (a solid that does not close for one cutter does not for the next either)
+                let hopeless = matches!(e, BoolError::NotClosed("A"));
+                last = FilletError::Boolean(e);
+                if hopeless {
+                    break;
+                }
+            }
         }
     }
     // a line (or an arc) between faces that keep one section along it, ending on planes: the

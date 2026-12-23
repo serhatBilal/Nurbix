@@ -2807,6 +2807,17 @@ fn rolled_chain(
         let mut rows = vec![square(0).cloned().unwrap_or(ra)];
         rows.extend(found.into_iter().flatten());
         rows.push(square(1).cloned().unwrap_or(rb));
+        // a ball as large as the hollow it rolls in, its centre on the hollow's axis, touches it
+        // anywhere: no strip follows contacts that leap about (its mesh took eight seconds)
+        let leaps = rows.windows(2).any(|w| {
+            let leap = |a: Vec3, b: Vec3| (a - b).length() > (1.2 * size).max(4.0 * step);
+            let ends = |r: &[Vec3]| (r[0], r[r.len() - 1]);
+            let ((a, b), (c, d)) = (ends(&w[0]), ends(&w[1]));
+            leap(a, c) || leap(b, d)
+        });
+        if leaps {
+            return None;
+        }
         // the family may not reach far past a joint (a ball almost as large as a hollow it
         // rolls in): closer balls then, and failing those the neighbour's rows
         let mut runs: [Option<Vec<Vec<Vec3>>>; 2] = [None, None];
