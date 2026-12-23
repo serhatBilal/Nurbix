@@ -25,8 +25,23 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   an opening too narrow, is dropped, and the next way of making it is tried.
 - They are quicker, too: solids that took up to a minute take about a second, and a plate with 30
   blind holes a fraction of a second instead of four or five.
+- Rounds and chamfers beside other features: a box or a pocket with rounded corners takes a round
+  (or a chamfer) of the same size along its rim or floor, with balls (cone tips) in the corners;
+  an edge that ends at a boss, a cone or a dimple is closed on that very face; an arc or a line
+  that earlier features left in pieces is rounded as the one edge it is. Most of what
+  does not fit is refused at once, where it could take half a minute.
+- A round along a straight edge that ends at a curved or slanted face is a true cylinder (a
+  chamfer a true plane) up to that very face, in STEP files too; shells of such solids are exact.
 
 ### Fixed
+- Rounds and chamfers that came out closed but wrong: a fill hanging over a hole or a pocket
+  beside the edge, a cut going on into a boss, a round ending in the air short of a slanted wall,
+  a round along edges between which a face curves away (beside an earlier round, or in a dimple)
+  made as if it were flat, and the rim of a boss rounded across a cut in its side. They are made
+  right now or refused. The survey rounds solids thrown together by chance, some with an earlier
+  round, and asks at 1,500 places by each edge whether a ball of that radius would have changed
+  them (for chamfers, whether their section would). 18 of 1,800 rounds did not pass before; now two do not, each at a single place, where the
+  round is cut off at the edge's end.
 - Shells of some solids, most of them with a ball cut out of them, whose inner walls ran through
   each other: too thin or too thick in places, though closed. The survey now compares the
   cavities, of closed and of open shells, with their volume worked out on its own, and asks at

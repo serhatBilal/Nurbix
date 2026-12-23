@@ -4,8 +4,10 @@
 //! wall's volume is near the area times its thickness, and what lies nearer to a kept face than
 //! that is wall and the rest is not.
 //!
-//! `NURBIX_STRESS=rounds:0..300`, `rounded:0..100` or `shells:0..300[:scale]` (or `shells:5,72`) surveys a range and prints what
-//! is wrong and what was refused (each one with `NURBIX_STRESS_ALL`).
+//! `NURBIX_STRESS=rounds:0..300` surveys a range of solids and prints what is wrong and what was
+//! refused (each one with `NURBIX_STRESS_ALL`); `rerounds:` the same once an edge is rounded,
+//! with whole chains; `shells:` and `rounded:` shells, the latter of solids with a rounded edge.
+//! `shells:5,72` takes these two, `shells:0..300:25.4` solids so many times as large.
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
 use nurbix_brep::{boolean, fillet_edge, mass_props, shell_body, Edge, Face, Part, Surface, Xform};
@@ -455,6 +457,7 @@ fn expected(part: &Part, edge: usize, size: f64, chamfer: bool) -> Option<(f64, 
     // (along a straight edge between cylinders, the section's own sides are curved)
     let curved = |f: &Face| match f.surface {
         Surface::Cylinder { radius, .. } => 1.0 / radius,
+        Surface::Torus { minor, .. } => 1.0 / minor,
         _ => 0.0,
     };
     let bend = bend.max(curved(f1)).max(curved(f2));
@@ -559,12 +562,263 @@ fn kind(part: &Part, edge: usize, size: f64) -> String {
     format!("{long}{hollow} {curve} {}/{} {ends}", two[0], two[1])
 }
 
-fn rounds(seed: u64, scale: f64) -> Found {
-    let mut f = Found::default();
-    let Some((part, name)) = solid(seed, scale) else {
-        return f;
+/// Places by the edge `edge` of `part` that `round`, the same with that edge rounded by `size`,
+/// has changed though a ball of that radius reaches them: such a ball inside the solid holds what
+/// it touches, and one outside keeps what it touches free. By the meshes alone.
+fn overdone(part: &Part, round: &Part, edge: &Edge, size: f64, seed: u64) -> Vec<String> {
+    let mut fine = nurbix_brep::TessParams::for_part(part);
+    fine.deflection = fine.deflection.min(0.01 * size);
+    let mesh = |p: &Part| nurbix_brep::tessellate_part(p, &fine).0;
+    let (old, new) = (mesh(part), mesh(round));
+    let (old, new) = (Tree::new(&old), Tree::new(&new));
+    let mut r = Rng(seed ^ 0xba11);
+    let mut unit = || (r.next() >> 11) as f64 / (1u64 << 53) as f64;
+    let ball = |unit: &mut dyn FnMut() -> f64| loop {
+        let v = Vec3::new(unit(), unit(), unit()) * 2.0 - Vec3::new(1.0, 1.0, 1.0);
+        if v.length() < 1.0 && v.length() > 1e-3 {
+            return v;
+        }
     };
-    let whole = match measure(&part) {
+    let (a, b) = edge.range();
+    // (past the edge's ends a round stops at the faces there, whatever is behind them)
+    let line = edge.polyline(0.01 * size);
+    let closed = (edge.start - edge.end).length() < 1e-9;
+    let beside = |c: Vec3| {
+        let ends = [line[0], line[line.len() - 1]];
+        let near = line.windows(2).map(|w| {
+            let d = w[1] - w[0];
+            let t = ((c - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+            let q = w[0] + d * t;
+            ((c - q).length(), q)
+        });
+        let (_, q) = near.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        closed || ends.iter().all(|e| (q - *e).length() > 0.02 * size)
+    };
+    let mut out = Vec::new();
+    for _ in 0..1500 {
+        let p = edge
+            .curve
+            .point(a + (b - a) * (1.2 * unit() - 0.1).clamp(0.0, 1.0));
+        let p = p + ball(&mut unit) * (1.5 * size);
+        let inside = old.inside(p);
+        // (right at a face the meshes tell nothing)
+        let far = |t: &Tree| t.near(p, 0.0, f64::MAX)[0].0 > 0.03 * size;
+        if inside == new.inside(p) || !far(&old) || !far(&new) {
+            continue;
+        }
+        // a ball round `p` as clear of the solid's faces as can be
+        let room = |c: Vec3| {
+            let (d, _, q) = old.near(c, 0.0, f64::MAX)[0];
+            (d, c - q)
+        };
+        let fits = (0..12).any(|_| {
+            let mut c = p + ball(&mut unit) * (0.9 * size);
+            if old.inside(c) != inside {
+                return false;
+            }
+            for k in 0..40 {
+                let (d, away) = room(c);
+                if d > 0.985 * size {
+                    return old.inside(c) == inside && beside(c);
+                }
+                c += away * (0.3 * size / (1.0 + 0.1 * k as f64) / d.max(1e-9));
+                let off = c - p;
+                if off.length() > 0.95 * size {
+                    c = p + off * (0.95 * size / off.length());
+                }
+            }
+            false
+        });
+        if fits {
+            let what = if inside { "cut away" } else { "filled in" };
+            out.push(format!("{p:?} is {what}, and a ball reaches it"));
+        }
+    }
+    out
+}
+
+/// [`rounds`] of the solid once one of its edges is rounded, each edge with those it runs on
+/// smoothly in.
+fn rerounds(seed: u64, scale: f64) -> Found {
+    let Some((part, name)) = solid(seed, scale) else {
+        return Found::default();
+    };
+    let mut r = Rng(seed ^ 0x5eed);
+    for _ in 0..12 {
+        let e = r.below(part.edges().len() as u64) as usize;
+        let size = scale * [1.0, 2.0, 3.0][r.below(3) as usize];
+        if let Ok(p) = fillet_edge(&part, e, size, false) {
+            if measure(&p).is_ok() {
+                let name = format!("{name}, round {size} of edge {e}");
+                return tries(seed, scale, &p, &name, true);
+            }
+        }
+    }
+    Found::default()
+}
+
+fn rounds(seed: u64, scale: f64) -> Found {
+    match solid(seed, scale) {
+        Some((part, name)) => tries(seed, scale, &part, &name, false),
+        None => Found::default(),
+    }
+}
+
+/// Writes out an edge and its faces.
+fn tell(part: &Part, e: &Arc<Edge>) {
+    eprintln!("  edge {:?} .. {:?} on {:?}", e.start, e.end, e.curve);
+    for f in &part.faces {
+        let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
+        if rims.any(|c| Arc::ptr_eq(&c.edge, e)) {
+            eprintln!("    face {:?}", f.surface);
+            for c in f.loops.iter().flat_map(|l| &l.coedges) {
+                let kind = std::mem::discriminant(&c.edge.curve);
+                eprintln!("      {kind:?} {:?} .. {:?}", c.edge.start, c.edge.end);
+            }
+        }
+    }
+}
+
+/// Where the chamfer of `chain` in `made` takes off or fills in what it should not, or leaves
+/// what it should take: a place by the edge belongs to it when, in the section square to the
+/// edge there, it lies between the edge and the line through the two points of the faces that
+/// are `size` away from it.
+fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) -> Vec<String> {
+    let mut fine = nurbix_brep::TessParams::for_part(part);
+    fine.deflection = fine.deflection.min(0.01 * size);
+    let mesh = |p: &Part| nurbix_brep::tessellate_part(p, &fine).0;
+    let (old, new) = (mesh(part), mesh(made));
+    let (old, new) = (Tree::new(&old), Tree::new(&new));
+    let unit = |v: Vec3| v * (1.0 / v.length().max(1e-300));
+    struct Link<'a> {
+        line: Vec<Vec3>,
+        faces: Vec<(&'a Face, bool)>,
+    }
+    let links: Vec<Link> = chain
+        .iter()
+        .map(|e| {
+            let uses = part.faces.iter().flat_map(|f| {
+                let all = f.loops.iter().flat_map(|l| &l.coedges);
+                all.filter(|c| std::ptr::eq(&*c.edge, *e))
+                    .map(move |c| (f, c.forward))
+            });
+            Link {
+                line: e.polyline(1e-3 * size),
+                faces: uses.collect(),
+            }
+        })
+        .collect();
+    let foot = |l: &Link, p: Vec3| {
+        let near = l.line.windows(2).enumerate().map(|(i, w)| {
+            let d = w[1] - w[0];
+            let t = ((p - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+            let q = w[0] + d * t;
+            ((p - q).length(), i, q, unit(d))
+        });
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+    };
+    // how deep in the chamfer's section a place is (below 0: outside), and whether it is a cut
+    let depth = |l: &Link, p: Vec3| -> Option<(f64, bool)> {
+        let (_, _, e, t) = foot(l, p);
+        let p = p - t * (p - e).dot(t);
+        let [(f1, w1), (f2, w2)] = l.faces[..] else {
+            return None;
+        };
+        let side = |f: &Face, with: bool| {
+            let (u, v) = f.surface.inverse(e, None);
+            let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+            let into = unit(n.cross(if with { t } else { t * -1.0 }));
+            let mut x = e + into * size;
+            for _ in 0..60 {
+                let (u, v) = f.surface.inverse(x, None);
+                let d = f.surface.point(u, v) - e;
+                x = e + unit(d - t * d.dot(t)) * size;
+            }
+            (x, n, into)
+        };
+        let ((a, _, d1), (b, n2, _)) = (side(f1, w1), side(f2, w2));
+        let along = unit(b - a);
+        let up = (e - a) - along * (e - a).dot(along);
+        // (a flat edge has no section to speak of)
+        if up.length() < 0.05 * size {
+            return None;
+        }
+        let q = p - a;
+        let across = q.dot(along);
+        let deep = q
+            .dot(unit(up))
+            .min(across + 0.05 * size)
+            .min((b - a).length() - across + 0.05 * size);
+        Some((deep, d1.dot(n2) < 0.0))
+    };
+    let (first, last) = (&links[0].line, &links[links.len() - 1].line);
+    let open: Vec<Vec3> = [
+        first[0],
+        first[first.len() - 1],
+        last[0],
+        last[last.len() - 1],
+    ]
+    .into_iter()
+    .filter(|v| {
+        let at = |l: &Link| {
+            let ends = [l.line[0], l.line[l.line.len() - 1]];
+            ends.iter().filter(|x| (**x - *v).length() < 1e-6).count()
+        };
+        links.iter().map(at).sum::<usize>() == 1
+    })
+    .collect();
+    let mut r = Rng(seed ^ 0xbe7e1);
+    let mut any = || (r.next() >> 11) as f64 / (1u64 << 53) as f64;
+    let mut out = Vec::new();
+    for l in &links {
+        for _ in 0..1500 {
+            let i = ((any() * l.line.len() as f64) as usize).min(l.line.len() - 1);
+            let off = Vec3::new(any(), any(), any()) * 2.0 - Vec3::new(1.0, 1.0, 1.0);
+            let p = l.line[i] + off * (1.3 * size);
+            let far = |t: &Tree| t.near(p, 0.0, f64::MAX)[0].0 > 0.03 * size;
+            if !far(&old) || !far(&new) {
+                continue;
+            }
+            let (was, is) = (old.inside(p), new.inside(p));
+            let known: Vec<(f64, bool)> = links.iter().filter_map(|l| depth(l, p)).collect();
+            if known.len() < links.len() {
+                continue;
+            }
+            if was != is {
+                if !known
+                    .iter()
+                    .any(|(d, cut)| *cut == was && *d > -0.05 * size)
+                {
+                    let what = if was { "cut away" } else { "filled in" };
+                    out.push(format!("{p:?} is {what}, outside the chamfer"));
+                }
+                continue;
+            }
+            // (at the chain's ends the chamfer may taper off, or stop at a slanted face)
+            let near = links.iter().map(|l| foot(l, p)).enumerate();
+            let (at, (_, _, e, _)) = near.min_by(|a, b| a.1 .0.total_cmp(&b.1 .0)).unwrap();
+            let (d, cut) = known[at];
+            let clear = open.iter().all(|v| (e - *v).length() > 2.0 * size);
+            // (between the two faces, not in a wall across a narrow gap)
+            let between = links[at].faces.iter().all(|(f, _)| {
+                let (u, v) = f.surface.inverse(p, None);
+                let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+                ((p - f.surface.point(u, v)).dot(n) < 0.0) == cut
+            });
+            if clear && between && was == cut && d > 0.05 * size && (p - e).length() < 0.95 * size {
+                let what = if was { "left" } else { "left open" };
+                out.push(format!("{p:?} is {what}, inside the chamfer"));
+            }
+        }
+    }
+    out
+}
+
+/// Three edges of `part` rounded and chamfered, each by itself or (`chain`) with those it runs
+/// on smoothly in.
+fn tries(seed: u64, scale: f64, part: &Part, name: &str, chain: bool) -> Found {
+    let mut f = Found::default();
+    let whole = match measure(part) {
         Ok(m) => m.0,
         Err(e) => {
             f.wrong.push(format!("{seed} ({name}) itself: {e}"));
@@ -576,18 +830,30 @@ fn rounds(seed: u64, scale: f64) -> Found {
     for _ in 0..3 {
         let e = r.below(edges.len() as u64) as usize;
         let size = scale * [0.5, 1.0, 2.0][r.below(3) as usize];
+        let along = match chain {
+            true => nurbix_brep::tangent_chain(part, e),
+            false => vec![e],
+        };
         let mut change = [0.0; 2];
         for (k, chamfer) in [false, true].into_iter().enumerate() {
             let what = format!(
-                "{seed} ({name}) {} {size} of edge {e} [{}]",
+                "{seed} ({name}) {} {size} of edge {e} [{}{}]",
                 if chamfer { "chamfer" } else { "round" },
-                kind(&part, e, size)
+                kind(part, e, size),
+                if along.len() > 1 {
+                    format!(" chain {}", along.len())
+                } else {
+                    String::new()
+                }
             );
             if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
                 eprintln!("TRY {what}");
             }
             let t = Instant::now();
-            let made = fillet_edge(&part, e, size, chamfer);
+            let made = match chain {
+                true => nurbix_brep::fillet_chain(part, e, size, chamfer),
+                false => fillet_edge(part, e, size, chamfer),
+            };
             f.times.push((t.elapsed().as_secs_f64(), what.clone()));
             match made {
                 Err(why) => {
@@ -602,9 +868,30 @@ fn rounds(seed: u64, scale: f64) -> Found {
                         Err(why) => f.wrong.push(format!("{what}: {why}")),
                         Ok((v, _)) => {
                             change[k] = v - whole;
-                            let Some((want, loose)) = expected(&part, e, size, chamfer) else {
+                            let off = match chamfer {
+                                true => {
+                                    let picked: Vec<&Edge> =
+                                        along.iter().map(|e| &*edges[*e]).collect();
+                                    misbevelled(part, &p, &picked, size, seed)
+                                }
+                                false => (along.iter())
+                                    .flat_map(|e| overdone(part, &p, &edges[*e], size, seed))
+                                    .collect(),
+                            };
+                            if let Some(first) = off.first() {
+                                if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+                                    along.iter().for_each(|e| tell(part, &edges[*e]));
+                                    off.iter().for_each(|x| eprintln!("  {x}"));
+                                }
+                                f.wrong
+                                    .push(format!("{what}: {} places, {first}", off.len()));
+                            }
+                            let of = |e: &usize| expected(part, *e, size, chamfer);
+                            let Some(all) = along.iter().map(of).collect::<Option<Vec<_>>>() else {
                                 continue;
                             };
+                            let want: f64 = all.iter().map(|x| x.0).sum();
+                            let loose: f64 = all.iter().map(|x| x.1).sum();
                             // (what goes to the mesh keeps its borders to 1 in 50,000)
                             if (change[k] - want).abs() > loose + 2e-5 * whole {
                                 f.wrong.push(format!(
@@ -803,6 +1090,7 @@ fn survey() {
     let check: Check = match p[0] {
         "shells" => shells,
         "rounded" => rounded,
+        "rerounds" => rerounds,
         _ => rounds,
     };
     let seeds: Vec<u64> = match p[1].split_once("..") {
@@ -1482,4 +1770,167 @@ fn a_box_with_round_corners_and_a_round_rim_is_hollowed_exactly() {
             closed + mouth * 2.0,
         );
     });
+}
+
+/// A box (or a pocket of that shape in a plate) with its standing edges rounded, then its rim
+/// (the pocket's floor) by as much: balls in the corners, or cones' tips for a chamfer. By more
+/// it does not go, and is refused at once.
+#[test]
+fn a_rim_is_rounded_by_as_much_as_its_corners() {
+    let r = 3.0;
+    let corners = [(0.0, 0.0), (40.0, 0.0), (0.0, 30.0), (40.0, 30.0)];
+    let standing = |p: &Part, few: usize| {
+        let mut p = p.clone();
+        for (x, y) in &corners[..few] {
+            let e = edge_at(&p, |p| (p.x - x).hypot(p.y - y) < 1e-9);
+            p = fillet_edge(&p, e, r, false).unwrap();
+        }
+        p
+    };
+    let block = box_part(40.0, 30.0, 20.0);
+    let plate =
+        box_part(60.0, 50.0, 25.0).transformed(&Xform::translation(Vec3::new(-10.0, -10.0, -10.0)));
+    let tool = box_part(40.0, 30.0, 20.0);
+    let pocket = boolean(&plate, &tool, BoolOp::Subtract).unwrap();
+    for (what, body, at, sign) in [("box", block, 20.0, -1.0), ("pocket", pocket, 0.0, 1.0)] {
+        for few in [1, 2, 4] {
+            let body = standing(&body, few);
+            let on = |p: Vec3| {
+                let inside = p.x > -1e-9 && p.x < 40.0 + 1e-9 && p.y > -1e-9 && p.y < 30.0 + 1e-9;
+                (p.z - at).abs() < 1e-9 && inside
+            };
+            // (one of the straight sides from the rounded corner)
+            let e = edge_at(&body, |p| on(p) && p.y.abs() < 1e-9);
+            let whole = measure(&body).unwrap().0;
+            // what goes of a sharp edge's length, and of a corner
+            let long = match few {
+                1 => 40.0 + 30.0 - 2.0 * r,
+                2 => 40.0 + 2.0 * 30.0 - 4.0 * r,
+                _ => 2.0 * (40.0 + 30.0) - 8.0 * r,
+            };
+            let ends = f64::from(few as u8);
+            for chamfer in [false, true] {
+                let what = format!("{what} {few} {chamfer}");
+                let out = nurbix_brep::fillet_chain(&body, e, r, chamfer);
+                let out = out.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let (v, _) = measure(&out).unwrap();
+                let (edge, corner) = match chamfer {
+                    false => (1.0 - PI / 4.0, PI / 4.0 - PI / 6.0),
+                    true => (0.5, PI / 4.0 - PI / 12.0),
+                };
+                let want = sign * (edge * r * r * long + ends * corner * r * r * r);
+                let got = v - whole;
+                assert!(
+                    (got - want).abs() < 1e-3 * want.abs(),
+                    "{what}: {got}, not {want}"
+                );
+                let tips = |f: &&Face| match f.surface {
+                    Surface::Sphere { .. } => !chamfer,
+                    Surface::Cone { .. } => chamfer,
+                    _ => false,
+                };
+                assert_eq!(out.faces.iter().filter(tips).count(), few, "{what}");
+                let clock = Instant::now();
+                let more = nurbix_brep::fillet_chain(&body, e, 1.2 * r, chamfer);
+                assert!(more.is_err(), "{what}: more goes too?");
+                assert!(
+                    clock.elapsed().as_secs_f64() < 2.0,
+                    "{what}: slow to refuse"
+                );
+            }
+        }
+    }
+}
+
+/// Solids of the surveys whose rounds came out wrong once, though closed: a fill hanging over a
+/// hole beside it, a cut going on into a boss, a ball rolled on planes where there was a dimple
+/// or an earlier round, an arc's contact circle crossing another feature's border.
+#[test]
+fn rounds_beside_other_features_change_nothing_else() {
+    let first: [u64; 13] = [5, 23, 93, 115, 117, 122, 186, 206, 208, 213, 221, 269, 291];
+    let then: [u64; 11] = [5, 25, 35, 77, 102, 115, 125, 156, 160, 227, 237];
+    let (a, b) = rayon::join(
+        || all(rounds, first.to_vec(), 1.0),
+        || all(rerounds, then.to_vec(), 1.0),
+    );
+    let wrong: Vec<&String> = a.iter().chain(&b).flat_map(|f| &f.0.wrong).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The volume a round of radius `r` fills in along a wall's foot, or takes off along a rim, of
+/// radius `at` (`side` 1: outside the wall, -1: inside the rim), all round.
+fn along_a_circle(at: f64, r: f64, side: f64) -> f64 {
+    let area = (1.0 - PI / 4.0) * r * r;
+    let out = r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    2.0 * PI * area * (at + side * out)
+}
+
+/// A boss on a plate, a millimetre from a pocket: its foot is rounded by less, but by more a
+/// fill would hang over the pocket. The same with a hole's rim a millimetre from the boss: a
+/// round by more would go on into the boss.
+#[test]
+fn a_round_stops_short_of_the_feature_beside_it() {
+    let at = |x, y, z| Xform::translation(Vec3::new(x, y, z));
+    let plate = box_part(60.0, 40.0, 10.0);
+    let boss = cylinder_part(5.0, 12.0).transformed(&at(20.0, 20.0, 8.0));
+    let hole = cylinder_part(6.0, 30.0).transformed(&at(32.0, 20.0, -5.0));
+    let part = boolean(&plate, &boss, BoolOp::Union).unwrap();
+    let part = boolean(&part, &hole, BoolOp::Subtract).unwrap();
+    let whole = measure(&part).unwrap().0;
+    let circle = |x: f64, rad: f64| {
+        edge_at(&part, move |p| {
+            (p.z - 10.0).abs() < 1e-9 && ((p.x - x).hypot(p.y - 20.0) - rad).abs() < 1e-9
+        })
+    };
+    for (what, edge, rad, sign) in [
+        ("foot", circle(20.0, 5.0), 5.0, 1.0),
+        ("rim", circle(32.0, 6.0), 6.0, -1.0),
+    ] {
+        for r in [0.5, 0.9] {
+            let out = nurbix_brep::fillet_chain(&part, edge, r, false).unwrap();
+            let got = measure(&out).unwrap().0 - whole;
+            let want = sign * along_a_circle(rad, r, 1.0);
+            assert!(
+                (got - want).abs() < 1e-3 * want.abs(),
+                "{what} {r}: {got}, not {want}"
+            );
+        }
+        for r in [1.2, 2.0, 4.0] {
+            for chamfer in [false, true] {
+                let out = nurbix_brep::fillet_chain(&part, edge, r, chamfer);
+                assert!(out.is_err(), "{what} {r} {chamfer}: over the next feature");
+            }
+        }
+    }
+}
+
+/// The rim of a boss whose side a ball has cut up to 0.977 under it: a larger round's contact
+/// circle runs into the cut's border (which follows the boss only to some 1e-5).
+#[test]
+fn a_rim_over_a_cut_in_its_wall_is_not_rounded_across_it() {
+    let at = |x, y, z| Xform::translation(Vec3::new(x, y, z));
+    let block = box_part(55.0, 39.0, 14.0).transformed(&at(-27.5, -19.5, 0.0));
+    let boss = cylinder_part(5.5, 7.0).transformed(&at(1.5, 3.5, 12.0));
+    let ball = sphere_part(4.5).transformed(&at(2.0, -4.0, 14.0));
+    let part = boolean(&block, &boss, BoolOp::Union).unwrap();
+    let part = boolean(&part, &ball, BoolOp::Subtract).unwrap();
+    let whole = measure(&part).unwrap().0;
+    let rim = edge_at(&part, |p| (p.z - 19.0).abs() < 1e-9);
+    for r in [0.5, 0.9, 0.95] {
+        let out = fillet_edge(&part, rim, r, false).unwrap();
+        let (got, want) = (
+            measure(&out).unwrap().0 - whole,
+            -along_a_circle(5.5, r, -1.0),
+        );
+        assert!(
+            (got - want).abs() < 2e-3 * want.abs(),
+            "{r}: {got}, not {want}"
+        );
+    }
+    for r in [0.99, 1.0, 1.1, 1.5, 2.0] {
+        if let Ok(out) = fillet_edge(&part, rim, r, false) {
+            let off = overdone(&part, &out, &part.edges()[rim], r, 7);
+            assert!(measure(&out).is_ok() && off.is_empty(), "{r}: {off:?}");
+        }
+    }
 }

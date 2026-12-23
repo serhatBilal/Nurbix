@@ -450,6 +450,28 @@ impl PlaneChain {
         self.normal.cross(t) * v[0] + self.normal * v[1]
     }
 
+    /// The angle between the two faces, how far the contact points of a round or a chamfer
+    /// `size` wide lie from the edge, and those points in section axes.
+    fn feet(&self, size: f64, chamfer: bool) -> (f64, f64, [[f64; 2]; 2]) {
+        let [u0, u1] = self.u;
+        let phi = (u0[0] * u1[0] + u0[1] * u1[1]).clamp(-1.0, 1.0).acos();
+        let reach = match chamfer {
+            true => size,
+            false => size / (phi / 2.0).tan(),
+        };
+        (phi, reach, self.u.map(|u| [u[0] * reach, u[1] * reach]))
+    }
+
+    /// Whether an arc of the chain is narrower than a round or a chamfer `size` wide on its
+    /// inner side: no ball that large runs along it.
+    fn too_tight(&self, size: f64, chamfer: bool, tol: f64) -> bool {
+        let (_, _, p) = self.feet(size, chamfer);
+        (0..self.edges.len()).any(|k| {
+            let arc = self.arc(k);
+            arc.is_some_and(|(_, radius, sense, _)| p.iter().any(|p| radius - sense * p[0] < -tol))
+        })
+    }
+
     /// Unit tangent of travel at the point `p` of edge `k`.
     fn tangent_at(&self, k: usize, p: Vec3) -> Vec3 {
         let (s, _, ts, _) = self.ends(k);
@@ -479,6 +501,124 @@ impl PlaneChain {
         }
         let mid = r0 * (0.5 * span).cos() + n.cross(r0) * (sense * (0.5 * span).sin());
         Some((frame.o, *radius, sense, mid))
+    }
+}
+
+/// Whether the face's surface goes on straight from its point `p` along the unit `d`.
+fn leaves_straight(face: &Face, p: Vec3, d: Vec3, diag: f64) -> bool {
+    let near = match &face.surface {
+        Surface::Plane(_) => return true,
+        Surface::Cylinder { .. }
+        | Surface::Cone { .. }
+        | Surface::Sphere { .. }
+        | Surface::Torus { .. } => 2e-7 * diag,
+        _ => 1e-6 * diag,
+    };
+    let q = p + d * (2e-3 * diag);
+    let (u, v) = face.surface.inverse(q, None);
+    (face.surface.point(u, v) - q).length() < near
+}
+
+/// The part with stretches of the chain on one line or circle, between the same two faces and
+/// parted by a vertex nothing else meets at, made one edge each; and the chain's edges in it.
+fn joined_stretches(part: &Part, chain: &[Arc<Edge>]) -> Option<(Part, Vec<Arc<Edge>>)> {
+    let tol = 1e-7 * diag_of(part).max(1.0);
+    let mut out = part.clone();
+    let mut chain = chain.to_vec();
+    let mut any = false;
+    'again: loop {
+        for k in 0..chain.len() {
+            let next = (k + 1) % chain.len();
+            if chain.len() < 2 {
+                break;
+            }
+            let (a, b) = (chain[k].clone(), chain[next].clone());
+            let Some((whole, v)) = one_stretch(&a, &b, tol) else {
+                continue;
+            };
+            let faces = |e: &Arc<Edge>| {
+                let mut f: Vec<usize> = faces_of(&out, e).iter().map(|u| u.0).collect();
+                f.sort_unstable();
+                f
+            };
+            if faces(&a) != faces(&b) || edges_at(&out, v, tol).len() != 2 {
+                continue;
+            }
+            let whole = Arc::new(whole);
+            let mut next_part = out.clone();
+            let mut done = 0;
+            for l in next_part.faces.iter_mut().flat_map(|f| &mut f.loops) {
+                let n = l.coedges.len();
+                let is = |i: usize, e: &Arc<Edge>| Arc::ptr_eq(&l.coedges[i % n].edge, e);
+                let Some((i, forward)) = (0..n).find_map(|i| {
+                    let (ab, ba) = (is(i, &a) && is(i + 1, &b), is(i, &b) && is(i + 1, &a));
+                    (n > 1 && (ab || ba)).then_some((i, ab))
+                }) else {
+                    continue;
+                };
+                l.coedges[i] = co(&whole, forward);
+                l.coedges.remove((i + 1) % n);
+                done += 1;
+            }
+            // (in both faces, or not at all)
+            if done != 2 {
+                continue;
+            }
+            out = next_part;
+            chain[k] = whole;
+            chain.remove(next);
+            any = true;
+            continue 'again;
+        }
+        break;
+    }
+    any.then_some((out, chain))
+}
+
+/// The two edges as one from the first's far end to the second's, where one goes on into the
+/// other on the same line or circle; and the point they met at.
+fn one_stretch(a: &Edge, b: &Edge, tol: f64) -> Option<(Edge, Vec3)> {
+    let near = |p: Vec3, q: Vec3| (p - q).length() < tol;
+    let ends = [(a.end, true), (a.start, false)];
+    let (v, ahead) = *ends
+        .iter()
+        .find(|(v, _)| near(*v, b.start) || near(*v, b.end))?;
+    let p = if ahead { a.start } else { a.end };
+    let q = if near(v, b.start) { b.end } else { b.start };
+    if near(p, q) || near(p, v) || near(q, v) {
+        return None;
+    }
+    match (&a.curve, &b.curve) {
+        (Curve::Line { .. }, Curve::Line { .. }) => {
+            let (d, e) = (v - p, q - v);
+            let straight = d.cross(e).length() < 1e-9 * d.length() * e.length() && d.dot(e) > 0.0;
+            let line = Curve::Line { o: p, dir: q - p };
+            straight.then(|| (Edge::new(line, p, q, true), v))
+        }
+        (
+            Curve::Circle { frame, radius },
+            Curve::Circle {
+                frame: g,
+                radius: s,
+            },
+        ) => {
+            let same = (radius - s).abs() < tol
+                && near(frame.o, g.o)
+                && unit(frame.z).cross(unit(g.z)).length() < 1e-9;
+            let ((ta, tb), (sa, sb)) = (a.range(), b.range());
+            let (from, to) = if ahead { (ta, tb) } else { (tb, ta) };
+            let whole = (to - from) + (to - from).signum() * (sb - sa).abs();
+            // (on, not back over the first)
+            let ((start_a, end_a), (start_b, end_b)) = (a.end_tangents(), b.end_tangents());
+            let into = if ahead { end_a } else { -start_a };
+            let onward = if near(v, b.start) { start_b } else { -end_b };
+            if !same || into.dot(onward) < 0.5 || whole.abs() > TAU - 1e-6 {
+                return None;
+            }
+            let curve = a.curve.clone();
+            Some((Edge::spanning(curve, p, q, from, from + whole), v))
+        }
+        _ => None,
     }
 }
 
@@ -577,6 +717,11 @@ fn plane_chain(part: &Part, chain: &[usize]) -> Option<PlaneChain> {
                 return None;
             }
             role = Some(r);
+            // (the faces leave the edge straight: a ball in a dimple, or by an earlier round,
+            // touches elsewhere than on their tangent planes)
+            if (0..2).any(|i| !leaves_straight(&part.faces[r[i].0], *p, pc.at(t, pc.u[i]), diag)) {
+                return None;
+            }
         }
         pc.roles.push(role?);
     }
@@ -630,6 +775,9 @@ fn gap(a: &[Vec3], b: &[Vec3]) -> f64 {
 /// section; an open chain must end on planes (square to it where it ends in an arc) whose
 /// edges with the chain's faces are straight. The fillet must fit inside both faces. `None`
 /// otherwise, or when the result is not a closed solid.
+///
+/// On the inner side of an arc no wider than the fillet nothing is left of the contact curve but
+/// a point, on the arc's axis: a round is a piece of a ball there, a chamfer a cone's tip.
 fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Option<Part> {
     let diag = diag_of(part);
     let tol = 1e-7 * diag.max(1.0);
@@ -656,25 +804,30 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
     }
     // the section: contact points on both faces, and the ball centre
     let [u0, u1] = pc.u;
-    let phi = (u0[0] * u1[0] + u0[1] * u1[1]).clamp(-1.0, 1.0).acos();
-    let reach = if chamfer {
-        size
-    } else {
-        size / (phi / 2.0).tan()
-    };
-    let p = [
-        [u0[0] * reach, u0[1] * reach],
-        [u1[0] * reach, u1[1] * reach],
-    ];
+    let (phi, reach, p) = pc.feet(size, chamfer);
     let bis = [u0[0] + u1[0], u0[1] + u1[1]];
     let lb = bis[0].hypot(bis[1]);
     let cd = size / (phi / 2.0).sin();
     let c = [bis[0] / lb * cd, bis[1] / lb * cd];
     // the square sections at the vertices
-    let sec: Vec<[Vec3; 3]> = vert
+    let mut sec: Vec<[Vec3; 3]> = vert
         .iter()
         .map(|&(v, t)| [v + pc.at(t, p[0]), v + pc.at(t, p[1]), v + pc.at(t, c)])
         .collect();
+    // the arcs whose contact on a side is a point: that point, the same at both ends
+    let mut tip: Vec<[Option<Vec3>; 2]> = vec![[None; 2]; m];
+    for (k, tip) in tip.iter_mut().enumerate() {
+        let Some((centre, radius, sense, _)) = pc.arc(k) else {
+            continue;
+        };
+        for i in 0..2 {
+            if (radius - sense * p[i][0]).abs() < tol {
+                let at = centre + pc.normal * p[i][1];
+                (sec[k][i], sec[(k + 1) % count][i]) = (at, at);
+                tip[i] = Some(at);
+            }
+        }
+    }
 
     // the other edges at every vertex, by the side whose faces they part (or close)
     let chain_faces: Vec<usize> = pc.roles.iter().flat_map(|r| [r[0].0, r[1].0]).collect();
@@ -747,6 +900,31 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
         }
         slant[j] = Some(fr.z);
     }
+    // (of an imported part a face and its edges may lie a little apart: the edges are what the
+    // faces meet in)
+    let apart = |fi: usize| {
+        let f = &part.faces[fi];
+        let rims = f.loops.iter().flat_map(|l| &l.coedges);
+        rims.map(|c| {
+            let (u, v) = f.surface.inverse(c.edge.start, None);
+            (f.surface.point(u, v) - c.edge.start).length()
+        })
+        .fold(0.0, f64::max)
+    };
+    for (j, here) in others.iter().enumerate() {
+        let loose = third[j].map_or(0.0, apart);
+        for (e, role) in here {
+            let (Curve::Line { .. }, q) = (&e.curve, pts[j][*role]) else {
+                continue;
+            };
+            let d = unit(e.end - e.start);
+            let on = e.start + d * (q - e.start).dot(d);
+            let off = (q - on).length();
+            if off > tol && off < (2.0 * loose).min(0.05 * size) {
+                pts[j][*role] = on;
+            }
+        }
+    }
     // every piece keeps a length
     for k in 0..m {
         let (_, _, ts, _) = pc.ends(k);
@@ -759,15 +937,22 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
     let mut cuts: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
     for (j, here) in others.iter().enumerate() {
         for (e, role) in here {
-            let new = trimmed(e, vert[j].0, pts[j][*role], tol)?;
-            cuts.push((e.clone(), new));
+            // (one between both ends of the chain is shortened at each)
+            match cuts.iter_mut().find(|(old, _)| Arc::ptr_eq(old, e)) {
+                Some((_, new)) => *new = trimmed(new, vert[j].0, pts[j][*role], tol)?,
+                None => cuts.push((e.clone(), trimmed(e, vert[j].0, pts[j][*role], tol)?)),
+            }
         }
     }
 
     // the contact curves on both faces, along the travel
-    let mut contact: [Vec<Arc<Edge>>; 2] = [Vec::new(), Vec::new()];
+    let mut contact: [Vec<Option<Arc<Edge>>>; 2] = [Vec::new(), Vec::new()];
     for k in 0..m {
         for (i, side) in contact.iter_mut().enumerate() {
+            if tip[k][i].is_some() {
+                side.push(None);
+                continue;
+            }
             let (a, b) = (pts[k][i], pts[(k + 1) % count][i]);
             let e = match pc.arc(k) {
                 None => Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true),
@@ -781,7 +966,7 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
                     Edge::new(Curve::Circle { frame, radius: rho }, a, b, true)
                 }
             };
-            side.push(Arc::new(e));
+            side.push(Some(Arc::new(e)));
         }
     }
     // the sections where the pieces meet and the ends close, from face 0 to face 1
@@ -860,9 +1045,13 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
     for k in 0..m {
         for (i, side) in contact.iter().enumerate() {
             for l in &mut out.faces[pc.roles[k][i].0].loops {
+                let Some(new) = &side[k] else {
+                    l.coedges.retain(|ce| !Arc::ptr_eq(&ce.edge, &pc.edges[k]));
+                    continue;
+                };
                 for ce in &mut l.coedges {
                     if Arc::ptr_eq(&ce.edge, &pc.edges[k]) {
-                        *ce = co(&side[k], ce.forward == pc.forward[k]);
+                        *ce = co(new, ce.forward == pc.forward[k]);
                     }
                 }
             }
@@ -906,8 +1095,27 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
     for k in 0..m {
         let (_, _, ts, _) = pc.ends(k);
         let surface = match pc.arc(k) {
+            // (its poles aside, square to the arc's middle)
+            Some((_, _, _, mid)) if !chamfer && tip[k].iter().any(|t| t.is_some()) => {
+                let o = sec[k][2];
+                if (sec[(k + 1) % count][2] - o).length() > tol {
+                    return None;
+                }
+                Surface::Sphere {
+                    frame: Frame::new(o, pc.normal.cross(mid), mid),
+                    radius: size,
+                }
+            }
             Some((centre, _, _, mid)) => {
-                crate::sweep::revolved(&junction[k].curve, centre, pc.normal, mid)
+                // (a line from its wide end, which tells the cone)
+                let line = match (&junction[k].curve, tip[k][0]) {
+                    (Curve::Line { dir, .. }, Some(_)) => Curve::Line {
+                        o: sec[k][1],
+                        dir: -*dir,
+                    },
+                    (curve, _) => curve.clone(),
+                };
+                crate::sweep::revolved(&line, centre, pc.normal, mid)
             }
             None if chamfer => {
                 let [a, b, _] = sec[k];
@@ -946,11 +1154,23 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
         let same_sense = surface.normal(u, v).dot(out_dir) > 0.0;
         let (q0, q1) = (&contact[0][k], &contact[1][k]);
         let (j0, j1) = (&junction[k], &junction[(k + 1) % count]);
-        let coedges = if along {
-            vec![co(q0, false), co(j0, true), co(q1, true), co(j1, false)]
+        let contact = |q: &Option<Arc<Edge>>, forward: bool| q.as_ref().map(|q| co(q, forward));
+        let ring = if along {
+            [
+                contact(q0, false),
+                Some(co(j0, true)),
+                contact(q1, true),
+                Some(co(j1, false)),
+            ]
         } else {
-            vec![co(q0, true), co(j1, true), co(q1, false), co(j0, false)]
+            [
+                contact(q0, true),
+                Some(co(j1, true)),
+                contact(q1, false),
+                Some(co(j0, false)),
+            ]
         };
+        let coedges = ring.into_iter().flatten().collect();
         out.faces.push(Face {
             surface,
             same_sense,
@@ -1075,7 +1295,7 @@ fn chain_cutter(
         let (_, e, _, te) = pc.ends(m - 1);
         let faces = |k: usize| [pc.roles[k][0].0, pc.roles[k][1].0];
         for (v, outward, faces) in [(s, -ts, faces(0)), (e, te, faces(m - 1))] {
-            if let Some(n3) = third_face_normal(part, v, faces) {
+            if let Some(n3) = third_face_normal(part, v, outward, faces) {
                 if n3.dot(outward).abs() < 1.0 - 1e-6 && n3.dot(outward) > 1e-6 {
                     cutter = clip_half_space(&cutter, v, n3, margin, diag)?;
                 } else if n3.dot(outward) < -1e-6 {
@@ -1157,6 +1377,25 @@ fn fillet_chain_at(
         Some(chain) => (&healed, chain),
         None => (part, chain),
     };
+    // stretches of one line or circle as one edge: what is known of a lone edge serves them
+    let stretched = {
+        let all = part.edges();
+        let picked: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+        joined_stretches(part, &picked)
+    };
+    let stretched = stretched.and_then(|(p, picked)| {
+        let all = p.edges();
+        let at = |e: &Arc<Edge>| all.iter().position(|h| Arc::ptr_eq(h, e));
+        let chain: Option<Vec<usize>> = picked.iter().map(at).collect();
+        Some((p, chain?))
+    });
+    let (part, chain) = match &stretched {
+        Some((p, chain)) => (p, chain.clone()),
+        None => (part, chain),
+    };
+    if let [only] = chain[..] {
+        return fillet_edge(part, only, size, chamfer);
+    }
     let named = |mut out: Part| {
         out.name = part.name.clone();
         out.color = part.color;
@@ -1165,7 +1404,11 @@ fn fillet_chain_at(
     let mut last = None;
     let planar = plane_chain(part, &chain);
     if let Some(pc) = &planar {
+        if pc.too_tight(size, chamfer, 1e-7 * diag_of(part)) {
+            return Err(FilletError::BadSize);
+        }
         if let Some(out) = chain_direct(part, pc, size, chamfer) {
+            super::made_by("a flat chain's edit");
             return Ok(named(out));
         }
     }
@@ -1179,12 +1422,21 @@ fn fillet_chain_at(
             if let Some(out) = super::free::chain_free_fillet(part, &edges, &forward, closed, size)
             {
                 if rim_result_is_sound(&out) {
+                    super::made_by("a chain's rolling ball");
                     return Ok(named(out));
                 }
             }
         }
     }
-    if let Some(pc) = &planar {
+    // (the links of any other chain are looked at one by one)
+    let cutter = planar.as_ref().map(|pc| {
+        let serves = super::free::cutter_serves(part, &pc.edges, size, chamfer);
+        serves.map(|()| pc)
+    });
+    if let Some(Err(FilletError::BadSize)) = cutter {
+        return Err(FilletError::BadSize);
+    }
+    if let Some(Ok(pc)) = cutter {
         let started = std::time::Instant::now();
         for factor in [1.0, 0.4, 2.0, 0.15, 3.5] {
             // a failing boolean on a heavy part is slow: do not multiply the wait
@@ -1200,7 +1452,10 @@ fn fillet_chain_at(
                 BoolOp::Subtract
             };
             match boolean(part, &cutter.part, op) {
-                Ok(out) if rim_result_is_sound(&out) => return Ok(named(out)),
+                Ok(out) if rim_result_is_sound(&out) => {
+                    super::made_by("a chain's cutter");
+                    return Ok(named(out));
+                }
                 Ok(_) => last = Some(FilletError::Degenerate),
                 Err(e) => last = Some(FilletError::Boolean(e)),
             }
@@ -1824,7 +2079,19 @@ mod tests {
         let size = 0.2;
         let (whole, change) = rounded(&block, top, size, false);
         let first = edge_where(&split, |p| front(p) && p.x < 1.9 + 1e-9);
-        let (out, split_change) = rounded(&split, first, size, false);
+        // (a chain on one line is rounded as that line)
+        let (joined, joined_change) = rounded(&split, first, size, false);
+        assert_eq!(joined.faces.len(), whole.faces.len());
+        assert!((joined_change - change).abs() < 1e-9 * change.abs());
+        // the strips along the two pieces as they are
+        let all = split.edges();
+        let chain = tangent_chain(&split, first);
+        let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&split)).unwrap();
+        let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+        assert_eq!(edges.len(), 2);
+        let out = super::super::free::chain_free_fillet(&split, &edges, &forward, closed, size)
+            .expect("rolled");
+        let split_change = solid(&out).0 - solid(&split).0;
         assert_eq!(out.faces.len(), whole.faces.len());
         assert!(
             (split_change - change).abs() < 1e-5 * change.abs(),

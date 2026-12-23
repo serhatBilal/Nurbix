@@ -27,7 +27,7 @@
 
 use super::free::stations;
 use super::{diag_of, faces_of, rim_result_is_sound};
-use crate::geom::{Curve, Surface};
+use crate::geom::{Curve, Frame, Surface};
 use crate::ssi;
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_nurbs::{NurbsCurve, Vec3, Vec4};
@@ -436,10 +436,11 @@ pub(super) fn goes_round(side: &Edge, v: Vec3, into: Vec3) -> bool {
 fn joined(longer: &Edge, now: &Edge, v: Vec3) -> Edge {
     let at_start = (now.start - v).length() < (now.end - v).length();
     if let Curve::Line { .. } = now.curve {
-        // (`longer` runs from the border on)
+        // (`longer` runs from the border on; the edge keeps its own direction, which its faces
+        // use it by)
         let (q, far) = (longer.start, far_end(now, v));
-        let dir = far - q;
-        return Edge::new(Curve::Line { o: q, dir }, q, far, true);
+        let (a, b) = if at_start { (q, far) } else { (far, q) };
+        return Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true);
     }
     let ((la, lb), (na, nb)) = (longer.range(), now.range());
     if at_start {
@@ -863,7 +864,8 @@ fn free_direct_by(
             .map(|c| Curve::Nurbs(Arc::new(c)))
     };
     let (c1, c2) = (row(0)?, row(nu - 1)?);
-    let round = Surface::nurbs(surf.clone());
+    let plain = plain_band(part, &edge, [f1, f2], &balls[balls.len() / 2], r, chamfer);
+    let round = (plain.clone()).unwrap_or_else(|| Surface::nurbs(surf.clone()));
 
     // the corners: where the contact curves cross the end faces' edges with the two faces
     let at_station = |k: usize, side: usize| balls[k].1[side];
@@ -993,6 +995,9 @@ fn free_direct_by(
         }
         pts[0] = from;
         pts[steps] = to;
+        if let Some(e) = (plain.as_ref()).and_then(|b| plain_end(b, &f.surface, from, to)) {
+            return Some(Arc::new(e));
+        }
         let (curve, range) = ssi::curve_through(&pts, false, &round, &f.surface, tol, size);
         Some(Arc::new(Edge::spanning(curve, from, to, range.0, range.1)))
     };
@@ -1000,13 +1005,15 @@ fn free_direct_by(
     // (an arc from face 1's corner to face 2's, as the round's border there)
     let end_edge = |end: &End, k: usize, from: Vec3, to: Vec3, sa: f64, sb: f64| match end {
         End::Corner(face, _) => end_curve(*face, from, to, sa, sb),
-        End::Smooth => Some(Arc::new(Edge::spanning(
-            Curve::Nurbs(Arc::new(sections[k].clone())),
-            from,
-            to,
-            0.0,
-            1.0,
-        ))),
+        End::Smooth => {
+            let (v, t) = points[k];
+            let square = Surface::Plane(Frame::new(v, t, from - v));
+            let plain = (plain.as_ref()).and_then(|b| plain_end(b, &square, from, to));
+            Some(Arc::new(plain.unwrap_or_else(|| {
+                let arc = Curve::Nurbs(Arc::new(sections[k].clone()));
+                Edge::spanning(arc, from, to, 0.0, 1.0)
+            })))
+        }
     };
     let a0 = need!(
         end_edge(&end0, k0, q10, q20, s10, s20),
@@ -1016,8 +1023,16 @@ fn free_direct_by(
         end_edge(&end1, k1, q11, q21, s11, s21),
         "no curve with the end face"
     );
-    let k1e = Arc::new(Edge::spanning(c1.clone(), q10, q11, s10, s11));
-    let k2e = Arc::new(Edge::spanning(c2.clone(), q20, q21, s20, s21));
+    let border = |c: &Curve, a: Vec3, b: Vec3, sa: f64, sb: f64| {
+        Arc::new(match plain {
+            Some(_) => Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true),
+            None => Edge::spanning(c.clone(), a, b, sa, sb),
+        })
+    };
+    let (k1e, k2e) = (
+        border(&c1, q10, q11, s10, s11),
+        border(&c2, q20, q21, s20, s21),
+    );
     // (the middle of one station's own arc, against that station's centre)
     let mid = balls.len() / 2;
     let p = sections[mid].point_at(0.5);
@@ -1078,6 +1093,68 @@ fn free_direct_by(
         );
     }
     Some(out)
+}
+
+/// The band along a straight edge between planes and cylinders that run with it, whose section
+/// stays the same all the way: a round's cylinder, a chamfer's plane (`at`: the ball's centre
+/// and the points it touches, or a chamfer's, in some section).
+fn plain_band(
+    part: &Part,
+    edge: &Edge,
+    faces: [usize; 2],
+    at: &(Vec3, [Vec3; 2]),
+    r: f64,
+    chamfer: bool,
+) -> Option<Surface> {
+    let Curve::Line { dir, .. } = &edge.curve else {
+        return None;
+    };
+    let d = unit(*dir);
+    let runs_with = |f: &usize| match &part.faces[*f].surface {
+        Surface::Plane(fr) => unit(fr.z).dot(d).abs() < 1e-9,
+        Surface::Cylinder { frame, .. } => unit(frame.z).cross(d).length() < 1e-9,
+        _ => false,
+    };
+    if !faces.iter().all(runs_with) {
+        return None;
+    }
+    let (c, [a, b]) = *at;
+    // (a cylinder's seam away from the round)
+    Some(match chamfer {
+        true => Surface::Plane(Frame::new(a, d.cross(b - a), d)),
+        false => Surface::Cylinder {
+            frame: Frame::new(c, d, (c - a) + (c - b)),
+            radius: r,
+        },
+    })
+}
+
+/// The border from `from` to `to` of a [`plain_band`] with a plane where it is a line or an arc
+/// of a circle.
+fn plain_end(band: &Surface, end: &Surface, from: Vec3, to: Vec3) -> Option<Edge> {
+    let Surface::Plane(fr) = end else {
+        return None;
+    };
+    match band {
+        Surface::Plane(_) => {
+            let line = Curve::Line {
+                o: from,
+                dir: to - from,
+            };
+            Some(Edge::new(line, from, to, true))
+        }
+        Surface::Cylinder { frame, radius } if unit(fr.z).cross(frame.z).length() < 1e-9 => {
+            let o = frame.o + frame.z * (from - frame.o).dot(frame.z);
+            let (a, b) = (from - o, to - o);
+            let angle = unit(a).dot(unit(b)).clamp(-1.0, 1.0).acos();
+            let circle = Curve::Circle {
+                frame: Frame::new(o, a.cross(b), a),
+                radius: *radius,
+            };
+            Some(Edge::spanning(circle, from, to, 0.0, angle))
+        }
+        _ => None,
+    }
 }
 
 /// A face put in an edge's place: what [`splice`] needs to know of it.

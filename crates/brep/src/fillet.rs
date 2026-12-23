@@ -427,6 +427,7 @@ fn direct_circular_fillet(
     {
         let foot = if k == 0 { p1 } else { p2 };
         let reach = foot[0].hypot(foot[1]);
+        let defl = 1e-2 * radius.min(reach);
         for l in &part.faces[*fi].loops {
             for ce in &l.coedges {
                 if is_rim(&ce.edge) {
@@ -441,7 +442,7 @@ fn direct_circular_fillet(
                     })
                 });
                 let step = if seam { f64::INFINITY } else { 0.25 * reach };
-                for (q, own) in dense_points(&ce.edge, radius * 1e-2, step) {
+                for (q, own) in dense_points(&ce.edge, defl, step) {
                     let m = meridian(q);
                     if matches!(sec.curves[k], Curve2::Circle { .. }) {
                         // a curved meridian: any other boundary point nearer than the tangent
@@ -454,8 +455,11 @@ fn direct_circular_fillet(
                     }
                     let along = (m[0] * foot[0] + m[1] * foot[1]) / reach;
                     let off_line = (m[0] * foot[1] - m[1] * foot[0]).abs() / reach;
-                    let near = if own { 1.05 } else { 1.0 } * reach;
-                    if off_line < 1e-6 * (radius + reach) && along > 1e-9 * radius && along < near {
+                    let near = if own { 1.02 } else { 1.0 } * reach;
+                    // (a border where two surfaces cross follows the face only nearly, and
+                    // between its points it is a chord)
+                    let nearly = 1e-3 * (radius + reach) + defl;
+                    if off_line < nearly && along > 1e-9 * radius && along < near {
                         return None;
                     }
                 }
@@ -1282,7 +1286,7 @@ fn edge_cutter_opts(
         if !convex || size_end.is_some() {
             return margin;
         }
-        match third_face_normal(part, v, [*f1, *f2]) {
+        match third_face_normal(part, v, d, [*f1, *f2]) {
             Some(n3) if n3.dot(d).abs() < 1.0 - 1e-6 && n3.dot(outward) > 1e-6 => {
                 let side = (n3 - d * n3.dot(d)).length();
                 (margin + reach * side / n3.dot(outward)).clamp(margin, 20.0 * big)
@@ -1348,7 +1352,7 @@ fn edge_cutter_opts(
         // at a vertex whose third face is not square to the edge, the overhang would bite into
         // that face: end the prism on that face's plane (pushed out by the margin) instead
         for (v, outward) in [(edge.start, d * -1.0), (edge.end, d)] {
-            if let Some(n3) = third_face_normal(part, v, [*f1, *f2]) {
+            if let Some(n3) = third_face_normal(part, v, d, [*f1, *f2]) {
                 // only a face that closes the edge end (its outward normal points past the
                 // end) limits the prism; one that continues alongside must not clip it
                 if n3.dot(d).abs() < 1.0 - 1e-6 && n3.dot(outward) > 1e-6 {
@@ -1585,13 +1589,26 @@ fn curved_profile(
     })
 }
 
+/// Whether what the fillets try is told (NURBIX_FILLET_TRACE set).
+fn trace() -> bool {
+    std::env::var_os("NURBIX_FILLET_TRACE").is_some()
+}
+
+/// Which way made a fillet, told with NURBIX_FILLET_TRACE set.
+fn made_by(way: &str) {
+    if trace() {
+        eprintln!("fillet: made by {way}");
+    }
+}
+
 fn diag_of(part: &Part) -> f64 {
     part.bounds()
         .map_or(1.0, |(lo, hi)| (hi - lo).length().max(1e-9))
 }
 
-/// Outward normal of the one planar face (besides `skip`) that has a corner at `v`.
-fn third_face_normal(part: &Part, v: Vec3, skip: [usize; 2]) -> Option<Vec3> {
+/// Outward normal at `v` of the one face (besides `skip`) that has a corner there: a plane, or
+/// a curved face that closes an edge arriving along `d` (not one that goes on beside it).
+fn third_face_normal(part: &Part, v: Vec3, d: Vec3, skip: [usize; 2]) -> Option<Vec3> {
     let tol = 1e-7 * diag_of(part);
     let mut found: Option<Vec3> = None;
     for (fi, f) in part.faces.iter().enumerate() {
@@ -1606,16 +1623,38 @@ fn third_face_normal(part: &Part, v: Vec3, skip: [usize; 2]) -> Option<Vec3> {
         if !touches {
             continue;
         }
-        let Surface::Plane(fr) = &f.surface else {
-            return None;
+        let n = match &f.surface {
+            Surface::Plane(fr) => fr.z * if f.same_sense { 1.0 } else { -1.0 },
+            _ => {
+                let (_, n) = free::foot(part, fi, v, &mut None);
+                if n.dot(d).abs() < 0.1 * d.length() {
+                    return None;
+                }
+                n
+            }
         };
-        let n = fr.z * if f.same_sense { 1.0 } else { -1.0 };
         if found.is_some() {
             return None; // more than three faces meet here: leave the end square
         }
         found = Some(n);
     }
     found
+}
+
+/// Whether the open edge ends at a face, other than its own two, that is not flat.
+fn ends_on_a_curved_face(part: &Part, edge: &Arc<Edge>) -> bool {
+    let tol = 1e-7 * diag_of(part);
+    if (edge.start - edge.end).length() < tol {
+        return false;
+    }
+    let own = faces_of(part, edge);
+    part.faces.iter().enumerate().any(|(fi, f)| {
+        let at = |v: Vec3| (v - edge.start).length() < tol || (v - edge.end).length() < tol;
+        let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
+        !matches!(f.surface, Surface::Plane(_))
+            && own.iter().all(|(g, _)| *g != fi)
+            && rims.any(|c| at(c.edge.start) || at(c.edge.end))
+    })
 }
 
 /// Take off what of `solid` has `n·(p - v) > offset` within `reach` of `v`.
@@ -2383,22 +2422,27 @@ fn fillet_with_retries(
     // circular rims are edited exactly, without a boolean
     if size_end.is_none() {
         if let Some(done) = direct_circular_fillet(part, edge_index, size, chamfer) {
-            if !chamfer || rim_result_is_sound(&done) {
+            // (a part that was open before stays so, and is no reason to refuse)
+            if rim_result_is_sound(&done) || !chamfer && !rim_result_is_sound(part) {
+                made_by("the whole rim's edit");
                 return Ok(done);
             }
         }
         if let Some(done) = rim_arc::rim_arc(part, edge_index, size, chamfer, points) {
+            made_by("an arc's edit");
             return Ok(done);
         }
     }
     if size_end.is_none() && !chamfer {
         if let Some(done) = free::closed_rim_fillet(part, edge_index, size) {
             if rim_result_is_sound(&done) {
+                made_by("a closed rim's rolling ball");
                 return Ok(done);
             }
         }
         if let Some(done) = free::open_edge_fillet(part, edge_index, size) {
             if rim_result_is_sound(&done) {
+                made_by("an open edge's rolling ball");
                 return Ok(done);
             }
         }
@@ -2406,6 +2450,7 @@ fn fillet_with_retries(
             let alone = || chain::tangent_chain(part, edge_index).len() == 1;
             if let Some(done) = free::pointed_edge_fillet(part, edge_index, size, &alone) {
                 if rim_result_is_sound(&done) {
+                    made_by("a pointed edge's rolling ball");
                     return Ok(done);
                 }
             }
@@ -2438,6 +2483,7 @@ fn fillet_with_retries(
     // B-Rep edited directly, first - no boolean, so no tangent contact for one to trip on
     if size_end.is_none() && std::env::var_os("NURBIX_DIRECT_LAST").is_none() {
         if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer) {
+            made_by("a straight edge's edit");
             return Ok(done);
         }
     }
@@ -2455,11 +2501,22 @@ fn fillet_with_retries(
             .iter()
             .any(|(f, _)| !matches!(part.faces[*f].surface, Surface::Plane(_)))
     });
-    if (fragile || curved || round_side && chamfer) && size_end.is_none() {
+    // (a cutter's end is flat, square to the edge or on the plane there: it goes on into a boss
+    // the edge runs up to, or hangs over the dimple it ends at)
+    let round_end = size_end.is_none()
+        && part
+            .edges()
+            .get(edge_index)
+            .is_some_and(|e| ends_on_a_curved_face(part, e));
+    if (fragile || curved || round_end || round_side && chamfer) && size_end.is_none() {
         // (an edge rounded alone closes its round at smooth ends; a chain's link runs on)
         if let Some(done) = direct_free::free_direct(part, edge_index, size, chamfer, points) {
+            made_by("the edit between any faces");
             return Ok(done);
         }
+    }
+    if let (None, Some(edge)) = (size_end, part.edges().get(edge_index)) {
+        free::cutter_serves(part, std::slice::from_ref(edge), size, chamfer)?;
     }
     let factors: &[f64] = if fragile {
         &[1.0]
@@ -2494,6 +2551,11 @@ fn fillet_with_retries(
                         }
                     }
                 }
+                made_by(if round_end {
+                    "a cutter, at a curved end"
+                } else {
+                    "a cutter"
+                });
                 out.name = part.name.clone();
                 out.color = part.color;
                 return Ok(out);
@@ -2507,6 +2569,7 @@ fn fillet_with_retries(
     // faces tangentially, which can leave its mesh open by a sliver)
     if size_end.is_none() {
         if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer) {
+            made_by("a straight edge's edit");
             return Ok(done);
         }
     }

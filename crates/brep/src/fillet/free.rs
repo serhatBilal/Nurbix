@@ -340,7 +340,7 @@ pub(super) fn free_cutter(
     // face over its whole section: it runs on past the end until it does, and is ended on the
     // face's plane below (else the corner keeps a step)
     let closing = |v: Vec3, outward: Vec3| {
-        third_face_normal(part, v, [*f1, *f2])
+        third_face_normal(part, v, outward, [*f1, *f2])
             .filter(|n3| n3.dot(outward).abs() < 1.0 - 1e-3 && n3.dot(outward) > 1e-6)
     };
     let (v0, v1) = (st[0], st[n - 1]);
@@ -797,9 +797,189 @@ pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64, chamfer: bool
     off.iter().all(|&n| 2 * n <= placed)
 }
 
-/// Whether `q`, where a ball touches the surface of face `fi`, lies on the face (within a hair
-/// of its boundary: a round as wide as its face), or past one of its edges on a neighbour that
-/// continues it smoothly there. `outlines` keeps the faces' boundaries laid out.
+/// Whether a cutter serves for the chain of `edges` (one edge, or several running on smoothly):
+/// it touches nothing it must not ([`strays`]), and its flat ends close the faces there.
+pub(super) fn cutter_serves(
+    part: &Part,
+    edges: &[Arc<Edge>],
+    size: f64,
+    chamfer: bool,
+) -> Result<(), FilletError> {
+    let ends = open_ends(part, edges);
+    if strays(part, edges, &ends, size, chamfer) {
+        return Err(FilletError::BadSize);
+    }
+    if ends.iter().any(|e| !e.closes_flat(part, size, chamfer)) {
+        return Err(FilletError::NotStraight);
+    }
+    Ok(())
+}
+
+/// Where a chain ends: at `v`, going on along the unit `out`, `t` the edge's own direction.
+struct OpenEnd {
+    v: Vec3,
+    out: Vec3,
+    t: Vec3,
+    /// The two faces of the edge there, with the sense they run it in.
+    own: [(usize, bool); 2],
+    /// The other faces with a corner there.
+    third: Vec<usize>,
+    /// The plane a cutter that takes away is ended on.
+    plane: Option<Vec3>,
+}
+
+fn open_ends(part: &Part, edges: &[Arc<Edge>]) -> Vec<OpenEnd> {
+    let diag = diag_of(part);
+    let tol = 1e-7 * diag;
+    let near = |p: Vec3, q: Vec3| (p - q).length() < tol;
+    let mut out = Vec::new();
+    for e in edges {
+        let uses = faces_of(part, e);
+        let [a, b] = uses.as_slice() else {
+            continue;
+        };
+        let (ts, te) = e.end_tangents();
+        for (v, t, on) in [(e.start, ts, ts * -1.0), (e.end, te, te)] {
+            let ends = edges.iter().flat_map(|x| [x.start, x.end]);
+            if ends.filter(|p| near(*p, v)).count() > 1 {
+                continue;
+            }
+            let at = |fi: &usize| {
+                let mut rims = part.faces[*fi].loops.iter().flat_map(|l| &l.coedges);
+                rims.any(|c| near(c.edge.start, v) || near(c.edge.end, v))
+            };
+            let others = (0..part.faces.len()).filter(|fi| *fi != a.0 && *fi != b.0);
+            out.push(OpenEnd {
+                v,
+                out: on,
+                t,
+                own: [*a, *b],
+                third: others.filter(at).collect(),
+                plane: third_face_normal(part, v, on, [a.0, b.0])
+                    .filter(|n| n.dot(on).abs() > 1e-6),
+            });
+        }
+    }
+    out
+}
+
+impl OpenEnd {
+    /// Whether a cutter ended flat here (square to the edge, or on [`OpenEnd::plane`]) ends on
+    /// the face there: neither short of it nor past it.
+    fn closes_flat(&self, part: &Part, size: f64, chamfer: bool) -> bool {
+        let [third] = self.third[..] else {
+            return true;
+        };
+        let (faces, fw) = (self.own.map(|u| u.0), self.own.map(|u| u.1));
+        let mut hints = [None, None];
+        let at = section_at(
+            part, faces, self.v, self.t, fw, size, chamfer, 0.0, &mut hints,
+        );
+        let Ok((o, convex)) = at else {
+            return true;
+        };
+        let (_, n) = foot(part, third, self.v, &mut None);
+        let facing = n.dot(self.out);
+        if facing.abs() < 0.1 {
+            return true;
+        }
+        let arc = &o[2];
+        let slack = 0.03 * size;
+        [arc[0], arc[arc.len() / 2], arc[arc.len() - 1]]
+            .into_iter()
+            .all(|p| {
+                let p = match self.plane {
+                    Some(n) if convex => p - self.out * ((p - self.v).dot(n) / n.dot(self.out)),
+                    _ => p,
+                };
+                let (q, m) = foot(part, third, p, &mut None);
+                let off = (p - q).dot(m);
+                // (a cut may go on into the open, and a fill into material)
+                match (convex, facing > 0.0) {
+                    (true, true) => off > -slack,
+                    (false, false) => off < slack,
+                    _ => off.abs() < slack,
+                }
+            })
+    }
+}
+
+/// Whether a cutter made for the chain of `edges` would change what it must not: somewhere
+/// along it the ball touches a face past that face's border, and there a cut goes into other
+/// material (a boss standing on the face), or a fill hangs over nothing (a pocket's mouth).
+/// Where a cut runs out into the open, or a fill into material, it does no harm.
+fn strays(part: &Part, edges: &[Arc<Edge>], ends: &[OpenEnd], size: f64, chamfer: bool) -> bool {
+    let diag = diag_of(part);
+    let fine = (diag * 5e-4).min(0.01 * size);
+    let slack = 0.03 * size;
+    let mut outlines: HashMap<usize, Option<Vec<Vec<[f64; 2]>>>> = HashMap::new();
+    let mut solid: Option<nurbix_mesh::tree::Tree> = None;
+    for edge in edges {
+        let uses = faces_of(part, edge);
+        let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
+            continue;
+        };
+        if f1 == f2 {
+            continue;
+        }
+        let lengths = edge.polyline(diag * 5e-4);
+        let long: f64 = lengths.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let n = ((long / (0.2 * size)).ceil() as usize).clamp(8, 96) + 1;
+        let st = stations(edge, n, diag);
+        let mut hints = [None, None];
+        for &(e, t) in &st[1..n - 1] {
+            let (faces, fw) = ([*f1, *f2], [*fw1, *fw2]);
+            let Ok((o, convex)) = section_at(part, faces, e, t, fw, size, chamfer, 0.0, &mut hints)
+            else {
+                continue;
+            };
+            let arc = &o[2];
+            for (fi, q) in [(*f1, arc[0]), (*f2, arc[arc.len() - 1])] {
+                let face = &part.faces[fi];
+                let outline = outlines
+                    .entry(fi)
+                    .or_insert_with(|| crate::tess::face_outline(face, fine));
+                let on = |o: &Vec<Vec<[f64; 2]>>| crate::tess::outline_contains(face, o, q);
+                if outline.as_ref().is_none_or(on) {
+                    continue;
+                }
+                let rims: Vec<Arc<Edge>> = face
+                    .loops
+                    .iter()
+                    .flat_map(|l| l.coedges.iter().map(|c| c.edge.clone()))
+                    .collect();
+                if room(q, &rims) < slack {
+                    continue;
+                }
+                // (a cut is ended on the plane of the face there; a fill is not)
+                let past = |end: &OpenEnd| {
+                    let side = |p: Vec3| end.plane.map(|n| (p - end.v).dot(n) > 0.0);
+                    side(q) != side(e)
+                };
+                if convex && ends.iter().any(past) {
+                    continue;
+                }
+                let (_, normal) = foot(part, fi, q, &mut None);
+                let solid = solid.get_or_insert_with(|| {
+                    let p = crate::tess::TessParams {
+                        deflection: fine,
+                        ..crate::tess::TessParams::for_part(part)
+                    };
+                    nurbix_mesh::tree::Tree::new(&crate::tess::tessellate_part(part, &p).0)
+                });
+                let probe = q + normal * if convex { slack } else { -slack };
+                if solid.inside(probe) == convex {
+                    if super::trace() {
+                        eprintln!("strays: at {e:?} the ball touches face {fi} past it, at {q:?}");
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn touches_inside(
     part: &Part,
     fi: usize,
