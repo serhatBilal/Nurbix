@@ -5,9 +5,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ## Unreleased
 
-### Added
-
 ### Changed
+- Shells of solids with a cone, a ball or a cylinder that another feature cuts, or that runs into
+  another, have exact faces: they were left as triangles, took up to a minute, or were refused.
+  In the survey of 600 solids thrown together by chance the shells left as triangles fell from
+  31 to 15.
 
 ### Fixed
 - Side panels whose contents ran off to the right, some of them with a choice or a button out of

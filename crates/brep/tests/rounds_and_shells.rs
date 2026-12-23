@@ -3,7 +3,7 @@
 //! (or, in a hollow edge, fills in) the volume its section has along the edge; a thin
 //! wall's volume is near the area times its thickness.
 //!
-//! `NURBIX_STRESS=rounds:0..300` or `shells:0..300[:scale]` surveys a range and prints what
+//! `NURBIX_STRESS=rounds:0..300` or `shells:0..300[:scale]` (or `shells:5,72`) surveys a range and prints what
 //! is wrong and what was refused (each one with `NURBIX_STRESS_ALL`).
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
@@ -382,8 +382,8 @@ fn shells(seed: u64, scale: f64) -> Found {
 
 type Check = fn(u64, f64) -> Found;
 
-fn all(check: Check, range: std::ops::Range<u64>, scale: f64) -> Vec<(Found, f64, u64)> {
-    range
+fn all(check: Check, seeds: Vec<u64>, scale: f64) -> Vec<(Found, f64, u64)> {
+    seeds
         .into_par_iter()
         .map(|s| {
             let t = Instant::now();
@@ -398,10 +398,13 @@ fn survey() {
     let spec = std::env::var("NURBIX_STRESS").unwrap_or("rounds:0..100".into());
     let p: Vec<&str> = spec.split(':').collect();
     let check: Check = if p[0] == "shells" { shells } else { rounds };
-    let (from, to) = p[1].split_once("..").unwrap();
+    let seeds: Vec<u64> = match p[1].split_once("..") {
+        Some((from, to)) => (from.parse().unwrap()..to.parse().unwrap()).collect(),
+        None => p[1].split(',').map(|s| s.parse().unwrap()).collect(),
+    };
     let scale = p.get(2).map_or(1.0, |s| s.parse().unwrap());
     let t = Instant::now();
-    let mut found = all(check, from.parse().unwrap()..to.parse().unwrap(), scale);
+    let mut found = all(check, seeds, scale);
     let mut refused: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (mut done, mut wrong) = (0, 0);
     for (f, _, _) in &found {
@@ -449,7 +452,7 @@ fn survey() {
 }
 
 fn hold(check: Check, seeds: std::ops::Range<u64>) {
-    let found = all(check, seeds, 1.0);
+    let found = all(check, seeds.collect(), 1.0);
     let wrong: Vec<&String> = found.iter().flat_map(|f| &f.0.wrong).collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(found.iter().map(|f| f.0.done).sum::<usize>() > found.len());
@@ -652,4 +655,88 @@ fn touching_walls_stay_closed() {
     assert!((v - want).abs() < 1e-6 * want, "{name}: {v}, not {want}");
     let (part, name) = solid(485, 1.0).unwrap();
     measure(&shell_body(&part, 1.0, &[1]).unwrap()).expect(&name);
+}
+
+/// Shells of solids with a cone or a ball cut by another feature, or run into one: exact, and
+/// as large as the moved faces make them. The cavity is (the block and what stands on it) less
+/// the hollow, each moved by the wall, and its volume the sum of its chords along y.
+#[test]
+fn shells_of_cut_cones_and_balls_are_exact() {
+    type Chord = Option<(f64, f64)>;
+    let round = |r2: f64, x: f64, y: f64| -> Chord {
+        let h = r2 - x * x;
+        (h > 0.0).then(|| (y - h.sqrt(), y + h.sqrt()))
+    };
+    let common = |a: Chord, b: Chord| -> Chord {
+        let ((a, b), (c, d)) = a.zip(b)?;
+        (a.max(c) < b.min(d)).then(|| (a.max(c), b.min(d)))
+    };
+    let long = |a: Chord| a.map_or(0.0, |(a, b)| b - a);
+    let both = |a: Chord, b: Chord| long(a) + long(b) - long(common(a, b));
+    let sum = |t: f64, w: [f64; 3], top: f64, chords: &dyn Fn(f64, f64) -> [Chord; 2]| {
+        let [a, b, c] = w;
+        let (nx, nz) = (1200, 1000);
+        let dx = (a - 2.0 * t) / nx as f64;
+        // (the block's top between two steps)
+        let part = |from: f64, to: f64| {
+            let dz = (to - from) / nz as f64;
+            let mut v = 0.0;
+            for i in 0..nx {
+                for k in 0..nz {
+                    let x = t - a / 2.0 + (i as f64 + 0.5) * dx;
+                    let z = from + (k as f64 + 0.5) * dz;
+                    let block = (z < c - t).then_some((t - b / 2.0, b / 2.0 - t));
+                    let [on, cut] = chords(x, z);
+                    v += both(block, on) - both(common(block, cut), common(on, cut));
+                }
+            }
+            v * dx * dz
+        };
+        part(t, c - t) + part(c - t, top)
+    };
+    // the half width of a cone of radius `r` and height `h`, moved in, `z` over its base
+    let cone = |r: f64, h: f64, t: f64, z: f64| {
+        let w = r * (1.0 - z / h) - t * (1.0 + (r / h) * (r / h)).sqrt();
+        w.max(0.0) * w.max(0.0)
+    };
+    // a hole through the side of a cone; a pocket up through one, under its tip; a boss with
+    // a dimple beside it that runs into its wall
+    let t = 0.5;
+    let holed = |x: f64, z: f64| {
+        let on = (z > 22.0)
+            .then(|| round(cone(4.5, 8.0, t, z - 22.0), x - 0.5, 4.5))
+            .flatten();
+        [on, round((3.5 + t) * (3.5 + t), x + 1.0, 1.0)]
+    };
+    let pocketed = |x: f64, z: f64| {
+        let on = (z > 25.0)
+            .then(|| round(cone(6.5, 19.0, t, z - 25.0), x, 4.0))
+            .flatten();
+        let inside = x > -0.5 - t && x < 5.5 + t && z > 5.0 - t && z < 32.0 + t;
+        [on, inside.then_some((0.5 - t, 8.5 + t))]
+    };
+    let dimpled = |x: f64, z: f64| {
+        let on = (z > 12.0 && z < 18.0)
+            .then(|| round(4.5 * 4.5, x - 1.5, 3.5))
+            .flatten();
+        let ball = 5.5 * 5.5 - (z - 14.0) * (z - 14.0);
+        [on, round(ball, x - 2.0, -4.0)]
+    };
+    let cases: [(u64, f64, f64); 3] = [
+        (108, t, sum(t, [41.0, 34.0, 24.0], 30.0, &holed)),
+        (72, t, sum(t, [35.0, 46.0, 27.0], 44.0, &pocketed)),
+        (156, 1.0, sum(1.0, [55.0, 39.0, 14.0], 19.0, &dimpled)),
+    ];
+    for (seed, t, cavity) in cases {
+        let (part, name) = solid(seed, 1.0).unwrap();
+        let out = shell_body(&part, t, &[]).expect(&name);
+        let mesh = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
+        assert!(!out.faces.iter().any(mesh), "{name}: left as triangles");
+        let whole = measure(&part).unwrap().0;
+        let got = whole - measure(&out).unwrap().0;
+        assert!(
+            (got - cavity).abs() < 1e-4 * cavity,
+            "{name}: a cavity of {got}, not {cavity}"
+        );
+    }
 }
