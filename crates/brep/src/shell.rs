@@ -1977,10 +1977,26 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
                 | Surface::Torus { .. }
         )
     });
+    // (a few strips rolled along a curve among them; not a body of free-form faces)
+    let free = part.faces.iter();
+    let free = free.filter(|f| matches!(f.surface, Surface::Nurbs(_)));
+    let few = free.count() <= 6 && part.faces.len() <= 80;
+    let told = analytic
+        || few
+            && part.faces.iter().all(|f| {
+                matches!(
+                    f.surface,
+                    Surface::Plane(_)
+                        | Surface::Cylinder { .. }
+                        | Surface::Cone { .. }
+                        | Surface::Sphere { .. }
+                        | Surface::Torus { .. }
+                        | Surface::Nurbs(_)
+                )
+            });
     // (whichever way it is made it is checked from outside: a wrong one is not handed on)
     let right = |p: &Part, what: &str| {
-        let wrong =
-            analytic && crate::trim_shell::walls_right(part, thickness, open, p) == Some(false);
+        let wrong = told && crate::trim_shell::walls_right(part, thickness, open, p) == Some(false);
         if wrong && trace {
             eprintln!("{what}: walls that are not right");
         }
@@ -1997,7 +2013,7 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
                 | Surface::Sphere { .. }
         )
     });
-    if analytic {
+    if told {
         let made = crate::trim_shell::shell_trimmed(part, thickness, open);
         if let Some(p) = taken(made, "shell_trimmed").filter(|p| right(p, "shell_trimmed")) {
             return Ok(p);

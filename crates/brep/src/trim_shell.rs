@@ -51,6 +51,19 @@ fn traced() -> bool {
     std::env::var_os("NURBIX_SHELL_TRACE").is_some()
 }
 
+/// Whether `q`, a point of the face's surface or of what that would go on in, lies on the face.
+fn lies_in(face: &Face, outline: &[Vec<[f64; 2]>], q: Vec3) -> bool {
+    if matches!(face.surface, Surface::Nurbs(_) | Surface::Offset { .. }) {
+        // (the nearest point of a surface that ends short of it is on that one's border)
+        let (u, v) = face.surface.inverse(q, None);
+        let gap = (face.surface.point(u, v) - q).length();
+        if gap > 1e-7 * (1.0 + q.length()) {
+            return false;
+        }
+    }
+    outline_contains(face, outline, q)
+}
+
 /// A border of a face.
 struct Border {
     edge: Arc<Edge>,
@@ -114,7 +127,7 @@ impl Own {
     fn distance(&self, p: Vec3, little: f64) -> (f64, Vec3, Option<f64>) {
         let (d, n) = self.dist.eval(p);
         let foot = p - n * d;
-        if outline_contains(&self.placed, &self.outline, foot) {
+        if lies_in(&self.placed, &self.outline, foot) {
             return (d.abs(), foot, Some(d));
         }
         let best = (self.borders.iter())
@@ -224,6 +237,17 @@ impl Sheet {
                 let l = frame.local(p);
                 (v0..=v1).contains(&l.z.atan2(l.x.hypot(l.y) - major))
             }
+            Surface::Offset { .. } | Surface::Nurbs(_) => {
+                // (its borders are where they are to within the strip's own error)
+                let (u, v) = self.surface.inverse_extended(p, None);
+                let on = self.surface.point(u.clamp(u0, u1), v.clamp(v0, v1));
+                let (d, n) = self.at(p);
+                let slack = match &self.surface {
+                    Surface::Offset { d, .. } => 1e-3 * d.abs(),
+                    _ => 1e-4 * self.depth.max(d.abs()),
+                };
+                (on - (p - n * d)).length() < slack.max(1e-6 * (1.0 + p.length()))
+            }
             _ => true,
         }
     }
@@ -324,7 +348,7 @@ fn merged(part: &Part, open: &[usize]) -> (Part, Vec<usize>) {
         };
         let on = |g: &Face| {
             same_surface(&g.surface, &part.faces[*f].surface, size)
-                && face_outline(g, 1e-5 * size).is_some_and(|o| outline_contains(g, &o, p))
+                && face_outline(g, 1e-5 * size).is_some_and(|o| lies_in(g, &o, p))
         };
         match whole.faces.iter().position(on) {
             Some(k) => areas[k] += area,
@@ -427,7 +451,7 @@ pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part) -> Option<
                 |s: &Sheet| s.open && s.at(p).0.abs() < tiny && s.at(p).1.dot(n).abs() > 0.999;
             // (nor can a place right at a cone's tip be told)
             if dist.eval(p).0.abs() > tiny
-                || !outline_contains(&placed, &outline, p)
+                || !lies_in(&placed, &outline, p)
                 || trim.own.iter().any(own)
                 || trim.sheets.iter().any(end)
             {
@@ -493,7 +517,7 @@ pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part) -> Option<
 
 /// The surface square to a flat face along one of its borders (the way out of the face `n`),
 /// its frame on the border: a plane from its start along a line, a cylinder through a circle.
-fn fence(edge: &Edge, n: Vec3, size: f64) -> Option<Surface> {
+fn fence(edge: &Edge, n: Vec3, size: f64, far: f64) -> Option<Surface> {
     match &edge.curve {
         Curve::Line { .. } => {
             let along = unit(edge.end - edge.start);
@@ -509,8 +533,35 @@ fn fence(edge: &Edge, n: Vec3, size: f64) -> Option<Surface> {
             let radius = *radius;
             (radius > 1e-9 * size).then_some(Surface::Cylinder { frame, radius })
         }
+        // (the border with a strip)
+        Curve::Nurbs(c) if (edge.end - edge.start).length() > 1e-6 * size => {
+            let points = along_free(edge, c, far);
+            square_to(&points, |_| n, far)
+        }
         _ => None,
     }
+}
+
+/// 129 points along an edge on the curve `c`, and up to `past` on past its ends as far as the
+/// curve goes.
+fn along_free(edge: &Edge, c: &nurbix_nurbs::NurbsCurve, past: f64) -> Vec<Vec3> {
+    let (lo, hi) = c.domain();
+    let (ta, tb) = edge.range();
+    let way = edge.polyline(1e-3 * past);
+    let way: f64 = way.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let more = past * (tb - ta).abs() / way.max(1e-300);
+    let (lo, hi) = (lo.max(ta.min(tb) - more), hi.min(ta.max(tb) + more));
+    (0..=128)
+        .map(|k| c.point_at(lo + (hi - lo) * k as f64 / 128.0))
+        .collect()
+}
+
+/// The surface through points along a curve and `far` to both sides of it the way of `n`.
+fn square_to(points: &[Vec3], n: impl Fn(usize) -> Vec3, far: f64) -> Option<Surface> {
+    let ends = |k: usize| [points[k] - n(k) * far, points[k] + n(k) * far];
+    let rows: Vec<Vec3> = (0..points.len()).flat_map(ends).collect();
+    let made = nurbix_nurbs::fit::interpolate_surface(&rows, points.len(), 2, 3, 1).ok()?;
+    Some(Surface::nurbs(made))
 }
 
 impl Seam {
@@ -543,6 +594,13 @@ impl Seam {
                 let round = Curve::Circle { frame, radius };
                 let at = |k: usize| round.point(TAU * (k % 128) as f64 / 128.0);
                 (square, (0..=128).map(at).collect(), true)
+            }
+            Curve::Nurbs(c) if (edge.end - edge.start).length() > 1e-6 * t => {
+                // the border of a strip, as far as its curve goes past the edge's ends
+                let above = along_free(edge, c, past);
+                let points: Vec<Vec3> = above.iter().map(|p| down(*p)).collect();
+                let square = square_to(&points, |k| own.eval(above[k]).1, 3.0 * t)?;
+                (square, points, false)
             }
             _ => return None,
         };
@@ -764,6 +822,14 @@ impl<'a> Trim<'a> {
                     let most = (-major / minor).acos() - 1e-3;
                     [0.0, TAU, -most, most]
                 }
+                // (a strip: as far as it is given)
+                Surface::Offset { base, .. } => match &**base {
+                    Surface::Nurbs(n) => {
+                        let ((u0, u1), (v0, v1)) = (n.domain_u(), n.domain_v());
+                        [u0, u1, v0, v1]
+                    }
+                    _ => return no("a face of a kind not moved"),
+                },
                 _ => return no("a face of a kind not moved"),
             };
             let alike = sheets
@@ -810,7 +876,12 @@ impl<'a> Trim<'a> {
         // that one ends square to it, right below the open face's outline.
         for h in (0..own.len()).filter(|h| own[*h].level) {
             for b in &own[h].borders {
-                let Some(surface) = fence(&b.edge, own[h].dist.eval(b.edge.start).1, size) else {
+                let Some(surface) = fence(
+                    &b.edge,
+                    own[h].dist.eval(b.edge.start).1,
+                    size,
+                    (1.0 + reach) * t,
+                ) else {
                     return no("an open face with a border that cannot be moved down");
                 };
                 let (lo, hi) = (-(1.0 + reach) * t, (1.0 + reach) * t);
@@ -825,6 +896,10 @@ impl<'a> Trim<'a> {
                     Surface::Plane(_) => {
                         let long = (b.edge.end - b.edge.start).length();
                         [lo, long + hi, lo, hi]
+                    }
+                    Surface::Nurbs(n) => {
+                        let ((u0, u1), (v0, v1)) = (n.domain_u(), n.domain_v());
+                        [u0, u1, v0, v1]
                     }
                     _ => [0.0, TAU, lo, hi],
                 };
@@ -863,7 +938,7 @@ impl<'a> Trim<'a> {
                             continue;
                         }
                         let on = |e: &Edge| {
-                            let of = fence(e, o.dist.eval(e.start).1, size)?;
+                            let of = fence(e, o.dist.eval(e.start).1, size, (1.0 + reach) * t)?;
                             let mut all = sheets.iter();
                             all.position(|s| same_surface(&s.surface, &of, size))
                         };
@@ -901,7 +976,12 @@ impl<'a> Trim<'a> {
                 if i == j {
                     continue;
                 }
-                let Some(seam) = Seam::new([i, j], &b.edge, &o.dist, t, (1.0 + reach) * t) else {
+                // (the way a strip faces is the less sure one)
+                let side = match o.dist {
+                    Offsetable::Nurbs { .. } => &own[b.across].dist,
+                    _ => &o.dist,
+                };
+                let Some(seam) = Seam::new([i, j], &b.edge, side, t, (1.0 + reach) * t) else {
                     return no("faces that go on in each other along a curve not followed");
                 };
                 let known = seams.iter_mut().find(|s| {
@@ -994,7 +1074,7 @@ impl<'a> Trim<'a> {
     /// Whether `s` lies right below the open face.
     fn below(&self, open: &Own, s: Vec3) -> bool {
         let (d, n) = open.dist.eval(s);
-        d < 0.0 && outline_contains(&open.placed, &open.outline, s - n * d)
+        d < 0.0 && lies_in(&open.placed, &open.outline, s - n * d)
     }
 
     /// Whether `s` lies nearer than `far` behind a kept face.
@@ -1086,7 +1166,7 @@ impl<'a> Trim<'a> {
             let f = &self.own[k];
             let (d, n) = f.dist.eval(s);
             let near = d.abs() < foot.0 * (1.0 + 1e-6);
-            if near && outline_contains(&f.placed, &f.outline, s - n * d) {
+            if near && lies_in(&f.placed, &f.outline, s - n * d) {
                 // (two faces that touch there, with nothing between them, tell nothing)
                 torn = d.abs() > foot.0 * (1.0 - 1e-6) && foot.1 != (d < 0.0);
                 foot = (d.abs().min(foot.0), d < 0.0);
@@ -1224,7 +1304,7 @@ impl<'a> Trim<'a> {
                 break;
             }
             let foot = p - at.1 * at.0;
-            if outline_contains(&own.placed, &own.outline, foot) {
+            if lies_in(&own.placed, &own.outline, foot) {
                 break;
             }
             let near: Vec<_> = (own.borders.iter())
@@ -1406,7 +1486,7 @@ impl<'a> Trim<'a> {
         }
         let (d, n) = own.dist.eval(s);
         let foot = s - n * d;
-        if outline_contains(&own.placed, &own.outline, foot) {
+        if lies_in(&own.placed, &own.outline, foot) {
             return false;
         }
         let edge = &self.hollows[k].edge;
@@ -1450,7 +1530,7 @@ impl<'a> Trim<'a> {
             let foot = s - n * d;
             off < 0.0
                 || self.along(g, f, foot).1 > 1e-7 * self.size
-                || outline_contains(&own.placed, &own.outline, foot)
+                || lies_in(&own.placed, &own.outline, foot)
         };
         if out(on[0], on[1]) || out(on[1], on[0]) {
             return false;
@@ -2315,7 +2395,7 @@ impl<'a> Trim<'a> {
             for p in points {
                 // (the middle of a triangle can lie past a bent border)
                 let (_, laid, outline) = &laid[k];
-                if self.near(p, self.t - tol) && outline_contains(laid, outline, p) {
+                if self.near(p, self.t - tol) && lies_in(laid, outline, p) {
                     if traced() {
                         eprintln!("shell_trimmed: sheet {h}: too near a wall at {p:?}");
                     }
@@ -2347,7 +2427,7 @@ impl<'a> Trim<'a> {
                 {
                     continue;
                 }
-                if !(laid.iter()).any(|(k, f, o)| *k == h && outline_contains(f, o, p)) {
+                if !(laid.iter()).any(|(k, f, o)| *k == h && lies_in(f, o, p)) {
                     if traced() {
                         eprintln!("shell_trimmed: sheet {h}: nothing behind the wall at {p:?}");
                     }

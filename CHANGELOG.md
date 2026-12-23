@@ -13,6 +13,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - So are those along an arc that ends where more than three faces meet, or at a wall that stops
   short of the round. Shells of such solids are exact and take about a second; they took up to half
   a minute, or were refused.
+- Solids with a round between two curved faces (where a boss runs into a cone, or a hole into a
+  dimple) are hollowed exactly too: the round moves in with its neighbours. This took up to half a
+  minute and was refused or, at times, slightly wrong. Some of these solids, such as those
+  whose round would fold over itself as it moves in, still go the slow way.
 
 ### Fixed
 - Rounds and chamfers along curved edges kept their size only at some places along the edge: between

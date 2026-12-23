@@ -1634,12 +1634,13 @@ fn shells_of_hard_solids_are_exact() {
 
 /// Two edges of each rounded, then hollowed, closed and with a face open: pockets, cones and
 /// balls beside the rounds, rounds beside the opening, rounds smaller than the wall, openings
-/// that go on smoothly in a round and end at a corner of it with another wall or a step.
+/// that go on smoothly in a round and end at a corner of it with another wall or a step, rounds
+/// between two curved faces (22, 227, 270).
 #[test]
 fn shells_of_rounded_solids_are_exact() {
     let seeds = [
-        2, 7, 9, 11, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111, 112, 117,
-        118, 120, 141, 149, 259, 275, 320,
+        2, 7, 9, 11, 22, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111, 112,
+        117, 118, 120, 141, 149, 227, 259, 270, 275, 320,
     ];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
