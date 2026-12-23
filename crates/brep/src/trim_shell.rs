@@ -139,15 +139,16 @@ impl Own {
         }
     }
 
-    /// How far `p` lies into the (flat) face from a border of it, taken on past its ends: along
-    /// its line, or round its circle.
+    /// How far `p` lies into the face from a border of it, taken on past its ends: along its
+    /// line, or round its circle.
     fn past(&self, b: &Border, p: Vec3) -> f64 {
         match &b.edge.curve {
             Curve::Circle { frame, radius } => {
                 let (_, q, into) = self.nearest(b, b.edge.start);
-                let off = p - frame.o;
-                let off = off - frame.z * off.dot(frame.z);
-                (off.length() - radius) * into.dot(q - frame.o).signum()
+                let (off, up) = (p - frame.o, (p - frame.o).dot(frame.z));
+                let off = (off - frame.z * up).length() - radius;
+                // (the same all round it: a flat face lies inwards or outwards, a wall up or down)
+                off * into.dot(unit(q - frame.o)) + up * into.dot(frame.z)
             }
             _ => {
                 let (_, q, into) = self.nearest(b, p);
@@ -1266,6 +1267,17 @@ impl<'a> Trim<'a> {
         if (s - q).dot(along).abs() < 1e-6 * self.t {
             return false;
         }
+        // (that end lies on the border the one face has with the next, which can run askew)
+        let mine = |f: usize, g: usize| {
+            let own = &self.own[f];
+            f != g
+                && !own.open
+                && !self.own[g].open
+                && (own.borders.iter()).any(|b| {
+                    let at_q = own.nearest(b, q).0 < tiny;
+                    b.across == g && b.bend == Bend::Smooth && at_q && own.past(b, s) > 0.0
+                })
+        };
         let smooth = |f: usize, g: usize| {
             f == g || (self.own[f].borders.iter()).any(|b| b.across == g && b.bend == Bend::Smooth)
         };
@@ -1273,9 +1285,11 @@ impl<'a> Trim<'a> {
             let ([a, b], [c, d]) = (e.on, o.on);
             // (the open face's edge tells nothing of the wall beside the fence)
             let level = o.on.iter().any(|f| self.level_with(&self.own[*f], k, s));
-            h != k && at_end(&o.edge) && !level && {
-                (smooth(a, c) && smooth(b, d)) || (smooth(a, d) && smooth(b, c))
-            }
+            let goes = |c: usize, d: usize| {
+                let askew = (a == c && mine(b, d)) || (b == d && mine(a, c));
+                smooth(a, c) && smooth(b, d) && !askew
+            };
+            h != k && at_end(&o.edge) && !level && (goes(c, d) || goes(d, c))
         })
     }
 
@@ -1642,24 +1656,63 @@ impl<'a> Trim<'a> {
         faces: &[usize],
         room: f64,
     ) -> Option<Vec3> {
-        // (of faces that go on in each other the one that tells)
-        let mut sides: Vec<(usize, f64, f64)> = Vec::new();
-        let at = |f: usize, p: Vec3| match on.iter().position(|g| *g == f) {
+        // (of faces that go on in each other the one that tells; a face that ends at the corner
+        // in a hollow edge with one of the two tells for itself as well)
+        let mut sides: Vec<(usize, bool, f64, f64)> = Vec::new();
+        let tiny = 1e-7 * self.size;
+        let at = |f: usize, itself: bool, p: Vec3| match on.iter().position(|g| *g == f) {
+            _ if itself => {
+                let (d, n) = self.own[f].dist.eval(p);
+                (f, d, n)
+            }
             Some(k) => self.along(f, on[1 - k], p),
             None => self.reached(f, p),
         };
+        // (one of the two that goes on in another at that border tells alone on its own side)
+        let told = |f: &usize| {
+            on.iter().any(|g| {
+                let own = &self.own[*g];
+                !own.open
+                    && (own.borders.iter()).any(|b| {
+                        let at_q = b.across == *f && own.nearest(b, q).0 < tiny;
+                        b.bend == Bend::Smooth && at_q && own.past(b, s) > 0.0
+                    })
+            })
+        };
         for f in faces {
-            let from = at(*f, s);
-            if sides.iter().all(|x| x.0 != from.0) {
-                let v = self.past_from(from, s).0;
-                sides.push((from.0, v.signum(), v.abs().min(room)));
+            if !on.contains(f) && !self.own[*f].open && told(f) {
+                continue;
+            }
+            let from = at(*f, false, s);
+            let own = &self.own[*f];
+            let itself = from.0 != *f
+                && !on.contains(f)
+                && !own.open
+                && !on.iter().any(|g| self.own[*g].open)
+                && (own.borders.iter()).any(|b| {
+                    b.bend == Bend::Hollow && on.contains(&b.across) && own.nearest(b, q).0 < tiny
+                });
+            let mut add = |itself: bool, from: (usize, f64, Vec3)| {
+                if sides.iter().all(|x| x.0 != from.0) {
+                    let v = self.past_from(from, s).0;
+                    sides.push((
+                        if itself { *f } else { from.0 },
+                        itself,
+                        v.signum(),
+                        v.abs().min(room),
+                    ));
+                }
+            };
+            add(false, from);
+            if itself {
+                add(true, at(*f, true, s));
             }
         }
         let mut x = q;
         for _ in 0..400 {
             let mut good = true;
-            for (f, sign, room) in &sides {
-                let (_, d, n) = at(*f, x);
+            for (f, itself, sign, room) in &sides {
+                let (_, d, n) = at(*f, *itself, x);
                 let short = room - d * sign;
                 if short > 0.0 {
                     x += n * (sign * short);

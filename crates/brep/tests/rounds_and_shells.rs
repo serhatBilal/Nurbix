@@ -1640,7 +1640,7 @@ fn shells_of_hard_solids_are_exact() {
 fn shells_of_rounded_solids_are_exact() {
     let seeds = [
         2, 7, 9, 11, 22, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111, 112,
-        117, 118, 120, 141, 149, 227, 259, 270, 275, 320,
+        117, 118, 120, 125, 141, 149, 176, 227, 259, 270, 275, 300, 306, 320, 332, 355,
     ];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {

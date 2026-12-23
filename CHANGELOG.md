@@ -17,6 +17,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   dimple) are hollowed exactly too: the round moves in with its neighbours. This took up to half a
   minute and was refused or, at times, slightly wrong. Some of these solids, such as those
   whose round would fold over itself as it moves in, still go the slow way.
+- Shells keep an even wall in more corners: where a round along a foot stops half way at a step,
+  and where the border between a round and a flat face runs askew into a third wall.
 
 ### Fixed
 - Rounds and chamfers along curved edges kept their size only at some places along the edge: between
