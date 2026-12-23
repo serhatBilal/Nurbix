@@ -5,6 +5,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ## Unreleased
 
+### Added
+
+### Changed
+
+## 0.1.0-beta.5 (2026-12-23)
+
+A release for the kernel. Shells are exact for almost everything made of flat and round faces,
+rounded solids too, and most take about a second; rounds and chamfers are made at more edges,
+checked after they are made, and refused rather than wrong; booleans that have to go through
+triangles follow the true faces. Several operations that could give a wrong solid without a word are mended.
+
 ### Changed
 - Shells are worked out in a new way, all faces of the inner side at once, and come out exact for
   almost everything made of flat, cylindrical, conical and spherical faces: features that cut or
@@ -32,15 +43,18 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   does not fit is refused at once, where it could take half a minute.
 - A round along a straight edge that ends at a curved or slanted face is a true cylinder (a
   chamfer a true plane) up to that very face, in STEP files too; shells of such solids are exact.
-
 - A chamfer along edges that run smoothly into one another between curved faces (the rim of a
   block with a bulging top and round corners, say) is made in one piece, as a round is. Where one
   of the faces runs out in a point, or the edge goes on between other faces, it tapers off if it
   cannot stay as wide to the end.
 - Imported parts whose faces lie a little off their own edges, up to a hundredth of a millimetre
   or so, take rounds and chamfers: of the edges of a fan housing 118 of 144 tries succeed instead
-  of 82, and all 200 on the NIST test part CTC-01 instead of 180.
+  of 82, and all 200 on the NIST test part CTC-01 instead of 180. (Where faces and edges lie
+  apart by a tenth of the round's size, as some engraved letters do, the round can be off by as
+  much.)
 - What cannot be rounded is told sooner in most cases.
+- A corner with one convex and two concave edges (the foot of a tower standing on a slab) is
+  rounded in one piece, and at once.
 - Unions, cuts and intersections that have to go through triangles come out nearly as true as the
   others: corners are put where their faces cross, edges the cut did not come near are kept as
   they were, and the rest follow their two faces to about a millionth of the solid's size. Before,
@@ -53,8 +67,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   made as if it were flat, and the rim of a boss rounded across a cut in its side. They are made
   right now or refused. The survey rounds solids thrown together by chance, some with an earlier
   round, and asks at 1,500 places by each edge whether a ball of that radius would have changed
-  them (for chamfers, whether their section would). 18 of 1,800 rounds did not pass before; now two do not, each at a single place, where the
-  round is cut off at the edge's end.
+  them (for chamfers, whether their section would). 18 of 1,800 rounds did not pass before; now
+  two do not, each at a single place, where the round is cut off at the edge's end.
 - Unions and cuts through triangles lost a whole ball or ring that the other solid did not touch:
   a solid apart from the other, or a round hollow inside one.
 - A chamfer along a chain of edges that left a thin flap at the joint of two of its cuts (NIST test
