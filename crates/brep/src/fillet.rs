@@ -2391,6 +2391,18 @@ fn rim_result_is_sound(part: &Part) -> bool {
     rep.failed_faces == 0 && m.is_watertight() && m.signed_volume() > 0.0
 }
 
+/// How far a face's surface is from its own edges' ends: nothing in a solid made here, up to a
+/// hundredth of a millimetre and more in some imported ones.
+fn apart(part: &Part, face: usize) -> f64 {
+    let f = &part.faces[face];
+    let rims = f.loops.iter().flat_map(|l| &l.coedges);
+    rims.map(|c| {
+        let (u, v) = f.surface.inverse(c.edge.start, None);
+        (f.surface.point(u, v) - c.edge.start).length()
+    })
+    .fold(0.0, f64::max)
+}
+
 /// Whether a cutter boolean's result closes up: tessellated coarse, as booleans see their
 /// operands (whether the faces meet does not hang on refining inside them).
 fn cut_result_is_sound(part: &Part) -> bool {
@@ -2508,16 +2520,23 @@ fn fillet_with_retries(
             .edges()
             .get(edge_index)
             .is_some_and(|e| ends_on_a_curved_face(part, e));
-    if (fragile || curved || round_end || round_side && chamfer) && size_end.is_none() {
+    let serves = match (size_end, part.edges().get(edge_index)) {
+        (None, Some(e)) => free::cutter_serves(part, std::slice::from_ref(e), size, chamfer),
+        _ => Ok(()),
+    };
+    // (and where a cutter would do harm: beside a corner the faces go on round, say)
+    let first = fragile || curved || round_end || round_side && chamfer || serves.is_err();
+    if first && size_end.is_none() {
         // (an edge rounded alone closes its round at smooth ends; a chain's link runs on)
         if let Some(done) = direct_free::free_direct(part, edge_index, size, chamfer, points) {
             made_by("the edit between any faces");
             return Ok(done);
         }
     }
-    if let (None, Some(edge)) = (size_end, part.edges().get(edge_index)) {
-        free::cutter_serves(part, std::slice::from_ref(edge), size, chamfer)?;
-    }
+    serves?;
+    let own: Vec<_> = (part.edges().get(edge_index).cloned())
+        .into_iter()
+        .collect();
     let factors: &[f64] = if fragile {
         &[1.0]
     } else {
@@ -2539,9 +2558,14 @@ fn fillet_with_retries(
             // pass close to a face (a small hole in a large part) can leave faces lying on each
             // other that only the finer mesh shows (a messy cut on the corpus; and cuts where
             // two faces of the part met in a fin of the coarse mesh, NIST FTC-09 and CTC-05)
-            Ok(mut out) if cut_result_is_sound(&out) && rim_result_is_sound(&out) => {
+            Ok(mut out)
+                if cut_result_is_sound(&out)
+                    && rim_result_is_sound(&out)
+                    && (size_end.is_some()
+                        || free::cutter_served(part, &out, &own, size, chamfer)) =>
+            {
                 // where the edge ends on an earlier round, carried on to meet it in a mitre
-                if size_end.is_none() {
+                if size_end.is_none() && !chamfer {
                     for (prism, add) in direct_free::mitre_prisms(part, edge_index, size) {
                         let op = if add { BoolOp::Union } else { BoolOp::Subtract };
                         if let Ok(next) = boolean(&out, &prism, op) {

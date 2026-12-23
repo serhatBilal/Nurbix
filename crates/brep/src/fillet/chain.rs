@@ -10,6 +10,7 @@
 //! intersection curves of its round ends) is rounded in one piece too, by one family of rolling
 //! balls edited into the B-Rep; failing all of these, edge after edge.
 
+use super::free::Across;
 use super::{
     clip_half_space, diag_of, faces_of, fillet_edge, planar_section, rim_result_is_sound,
     third_face_normal, Cutter, EdgeRef, FilletError,
@@ -902,17 +903,8 @@ fn chain_direct(part: &Part, pc: &PlaneChain, size: f64, chamfer: bool) -> Optio
     }
     // (of an imported part a face and its edges may lie a little apart: the edges are what the
     // faces meet in)
-    let apart = |fi: usize| {
-        let f = &part.faces[fi];
-        let rims = f.loops.iter().flat_map(|l| &l.coedges);
-        rims.map(|c| {
-            let (u, v) = f.surface.inverse(c.edge.start, None);
-            (f.surface.point(u, v) - c.edge.start).length()
-        })
-        .fold(0.0, f64::max)
-    };
     for (j, here) in others.iter().enumerate() {
-        let loose = third[j].map_or(0.0, apart);
+        let loose = third[j].map_or(0.0, |f| super::apart(part, f));
         for (e, role) in here {
             let (Curve::Line { .. }, q) = (&e.curve, pts[j][*role]) else {
                 continue;
@@ -1315,21 +1307,37 @@ fn chain_cutter(
 ///
 /// A chain that cannot be made at this size but can at a smaller one is refused as too
 /// large ([`FilletError::BadSize`]), whatever stopped it (a ball that does not fit a narrow
-/// tongue or a tight arc fails in many ways).
+/// tongue or a tight arc fails in many ways). Where that took long to find out, the smaller
+/// sizes are not tried and the reason is given as it was.
 pub fn fillet_chain(
     part: &Part,
     edge: usize,
     size: f64,
     chamfer: bool,
 ) -> Result<Part, FilletError> {
+    let started = std::time::Instant::now();
     match fillet_chain_at(part, edge, size, chamfer) {
-        Err(e) if !matches!(e, FilletError::BadSize) => {
-            let smaller = [0.5, 0.2]
-                .iter()
-                .any(|k| fillet_chain_at(part, edge, size * k, chamfer).is_ok());
+        Err(e) => {
+            // a chamfer that cannot be as wide up to an end where one of the faces runs into a
+            // cusp, or the edge on between other faces, tapers off there
+            if chamfer && size > 0.0 && size.is_finite() {
+                let circled = crate::circles::exact_circles(part);
+                let part = circled.as_ref().unwrap_or(part);
+                let chain = tangent_chain(part, edge);
+                if let Some(out) = rolled(part, &chain, size, Across::ChamferTapering) {
+                    super::made_by("a chain's strips, tapering off");
+                    return Ok(out);
+                }
+            }
+            let known = matches!(e, FilletError::BadSize);
+            let smaller = !known
+                && [0.5, 0.2].iter().any(|k| {
+                    started.elapsed().as_secs_f64() < 2.0
+                        && fillet_chain_at(part, edge, size * k, chamfer).is_ok()
+                });
             Err(if smaller { FilletError::BadSize } else { e })
         }
-        other => other,
+        done => done,
     }
 }
 
@@ -1353,7 +1361,7 @@ fn fillet_chain_at(
     // kink's square)
     let kinked = fillet_chain_edges(part, edge);
     if kinked.len() > chain.len() && !chamfer {
-        if let Some(out) = rolled(part, &kinked, size) {
+        if let Some(out) = rolled(part, &kinked, size, Across::Round) {
             return Ok(out);
         }
     }
@@ -1415,18 +1423,18 @@ fn fillet_chain_at(
     // between curved faces, or where the direct edit cannot be made: one family of rolling balls
     // along the whole chain, edited into the B-Rep — exact, so before a cutter (whose boolean
     // rebuilds every face of the part from its mesh)
-    if !chamfer {
-        let all = part.edges();
-        if let Some((forward, closed)) = travel(&all, &chain, 1e-6 * diag_of(part)) {
-            let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
-            if let Some(out) = super::free::chain_free_fillet(part, &edges, &forward, closed, size)
-            {
-                if rim_result_is_sound(&out) {
-                    super::made_by("a chain's rolling ball");
-                    return Ok(named(out));
-                }
-            }
-        }
+    let all = part.edges();
+    let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+    let strips = travel(&all, &chain, 1e-6 * diag_of(part)).and_then(|(forward, closed)| {
+        let across = match chamfer {
+            true => Across::Chamfer,
+            false => Across::Round,
+        };
+        super::free::chain_free_fillet(part, &edges, &forward, closed, size, across)
+    });
+    if let Some(out) = strips.filter(rim_result_is_sound) {
+        super::made_by("a chain's strips");
+        return Ok(named(out));
     }
     // (the links of any other chain are looked at one by one)
     let cutter = planar.as_ref().map(|pc| {
@@ -1452,7 +1460,10 @@ fn fillet_chain_at(
                 BoolOp::Subtract
             };
             match boolean(part, &cutter.part, op) {
-                Ok(out) if rim_result_is_sound(&out) => {
+                Ok(out)
+                    if rim_result_is_sound(&out)
+                        && super::free::cutter_served(part, &out, &pc.edges, size, chamfer) =>
+                {
                     super::made_by("a chain's cutter");
                     return Ok(named(out));
                 }
@@ -1483,9 +1494,9 @@ fn fillet_chain_at(
     }
 }
 
-/// `chain` (in order) rounded by one family of rolling balls, its planar faces merged first;
-/// `None` where that cannot be made or is not a sound solid.
-fn rolled(part: &Part, chain: &[usize], size: f64) -> Option<Part> {
+/// `chain` (in order) rounded by one family of rolling balls (or chamfered by such strips), its
+/// planar faces merged first; `None` where that cannot be made or is not a sound solid.
+fn rolled(part: &Part, chain: &[usize], size: f64, across: Across) -> Option<Part> {
     let picked: Vec<Arc<Edge>> = {
         let edges = part.edges();
         chain.iter().map(|&i| edges[i].clone()).collect()
@@ -1497,7 +1508,7 @@ fn rolled(part: &Part, chain: &[usize], size: f64) -> Option<Part> {
         .map(|e| all.iter().position(|h| Arc::ptr_eq(h, e)))
         .collect::<Option<_>>()?;
     let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&healed))?;
-    let mut out = super::free::chain_free_fillet(&healed, &picked, &forward, closed, size)?;
+    let mut out = super::free::chain_free_fillet(&healed, &picked, &forward, closed, size, across)?;
     out.name = part.name.clone();
     out.color = part.color;
     rim_result_is_sound(&out).then_some(out)
@@ -1525,6 +1536,27 @@ mod tests {
     /// Spandrel area of a unit quarter round, and how far its centroid lies from the edge.
     const K: f64 = 1.0 - PI / 4.0;
     const XBAR: f64 = (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+
+    /// A boolean that leaves the cut out for some of the way is told from one that made it.
+    #[test]
+    fn a_cut_that_was_not_made_is_noticed() {
+        let block = box_part(20.0, 10.0, 6.0);
+        let top = edge_where(&block, |p| p.y < 1e-9 && p.z > 5.9);
+        let edge = [block.edges()[top].clone()];
+        let served = |p: &Part, size: f64, chamfer: bool| {
+            super::super::free::cutter_served(&block, p, &edge, size, chamfer)
+        };
+        for chamfer in [false, true] {
+            let whole = fillet_edge(&block, top, 1.0, chamfer).unwrap();
+            assert!(served(&whole, 1.0, chamfer));
+            assert!(!served(&block, 1.0, chamfer));
+            // (cut along the first 12 of 20 only)
+            let rest = box_part(8.0, 10.0, 6.0)
+                .transformed(&Xform::translation(Vec3::new(12.0, 0.0, 0.0)));
+            let half = boolean(&whole, &rest, BoolOp::Union).unwrap();
+            assert!(!served(&half, 1.0, chamfer));
+        }
+    }
 
     fn edge_where(p: &Part, f: impl Fn(Vec3) -> bool) -> usize {
         p.edges()
@@ -2089,8 +2121,15 @@ mod tests {
         let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&split)).unwrap();
         let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
         assert_eq!(edges.len(), 2);
-        let out = super::super::free::chain_free_fillet(&split, &edges, &forward, closed, size)
-            .expect("rolled");
+        let out = super::super::free::chain_free_fillet(
+            &split,
+            &edges,
+            &forward,
+            closed,
+            size,
+            Across::Round,
+        )
+        .expect("rolled");
         let split_change = solid(&out).0 - solid(&split).0;
         assert_eq!(out.faces.len(), whole.faces.len());
         assert!(
@@ -2253,8 +2292,15 @@ mod tests {
             let all = part.edges();
             let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&part)).unwrap();
             let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
-            let out = super::super::free::chain_free_fillet(&part, &edges, &forward, closed, 1.0)
-                .expect("rolled");
+            let out = super::super::free::chain_free_fillet(
+                &part,
+                &edges,
+                &forward,
+                closed,
+                1.0,
+                Across::Round,
+            )
+            .expect("rolled");
             let want = -K * (17.0 - XBAR / s + 17.0 + (3.0 - XBAR) * PI / 2.0);
             let change = volume(&out) - volume(&part);
             assert!((change - want).abs() < 0.01, "s {s}: {change} vs {want}");
@@ -2285,8 +2331,15 @@ mod tests {
         let all = part.edges();
         let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&part)).unwrap();
         let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
-        let out = super::super::free::chain_free_fillet(&part, &edges, &forward, closed, 1.0)
-            .expect("rolled");
+        let out = super::super::free::chain_free_fillet(
+            &part,
+            &edges,
+            &forward,
+            closed,
+            1.0,
+            Across::Round,
+        )
+        .expect("rolled");
         let (v0, _, _) = solid(&part);
         let (v1, closed, failed) = solid(&out);
         assert!(closed && failed == 0);
@@ -2332,8 +2385,15 @@ mod tests {
         assert_eq!(tangent_chain(&part, top), vec![top]);
         let edge = part.edges()[top].clone();
         let along = edge.start.x < edge.end.x;
-        let out = super::super::free::chain_free_fillet(&part, &[edge], &[along], false, 1.0)
-            .expect("rolled");
+        let out = super::super::free::chain_free_fillet(
+            &part,
+            &[edge],
+            &[along],
+            false,
+            1.0,
+            Across::Round,
+        )
+        .expect("rolled");
         // removed: the spandrel's points (y in from the front, w down from the top) each run
         // from the left side to the hollow
         let n = 2000;

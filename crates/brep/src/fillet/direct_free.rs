@@ -296,7 +296,7 @@ pub(super) fn trimmed(e: &Arc<Edge>, v: Vec3, q: Vec3, tol: f64) -> Option<Arc<E
 
 /// Where the curve `c` crosses the edge `e` (both on one face), from `guess`: the edge's point
 /// there and the curve's parameter.
-fn crossing(c: &Curve, e: &Edge, guess: Vec3, tol: f64) -> Option<(Vec3, f64)> {
+fn crossing(c: &Curve, e: &Edge, guess: Vec3, tol: f64, loose: f64) -> Option<(Vec3, f64)> {
     let mut x = guess;
     for _ in 0..200 {
         let s = c.inverse(x);
@@ -307,7 +307,7 @@ fn crossing(c: &Curve, e: &Edge, guess: Vec3, tol: f64) -> Option<(Vec3, f64)> {
         }
         if (q - x).length() < 1e-3 * tol {
             // settled apart: they do not cross here
-            return ((p - q).length() < 50.0 * tol).then_some((q, s));
+            return ((p - q).length() < loose).then_some((q, s));
         }
         x = q;
     }
@@ -867,6 +867,16 @@ fn free_direct_by(
     let plain = plain_band(part, &edge, [f1, f2], &balls[balls.len() / 2], r, chamfer);
     let round = (plain.clone()).unwrap_or_else(|| Surface::nurbs(surf.clone()));
 
+    // how far apart things that should meet may lie: as far as the faces here do from their own
+    // edges (in imported parts)
+    let thirds = [&end0, &end1].into_iter().filter_map(|e| match e {
+        End::Corner(third, _) => Some(*third),
+        End::Smooth => None,
+    });
+    let gaps = thirds.chain([f1, f2]).map(|f| super::apart(part, f));
+    let loose = (2.0 * gaps.fold(0.0, f64::max))
+        .min(0.05 * r)
+        .max(50.0 * tol);
     // the corners: where the contact curves cross the end faces' edges with the two faces
     let at_station = |k: usize, side: usize| balls[k].1[side];
     // (at a smooth end: where the ball touches at the end's station, the contact curve's end)
@@ -912,7 +922,7 @@ fn free_direct_by(
                     return Some((p, s1, reach));
                 }
                 let x = sides[side].iter().enumerate().find_map(|(m, e)| {
-                    let (p, s) = crossing(c, e, q, tol)?;
+                    let (p, s) = crossing(c, e, q, tol, loose)?;
                     // (held at the piece's end: it is the next one that is crossed)
                     let ends = (p - e.start).length().min((p - e.end).length());
                     (ends > tol).then_some((p, s, Reach::On(m)))
@@ -987,7 +997,7 @@ fn free_direct_by(
             };
             pts.push(surf.point_at(u, v.clamp(0.0, 1.0)));
         }
-        if (pts[0] - from).length() > 50.0 * tol || (pts[steps] - to).length() > 50.0 * tol {
+        if (pts[0] - from).length() > loose || (pts[steps] - to).length() > loose {
             if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
                 eprintln!("free_direct: end curve ends off the corners by {:.2e} and {:.2e} (tol {tol:.1e})", (pts[0] - from).length(), (pts[steps] - to).length());
             }

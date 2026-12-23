@@ -751,22 +751,41 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
             .min((b - a).length() - across + 0.05 * size);
         Some((deep, d1.dot(n2) < 0.0))
     };
-    let (first, last) = (&links[0].line, &links[links.len() - 1].line);
-    let open: Vec<Vec3> = [
-        first[0],
-        first[first.len() - 1],
-        last[0],
-        last[last.len() - 1],
-    ]
-    .into_iter()
-    .filter(|v| {
-        let at = |l: &Link| {
-            let ends = [l.line[0], l.line[l.line.len() - 1]];
-            ends.iter().filter(|x| (**x - *v).length() < 1e-6).count()
+    // the chain's open ends, and whether the two faces run into each other there, or another
+    // edge goes off along the chain's own (the chamfer may taper off to such an end)
+    let all = part.edges();
+    let tapers = |l: &Link, v: Vec3| {
+        let normal = |f: &Face| {
+            let (a, b) = f.surface.inverse(v, None);
+            f.surface.normal(a, b) * if f.same_sense { 1.0 } else { -1.0 }
         };
-        links.iter().map(at).sum::<usize>() == 1
-    })
-    .collect();
+        let fades = l.faces.len() == 2 && normal(l.faces[0].0).dot(normal(l.faces[1].0)) > 0.998;
+        let from = |line: &[Vec3]| {
+            let n = line.len();
+            match (line[0] - v).length() < (line[n - 1] - v).length() {
+                true => unit(line[1] - line[0]),
+                false => unit(line[n - 2] - line[n - 1]),
+            }
+        };
+        let near = |x: Vec3| (x - v).length() < 1e-6;
+        let others = (all.iter()).filter(|o| near(o.start) || near(o.end));
+        let along = |o: &Arc<Edge>| from(&o.polyline(1e-3 * size)).dot(from(&l.line));
+        fades || others.filter(|o| along(o).abs() > 0.998).count() > 1
+    };
+    let ends = |l: &Link| [l.line[0], l.line[l.line.len() - 1]];
+    let open: Vec<(Vec3, bool)> = links
+        .iter()
+        .flat_map(|l| ends(l).map(|v| (l, v)))
+        .filter(|(_, v)| {
+            let at = |l: &Link| {
+                (ends(l).iter())
+                    .filter(|x| (**x - *v).length() < 1e-6)
+                    .count()
+            };
+            links.iter().map(at).sum::<usize>() == 1
+        })
+        .map(|(l, v)| (v, tapers(l, v)))
+        .collect();
     let mut r = Rng(seed ^ 0xbe7e1);
     let mut any = || (r.next() >> 11) as f64 / (1u64 << 53) as f64;
     let mut out = Vec::new();
@@ -798,7 +817,8 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
             let near = links.iter().map(|l| foot(l, p)).enumerate();
             let (at, (_, _, e, _)) = near.min_by(|a, b| a.1 .0.total_cmp(&b.1 .0)).unwrap();
             let (d, cut) = known[at];
-            let clear = open.iter().all(|v| (e - *v).length() > 2.0 * size);
+            let clear = (open.iter())
+                .all(|(v, tapers)| (e - *v).length() > if *tapers { 8.0 } else { 2.0 } * size);
             // (between the two faces, not in a wall across a narrow gap)
             let between = links[at].faces.iter().all(|(f, _)| {
                 let (u, v) = f.surface.inverse(p, None);
@@ -904,8 +924,9 @@ fn tries(seed: u64, scale: f64, part: &Part, name: &str, chain: bool) -> Found {
                 }
             }
         }
-        // both or neither fill the edge in
-        if change[0] * change[1] < 0.0 {
+        // both or neither fill the edge in (by more than the meshes measured are off)
+        let seen = change.iter().all(|c| c.abs() > 1e-5 * whole);
+        if seen && change[0] * change[1] < 0.0 {
             f.wrong.push(format!(
                 "{seed} ({name}) edge {e} size {size}: the round changes {:.4}, the chamfer {:.4}",
                 change[0], change[1]
@@ -1855,6 +1876,82 @@ fn rounds_beside_other_features_change_nothing_else() {
     );
     let wrong: Vec<&String> = a.iter().chain(&b).flat_map(|f| &f.0.wrong).collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The rim of a block with a hollow or bulging top and round corners: a line, an arc or a curve
+/// of the top after the other, chamfered in one piece, as wide everywhere.
+#[test]
+fn a_rim_between_curved_faces_is_chamfered_in_one_piece() {
+    let turned = Xform::rotation_about(Vec3::new(1.0, 0.0, 0.0), PI / 2.0);
+    let block = box_part(30.0, 20.0, 16.0);
+    let upright =
+        |p: &Part, x: f64, y: f64| edge_at(p, move |q| (q.x - x).abs() + (q.y - y).abs() < 1e-9);
+    let mut round = fillet_edge(&block, upright(&block, 30.0, 0.0), 4.0, false).unwrap();
+    round = fillet_edge(&round, upright(&round, 30.0, 20.0), 3.0, false).unwrap();
+    for bulging in [true, false] {
+        let (z, op) = match bulging {
+            true => (-28.0, BoolOp::Intersect),
+            false => (50.0, BoolOp::Subtract),
+        };
+        let at = Vec3::new(15.0, 30.0, z);
+        let roller = cylinder_part(40.0, 40.0).transformed(&turned);
+        let roller = roller.transformed(&Xform::translation(at));
+        let part = boolean(&round, &roller, op).unwrap();
+        let whole = measure(&part).unwrap().0;
+        let side = edge_at(&part, |q| (q.x - 30.0).abs() < 1e-9 && q.z > 5.0);
+        let chain = nurbix_brep::tangent_chain(&part, side);
+        assert_eq!(chain.len(), 5, "bulging {bulging}");
+        for size in [0.5, 1.5] {
+            let what = format!("bulging {bulging}, {size}");
+            let made = nurbix_brep::fillet_chain(&part, side, size, true).expect(&what);
+            assert!(measure(&made).unwrap().0 < whole, "{what}");
+            let edges = part.edges();
+            let along: Vec<&Edge> = chain.iter().map(|&i| &*edges[i]).collect();
+            let off = misbevelled(&part, &made, &along, size, 11);
+            assert!(off.is_empty(), "{what}: {off:?}");
+            // (a strip for each edge, the faces of the solid otherwise the same)
+            assert_eq!(made.faces.len(), part.faces.len() + 5, "{what}");
+        }
+    }
+}
+
+/// An imported part's faces may lie a little off their own edges, as those of a pocket of a
+/// real one do (0.014 mm): its edges are rounded and chamfered all the same.
+#[test]
+fn edges_a_little_off_their_faces_are_rounded() {
+    let at = |x, y, z| Xform::translation(Vec3::new(x, y, z));
+    let pocket = box_part(12.0, 10.0, 9.0).transformed(&at(9.0, 5.0, 4.0));
+    let sound = boolean(&box_part(30.0, 20.0, 10.0), &pocket, BoolOp::Subtract).unwrap();
+    let whole = measure(&sound).unwrap().0;
+    let mut part = sound.clone();
+    for f in &mut part.faces {
+        if let Surface::Plane(fr) = &mut f.surface {
+            let inner = (fr.o.x - 15.0).abs() < 7.0 && fr.z.z.abs() < 0.5;
+            if inner {
+                fr.o += fr.z * 0.014;
+            }
+        }
+    }
+    for size in [0.4, 1.0] {
+        for chamfer in [false, true] {
+            for (x, y, z) in [(15.0, 5.0, 10.0), (9.0, 10.0, 4.0), (21.0, 15.0, 7.0)] {
+                let near = |q: Vec3| (q - Vec3::new(x, y, z)).length() < 7.0;
+                let mid = Vec3::new(x, y, z);
+                let edge = (part.edges().iter())
+                    .position(|e| ((e.start + e.end) * 0.5 - mid).length() < 0.1 && near(e.start))
+                    .unwrap();
+                let what = format!("{size} {chamfer} at {mid:?}");
+                let out = fillet_edge(&part, edge, size, chamfer).expect(&what);
+                let same = fillet_edge(&sound, edge, size, chamfer).expect(&what);
+                let want = measure(&same).unwrap().0 - whole;
+                let got = measure(&out).unwrap().0 - whole;
+                assert!(
+                    (got - want).abs() < 0.1 * want.abs() + 0.05,
+                    "{what}: {got}, not {want}"
+                );
+            }
+        }
+    }
 }
 
 /// The volume a round of radius `r` fills in along a wall's foot, or takes off along a rim, of

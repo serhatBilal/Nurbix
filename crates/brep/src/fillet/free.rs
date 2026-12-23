@@ -725,6 +725,19 @@ fn leaving(e: &Edge, v: Vec3, tol: f64) -> Vec3 {
     })
 }
 
+/// The way from `a` to `b` in as many points as a ball's arc has.
+fn in_steps(a: Vec3, b: Vec3) -> Vec<Vec3> {
+    let n = arc_samples() + 1;
+    let at = |i: usize| {
+        if i == n {
+            b
+        } else {
+            a + (b - a) * (i as f64 / n as f64)
+        }
+    };
+    (0..=n).map(at).collect()
+}
+
 /// How far `p` is from the nearest of `rims`.
 fn room(p: Vec3, rims: &[Arc<Edge>]) -> f64 {
     rims.iter()
@@ -902,6 +915,66 @@ impl OpenEnd {
                 }
             })
     }
+}
+
+/// Whether a cutter's boolean did what it was for: at places along `edges`, clear of the ends
+/// of the row, the middle of the corner the round (or the chamfer) takes off is out of `done`,
+/// or that of the corner it fills in is within. A boolean can give a closed solid with the cut
+/// left out for the better part (a chamfer along a rim of NIST STC-06).
+pub(super) fn cutter_served(
+    part: &Part,
+    done: &Part,
+    edges: &[Arc<Edge>],
+    size: f64,
+    chamfer: bool,
+) -> bool {
+    let diag = diag_of(part);
+    let p = crate::tess::TessParams::for_part(done);
+    let p = crate::tess::TessParams {
+        deflection: p.deflection.min(0.03 * size),
+        ..p
+    };
+    let solid = nurbix_mesh::tree::Tree::new(&crate::tess::tessellate_part(done, &p).0);
+    let ends: Vec<Vec3> = open_ends(part, edges).iter().map(|e| e.v).collect();
+    for edge in edges {
+        let uses = faces_of(part, edge);
+        let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
+            continue;
+        };
+        if f1 == f2 {
+            continue;
+        }
+        let path = Path::new(edge.polyline(diag * 5e-4), false);
+        let n = ((path.total() / size).ceil() as usize).clamp(4, 40) & !1;
+        let st = stations(edge, n + 1, diag);
+        let mut hints = [None, None];
+        for (k, &(e, t)) in st.iter().enumerate().take(n).skip(1) {
+            if k != n / 2 && ends.iter().any(|v| (*v - e).length() < 2.0 * size) {
+                continue;
+            }
+            let (faces, fw) = ([*f1, *f2], [*fw1, *fw2]);
+            let Ok((o, convex)) = section_at(part, faces, e, t, fw, size, chamfer, 0.0, &mut hints)
+            else {
+                continue;
+            };
+            let arc = &o[2];
+            let mid = match arc[..] {
+                [a, b] => (a + b) * 0.5,
+                _ => arc[arc.len() / 2],
+            };
+            // (an edge almost flat has no corner to speak of)
+            if (mid - e).length() < 0.15 * size {
+                continue;
+            }
+            if solid.inside(e + (mid - e) * 0.5) == convex {
+                if super::trace() {
+                    eprintln!("cutter_served: not at {e:?}");
+                }
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Whether a cutter made for the chain of `edges` would change what it must not: somewhere
@@ -1558,8 +1631,9 @@ pub(super) fn chain_free_fillet(
     along: &[bool],
     closed: bool,
     size: f64,
+    across: Across,
 ) -> Option<Part> {
-    rolled_chain(part, chain, along, closed, size, false, &|| true)
+    rolled_chain(part, chain, along, closed, size, across, false, &|| true)
 }
 
 /// Round an open edge one end of which closes in a point (see [`Close::Point`]), as a chain of
@@ -1572,7 +1646,16 @@ pub(super) fn pointed_edge_fillet(
     alone: &dyn Fn() -> bool,
 ) -> Option<Part> {
     let edge = part.edges().get(edge_index)?.clone();
-    rolled_chain(part, &[edge], &[true], false, size, true, alone)
+    rolled_chain(
+        part,
+        &[edge],
+        &[true],
+        false,
+        size,
+        Across::Round,
+        true,
+        alone,
+    )
 }
 
 /// A face that gains a piece of an end arc: the face, its two edges the piece lies between
@@ -1590,6 +1673,17 @@ enum Cut {
     /// Past a curved edge: each point of the section followed on with the ball (the travel run
     /// on straight past the vertex) to where the face cuts it.
     Followed,
+}
+
+/// What the strips of [`chain_free_fillet`] are across the edge.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Across {
+    Round,
+    /// A chamfer as wide all the way up to its ends: it only tapers off where the two faces run
+    /// into each other. Not made where an end closes in another point.
+    Chamfer,
+    /// A chamfer that tapers off to any such end, as a round does.
+    ChamferTapering,
 }
 
 /// How an open chain ends at its last vertex.
@@ -1616,15 +1710,18 @@ enum Close {
 
 /// [`chain_free_fillet`]; with `need_point`, only when an end closes in a point and the chain
 /// is `alone`.
+#[allow(clippy::too_many_arguments)]
 fn rolled_chain(
     part: &Part,
     chain: &[Arc<Edge>],
     along: &[bool],
     closed: bool,
     size: f64,
+    across: Across,
     need_point: bool,
     alone: &dyn Fn() -> bool,
 ) -> Option<Part> {
+    let chamfer = across != Across::Round;
     let m = chain.len();
     if m == 0 || along.len() != m || (m == 1 && closed) {
         return None;
@@ -1711,6 +1808,45 @@ fn rolled_chain(
             approx
         }
     };
+    // the strip's section at a place of the travel, from one face to the other: the ball's arc,
+    // or the chamfer's line in as many steps
+    let section = |faces: [usize; 2], e: Vec3, t: Vec3, with: [bool; 2], r: f64| {
+        let mut hints = [None, None];
+        section_at(part, faces, e, t, with, r, chamfer, 0.0, &mut hints).map(|(mut o, convex)| {
+            let row = o.swap_remove(2);
+            let row = if chamfer {
+                in_steps(row[0], row[1])
+            } else {
+                row
+            };
+            (row, convex)
+        })
+    };
+    // the link at an arc length of the travel
+    let link_at = |s: f64| (0..m).rfind(|&k| at_vertex[k] <= s).unwrap_or(0);
+    // the place at an arc length and the direction of the travel there, for the faces of link
+    // `k`. (A ball only needs the plane it touches them in; a chamfer is measured from the edge
+    // itself, whichever link that is there.)
+    let station = |k: usize, s: f64| -> (Vec3, Vec3) {
+        let p = path.at(s);
+        if !chamfer {
+            return (p, exact(k, p, path.dir(s)));
+        }
+        let k = link_at(if closed { s.rem_euclid(total) } else { s });
+        let curve = &links[k].edge.curve;
+        let e = curve.point(curve.inverse(p));
+        (e, exact(k, e, path.dir(s)))
+    };
+    // ... and `d` past it on the travel run on there: straight for a ball, for a chamfer bent
+    // as the edge is before it
+    let run_past = |k: usize, s: f64, d: f64| -> (Vec3, Vec3) {
+        let (e, t) = station(k, s);
+        if !chamfer {
+            return (e + t * d, t);
+        }
+        let (b, u) = station(k, s - d);
+        (b + t * (2.0 * d), unit(t * 2.0 - u))
+    };
     // how the open ends close: in a third face, or in a point
     let mut closes: Vec<Close> = Vec::new();
     if !closed {
@@ -1774,11 +1910,17 @@ fn rolled_chain(
             let (_, na) = foot(part, l.faces[0], v, &mut None);
             let (_, nb) = foot(part, l.faces[1], v, &mut None);
             let fades = na.dot(nb) > 1f64.to_radians().cos();
-            if !(cusp || runs_on || fades) {
+            let as_wide = across == Across::Chamfer && (cusp || !fades);
+            if as_wide || !(cusp || runs_on || fades) {
                 return None;
             }
             closes.push(Close::Point {
-                taper: if fades && !cusp { 0.0 } else { f64::NAN },
+                // (a chamfer is as wide where the crease fades)
+                taper: if fades && !cusp && !chamfer {
+                    0.0
+                } else {
+                    f64::NAN
+                },
                 cusp,
                 short: 0.0,
                 rims,
@@ -1809,8 +1951,6 @@ fn rolled_chain(
                 )
         })
     };
-    // the link at an arc length of the travel
-    let link_at = |s: f64| (0..m).rfind(|&k| at_vertex[k] <= s).unwrap_or(0);
     for (i, c) in closes.iter_mut().enumerate() {
         let Close::Point {
             taper,
@@ -1848,21 +1988,11 @@ fn rolled_chain(
         let mut spill = h;
         for d in steps {
             let s = se + sign * d;
-            let e = path.at(s);
             let k = if *cusp { link_at(s) } else { k };
-            let t = exact(k, e, path.dir(s));
-            let over = match outline_at(
-                part,
-                links[k].faces,
-                e,
-                t,
-                links[k].with,
-                size,
-                0.0,
-                &mut [None, None],
-            ) {
+            let (e, t) = station(k, s);
+            let over = match section(links[k].faces, e, t, links[k].with, size) {
                 Ok((o, _)) => {
-                    let row = &o[2];
+                    let row = &o;
                     (row[0] - e).length() >= room(e, &rims[0])
                         || (row[row.len() - 1] - e).length() >= room(e, &rims[1])
                 }
@@ -1924,18 +2054,8 @@ fn rolled_chain(
     // which way the edge turns: from the middle of the first edge rounded
     let convex = {
         let s = 0.5 * (at_vertex[k0] + at_vertex[k0 + 1]);
-        let (e, t) = (path.at(s), exact(k0, path.at(s), path.dir(s)));
-        let (_, cx) = outline_at(
-            part,
-            links[k0].faces,
-            e,
-            t,
-            links[k0].with,
-            size,
-            0.0,
-            &mut [None, None],
-        )
-        .ok()?;
+        let (e, t) = station(k0, s);
+        let (_, cx) = section(links[k0].faces, e, t, links[k0].with, size).ok()?;
         cx
     };
     // the inner vertices (all of them when closed): the ball where a side changes face
@@ -1968,23 +2088,13 @@ fn rolled_chain(
             ([true, true], []) => {
                 // a vertex that only splits the edge: the ball in its plane
                 let t = exact(k, v, path.dir(sv));
-                let (o, cx) = outline_at(
-                    part,
-                    next.faces,
-                    v,
-                    t,
-                    next.with,
-                    radius(sv),
-                    0.0,
-                    &mut [None, None],
-                )
-                .ok()?;
+                let (o, cx) = section(next.faces, v, t, next.with, radius(sv)).ok()?;
                 if cx != convex {
                     return None;
                 }
                 joints[k] = Some(Joint {
                     s: [sv, sv],
-                    row: o[2].clone(),
+                    row: o,
                     cut: Vec::new(),
                 });
             }
@@ -1992,6 +2102,59 @@ fn rolled_chain(
             ([a, b], [seam]) if a != b && radius(sv) >= size => {
                 let side = usize::from(a);
                 let other = 1 - side;
+                if chamfer {
+                    // the place of the travel whose section meets the seam `size` from the edge
+                    let mut sp = seam.polyline(defl);
+                    if (sp[0] - v).length() > (sp[sp.len() - 1] - v).length() {
+                        sp.reverse();
+                    }
+                    let along = Path::new(sp, false);
+                    let meets = |lam: f64| -> (f64, f64, Vec3) {
+                        let q = seam.curve.point(seam.curve.inverse(along.at(lam)));
+                        let mut s = sv;
+                        for _ in 0..60 {
+                            let (e, t) = station(k, s);
+                            let d = (q - e).dot(t);
+                            s += d.clamp(-size, size);
+                            if d.abs() < 1e-12 * diag {
+                                break;
+                            }
+                        }
+                        ((q - station(k, s).0).length() - size, s, q)
+                    };
+                    let reach = along.total().min(8.0 * size);
+                    let step = reach / 64.0;
+                    let i = (1..=64).find(|&i| meets(step * i as f64).0 > 0.0)?;
+                    let (mut lo, mut hi) = (step * (i - 1) as f64, step * i as f64);
+                    for _ in 0..50 {
+                        let mid = 0.5 * (lo + hi);
+                        if meets(mid).0 > 0.0 {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    let (_, s, q) = meets(0.5 * (lo + hi));
+                    let l = if s < sv { prev } else { next };
+                    let (e, t) = station(k, s);
+                    let (mut row, cx) = section(l.faces, e, t, l.with, size).ok()?;
+                    let w = row.len() - 1;
+                    let end = if side == 0 { 0 } else { w };
+                    let slack = [prev.faces[side], next.faces[side]]
+                        .iter()
+                        .map(|&f| (foot(part, f, q, &mut None).0 - q).length())
+                        .fold(0.0, f64::max);
+                    if cx != convex || (row[end] - q).length() > 1e-3 * size + slack {
+                        return None;
+                    }
+                    row[end] = q;
+                    joints[k] = Some(Joint {
+                        s: [s, s],
+                        row: in_steps(row[0], row[w]),
+                        cut: vec![((*seam).clone(), v, q)],
+                    });
+                    continue;
+                }
                 if !face_has(part, prev.faces[side], seam)
                     || !face_has(part, next.faces[side], seam)
                 {
@@ -2088,21 +2251,11 @@ fn rolled_chain(
             {
                 let side = usize::from(a);
                 let t = exact(k, v, path.dir(sv));
-                let (o, cx) = outline_at(
-                    part,
-                    next.faces,
-                    v,
-                    t,
-                    next.with,
-                    radius(sv),
-                    0.0,
-                    &mut [None, None],
-                )
-                .ok()?;
+                let (o, cx) = section(next.faces, v, t, next.with, radius(sv)).ok()?;
                 if cx != convex {
                     return None;
                 }
-                let row = o[2].clone();
+                let row = o;
                 let q = if side == 0 {
                     row[0]
                 } else {
@@ -2134,21 +2287,11 @@ fn rolled_chain(
                     return None;
                 }
                 let t = exact(k, v, path.dir(sv));
-                let (o, cx) = outline_at(
-                    part,
-                    next.faces,
-                    v,
-                    t,
-                    next.with,
-                    radius(sv),
-                    0.0,
-                    &mut [None, None],
-                )
-                .ok()?;
+                let (o, cx) = section(next.faces, v, t, next.with, radius(sv)).ok()?;
                 if cx != convex {
                     return None;
                 }
-                let row = o[2].clone();
+                let row = o;
                 let (q0, q1) = (row[0], row[row.len() - 1]);
                 // the contacts lie on the seams, and on the faces before them too
                 for (q, seam, side) in [(q0, s0, 0), (q1, s1, 1)] {
@@ -2220,21 +2363,11 @@ fn rolled_chain(
         };
         {
             let t = exact(k, v, path.dir(s));
-            let (o, cx) = outline_at(
-                part,
-                l.faces,
-                v,
-                t,
-                l.with,
-                radius(s),
-                0.0,
-                &mut [None, None],
-            )
-            .ok()?;
+            let (o, cx) = section(l.faces, v, t, l.with, radius(s)).ok()?;
             if cx != convex {
                 return None;
             }
-            let mut row = o[2].clone();
+            let mut row = o;
             let w = row.len() - 1;
             // the third face cuts the section, run on along the edge, where it crosses it (no
             // farther back than half the edge, nor past by more than ten balls); its ends on the
@@ -2298,26 +2431,32 @@ fn rolled_chain(
                         let j = (0..w).find(|&j| on_first[j] != on_first[j + 1])?;
                         // on that edge, where its line meets the ball's cylinder along the
                         // travel: seen along the travel, where it enters the ball's circle
-                        let c = circumcentre(row[0], row[w / 2], row[w])?;
-                        let flat = |x: Vec3| x - t * x.dot(t);
-                        let (v0, dir) = (flat(v - c), flat(d3));
-                        let (qa, qb, qc) = (
-                            dir.dot(dir),
-                            2.0 * v0.dot(dir),
-                            v0.dot(v0) - radius(s).powi(2),
-                        );
-                        let disc = qb * qb - 4.0 * qa * qc;
-                        if qa < 1e-18 || disc < 0.0 {
-                            return None;
-                        }
-                        let lam = [
-                            (-qb - disc.sqrt()) / (2.0 * qa),
-                            (-qb + disc.sqrt()) / (2.0 * qa),
-                        ]
-                        .into_iter()
-                        .filter(|x| *x > 0.0)
-                        .fold(f64::MAX, f64::min);
-                        if lam == f64::MAX {
+                        // (a chamfer's: where that line meets the plane of the strip there)
+                        let lam = if chamfer {
+                            let n = (row[w] - row[0]).cross(t);
+                            (row[0] - v).dot(n) / d3.dot(n)
+                        } else {
+                            let c = circumcentre(row[0], row[w / 2], row[w])?;
+                            let flat = |x: Vec3| x - t * x.dot(t);
+                            let (v0, dir) = (flat(v - c), flat(d3));
+                            let (qa, qb, qc) = (
+                                dir.dot(dir),
+                                2.0 * v0.dot(dir),
+                                v0.dot(v0) - radius(s).powi(2),
+                            );
+                            let disc = qb * qb - 4.0 * qa * qc;
+                            if qa < 1e-18 || disc < 0.0 {
+                                return None;
+                            }
+                            [
+                                (-qb - disc.sqrt()) / (2.0 * qa),
+                                (-qb + disc.sqrt()) / (2.0 * qa),
+                            ]
+                            .into_iter()
+                            .filter(|x| *x > 0.0)
+                            .fold(f64::MAX, f64::min)
+                        };
+                        if !(lam > 0.0 && lam < f64::MAX) {
                             return None;
                         }
                         let x = v + d3 * lam;
@@ -2359,23 +2498,13 @@ fn rolled_chain(
                 // past the vertex
                 let ball_at = |at: f64| -> Option<Vec<Vec3>> {
                     let (e, dir) = if out * (at - s) > 0.0 {
-                        (v + t * (at - s), t)
+                        run_past(k, s, at - s)
                     } else {
-                        let e = path.at(at);
-                        (e, exact(k, e, path.dir(at)))
+                        station(k, at)
                     };
-                    let (o, cx) = outline_at(
-                        part,
-                        l.faces,
-                        e,
-                        dir,
-                        l.with,
-                        radius(at.clamp(0.0, total)),
-                        0.0,
-                        &mut [None, None],
-                    )
-                    .ok()?;
-                    (cx == convex).then(|| o[2].clone())
+                    let (o, cx) =
+                        section(l.faces, e, dir, l.with, radius(at.clamp(0.0, total))).ok()?;
+                    (cx == convex).then_some(o)
                 };
                 let outside = |p: Vec3| {
                     let (q, n) = foot(part, end.third, p, &mut None);
@@ -2545,11 +2674,9 @@ fn rolled_chain(
                 found.push(None);
                 continue;
             }
-            let e = path.at(s);
-            let t = exact(k, e, path.dir(s));
-            let row = match outline_at(part, link.faces, e, t, link.with, r, 0.0, &mut [None, None])
-            {
-                Ok((o, cx)) if cx == convex => o[2].clone(),
+            let (e, t) = station(k, s);
+            let row = match section(link.faces, e, t, link.with, r) {
+                Ok((o, cx)) if cx == convex => o,
                 _ => {
                     found.push(None);
                     continue;
@@ -2608,26 +2735,14 @@ fn rolled_chain(
                 // past a cut end: balls as far as its face cuts the round
                 let mut beyond = Vec::new();
                 if square(end).is_some() && past[end] > 0.0 {
-                    let e = path.at(s);
-                    let t = exact(k, e, path.dir(s));
                     let along = if end == 0 { -1.0 } else { 1.0 } * step.max(0.6 * past[end]);
                     for i in 1..=3 {
-                        let g = e + t * (along * i as f64);
-                        let (o, cx) = outline_at(
-                            part,
-                            link.faces,
-                            g,
-                            t,
-                            link.with,
-                            radius(s),
-                            0.0,
-                            &mut [None, None],
-                        )
-                        .ok()?;
+                        let (g, t) = run_past(k, s, along * i as f64);
+                        let (o, cx) = section(link.faces, g, t, link.with, radius(s)).ok()?;
                         if cx != convex {
                             return None;
                         }
-                        beyond.push(o[2].clone());
+                        beyond.push(o);
                     }
                     if end == 0 {
                         beyond.reverse();
@@ -2636,31 +2751,19 @@ fn rolled_chain(
                 runs[end] = Some(beyond);
                 continue;
             }
-            let e = path.at(s);
-            let t = exact(k, e, path.dir(s));
             let sign = if end == 0 { -1.0 } else { 1.0 };
             for frac in [1.0, 0.5, 0.25, 0.125] {
                 let found: Option<Vec<Vec<Vec3>>> = (1..=3)
                     .map(|i| {
                         let along = sign * frac * step * i as f64;
-                        let g = e + t * along;
+                        let (g, t) = run_past(k, s, along);
                         // (not where the ball has shrunk to almost nothing, short of a point)
                         let r = radius((s + along).clamp(0.0, total));
                         if r < 1e-3 * size {
                             return None;
                         }
-                        let (o, cx) = outline_at(
-                            part,
-                            link.faces,
-                            g,
-                            t,
-                            link.with,
-                            r,
-                            0.0,
-                            &mut [None, None],
-                        )
-                        .ok()?;
-                        (cx == convex).then(|| o[2].clone())
+                        let (o, cx) = section(link.faces, g, t, link.with, r).ok()?;
+                        (cx == convex).then_some(o)
                     })
                     .collect();
                 if let Some(mut rows) = found {
@@ -2670,6 +2773,11 @@ fn rolled_chain(
                     runs[end] = Some(rows);
                     break;
                 }
+            }
+            // (a chamfer that cannot be run on ends at the joint: its next strip lies at an
+            // angle to it, not along it as the ball's does)
+            if chamfer && runs[end].is_none() {
+                runs[end] = Some(Vec::new());
             }
         }
         ghosts.push(runs);
@@ -2811,6 +2919,12 @@ fn rolled_chain(
             .chain(rows.iter())
             .chain(after.iter())
             .map(|r| {
+                // (a chamfer's rows are straight: their ends will do)
+                if chamfer {
+                    let (a, b) = (r[0], r[r.len() - 1]);
+                    let more = (b - a) * 0.15;
+                    return Some(vec![a - more, b + more]);
+                }
                 // a point's row stays a point
                 if r.iter()
                     .all(|p| (*p - r[0]).length() <= 1e-12 * (1.0 + r[0].length()))
@@ -2823,7 +2937,8 @@ fn rolled_chain(
             .collect::<Option<_>>()?;
         let nv = fit[0].len();
         let grid: Vec<Vec3> = fit.iter().flat_map(|r| r.iter().copied()).collect();
-        let surf = interpolate_surface(&grid, fit.len(), nv, 3, 3).ok()?;
+        let surf =
+            interpolate_surface(&grid, fit.len(), nv, 3, if chamfer { 1 } else { 3 }).ok()?;
         let surface = Surface::nurbs(surf);
         let mid = &rows[rows.len() / 2];
         let probe = mid[mid.len() / 2];

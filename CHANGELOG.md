@@ -33,6 +33,15 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - A round along a straight edge that ends at a curved or slanted face is a true cylinder (a
   chamfer a true plane) up to that very face, in STEP files too; shells of such solids are exact.
 
+- A chamfer along edges that run smoothly into one another between curved faces (the rim of a
+  block with a bulging top and round corners, say) is made in one piece, as a round is. Where one
+  of the faces runs out in a point, or the edge goes on between other faces, it tapers off if it
+  cannot stay as wide to the end.
+- Imported parts whose faces lie a little off their own edges, up to a hundredth of a millimetre
+  or so, take rounds and chamfers: of the edges of a fan housing 118 of 144 tries succeed instead
+  of 82, and all 200 on the NIST test part CTC-01 instead of 180.
+- What cannot be rounded is told sooner in most cases.
+
 ### Fixed
 - Rounds and chamfers that came out closed but wrong: a fill hanging over a hole or a pocket
   beside the edge, a cut going on into a boss, a round ending in the air short of a slanted wall,
@@ -42,6 +51,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   round, and asks at 1,500 places by each edge whether a ball of that radius would have changed
   them (for chamfers, whether their section would). 18 of 1,800 rounds did not pass before; now two do not, each at a single place, where the
   round is cut off at the edge's end.
+- A cut along a chain of edges that was left out for most of the way, in a solid that closed all
+  the same (found on the NIST test part STC-06). Every such cut is now checked along the edge.
 - Shells of some solids, most of them with a ball cut out of them, whose inner walls ran through
   each other: too thin or too thick in places, though closed. The survey now compares the
   cavities, of closed and of open shells, with their volume worked out on its own, and asks at
