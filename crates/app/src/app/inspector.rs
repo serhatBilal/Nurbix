@@ -40,9 +40,13 @@ impl NurbixApp {
             .show_collapsible(ui, &mut open, |ui| match &mut self.sketch {
                 Some(sk) => dock::panel(ui, tr("Sketch"), Icon::Sketch, |ui| sk.side_panel(ui)),
                 None => dock::panel(ui, tr("Properties"), Icon::Parameters, |ui| {
-                    egui::ScrollArea::vertical()
+                    let out = egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.properties_ui(ui));
+                    dock::report_overflow(
+                        tr("Properties"),
+                        out.content_size.x - out.inner_rect.width(),
+                    );
                 }),
             });
         if was != open {

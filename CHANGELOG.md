@@ -9,6 +9,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ### Changed
 
+### Fixed
+- Side panels whose contents ran off to the right, some of them with a choice or a button out of
+  reach: Stock simulation (its Close button), Draft faces (the pull along Z), Relief from image,
+  FEA and the detail views of a drawing. The pre-release checks now measure every panel.
+
 ## 0.1.0-beta.4 (2026-12-23)
 
 The largest release so far. Bodies, sketches and drawings follow what they are made from;

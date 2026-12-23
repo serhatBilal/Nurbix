@@ -1479,24 +1479,23 @@ impl NurbixApp {
                      convection; the other faces insulated.",
                 ));
                 egui::Grid::new("heat").num_columns(2).show(ui, |ui| {
-                    ui.label(tr("Conductivity (W/(m·K))"));
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("conductor")
-                            .selected_text(tr(CONDUCTORS[st.conductor].0))
-                            .show_ui(ui, |ui| {
-                                for (i, (name, k)) in CONDUCTORS.iter().enumerate() {
-                                    if ui.selectable_value(&mut st.conductor, i, tr(name)).clicked()
-                                    {
-                                        st.conductivity = *k;
-                                    }
+                    ui.label(tr("Material"));
+                    egui::ComboBox::from_id_salt("conductor")
+                        .selected_text(tr(CONDUCTORS[st.conductor].0))
+                        .show_ui(ui, |ui| {
+                            for (i, (name, k)) in CONDUCTORS.iter().enumerate() {
+                                if ui.selectable_value(&mut st.conductor, i, tr(name)).clicked() {
+                                    st.conductivity = *k;
                                 }
-                            });
-                        ui.add(
-                            egui::DragValue::new(&mut st.conductivity)
-                                .speed(0.5)
-                                .range(1e-3..=1e4),
-                        );
-                    });
+                            }
+                        });
+                    ui.end_row();
+                    ui.label(tr("Conductivity (W/(m·K))"));
+                    ui.add(
+                        egui::DragValue::new(&mut st.conductivity)
+                            .speed(0.5)
+                            .range(1e-3..=1e4),
+                    );
                     ui.end_row();
                     ui.label(tr("Heat made inside (W)"));
                     ui.add(egui::DragValue::new(&mut st.made).speed(0.5));

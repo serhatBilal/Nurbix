@@ -707,7 +707,7 @@ impl SketchSession {
 
     /// The side panel: what the sketch makes, then the sketch itself and its constraints.
     pub fn side_panel(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
+        let out = egui::ScrollArea::vertical()
             .id_salt("sketch-panel")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -735,6 +735,7 @@ impl SketchSession {
                     self.constraints_ui(ui);
                 }
             });
+        crate::ui::dock::report_overflow(tr("Sketch"), out.content_size.x - out.inner_rect.width());
     }
 
     /// The plane, and what is drawn on it.

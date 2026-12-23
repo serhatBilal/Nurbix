@@ -158,6 +158,15 @@ fn tab(
     ((resp.clicked() || resp.middle_clicked()) && !closed, closed)
 }
 
+/// With `NURBIX_PANEL_CHECK` set, says on stderr that a panel's contents are `over` points wider
+/// than the panel: something in it is cut off at the right (`scripts/qa.sh` looks for it).
+pub fn report_overflow(name: &str, over: f32) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if over > 0.5 && *ON.get_or_init(|| std::env::var_os("NURBIX_PANEL_CHECK").is_some()) {
+        eprintln!("panel too wide: {name}: {over:.0}");
+    }
+}
+
 /// A tool's panel, made as an [`egui::Window`] would be.
 #[must_use = "shown by .show()"]
 pub struct TaskWindow<'a> {
@@ -236,15 +245,15 @@ impl<'a> TaskWindow<'a> {
                 .max_rect(body),
         );
         ui.set_clip_rect(body);
-        egui::ScrollArea::both()
+        let out = egui::ScrollArea::both()
             .id_salt("dock-scroll")
             .auto_shrink([false, false])
             .show(&mut ui, |ui| {
                 ui.set_max_width(body.width() - 10.0);
                 add(ui)
-            })
-            .inner
-            .into()
+            });
+        report_overflow(&title, out.content_size.x - body.width());
+        out.inner.into()
     }
 }
 

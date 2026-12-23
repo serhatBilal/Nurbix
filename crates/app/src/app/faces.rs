@@ -221,11 +221,13 @@ impl NurbixApp {
                             );
                             ui.end_row();
                             ui.label(tr("Pull direction"));
-                            ui.horizontal(|ui| {
-                                for (k, (name, _)) in PULLS.iter().enumerate() {
-                                    ui.radio_value(&mut d.pull, k, *name);
-                                }
-                            });
+                            egui::ComboBox::from_id_salt("draft_pull")
+                                .selected_text(PULLS[d.pull].0)
+                                .show_ui(ui, |ui| {
+                                    for (k, (name, _)) in PULLS.iter().enumerate() {
+                                        ui.selectable_value(&mut d.pull, k, *name);
+                                    }
+                                });
                             ui.end_row();
                             ui.label(tr("Neutral plane at"));
                             ui.add(crate::units::len(&mut d.neutral).speed(0.1))

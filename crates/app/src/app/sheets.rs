@@ -468,22 +468,25 @@ fn detail_ui(ui: &mut egui::Ui, i: usize, d: &mut Detail, others: &[String], own
                     }
                 });
             ui.end_row();
-            ui.label(tr("Centre (% of width, height)"));
+            ui.label(tr("Centre (%)"))
+                .on_hover_text(tr("of the view's width and height"));
             ui.horizontal(|ui| {
                 for c in &mut d.centre {
                     percent(ui, c, 0.0..=100.0);
                 }
             });
             ui.end_row();
-            ui.label(tr("Radius (% of the view)"));
+            ui.label(tr("Radius (%)")).on_hover_text(tr("of the view"));
             percent(ui, &mut d.radius, 2.0..=60.0);
             ui.end_row();
             ui.label(tr("Times larger"));
-            ui.horizontal(|ui| {
-                for f in [2.0, 4.0, 5.0, 10.0] {
-                    ui.radio_value(&mut d.factor, f, format!("{f}×"));
-                }
-            });
+            egui::ComboBox::from_id_salt(("detail-factor", i))
+                .selected_text(format!("{}×", d.factor))
+                .show_ui(ui, |ui| {
+                    for f in [2.0, 4.0, 5.0, 10.0] {
+                        ui.selectable_value(&mut d.factor, f, format!("{f}×"));
+                    }
+                });
             ui.end_row();
         });
     if Side::of_name(&d.of).is_none() && !others.contains(&d.of) {

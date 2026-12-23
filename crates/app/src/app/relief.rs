@@ -137,10 +137,8 @@ impl NurbixApp {
                     "the most along the longer side: the picture is averaged down to it",
                 ));
                 ui.end_row();
-                ui.label("");
-                ui.checkbox(&mut p.invert, tr("Lithophane (dark thick, light thin)"));
-                ui.end_row();
             });
+            ui.checkbox(&mut p.invert, tr("Lithophane (dark thick, light thin)"));
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(tr("Lithophane preset"))

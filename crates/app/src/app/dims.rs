@@ -488,7 +488,7 @@ fn one_ui(
                 ui.radio_value(&mut d.look, look, said);
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr("Before"));
             ui.add(
                 egui::TextEdit::singleline(&mut d.before)
@@ -509,7 +509,7 @@ fn one_ui(
 
 /// An upper and a lower deviation, or none.
 pub(super) fn limits_ui(ui: &mut egui::Ui, limits: &mut Option<[f64; 2]>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut on = limits.is_some();
         ui.checkbox(&mut on, tr("Tolerance"));
         if on {

@@ -3,13 +3,18 @@
 #   sh scripts/qa.sh [output dir]          (after cargo build --release -p nurbix)
 #
 # 1. every demo scene twice, Turkish on the dark theme and English on the light one: the
-#    program must open, draw and close (a screenshot), with no panic and no ERROR in its log;
+#    program must open, draw and close (a screenshot), with no panic and no ERROR in its log,
+#    and nothing in its side panel may be cut off at the right;
 # 2. contact sheets of the screenshots, to look over for clipped or untranslated text;
 # 3. every file of the STEP/IGES corpus read by `nurbix info` without a crash;
 # 4. a project saved, reopened and converted under a folder with Turkish letters and spaces;
 # 5. the smallest window (800x500) and a 150 % interface scale.
 # It ends with the list of failures (none: exit 0).
 set -u
+# A Wayland compositor gives a covered window no frames to draw, and these windows cover each
+# other: through X11, where there is one, every window draws.
+[ -n "${DISPLAY:-}" ] && export WAYLAND_DISPLAY=
+export NURBIX_PANEL_CHECK=1
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$repo/target/qa}
 bin=$repo/target/release/nurbix
@@ -31,6 +36,8 @@ run() { # demo lang theme [extra args...]
     code=$?
     [ -s "$shot" ] || echo "demo $d ($lang, $theme): no screenshot (exit $code)" >> "$fail"
     grep -q "panicked" "$prefs/stderr.txt" && echo "demo $d ($lang, $theme): panic: $(grep -m1 -A1 panicked "$prefs/stderr.txt" | tr '\n' ' ')" >> "$fail"
+    wide=$(grep "panel too wide" "$prefs/stderr.txt" | sort | uniq -c | awk '$1 > 1' | head -1)
+    [ -n "$wide" ] && echo "demo $d ($lang, $theme):$wide" >> "$fail"
     if [ -f "$prefs/logs/nurbix.log" ] && grep -q " ERROR " "$prefs/logs/nurbix.log"; then
         echo "demo $d ($lang, $theme): $(grep -m1 ' ERROR ' "$prefs/logs/nurbix.log")" >> "$fail"
     fi

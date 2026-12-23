@@ -951,13 +951,17 @@ impl NurbixApp {
                     ui.label(tf!("Ran: {} ({:.1} s, cells {:.3} mm)", r.ran.join(", "), r.seconds, r.stock.cell));
                     let rep = &r.report;
                     let at = |p: [f64; 3]| format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2]);
+                    // (a label in a grid runs on to the right unless told to wrap)
+                    fn wrapped(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
+                        ui.add(egui::Label::new(text).wrap());
+                    }
                     egui::Grid::new("sim_report").num_columns(2).show(ui, |ui| {
                         ui.label(tr("Removed"));
                         ui.label(format!("{:.0} mm³", rep.removed));
                         ui.end_row();
                         ui.label(tr("Left on the part"));
                         if rep.left > 0.0 {
-                            ui.label(tf!("{} mm³, thickest {:.3} mm at {}", rep.left.round(), rep.thickest, at(rep.thickest_at)));
+                            wrapped(ui, tf!("{} mm³, thickest {:.3} mm at {}", rep.left.round(), rep.thickest, at(rep.thickest_at)));
                         } else {
                             ui.label(tr("nothing"));
                         }
@@ -966,7 +970,8 @@ impl NurbixApp {
                             if n == 0 {
                                 ui.label(tr("none"));
                             } else {
-                                ui.colored_label(Color32::from_rgb(230, 80, 60), text);
+                                let red = Color32::from_rgb(230, 80, 60);
+                                wrapped(ui, egui::RichText::new(text).color(red));
                             }
                         };
                         ui.label(tr("Gouges"));

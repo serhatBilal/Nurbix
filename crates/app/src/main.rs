@@ -127,8 +127,9 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let mut options = options;
-    // frames timed for NURBIX_BENCH come as fast as they can, not at the screen's rate
-    if std::env::var("NURBIX_BENCH").is_ok() {
+    // frames timed for NURBIX_BENCH come as fast as they can, not at the screen's rate; those of
+    // a screenshot do not wait for the screen either (off or busy, it could hold them for good)
+    if std::env::var("NURBIX_BENCH").is_ok() || screenshot.is_some() {
         options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
     }
     // our own choice of graphics adapter: a software one when there is no usable card
