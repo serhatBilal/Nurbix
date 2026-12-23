@@ -7,6 +7,8 @@
 //! a closed B-Rep (accurate to the tessellation deflection along the new intersection edges).
 #![allow(clippy::needless_range_loop)]
 
+mod settle;
+
 use crate::geom::{Curve, Frame, Surface};
 use crate::tess::{tessellate_part, tessellate_part_tagged, TessParams};
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
@@ -94,8 +96,9 @@ fn tri_area(m: &nurbix_mesh::TriMesh, t: [u32; 3]) -> f64 {
 /// chain (a whole rim, whose one vertex no other border shares), the circle of a sphere cut by
 /// any plane, of a torus cut square to its axis (of its two, the one the chain follows) or
 /// through it (a meridian), and the ellipse of a cylinder cut slantwise (the rim of a bore
-/// drilled at an angle). Oriented along the chain.
-fn analytic_conic(pts: &[Vec3], sa: &Surface, sb: &Surface) -> Option<Curve> {
+/// drilled at an angle). Oriented along the chain. With `arcs` any arc of these too (of a chain
+/// that lies on the two surfaces).
+fn analytic_conic(pts: &[Vec3], sa: &Surface, sb: &Surface, arcs: bool) -> Option<Curve> {
     let (plane, other) = match (sa, sb) {
         (Surface::Plane(f), o) | (o, Surface::Plane(f)) => (f, o),
         _ => return None,
@@ -120,7 +123,7 @@ fn analytic_conic(pts: &[Vec3], sa: &Surface, sb: &Surface) -> Option<Curve> {
                 .fold(0.0, f64::max);
             (centre, None, r, r)
         }
-        _ if !closed => return None,
+        _ if !closed && !arcs => return None,
         Surface::Sphere { frame, radius } => {
             let d = (frame.o - plane.o).dot(n);
             let r2 = radius * radius - d * d;
@@ -483,13 +486,24 @@ fn mesh_boolean(a: &Part, b: &Part, op: BoolOp, allow_open: bool) -> Result<Part
     let started = std::time::Instant::now();
     for tol in [5e-7, 4e-6, 3e-5] {
         match boolean_tol(a, b, op, tol) {
-            Ok(p) if shown_closed(&p) => return Ok(p),
-            Ok(p) => {
+            Ok((p, from)) if shown_closed(&p) => {
+                let diag = union_bounds(a.bounds(), b.bounds());
+                let diag = diag.map_or(1.0, |(lo, hi)| (hi - lo).length());
+                let settled = settle::settled(&p, &from, a, b, diag);
+                if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
+                    eprintln!(
+                        "boolean: borders put back on the faces: {}",
+                        settled.is_some()
+                    );
+                }
+                return Ok(settled.unwrap_or(p));
+            }
+            Ok((p, _)) => {
                 last = BoolError::BrokenBoundary;
                 open.get_or_insert(p);
             }
             Err(e @ (BoolError::BrokenBoundary | BoolError::NotClosed(_))) => last = e,
-            other => return other,
+            Err(e) => return Err(e),
         }
         // each attempt on a heavy part is slow: stop multiplying the wait
         if started.elapsed().as_secs_f64() > 6.0 {
@@ -1037,7 +1051,35 @@ fn expanded(bounds: Option<(Vec3, Vec3)>, margin: f64) -> (Vec3, Vec3) {
     (lo - m, hi + m)
 }
 
-fn boolean_tol(a: &Part, b: &Part, op: BoolOp, tol_factor: f64) -> Result<Part, BoolError> {
+/// The tags besides `known` whose triangles have only each other for neighbours.
+fn borderless(mesh: &nurbix_mesh::TriMesh, tags: &[u32], known: &[u32]) -> Vec<u32> {
+    let known: HashSet<u32> = known.iter().copied().collect();
+    if tags.iter().all(|t| known.contains(t)) {
+        return Vec::new();
+    }
+    let along = Along::new(mesh.vertices.len(), &mesh.triangles);
+    let mut whole: BTreeMap<u32, bool> = BTreeMap::new();
+    for (t, tag) in mesh.triangles.iter().zip(tags) {
+        if known.contains(tag) {
+            continue;
+        }
+        let within = (0..3).all(|k| {
+            let mut others = along.from(t[(k + 1) % 3], t[k]);
+            others.any(|o| tags[o as usize] == *tag)
+        });
+        *whole.entry(*tag).or_insert(true) &= within;
+    }
+    whole.into_iter().filter(|w| w.1).map(|w| w.0).collect()
+}
+
+/// The boolean through triangles, and the face of `a` (or, counted on, of `b`) each face of the
+/// result lies on.
+fn boolean_tol(
+    a: &Part,
+    b: &Part,
+    op: BoolOp,
+    tol_factor: f64,
+) -> Result<(Part, Vec<u32>), BoolError> {
     // ---- tessellate both operands with identical settings ----
     let bounds = union_bounds(a.bounds(), b.bounds());
     let diag = bounds.map_or(1.0, |(lo, hi)| (hi - lo).length()).max(1e-6);
@@ -1153,7 +1195,7 @@ fn boolean_tol(a: &Part, b: &Part, op: BoolOp, tol_factor: f64) -> Result<Part, 
                 .map(|f| f.same_sense != matches!(op, BoolOp::Subtract)),
         )
         .collect();
-    let (faces, _) = rebuild_tagged(
+    let rebuilt = rebuild_tagged(
         &mesh,
         &tags,
         &surfaces,
@@ -1162,13 +1204,38 @@ fn boolean_tol(a: &Part, b: &Part, op: BoolOp, tol_factor: f64) -> Result<Part, 
         Refine::Surfaces,
         0.0,
         Some(&senses),
-    )?;
-    Ok(Part {
+    );
+    let (mut faces, mut from) = match rebuilt {
+        Err(BoolError::EmptyResult) => (Vec::new(), Vec::new()),
+        done => done?,
+    };
+    // a ball or a ring the other solid did not touch has no border, and is not among them
+    for tag in borderless(&mesh, &tags, &from) {
+        let source = a.faces.iter().chain(&b.faces).nth(tag as usize);
+        let source = source.expect("a face's tag");
+        let turned = senses[tag as usize] != source.same_sense;
+        from.push(tag);
+        faces.push(Face {
+            surface: source.surface.clone(),
+            same_sense: senses[tag as usize],
+            loops: (source.loops.iter())
+                .map(|l| match turned {
+                    true => l.reversed(),
+                    false => l.clone(),
+                })
+                .collect(),
+        });
+    }
+    if faces.is_empty() {
+        return Err(BoolError::EmptyResult);
+    }
+    let part = Part {
         name: a.name.clone(),
         faces,
         color: a.color,
         ..Default::default()
-    })
+    };
+    Ok((part, from))
 }
 
 /// A caller's placement of a chain of border vertices between two tags.
@@ -1465,7 +1532,9 @@ pub(crate) fn rebuild_tagged(
             });
         let surface_of = |g: u32| &surfaces[group_tag[&g].1 as usize];
         let exact = match (straight, owners) {
-            (false, (Some(g1), Some(g2))) => analytic_conic(&pts, surface_of(g1), surface_of(g2)),
+            (false, (Some(g1), Some(g2))) => {
+                analytic_conic(&pts, surface_of(g1), surface_of(g2), false)
+            }
             _ => None,
         };
         let curve = if straight {

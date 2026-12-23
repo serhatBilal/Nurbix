@@ -41,6 +41,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   or so, take rounds and chamfers: of the edges of a fan housing 118 of 144 tries succeed instead
   of 82, and all 200 on the NIST test part CTC-01 instead of 180.
 - What cannot be rounded is told sooner in most cases.
+- Unions, cuts and intersections that have to go through triangles come out nearly as true as the
+  others: corners are put where their faces cross, edges the cut did not come near are kept as
+  they were, and the rest follow their two faces to about a millionth of the solid's size. Before,
+  they followed the triangles' chords, a tenth of a millimetre off in a part half a metre long.
 
 ### Fixed
 - Rounds and chamfers that came out closed but wrong: a fill hanging over a hole or a pocket
@@ -51,6 +55,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   round, and asks at 1,500 places by each edge whether a ball of that radius would have changed
   them (for chamfers, whether their section would). 18 of 1,800 rounds did not pass before; now two do not, each at a single place, where the
   round is cut off at the edge's end.
+- Unions and cuts through triangles lost a whole ball or ring that the other solid did not touch:
+  a solid apart from the other, or a round hollow inside one.
+- A chamfer along a chain of edges that left a thin flap at the joint of two of its cuts (NIST test
+  parts FTC-06 and STC-06).
 - A cut along a chain of edges that was left out for most of the way, in a solid that closed all
   the same (found on the NIST test part STC-06). Every such cut is now checked along the edge.
 - Shells of some solids, most of them with a ball cut out of them, whose inner walls ran through

@@ -1487,7 +1487,9 @@ fn fillet_chain_at(
             Err(e) => return Err(last.unwrap_or(e)),
         }
     }
-    if rim_result_is_sound(&cur) {
+    let own: Vec<Arc<Edge>> = chain.iter().map(|&i| edges[i].clone()).collect();
+    if rim_result_is_sound(&cur) && (own.len() < 2 || super::free::one_way(part, &cur, &own, size))
+    {
         Ok(cur)
     } else {
         Err(last.unwrap_or(FilletError::Degenerate))
@@ -1555,6 +1557,23 @@ mod tests {
                 .transformed(&Xform::translation(Vec3::new(12.0, 0.0, 0.0)));
             let half = boolean(&whole, &rest, BoolOp::Union).unwrap();
             assert!(!served(&half, 1.0, chamfer));
+        }
+    }
+
+    /// A cut that also leaves material where there was none is told from one that does not.
+    #[test]
+    fn a_flap_beside_a_cut_is_noticed() {
+        let block = box_part(20.0, 10.0, 6.0);
+        let top = edge_where(&block, |p| p.y < 1e-9 && p.z > 5.9);
+        let edge = [block.edges()[top].clone()];
+        let one_way = |p: &Part| super::super::free::one_way(&block, p, &edge, 1.0);
+        for chamfer in [false, true] {
+            let cut = fillet_edge(&block, top, 1.0, chamfer).unwrap();
+            assert!(one_way(&cut));
+            let flap = box_part(1.0, 0.2, 1.0)
+                .transformed(&Xform::translation(Vec3::new(15.0, -0.15, 3.9)));
+            let wrong = boolean(&cut, &flap, BoolOp::Union).unwrap();
+            assert!(!one_way(&wrong));
         }
     }
 

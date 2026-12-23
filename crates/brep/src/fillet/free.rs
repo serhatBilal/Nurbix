@@ -11,6 +11,7 @@ use crate::geom::{Curve, Frame, Surface};
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_nurbs::fit::{interpolate_curve, interpolate_surface};
 use nurbix_nurbs::Vec3;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -975,6 +976,85 @@ pub(super) fn cutter_served(
         }
     }
     true
+}
+
+/// Whether `done` is `part` with material only taken off, or only filled in, next to `edges`:
+/// the round (or chamfer) of a chain does one of them. Where one cutter after the other goes
+/// through triangles, the second can stumble over the slivers the first has left at their
+/// joint and leave a flap in the open (found on the NIST test parts FTC-06 and STC-06).
+pub(super) fn one_way(part: &Part, done: &Part, edges: &[Arc<Edge>], size: f64) -> bool {
+    let diag = diag_of(part);
+    let fine = (0.005 * size).max(1e-5 * diag);
+    let mesh = |p: &Part| {
+        let t = crate::tess::TessParams::for_part(p);
+        let t = crate::tess::TessParams {
+            deflection: t.deflection.min(fine),
+            ..t
+        };
+        crate::tess::tessellate_part(p, &t).0
+    };
+    let (old, new) = rayon::join(|| mesh(part), || mesh(done));
+    let tree = nurbix_mesh::tree::Tree::new;
+    let (before, after) = rayon::join(|| tree(&old), || tree(&new));
+    let clear = (0.02 * size).max(4.0 * fine);
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    };
+    let mut places = Vec::new();
+    for edge in edges {
+        let path = Path::new(edge.polyline(5e-4 * diag), false);
+        let n = ((path.total() / size).ceil() as usize).clamp(2, 24);
+        for (k, (e, _)) in stations(edge, n + 1, diag).into_iter().enumerate() {
+            // (the joints and the ends are where it goes wrong)
+            let many = if k == 0 || k == n { 160 } else { 24 };
+            for _ in 0..many {
+                let d = Vec3::new(random(), random(), random());
+                places.push(e + d * (1.1 * size));
+            }
+        }
+    }
+    let far = |t: &nurbix_mesh::tree::Tree, q: Vec3| t.near(q, 0.0, clear).is_empty();
+    let changed = |added: bool| {
+        places.par_iter().any(|&q| {
+            let (was, is) = (before.inside(q), after.inside(q));
+            was != is && is == added && far(&before, q) && far(&after, q)
+        })
+    };
+    // and the new solid's own surface next to the edges: in the old one where material went,
+    // out of it where some came
+    let boxes: Vec<(Vec3, Vec3)> = (edges.iter())
+        .map(|e| {
+            let m = Vec3::new(1.0, 1.0, 1.0) * (1.5 * size);
+            let (lo, hi) = e.extent();
+            (lo - m, hi + m)
+        })
+        .collect();
+    let beside = |q: Vec3| {
+        let within = |(lo, hi): &(Vec3, Vec3)| {
+            (lo.x..hi.x).contains(&q.x)
+                && (lo.y..hi.y).contains(&q.y)
+                && (lo.z..hi.z).contains(&q.z)
+        };
+        boxes.iter().any(within)
+    };
+    let surface = |added: bool| {
+        new.triangles.par_iter().any(|t| {
+            let [a, b, c] = t.map(|i| new.vertices[i as usize]);
+            let near = |q: &Vec3| beside(*q) && far(&before, *q) && before.inside(*q) != added;
+            let middles = [(a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5];
+            let third = (a + b + c) * (1.0 / 3.0);
+            [a, b, c, third].iter().chain(&middles).any(near)
+        })
+    };
+    let (added, taken) = (
+        surface(true) || changed(true),
+        surface(false) || changed(false),
+    );
+    !(added && taken)
 }
 
 /// Whether a cutter made for the chain of `edges` would change what it must not: somewhere

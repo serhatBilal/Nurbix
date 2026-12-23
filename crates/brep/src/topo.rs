@@ -290,6 +290,17 @@ pub struct Loop {
 }
 
 impl Loop {
+    /// The loop walked the other way round.
+    pub(crate) fn reversed(&self) -> Loop {
+        let back = self.coedges.iter().rev().map(|c| CoEdge {
+            edge: c.edge.clone(),
+            forward: !c.forward,
+        });
+        Loop {
+            coedges: back.collect(),
+        }
+    }
+
     /// Closed polyline (first point not repeated) with consecutive duplicates removed.
     pub fn polyline(&self, defl: f64) -> Vec<Vec3> {
         let mut out: Vec<Vec3> = Vec::new();
