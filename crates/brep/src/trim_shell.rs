@@ -126,6 +126,23 @@ impl Own {
         }
     }
 
+    /// How far `p` lies into the (flat) face from a border of it, taken on past its ends: along
+    /// its line, or round its circle.
+    fn past(&self, b: &Border, p: Vec3) -> f64 {
+        match &b.edge.curve {
+            Curve::Circle { frame, radius } => {
+                let (_, q, into) = self.nearest(b, b.edge.start);
+                let off = p - frame.o;
+                let off = off - frame.z * off.dot(frame.z);
+                (off.length() - radius) * into.dot(q - frame.o).signum()
+            }
+            _ => {
+                let (_, q, into) = self.nearest(b, p);
+                (p - q).dot(into)
+            }
+        }
+    }
+
     /// How far `p` is from a border of the face, the nearest point of it, and the way into the
     /// face there.
     fn nearest(&self, b: &Border, p: Vec3) -> (f64, Vec3, Vec3) {
@@ -931,6 +948,17 @@ impl<'a> Trim<'a> {
             {
                 return false;
             }
+            // (beside a round the opening goes on smoothly in, the corner of the two is filled out)
+            if plane.level {
+                let corner = |j: usize| {
+                    let mut meets = self.own[k].borders.iter();
+                    meets.any(|b| b.across == j && b.bend == Bend::Hollow)
+                };
+                let close = |b: &Border| plane.nearest(b, s).0 < 2.0 * self.t;
+                if self.fenced(plane, s, |b| corner(b.across) && close(b)) {
+                    return false;
+                }
+            }
             let foot = self.own[k].nearest(b, s).1;
             let ends = [b.edge.start, b.edge.end];
             let whole = (ends[0] - ends[1]).length() < tiny;
@@ -955,10 +983,11 @@ impl<'a> Trim<'a> {
     fn under(&self, k: usize, s: Vec3) -> bool {
         self.own[k].borders.iter().any(|b| {
             let open = &self.own[b.across];
-            b.bend == Bend::Smooth && open.open && self.below(open, s) && {
-                let (_, q, into) = self.own[k].nearest(b, s);
-                (s - q).dot(into) < 0.0
-            }
+            let own = |o: &&Border| Arc::ptr_eq(&o.edge, &b.edge);
+            b.bend == Bend::Smooth
+                && open.open
+                && self.below(open, s)
+                && (open.borders.iter().find(own)).is_some_and(|b| open.past(b, s) > 0.0)
         })
     }
 
@@ -979,7 +1008,7 @@ impl<'a> Trim<'a> {
                 && side.is_none_or(|d| d <= 0.0)
                 && !self.opened(k, s, q)
                 && (!self.under(k, s) || self.straight_on(k, s, far))
-                && !(side.is_none() && self.ends_on(q, s, far))
+                && !(side.is_none() && (self.ends_on(k, q, s, far) || self.ends_beside(k, s, q)))
         })
     }
 
@@ -995,20 +1024,47 @@ impl<'a> Trim<'a> {
 
     /// Whether the wall behind a kept face ends short of `s`, whose nearest point of it is the
     /// corner `q`: where an open face goes on smoothly in a kept one up to that corner, and `s`
-    /// lies behind the open one, past the border of the two. The walls there end square.
-    fn ends_on(&self, q: Vec3, s: Vec3, far: f64) -> bool {
+    /// lies behind the open one, past the border of the two. The walls there end square. (`q` may
+    /// lie a little before the corner, on the hollow edge the kept one, or `k`, has there.)
+    fn ends_on(&self, k: usize, q: Vec3, s: Vec3, far: f64) -> bool {
         self.own.iter().any(|open| {
             open.level && open.dist.eval(s).0 < 0.0 && {
                 let near = |v: Vec3| (v - q).length() < 2e-3 * self.t;
+                let before = |b: &Border| {
+                    let round = &self.own[b.across];
+                    let close = |v: Vec3| (v - q).length() < self.t;
+                    (close(b.edge.start) || close(b.edge.end))
+                        && round.borders.iter().any(|c| {
+                            c.bend == Bend::Hollow
+                                && (k == b.across || k == c.across)
+                                && near(round.nearest(c, s).1)
+                        })
+                };
                 open.borders.iter().any(|b| {
-                    let (_, q, into) = open.nearest(b, s);
                     b.bend == Bend::Smooth
                         && !self.own[b.across].open
-                        && (near(b.edge.start) || near(b.edge.end))
-                        && (s - q).dot(into) > 0.0
+                        && (near(b.edge.start) || near(b.edge.end) || before(b))
+                        && open.past(b, s) > 0.0
                         && !self.straight_on(b.across, s, far)
                 })
             }
+        })
+    }
+
+    /// Whether the wall of the face `k` ends short of `s`, whose nearest point of it is `q`: at
+    /// its edge with a face that rises from an open one, where `s` lies right below that
+    /// one, before the face.
+    fn ends_beside(&self, k: usize, s: Vec3, q: Vec3) -> bool {
+        self.own[k].borders.iter().any(|b| {
+            let step = &self.own[b.across];
+            b.bend != Bend::Smooth
+                && !step.open
+                && step.dist.eval(s).0 > 0.0
+                && (self.own[k].nearest(b, s).1 - q).length() < 2e-3 * self.t
+                && step.borders.iter().any(|b| {
+                    let open = &self.own[b.across];
+                    b.bend == Bend::Hollow && open.open && self.below(open, s)
+                })
         })
     }
 
@@ -1091,7 +1147,7 @@ impl<'a> Trim<'a> {
                 continue;
             }
             let under = on.iter().any(|f| self.under(*f, s));
-            let ended = self.ends_before(k, s, q);
+            let ended = self.ends_before(k, s, q) || self.fenced_off(k, s, q);
             if under || ended || self.shut_off(s, q, on) || !self.joined(k, s, q) {
                 continue;
             }
@@ -1118,7 +1174,8 @@ impl<'a> Trim<'a> {
     /// Whether the hollow edge `k` goes on in another, at its end `q`, where one of its faces
     /// goes on smoothly in the next one, and `s` lies past that end: the other one tells then.
     fn goes_round(&self, k: usize, s: Vec3, q: Vec3) -> bool {
-        let tiny = 1e-7 * self.size;
+        // (an edge between curved faces can end that far off its corner)
+        let tiny = 1e-6 * self.size;
         let e = &self.hollows[k];
         let at_end = |e: &Edge| (e.start - q).length() < tiny || (e.end - q).length() < tiny;
         let whole = (e.edge.start - e.edge.end).length() < tiny;
@@ -1134,7 +1191,9 @@ impl<'a> Trim<'a> {
         };
         self.hollows.iter().enumerate().any(|(h, o)| {
             let ([a, b], [c, d]) = (e.on, o.on);
-            h != k && at_end(&o.edge) && {
+            // (the open face's edge tells nothing of the wall beside the fence)
+            let level = o.on.iter().any(|f| self.level_with(&self.own[*f], k, s));
+            h != k && at_end(&o.edge) && !level && {
                 (smooth(a, c) && smooth(b, d)) || (smooth(a, d) && smooth(b, c))
             }
         })
@@ -1227,10 +1286,47 @@ impl<'a> Trim<'a> {
             let mut open = c.1.iter().map(|f| &self.own[*f]).filter(|f| f.open);
             open.any(|f| match f.dist.eval(middle).0 {
                 d if d < -tiny => f.dist.eval(s).0 > tiny,
-                d if d > tiny => f.dist.eval(on).0 < -tiny,
+                d if d > tiny => f.dist.eval(on).0 < -tiny && !self.level_with(f, k, s),
                 _ => false,
             })
         })
+    }
+
+    /// Whether the open face goes on smoothly in a face of the hollow edge `k`, and `s` lies on
+    /// that one's side of the fence between the two: its wall, and what fills it out, goes on
+    /// down there.
+    fn level_with(&self, open: &Own, k: usize, s: Vec3) -> bool {
+        let on = self.hollows[k].on;
+        self.fenced(open, s, |b| on.contains(&b.across))
+    }
+
+    /// Whether what fills out the hollow edge `k` ends short of `s`, at the fence between an open
+    /// face and one of the edge's that goes on smoothly in it, near the corner `q` lies at.
+    fn fenced_off(&self, k: usize, s: Vec3, q: Vec3) -> bool {
+        self.hollows[k].on.iter().any(|f| {
+            self.own[*f].borders.iter().any(|b| {
+                let open = &self.own[b.across];
+                let own = |o: &&Border| Arc::ptr_eq(&o.edge, &b.edge);
+                let close = |v: Vec3| (v - q).length() < self.t;
+                b.bend == Bend::Smooth
+                    && open.level
+                    && (close(b.edge.start) || close(b.edge.end))
+                    && open.dist.eval(s).0 < 0.0
+                    && (open.borders.iter().find(own)).is_some_and(|b| open.past(b, s) > 0.0)
+            })
+        })
+    }
+
+    /// Whether `s` lies on the kept side of a border of the open face, one of `those`, across
+    /// which that goes on smoothly.
+    fn fenced(&self, open: &Own, s: Vec3, those: impl Fn(&Border) -> bool) -> bool {
+        open.level
+            && open.borders.iter().any(|b| {
+                b.bend == Bend::Smooth
+                    && !self.own[b.across].open
+                    && those(b)
+                    && open.past(b, s) < 0.0
+            })
     }
 
     /// Whether `s` lies in what fills out a hollow edge past that one's end at an open face, up

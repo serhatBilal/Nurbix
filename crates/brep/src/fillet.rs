@@ -987,7 +987,7 @@ fn circular_cutter(
             _ => {}
         }
     }
-    let (Some((_, pfr, pface)), Some((_, cface))) = (plane, cyl) else {
+    let (Some((pfi, pfr, pface)), Some((_, cface))) = (plane, cyl) else {
         return general_circular_cutter(part, edge, cf, radius, [*f1, *f2], size, chamfer);
     };
     // everything is expressed with y = outward plane normal, x = radial reference
@@ -1017,6 +1017,7 @@ fn circular_cutter(
     let to_rz = |rho: f64, z: f64| [radius + sign * rho, z];
     let mut segs: Vec<Seg2> = Vec::new();
     let min_r;
+    let mut above = None;
     if convex {
         // overhang into the air keeps the cutter off the original faces
         let m = 0.1 * size;
@@ -1057,10 +1058,20 @@ fn circular_cutter(
     } else {
         let pts = [to_rz(0.0, 0.0), to_rz(t, 0.0), to_rz(0.0, t)];
         min_r = pts.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
-        segs.push(Seg2::Line {
-            a: pts[0],
-            b: pts[1],
-        });
+        above = above_the_face(part, pfi, edge, &pf, [radius, sign * size]);
+        if above.is_some() {
+            // (sunk into both faces a little: it ends in walls there, in no tips)
+            let deep = 0.25 * size;
+            let ends = [to_rz(-deep, -deep), to_rz(t, -deep), pts[1]];
+            for w in ends.windows(2) {
+                segs.push(Seg2::Line { a: w[0], b: w[1] });
+            }
+        } else {
+            segs.push(Seg2::Line {
+                a: pts[0],
+                b: pts[1],
+            });
+        }
         if chamfer {
             segs.push(Seg2::Line {
                 a: pts[1],
@@ -1071,11 +1082,19 @@ fn circular_cutter(
             let ang = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
             segs.push(arc_between(c, t, ang(pts[1]), ang(pts[2])));
         }
-        segs.push(Seg2::Line {
-            a: pts[2],
-            b: pts[0],
-        });
+        let back = match segs[0] {
+            Seg2::Line { a, .. } if above.is_some() => vec![pts[2], [a[0], pts[2][1]], a],
+            _ => vec![pts[2], pts[0]],
+        };
+        for w in back.windows(2) {
+            segs.push(Seg2::Line { a: w[0], b: w[1] });
+        }
     }
+    let least = |s: &Seg2| match s {
+        Seg2::Line { a, b } => a[0].min(b[0]),
+        Seg2::Arc { .. } => f64::MAX,
+    };
+    let min_r = segs.iter().map(least).fold(min_r, f64::min);
     if min_r <= 1e-6 * radius {
         return Err(FilletError::BadSize);
     }
@@ -1083,12 +1102,75 @@ fn circular_cutter(
         outer: Loop2 { segs },
         holes: vec![],
     };
-    let cutter = revolve(&profile, &pf, ProfileAxis::Y, std::f64::consts::TAU)
+    let mut cutter = revolve(&profile, &pf, ProfileAxis::Y, std::f64::consts::TAU)
         .map_err(|_| FilletError::Degenerate)?;
+    if let Some(above) = above {
+        cutter = boolean(&cutter, &above, BoolOp::Intersect).map_err(FilletError::Boolean)?;
+    }
     Ok(Cutter {
         part: cutter,
         add: !convex,
     })
+}
+
+/// What lies right above the flat `face`, a little deeper too, when the ring filled in along
+/// its circular border `edge` (from the radius `r` on by `wide`, in the frame `at`: `y` up)
+/// would reach over another border of the face: over a pocket beside a boss, or past the
+/// plate's side. Such a ring ends there, level with the pocket's wall; hung over it, it would
+/// end in an edge of no thickness.
+fn above_the_face(
+    part: &Part,
+    face: usize,
+    edge: &Arc<Edge>,
+    at: &Frame,
+    [r, wide]: [f64; 2],
+) -> Option<Part> {
+    let (lo, hi) = (r.min(r + wide), r.max(r + wide));
+    let tiny = 1e-6 * hi;
+    let own = |l: &crate::topo::Loop| l.coedges.iter().any(|c| Arc::ptr_eq(&c.edge, edge));
+    let f = &part.faces[face];
+    let mine = f.loops.iter().position(own)?;
+    let mut over = false;
+    for (k, l) in f.loops.iter().enumerate() {
+        let line = l.polyline(1e-2 * hi);
+        let far = |p: Vec3| {
+            let d = p - at.o;
+            (d - at.y * d.dot(at.y)).length()
+        };
+        let reaches = line.windows(2).any(|w| {
+            let step = w[1] - w[0];
+            let x = (at.o - w[0]).dot(step) / step.dot(step).max(1e-300);
+            let near = far(w[0] + step * x.clamp(0.0, 1.0));
+            let most = far(w[0]).max(far(w[1]));
+            near < hi - tiny && most > lo + tiny
+        });
+        over |= k != mine && reaches;
+    }
+    if !over {
+        return None;
+    }
+    let (frame, mut loops) = crate::plastic::face_loops(part, face)?;
+    let c = frame.local(at.o);
+    if wide > 0.0 {
+        // (a boss: its own outline goes, the ring lies all round it)
+        loops.remove(mine);
+    } else {
+        loops[mine] = crate::profile::circle_loop([c.x, c.y], r + wide.abs(), true);
+    }
+    let most = |l: &Loop2| l.signed_area().abs();
+    let outer = (0..loops.len()).max_by(|a, b| most(&loops[*a]).total_cmp(&most(&loops[*b])))?;
+    let outer = loops.remove(outer);
+    let profile = Profile {
+        outer,
+        holes: loops,
+    };
+    let up = frame.z.dot(at.y).signum();
+    let deep = 0.5 * wide.abs();
+    let from = Frame {
+        o: frame.o - at.y * deep,
+        ..frame
+    };
+    extrude(&profile, &from, up * (deep + 1.5 * wide.abs())).ok()
 }
 
 /// Shorter arc around `c` from angle `a0` to angle `a1`.

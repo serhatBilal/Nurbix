@@ -1633,10 +1633,14 @@ fn shells_of_hard_solids_are_exact() {
 }
 
 /// Two edges of each rounded, then hollowed, closed and with a face open: pockets, cones and
-/// balls beside the rounds, rounds beside the opening, rounds smaller than the wall.
+/// balls beside the rounds, rounds beside the opening, rounds smaller than the wall, openings
+/// that go on smoothly in a round and end at a corner of it with another wall or a step.
 #[test]
 fn shells_of_rounded_solids_are_exact() {
-    let seeds = [2, 7, 37, 48, 50, 61, 68, 76, 85, 90, 93, 101, 117, 120, 149];
+    let seeds = [
+        2, 7, 11, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111, 112, 117,
+        118, 120, 149,
+    ];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
         assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
@@ -2032,4 +2036,50 @@ fn a_rim_over_a_cut_in_its_wall_is_not_rounded_across_it() {
             assert!(measure(&out).is_ok() && off.is_empty(), "{r}: {off:?}");
         }
     }
+}
+
+/// The round at the foot of a boss that stands beside a pocket ends at the pocket's walls: it
+/// neither hangs over it nor stops short, all round.
+#[test]
+fn a_boss_foot_is_rounded_as_far_as_the_pocket_beside_it() {
+    let at =
+        |p: Part, x: f64, y: f64, z: f64| p.transformed(&Xform::translation(Vec3::new(x, y, z)));
+    let plate = at(box_part(40.0, 40.0, 10.0), -20.0, -20.0, 0.0);
+    let boss = at(cylinder_part(7.0, 9.0), 0.0, 0.0, 9.0);
+    // (its corner 9.82 from the boss's axis, the round's rim 10)
+    let pocket = at(box_part(8.0, 10.0, 8.0), 9.5, -12.5, 6.0);
+    let part = boolean(&plate, &boss, BoolOp::Union).unwrap();
+    let part = boolean(&part, &pocket, BoolOp::Subtract).unwrap();
+    let foot = |e: &Arc<Edge>| {
+        let (a, b) = e.range();
+        let m = e.curve.point(0.5 * (a + b));
+        (m.z - 10.0).abs() < 1e-9 && (m.x.hypot(m.y) - 7.0).abs() < 1e-9
+    };
+    let edge = part.edges().iter().position(foot).unwrap();
+    let out = fillet_edge(&part, edge, 3.0, false).unwrap();
+    let mesh = |f: &Face| matches!(f.surface, Surface::Mesh(_));
+    assert!(!out.faces.iter().any(mesh));
+    for e in out.edges() {
+        let over = |p: &Vec3| {
+            p.x > 9.5 + 1e-6 && p.x < 17.5 - 1e-6 && p.y < -2.5 - 1e-6 && p.y > -12.5 + 1e-6
+        };
+        let hangs = |p: &Vec3| p.z > 9.9 && over(p);
+        assert!(!e.polyline(1e-3).iter().any(hangs), "hangs over the pocket");
+    }
+    let got = measure(&out).unwrap().0 - measure(&part).unwrap().0;
+    // the round's height over the plate, summed where there is no pocket below
+    let (rings, turns) = (600, 1440);
+    let mut want = 0.0;
+    for i in 0..rings {
+        let r = 7.0 + 3.0 * (i as f64 + 0.5) / rings as f64;
+        let height = 3.0 - (9.0 - (10.0 - r).powi(2)).sqrt();
+        for k in 0..turns {
+            let a = 2.0 * PI * (k as f64 + 0.5) / turns as f64;
+            let (x, y) = (r * a.cos(), r * a.sin());
+            if !(x > 9.5 && y < -2.5) {
+                want += height * r * (3.0 / rings as f64) * (2.0 * PI / turns as f64);
+            }
+        }
+    }
+    assert!((got - want).abs() < 2e-3 * want, "{got} for {want}");
 }

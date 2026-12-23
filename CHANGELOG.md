@@ -14,6 +14,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ### Fixed
 - The end of a chamfer along an arc that runs into a slanted face lay up to a thousandth of a
   millimetre off.
+- Shells of rounded solids with an open face that goes on smoothly in a round: where the round ends
+  at another wall or at a step they were refused, left as triangles or, at times, wrong, after up to
+  a minute. Nearly all of them are exact now and take about a second.
+- The round at the foot of a boss beside a pocket ended in an edge of no thickness hanging over the
+  pocket. It ends at the pocket's walls.
 
 ## 0.1.0-beta.5 (2026-12-23)
 
