@@ -92,7 +92,7 @@ cargo run --release -p nurbix -- mcp                   # AI アシスタント�
 Windows・macOS・Linux 用のビルド済みパッケージは [Releases](https://github.com/serhatBilal/Nurbix/releases) ページにあります。
 
 ### Python
-`crates/py` で Python モジュール `nurbix` をビルドします：`cd crates/py && maturin develop --release`。
+0.1.0-beta.7 以降の各[リリース](https://github.com/serhatBilal/Nurbix/releases)には、Windows・macOS・Linux 用のビルド済みモジュール（Python 3.9+）が付属します。お使いのシステムの `.whl` ファイルをダウンロードして `pip install` してください。`crates/py` で Python モジュール `nurbix` をビルドします：`cd crates/py && maturin develop --release`。
 
 ```python
 import nurbix

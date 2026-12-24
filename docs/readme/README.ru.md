@@ -92,7 +92,7 @@ cargo run --release -p nurbix -- mcp                   # MCP-сервер для
 Готовые сборки для Windows, macOS и Linux — на странице [Releases](https://github.com/serhatBilal/Nurbix/releases).
 
 ### Python
-`crates/py` собирает модуль Python `nurbix`: `cd crates/py && maturin develop --release`.
+Начиная с 0.1.0-beta.7 к каждому [выпуску](https://github.com/serhatBilal/Nurbix/releases) прилагается готовый модуль для Windows, macOS и Linux (Python 3.9+): скачайте файл `.whl` для своей системы и установите его через `pip install`. `crates/py` собирает модуль Python `nurbix`: `cd crates/py && maturin develop --release`.
 
 ```python
 import nurbix

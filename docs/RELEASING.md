@@ -53,7 +53,7 @@ git push origin master v0.1.0-beta.1
 ```
 The tag starts `.github/workflows/release.yml`: it builds Linux (a binary on an Ubuntu 22.04
 baseline and an AppImage), Windows (a portable zip and an installer) and macOS (a universal
-`.app`), writes a `.sha256` digest of every file and publishes the release with its text from
+`.app`) and the Python module's wheels for the three systems, writes a `.sha256` digest of every file and publishes the release with its text from
 the changelog.
 
 ## 5. Before announcing

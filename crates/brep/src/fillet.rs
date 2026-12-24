@@ -2452,6 +2452,43 @@ fn convex_corner_wedge(
     Ok((c, wedge))
 }
 
+/// Whether the two faces of `edge` run on smoothly into each other at its middle.
+fn lies_smooth(part: &Part, edge: &Arc<Edge>) -> bool {
+    let faces = faces_of(part, edge);
+    let [(f1, _), (f2, _)] = faces.as_slice() else {
+        return false;
+    };
+    let (ta, tb) = edge.range();
+    let m = edge.curve.point(0.5 * (ta + tb));
+    let normal = |f: usize| {
+        let face = &part.faces[f];
+        let (u, v) = face.surface.inverse(m, None);
+        face.surface.normal(u, v) * if face.same_sense { 1.0 } else { -1.0 }
+    };
+    normal(*f1).dot(normal(*f2)) > 1.0 - 1e-6
+}
+
+/// The edges (indices into [`Part::edges`]) of face `face` at which it meets another face at an
+/// angle: those that can be rounded.
+pub fn sharp_edges_of(part: &Part, face: usize) -> Vec<usize> {
+    let Some(f) = part.faces.get(face) else {
+        return Vec::new();
+    };
+    let all = part.edges();
+    let own = f.loops.iter().flat_map(|l| &l.coedges);
+    let mut out: Vec<usize> = own
+        .filter_map(|c| all.iter().position(|e| Arc::ptr_eq(e, &c.edge)))
+        .filter(|&i| {
+            // (not a seam, whose two sides are this one face)
+            let faces = faces_of(part, &all[i]);
+            faces.len() == 2 && faces[0].0 != faces[1].0 && !lies_smooth(part, &all[i])
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Round the edges `edges` of `part` (indices into [`Part::edges`]) with radius `size` as one
 /// feature. Where three of them meet at a corner of three planes, all convex, the corner is the
 /// rolling ball's sphere (as [`fillet_corner`] makes it), not rounds crossing each other: the
@@ -2476,22 +2513,7 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
     }
     // edges along which the faces run on smoothly (a slot's sides into its round ends, a
     // round's own borders) have nothing to round: left out, so that picking every edge works
-    let smooth = |i: usize| {
-        let e = &all[i];
-        let faces = faces_of(part, e);
-        let [(f1, _), (f2, _)] = faces.as_slice() else {
-            return false;
-        };
-        let (ta, tb) = e.range();
-        let m = e.curve.point(0.5 * (ta + tb));
-        let normal = |f: usize| {
-            let face = &part.faces[f];
-            let (u, v) = face.surface.inverse(m, None);
-            face.surface.normal(u, v) * if face.same_sense { 1.0 } else { -1.0 }
-        };
-        normal(*f1).dot(normal(*f2)) > 1.0 - 1e-6
-    };
-    picked.retain(|&i| !smooth(i));
+    picked.retain(|&i| !lies_smooth(part, &all[i]));
     if picked.is_empty() {
         return Ok(part.clone());
     }
@@ -2553,20 +2575,13 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
             _ => continue,
         }
     }
-    // (each with whether it runs on smoothly into other edges in the part as given: rounds
-    // made before it leave arcs tangent to its ends, which are no chain of its own - two
-    // rounds of a face's edges meet at a corner in a mitre)
-    // (each with its tangent chain in the part as given: a chain is rounded whole once)
-    let rest: Vec<(EdgeRef, Vec<usize>, usize)> = picked
-        .iter()
+    let rest: Vec<usize> = (picked.iter().copied())
         .filter(|i| !at_corners.contains(i))
-        .map(|&i| (EdgeRef::of(part, i), chain::tangent_chain(part, i), i))
         .collect();
-    // Edges that are no chains are cut with cutters made on the part as given, so that each
-    // reaches its edge's full length: two rounds meeting at a corner (its third edge left
-    // sharp) then meet in a mitre, the union of what each takes. Made one after another, the
-    // second edge would stop where the first round begins and leave a lip over it. Convex
-    // edges first, then concave ones; the one after another way below where this fails.
+    // The edges are rounded one after another, which meets as if in any order: what one has cut
+    // another short by, that goes on through. Where that fails, or leaves faces of triangles,
+    // those that are no chains are cut with cutters made on the part as given, all reaching
+    // their edge's full length, convex edges first, then concave ones.
     let lone: Vec<usize> = picked
         .iter()
         .copied()
@@ -2590,7 +2605,9 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         // (closed as the program draws it: where two rounds meet at a corner whose third edge
         // stays sharp, their mitre ends in a point at the corner, which the coarse triangles
         // of a boolean's operand fold over; the exact boolean takes the part as drawn)
-        rim_result_is_sound(&cur).then_some(cur)
+        let edges: Vec<Arc<Edge>> = lone.iter().map(|&i| all[i].clone()).collect();
+        (rim_result_is_sound(&cur) && free::cutter_served(part, &cur, &edges, size, false))
+            .then_some(cur)
     };
     let mut out = part.clone();
     if !wedges.is_empty() {
@@ -2632,39 +2649,236 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         out.name = part.name.clone();
         out.color = part.color;
     }
-    let rest: Vec<(EdgeRef, Vec<usize>, usize)> = match together(&out) {
-        Some(p) => {
-            out = p;
-            out.name = part.name.clone();
-            out.color = part.color;
-            rest.into_iter()
-                .filter(|(_, chain, _)| chain.len() > 1)
-                .collect()
-        }
-        None => rest,
+    let in_turn = one_by_one(part, out.clone(), &rest, size, false);
+    let meshed = |p: &Part| {
+        let of = p.faces.iter();
+        of.filter(|f| matches!(f.surface, Surface::Mesh(_))).count()
     };
-    let mut rounded: Vec<usize> = Vec::new();
-    for (k, (r, chain, orig)) in rest.iter().enumerate() {
-        // an edge of a chain rounded already
-        if rounded.contains(orig) {
+    if (in_turn.as_ref()).is_ok_and(|p| meshed(p) <= meshed(part)) {
+        return in_turn;
+    }
+    if let Some(mut p) = together(&out) {
+        p.name = part.name.clone();
+        p.color = part.color;
+        let rest: Vec<usize> = (rest.into_iter()).filter(|i| !lone.contains(i)).collect();
+        let made = one_by_one(part, p, &rest, size, false);
+        if in_turn.is_err() || (made.as_ref()).is_ok_and(|p| meshed(p) <= meshed(part)) {
+            return made;
+        }
+    }
+    in_turn
+}
+
+/// Bevel the edges `edges` of `part` (indices into [`Part::edges`]) by `size` as one feature, each
+/// with the edges running on smoothly from it. What one of them cuts another short by, the other
+/// goes on through, so that the order does not matter.
+pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    if size <= 0.0 || !size.is_finite() {
+        return Err(FilletError::BadSize);
+    }
+    let all = part.edges();
+    let mut picked: Vec<usize> = edges.to_vec();
+    picked.sort_unstable();
+    picked.dedup();
+    if picked.iter().any(|&i| i >= all.len()) {
+        return Err(FilletError::NoSuchEdge);
+    }
+    picked.retain(|&i| !lies_smooth(part, &all[i]));
+    one_by_one(part, part.clone(), &picked, size, true)
+}
+
+/// Of the edges `picked` of `part` those to be rounded before the others: at every corner where
+/// three of them (and nothing else) meet, one. Its round lets the other two run on smoothly into
+/// each other round the corner. It is the one that turns the other way than those two (the
+/// upright edge in a pocket's corner); where all three turn alike, any one.
+fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
+    let all = part.edges();
+    let tol = 1e-7 * diag_of(part);
+    let mut corners: Vec<(Vec3, Vec<usize>)> = Vec::new();
+    for v in picked.iter().flat_map(|&i| [all[i].start, all[i].end]) {
+        if corners.iter().any(|(w, _)| (*w - v).length() < tol) {
             continue;
         }
-        let chained = chain.len() > 1;
-        rounded.extend(chain.iter().copied());
-        // an edge a chain took with it is gone: nothing left to do for it
-        let Some(i) = r.resolve(&out) else {
-            if k > 0 && r.sig.is_some() {
-                continue;
-            }
-            return Err(FilletError::NoSuchEdge);
-        };
-        out = if chained {
-            crate::fillet::chain::fillet_chain(&out, i, size, false)?
-        } else {
-            fillet_edge(&out, i, size, false)?
-        };
+        let at = |p: Vec3| (p - v).length() < tol;
+        let here: Vec<usize> = (0..all.len())
+            .filter(|&i| at(all[i].start) || at(all[i].end))
+            .collect();
+        let open = here.iter().all(|&i| !(at(all[i].start) && at(all[i].end)));
+        if here.len() == 3 && open && here.iter().all(|i| picked.contains(i)) {
+            corners.push((v, here));
+        }
     }
-    Ok(out)
+    let mut first: Vec<usize> = Vec::new();
+    let mut alike = Vec::new();
+    for (_, here) in &corners {
+        let out: Vec<usize> = (here.iter().copied())
+            .filter(|&i| sticks_out(part, &all[i]))
+            .collect();
+        let odd = match out[..] {
+            [one] => Some(one),
+            [_, _] => here.iter().copied().find(|i| !out.contains(i)),
+            _ => None,
+        };
+        match odd {
+            Some(i) => first.push(i),
+            None => alike.push(here),
+        }
+    }
+    // (one that leads to a corner that has none yet either serves both; one that leads to a
+    // corner that has would give that corner two)
+    for here in &alike {
+        if here.iter().any(|i| first.contains(i)) {
+            continue;
+        }
+        let rank = |i: usize| {
+            let other = corners.iter().map(|c| &c.1).filter(|c| c != here);
+            let mut other = other.filter(|c| c.contains(&i));
+            match other.next() {
+                Some(c) if c.iter().any(|i| first.contains(i)) => 2,
+                Some(c) if alike.contains(&c) => 0,
+                _ => 1,
+            }
+        };
+        first.extend(here.iter().copied().min_by_key(|&i| rank(i)));
+    }
+    first.sort_unstable();
+    first.dedup();
+    first
+}
+
+/// Whether the solid stands out in the edge (and is not hollow there).
+fn sticks_out(part: &Part, edge: &Arc<Edge>) -> bool {
+    let [(f, along), (g, _)] = faces_of(part, edge)[..] else {
+        return true;
+    };
+    let (a, b) = edge.range();
+    let t = 0.5 * (a + b);
+    let p = edge.curve.point(t);
+    let step = 1e-4 * (b - a);
+    let d = (edge.curve.point(t + step) - edge.curve.point(t - step)) * step.signum();
+    let d = if (b > a) == along { d } else { d * -1.0 };
+    let normal = |f: usize| {
+        let face = &part.faces[f];
+        let (u, v) = face.surface.inverse(p, None);
+        face.surface.normal(u, v) * if face.same_sense { 1.0 } else { -1.0 }
+    };
+    normal(f).cross(normal(g)).dot(d) > 0.0
+}
+
+/// The edges `picked` of `part` rounded or bevelled one after another in `out`, which is `part`
+/// with others done already: one at each corner of three ([`firsts`]), then the tangent chains
+/// whole, while they are as they were (what an earlier round leaves can run on smoothly from an
+/// edge, and is none of its chain), then the edges that are alone.
+fn one_by_one(
+    part: &Part,
+    out: Part,
+    picked: &[usize],
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    let all = part.edges();
+    let first = match chamfer {
+        true => Vec::new(),
+        false => firsts(part, picked),
+    };
+    // (the other edges of those corners run on round them then)
+    let round_a_corner = |i: usize| {
+        let ends = |i: usize| [all[i].start, all[i].end];
+        let tol = 1e-7 * diag_of(part);
+        let at = first.iter().flat_map(|&f| ends(f));
+        let mut at = at.filter(|v| ends(i).iter().any(|w| (*w - *v).length() < tol));
+        at.any(|v| {
+            let here = (0..all.len()).filter(|&k| ends(k).iter().any(|w| (*w - v).length() < tol));
+            here.clone().count() == 3 && here.clone().all(|k| picked.contains(&k))
+        })
+    };
+    let rest = picked.iter().copied().filter(|i| !first.contains(i));
+    let (chained, lone): (Vec<usize>, Vec<usize>) =
+        rest.partition(|&i| chain::tangent_chain(part, i).len() > 1 || round_a_corner(i));
+    let (links, first): (Vec<usize>, Vec<usize>) =
+        (first.iter()).partition(|&&i| chain::tangent_chain(part, i).len() > 1);
+    // (of a chain any edge stands for it all: another may be gone with a neighbour's round)
+    let [links, chained] = [links, chained].map(|edges| {
+        let mut every: Vec<usize> = Vec::new();
+        for i in edges {
+            let mut of = chain::tangent_chain(part, i);
+            let at = of.iter().position(|&k| k == i).unwrap_or(0);
+            of.rotate_left(at);
+            of.retain(|k| !every.contains(k));
+            every.extend(of);
+        }
+        (every, true)
+    });
+    let [first, lone] = [first, lone].map(|edges| (edges, false));
+    // (a round that must follow a curved face at one end cannot meet others in mitres at the
+    // other: it goes first, and they meet it)
+    let (mut curved, flat): (Vec<usize>, Vec<usize>) =
+        (lone.0.iter()).partition(|&&i| ends_on_a_curved_face(part, &all[i]));
+    curved.extend(flat);
+    let curved = (curved, false);
+    let in_order = |steps: &[(usize, bool)]| {
+        let mut out = out.clone();
+        for &(i, whole) in steps {
+            // (cut in two by a round across it, it is there twice; cut to nothing, or taken
+            // with its chain, not at all)
+            for _ in 0..4 {
+                let Some(i) = remains(&out, &all[i]) else {
+                    break;
+                };
+                out = match (whole, chain::whole_stretch(&out, i)) {
+                    (true, _) => chain::fillet_chain(&out, i, size, chamfer)?,
+                    (_, Some((out, i))) => fillet_edge(&out, i, size, chamfer)?,
+                    (_, None) => fillet_edge(&out, i, size, chamfer)?,
+                };
+            }
+        }
+        Ok(out)
+    };
+    // (in any order they meet alike, but not in every one can each be made)
+    let mut orders: Vec<Vec<(usize, bool)>> = Vec::new();
+    for then in [[&chained, &curved], [&chained, &lone], [&curved, &chained]] {
+        let steps = [&links, &first].into_iter().chain(then);
+        let steps = steps.flat_map(|(edges, whole)| edges.iter().map(|&i| (i, *whole)));
+        let steps: Vec<(usize, bool)> = steps.collect();
+        if !orders.contains(&steps) {
+            orders.push(steps);
+        }
+    }
+    let started = std::time::Instant::now();
+    let mut last = None;
+    for steps in &orders {
+        match in_order(steps) {
+            Ok(out) => return Ok(out),
+            Err(e) => last = last.or(Some(e)),
+        }
+        if started.elapsed().as_secs_f64() > 5.0 {
+            break;
+        }
+    }
+    Err(last.unwrap_or(FilletError::Degenerate))
+}
+
+/// The edge of `part` that is still where `edge` was, wholly or a piece of it, and still sharp.
+fn remains(part: &Part, edge: &Edge) -> Option<usize> {
+    let tol = 1e-6 * diag_of(part);
+    let (a, b) = edge.range();
+    let all = part.edges();
+    [0.5, 0.3, 0.7, 0.1, 0.9].iter().find_map(|k| {
+        let p = edge.curve.point(a + (b - a) * k);
+        all.iter().position(|e| {
+            let (c, d) = e.range();
+            let (c, d) = (c.min(d), c.max(d));
+            let t = e.curve.inverse(p);
+            let within = [t, t + std::f64::consts::TAU, t - std::f64::consts::TAU];
+            let round = matches!(e.curve, Curve::Circle { .. } | Curve::Ellipse { .. });
+            let within = within[..if round { 3 } else { 1 }].iter();
+            let slack = 1e-9 * (d - c).abs();
+            within.copied().any(|t| t > c - slack && t < d + slack)
+                && (e.curve.point(t) - p).length() < tol
+                && !e.is_degenerate()
+                && !lies_smooth(part, e)
+        })
+    })
 }
 
 /// Resolve `edge` in `part` and round or bevel it.
@@ -2767,6 +2981,14 @@ fn fillet_with_retries(
             return Ok(done);
         }
     }
+    // a line (or an arc) between faces that keep one section along it, ending on planes: the
+    // B-Rep edited directly, first - no boolean, so no tangent contact for one to trip on
+    if size_end.is_none() && std::env::var_os("NURBIX_DIRECT_LAST").is_none() {
+        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer, points) {
+            made_by("a straight edge's edit");
+            return Ok(done);
+        }
+    }
     if size_end.is_none() && !chamfer {
         if let Some(done) = free::closed_rim_fillet(part, edge_index, size) {
             if rim_result_is_sound(&done) {
@@ -2813,14 +3035,6 @@ fn fillet_with_retries(
                 )
             })
         });
-    // a line (or an arc) between faces that keep one section along it, ending on planes: the
-    // B-Rep edited directly, first - no boolean, so no tangent contact for one to trip on
-    if size_end.is_none() && std::env::var_os("NURBIX_DIRECT_LAST").is_none() {
-        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer, points) {
-            made_by("a straight edge's edit");
-            return Ok(done);
-        }
-    }
     // between faces other than planes and cylinders: the round built on the faces themselves
     // first (no boolean, whose cut the round's tangent contact makes fragile)
     // and along an arc or a curve between any faces: the cutter's run-on past the edge's

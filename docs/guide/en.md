@@ -40,7 +40,7 @@ A plate with a hole and rounded corners:
 4. Choose **Circle**, click in the middle, then click again for its size; select it and give it a **Dimension** of `6` (the radius).
 5. In the panel on the right leave **Extrude** and set **Depth** to `8`.
 6. Press **Finish sketch**. The plate appears; the circle became a hole.
-7. Press **E** (or **View ▸ Select edges**) and click one of the four vertical corner edges. Then **Modify ▸ Fillet edge…**, radius `4`, apply. Do the same for the other corners.
+7. Press **E** (or **View ▸ Select edges**) and click one of the four vertical corner edges. Then **Modify ▸ Fillet edge…**, click the other three as well, radius `4`, apply.
 8. **File ▸ Save** (Ctrl+S) writes a `.nbx` project. **File ▸ Export ▸ Export STEP…** writes a file any CAD program opens.
 
 The **samples** on the welcome card (and in **File ▸ Open sample**) are finished models to look at and take apart.
@@ -76,7 +76,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z) work everywhere.
 
 ## Changing a body
-- **Fillet and chamfer:** press **E**, click an edge, then **Modify ▸ Fillet edge…** or **Chamfer edge…**. Edges that run on tangentially are rounded together; a radius can also change along the edge.
+- **Fillet and chamfer:** press **E**, click an edge, then **Modify ▸ Fillet edge…** or **Chamfer edge…**. While the tool is open, every edge you click is added to the same step (a second click takes it out); started on a picked face, it takes all the face's edges. Edges that run on tangentially are rounded together; a radius can also change along the edge.
 - **Round corner:** click an edge near a corner, then **Modify ▸ Round corner…**.
 - **Shell:** **Modify ▸ Shell…** hollows the body to a wall thickness; a face picked with **F2** stays open.
 - **Hole:** pick a flat face (**F2**), then **Modify ▸ Hole…**: simple, counterbored, countersunk or tapped, metric sizes M1.6 to M24, through or to a depth.

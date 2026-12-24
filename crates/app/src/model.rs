@@ -1116,20 +1116,12 @@ pub fn round_edges(
     size: f64,
     chamfer: bool,
 ) -> Result<Part, nurbix_brep::FilletError> {
-    if !chamfer {
-        let at: Option<Vec<usize>> = edges.iter().map(|e| e.resolve(part)).collect();
-        let at = at.ok_or(nurbix_brep::FilletError::NoSuchEdge)?;
-        return nurbix_brep::fillet_edges(part, &at, size);
+    let at: Option<Vec<usize>> = edges.iter().map(|e| e.resolve(part)).collect();
+    let at = at.ok_or(nurbix_brep::FilletError::NoSuchEdge)?;
+    match chamfer {
+        true => nurbix_brep::chamfer_edges(part, &at, size),
+        false => nurbix_brep::fillet_edges(part, &at, size),
     }
-    let mut cur = part.clone();
-    for (k, r) in edges.iter().enumerate() {
-        // (gone with the chain of one before it)
-        if k > 0 && r.sig.is_some() && r.resolve(&cur).is_none() {
-            continue;
-        }
-        cur = nurbix_brep::fillet_ref_chain(&cur, r, size, true)?;
-    }
-    Ok(cur)
 }
 
 /// Human-readable construction history of a body, oldest feature first.

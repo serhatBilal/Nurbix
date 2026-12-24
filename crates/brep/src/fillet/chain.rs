@@ -576,6 +576,31 @@ fn joined_stretches(part: &Part, chain: &[Arc<Edge>]) -> Option<(Part, Vec<Arc<E
     any.then_some((out, chain))
 }
 
+/// The part with `edge` and what goes on from it on its line or circle, between the same two
+/// faces (or others in their planes, which are made one with them), made one edge
+/// ([`joined_stretches`]), and that edge. `None` where it is whole.
+pub(super) fn whole_stretch(part: &Part, edge: usize) -> Option<(Part, usize)> {
+    let chain = tangent_chain(part, edge);
+    if chain.len() < 2 {
+        return None;
+    }
+    let all = part.edges();
+    let (p, _) = edge_middle(&all[edge], 1e-4 * diag_of(part));
+    let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
+    let (out, joined) = joined_stretches(&merged_planes(part, &edges), &edges)?;
+    let own = joined.iter().find(|e| {
+        let line = e.polyline(1e-4 * diag_of(part));
+        let near = |w: &[Vec3]| {
+            let d = w[1] - w[0];
+            let u = ((p - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+            (w[0] + d * u - p).length() < 2e-4 * diag_of(part)
+        };
+        line.windows(2).any(near)
+    })?;
+    let at = out.edges().iter().position(|e| Arc::ptr_eq(e, own))?;
+    Some((out, at))
+}
+
 /// The two edges as one from the first's far end to the second's, where one goes on into the
 /// other on the same line or circle; and the point they met at.
 fn one_stretch(a: &Edge, b: &Edge, tol: f64) -> Option<(Edge, Vec3)> {
@@ -797,8 +822,10 @@ struct Under {
     /// Where the round meets those faces, from the first contact to the second: the face, and
     /// the curve on it.
     pieces: Vec<(usize, Arc<Edge>)>,
-    /// The edges there that are cut back (or gone).
+    /// The edges there that are cut back or taken on (or gone).
     cuts: Vec<(Arc<Edge>, Option<Arc<Edge>>)>,
+    /// Another edge there that it may reach.
+    beside: Option<Arc<Edge>>,
     /// How far past the edge's end it all goes.
     height: f64,
 }
@@ -817,8 +844,9 @@ enum Roof {
     },
     /// A plane: a point of it and its normal.
     Flat(Vec3, Vec3),
-    /// Any other round: a point of its axis, the axis and the radius.
-    Behind(Vec3, Vec3, f64),
+    /// Any other round: a point of its axis, the axis, the radius, and whether the way on enters
+    /// it there (or leaves it).
+    Behind(Vec3, Vec3, f64, bool),
 }
 
 impl Roof {
@@ -855,7 +883,7 @@ impl Roof {
                     .dot(face.surface.point(0.0, 0.0) - frame.o);
                 let sharp = (away > 0.0) == face.same_sense;
                 (sharp == convex && frame.z.cross(out).length() > 0.05)
-                    .then_some(Roof::Behind(frame.o, frame.z, *radius))
+                    .then_some(Roof::Behind(frame.o, frame.z, *radius, false))
             }
             _ => None,
         }
@@ -866,8 +894,8 @@ impl Roof {
     fn height(&self, v: Vec3, out: Vec3, q: Vec3, tol: f64) -> Option<f64> {
         match self {
             Roof::Flat(o, n) => Some((*o - q).dot(*n) / out.dot(*n)),
-            Roof::Behind(o, axis, r) => {
-                // (where the way on leaves it; one that only touches it does so there)
+            Roof::Behind(o, axis, r, enters) => {
+                // (one that only touches it does so there)
                 let square = |d: Vec3| d - *axis * d.dot(*axis);
                 let (off, way) = (square(q - *o), square(out));
                 let (a, b) = (way.dot(way), off.dot(way));
@@ -875,7 +903,7 @@ impl Roof {
                 let touches = under.abs() < a * tol * r;
                 (touches || under > 0.0).then(|| {
                     let root = if touches { 0.0 } else { under.sqrt() };
-                    (root - b) / a
+                    (if *enters { -root } else { root } - b) / a
                 })
             }
             Roof::Round {
@@ -894,6 +922,88 @@ impl Roof {
                 Some((bent - (q - v).dot(*ahead)) / share)
             }
         }
+    }
+}
+
+/// The section of a round (or a chamfer) square to its edge: its contact points, the centre and
+/// the radius.
+struct Section {
+    ends: [Vec3; 2],
+    centre: Vec3,
+    round: Option<f64>,
+}
+
+impl Section {
+    fn new([a, b, centre]: [Vec3; 3], round: Option<f64>) -> Section {
+        Section {
+            ends: [a, b],
+            centre,
+            round,
+        }
+    }
+
+    /// The angle of its arc.
+    fn angle(&self) -> f64 {
+        let [x, y] = self.ends.map(|p| unit(p - self.centre));
+        x.dot(y).clamp(-1.0, 1.0).acos()
+    }
+
+    /// Its point `s` of the way from the first contact point (0) to the second (1).
+    fn at(&self, s: f64) -> Vec3 {
+        let [a, b] = self.ends;
+        match (self.round, s) {
+            (_, 0.0) => a,
+            (_, 1.0) => b,
+            (None, s) => a + (b - a) * s,
+            (Some(r), s) => {
+                let all = self.angle();
+                let [x, y] = self.ends.map(|p| unit(p - self.centre));
+                self.centre + (x * ((1.0 - s) * all).sin() + y * (s * all).sin()) * (r / all.sin())
+            }
+        }
+    }
+
+    /// The curves in which the round, gone on from `v` along `out`, meets the faces `roofs` in
+    /// turn, from each of `stops` to the next (where on the section, and the point), traced
+    /// point for point over the section.
+    fn meets(
+        &self,
+        part: &Part,
+        roofs: &[(usize, Roof)],
+        stops: &[(f64, Vec3)],
+        (v, out): (Vec3, Vec3),
+        tol: f64,
+    ) -> Option<Vec<(usize, Arc<Edge>)>> {
+        let [a, b] = self.ends;
+        let own = match self.round {
+            None => Surface::Plane(Frame::new(a, out.cross(b - a), out)),
+            Some(r) => Surface::Cylinder {
+                frame: Frame::new(self.centre, out, unit(a - self.centre)),
+                radius: r,
+            },
+        };
+        let mut pieces = Vec::new();
+        for ((f, roof), w) in roofs.iter().zip(stops.windows(2)) {
+            let ((s0, p), (s1, q)) = (w[0], w[1]);
+            if (q - p).length() < 100.0 * tol {
+                return None;
+            }
+            let n = 32;
+            let mut line = vec![p];
+            for i in 1..n {
+                // (closer at the ends, where a round's height changes fast)
+                let c = 0.5 - 0.5 * (PI * i as f64 / n as f64).cos();
+                let from = self.at(s0 + (s1 - s0) * c);
+                line.push(from + out * roof.height(v, out, from, tol)?);
+            }
+            line.push(q);
+            let face = &part.faces[*f].surface;
+            let (curve, range) =
+                crate::ssi::curve_through(&line, false, &own, face, tol, (q - p).length());
+            let e = Edge::spanning(curve, p, q, range.0, range.1);
+            pieces.push((*f, Arc::new(e)));
+        }
+        Some(pieces)
     }
 }
 
@@ -942,18 +1052,8 @@ impl Under {
             Roof::Round { n, .. } => (v - sec[k]).dot(*n).abs() < tol,
             _ => false,
         };
-        // the section from the first contact point to the second
-        let [a, b, centre] = sec;
-        let (x, y) = (unit(a - centre), unit(b - centre));
-        let all = x.dot(y).clamp(-1.0, 1.0).acos();
-        let at = |s: f64| match (round, s) {
-            (_, 0.0) => a,
-            (_, 1.0) => b,
-            (None, s) => a + (b - a) * s,
-            (Some(r), s) => {
-                centre + (x * ((1.0 - s) * all).sin() + y * (s * all).sin()) * (r / all.sin())
-            }
-        };
+        let section = Section::new(sec, round);
+        let (all, at) = (section.angle(), |s: f64| section.at(s));
         // where it goes from under `f` to under `g`
         let crossing = |f: &Roof, g: &Roof| -> Option<f64> {
             let lower = |s: f64| {
@@ -1080,38 +1180,11 @@ impl Under {
             }
             _ => return None,
         }
-        // the curves the round meets them in, point for point over the section
-        let own_surface = match round {
-            None => Surface::Plane(Frame::new(a, out.cross(b - a), out)),
-            Some(r) => Surface::Cylinder {
-                frame: Frame::new(centre, out, x),
-                radius: r,
-            },
-        };
         let stops: Vec<(f64, Vec3)> = std::iter::once((0.0, ends[0]))
             .chain(change)
             .chain([(1.0, ends[1])])
             .collect();
-        let mut pieces = Vec::new();
-        for ((f, r), w) in roofs.iter().zip(stops.windows(2)) {
-            let ((s0, p), (s1, q)) = (w[0], w[1]);
-            if (q - p).length() < 100.0 * tol {
-                return None;
-            }
-            let n = 32;
-            let mut line = vec![p];
-            for i in 1..n {
-                // (closer at the ends, where a round's height changes fast)
-                let c = 0.5 - 0.5 * (PI * i as f64 / n as f64).cos();
-                line.push(up(r, s0 + (s1 - s0) * c)?);
-            }
-            line.push(q);
-            let face = &part.faces[*f].surface;
-            let (curve, range) =
-                crate::ssi::curve_through(&line, false, &own_surface, face, tol, (q - p).length());
-            let e = Edge::spanning(curve, p, q, range.0, range.1);
-            pieces.push((*f, Arc::new(e)));
-        }
+        let pieces = section.meets(part, &roofs, &stops, (v, out), tol)?;
         let height = (pieces.iter())
             .flat_map(|(_, e)| [e.start, e.end])
             .map(|p| (p - v).dot(out))
@@ -1120,6 +1193,172 @@ impl Under {
             ends,
             pieces,
             cuts,
+            beside: None,
+            height,
+        })
+    }
+
+    /// The end `v` of the edge `edge` in a corner that turns the other way (the rim of a pocket
+    /// in the pocket's corner), where the corner's other edge of that kind has been rounded (or
+    /// bevelled) already. That round has ended flat, on the plane of the face `edge` lies in,
+    /// which took the edge on past the corner's vertex. The two are to meet in a mitre: beyond
+    /// both of the corner's faces only that is taken off which both of them take off.
+    ///
+    /// Arguments as for [`Under::of`]. `None` for any other end.
+    fn mitre(
+        part: &Part,
+        edge: &Arc<Edge>,
+        own: [usize; 2],
+        (v, out): (Vec3, Vec3),
+        sec: [Vec3; 3],
+        round: Option<f64>,
+        tol: f64,
+    ) -> Option<Under> {
+        let uses =
+            |e: &Arc<Edge>| -> Vec<usize> { faces_of(part, e).iter().map(|u| u.0).collect() };
+        let between = |at: &[Arc<Edge>], f: usize, g: usize| -> Option<Arc<Edge>> {
+            let mut both = at.iter().filter(|e| {
+                let u = uses(e);
+                u.len() == 2 && u.contains(&f) && u.contains(&g)
+            });
+            both.next().filter(|_| both.next().is_none()).cloned()
+        };
+        let other = |at: &[Arc<Edge>], known: &[usize]| -> Option<usize> {
+            let mut over: Vec<usize> = at.iter().flat_map(&uses).collect();
+            over.retain(|f| !known.contains(f));
+            over.sort_unstable();
+            over.dedup();
+            <[usize; 1]>::try_from(over).ok().map(|[f]| f)
+        };
+        // the piece past the vertex may be an edge of its own
+        let mut here = edges_at(part, v, tol);
+        here.retain(|e| !Arc::ptr_eq(e, edge));
+        let mut w = v;
+        let mut on = None;
+        if let [e] = &here[..] {
+            let d = far_end(e, v) - v;
+            let ahead = matches!(e.curve, Curve::Line { .. })
+                && d.cross(out).length() < 1e-9 * d.length()
+                && d.dot(out) > 0.0;
+            if !ahead || between(&here, own[0], own[1]).is_none() {
+                return None;
+            }
+            (w, on) = (far_end(e, v), Some(e.clone()));
+            here = edges_at(part, w, tol);
+            here.retain(|e| on.as_ref().is_none_or(|on| !Arc::ptr_eq(e, on)));
+        }
+        if here.len() != 2 {
+            return None;
+        }
+        // there the earlier round begins: with the common face it goes on away from this edge,
+        // with the other one it goes back, down to the vertex' third edge
+        let f = other(&here, &own)?;
+        let sides = [between(&here, own[0], f)?, between(&here, own[1], f)?];
+        let to_far = [0, 1].map(|k| far_end(&sides[k], w) - w);
+        let into = [0, 1].map(|k| sec[k] - v);
+        let k = (0..2).find(|&k| {
+            to_far[k].dot(into[k]) < -tol * into[k].length()
+                && to_far[1 - k].dot(into[1 - k]) > 0.0
+                && to_far[1 - k].dot(out) < -tol
+        })?;
+        let (top, end) = (sides[k].clone(), sides[1 - k].clone());
+        let x = far_end(&end, w);
+        let mut there = edges_at(part, x, tol);
+        there.retain(|e| !Arc::ptr_eq(e, &end));
+        if there.len() != 2 {
+            return None;
+        }
+        let wall = other(&there, &[own[1 - k], f])?;
+        let (third, low) = (
+            between(&there, own[1 - k], wall)?,
+            between(&there, f, wall)?,
+        );
+        let Surface::Plane(plane) = &part.faces[wall].surface else {
+            return None;
+        };
+        let lines = [&top, &third, &low];
+        let lines = lines.map(|e| matches!(e.curve, Curve::Line { .. }));
+        if lines != [true; 3] || plane.z.dot(out).abs() < 0.05 {
+            return None;
+        }
+        // the vertex as it was
+        let corner = w + out * ((plane.o - w).dot(plane.z) / out.dot(plane.z));
+        if (w - corner).dot(out) < 10.0 * tol {
+            return None;
+        }
+        let earlier = match &part.faces[f].surface {
+            Surface::Plane(fr) => (fr.z.dot(out).abs() > 0.05).then_some(Roof::Flat(fr.o, fr.z))?,
+            Surface::Cylinder { frame, radius } => {
+                let (a, b) = end.range();
+                let off = end.curve.point(0.5 * (a + b)) - frame.o;
+                let off = off - frame.z * off.dot(frame.z);
+                Roof::Behind(frame.o, frame.z, *radius, off.dot(out) < 0.0)
+            }
+            _ => return None,
+        };
+        let flat = Roof::Flat(plane.o, plane.z);
+        let section = Section::new(sec.map(|p| p + (corner - v)), round);
+        let up = |r: &Roof, s: f64| {
+            let q = section.at(s);
+            Some(q + out * r.height(corner, out, q, tol)?)
+        };
+        // how far over the earlier round's lower border it lies on the third face
+        let along = unit(far_end(&low, x) - x);
+        let rise = (corner - x) - along * (corner - x).dot(along);
+        let over = |s: f64| Some((up(&flat, s)? - x).dot(unit(rise)));
+        let (s_top, s_end) = (k as f64, 1.0 - k as f64);
+        let turn = up(&earlier, s_top)?;
+        let mut cuts = vec![(top.clone(), Some(trimmed(&top, w, turn, true, tol)?))];
+        cuts.extend(on.map(|e| (e, None)));
+        let deep = over(s_end)?;
+        let mut change = None;
+        let foot = if deep.abs() < 10.0 * tol {
+            // as deep as the earlier one: from vertex to vertex
+            cuts.push((end, None));
+            x
+        } else if deep > 0.0 {
+            let to = up(&earlier, s_end)?;
+            cuts.push((end.clone(), cut_back(&end, w, to, tol)?));
+            to
+        } else {
+            // deeper: under the earlier one it ends on the third face
+            let to = up(&flat, s_end)?;
+            let (mut lo, mut hi) = (s_top, s_end);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if over(mid)? > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let at = up(&flat, hi)?;
+            cuts.push((end, None));
+            cuts.push((low.clone(), Some(trimmed(&low, x, at, true, tol)?)));
+            cuts.push((third.clone(), cut_back(&third, x, to, tol)?));
+            change = Some((hi, at));
+            to
+        };
+        let mut roofs = vec![(f, earlier)];
+        roofs.extend(change.map(|_| (wall, flat)));
+        let mut stops: Vec<(f64, Vec3)> = std::iter::once((s_top, turn))
+            .chain(change)
+            .chain([(s_end, foot)])
+            .collect();
+        if k == 1 {
+            roofs.reverse();
+            stops.reverse();
+        }
+        let pieces = section.meets(part, &roofs, &stops, (corner, out), tol)?;
+        let height = (pieces.iter())
+            .flat_map(|(_, e)| [e.start, e.end])
+            .map(|p| (p - v).dot(out))
+            .fold(0.0, f64::max);
+        Some(Under {
+            ends: [stops[0].1, stops[stops.len() - 1].1],
+            pieces,
+            cuts,
+            beside: Some(third),
             height,
         })
     }
@@ -1153,8 +1392,8 @@ fn gap(a: &[Vec3], b: &[Vec3]) -> f64 {
 /// On the inner side of an arc no wider than the fillet nothing is left of the contact curve but
 /// a point, on the arc's axis: a round is a piece of a ball there, a chamfer a cone's tip.
 ///
-/// A sharp edge that is `alone` (its neighbours stay as they are) may also end under an earlier
-/// round ([`Under`]), which has cut it short.
+/// A chain that is `alone` (its neighbours stay as they are) may also end under an earlier
+/// round ([`Under`]), which has cut its last edge short.
 fn chain_direct(
     part: &Part,
     pc: &PlaneChain,
@@ -1219,18 +1458,14 @@ fn chain_direct(
     let mut under: Vec<Option<Under>> = (0..count).map(|_| None).collect();
     for (j, &(v, t)) in vert.iter().enumerate() {
         let open_end = !pc.closed && (j == 0 || j == m);
-        if open_end && alone && m == 1 && pc.arc(0).is_none() {
-            let (own, out) = (pc.roles[0].map(|r| r.0), if j == 0 { -t } else { t });
-            let round = (!chamfer).then_some(size);
-            under[j] = Under::of(
-                part,
-                &pc.edges[0],
-                own,
-                (v, out),
-                sec[j],
-                (round, pc.convex),
-                tol,
-            );
+        let last = if j == 0 { 0 } else { m - 1 };
+        if open_end && alone && pc.arc(last).is_none() {
+            let (edge, own) = (&pc.edges[last], pc.roles[last].map(|r| r.0));
+            let (out, round) = (if j == 0 { -t } else { t }, (!chamfer).then_some(size));
+            under[j] = Under::mitre(part, edge, own, (v, out), sec[j], round, tol).or_else(|| {
+                let kind = (round, pc.convex);
+                Under::of(part, edge, own, (v, out), sec[j], kind, tol)
+            });
             if under[j].is_some() {
                 others.push(Vec::new());
                 continue;
@@ -1428,6 +1663,7 @@ fn chain_direct(
     // the fillet must fit inside both faces: their other edges stay clear of it
     let fine = 1e-3 * reach.min(diag);
     let chain_pts: Vec<Vec3> = pc.edges.iter().flat_map(|e| e.polyline(fine)).collect();
+    let beside = under.iter().flatten().filter_map(|u| u.beside.as_ref());
     let mut faces_seen = chain_faces.clone();
     faces_seen.sort_unstable();
     faces_seen.dedup();
@@ -1438,6 +1674,7 @@ fn chain_direct(
                 if pc.edges.iter().any(|x| Arc::ptr_eq(x, e))
                     || cuts.iter().any(|(x, _)| Arc::ptr_eq(x, e))
                     || gone.iter().any(|x| Arc::ptr_eq(x, e))
+                    || beside.clone().any(|x| Arc::ptr_eq(x, e))
                 {
                     continue;
                 }
@@ -1458,7 +1695,8 @@ fn chain_direct(
         let [a, b, centre] = sec[j];
         let inward = t.cross(b - a);
         let inward = unit(inward * inward.dot(centre - v).signum());
-        let own = pc.roles[0].map(|r| r.0);
+        let last = if j == 0 { 0 } else { m - 1 };
+        let own = pc.roles[last].map(|r| r.0);
         let near: Vec<usize> = own
             .into_iter()
             .chain(end.pieces.iter().map(|p| p.0))
@@ -1469,7 +1707,7 @@ fn chain_direct(
             .flat_map(|l| &l.coedges)
         {
             let e = &ce.edge;
-            if Arc::ptr_eq(&pc.edges[0], e) || end.cuts.iter().any(|(x, _)| Arc::ptr_eq(x, e)) {
+            if Arc::ptr_eq(&pc.edges[last], e) || end.cuts.iter().any(|(x, _)| Arc::ptr_eq(x, e)) {
                 continue;
             }
             let within = |p: &Vec3| {
@@ -1894,7 +2132,7 @@ fn fillet_chain_at(
         if pc.too_tight(size, chamfer, 1e-7 * diag_of(part)) {
             return Err(FilletError::BadSize);
         }
-        if let Some(out) = chain_direct(part, pc, size, chamfer, false) {
+        if let Some(out) = chain_direct(part, pc, size, chamfer, true) {
             super::made_by("a flat chain's edit");
             return Ok(named(out));
         }

@@ -241,9 +241,11 @@ impl NurbixApp {
                 let cursor = [(p.x - rect.left()) as f64, (p.y - rect.top()) as f64];
                 let hit = pick_edge(&self.shown_bodies(), &self.cache, &project, cursor, 7.0);
                 // Shift+click collects the edge as a curve for surfaces, Ctrl+click adds it
-                // to (or takes it from) the picked edges
+                // to (or takes it from) the picked edges; so does a plain click while edges are
+                // being rounded or chamfered
                 let collect = ui.input(|i| i.modifiers.shift);
-                let add = ui.input(|i| i.modifiers.command);
+                let rounding = self.round.is_some() && !self.round_corner;
+                let add = ui.input(|i| i.modifiers.command) || rounding;
                 if collect {
                     if let Some((id, ei)) = hit {
                         self.pick_curve(id, ei);
@@ -325,15 +327,10 @@ impl NurbixApp {
                 self.draft_params(),
                 &mut self.curv,
             );
-            let several = self.picked_edges().filter(|(_, set)| set.len() > 1);
-            let picked = several.or_else(|| {
-                self.selected_edge
-                    .map(|(id, ei)| match &self.round_chain_edges {
-                        Some(((cid, cei, _), chain)) if (*cid, *cei) == (id, ei) => {
-                            (id, chain.clone())
-                        }
-                        _ => (id, vec![ei]),
-                    })
+            let picked = self.picked_edges();
+            let picked = picked.map(|(id, set)| match &self.round_chain_edges {
+                Some(((cid, of, _), chains)) if (*cid, of) == (id, &set) => (id, chains.clone()),
+                _ => (id, set),
             });
             let faces = self
                 .tol_faces()

@@ -6,6 +6,19 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- **Fillet and chamfer several edges in one step.** While the tool is open, every edge clicked
+  joins it, and a second click takes it out; started on a picked face it takes all the face's
+  edges. The rims of pockets and the feet of bosses meet in clean mitres in their corners, at any
+  angle.
+- **Help ▸ Report a problem…** can open the bug form on GitHub, filled in with the report. Nothing
+  is sent before you press the button there.
+- The Python module now comes ready-made with every release: a wheel for Linux,
+  Windows and macOS, for Python 3.9 and later.
+- A page on how to report a security problem in private (`SECURITY.md`).
+
+### Fixed
+- Where the rims of a pocket meet in its corner, the second rounded edge tapered off to a point
+  instead of meeting the first one, and a second chamfer ran on through the wall behind the corner.
 
 ### Changed
 - Edges of one corner that are rounded or chamfered one after another meet as if they had been

@@ -1,0 +1,40 @@
+name: Something does not work
+description: A crash, a wrong shape, a file that does not open, a button that does nothing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. **Help ▸ Report a problem…** in the program fills in the version and system for you.
+        English and Turkish are both fine. (Türkçe yazabilirsiniz.)
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, step by step, what did you expect, and what came instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Nurbix
+      description: As Help ▸ About shows it.
+      placeholder: 0.1.0-beta.6
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system, and the graphics card if it is about the picture.
+      placeholder: Windows 11, Intel Iris Xe
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Model, picture, log
+      description: >
+        The smallest model that shows it helps most. Drop files here; GitHub takes .zip, .txt, .log and
+        pictures, so put an .nbx or .step into a .zip first. Everything here is public: do not attach
+        a model you may not share.

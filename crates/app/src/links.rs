@@ -7,6 +7,9 @@
 pub const SITE: Option<&str> = None;
 pub const SUPPORT_EMAIL: Option<&str> = None;
 
+/// Where a new issue is opened.
+pub const ISSUE: &str = "https://github.com/serhatBilal/Nurbix/issues/new";
+
 /// Whether `url` is of a kind the program opens.
 pub fn allowed(url: &str) -> bool {
     if url.chars().any(|c| c.is_whitespace() || c.is_control()) {

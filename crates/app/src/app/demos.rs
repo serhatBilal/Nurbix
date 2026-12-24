@@ -1686,6 +1686,32 @@ impl NurbixApp {
                 app.selected_edge = None;
                 app.fit_view();
             }
+            // a slab with a pocket: every edge of its top face in one fillet, the tool open or
+            // (`fillet_many_done`) the step made
+            (_, Some(s @ ("fillet_many" | "fillet_many_done"))) => {
+                app.demo_pocket();
+                let id = app.bodies.iter().find(|b| b.visible).map(|b| b.id);
+                let id = id.unwrap_or_default();
+                let part = app.part_of(id);
+                let up = part.iter().flat_map(|p| p.faces.iter().enumerate());
+                let up = up.filter_map(|(k, f)| match &f.surface {
+                    nurbix_brep::Surface::Plane(fr) => {
+                        let up = fr.z.z * if f.same_sense { 1.0 } else { -1.0 };
+                        (up > 0.99).then_some((k, fr.o.z))
+                    }
+                    _ => None,
+                });
+                let top = up.max_by(|a, b| a.1.total_cmp(&b.1));
+                app.selected_face = top.map(|(k, _)| (id, k));
+                app.run_cmd(super::palette::Cmd::Fillet);
+                app.round = app.round.map(|(c, _)| (c, 0.4));
+                if s == "fillet_many_done" {
+                    app.apply_round(false, 0.4, None, true);
+                    app.round = None;
+                    app.selected_edge = None;
+                }
+                app.fit_view();
+            }
             (_, Some("pocket")) => app.demo_pocket(),
             (_, Some("restfinish")) => {
                 app.demo_boolean();

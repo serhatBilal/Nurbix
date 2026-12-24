@@ -95,7 +95,7 @@ cargo test --workspace --release
 **Download:** ready-made builds for Windows (installer or portable zip), macOS (universal) and Linux (AppImage or archive) are on the [Releases](https://github.com/serhatBilal/Nurbix/releases) page.
 
 ### Python
-`crates/py` builds the module `nurbix` ([PyO3](https://pyo3.rs)): `cd crates/py && maturin develop --release`.
+From 0.1.0-beta.7 on every [release](https://github.com/serhatBilal/Nurbix/releases) has the module ready-made for Windows, macOS and Linux (Python 3.9+): download the `.whl` file of your system and `pip install` it. To build it from the source ([PyO3](https://pyo3.rs)): `cd crates/py && maturin develop --release`.
 
 ```python
 import nurbix

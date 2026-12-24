@@ -10,5 +10,10 @@ license = { text = "GPL-3.0-or-later" }
 classifiers = ["License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)"]
 dynamic = ["version"]
 
+[project.urls]
+Homepage = "https://github.com/serhatBilal/Nurbix"
+Documentation = "https://github.com/serhatBilal/Nurbix/blob/master/docs/MANUAL.md"
+Changelog = "https://github.com/serhatBilal/Nurbix/blob/master/CHANGELOG.md"
+
 [tool.maturin]
 module-name = "nurbix"

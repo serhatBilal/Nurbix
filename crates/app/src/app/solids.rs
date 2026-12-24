@@ -257,8 +257,18 @@ impl NurbixApp {
             return;
         };
         let (mut apply, mut close) = (false, false);
+        // (the edges picked meanwhile count too: a click in the view adds one, see `viewport`)
+        let edges = self.picked_edges().map_or(0, |(_, set)| set.len());
+        let several = edges > 1;
+        if several {
+            self.round_end = None;
+        }
         crate::ui::task_window(if self.round_corner {
             tr("Round corner")
+        } else if several && chamfer {
+            tr("Chamfer edges")
+        } else if several {
+            tr("Fillet edges")
         } else if chamfer {
             tr("Chamfer edge")
         } else {
@@ -274,9 +284,21 @@ impl NurbixApp {
                 ui.add(crate::units::len(&mut size).speed(0.05).range(1e-4..=1e6));
             });
             if !self.round_corner {
+                ui.weak(match edges {
+                    0 => tr("Click the edges in the view").to_string(),
+                    1 => tr("1 edge: click more in the view to add them").to_string(),
+                    n => tf!("{} edges: click one to add it or take it out", n),
+                });
                 let mut variable = self.round_end.is_some();
                 if ui
-                    .checkbox(&mut variable, tr("Variable (different size at the end)"))
+                    .add_enabled(
+                        !several,
+                        egui::Checkbox::new(
+                            &mut variable,
+                            tr("Variable (different size at the end)"),
+                        ),
+                    )
+                    .on_disabled_hover_text(tr("A variable size applies to one edge"))
                     .changed()
                 {
                     self.round_end = variable.then_some(size);
@@ -287,22 +309,33 @@ impl NurbixApp {
                         ui.add(crate::units::len(end).speed(0.05).range(1e-4..=1e6));
                     });
                 }
+                // (several edges always take what runs on smoothly from them along)
+                let mut always = true;
                 ui.add_enabled(
-                    self.round_end.is_none(),
-                    egui::Checkbox::new(&mut self.round_chain, tr("Tangent chain")),
+                    self.round_end.is_none() && !several,
+                    egui::Checkbox::new(
+                        if several { &mut always } else { &mut self.round_chain },
+                        tr("Tangent chain"),
+                    ),
                 )
                 .on_hover_text(tr(
                     "Also round the edges that run on smoothly from this one",
                 ))
-                .on_disabled_hover_text(tr("A variable size applies to one edge"));
+                .on_disabled_hover_text(if several {
+                    tr("With several edges, those that run on smoothly from them are always rounded too")
+                } else {
+                    tr("A variable size applies to one edge")
+                });
                 if let Some((_, chain)) = &self.round_chain_edges {
-                    if chain.len() > 1 {
-                        ui.weak(tf!("{} edges", chain.len()));
+                    if chain.len() > edges {
+                        ui.weak(tf!("{} edges with the tangent chains", chain.len()));
                     }
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                apply = ui.button(tr("Apply")).clicked();
+                apply = ui
+                    .add_enabled(edges > 0 || self.round_corner, egui::Button::new(tr("Apply")))
+                    .clicked();
                 close = ui.button(tr("Close")).clicked();
             });
         });
@@ -311,7 +344,7 @@ impl NurbixApp {
         } else {
             Some((chamfer, size))
         };
-        let chain = self.round_chain && self.round_end.is_none() && !self.round_corner;
+        let chain = (self.round_chain || several) && self.round_end.is_none() && !self.round_corner;
         if close || apply {
             let corner = std::mem::take(&mut self.round_corner);
             if close {
@@ -329,19 +362,49 @@ impl NurbixApp {
         self.show_round_chain(self.round.is_some() && chain);
     }
 
-    /// Highlight the tangent chain of the picked edge (or stop).
+    /// The sharp edges of the picked face, for Fillet and Chamfer started on a face: picked as if
+    /// clicked one by one. Whether there are any.
+    pub(super) fn pick_edges_of_face(&mut self) -> bool {
+        let Some((id, fi)) = self.selected_face else {
+            return false;
+        };
+        let Some(part) = self.part_of(id) else {
+            return false;
+        };
+        let sharp = nurbix_brep::sharp_edges_of(&part, fi);
+        if sharp.is_empty() {
+            return false;
+        }
+        let rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
+        self.selected = Some(id);
+        self.selected_edge = sharp.last().map(|&e| (id, e));
+        self.edge_set = Some((id, rev, sharp));
+        // (edges are clicked on from here)
+        (self.edge_mode, self.face_mode) = (true, false);
+        self.selected_face = None;
+        self.upload_pending = true;
+        true
+    }
+
+    /// Highlight the tangent chains of the picked edges (or stop).
     pub(super) fn show_round_chain(&mut self, on: bool) {
-        let key = self.selected_edge.and_then(|(id, ei)| {
+        let key = self.picked_edges().and_then(|(id, set)| {
             let b = self.bodies.iter().find(|b| b.id == id)?;
-            Some((id, ei, b.rev))
+            Some((id, set, b.rev))
         });
         let want = key.filter(|_| on);
-        if want == self.round_chain_edges.as_ref().map(|(k, _)| *k) {
+        if want.as_ref() == self.round_chain_edges.as_ref().map(|(k, _)| k) {
             return;
         }
-        self.round_chain_edges = want.and_then(|(id, ei, rev)| {
-            let part = self.part_of(id)?;
-            Some(((id, ei, rev), nurbix_brep::fillet_chain_edges(&part, ei)))
+        self.round_chain_edges = want.and_then(|key| {
+            let part = self.part_of(key.0)?;
+            let chains = key.1.iter();
+            let mut all: Vec<usize> = chains
+                .flat_map(|&ei| nurbix_brep::fillet_chain_edges(&part, ei))
+                .collect();
+            all.sort_unstable();
+            all.dedup();
+            Some((key, all))
         });
         self.upload_pending = true;
     }
@@ -562,7 +625,7 @@ impl NurbixApp {
         size_end: Option<f64>,
         chain: bool,
     ) {
-        let Some((id, edge)) = self.selected_edge else {
+        let Some((id, edges)) = self.picked_edges() else {
             return;
         };
         let Some(idx) = self.bodies.iter().position(|b| b.id == id) else {
@@ -572,22 +635,27 @@ impl NurbixApp {
             self.status = tr("This body has no B-Rep edges").into();
             return;
         };
+        let refs: Vec<_> = (edges.iter())
+            .map(|&e| nurbix_brep::EdgeRef::of(&part, e))
+            .collect();
+        let (edge, several) = (edges[0], refs.len() > 1);
         let geom = Geometry::Fillet {
             base: Arc::new(Operand {
                 geom: self.bodies[idx].geom.clone(),
                 xf: nurbix_brep::Xform::IDENTITY,
             }),
-            edge: nurbix_brep::EdgeRef::of(&part, edge),
+            edge: refs[0],
             size,
-            size_end,
+            size_end: size_end.filter(|_| !several),
             chamfer,
-            chain,
-            more: Vec::new(),
+            chain: chain || several,
+            more: refs[1..].to_vec(),
         };
         let label = tr(if chamfer { "Chamfer" } else { "Fillet" });
         // worked out once up front so a failure can be told instead of emptying the body
         self.change_body(label.into(), id, move || {
             let attempt = match size_end {
+                _ if several => crate::model::round_edges(&part, &refs, size, chamfer),
                 Some(end) => nurbix_brep::fillet_edge_var(&part, edge, size, end, chamfer),
                 None if chain => nurbix_brep::fillet_chain(&part, edge, size, chamfer),
                 None => nurbix_brep::fillet_edge(&part, edge, size, chamfer),
@@ -599,6 +667,7 @@ impl NurbixApp {
             });
             match attempt {
                 Ok(_) => Ok((geom, said.into())),
+                Err(e) if several => Err(tf!("Cannot round these edges together: {}", e)),
                 Err(e) => Err(tf!("Cannot round this edge: {}", e)),
             }
         });

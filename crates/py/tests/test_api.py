@@ -236,7 +236,8 @@ def test_type_hints_match_the_module():
         elif isinstance(node, ast.FunctionDef):
             hinted.setdefault("", set()).add(node.name)
     public = lambda obj: {n for n in dir(obj) if not n.startswith("_")}
-    module = {n for n in public(nurbix) if not isinstance(getattr(nurbix, n), type)}
+    # (a wheel is a package around the module, which it has as `nurbix.nurbix`)
+    module = {n for n in public(nurbix) if not isinstance(getattr(nurbix, n), (type, type(ast)))}
     assert module == hinted[""], (module ^ hinted[""])
     for cls in ("Part", "Profile", "Edge", "Face"):
         hints = {n for n in hinted[cls] if not n.startswith("_")}

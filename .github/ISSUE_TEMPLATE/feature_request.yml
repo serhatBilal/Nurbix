@@ -1,0 +1,16 @@
+name: Something is missing
+description: A tool, a file format, a better way of doing something.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to make, and what stops you?
+      description: The work behind the wish says more than the button you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How should it work?
+      description: Is there a program that does it well? Pictures of your own work are welcome.

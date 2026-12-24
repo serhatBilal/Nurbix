@@ -53,9 +53,9 @@ pub use boolean::{boolean, faces_of_triangles, on_mesh_fallback, trim_by_solid, 
 pub use erode::shell_erode;
 pub use features::{drawing_features, drill_holes, round_hole, HoleError};
 pub use fillet::{
-    edge_cutter, fillet_chain, fillet_chain_edges, fillet_corner, fillet_edge, fillet_edge_var,
-    fillet_edges, fillet_ref, fillet_ref_chain, fillet_ref_var, tangent_chain, Cutter, EdgeRef,
-    FilletError,
+    chamfer_edges, edge_cutter, fillet_chain, fillet_chain_edges, fillet_corner, fillet_edge,
+    fillet_edge_var, fillet_edges, fillet_ref, fillet_ref_chain, fillet_ref_var, sharp_edges_of,
+    tangent_chain, Cutter, EdgeRef, FilletError,
 };
 pub use geom::{Curve, Frame, NurbsPatch, Surface};
 pub use helix::{helix_sweep, helix_sweep_local, HelixError};

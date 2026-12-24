@@ -92,7 +92,7 @@ cargo run --release -p nurbix -- mcp                   # 供 AI 助手使用的 
 Windows、macOS 和 Linux 的安装包见 [Releases](https://github.com/serhatBilal/Nurbix/releases) 页面。
 
 ### Python
-`crates/py` 构建 Python 模块 `nurbix`：`cd crates/py && maturin develop --release`。
+从 0.1.0-beta.7 起，每个[版本](https://github.com/serhatBilal/Nurbix/releases)都附带适用于 Windows、macOS 和 Linux 的现成模块（Python 3.9+）：下载对应系统的 `.whl` 文件并用 `pip install` 安装。`crates/py` 构建 Python 模块 `nurbix`：`cd crates/py && maturin develop --release`。
 
 ```python
 import nurbix

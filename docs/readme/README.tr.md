@@ -92,7 +92,7 @@ cargo run --release -p nurbix -- mcp                   # yapay zekâ asistanlar�
 Windows, macOS ve Linux için hazır indirmeler [Releases](https://github.com/serhatBilal/Nurbix/releases) sayfasında.
 
 ### Python
-`crates/py` Python modülü `nurbix`'i derler: `cd crates/py && maturin develop --release`.
+0.1.0-beta.7'den başlayarak her [sürümde](https://github.com/serhatBilal/Nurbix/releases) modül Windows, macOS ve Linux için hazır gelir (Python 3.9+): sisteminizin `.whl` dosyasını indirip `pip install` ile kurun. `crates/py` Python modülü `nurbix`'i derler: `cd crates/py && maturin develop --release`.
 
 ```python
 import nurbix

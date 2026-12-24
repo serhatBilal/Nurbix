@@ -4,6 +4,10 @@
 # local assistant state
 /.claude/
 
+# the licence texts a Python wheel is built with (release.yml copies them)
+/crates/py/LICENSE
+/crates/py/NOTICE-THIRD-PARTY.txt
+
 # the built web site (python3 site/build.py)
 site/dist/
 __pycache__/

@@ -6,14 +6,15 @@
 //!
 //! `NURBIX_STRESS=rounds:0..300` surveys a range of solids and prints what is wrong and what was
 //! refused (each one with `NURBIX_STRESS_ALL`); `rerounds:` the same once an edge is rounded,
-//! with whole chains; `shells:`, `rounded:` and `chained:` shells, the last two of solids with
+//! with whole chains; `several:` several edges in one step; `shells:`, `rounded:` and `chained:` shells, the last two of solids with
 //! rounded edges, `chained:` along whole chains.
 //! `shells:5,72` takes these two, `shells:0..300:25.4` solids so many times as large.
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
+use nurbix_brep::profile::{extrude_local, Loop2, Profile, Seg2};
 use nurbix_brep::{
-    boolean, fillet_chain, fillet_edge, mass_props, shell_body, shell_is_uneven, Edge, Face, Part,
-    Surface, Xform,
+    boolean, chamfer_edges, fillet_chain, fillet_edge, fillet_edges, mass_props, sharp_edges_of,
+    shell_body, shell_is_uneven, Edge, Face, Part, Surface, Xform,
 };
 use nurbix_mesh::csg::BoolOp;
 use nurbix_mesh::tree::Tree;
@@ -694,6 +695,148 @@ fn overdone(part: &Part, round: &Part, edge: &Edge, size: f64, seed: u64) -> Vec
     out
 }
 
+/// Several edges of a solid rounded and chamfered in one step: all sharp ones of a face, or a few
+/// picked anywhere. What each takes when it is made alone is taken, and nothing else is.
+fn several(seed: u64, scale: f64) -> Found {
+    let Some((part, name)) = solid(seed, scale) else {
+        return Found::default();
+    };
+    let mut f = Found::default();
+    let mut r = Rng(seed ^ 0x5e7e);
+    let count = part.edges().len();
+    for turn in 0..3 {
+        let size = scale * [0.5, 1.0, 2.0][r.below(3) as usize];
+        let picks = match turn {
+            0 => sharp_edges_of(&part, r.below(part.faces.len() as u64) as usize),
+            _ => (0..2 + r.below(4))
+                .map(|_| r.below(count as u64) as usize)
+                .collect(),
+        };
+        for chamfer in [false, true] {
+            f.several(&part, &name, seed, &picks, size, chamfer);
+        }
+    }
+    f
+}
+
+impl Found {
+    fn several(
+        &mut self,
+        part: &Part,
+        name: &str,
+        seed: u64,
+        picks: &[usize],
+        size: f64,
+        chamfer: bool,
+    ) {
+        let edges = part.edges();
+        let kind = if chamfer { "chamfer" } else { "round" };
+        let what = format!("{seed} ({name}) {kind} {size} of edges {picks:?}");
+        if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+            eprintln!("TRY {what}");
+        }
+        let one = |e: usize| fillet_chain(part, e, size, chamfer);
+        // (smooth edges have nothing to round and are passed over)
+        let sharp: Vec<usize> = (0..part.faces.len())
+            .flat_map(|k| sharp_edges_of(part, k))
+            .collect();
+        let picks: Vec<usize> = picks
+            .iter()
+            .copied()
+            .filter(|e| sharp.contains(e))
+            .collect();
+        let alone: Vec<Part> = picks.iter().filter_map(|e| one(*e).ok()).collect();
+        let t = Instant::now();
+        let made = match chamfer {
+            true => chamfer_edges(part, &picks, size),
+            false => fillet_edges(part, &picks, size),
+        };
+        self.times.push((t.elapsed().as_secs_f64(), what.clone()));
+        let made = match made {
+            Ok(p) => p,
+            Err(why) => {
+                // (each can be made, all together not)
+                let each = alone.len() == picks.len();
+                let why = format!("{}{why}", if each { "each alone can: " } else { "" });
+                if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+                    eprintln!("NO {why}");
+                }
+                self.refused.entry(why).or_default().push(what);
+                return;
+            }
+        };
+        self.done += 1;
+        if let Err(why) = measure(&made) {
+            self.wrong.push(format!("{what}: {why}"));
+            return;
+        }
+        if alone.len() < picks.len() || picks.is_empty() {
+            return;
+        }
+        let whole = measure(part).map_or(0.0, |m| m.0);
+        let more: Vec<bool> = (alone.iter())
+            .map(|p| measure(p).map_or(0.0, |m| m.0) > whole)
+            .collect();
+        // (fills and cuts take from each other where they meet)
+        let one_kind = more.iter().all(|m| *m == more[0]);
+        let mut fine = nurbix_brep::TessParams::for_part(part);
+        fine.deflection = fine.deflection.min(0.01 * size);
+        let tree = |p: &Part| Tree::new(&nurbix_brep::tessellate_part(p, &fine).0);
+        let (old, new) = (tree(part), tree(&made));
+        let alone: Vec<Tree> = alone.iter().map(tree).collect();
+        // (where the rims of a pocket meet, what is taken lies in a mitre beyond both)
+        let mitred = |p: Vec3| {
+            let out = |e: &Edge| {
+                let ends = [(e.start, e.end), (e.end, e.start)];
+                let mut out = ends
+                    .into_iter()
+                    .map(|(v, w)| (v, (v - w) / (v - w).length()));
+                out.find(|(v, d)| (p - *v).dot(*d) > 0.0 && (p - *v).length() < 3.0 * size)
+            };
+            let over = picks.iter().filter_map(|&e| out(&edges[e]));
+            let over: Vec<(Vec3, Vec3)> = over.collect();
+            (over.iter().enumerate()).any(|(i, (v, _))| {
+                let mut others = over[..i].iter();
+                others.any(|(w, _)| (*v - *w).length() < 1e-6)
+            })
+        };
+        let mut r = Rng(seed ^ 0xa11);
+        let mut any = || (r.next() >> 11) as f64 / (1u64 << 53) as f64;
+        let mut off = Vec::new();
+        for e in picks.iter().map(|e| &edges[*e]) {
+            let (a, b) = e.range();
+            for _ in 0..800 {
+                let v = Vec3::new(any(), any(), any()) * 2.0 - Vec3::new(1.0, 1.0, 1.0);
+                let p = e.curve.point(a + (b - a) * any()) + v * (1.3 * size);
+                let far = |t: &Tree| t.near(p, 0.0, f64::MAX)[0].0 > 0.03 * size;
+                if !far(&old) || !far(&new) || !alone.iter().all(far) {
+                    continue;
+                }
+                let was = old.inside(p);
+                let taken = alone.iter().any(|t| t.inside(p) != was);
+                let is = new.inside(p) != was;
+                if taken && !is && one_kind {
+                    off.push(format!("{p:?} is left, which one of them alone takes"));
+                }
+                if is && !taken && chamfer && one_kind && !mitred(p) {
+                    off.push(format!("{p:?} is taken, which none of them alone takes"));
+                }
+            }
+        }
+        if !chamfer {
+            let each = picks.iter().map(|e| &edges[*e]);
+            off.extend(each.flat_map(|e| overdone(part, &made, e, size, seed)));
+        }
+        if let Some(first) = off.first() {
+            if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+                off.iter().take(30).for_each(|x| eprintln!("  {x}"));
+            }
+            self.wrong
+                .push(format!("{what}: {} places, {first}", off.len()));
+        }
+    }
+}
+
 /// [`rounds`] of the solid once one of its edges is rounded, each edge with those it runs on
 /// smoothly in.
 fn rerounds(seed: u64, scale: f64) -> Found {
@@ -1204,6 +1347,7 @@ fn survey() {
         "rounded" => rounded,
         "chained" => chained,
         "rerounds" => rerounds,
+        "several" => several,
         _ => rounds,
     };
     let seeds: Vec<u64> = match p[1].split_once("..") {
@@ -1929,7 +2073,7 @@ fn a_box_round_all_over_is_hollowed_exactly() {
     [5.0, 3.0, 2.0, 1.0].into_par_iter().for_each(|r: f64| {
         let b = box_part(40.0, 30.0, 20.0);
         let all: Vec<usize> = (0..b.edges().len()).collect();
-        let b = nurbix_brep::fillet_edges(&b, &all, r).unwrap();
+        let b = fillet_edges(&b, &all, r).unwrap();
         let q = f64::max(r - 2.0, 0.0);
         let long = 4.0 * (36.0 + 26.0 + 16.0 - 6.0 * q);
         let corners = 8.0 * q * q * q * (1.0 - PI / 6.0);
@@ -1961,7 +2105,7 @@ fn a_box_with_round_corners_and_a_round_rim_is_hollowed_exactly() {
         }
         if q > 0.0 {
             let e = edge_at(&b, |p| (p.z - 20.0).abs() < 1e-9);
-            b = nurbix_brep::fillet_edges(&b, &[e], q).unwrap();
+            b = fillet_edges(&b, &[e], q).unwrap();
         }
         // (inside: corners rounded by 3, the rim by what is left of `q`)
         let i = f64::max(q - 2.0, 0.0);
@@ -2395,6 +2539,136 @@ fn edges_made_one_after_another_meet_in_any_order() {
                 assert_eq!(want.faces.len(), got.faces.len(), "{what}");
             }
         });
+}
+
+/// The rims of a pocket with straight walls (and the foot of a boss) meet in mitres in its
+/// corners, whatever the angle there and the order the edges are taken in: beyond both walls
+/// that is taken off which both edges' rounds take off. Rims of different sizes too.
+#[test]
+fn rims_of_a_pocket_meet_in_mitres_in_any_order() {
+    let polygon = |corners: &[(f64, f64)], from: f64, height: f64| {
+        let n = corners.len();
+        let line = |k: usize| Seg2::Line {
+            a: corners[k].into(),
+            b: corners[(k + 1) % n].into(),
+        };
+        let outline = Loop2 {
+            segs: (0..n).map(line).collect(),
+        };
+        let outline = Profile {
+            outer: outline,
+            holes: Vec::new(),
+        };
+        let up = Xform::translation(Vec3::new(0.0, 0.0, from));
+        extrude_local(&outline, height).unwrap().transformed(&up)
+    };
+    let outlines: [&[(f64, f64)]; 3] = [
+        &[(0.0, 0.0), (16.0, 0.0), (16.0, 12.0), (0.0, 12.0)],
+        &[(0.0, 0.0), (20.0, 0.0), (4.0, 15.0)],
+        &[
+            (3.0, 0.0),
+            (14.0, -2.0),
+            (20.0, 7.0),
+            (11.0, 16.0),
+            (0.0, 11.0),
+        ],
+    ];
+    let plate = || box_part(60.0, 60.0, 10.0);
+    let plate = plate().transformed(&Xform::translation(Vec3::new(-20.0, -20.0, 0.0)));
+    let mut cases = Vec::new();
+    for outline in outlines {
+        for boss in [false, true] {
+            for chamfer in [false, true] {
+                cases.push((outline, boss, chamfer));
+            }
+        }
+    }
+    cases.into_par_iter().for_each(|(outline, boss, chamfer)| {
+        let n = outline.len();
+        let what = format!("{n} corners, boss {boss}, chamfer {chamfer}");
+        let (op, from) = match boss {
+            true => (BoolOp::Union, 9.0),
+            false => (BoolOp::Subtract, 4.0),
+        };
+        let part = boolean(&plate, &polygon(outline, from, 8.0), op).unwrap();
+        let rim = |p: &Part, k: usize| {
+            let at = |k: usize| Vec3::new(outline[k % n].0, outline[k % n].1, 10.0);
+            let (a, d) = (at(k), at(k + 1) - at(k));
+            edge_at(p, |v| {
+                (v - a).cross(d).length() < 1e-6 * d.length() && (v.z - 10.0).abs() < 1e-6
+            })
+        };
+        let volume = |p: &Part| measure(p).expect(&what).0;
+        let whole = volume(&part);
+        let one = |p: &Part, k: usize, size: f64| {
+            let made = fillet_edge(p, rim(p, k), size, chamfer);
+            made.unwrap_or_else(|e| panic!("{what}, edge {k}: {e}"))
+        };
+        // all of one size: the section all along, and in each corner its moment
+        let size = 1.5;
+        let (section, moment) = match chamfer {
+            true => (0.5, 1.0 / 6.0),
+            false => (1.0 - PI / 4.0, 5.0 / 6.0 - PI / 4.0),
+        };
+        let side = |k: usize| {
+            let (a, b) = (outline[k % n], outline[(k + 1) % n]);
+            Vec3::new(b.0 - a.0, b.1 - a.1, 0.0)
+        };
+        let length: f64 = (0..n).map(|k| side(k).length()).sum();
+        let corners = (0..n).map(|k| {
+            let (a, b) = (side(k) * -1.0, side(k + 1));
+            let angle = (a.dot(b) / (a.length() * b.length())).acos();
+            2.0 / (0.5 * angle).tan()
+        });
+        let want = section * size * size * length + moment * size.powi(3) * corners.sum::<f64>();
+        let orders: [Vec<usize>; 3] = [
+            (0..n).collect(),
+            (0..n).rev().collect(),
+            (0..n).step_by(2).chain((1..n).step_by(2)).collect(),
+        ];
+        for order in &orders {
+            let made = order.iter().fold(part.clone(), |p, &k| one(&p, k, size));
+            let got = (volume(&made) - whole).abs();
+            assert!(
+                (got - want).abs() < 1e-3,
+                "{what}, {order:?}: {got}, not {want}"
+            );
+            assert_eq!(made.faces.len(), part.faces.len() + n, "{what}, {order:?}");
+        }
+        // in one step
+        let rims: Vec<usize> = (0..n).map(|k| rim(&part, k)).collect();
+        let made = match chamfer {
+            true => chamfer_edges(&part, &rims, size),
+            false => fillet_edges(&part, &rims, size),
+        };
+        let got = (volume(&made.expect(&what)) - whole).abs();
+        assert!((got - want).abs() < 1e-3, "{what}: {got}, not {want}");
+        // of different sizes
+        let size = |k: usize| [1.0, 2.0, 1.5, 0.7, 1.8][k];
+        let made = |order: &[usize]| {
+            volume(&(order.iter()).fold(part.clone(), |p, &k| one(&p, k, size(k))))
+        };
+        let first = made(&orders[0]);
+        for order in &orders[1..] {
+            let got = made(order);
+            assert!(
+                (got - first).abs() < 1e-3,
+                "{what}, {order:?}: {got}, not {first}"
+            );
+        }
+    });
+}
+
+/// Several edges of a solid rounded and chamfered in one step: all sharp ones of a face, or some
+/// picked anywhere.
+#[test]
+fn several_edges_are_rounded_in_one_step() {
+    let seeds = [0, 3, 9, 23, 41, 43, 322];
+    let found: Vec<Found> = seeds.into_par_iter().map(|s| several(s, 1.0)).collect();
+    for (f, seed) in found.iter().zip(seeds) {
+        assert!(f.done > 3, "{seed}: {:?}", f.refused);
+        assert!(f.wrong.is_empty(), "{:?}", f.wrong);
+    }
 }
 
 /// An edge that goes on smoothly where the solid grows out (up the round at the foot of a block)

@@ -92,7 +92,7 @@ cargo run --release -p nurbix -- mcp                   # MCP-Server für KI-Assi
 Fertige Downloads für Windows, macOS und Linux gibt es auf der Seite [Releases](https://github.com/serhatBilal/Nurbix/releases).
 
 ### Python
-`crates/py` baut das Python-Modul `nurbix`: `cd crates/py && maturin develop --release`.
+Ab 0.1.0-beta.7 liegt das Modul jeder [Version](https://github.com/serhatBilal/Nurbix/releases) fertig für Windows, macOS und Linux bei (Python 3.9+): die `.whl`-Datei Ihres Systems herunterladen und mit `pip install` installieren. `crates/py` baut das Python-Modul `nurbix`: `cd crates/py && maturin develop --release`.
 
 ```python
 import nurbix

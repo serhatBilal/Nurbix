@@ -376,6 +376,26 @@ impl NurbixApp {
                             crate::crash::reveal(&dir.join("nurbix.log"));
                         }
                     }
+                    // (the page opens with the report in its form: nothing goes out before it
+                    // is sent there)
+                    if ui
+                        .button(tr("Open the form on GitHub"))
+                        .on_hover_text(tr(
+                            "Opens the browser with this report filled in; you send it there yourself, and everyone can read it",
+                        ))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(self.help.report.clone());
+                        let (url, whole) = issue_link(&self.help.report, &self.gpu_info);
+                        self.status = if !crate::links::open(&url) {
+                            tr("The browser could not be opened; the report is copied").into()
+                        } else if whole {
+                            tr("The form opens in the browser").into()
+                        } else {
+                            tr("The form opens in the browser; the report is copied: paste it there")
+                                .into()
+                        };
+                    }
                     if let Some(to) = crate::links::SUPPORT_EMAIL {
                         if ui.button(tf!("E-mail to {}", to)).clicked() {
                             crate::links::open(&mail_link(to, &self.help.report));
@@ -390,18 +410,41 @@ impl NurbixApp {
     }
 }
 
+/// `s` as it stands in a link.
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The page of a new issue, its form (`.github/ISSUE_TEMPLATE/bug_report.yml`) filled in from
+/// `report`: the version and the system in fields of their own, and what is written above the
+/// dashes, if the link does not get too long for Windows to open with it (whether it does not).
+pub fn issue_link(report: &str, graphics: &str) -> (String, bool) {
+    let said = report.split("\n---\n").next().unwrap_or_default().trim();
+    let os = std::env::consts::OS;
+    let system = format!("{os} {}, {graphics}", std::env::consts::ARCH);
+    let mut url = format!(
+        "{}?template=bug_report.yml&version={}&system={}",
+        crate::links::ISSUE,
+        enc(&crate::cli::version()),
+        enc(&system),
+    );
+    let what = format!("&what={}", enc(said));
+    let whole = url.len() + what.len() < 2000;
+    if whole {
+        url += &what;
+    }
+    (url, whole)
+}
+
 /// A `mailto:` link with the report as its body.
 pub fn mail_link(to: &str, body: &str) -> String {
-    let enc = |s: &str| -> String {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect()
-    };
     format!(
         "mailto:{to}?subject={}&body={}",
         enc(&format!("Nurbix {}", env!("CARGO_PKG_VERSION"))),
@@ -461,6 +504,24 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "no Turkish for {missing:?}");
+    }
+
+    #[test]
+    fn an_issue_link_fills_the_form() {
+        let report = "It broke & fell\n\n---\nNurbix 1 on linux\nLog: /home/me/nurbix.log";
+        let (url, whole) = issue_link(report, "Some GPU (Vulkan)");
+        assert!(whole && crate::links::allowed(&url));
+        assert!(url.ends_with("&what=It%20broke%20%26%20fell"), "{url}");
+        assert!(url.contains("&system=") && url.contains("Some%20GPU"));
+        // (the log's place, with the user's name in it, stays out of a public page)
+        assert!(!url.contains("home"), "{url}");
+        let (url, whole) = issue_link(&"word ".repeat(1000), "GPU");
+        assert!(!whole && url.len() < 2000 && !url.contains("what="));
+        // the fields are those of the form
+        let form = include_str!("../../../../.github/ISSUE_TEMPLATE/bug_report.yml");
+        for id in ["what", "version", "system"] {
+            assert!(form.contains(&format!("id: {id}\n")), "{id}");
+        }
     }
 
     #[test]

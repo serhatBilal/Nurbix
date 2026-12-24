@@ -141,6 +141,9 @@ struct PatternDialog {
     angle: f64,
 }
 
+/// A body, edges of it and its revision, and those edges with all that run on smoothly from them.
+type RoundChains = ((u64, Vec<usize>, u64), Vec<usize>);
+
 /// What Properties knows of the values of a body bound to expressions of the parameters.
 struct BindCtx<'a> {
     body: u64,
@@ -555,8 +558,8 @@ pub struct NurbixApp {
     round_end: Option<f64>,
     /// The round dialog also rounds the edges that run on smoothly from the picked one.
     round_chain: bool,
-    /// Those edges while the dialog is open, for the (body, edge, revision) they were found for.
-    round_chain_edges: Option<((u64, usize, u64), Vec<usize>)>,
+    /// Those edges while the dialog is open, for the picked ones they were found for.
+    round_chain_edges: Option<RoundChains>,
     path: Option<PathBuf>,
     dirty: bool,
     last_title: String,

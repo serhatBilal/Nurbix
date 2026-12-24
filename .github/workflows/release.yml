@@ -161,11 +161,61 @@ jobs:
         with:
           name: nurbix-${{ matrix.name }}
           path: out/*
+  # The Python module as ready wheels: one file per system, for every Python from 3.9 on (abi3).
+  # Linux is built in the manylinux container: it runs wherever glibc is 2.28 or later.
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          # (Apple Silicon and Intel in one file)
+          - os: macos-latest
+            target: universal2-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # (a wheel carries the licence texts of what is in it: maturin takes these names along)
+      - shell: bash
+        run: |
+          cp LICENSE crates/py/LICENSE
+          cp THIRD-PARTY-NOTICES.txt crates/py/NOTICE-THIRD-PARTY.txt
+      - uses: PyO3/maturin-action@v1
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        with:
+          maturin-version: v1.17.0
+          target: ${{ matrix.target }}
+          manylinux: "2_28"
+          args: --release --locked --out out --manifest-path crates/py/Cargo.toml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: try it
+        shell: bash
+        run: |
+          python -m pip install --no-index --find-links out nurbix
+          python crates/py/tests/test_api.py
+      - name: checksums
+        shell: bash
+        run: |
+          cd out
+          for f in *; do
+            if command -v sha256sum > /dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi > "$f.sha256"
+          done
+          cat -- *.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nurbix-python-${{ matrix.target }}
+          path: out/*
   # Optional: when the repository has a VT_API_KEY secret (a VirusTotal account's key), every
   # package is sent to VirusTotal and the links to its reports are printed, to see before
   # publishing whether an antivirus flags the unsigned programs. Without the secret, skipped.
   virustotal:
-    needs: build
+    needs: [build, python]
     runs-on: ubuntu-latest
     env:
       VT_API_KEY: ${{ secrets.VT_API_KEY }}
@@ -191,7 +241,7 @@ jobs:
           done
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, python]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

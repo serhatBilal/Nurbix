@@ -40,7 +40,7 @@ Delikli ve köşeleri yuvarlatılmış bir plaka:
 4. **Daire**'yi seçip ortaya, sonra büyüklüğü için bir daha tıklayın; daireyi seçip `6` **Ölçü** verin (yarıçap).
 5. Sağdaki panelde **Ekstrüzyon** kalsın, **Derinlik**'i `8` yapın.
 6. **Sketch'i bitir**'e basın. Plaka belirir; daire delik oldu.
-7. **E**'ye basın (ya da **Görünüm ▸ Kenar seç**) ve dört düşey köşe kenarından birine tıklayın. Sonra **Değiştir ▸ Kenara radyus…**, yarıçap `4`, uygulayın. Öbür köşeler için de aynısını yapın.
+7. **E**'ye basın (ya da **Görünüm ▸ Kenar seç**) ve dört düşey köşe kenarından birine tıklayın. Sonra **Değiştir ▸ Kenara radyus…**, öbür üçüne de tıklayın, yarıçap `4`, uygulayın.
 8. **Dosya ▸ Kaydet** (Ctrl+S) bir `.nbx` projesi yazar. **Dosya ▸ Dışa aktar ▸ STEP dışa aktar…** her CAD programının açtığı bir dosya yazar.
 
 Karşılama kartındaki (ve **Dosya ▸ Örnek aç**'taki) **örnek projeler**, incelenip parçalarına ayrılabilecek hazır modellerdir.
@@ -76,7 +76,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Geri al** (Ctrl+Z) ve **Yinele** (Ctrl+Shift+Z) her yerde çalışır.
 
 ## Gövdeyi değiştirme
-- **Radyus ve pah:** **E**'ye basın, bir kenara tıklayın, sonra **Değiştir ▸ Kenara radyus…** ya da **Kenara pah…**. Teğet devam eden kenarlar birlikte yuvarlanır; yarıçap kenar boyunca değişebilir de.
+- **Radyus ve pah:** **E**'ye basın, bir kenara tıklayın, sonra **Değiştir ▸ Kenara radyus…** ya da **Kenara pah…**. Araç açıkken tıkladığınız her kenar aynı adıma eklenir (ikinci tıklama çıkarır); seçili bir yüzle başlatılırsa o yüzün bütün kenarlarını alır. Teğet devam eden kenarlar birlikte yuvarlanır; yarıçap kenar boyunca değişebilir de.
 - **Köşe yuvarlatma:** bir kenara köşesine yakın tıklayın, sonra **Değiştir ▸ Köşeyi yuvarlat…**.
 - **Kabuk:** **Değiştir ▸ Kabuk…** gövdeyi bir duvar kalınlığıyla oyar; **F2** ile seçilen yüz açık kalır.
 - **Delik:** düz bir yüz seçin (**F2**), sonra **Değiştir ▸ Delik…**: düz, havşa başlı, konik havşalı ya da dişli; M1.6'dan M24'e metrik ölçüler; boydan boya ya da bir derinliğe.

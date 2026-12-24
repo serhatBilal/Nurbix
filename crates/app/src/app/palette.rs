@@ -830,9 +830,11 @@ impl NurbixApp {
             Cmd::EditInPlace => {
                 self.bodies.assembly.open.is_some() || !self.picked_units().0.is_empty()
             }
-            Cmd::Fillet | Cmd::Chamfer | Cmd::Thread | Cmd::SurfExtend => {
-                self.selected_edge.is_some()
+            // (of a face: all its edges)
+            Cmd::Fillet | Cmd::Chamfer => {
+                self.selected_edge.is_some() || self.selected_face.is_some()
             }
+            Cmd::Thread | Cmd::SurfExtend => self.selected_edge.is_some(),
             Cmd::MoveFace
             | Cmd::DraftFaces
             | Cmd::DeleteFace
@@ -988,8 +990,13 @@ impl NurbixApp {
             Cmd::StandardPart => self.open_standard_part(),
             Cmd::Pattern => self.pattern = Some(Default::default()),
             Cmd::Shell => self.shell_dialog = Some(1.0),
-            Cmd::Fillet => self.round = Some((false, 1.0)),
-            Cmd::Chamfer => self.round = Some((true, 1.0)),
+            Cmd::Fillet | Cmd::Chamfer => {
+                if self.selected_edge.is_some() || self.pick_edges_of_face() {
+                    self.round = Some((c == Cmd::Chamfer, 1.0));
+                } else {
+                    self.status = tr("This face has no sharp edges").into();
+                }
+            }
             Cmd::RoundCorner => {
                 self.round_corner = true;
                 self.round = Some((false, 1.0));

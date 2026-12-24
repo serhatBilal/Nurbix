@@ -77,7 +77,10 @@ pub(super) fn help(c: Cmd) -> &'static str {
 pub(super) fn needs(c: Cmd) -> &'static str {
     match c {
         Cmd::Shell => "Select a solid with planar faces (optionally pick a face with F2 to open)",
-        Cmd::Fillet | Cmd::Chamfer | Cmd::Thread => "Enable View > Select edges and click an edge",
+        Cmd::Fillet | Cmd::Chamfer => {
+            "Click an edge (View > Select edges) or a face, for all its edges (View > Select faces)"
+        }
+        Cmd::Thread => "Enable View > Select edges and click an edge",
         Cmd::RoundCorner => "Select edges, then click an edge close to the corner you want",
         Cmd::SketchCut | Cmd::SketchBoss | Cmd::Hole => {
             "View > Select faces, then click a planar face"
