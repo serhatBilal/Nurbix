@@ -8,7 +8,6 @@ What comes next, in the order we plan it. There are no dates: Nurbix is a young 
 - Signed installers, so Windows and macOS stop warning about an unknown publisher.
 
 ## Next
-- **Placement by parameters:** a body's position and rotation driven by the document's parameters.
 - **Curvature-continuous fillets (G2),** whose highlights run on without a break.
 - **Sturdier modelling:** long chains of operations on one part, and exact shells of complex free-form parts.
 
@@ -19,6 +18,7 @@ What comes next, in the order we plan it. There are no dates: Nurbix is a young 
 - What you ask for most.
 
 ## Done lately
+- A body's position and rotation driven by the document's parameters.
 - Several edges in one fillet or chamfer step, meeting cleanly in every corner.
 - References that keep pointing at the right face when an earlier feature changes.
 - Assemblies of thousands of parts.

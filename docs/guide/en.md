@@ -72,7 +72,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 ## Editing
 - Select a body and its sizes appear in **Properties ▸ Parameters**; change them and the body rebuilds.
 - The **model tree** lists the selected body's features in order; right-click one to roll the body back to it, move it earlier or remove it. A fillet's or chamfer's size changes under **Properties ▸ Edit features**.
-- **Edit ▸ Parameters…** holds named values and equations (`width = 80`, `hole = width / 6`). Right-click a value in Properties to bind it to an expression.
+- **Edit ▸ Parameters…** holds named values and equations (`width = 80`, `hole = width / 6`). Right-click a value in Properties, a size or a position, to bind it to an expression.
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z) work everywhere.
 
 ## Changing a body

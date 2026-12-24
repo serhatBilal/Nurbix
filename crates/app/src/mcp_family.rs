@@ -18,7 +18,7 @@ pub(crate) fn tools() -> Vec<Value> {
             "body": {"type": "string", "description": "list the values of this body that can be bound"},
             "bind": {"type": "array", "items": {"type": "object", "properties": {
                 "body": {"type": "string"},
-                "field": {"type": "string", "description": "as listed for the body, e.g. \"Length X\", \"Radius\", \"Depth\""},
+                "field": {"type": "string", "description": "as listed for the body, e.g. \"Length X\", \"Radius\", \"Depth\", or where it stands: \"Position X\", \"Rotation Z (°)\""},
                 "at": {"type": "array", "items": {"type": "integer"}, "description": "which feature, as listed; needed where several have such a value"},
                 "value": {"type": ["string", "number", "null"], "description": "the expression; null lets it go"}
             }, "required": ["body", "field"]}}
@@ -132,11 +132,11 @@ impl Session {
         }
         if let Some(body) = args.get("body").and_then(Value::as_str) {
             let i = self.index(body)?;
-            let g = &self.bodies[i].geom;
-            let steps = crate::model::history(g);
+            let steps = crate::model::history(&self.bodies[i].geom);
             out.push(format!("values of {body}:"));
-            for (at, field, v) in params::values_in(g) {
-                let step = steps.get(at[0] as usize).map_or("", |s| s.as_str());
+            for (at, field, v) in params::values_of(&self.bodies[i]) {
+                let step = at.first().and_then(|k| steps.get(*k as usize));
+                let step = step.map_or("where it stands", |s| s.as_str());
                 out.push(format!(
                     "  at {at:?} ({step}): {field} = {}",
                     crate::expr::show(v)
@@ -150,7 +150,7 @@ impl Session {
         let (body, field) = (string(b, "body")?, string(b, "field")?);
         let i = self.index(body)?;
         let id = self.bodies[i].id;
-        let all = params::values_in(&self.bodies[i].geom);
+        let all = params::values_of(&self.bodies[i]);
         let fit: Vec<&Vec<u32>> = all.iter().filter(|x| x.1 == field).map(|x| &x.0).collect();
         let at = match b.get("at").filter(|a| !a.is_null()) {
             Some(a) => {
@@ -385,6 +385,29 @@ mod tests {
                 {"body": "bar", "field": "Length Y", "value": "wide"}]}),
         );
         assert!(t.contains("wide = if(long > 50, 20, 10) = 10"), "{t}");
+        // where a body stands goes by them too, and it is not moved by hand then
+        done(
+            &mut s,
+            "create",
+            json!({"shape": "box", "name": "cap", "size": [2, 2, 2]}),
+        );
+        let t = done(
+            &mut s,
+            "parameters",
+            json!({"body": "cap", "bind": [
+                {"body": "cap", "field": "Position X", "value": "long + 1"},
+                {"body": "cap", "field": "Rotation Z (°)", "value": 90}]}),
+        );
+        assert!(t.contains("(where it stands): Position X = 41"), "{t}");
+        assert!(t.contains("Rotation Z (°) = 90"), "{t}");
+        let up = json!({"body": "cap", "translate": [0, 0, 5]});
+        done(&mut s, "transform", up);
+        let (t, e) = call(
+            &mut s,
+            "transform",
+            json!({"body": "cap", "translate": [3, 0, 0]}),
+        );
+        assert!(e && t.contains("stands where the parameters say"), "{t}");
         for bad in [
             json!({"set": {"long": "nothing"}}),
             json!({"set": {"two words": 1}}),

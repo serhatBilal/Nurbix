@@ -354,6 +354,7 @@ pub fn bring_up(
     let vars = crate::expr::eval_table(&s.effective_parameters()).unwrap_or_default();
     for _ in 0..16 {
         let mut any = crate::model::solve_mates(m);
+        any |= crate::params::drive_places(m, &s.bindings, &vars).0;
         any |= crate::assembly::settle(m, &mut s.bindings, next_id);
         let mut rev = || {
             *next_rev += 1;

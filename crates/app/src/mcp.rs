@@ -867,6 +867,8 @@ impl Session {
         // mates, components, and sketches lying on faces of other bodies, body after body
         for _ in 0..16 {
             let mut any = crate::model::solve_mates(&mut self.bodies);
+            let bound = &self.settings.bindings;
+            any |= crate::params::drive_places(&mut self.bodies, bound, &vars).0;
             any |= self.with_ids(assembly::settle);
             let next = &mut self.next_id;
             let mut rev = || {
@@ -896,7 +898,7 @@ impl Session {
         b.tail = Default::default();
         let id = b.id;
         self.pmi.remove(&id);
-        self.settings.bindings.retain(|x| x.body != id);
+        (self.settings.bindings).retain(|x| x.body != id || x.is_place());
         self.refresh();
         let i = self.bodies.iter().position(|b| b.id == id);
         let i = i.ok_or("the body is gone")?;
@@ -1031,6 +1033,21 @@ impl Session {
         let to = assembly::placed(b).then(&x);
         assembly::place(b, &to);
         self.refresh();
+        let far = 1e-6 * (1.0 + to.point(Vec3::ZERO).length());
+        let is = assembly::placed(&self.bodies[self.index(name)?]);
+        let went = [
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ]
+        .iter()
+        .all(|p| (is.point(*p) - to.point(*p)).length() < far);
+        if !went && self.settings.bindings.iter().any(|x| x.is_place()) {
+            return Err(format!(
+                "{name} stands where the parameters say: change those, or let its position go \
+                 with `parameters`"
+            ));
+        }
         Ok(text(self.summary(name)))
     }
 

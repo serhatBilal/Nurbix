@@ -7,13 +7,41 @@
 //! into the second operand of the boolean reached so far and counts up that one's main line
 //! the same way. The main line of a geometry is itself, what it was made from (the body a
 //! fillet, chamfer, corner blend or shell was put on; the first operand of a boolean), and so
-//! on down.
+//! on down. An empty place is the body itself, whose values say where it stands ([`PLACE`]).
 
 use crate::doc::Binding;
+use crate::i18n::{tf, tr};
 use crate::model::{Body, Geometry};
 use crate::sketch::SketchOp;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The names of a body's own values, where it stands: its position, then its rotation.
+pub const PLACE: [&str; 6] = [
+    "Position X",
+    "Position Y",
+    "Position Z",
+    "Rotation X (°)",
+    "Rotation Y (°)",
+    "Rotation Z (°)",
+];
+
+/// The value of [`PLACE`] named `field` of a body.
+pub fn place_mut<'a>(b: &'a mut Body, field: &str) -> Option<&'a mut f64> {
+    let k = PLACE.iter().position(|f| *f == field)?;
+    Some(match k {
+        0..3 => &mut b.pos[k],
+        _ => &mut b.rot[k - 3],
+    })
+}
+
+/// Every value of `b` that can be bound: its place, its name and what it is now.
+pub fn values_of(b: &Body) -> Vec<(Vec<u32>, String, f64)> {
+    let own = b.pos.iter().chain(&b.rot);
+    let own = PLACE.iter().zip(own);
+    let own = own.map(|(f, v)| (Vec::new(), f.to_string(), *v));
+    values_in(&b.geom).into_iter().chain(own).collect()
+}
 
 /// The value Properties names `field` on `geom` itself (not on what it was made from).
 pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64> {
@@ -217,7 +245,7 @@ pub fn node_at_mut<'a>(g: &'a mut Geometry, at: &[u32]) -> Option<&'a mut Geomet
     }
 }
 
-/// Every value of `g` that can be bound: its place, its name and what it is now.
+/// Every value of the shape `g` that can be bound: its place, its name and what it is now.
 pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
     const FIELDS: &[&str] = &[
         "Length X",
@@ -425,7 +453,8 @@ pub fn sketch_places(g: &Geometry) -> Vec<Vec<u32>> {
 /// Puts the values of the parameters (`vars`) where they are bound: the body values of
 /// `bindings` and the sketch dimensions that have expressions, in every sketch of every body.
 /// A binding whose place a body does not have (an undone fillet) waits for it. Bodies changed
-/// get revision `rev`. Whether any changed, and what could not be worked out.
+/// get revision `rev`; those put elsewhere take the bodies along that are joined to them. Whether
+/// any changed, and what could not be worked out.
 pub fn drive(
     bodies: &mut [Body],
     bindings: &[Binding],
@@ -436,7 +465,7 @@ pub fn drive(
     let mut failed = Vec::new();
     for b in bodies.iter_mut() {
         let mut changed = false;
-        for bind in bindings.iter().filter(|x| x.body == b.id) {
+        for bind in bindings.iter().filter(|x| x.body == b.id && !x.is_place()) {
             let v = match crate::expr::eval(&bind.expr, vars) {
                 Ok(v) => v,
                 Err(e) => {
@@ -500,16 +529,70 @@ pub fn drive(
             any = true;
         }
     }
+    let (moved, wrong) = drive_places(bodies, bindings, vars);
+    failed.extend(wrong);
+    (any || moved, failed)
+}
+
+/// Puts the bodies whose position or rotation is bound where the parameters (`vars`) say, each
+/// with the bodies joined to it (its component, and what mates hold to it). Whether any moved,
+/// and what could not be worked out or does not hold: of two bodies in one component the later
+/// one has its way.
+pub fn drive_places(
+    bodies: &mut [Body],
+    bindings: &[Binding],
+    vars: &HashMap<String, f64>,
+) -> (bool, Vec<String>) {
+    let mut failed = Vec::new();
+    // (body, value, what it is to be)
+    let mut want: Vec<(usize, &str, f64)> = Vec::new();
+    for bind in bindings.iter().filter(|x| x.is_place()) {
+        let Some(i) = bodies.iter().position(|b| b.id == bind.body) else {
+            continue;
+        };
+        match crate::expr::eval(&bind.expr, vars) {
+            Ok(v) => want.push((i, &bind.field, v)),
+            Err(e) => failed.push(format!("{} · {}: {e}", bodies[i].name, tr(&bind.field))),
+        }
+    }
+    let mut order: Vec<usize> = want.iter().map(|w| w.0).collect();
+    order.sort_unstable();
+    order.dedup();
+    let mut any = false;
+    for i in order {
+        let stood = (bodies[i].pos, bodies[i].rot);
+        for (_, field, v) in want.iter().filter(|w| w.0 == i) {
+            if let Some(x) = place_mut(&mut bodies[i], field) {
+                *x = *v;
+            }
+        }
+        if (bodies[i].pos, bodies[i].rot) != stood {
+            any = true;
+            crate::model::move_group(bodies, bodies[i].id, stood.0, stood.1);
+        }
+    }
+    for (i, field, v) in want {
+        let far = 1e-9 * (1.0 + v.abs());
+        let is = place_mut(&mut bodies[i], field).map(|x| *x);
+        if is.is_some_and(|x| (x - v).abs() > far) {
+            let body = &bodies[i].name;
+            failed.push(tf!(
+                "{} · {}: a body joined to it is bound to stand elsewhere",
+                body,
+                tr(field)
+            ));
+        }
+    }
     (any, failed)
 }
 
-/// Body `to` takes the bindings of body `from` (a copy of it, or something made from it), each
-/// place put under `under`: nothing when `from`'s geometry is the main line of `to`, the place of
+/// Body `to` takes the bindings of body `from`'s shape (a copy of it, or something made from it),
+/// each place put under `under`: nothing when `from`'s geometry is the main line of `to`, the place of
 /// the boolean when it is that boolean's second operand.
 pub fn carry(bindings: &mut Vec<Binding>, from: u64, to: u64, under: &[u32]) {
     let taken: Vec<Binding> = bindings
         .iter()
-        .filter(|x| x.body == from)
+        .filter(|x| x.body == from && !x.is_place())
         .map(|x| Binding {
             body: to,
             at: under.iter().chain(&x.at).copied().collect(),
@@ -523,7 +606,7 @@ pub fn carry(bindings: &mut Vec<Binding>, from: u64, to: u64, under: &[u32]) {
 /// `f` (history entry i is place i up the main line); `None` drops the binding with its feature.
 pub fn remap(bindings: &mut Vec<Binding>, body: u64, f: impl Fn(u32) -> Option<u32>) {
     bindings.retain_mut(|x| {
-        if x.body != body {
+        if x.body != body || x.is_place() {
             return true;
         }
         match x.at.first().and_then(|&i| f(i)) {
@@ -875,6 +958,72 @@ mod tests {
         carry(&mut bindings, 4, 9, &[2]);
         assert_eq!(bindings.len(), 2);
         assert_eq!((bindings[1].body, bindings[1].at.clone()), (9, vec![2, 0]));
+    }
+
+    #[test]
+    fn where_a_body_stands_goes_by_the_parameters() {
+        let table = |w: &str| {
+            let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+            crate::expr::eval_table(&[row("w", w), row("gap", "5")]).unwrap()
+        };
+        let bind = |body: u64, field: &str, expr: &str| Binding {
+            body,
+            at: Vec::new(),
+            field: field.into(),
+            expr: expr.into(),
+        };
+        let mut bindings = vec![
+            bind(2, "Position X", "w + gap"),
+            bind(2, "Rotation Z (°)", "w * 3"),
+        ];
+        let mut bodies = vec![body(1, block()), body(2, block()), body(3, block())];
+        bodies[1].pos = [0.0, 7.0, 0.0];
+        let (any, failed) = drive(&mut bodies, &bindings, &table("30"), 9);
+        assert!(any && failed.is_empty(), "{failed:?}");
+        assert_eq!(
+            (bodies[1].pos, bodies[1].rot),
+            ([35.0, 7.0, 0.0], [0.0, 0.0, 90.0])
+        );
+        // its shape is not built again for that, and the others stay
+        assert_eq!((bodies[1].rev, bodies[0].pos), (0, [0.0; 3]));
+        assert!(!drive(&mut bodies, &bindings, &table("30"), 10).0);
+        // a body of the same component goes along: a quarter turn about the first one's corner
+        let of = |slot| {
+            Some(crate::assembly::Member {
+                slot,
+                unit: Some(77),
+                ..crate::assembly::Member::new(77)
+            })
+        };
+        (bodies[1].member, bodies[2].member) = (of(0), of(1));
+        bodies[1].rot = [0.0; 3];
+        bodies[2].pos = [45.0, 7.0, 0.0];
+        let (any, failed) = drive(&mut bodies, &bindings, &table("30"), 11);
+        assert!(any && failed.is_empty(), "{failed:?}");
+        let (p, r) = (bodies[2].pos, bodies[2].rot);
+        assert!(
+            (p[0] - 35.0).abs() < 1e-9 && (p[1] - 17.0).abs() < 1e-9,
+            "{p:?}"
+        );
+        assert!((r[2] - 90.0).abs() < 1e-9, "{r:?}");
+        // two that are joined and bound to stand apart cannot both have their way
+        bindings.push(bind(3, "Position X", "0"));
+        let (_, failed) = drive(&mut bodies, &bindings, &table("30"), 12);
+        assert!(
+            failed.len() == 1 && failed[0].contains("Body 2"),
+            "{failed:?}"
+        );
+        // the binding is the body's own: no copy takes it, and no change of its history drops it
+        carry(&mut bindings, 2, 9, &[]);
+        assert_eq!(bindings.len(), 3);
+        remap(&mut bindings, 2, |_| None);
+        assert_eq!(bindings.len(), 3);
+        // what can be bound tells of it
+        let has = values_of(&bodies[1]);
+        assert!(
+            has.contains(&(Vec::new(), "Rotation Z (°)".into(), 90.0)),
+            "{has:?}"
+        );
     }
 
     /// A plate w × d × t with a hole of radius `hole` through its middle: the plate's sizes

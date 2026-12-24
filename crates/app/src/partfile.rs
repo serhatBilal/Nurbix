@@ -432,7 +432,7 @@ fn renew(
     }
     let outside =
         |b: &Body| lost.contains(&b.id) || b.member.is_some_and(|p| gone.contains(&p.comp));
-    bindings.retain(|b| !changed.contains(&b.body));
+    bindings.retain(|b| b.is_place() || !changed.contains(&b.body));
     m.retain(|b| !outside(b));
     let mine: HashSet<u64> = mine.iter().map(|c| c.id).collect();
     for id in order.into_iter().filter(|id| mine.contains(id)) {

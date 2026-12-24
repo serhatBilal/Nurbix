@@ -951,9 +951,9 @@ impl NurbixApp {
             (_, Some(d)) if d == "linked" || d == "mirror-tool" => {
                 app.demo_linked(d == "mirror-tool")
             }
-            (_, Some("parameters")) => {
-                // a plate w × d × t with a hole through its middle, all from Edit ▸ Parameters;
-                // NURBIX_W sets w
+            (_, Some(d)) if d == "parameters" || d == "parameters-bound" => {
+                // a plate w × d × t with a hole through its middle and a peg in that, sizes
+                // and places all from Edit ▸ Parameters; NURBIX_W sets w
                 let w = std::env::var("NURBIX_W").unwrap_or_else(|_| "60".into());
                 app.settings.parameters = [
                     ("w", w.as_str()),
@@ -983,11 +983,13 @@ impl NurbixApp {
                     bind(plate, "Length Y", "d"),
                     bind(plate, "Length Z", "t"),
                 ]);
-                let mut d = SketchData::new(SketchPlane::Xy);
-                let o = d.sk.add_point(0.0, 0.0);
-                let c = d.sk.add_point(30.0, 20.0);
-                let circle = d.sk.add_circle(c, 5.0);
-                d.sk.add_constraint(nurbix_solver::Constraint::Fixed(o, [0.0, 0.0]));
+                let mut sketch = SketchData::new(SketchPlane::Xy);
+                let o = sketch.sk.add_point(0.0, 0.0);
+                let c = sketch.sk.add_point(30.0, 20.0);
+                let circle = sketch.sk.add_circle(c, 5.0);
+                sketch
+                    .sk
+                    .add_constraint(nurbix_solver::Constraint::Fixed(o, [0.0, 0.0]));
                 for (k, e) in [
                     (
                         nurbix_solver::Constraint::HorizontalDistance(o, c, 30.0),
@@ -999,21 +1001,32 @@ impl NurbixApp {
                     ),
                     (nurbix_solver::Constraint::Radius(circle, 5.0), "hole"),
                 ] {
-                    let i = d.sk.add_constraint(k);
-                    d.sk.set_expr(i, Some(e.into()));
+                    let i = sketch.sk.add_constraint(k);
+                    sketch.sk.set_expr(i, Some(e.into()));
                 }
                 let tool = app.add(
                     Geometry::Sketch {
-                        data: Arc::new(d),
+                        data: Arc::new(sketch),
                         op: SketchOp::Extrude { depth: 10.0 },
                     },
                     [0.0, 0.0, -1.0],
                 );
                 app.settings.bindings.push(bind(tool, "Depth", "t + 2"));
                 app.combine(plate, tool, BoolOp::Subtract);
+                let peg = app.add(Geometry::Cylinder { r: 1.0, h: 1.0 }, [0.0; 3]);
+                let own = |field: &str, expr: &str| crate::doc::Binding {
+                    at: Vec::new(),
+                    ..bind(peg, field, expr)
+                };
+                app.settings.bindings.extend([
+                    bind(peg, "Radius", "hole - 0.5"),
+                    bind(peg, "Height", "3 * t"),
+                    own("Position X", "w / 2"),
+                    own("Position Y", "d / 2"),
+                ]);
                 app.apply_parameters();
-                app.selected = app.bodies.last().map(|b| b.id);
-                app.params_open = true;
+                app.selected = Some(peg);
+                app.params_open = d == "parameters";
                 app.camera.set_view(-60.0, 30.0);
                 app.fit_view();
             }

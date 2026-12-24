@@ -782,21 +782,25 @@ impl NurbixApp {
             });
         }
 
+        use crate::params::PLACE;
+        let axes = ["X", "Y", "Z"];
         let stood = (b.pos, b.rot);
         if crate::ui::section(ui, tr("Placement")) {
             ui.label(egui::RichText::new(tr("Position")).small().weak());
             ui.horizontal_wrapped(|ui| {
-                for (axis, v) in ["X", "Y", "Z"].iter().zip(b.pos.iter_mut()) {
+                for ((axis, field), v) in axes.iter().zip(&PLACE[..3]).zip(b.pos.iter_mut()) {
                     ui.label(*axis);
-                    let r = ui.add(crate::units::len(v).speed(0.05));
+                    let (now, drag) = (*v, crate::units::len(v).speed(0.05));
+                    let r = bindable(ui, now, drag, (&[], field), &bind, &mut binds);
                     track(&r, &mut look_changed);
                 }
             });
             ui.label(egui::RichText::new(tr("Rotation (°)")).small().weak());
             ui.horizontal_wrapped(|ui| {
-                for (axis, v) in ["X", "Y", "Z"].iter().zip(b.rot.iter_mut()) {
+                for ((axis, field), v) in axes.iter().zip(&PLACE[3..]).zip(b.rot.iter_mut()) {
                     ui.label(*axis);
-                    let r = ui.add(crate::units::turn(v).speed(0.5));
+                    let (now, drag) = (*v, crate::units::turn(v).speed(0.5));
+                    let r = bindable(ui, now, drag, (&[], field), &bind, &mut binds);
                     track(&r, &mut look_changed);
                 }
             });

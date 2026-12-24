@@ -37,6 +37,28 @@ impl NurbixApp {
         any
     }
 
+    /// Bodies whose position or rotation is bound and that were moved by something else (by
+    /// hand, by a mate) go back to where the parameters say, once after every edit.
+    pub(super) fn keep_places(&mut self) {
+        let bound = self.settings.bindings.iter().any(|b| b.is_place());
+        if !bound || self.placed == self.edits || self.param_error.is_some() {
+            return;
+        }
+        self.placed = self.edits;
+        let (moved, failed) = crate::params::drive_places(
+            &mut self.bodies,
+            &self.settings.bindings,
+            &self.param_values,
+        );
+        if let Some(f) = failed.first() {
+            self.status = tf!("Parameters: {}", f);
+        } else if moved {
+            self.status =
+                tr("The body stands where the parameters say: free its position to move it").into();
+        }
+        self.upload_pending |= moved;
+    }
+
     /// The Parameters window: name, expression and value of each, the values bound to them.
     /// A name changed is changed in every expression of the project when its field is left.
     pub(super) fn parameters_ui(&mut self, ctx: &egui::Context) {
@@ -58,10 +80,15 @@ impl NurbixApp {
         }
         // (of the bodies that are one part in several components, the first)
         let first: std::collections::HashSet<u64> = crate::assembly::leaders(&self.bodies);
+        // (where one stands is its own)
+        let placed: std::collections::HashSet<u64> = (self.settings.bindings.iter())
+            .filter(|b| b.is_place())
+            .map(|b| b.body)
+            .collect();
         let shown: std::collections::HashMap<u64, Shown> = self
             .bodies
             .iter()
-            .filter(|b| b.visible && first.contains(&b.id))
+            .filter(|b| b.visible && (first.contains(&b.id) || placed.contains(&b.id)))
             .map(|b| {
                 let shown = Shown {
                     name: b.name.clone(),
@@ -91,6 +118,9 @@ impl NurbixApp {
                     "Each row may use the rows above it: + − * / ^, ( ), sin cos tan (degrees), \
                      asin acos atan, sqrt, abs, min, max, round, floor, ceil, pi.",
                 ));
+                // (a grid's columns are as wide as they were: a field in one never gets wider)
+                let high = ui.spacing().interact_size.y;
+                let wide = (ui.available_width() - 210.0).clamp(80.0, 260.0);
                 egui::Grid::new("param_rows").num_columns(4).show(ui, |ui| {
                     ui.strong(tr("Name"));
                     ui.strong(tr("Expression"));
@@ -98,7 +128,7 @@ impl NurbixApp {
                     ui.end_row();
                     let rows = self.settings.parameters.len();
                     for (k, (name, text)) in self.settings.parameters.iter_mut().enumerate() {
-                        let r = ui.add(egui::TextEdit::singleline(name).desired_width(80.0));
+                        let r = ui.add_sized([64.0, high], egui::TextEdit::singleline(name));
                         // the name as it was when its field was entered
                         let was_id = ui.make_persistent_id(("param_name", k));
                         if r.gained_focus() {
@@ -113,7 +143,7 @@ impl NurbixApp {
                         }
                         changed |= r.changed();
                         changed |= ui
-                            .add(egui::TextEdit::singleline(text).desired_width(170.0))
+                            .add_sized([wide, high], egui::TextEdit::singleline(text))
                             .changed();
                         match (&self.param_error, self.param_values.get(name.as_str())) {
                             (Some((bad, why)), _) if *bad == k => {
@@ -132,7 +162,7 @@ impl NurbixApp {
                         ui.horizontal(|ui| {
                             if k > 0
                                 && ui
-                                    .small_button(tr("up"))
+                                    .small_button("↑")
                                     .on_hover_text(tr("Move up"))
                                     .clicked()
                             {
@@ -161,8 +191,8 @@ impl NurbixApp {
                 ui.separator();
                 if self.settings.bindings.is_empty() {
                     ui.weak(tr(
-                        "Right click a value in Properties (a size, a depth, a fillet) to drive \
-                         it by an expression; sketch dimensions take one in the sketcher.",
+                        "Right click a value in Properties (a size, a depth, a fillet, a \
+                         position) to drive it by an expression; sketch dimensions take one in the sketcher.",
                     ));
                 } else {
                     ui.label(tr(
@@ -171,7 +201,7 @@ impl NurbixApp {
                     let mut hidden = 0;
                     for (k, b) in self.settings.bindings.iter().enumerate() {
                         let Some(body) = shown.get(&b.body) else {
-                            hidden += usize::from(first.contains(&b.body));
+                            hidden += usize::from(b.is_place() || first.contains(&b.body));
                             continue;
                         };
                         // the body itself, a step of its history, or one of its sketch tools
@@ -283,9 +313,9 @@ impl NurbixApp {
                                 }
                                 if let Some(i) = c.values.iter().position(|(n, _)| n == name) {
                                     changed |= ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut c.values[i].1)
-                                                .desired_width(120.0),
+                                        .add_sized(
+                                            [120.0, high],
+                                            egui::TextEdit::singleline(&mut c.values[i].1),
                                         )
                                         .changed();
                                 }

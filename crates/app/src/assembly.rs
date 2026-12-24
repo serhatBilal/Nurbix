@@ -546,7 +546,8 @@ fn motions(m: &mut Model, was: &mut HashMap<u64, Xform>) -> bool {
 fn shapes(m: &mut Model, bindings: &mut Vec<Binding>) -> bool {
     let ix = Index::of(m);
     let mut bound: HashMap<u64, Vec<&Binding>> = HashMap::new();
-    for b in bindings.iter() {
+    // (where a component stands is its own, and no matter of the part's)
+    for b in bindings.iter().filter(|b| !b.is_place()) {
         bound.entry(b.body).or_default().push(b);
     }
     let of = |id: u64| bound.get(&id).map_or(&[][..], |v| v);
@@ -672,7 +673,7 @@ fn shapes(m: &mut Model, bindings: &mut Vec<Binding>) -> bool {
         m.list[i] = b;
     }
     if !rebind.is_empty() {
-        bindings.retain(|b| !rebind.contains_key(&b.body));
+        bindings.retain(|b| b.is_place() || !rebind.contains_key(&b.body));
         let mut rebind: Vec<_> = rebind.into_iter().collect();
         rebind.sort_unstable_by_key(|(id, _)| *id);
         for (id, list) in rebind {
@@ -912,7 +913,10 @@ fn structure(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> b
                 Piece {
                     slot: m.list[k].member.map_or(0, |p| p.slot),
                     body: canonical(m, &ix, k, &c),
-                    bindings: bindings.iter().filter(|b| b.body == id).cloned().collect(),
+                    bindings: (bindings.iter())
+                        .filter(|b| b.body == id && !b.is_place())
+                        .cloned()
+                        .collect(),
                 }
             })
             .collect();

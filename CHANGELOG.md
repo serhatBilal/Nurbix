@@ -10,6 +10,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   joins it, and a second click takes it out; started on a picked face it takes all the face's
   edges. The rims of pockets and the feet of bosses meet in clean mitres in their corners, at any
   angle.
+- **A body's position and rotation can go by the parameters.** Right-click a value under Placement
+  in Properties and give it an expression, as for a size. The bodies joined to it go along, in every
+  configuration and member of a part family; the assistant's `parameters` tool does the same.
 - **Help ▸ Report a problem…** can open the bug form on GitHub, filled in with the report. Nothing
   is sent before you press the button there.
 - The Python module now comes ready-made with every release: a wheel for Linux,
@@ -17,6 +20,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - A page on how to report a security problem in private (`SECURITY.md`).
 
 ### Fixed
+- The fields of the Parameters window were too narrow to read an expression in.
 - Where the rims of a pocket meet in its corner, the second rounded edge tapered off to a point
   instead of meeting the first one, and a second chamfer ran on through the wall behind the corner.
 

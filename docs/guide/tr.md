@@ -72,7 +72,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 ## Düzenleme
 - Bir gövde seçince ölçüleri **Özellikler ▸ Parametreler**'de görünür; değiştirince gövde yeniden kurulur.
 - **Model ağacı** seçili gövdenin özelliklerini sırayla listeler; birine sağ tıklayıp gövdeyi oraya geri sarabilir, özelliği öne alabilir ya da kaldırabilirsiniz. Radyus ya da pah ölçüsü **Özellikler ▸ Özellikleri düzenle** altında değişir.
-- **Düzen ▸ Parametreler…** adlı değerleri ve denklemleri tutar (`genislik = 80`, `delik = genislik / 6`). Özellikler'deki bir değere sağ tıklayıp bir ifadeye bağlayabilirsiniz.
+- **Düzen ▸ Parametreler…** adlı değerleri ve denklemleri tutar (`genislik = 80`, `delik = genislik / 6`). Özellikler'deki bir değere, boyuta ya da konuma, sağ tıklayıp bir ifadeye bağlayabilirsiniz.
 - **Geri al** (Ctrl+Z) ve **Yinele** (Ctrl+Shift+Z) her yerde çalışır.
 
 ## Gövdeyi değiştirme

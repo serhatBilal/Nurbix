@@ -2020,12 +2020,20 @@ struct DetailDto {
 
 /// A body's value driven by an expression: the body, the place in its geometry of what has
 /// the value (see `params`), the value's name as Properties shows it, and the expression.
+/// Without a place it is where the body itself stands ("Position X", "Rotation Z (°)").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub body: u64,
     pub at: Vec<u32>,
     pub field: String,
     pub expr: String,
+}
+
+impl Binding {
+    /// Whether it drives where the body stands, and not its shape.
+    pub fn is_place(&self) -> bool {
+        self.at.is_empty()
+    }
 }
 
 /// What a project keeps besides its bodies.

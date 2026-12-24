@@ -193,7 +193,7 @@ fn bindable(
             .data_mut(|d| d.get_temp(id))
             .or_else(|| driven.cloned())
             .unwrap_or_default();
-        ui.label(tf!("Drive {} by an expression", field));
+        ui.label(tf!("Drive {} by an expression", tr(field)));
         let edit = ui.add(
             egui::TextEdit::singleline(&mut text)
                 .hint_text("e.g. w / 2")
@@ -510,6 +510,8 @@ pub struct NurbixApp {
     /// A body with mates moved by hand this frame: where it stood (position, rotation); the
     /// bodies joined to it go with it.
     group_moved: Option<(u64, [f64; 3], [f64; 3])>,
+    /// The edit ([`Self::edits`]) after which bodies with a bound place were last put there.
+    placed: u64,
     /// The flat pattern of a sheet metal body asked for: as a body (`true`) or as a DXF.
     sheet_flat: Option<(u64, bool)>,
     selected_edge: Option<(u64, usize)>,
@@ -781,6 +783,7 @@ impl NurbixApp {
             zebra: false,
             curv: CurvCache::new(),
             group_moved: None,
+            placed: 0,
             sheet_flat: None,
             selected_edge: None,
             mover: mover::Mover::default(),
@@ -1321,6 +1324,7 @@ impl eframe::App for NurbixApp {
             });
             self.upload_pending |= moved;
             self.follow_places();
+            self.keep_places();
             // (before any of it is built: once for all the components of a part)
             self.settle_components();
         }

@@ -8,7 +8,6 @@ Sırada ne var, planladığımız sırayla. Tarih yok: Nurbix genç bir proje ve
 - İmzalı kurulum programları: Windows ve macOS bilinmeyen yayımcı uyarısı vermesin.
 
 ## Sonra
-- **Parametreyle yerleştirme:** bir gövdenin konumunu ve dönüşünü belgenin parametreleriyle sürmek.
 - **Eğriliği sürekli radyus (G2):** yansımaları kırılmadan devam eden geçişler.
 - **Daha sağlam modelleme:** tek parçada uzun işlem zincirleri ve karmaşık serbest yüzlü parçalarda tam kabuk.
 
@@ -19,6 +18,7 @@ Sırada ne var, planladığımız sırayla. Tarih yok: Nurbix genç bir proje ve
 - En çok istediğiniz şeyler.
 
 ## Yakında bitenler
+- Belgenin parametreleriyle sürülen gövde konumu ve dönüşü.
 - Tek radyus ya da pah adımında birden çok kenar; köşelerde temiz birleşiyorlar.
 - Önceki bir özellik değişince de doğru yüzü göstermeye devam eden referanslar.
 - Binlerce parçalı montajlar.
