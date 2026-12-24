@@ -36,6 +36,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   keeps its width as long as it can and tapers off there, across the seams between the faces too.
   It was refused. One that is too wide for the tip is refused as too large, not because of the
   faces.
+- Solids with many rounds between curved faces are hollowed exactly as well (up to forty such
+  rounds; it was six), in a third of the time: a plate with nine pairs of holes that run into each
+  other, all rounded, in nine seconds.
+- Two features whose walls just touch, the web between them exactly twice as thick as the wall,
+  no longer send a shell the slow way. In a survey of 720 solids with two rounded chains each,
+  693 are hollowed exactly; where the wall of one of the others is off, Nurbix says so.
 - Work on free-form surfaces takes less time: the nearest point of a surface is found without
   looking over all of it.
 - When no exact shell can be made and the wall of the one that is made is found to be off in some

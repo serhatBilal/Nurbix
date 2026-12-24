@@ -2003,7 +2003,7 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled
     // (a few strips rolled along a curve among them; not a body of free-form faces)
     let free = part.faces.iter();
     let free = free.filter(|f| matches!(f.surface, Surface::Nurbs(_)));
-    let few = free.count() <= 6 && part.faces.len() <= 80;
+    let few = free.count() <= 40 && part.faces.len() <= 160;
     let told = analytic
         || few
             && part.faces.iter().all(|f| {

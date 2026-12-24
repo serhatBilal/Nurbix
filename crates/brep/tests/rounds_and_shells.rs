@@ -1692,10 +1692,11 @@ fn shells_of_rounded_solids_are_exact() {
 /// The same with whole chains rounded: two holes or dimples that run into each other with their
 /// ridge and their rims rounded, so that many faces go on smoothly in each other at one corner
 /// (120, 234), a boss with a round rim on a higher one's side (221), a round as large as the wall
-/// beside a cone (12).
+/// beside a cone (12), a foot round that stops beside a cone (134), a dimple's rim round between
+/// a cone and the dimple (302), a web exactly twice as thick as the wall (448).
 #[test]
 fn shells_of_solids_with_rounded_chains_are_exact() {
-    let seeds = [12, 120, 221, 234];
+    let seeds = [12, 120, 134, 221, 234, 302, 448];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| chained(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
         assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
@@ -1703,6 +1704,46 @@ fn shells_of_solids_with_rounded_chains_are_exact() {
         assert!(f.meshed.is_empty(), "left as triangles: {:?}", f.meshed);
         assert!(f.uneven.is_empty(), "told to be off: {:?}", f.uneven);
     }
+}
+
+/// A plate with three pairs of holes that run into each other, their ridges and rims rounded:
+/// a dozen free-form rounds, hollowed exactly too.
+#[test]
+fn a_shell_of_a_plate_with_many_free_form_rounds_is_exact() {
+    let at =
+        |p: Part, x: f64, y: f64, z: f64| p.transformed(&Xform::translation(Vec3::new(x, y, z)));
+    let pairs = [15.0, 45.0, 75.0];
+    let mut part = box_part(90.0, 30.0, 15.0);
+    for x in pairs {
+        for hole in [
+            at(cylinder_part(6.0, 10.0), x - 3.0, 15.0, 9.0),
+            at(cylinder_part(5.0, 10.0), x + 4.0, 16.0, 11.0),
+        ] {
+            part = boolean(&part, &hole, BoolOp::Subtract).unwrap();
+        }
+    }
+    let beside = |p: Vec3, x: f64| (p.x - x).abs() < 12.0;
+    for x in pairs {
+        let ridge = edge_at(&part, |p| {
+            let off = (p.x - x + 3.0).hypot(p.y - 15.0) - 6.0;
+            let next = (p.x - x - 4.0).hypot(p.y - 16.0) - 5.0;
+            off.abs() < 1e-6 && next.abs() < 1e-6 && p.z > 11.0 - 1e-6
+        });
+        part = fillet_edge(&part, ridge, 1.0, false).unwrap();
+    }
+    for x in pairs {
+        let rim = edge_at(&part, |p| (p.z - 15.0).abs() < 1e-9 && beside(p, x));
+        part = fillet_chain(&part, rim, 0.8, false).unwrap();
+    }
+    let free = |f: &&Face| matches!(f.surface, Surface::Nurbs(_));
+    let free = part.faces.iter().filter(free).count();
+    assert!(free > 6, "{free} free-form rounds only");
+    let out = shell_body(&part, 1.0, &[]).unwrap();
+    let mesh = |f: &Face| matches!(f.surface, Surface::Mesh(_));
+    assert!(!out.faces.iter().any(mesh), "left as triangles");
+    let off = misplaced(&part, &out, 1.0, &[], 1);
+    assert!(off.is_empty(), "{off:?}");
+    assert!(!shell_is_uneven(&part, 1.0, &[]));
 }
 
 /// Hollowed with rounded inner corners where sharp ones leave no single answer: pipes along the

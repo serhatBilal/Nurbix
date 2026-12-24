@@ -445,14 +445,17 @@ pub fn shell_trimmed(part: &Part, t: f64, open: &[usize]) -> Made<Part> {
     }
     let (clean, open) = merged(part, open);
     let mut first = None;
-    // (how far the sheets go on past the faces' borders, in walls)
+    // (how far the sheets go on past the faces' borders, in walls. Last with walls thicker by a
+    // hair: two that touch in a point, a web exactly twice as thick between them, run into each
+    // other then)
     let tries = [
-        (3.0, Corners::Sharp),
-        (10.0, Corners::Sharp),
-        (3.0, Corners::Square),
-        (3.0, Corners::Round),
+        (3.0, Corners::Sharp, t),
+        (10.0, Corners::Sharp, t),
+        (3.0, Corners::Square, t),
+        (3.0, Corners::Round, t),
+        (3.0, Corners::Sharp, t * (1.0 + 2e-5)),
     ];
-    for (reach, corners) in tries {
+    for (reach, corners, t) in tries {
         let made = Trim::new(&clean, t, &open, reach, corners).and_then(|s| s.shell(part));
         match made {
             Ok(s) => return Ok(s),
@@ -980,14 +983,19 @@ impl<'a> Trim<'a> {
                 .map(|k| {
                     let [a, b, c] = mesh.triangle_vertices(k);
                     let m = (a + b + c) * (1.0 / 3.0);
-                    let (d, n) = dist.eval(m);
-                    ((b - a).cross(c - a).length(), m - n * d)
+                    ((b - a).cross(c - a).length(), m)
                 })
                 .collect();
             mine.sort_by(|x, y| y.0.total_cmp(&x.0));
             let step = (mine.len() / 12).max(1);
-            let mut points: Vec<Vec3> = mine.iter().take(6).map(|x| x.1).collect();
-            points.extend(mine.iter().skip(6).step_by(step).map(|x| x.1));
+            let some = mine.iter().take(6);
+            let some = some.chain(mine.iter().skip(6).step_by(step));
+            let points: Vec<Vec3> = some
+                .map(|(_, m)| {
+                    let (d, n) = dist.eval(*m);
+                    *m - n * d
+                })
+                .collect();
             let on = (0..tags.len())
                 .filter(|k| tags[*k] as usize == fi)
                 .flat_map(|k| mesh.triangle_vertices(k));
@@ -2207,8 +2215,11 @@ impl<'a> Trim<'a> {
         let e = &self.hollows[k];
         let at_end = |e: &Edge| (e.start - q).length() < tiny || (e.end - q).length() < tiny;
         let whole = (e.edge.start - e.edge.end).length() < tiny;
-        if whole || !at_end(&e.edge) || !e.on.iter().any(|f| self.own[*f].smooth) {
+        if whole || !e.on.iter().any(|f| self.own[*f].smooth) {
             return false;
+        }
+        if !at_end(&e.edge) {
+            return self.beyond(k, s, q);
         }
         let along = unit(e.edge.curve.tangent(param_on(&e.edge, q)));
         if (s - q).dot(along).abs() < 1e-6 * self.t {
@@ -2238,6 +2249,41 @@ impl<'a> Trim<'a> {
             };
             h != k && at_end(&o.edge) && !level && (goes(c, d) || goes(d, c))
         })
+    }
+
+    /// Whether `s` lies past the end of the hollow edge `k` though the nearest point of that is
+    /// further back: beyond the fence there between one of its faces and the next that goes on
+    /// smoothly from it, and meets the other in a hollow edge too; and before that one's wall.
+    fn beyond(&self, k: usize, s: Vec3, q: Vec3) -> bool {
+        let tiny = 1e-6 * self.size;
+        let e = &self.hollows[k];
+        let ends = |o: &Edge, v: Vec3| (o.start - v).length() < tiny || (o.end - v).length() < tiny;
+        let past = |f: usize, other: usize, v: Vec3| {
+            let own = &self.own[f];
+            (own.borders.iter()).any(|b| {
+                let next = &self.own[b.across];
+                b.bend == Bend::Smooth
+                    && !next.open
+                    && !own.open
+                    && ends(&b.edge, v)
+                    && own.past(b, s) < -tiny
+                    && {
+                        let (d, n) = next.dist.eval(s);
+                        self.past_from((b.across, d, n), s).0 < 0.0
+                    }
+                    && (next.borders.iter())
+                        .any(|o| Arc::ptr_eq(&o.edge, &b.edge) && next.past(o, s) > tiny)
+                    && (next.borders.iter())
+                        .any(|o| o.bend == Bend::Hollow && o.across == other && ends(&o.edge, v))
+            })
+        };
+        let [a, b] = e.on;
+        // (a fence taken on for ever comes to the far side of a wall that goes round)
+        let near = (s - q).length() + self.t;
+        [e.edge.start, e.edge.end]
+            .into_iter()
+            .filter(|v| (*v - q).length() < near)
+            .any(|v| past(a, b, v) || past(b, a, v))
     }
 
     /// [`Trim::reached`] for the corner of `f` with `other`: only on to a face that meets that
@@ -2432,17 +2478,9 @@ impl<'a> Trim<'a> {
                 }
                 // (a wall that goes on smoothly in another is told of by the same one for both)
                 let (g, beyond, _) = self.reached(h, q);
-                let before = |g: usize| {
-                    self.past_from(
-                        {
-                            let (d, n) = self.own[g].dist.eval(s);
-                            (g, d, n)
-                        },
-                        s,
-                    )
-                    .0 < 0.0
-                };
-                if beyond > 1e-7 * self.size && self.off(h, s) < 0.0 && (g == h || before(g)) {
+                let (d, n) = self.own[g].dist.eval(s);
+                let before = self.past_from((g, d, n), s).0 < 0.0;
+                if beyond > 1e-7 * self.size && before && self.off(h, s) < 0.0 {
                     return true;
                 }
                 walls.push(h);

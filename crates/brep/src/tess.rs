@@ -2153,6 +2153,67 @@ fn dist_to_polys(polys: &[Vec<[f64; 2]>], x: f64, y: f64) -> f64 {
     best
 }
 
+/// Which points of the lattice of `xs` and `ys` (row by row of an `x`) lie inside the polygons
+/// and further than `keep` from them: what [`point_in_polys`] and [`dist_to_polys`] say of each,
+/// told by looking at a side only where it matters.
+fn lattice_inside(polys: &[Vec<[f64; 2]>], xs: &[f64], ys: &[f64], keep: f64) -> Vec<bool> {
+    let rises = |v: &[f64]| v.windows(2).all(|w| w[0] <= w[1]);
+    if !rises(xs) || !rises(ys) {
+        let all = xs.iter().flat_map(|&x| ys.iter().map(move |&y| (x, y)));
+        return all
+            .map(|(x, y)| point_in_polys(polys, x, y) && dist_to_polys(polys, x, y) > keep)
+            .collect();
+    }
+    let n = ys.len();
+    let mut near = vec![false; xs.len() * n];
+    // where each row of a `y` crosses the sides
+    let mut rows: Vec<Vec<f64>> = vec![Vec::new(); n];
+    let spare = keep * (1.0 + 1e-9);
+    let within = |v: &[f64], lo: f64, hi: f64| {
+        let from = v.partition_point(|x| *x < lo);
+        from..from + v[from..].partition_point(|x| *x <= hi)
+    };
+    for poly in polys {
+        for (k, &a) in poly.iter().enumerate() {
+            let b = poly[(k + 1) % poly.len()];
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = dx * dx + dy * dy;
+            let tall = within(ys, a[1].min(b[1]) - spare, a[1].max(b[1]) + spare);
+            for i in within(xs, a[0].min(b[0]) - spare, a[0].max(b[0]) + spare) {
+                for j in tall.clone() {
+                    if near[i * n + j] {
+                        continue;
+                    }
+                    let (x, y) = (xs[i], ys[j]);
+                    let t = if l2 > 0.0 {
+                        (((x - a[0]) * dx + (y - a[1]) * dy) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    near[i * n + j] = (x - a[0] - t * dx).hypot(y - a[1] - t * dy) <= keep;
+                }
+            }
+            // (from the side's end, as `point_in_polys` has it)
+            let (a, b) = (b, a);
+            let from = ys.partition_point(|y| *y < a[1].min(b[1]));
+            let to = ys.partition_point(|y| *y < a[1].max(b[1]));
+            for j in from..to {
+                rows[j].push((b[0] - a[0]) * (ys[j] - a[1]) / (b[1] - a[1]) + a[0]);
+            }
+        }
+    }
+    for row in &mut rows {
+        row.sort_unstable_by(f64::total_cmp);
+    }
+    for (i, x) in xs.iter().enumerate() {
+        for (j, row) in rows.iter().enumerate() {
+            let past = row.len() - row.partition_point(|c| c <= x);
+            near[i * n + j] = !near[i * n + j] && past % 2 == 1;
+        }
+    }
+    near
+}
+
 fn bbox_of(pts: &[Uv], extra_v: f64) -> (Uv, Uv) {
     let mut lo = (f64::MAX, f64::MAX.min(extra_v));
     let mut hi = (f64::MIN, f64::MIN.max(extra_v));
@@ -2504,15 +2565,12 @@ fn tessellate_face_metric(
 
     if let Some((us, vs, cu, cv)) = lattice.filter(|l| !l.0.is_empty() && !l.1.is_empty()) {
         let keep = 0.35 * (cu * ku).min(cv * kv);
-        for &u in &us {
-            for &v in &vs {
-                let uv = (u, v);
-                let s = scale(uv);
-                if point_in_polys(&scaled, s[0], s[1]) && dist_to_polys(&scaled, s[0], s[1]) > keep
-                {
-                    insert(&mut cdt, &mut info, &scale, uv, None).ok_or("CDT insertion failed")?;
-                }
-            }
+        let xs: Vec<f64> = us.iter().map(|&u| scale((u, 0.0))[0]).collect();
+        let ys: Vec<f64> = vs.iter().map(|&v| scale((0.0, v))[1]).collect();
+        let inside = lattice_inside(&scaled, &xs, &ys, keep);
+        let nodes = us.iter().flat_map(|&u| vs.iter().map(move |&v| (u, v)));
+        for (uv, _) in nodes.zip(inside).filter(|x| x.1) {
+            insert(&mut cdt, &mut info, &scale, uv, None).ok_or("CDT insertion failed")?;
         }
     }
 
@@ -2705,6 +2763,45 @@ pub fn diagnose_loops(face: &Face, defl: f64) -> Vec<(usize, i32, i32)> {
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    #[test]
+    fn the_lattice_within_outlines_is_what_each_point_says() {
+        // round and jagged outlines with corners on the lattice's own rows and columns
+        let ring = |n: usize, r: f64, jag: f64, o: [f64; 2]| -> Vec<[f64; 2]> {
+            let at = |k: usize| {
+                let r = r * (1.0 + jag * f64::from(k as u32 % 3) * 0.5);
+                let a = TAU * k as f64 / n as f64;
+                [o[0] + r * a.cos(), o[1] + r * a.sin()]
+            };
+            (0..n).map(at).collect()
+        };
+        let square = |s: f64| vec![[-s, -s], [s, -s], [s, s], [-s, s]];
+        let grid = |n: i32, step: f64| -> Vec<f64> { (-n..=n).map(|k| k as f64 * step).collect() };
+        for polys in [
+            vec![square(4.0), square(1.0)],
+            vec![
+                ring(60, 5.0, 0.3, [0.1, 0.0]),
+                ring(17, 1.5, 0.0, [1.0, 0.5]),
+            ],
+            vec![
+                ring(7, 5.0, 0.9, [0.0, 0.0]),
+                ring(200, 0.8, 0.0, [-1.0, -1.0]),
+            ],
+        ] {
+            for (xs, ys, keep) in [
+                (grid(20, 0.25), grid(12, 0.5), 0.0875),
+                (grid(9, 1.0), grid(40, 0.2), 0.3),
+            ] {
+                let got = lattice_inside(&polys, &xs, &ys, keep);
+                let all = xs.iter().flat_map(|&x| ys.iter().map(move |&y| (x, y)));
+                for ((x, y), got) in all.zip(&got) {
+                    let want = point_in_polys(&polys, x, y) && dist_to_polys(&polys, x, y) > keep;
+                    assert_eq!(*got, want, "({x}, {y})");
+                }
+                assert!(got.contains(&true) && got.contains(&false));
+            }
+        }
+    }
 
     #[test]
     fn faces_meeting_at_a_t_junction_are_split_to_close() {
