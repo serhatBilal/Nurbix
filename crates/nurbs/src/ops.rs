@@ -38,6 +38,82 @@ fn with_multiplicity(mut c: NurbsCurve, u: f64) -> Option<NurbsCurve> {
     Some(c)
 }
 
+/// The knots and the points of a row (degree `p`) taken on by `d` before its domain: the
+/// polynomial of its first span goes on there.
+fn before(p: usize, knots: &[f64], row: &[Vec4], d: f64) -> (Vec<f64>, Vec<Vec4>) {
+    let start = knots[p];
+    let mut wide = knots.to_vec();
+    wide[..=p].fill(start - d);
+    // the first `p` points are the first span's blossom at the knots after them
+    let mut ctrl = row.to_vec();
+    for (i, point) in ctrl.iter_mut().enumerate().take(p) {
+        let mut b = row[..=p].to_vec();
+        for r in 1..=p {
+            let x = wide[i + r];
+            for j in (r..=p).rev() {
+                let (lo, hi) = (knots[j], knots[j + p + 1 - r]);
+                let a = (x - lo) / (hi - lo);
+                b[j] = b[j - 1] * (1.0 - a) + b[j] * a;
+            }
+        }
+        *point = b[p];
+    }
+    (wide, ctrl)
+}
+
+/// A row taken on by `lo` before its domain and by `hi` past it.
+fn taken_on(p: usize, knots: &[f64], row: &[Vec4], [lo, hi]: [f64; 2]) -> (Vec<f64>, Vec<Vec4>) {
+    let (mut knots, mut row) = (knots.to_vec(), row.to_vec());
+    if lo > 0.0 {
+        (knots, row) = before(p, &knots, &row, lo);
+    }
+    if hi > 0.0 {
+        let back: Vec<f64> = knots.iter().rev().map(|k| -k).collect();
+        row.reverse();
+        (knots, row) = before(p, &back, &row, hi);
+        knots = knots.iter().rev().map(|k| -k).collect();
+        row.reverse();
+    }
+    (knots, row)
+}
+
+/// `c` over its domain taken on by `lo` before it and `hi` past it: the same curve, its first
+/// and last polynomials going on. `None` where a weight would not stay positive.
+pub fn run_on_curve(c: &NurbsCurve, by: [f64; 2]) -> Option<NurbsCurve> {
+    let (knots, ctrl) = taken_on(c.degree(), c.knots(), c.control_points(), by);
+    if !ctrl.iter().all(|q| q.w > 0.0) {
+        return None;
+    }
+    NurbsCurve::from_homogeneous(c.degree(), knots, ctrl).ok()
+}
+
+/// `s` over its domain taken on by `by_u` before and past it along `u` and by `by_v` along `v`:
+/// the same surface, its outermost polynomials going on. `None` where a weight would not stay
+/// positive.
+pub fn run_on_surface(s: &NurbsSurface, by_u: [f64; 2], by_v: [f64; 2]) -> Option<NurbsSurface> {
+    let ((pu, pv), (nu, nv)) = (s.degrees(), s.net_size());
+    let mut net = s.control_points().to_vec();
+    let mut knots_v = s.knots_v().to_vec();
+    for i in 0..nu {
+        let (knots, row) = taken_on(pv, s.knots_v(), &net[i * nv..(i + 1) * nv], by_v);
+        net[i * nv..(i + 1) * nv].copy_from_slice(&row);
+        knots_v = knots;
+    }
+    let mut knots_u = s.knots_u().to_vec();
+    for j in 0..nv {
+        let column: Vec<Vec4> = (0..nu).map(|i| net[i * nv + j]).collect();
+        let (knots, column) = taken_on(pu, s.knots_u(), &column, by_u);
+        for (i, q) in column.into_iter().enumerate() {
+            net[i * nv + j] = q;
+        }
+        knots_u = knots;
+    }
+    if !net.iter().all(|q| q.w > 0.0) {
+        return None;
+    }
+    NurbsSurface::from_homogeneous((pu, pv), (knots_u, knots_v), (nu, nv), net).ok()
+}
+
 /// The part of `c` over `[a, b]`, clamped.
 pub fn sub_curve(c: &NurbsCurve, a: f64, b: f64) -> NurbsCurve {
     let try_cut = || {

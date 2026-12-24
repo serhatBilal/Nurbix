@@ -370,3 +370,44 @@ fn partials_are_the_derivatives() {
         }
     }
 }
+
+#[test]
+fn a_curve_or_surface_run_on_is_the_same_one_over_more() {
+    let clamped = |p: usize, inner: &[f64]| -> Vec<f64> {
+        let ends = |x: f64| std::iter::repeat_n(x, p + 1);
+        ends(0.0)
+            .chain(inner.iter().copied())
+            .chain(ends(1.0))
+            .collect()
+    };
+    for (p, q) in [(1, 1), (2, 3), (3, 2), (5, 1)] {
+        let (ku, kv) = (clamped(p, &[0.3, 0.6]), clamped(q, &[0.5]));
+        let (nu, nv) = (p + 3, q + 2);
+        let pts: Vec<Vec3> = (0..nu * nv)
+            .map(|k| {
+                let (i, j) = ((k / nv) as f64, (k % nv) as f64);
+                Vec3::new(i + 0.1 * j, j - 0.2 * i, (i * 0.9 + j).sin())
+            })
+            .collect();
+        let w: Vec<f64> = (0..nu * nv)
+            .map(|k| 1.0 + 0.05 * ((k * 7) % 5) as f64)
+            .collect();
+        let s = NurbsSurface::new(p, q, ku.clone(), kv, nu, nv, &pts, &w).unwrap();
+        let wide = crate::ops::run_on_surface(&s, [0.05, 0.02], [0.0, 0.1]).unwrap();
+        assert_eq!(wide.domain_u(), (-0.05, 1.02));
+        assert_eq!(wide.domain_v(), (0.0, 1.1));
+        for u in [-0.05, -0.01, 0.0, 0.2, 0.3, 0.55, 0.9, 1.0, 1.02] {
+            for v in [0.0, 0.3, 0.5, 0.8, 1.0, 1.05, 1.1] {
+                let far = (wide.point_at(u, v) - s.point_at(u, v)).length();
+                assert!(far < 1e-9, "{p} {q} at {u} {v}: off by {far}");
+            }
+        }
+        let c = NurbsCurve::new(p, ku, &pts[..nu], &w[..nu]).unwrap();
+        let long = crate::ops::run_on_curve(&c, [0.05, 0.1]).unwrap();
+        assert_eq!(long.domain(), (-0.05, 1.1));
+        for u in [-0.05, 0.0, 0.1, 0.3, 0.45, 0.8, 1.0, 1.1] {
+            let far = (long.point_at(u) - c.point_at(u)).length();
+            assert!(far < 1e-9, "{p} at {u}: off by {far}");
+        }
+    }
+}

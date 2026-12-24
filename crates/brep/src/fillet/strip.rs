@@ -11,7 +11,7 @@ use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3, Vec4};
 use std::sync::Arc;
 
 /// The curve of one section, given by its points from one face to the other.
-fn section(row: &[Vec3], chamfer: bool, tol: f64) -> Option<NurbsCurve> {
+pub(super) fn section(row: &[Vec3], chamfer: bool, tol: f64) -> Option<NurbsCurve> {
     let last = row.len() - 1;
     if chamfer {
         let ends = [row[0], row[last]];
@@ -29,6 +29,8 @@ pub(super) struct Strip {
     sides: [Curve; 2],
     /// How far from it a section may lie that is still on it.
     tol: f64,
+    /// Whether it swings between its sections (closer ones may cure that).
+    pub(super) swings: bool,
 }
 
 impl Strip {
@@ -80,13 +82,12 @@ impl Strip {
             let through: Vec<Vec3> = rows.iter().map(|r| tip(r)).collect();
             long(&on) > 1.1 * long(&through) + tol
         };
-        if swings(&sides[0], &|r| r[0]) || swings(&sides[1], &|r| r[r.len() - 1]) {
-            return None;
-        }
+        let swings = swings(&sides[0], &|r| r[0]) || swings(&sides[1], &|r| r[r.len() - 1]);
         Some(Strip {
             surface: Surface::nurbs(surface),
             sides,
             tol,
+            swings,
         })
     }
 

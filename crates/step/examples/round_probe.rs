@@ -1,5 +1,6 @@
-//! `round_probe file.step edge size [chamfer]` — round or chamfer one edge of the file's first
-//! part: the faces' surfaces along it, and the kinds of the edges before and after.
+//! `round_probe file.step edge size [chamfer] [chain]` — round or chamfer one edge of the file's
+//! first part, or with `chain` the edges that run on smoothly from it too: the faces' surfaces
+//! along it, and the kinds of the edges before and after.
 use nurbix_brep::{Curve, Part, Surface};
 use std::collections::BTreeMap;
 
@@ -49,7 +50,8 @@ fn main() {
         .parts
         .remove(0);
     let (edge, size): (usize, f64) = (a[2].parse().unwrap(), a[3].parse().unwrap());
-    let chamfer = a.get(4).is_some_and(|s| s == "chamfer");
+    let chamfer = a[4..].iter().any(|s| s == "chamfer");
+    let chain = a[4..].iter().any(|s| s == "chain");
     for (i, f) in p.faces.iter().enumerate() {
         if f.loops
             .iter()
@@ -61,7 +63,14 @@ fn main() {
     }
     println!("edge {edge}: {:?}", p.edges()[edge].curve);
     println!("before: {:?}", kinds(&p));
-    match nurbix_brep::fillet_edge(&p, edge, size, chamfer) {
+    if chain {
+        println!("chain: {:?}", nurbix_brep::tangent_chain(&p, edge));
+    }
+    let made = match chain {
+        true => nurbix_brep::fillet_chain(&p, edge, size, chamfer),
+        false => nurbix_brep::fillet_edge(&p, edge, size, chamfer),
+    };
+    match made {
         Ok(q) => {
             println!("after:  {:?}", kinds(&q));
             // ROUND_OUT=file.step: the result written out

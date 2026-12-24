@@ -1055,7 +1055,12 @@ pub(crate) fn well_placed(face: &Face) -> Option<Face> {
     };
     let mut seen = std::collections::HashSet::new();
     let mut keep = Vec::new();
-    for ce in face.loops.iter().flat_map(|l| &l.coedges) {
+    // (where the points of each ring start among them)
+    let mut starts = Vec::new();
+    for (k, ce) in (face.loops.iter()).flat_map(|l| l.coedges.iter().enumerate()) {
+        if k == 0 {
+            starts.push(keep.len());
+        }
         if !seen.insert(Arc::as_ptr(&ce.edge)) {
             return None;
         }
@@ -1070,6 +1075,7 @@ pub(crate) fn well_placed(face: &Face) -> Option<Face> {
         let (ta, tb) = ce.edge.range();
         keep.extend((0..=64).map(|k| ce.edge.curve.point(ta + (tb - ta) * k as f64 / 64.0)));
     }
+    let border = keep.clone();
     // (nor in the middle of the face, where it is a small one)
     if let Surface::Sphere { frame, .. } = &face.surface {
         let mean = keep.iter().fold(Vec3::ZERO, |m, p| m + (*p - frame.o)) / keep.len() as f64;
@@ -1077,12 +1083,57 @@ pub(crate) fn well_placed(face: &Face) -> Option<Face> {
             keep.push(frame.o + mean * (radius / mean.length()));
         }
     }
-    let surface = turned_sphere(&face.surface, &keep, None)?;
-    Some(Face {
+    let on = |surface: Surface| Face {
         surface,
         same_sense: face.same_sense,
         loops: face.loops.clone(),
-    })
+    };
+    let placed = turned_sphere(&face.surface, &keep, None).map(on);
+    if starts.len() < 2 {
+        return placed;
+    }
+    // several rings that leave no meridian free between them: a pole in the middle of one of
+    // them, round which it then runs
+    let coarse = TessParams {
+        deflection: 0.01 * radius,
+        max_angle: 0.3,
+        refine: false,
+    };
+    let lies = |f: &Face| boundary_polygons(f, &coarse).is_some();
+    if lies(placed.as_ref().unwrap_or(face)) {
+        return placed;
+    }
+    let Surface::Sphere { frame, .. } = &face.surface else {
+        return placed;
+    };
+    let ends = starts.iter().skip(1).copied().chain([border.len()]);
+    let turned = starts.iter().zip(ends).find_map(|(&a, b)| {
+        let ring = &border[a..b];
+        let mean = ring.iter().fold(Vec3::ZERO, |m, p| m + (*p - frame.o));
+        if mean.length() < 1e-3 * radius * ring.len() as f64 {
+            return None;
+        }
+        let z = mean / mean.length();
+        let near = |s: f64| {
+            let pole = frame.o + z * (s * radius);
+            let far = border.iter().map(|p| (*p - pole).length());
+            far.fold(f64::MAX, f64::min) < 0.02 * radius
+        };
+        if near(1.0) || near(-1.0) {
+            return None;
+        }
+        let x = if z.dot(frame.x).abs() < 0.8 {
+            frame.x
+        } else {
+            frame.y
+        };
+        let turned = on(Surface::Sphere {
+            frame: crate::geom::Frame::new(frame.o, z, x),
+            radius,
+        });
+        lies(&turned).then_some(turned)
+    });
+    turned.or(placed)
 }
 
 /// Points where one parameter of the surface loses its meaning, with that parameter (0: `u`,
@@ -1729,28 +1780,15 @@ fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<P
     }
     // the middle of the widest stretch of the period no ring covers
     let gap = |axis: usize, period: f64| -> Option<f64> {
-        let mut spans: Vec<(f64, f64)> = rings
-            .iter()
+        let spans: Vec<(f64, f64)> = (rings.iter())
             .map(|r| {
                 let (lo, hi) = r.uv.iter().fold((f64::MAX, f64::MIN), |acc, q| {
                     (acc.0.min(at(*q, axis)), acc.1.max(at(*q, axis)))
                 });
-                let start = lo.rem_euclid(period);
-                (start, start + hi - lo)
+                (0.5 * (lo + hi), 0.5 * (hi - lo))
             })
             .collect();
-        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // (spans running over the period's end cover its beginning)
-        let mut reach = spans.iter().map(|s| s.1 - period).fold(f64::MIN, f64::max);
-        reach = reach.max(spans[spans.len() - 1].0 - period);
-        let mut best = (0.0, 0.0);
-        for (lo, hi) in spans {
-            if lo - reach > best.0 {
-                best = (lo - reach, 0.5 * (lo + reach));
-            }
-            reach = reach.max(hi);
-        }
-        (best.0 > 1e-6 * period).then_some(best.1)
+        widest_gap(&spans, period)
     };
     let u0 = gap(0, pu)?;
     let (v0, v1) = match pv {
@@ -1820,16 +1858,38 @@ fn band_poly(
     };
     let free = |l: &LoopUv| -> Vec<usize> {
         let n = l.poly.uv.len();
-        let f: Vec<usize> = (0..n)
+        (0..n)
             .filter(|&i| !in_hole(at(l.poly.uv[i], axis)))
-            .collect();
-        if f.is_empty() {
-            (0..n).collect()
-        } else {
-            f
-        }
+            .collect()
     };
-    let (fa, fb) = (free(&winding[0].0), free(&winding[1].0));
+    let (mut fa, mut fb) = (free(&winding[0].0), free(&winding[1].0));
+    let other = 1 - axis;
+    let other_period = if other == 0 {
+        surface.period_u()
+    } else {
+        surface.period_v()
+    };
+    // a hole that reaches almost all the way round (two bores of nearly one size crossing)
+    // leaves a neck too narrow for a point of either ring: the seams set out from the points
+    // nearest it then, and bend to go through its middle
+    let mut neck = None;
+    if fa.is_empty() || fb.is_empty() {
+        neck = widest_gap(&holes, period).filter(|_| other_period.is_none());
+        let start = |l: &LoopUv, free: Vec<usize>| -> Vec<usize> {
+            let all = 0..l.poly.uv.len();
+            let Some(mid) = neck else {
+                return if free.is_empty() { all.collect() } else { free };
+            };
+            let off = |i: usize| {
+                let d = (at(l.poly.uv[i], axis) - mid).rem_euclid(period);
+                d.min(period - d)
+            };
+            (all.min_by(|&i, &j| off(i).total_cmp(&off(j))))
+                .into_iter()
+                .collect()
+        };
+        (fa, fb) = (start(&winding[0].0, fa), start(&winding[1].0, fb));
+    }
     // long loops are searched on a stride, then about the best pair found
     let stride = ((fa.len() * fb.len()) as f64 / 4e6).sqrt().ceil().max(1.0) as usize;
     let pa: Vec<Vec3> = fa.iter().map(|&i| point(&winding[0].0, i)).collect();
@@ -1890,12 +1950,6 @@ fn band_poly(
     // between two rings). The face lies left of its loops seen from outside, so with
     // the two run against each other, as on a sound face, `b` lies on that side of `a`
     // (a band more than half way round, too); otherwise take the short way round
-    let other = 1 - axis;
-    let other_period = if other == 0 {
-        surface.period_u()
-    } else {
-        surface.period_v()
-    };
     if let Some(op) = other_period {
         let d = at(b.uv[0], other) - at(a.uv[0], other);
         let (wa, wb) = if axis == 0 {
@@ -1938,17 +1992,68 @@ fn band_poly(
     );
     let (a_end, b_first) = (uv[uv.len() - 1], b_rev[0]);
     let (b_last, a_first) = (b_rev[b_rev.len() - 1], uv[0]);
-    for q in between_creases(a_end, b_first, step, creases.as_deref(), other) {
-        uv.push(q);
-        p3.push(None);
-    }
+    // (where the seam that sets out at `from` on the first ring bends)
+    let bends = |from: Uv| -> Vec<Uv> {
+        let Some(mid) = neck else {
+            return Vec::new();
+        };
+        let mid = mid + ((at(from, axis) - mid) / period).round() * period;
+        let across = (holes_in.iter()).flat_map(|h| h.uv.iter().map(|q| at(*q, other)));
+        let (lo, hi) = across.fold((f64::MAX, f64::MIN), |r, x| (r.0.min(x), r.1.max(x)));
+        let (start, end) = (at(a_first, other), at(b_last, other));
+        let (near, far) = if start < end { (lo, hi) } else { (hi, lo) };
+        // (room between the rings and the holes for the bends)
+        if (near - start) * (end - start) <= 0.0 || (end - far) * (end - start) <= 0.0 {
+            return Vec::new();
+        }
+        let put = |x: f64| if axis == 0 { (mid, x) } else { (x, mid) };
+        vec![put(0.5 * (start + near)), put(0.5 * (far + end))]
+    };
+    let seam = |from: Uv, bends: Vec<Uv>, to: Uv| -> Vec<Uv> {
+        let mut out = Vec::new();
+        let mut at = from;
+        for bend in bends {
+            out.extend(between_creases(at, bend, step, creases.as_deref(), other));
+            out.push(bend);
+            at = bend;
+        }
+        out.extend(between_creases(at, to, step, creases.as_deref(), other));
+        out
+    };
+    let there = seam(a_end, bends(a_end), b_first);
+    let mut back = bends(a_first);
+    back.reverse();
+    let back = seam(b_last, back, a_first);
+    p3.extend(there.iter().map(|_| None));
+    uv.extend(there);
     uv.extend(b_rev.iter().copied());
     p3.extend(b.p3.into_iter().rev());
-    for q in between_creases(b_last, a_first, step, creases.as_deref(), other) {
-        uv.push(q);
-        p3.push(None);
-    }
+    p3.extend(back.iter().map(|_| None));
+    uv.extend(back);
     Poly { uv, p3 }
+}
+
+/// The middle of the widest stretch of a period that none of the spans (middle, half width)
+/// covers.
+fn widest_gap(spans: &[(f64, f64)], period: f64) -> Option<f64> {
+    let mut ends: Vec<(f64, f64)> = spans
+        .iter()
+        .map(|&(c, half)| {
+            let start = (c - half).rem_euclid(period);
+            (start, start + 2.0 * half)
+        })
+        .collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // (spans running over the period's end cover its beginning)
+    let mut reach = ends.iter().map(|s| s.1 - period).fold(f64::MIN, f64::max);
+    let mut best = (0.0, 0.0);
+    for (lo, hi) in ends {
+        if lo - reach > best.0 {
+            best = (lo - reach, 0.5 * (lo + reach));
+        }
+        reach = reach.max(hi);
+    }
+    (best.0 > 1e-6 * period).then_some(best.1)
 }
 
 /// Whether the segments a0-a1 and b0-b1 of the plane cross each other inside both.

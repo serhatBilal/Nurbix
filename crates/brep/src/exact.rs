@@ -45,7 +45,7 @@ use crate::tess::{tessellate_part, TessParams};
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -2111,7 +2111,9 @@ fn without_seams(f: &Face, pieces: Vec<Vec<Loop>>, size: f64) -> Vec<Vec<Loop>> 
     let params = TessParams {
         deflection: 1e-3 * size,
         max_angle: 0.15,
-        refine: false,
+        // (their triangles inside too: over a rounded face long ones between its rims alone
+        // cut the corner by as much as they please)
+        refine: true,
     };
     let area = |loops: Vec<Loop>| -> Option<f64> {
         let face = Face {
@@ -2746,12 +2748,90 @@ fn sides(
     Ok(())
 }
 
+/// A curve in which two faces meet that ends on an edge of one of them goes on in the face
+/// beyond it: where none was found there (it only cuts off a corner of that face, say), it is
+/// looked for from that place.
+fn run_on_over_edges(work: &Work, pairs: &[(usize, usize)], traced: &mut [Vec<ssi::SsiCurve>]) {
+    let place: HashMap<(usize, usize), usize> = pairs.iter().copied().zip(0..).collect();
+    let near = 20.0 * work.tol;
+    let comes_by = |c: &ssi::SsiCurve, p: Vec3| {
+        let beside = |w: &[Vec3]| {
+            let d = w[1] - w[0];
+            let t = ((p - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+            (w[0] + d * t - p).length() <= near
+        };
+        c.points.windows(2).any(beside)
+    };
+    let mut fresh: Vec<(usize, Vec3)> = Vec::new();
+    for (n, curves) in traced.iter().enumerate() {
+        for c in curves.iter().filter(|c| !c.closed && !c.singular) {
+            fresh.extend([c.points[0], c.points[c.points.len() - 1]].map(|p| (n, p)));
+        }
+    }
+    // (a corner cut off may lie next to another one)
+    for _ in 0..4 {
+        let mut wanted: BTreeMap<usize, Vec<Vec3>> = BTreeMap::new();
+        for (n, p) in fresh.drain(..) {
+            let own = [pairs[n].0, pairs[n].1];
+            for k in 0..2 {
+                let face = &work.parts[k].faces[own[k]];
+                for ce in face.loops.iter().flat_map(|l| &l.coedges) {
+                    let e = &ce.edge;
+                    if e.is_degenerate() || (e.curve.point(param_on(e, p)) - p).length() > near {
+                        continue;
+                    }
+                    let beyond = work.uses[k].get(&Arc::as_ptr(e)).into_iter().flatten();
+                    for &(f, _) in beyond.filter(|u| u.0 != own[k]) {
+                        let pair = if k == 0 { (f, own[1]) } else { (own[0], f) };
+                        let Some(&m) = place.get(&pair) else {
+                            continue;
+                        };
+                        if !traced[m].iter().any(|c| comes_by(c, p)) {
+                            wanted.entry(m).or_default().push(p);
+                        }
+                    }
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        for (m, at) in wanted {
+            let (fa, fb) = (
+                &work.parts[0].faces[pairs[m].0],
+                &work.parts[1].faces[pairs[m].1],
+            );
+            if same_surface(&fa.surface, &fb.surface, work.size) {
+                continue;
+            }
+            for c in ssi::intersect_faces_at(fa, fb, work.tol, &at) {
+                let ends = [c.points[0], c.points[c.points.len() - 1]];
+                // (one that runs along a curve already there, if only for a stretch, is that curve
+                // followed further: along an edge it was cut off at, say)
+                let known = |p: &Vec3| traced[m].iter().any(|t| comes_by(t, *p));
+                let along = |w: &[Vec3]| {
+                    (w[1] - w[0]).length() > near && known(&w[0]) && known(&w[1]) && {
+                        known(&((w[0] + w[1]) * 0.5))
+                    }
+                };
+                if !c.points.windows(2).any(along) && !c.points.iter().all(known) {
+                    if !c.closed && !c.singular {
+                        fresh.extend(ends.map(|p| (m, p)));
+                    }
+                    traced[m].push(c);
+                }
+            }
+        }
+    }
+}
+
 /// The two parts' faces and edges cut where they meet: the cuts, and every edge in pieces
 /// between the vertices put on it.
 fn cut_up<'a>(
     a: &'a Part,
     b: &'a Part,
     uses: [Uses; 2],
+    tol: f64,
 ) -> Result<(Work<'a>, HashMap<Key, Vec<Sub>>), Exact> {
     let parts = [a, b];
     // NURBIX_EXACT_CUTS lists the faces first, and the cuts once they are made
@@ -2764,14 +2844,14 @@ fn cut_up<'a>(
     }
     let boxes = [a.bounds(), b.bounds()];
     let (Some((alo, ahi)), Some((blo, bhi))) = (boxes[0], boxes[1]) else {
-        return Err(Exact::Unfit("an operand without extent"));
+        return Err(Exact::Unfit(NO_EXTENT));
     };
     let lo = Vec3::new(alo.x.min(blo.x), alo.y.min(blo.y), alo.z.min(blo.z));
     let hi = Vec3::new(ahi.x.max(bhi.x), ahi.y.max(bhi.y), ahi.z.max(bhi.z));
     let size = (hi - lo).length().max(1e-9);
     let mut work = Work {
         parts,
-        tol: 2e-6 * size,
+        tol: tol * size,
         // (a curve laid onto a surface lies on it as nearly as it was fitted)
         on: if b.is_wire() { 2e-5 } else { 5e-6 } * size,
         size,
@@ -2817,7 +2897,7 @@ fn cut_up<'a>(
         }
     }
     if pairs.len() > 20_000 {
-        return Err(Exact::Unfit("too many faces near each other"));
+        return Err(Exact::Unfit(CROWDED));
     }
     // edges of one solid that lie on the surface of a face of the other (faces of the two
     // on one surface, an edge laid in a face): where they meet that face's edges
@@ -2878,8 +2958,10 @@ fn cut_up<'a>(
             })
             .collect()
     };
+    let mut traced = traced.into_iter().collect::<Result<Vec<_>, _>>()?;
+    run_on_over_edges(&work, &pairs, &mut traced);
     for ((i, j), curves) in pairs.into_iter().zip(traced) {
-        work.cut_pair(i, j, curves?)?;
+        work.cut_pair(i, j, curves)?;
     }
     // (the cuts, and the edges found lying on the other solid's faces)
     if listed {
@@ -2907,9 +2989,83 @@ fn cut_up<'a>(
     Ok((work, subs))
 }
 
+/// `part` with the seams taken off its bands (cylinders and cones between two rims); `None`
+/// where it has none. A seam lies anywhere on its face, and a cut that ends hard by it, or runs
+/// along it, meets it for nothing.
+fn unseamed(part: &Part) -> Option<Part> {
+    let size = part.bounds().map(|(lo, hi)| (hi - lo).length())?;
+    let mut any = false;
+    let bare = |f: &Face| -> Option<Vec<Loop>> {
+        if !matches!(f.surface, Surface::Cylinder { .. } | Surface::Cone { .. }) {
+            return None;
+        }
+        let [one] = f.loops.as_slice() else {
+            return None;
+        };
+        if one.coedges.iter().any(|ce| ce.edge.is_degenerate()) {
+            return None;
+        }
+        let whole = without_seams(f, vec![f.loops.clone()], size);
+        <[_; 1]>::try_from(whole)
+            .ok()
+            .map(|[loops]| loops)
+            .filter(|l| l.len() == 2)
+    };
+    let faces: Vec<Face> = (part.faces.iter())
+        .map(|f| match bare(f) {
+            Some(loops) => {
+                any = true;
+                Face { loops, ..f.clone() }
+            }
+            None => f.clone(),
+        })
+        .collect();
+    any.then(|| Part {
+        faces,
+        ..part.clone()
+    })
+}
+
 /// The boolean of two closed solids on their faces themselves; `Err` where that is not
 /// taken on (see the module).
 pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
+    let started = std::time::Instant::now();
+    let first = boolean_within(a, b, op, TOL);
+    let Err(Exact::Unfit(why)) = first else {
+        return first;
+    };
+    if [TRIANGLES, UNSHARED, CROWDED, NO_EXTENT].contains(&why) {
+        return first;
+    }
+    // once more without seams, then with vertices told apart that lie closer together
+    let (x, y) = (unseamed(a), unseamed(b));
+    let bare = x.is_some() || y.is_some();
+    let (a, b) = (x.as_ref().unwrap_or(a), y.as_ref().unwrap_or(b));
+    for tol in [TOL, 0.1 * TOL].into_iter().skip(usize::from(!bare)) {
+        // (on a heavy part each try is slow, and the mesh takes what they leave)
+        if started.elapsed().as_secs_f64() > 2.5 {
+            break;
+        }
+        match boolean_within(a, b, op, tol) {
+            Err(Exact::Unfit(why)) => {
+                if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
+                    eprintln!("exact: nor without seams, within {tol:.0e} ({why})");
+                }
+            }
+            done => return done,
+        }
+    }
+    first
+}
+
+/// How near curves of intersection are followed, as a share of the solids' extent.
+const TOL: f64 = 2e-6;
+const TRIANGLES: &str = "a face of triangles";
+const UNSHARED: &str = "an operand's faces do not share their edges";
+const CROWDED: &str = "too many faces near each other";
+const NO_EXTENT: &str = "an operand without extent";
+
+fn boolean_within(a: &Part, b: &Part, op: BoolOp, tol: f64) -> Result<Part, Exact> {
     let ((a, mut halves), (b, more)) = (a.rings_halved(), b.rings_halved());
     halves.extend(more);
     let (a, b) = (&*a, &*b);
@@ -2919,7 +3075,7 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
         .flat_map(|p| &p.faces)
         .any(|f| matches!(f.surface, Surface::Mesh(_)))
     {
-        return Err(Exact::Unfit("a face of triangles"));
+        return Err(Exact::Unfit(TRIANGLES));
     }
     // closed by shared edges: every edge walked twice
     let mut uses: [Uses; 2] = [HashMap::new(), HashMap::new()];
@@ -2933,10 +3089,10 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
             }
         }
         if part.faces.is_empty() || uses[k].values().any(|u| u.len() != 2) {
-            return Err(Exact::Unfit("an operand's faces do not share their edges"));
+            return Err(Exact::Unfit(UNSHARED));
         }
     }
-    let (work, subs) = cut_up(a, b, uses)?;
+    let (work, subs) = cut_up(a, b, uses, tol)?;
     let size = work.size;
     // every face's rings: the cuts inside each face (walked both ways on it), and the faces
     // any cut lies on
@@ -3085,7 +3241,7 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
         // (nothing is left of the first solid only where it lies in the second)
         let slack = 1e-3 * size;
         let (Some((alo, ahi)), Some((blo, bhi))) = (a.bounds(), b.bounds()) else {
-            return Err(Exact::Unfit("an operand without extent"));
+            return Err(Exact::Unfit(NO_EXTENT));
         };
         let within = alo.x >= blo.x - slack
             && alo.y >= blo.y - slack

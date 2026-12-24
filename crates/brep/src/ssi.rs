@@ -610,7 +610,6 @@ impl Tracer<'_> {
     /// times each way for start points.
     fn trace(&self, grid: usize) -> Vec<Branch> {
         let tr = self;
-        let (tol, size) = (self.chord, self.size);
         // start points: where one patch's grid passes through the other surface
         let mut seeds: Vec<Hit> = Vec::new();
         let n = grid.max(4);
@@ -691,52 +690,76 @@ impl Tracer<'_> {
                                 }
                             }
                         }
-                        for ((mut ta, mut a), (mut tb, mut b)) in spans {
-                            // the crossing itself: guessed in a straight line between points
-                            // far apart, it can lie nearer to another curve than its own
-                            let span = (a.0 - b.0).abs();
-                            let mut t = ta + (tb - ta) * a.0 / (a.0 - b.0);
-                            let mut foot = a.1;
-                            for k in 0..40 {
-                                let m = side_at(on_own(t), Some(foot));
-                                foot = m.1;
-                                if m.0.abs() <= 1e-3 * span {
-                                    break;
+                        // the crossing itself: guessed in a straight line between points far
+                        // apart, it can lie nearer to another curve than its own
+                        let crossing =
+                            |((mut ta, mut a), (mut tb, mut b)): ((f64, Side), (f64, Side)),
+                             near: f64|
+                             -> Option<Hit> {
+                                let span = (a.0 - b.0).abs();
+                                let mut t = ta + (tb - ta) * a.0 / (a.0 - b.0);
+                                let mut foot = a.1;
+                                for k in 0..80 {
+                                    let m = side_at(on_own(t), Some(foot));
+                                    foot = m.1;
+                                    if m.0.abs() <= near * span {
+                                        break;
+                                    }
+                                    if (m.0 > 0.0) == (a.0 > 0.0) {
+                                        (ta, a) = (t, m);
+                                    } else {
+                                        (tb, b) = (t, m);
+                                    }
+                                    // (every other time halved: it closes in from both ends)
+                                    t = if k % 2 == 0 {
+                                        0.5 * (ta + tb)
+                                    } else {
+                                        ta + (tb - ta) * a.0 / (a.0 - b.0)
+                                    };
                                 }
-                                if (m.0 > 0.0) == (a.0 > 0.0) {
-                                    (ta, a) = (t, m);
+                                let own_uv = on_own(t);
+                                let mut h = if swapped {
+                                    tr.onto_both(foot, own_uv)
                                 } else {
-                                    (tb, b) = (t, m);
-                                }
-                                // (every other time halved: it closes in from both ends)
-                                t = if k % 2 == 0 {
-                                    0.5 * (ta + tb)
-                                } else {
-                                    ta + (tb - ta) * a.0 / (a.0 - b.0)
-                                };
-                            }
-                            let own_uv = on_own(t);
-                            let hit = if swapped {
-                                tr.onto_both(foot, own_uv)
-                            } else {
-                                tr.onto_both(own_uv, foot)
+                                    tr.onto_both(own_uv, foot)
+                                }?;
+                                h.a = Tracer::wrapped(&tr.a, h.a);
+                                h.b = Tracer::wrapped(&tr.b, h.b);
+                                Some(h)
                             };
-                            seeds.extend(
-                                hit.map(|mut h| {
-                                    h.a = Tracer::wrapped(&tr.a, h.a);
-                                    h.b = Tracer::wrapped(&tr.b, h.b);
-                                    h
-                                })
-                                .filter(|h| {
-                                    Tracer::within(&tr.a, h.a, 1e-9)
-                                        && Tracer::within(&tr.b, h.b, 1e-9)
-                                }),
-                            );
+                        let within = |h: &Hit, slack: f64| {
+                            Tracer::within(&tr.a, h.a, slack) && Tracer::within(&tr.b, h.b, slack)
+                        };
+                        // (on a patch's own border the point is taken right there: from beside it
+                        // the curve may be met just outside, and a short one across the patch's
+                        // corner has no other)
+                        for span in spans {
+                            let hit = crossing(span, 1e-3).filter(|h| within(h, 0.01));
+                            seeds.extend(match hit {
+                                Some(h) if !within(&h, 1e-9) => {
+                                    crossing(span, 1e-12).filter(|h| within(h, 1e-9))
+                                }
+                                hit => hit,
+                            });
                         }
                     }
                 }
             }
         }
+        tr.follow(seeds)
+    }
+
+    /// The branches through the points `at` (near the curves), and no others.
+    fn through(&self, at: &[Vec3]) -> Vec<Branch> {
+        let foot = |patch: &Patch, p: Vec3| Tracer::wrapped(patch, patch.surface.inverse(p, None));
+        let hit = |p: &Vec3| self.onto_both(foot(&self.a, *p), foot(&self.b, *p));
+        self.follow(at.iter().filter_map(hit).collect())
+    }
+
+    /// The branches through the points `seeds` of the curves, each once.
+    fn follow(&self, seeds: Vec<Hit>) -> Vec<Branch> {
+        let tr = self;
+        let (tol, size) = (self.chord, self.size);
         let mut curves: Vec<Branch> = Vec::new();
         let mut lines: Vec<Vec<Vec3>> = Vec::new();
         for seed in seeds {
@@ -1167,6 +1190,17 @@ pub fn face_range(face: &Face) -> [f64; 4] {
 /// both faces' outlines (an end on an outline is found to a hundredth of `tol`). A stretch
 /// that enters and leaves a face between two traced points is missed.
 pub fn intersect_faces(a: &Face, b: &Face, tol: f64) -> Vec<SsiCurve> {
+    faces_meet(a, b, tol, None)
+}
+
+/// Those of the curves of [`intersect_faces`] that lie on a branch through one of the points
+/// `at` (places where the faces are known to meet): a short one across a corner of a face may
+/// lie between all the points looked at for the rest.
+pub(crate) fn intersect_faces_at(a: &Face, b: &Face, tol: f64, at: &[Vec3]) -> Vec<SsiCurve> {
+    faces_meet(a, b, tol, Some(at))
+}
+
+fn faces_meet(a: &Face, b: &Face, tol: f64, at: Option<&[Vec3]>) -> Vec<SsiCurve> {
     // a sphere whose pole lies on the other surface, or near it, is followed turned, whole (the
     // curves are cut to the face below in any case)
     let turned = [(a, b), (b, a)].map(|(f, other)| {
@@ -1182,7 +1216,24 @@ pub fn intersect_faces(a: &Face, b: &Face, tol: f64) -> Vec<SsiCurve> {
         Some((_, range)) => *range,
         None => face_range(f),
     };
-    let (ra, rb) = (patch(0, a), patch(1, b));
+    // (from a point on a face's border the curve may set out beside the range)
+    let wider = |f: &Face, [u0, u1, v0, v1]: [f64; 4]| {
+        let by = |on: bool, lo: f64, hi: f64| if on { 0.05 * (hi - lo) } else { 0.0 };
+        let plane = matches!(f.surface, Surface::Plane(_));
+        let (du, dv) = (
+            by(plane, u0, u1),
+            by(
+                plane || matches!(f.surface, Surface::Cylinder { .. }),
+                v0,
+                v1,
+            ),
+        );
+        match at {
+            Some(_) => [u0 - du, u1 + du, v0 - dv, v1 + dv],
+            None => [u0, u1, v0, v1],
+        }
+    };
+    let (ra, rb) = (wider(a, patch(0, a)), wider(b, patch(1, b)));
     let tr = tracer(
         Patch {
             surface: turned[0].as_ref().map_or(&a.surface, |t| &t.0),
@@ -1292,7 +1343,11 @@ pub fn intersect_faces(a: &Face, b: &Face, tol: f64) -> Vec<SsiCurve> {
         densify(tr, &m, h1, depth + 1, crosses, out);
     }
     let mut out = Vec::new();
-    for (hits, closed, singular) in tr.trace(32) {
+    let branches = match at {
+        Some(at) => tr.through(at),
+        None => tr.trace(32),
+    };
+    for (hits, closed, singular) in branches {
         let mut hits = {
             let mut dense = Vec::with_capacity(hits.len());
             dense.push(hits[0]);
@@ -1994,5 +2049,43 @@ mod tests {
             panic!("{:?}", on_top[0].curve.curve)
         };
         assert!((radius - (14.0f64 * 14.0 - 64.0).sqrt()).abs() < 1e-9);
+    }
+
+    /// A pin square to a face that leaves no more than a crumb of its very corner: the arc there
+    /// is shorter than the steps it is looked for with.
+    #[test]
+    fn a_curve_across_the_very_corner_of_a_face_is_found() {
+        let axis = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let face = Surface::Plane(world(Vec3::ZERO, axis(0.0, 0.0, 1.0), axis(1.0, 0.0, 0.0)));
+        let mut missed = Vec::new();
+        for i in 0..400 {
+            let (turn, depth) = (0.2 + 0.0029 * i as f64, 0.002 + 0.0005 * (i % 24) as f64);
+            let out = axis(turn.cos(), turn.sin(), 0.0);
+            let pin = Surface::Cylinder {
+                frame: world(
+                    out * (0.4334 + depth) - axis(0.0, 0.0, 7.3),
+                    axis(0.0, 0.0, 1.0),
+                    axis(-1.0, 0.0, 0.0),
+                ),
+                radius: 0.4334,
+            };
+            let patch = |surface, range| Patch { surface, range };
+            let found = intersect(
+                patch(&face, [0.0, 3.3, 0.0, 2.9]),
+                patch(&pin, [0.0, TAU, 0.0, 16.1]),
+                4e-5,
+                32,
+            );
+            // (the crumb's, and the rest of the circle: from one border of the face to the other)
+            let whole = |c: &SsiCurve| {
+                let ends = [c.points[0], c.points[c.points.len() - 1]];
+                let on = |k: usize| ends.iter().any(|p| [p.x, p.y][k].abs() < 1e-6);
+                on(0) && on(1)
+            };
+            if !(found.len() == 2 && found.iter().all(whole)) {
+                missed.push(i);
+            }
+        }
+        assert!(missed.is_empty(), "{} missed: {missed:?}", missed.len());
     }
 }

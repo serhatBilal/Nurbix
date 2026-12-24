@@ -395,8 +395,46 @@ fn polylines(p: &Part) -> usize {
 }
 
 /// One step of a chain (item 161) on `p`: what it was and its result.
+/// What edge `k` of `p` is and lies between: its curve and faces, the least and the greatest
+/// angle they turn by along it, and its length.
+fn beside(p: &Part, k: usize) -> String {
+    let e = &p.edges()[k];
+    let on: Vec<&nurbix_brep::Face> = (p.faces.iter())
+        .filter(|f| {
+            let mut all = f.loops.iter().flat_map(|l| &l.coedges);
+            all.any(|c| std::sync::Arc::ptr_eq(&c.edge, e))
+        })
+        .collect();
+    let name = |s: String| s.split([' ', '(']).next().unwrap_or("").to_string();
+    let curve = name(format!("{:?}", e.curve));
+    let [f, g] = on[..] else {
+        return format!("{curve} with {} faces", on.len());
+    };
+    let (a, b) = e.range();
+    let turn = |t: f64| {
+        let q = e.curve.point(a + (b - a) * t);
+        let n = |f: &nurbix_brep::Face| {
+            let (u, v) = f.surface.inverse(q, None);
+            f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 }
+        };
+        n(f).dot(n(g)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let turns: Vec<f64> = (1..20).map(|i| turn(i as f64 / 20.0)).collect();
+    let (lo, hi) = (turns.iter()).fold((f64::MAX, 0f64), |(l, h), t| (l.min(*t), h.max(*t)));
+    let kinds = [f, g].map(|f| name(format!("{:?}", f.surface)));
+    format!(
+        "{curve} {}/{} {lo:.1}..{hi:.1} deg, {:.2} long",
+        kinds[0],
+        kinds[1],
+        e.polyline(1e-2)
+            .windows(2)
+            .map(|w| (w[1] - w[0]).length())
+            .sum::<f64>()
+    )
+}
+
 fn chain_step(p: &Part, rng: &mut Rng) -> (String, Result<Part, String>) {
-    use nurbix_brep::{fillet_edge, round_hole, Surface};
+    use nurbix_brep::{fillet_chain, round_hole, Surface};
     let (lo, hi) = p.bounds().unwrap();
     let d = hi - lo;
     let size = d.length();
@@ -458,7 +496,18 @@ fn chain_step(p: &Part, rng: &mut Rng) -> (String, Result<Part, String>) {
                     "{} edge {k} r {r:.3}",
                     if chamfer { "chamfer" } else { "fillet" }
                 ),
-                fillet_edge(p, k, r, chamfer).map_err(|e| format!("{e:?}")),
+                // (as the program does it: with the edges that run on smoothly)
+                fillet_chain(p, k, r, chamfer).map_err(|e| {
+                    // whether a smaller one can be made: if not, the size is not to blame
+                    let fits = |s: &&f64| {
+                        std::env::var_os("CHAIN_QUICK").is_none()
+                            && fillet_chain(p, k, r * **s, chamfer).is_ok()
+                    };
+                    match [0.5, 0.2, 0.05].iter().find(fits) {
+                        Some(s) => format!("{e:?}, but at {s} of the size"),
+                        None => format!("{e:?} at any size [{}]", beside(p, k)),
+                    }
+                }),
             )
         }
         _ => {
@@ -1178,6 +1227,7 @@ fn main() {
             let count: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(50);
             let (mut steps, mut exact, mut mesh, mut failed, mut open, mut chains_clean) =
                 (0, 0, 0, 0, 0, 0);
+            let mut smooth = 0;
             let mut why: BTreeMap<String, usize> = BTreeMap::new();
             let only: Option<usize> = std::env::var("CHAIN_ONLY")
                 .ok()
@@ -1212,9 +1262,26 @@ fn main() {
                         .unwrap();
                         eprintln!("wrote {out}");
                     }
+                    // everything the booleans of step CHAIN_LOOK have to tell
+                    let look = std::env::var("CHAIN_LOOK").ok();
+                    let look = look.and_then(|s| s.parse::<usize>().ok()) == Some(k);
+                    let told: &[&str] = match std::env::var_os("CHAIN_FILLET") {
+                        Some(_) => &["NURBIX_FILLET_TRACE"],
+                        None => &[
+                            "NURBIX_EXACT_DEBUG",
+                            "NURBIX_EXACT_CUTS",
+                            "NURBIX_EXACT_CURVES",
+                        ],
+                    };
+                    if look {
+                        told.iter().for_each(|s| std::env::set_var(s, "1"));
+                    }
                     let before = polylines(&p);
                     let t = Instant::now();
                     let (what, r) = chain_step(&p, &mut rng);
+                    if look {
+                        told.iter().for_each(|s| std::env::remove_var(s));
+                    }
                     let ms = t.elapsed().as_secs_f64() * 1e3;
                     steps += 1;
                     match r {
@@ -1249,11 +1316,20 @@ fn main() {
                             }
                             p = q;
                         }
+                        // (a seam or an edge between faces that run on into each other: there is
+                        // nothing to round)
+                        Err(e) if e.contains(" 0.0..0.0 deg") || e.contains("with 1 faces") => {
+                            smooth += 1;
+                            log.push(format!("{what} nothing to round"));
+                        }
                         Err(e) => {
                             failed += 1;
                             *why.entry(format!("{}: {e}", what.split(' ').next().unwrap_or("")))
                                 .or_default() += 1;
-                            log.push(format!("{what} FAILED {e}"));
+                            log.push(format!("{what} FAILED {e} {ms:.0} ms"));
+                            if std::env::var_os("CHAIN_TRACE").is_some() {
+                                eprintln!("STEP {}", log.last().unwrap());
+                            }
                         }
                     }
                 }
@@ -1268,7 +1344,7 @@ fn main() {
                     println!("    {l}");
                 }
             }
-            println!("chains {count}  clean {chains_clean}  steps {steps}  exact {exact}  mesh {mesh}  failed {failed}  open {open}");
+            println!("chains {count}  clean {chains_clean}  steps {steps}  exact {exact}  mesh {mesh}  failed {failed}  open {open}  smooth {smooth}");
             for (w, k) in why {
                 println!("  {k:5}  {w}");
             }

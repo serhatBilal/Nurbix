@@ -810,6 +810,55 @@ pub(super) fn free_cutter(
     }
 }
 
+/// One edge that is no line rounded or bevelled as a chain by itself (see
+/// [`chain_free_fillet`]): a rim that closes on itself in two halves, an open edge as it is.
+pub(super) fn lone_strips(
+    part: &Part,
+    edge_index: usize,
+    size: f64,
+    across: Across,
+) -> Option<Part> {
+    let edge = part.edges().get(edge_index)?.clone();
+    if matches!(edge.curve, Curve::Line { .. }) {
+        return None;
+    }
+    if (edge.end - edge.start).length() > 1e-9 {
+        // (not one that would close in a point: the ball shrinks towards it, and the cutters may
+        // yet take the whole ball there)
+        let (chain, always) = ([edge], || true);
+        return exact_or_sampled(|exact| {
+            rolled_chain(
+                part,
+                &chain,
+                &[true],
+                false,
+                size,
+                across,
+                Ends::Faces,
+                &always,
+                exact,
+            )
+        });
+    }
+    let (a, b) = edge.range();
+    let mid = 0.5 * (a + b);
+    let p = edge.curve.point(mid);
+    let half = |from, to, a, b| Arc::new(Edge::spanning(edge.curve.clone(), from, to, a, b));
+    let halves = [half(edge.start, p, a, mid), half(p, edge.end, mid, b)];
+    let mut halved = part.clone();
+    for l in halved.faces.iter_mut().flat_map(|f| &mut f.loops) {
+        while let Some(at) = (l.coedges.iter()).position(|c| Arc::ptr_eq(&c.edge, &edge)) {
+            let forward = l.coedges[at].forward;
+            let mut two = halves.clone().map(|e| co(&e, forward));
+            if !forward {
+                two.reverse();
+            }
+            l.coedges.splice(at..=at, two);
+        }
+    }
+    chain_free_fillet(&halved, &halves, &[true, true], true, size, across)
+}
+
 /// Round a rim that closes on itself (an elliptical or free-form hole, say) by editing the
 /// B-Rep: both faces are trimmed to the ball's contact curves and the rolling-ball surface,
 /// as two NURBS strips, takes the place of the edge. Nothing is intersected, so the contact
@@ -1519,6 +1568,66 @@ fn cut_edge(e: &Arc<Edge>, v: Vec3, to: Vec3, tol: f64) -> Option<Arc<Edge>> {
     Some(Arc::new(Edge::new(curve, s, t, e.same_sense())))
 }
 
+/// The edge `e` between two `faces`, one end of it `v` moved on to `q` (no farther than `most`):
+/// `None` where the way there leaves the first face. A line or a conic is taken on as it is, any
+/// other curve along the crossing of the two surfaces (the second face's in `grown`, taken on
+/// past its borders).
+#[allow(clippy::too_many_arguments)]
+fn taken_on(
+    part: &Part,
+    grown: &Part,
+    faces: [usize; 2],
+    e: &Edge,
+    v: Vec3,
+    q: Vec3,
+    most: f64,
+    tol: f64,
+) -> Option<Arc<Edge>> {
+    let far = (q - v).length();
+    if far > most {
+        return None;
+    }
+    let diag = diag_of(part);
+    let (face, other) = (&part.faces[faces[0]], &grown.faces[faces[1]]);
+    let plain = !matches!(e.curve, Curve::Nurbs(_) | Curve::Polyline(_));
+    let onto = |p: Vec3| match plain {
+        true => Some(e.curve.point(e.curve.inverse(p))),
+        false => crate::ssi::onto_both(p, &face.surface, &other.surface, 0.01 * tol)
+            .filter(|x| (*x - p).length() < 0.5 * far),
+    };
+    let way: Vec<Vec3> = [0.25, 0.5, 0.75, 1.0]
+        .iter()
+        .map(|x| onto(v + (q - v) * *x))
+        .collect::<Option<_>>()?;
+    let outline = crate::tess::face_outline(face, (0.01 * far).min(5e-4 * diag))?;
+    let on = |p: &Vec3| crate::tess::outline_contains(face, &outline, *p);
+    if !way.iter().all(on) {
+        return None;
+    }
+    let at_start = (e.start - v).length() < tol;
+    let end = way[3];
+    if plain {
+        let (a, b) = if at_start {
+            (end, e.end)
+        } else {
+            (e.start, end)
+        };
+        return Some(Arc::new(Edge::new(e.curve.clone(), a, b, e.same_sense())));
+    }
+    let (a, b) = e.range();
+    let own = (0..=24).map(|i| match i {
+        0 => e.start,
+        24 => e.end,
+        _ => e.curve.point(a + (b - a) * i as f64 / 24.0),
+    });
+    let pts: Vec<Vec3> = match at_start {
+        true => way.iter().rev().copied().chain(own).collect(),
+        false => own.chain(way.iter().copied()).collect(),
+    };
+    let long = super::plain::crossing(&pts, &face.surface, &other.surface, tol, diag);
+    Some(long)
+}
+
 /// Where along the polyline `p` its point nearest `q` lies: segment index plus the fraction.
 fn along_polyline(p: &[Vec3], q: Vec3) -> f64 {
     let mut best = (f64::MAX, 0.0);
@@ -1821,7 +1930,7 @@ impl Path {
 /// face of the other side. Its centre and the seam point.
 #[allow(clippy::too_many_arguments)]
 fn crossing(
-    part: &Part,
+    [part, grown]: [&Part; 2],
     seam: &Edge,
     v: Vec3,
     side: [usize; 2],
@@ -1843,32 +1952,36 @@ fn crossing(
         let (q, n1) = foot(part, side[0], q0, &mut None);
         let (_, n2) = foot(part, side[1], q0, &mut None);
         let c = q + unit(n1 + n2) * (sg * size);
-        let (qa, na) = foot(part, other, c, &mut None);
+        let (qa, na) = foot(grown, other, c, &mut None);
         ((c - qa).dot(na) - sg * size, c, q)
     };
     let reach = path.total().min(8.0 * size);
     let steps = 64;
-    let (mut lo, mut glo) = (0.0, g(0.0).0);
-    let mut hi = None;
+    let at = |i: usize| reach * i as f64 / steps as f64;
+    let mut before = g(0.0).0;
+    let mut found = None;
     for i in 1..=steps {
-        let lam = reach * i as f64 / steps as f64;
-        let gv = g(lam).0;
-        if (gv > 0.0) != (glo > 0.0) {
-            hi = Some(lam);
-            break;
+        let here = g(at(i)).0;
+        if (here > 0.0) != (before > 0.0) {
+            let (mut lo, mut hi) = (at(i - 1), at(i));
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if (g(mid).0 > 0.0) == (before > 0.0) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            // (not where the foot only leaps from one part of the face to another)
+            let (off, c, q) = g(0.5 * (lo + hi));
+            if off.abs() < 0.01 * size {
+                found = Some((c, q));
+                break;
+            }
         }
-        (lo, glo) = (lam, gv);
+        before = here;
     }
-    let mut hi = hi?;
-    for _ in 0..60 {
-        let mid = 0.5 * (lo + hi);
-        if (g(mid).0 > 0.0) == (glo > 0.0) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let (_, c, q) = g(0.5 * (lo + hi));
+    let (c, q) = found?;
     // the point on the seam's own curve
     let q = seam.curve.point(seam.curve.inverse(q));
     Some((c, q))
@@ -1945,7 +2058,15 @@ pub(super) fn chain_free_fillet(
     let always = || true;
     exact_or_sampled(|exact| {
         rolled_chain(
-            part, chain, along, closed, size, across, false, &always, exact,
+            part,
+            chain,
+            along,
+            closed,
+            size,
+            across,
+            Ends::Any,
+            &always,
+            exact,
         )
     })
 }
@@ -1973,7 +2094,15 @@ pub(super) fn pointed_edge_fillet(
     let across = Across::Round;
     exact_or_sampled(|exact| {
         rolled_chain(
-            part, &chain, &along, false, size, across, true, alone, exact,
+            part,
+            &chain,
+            &along,
+            false,
+            size,
+            across,
+            Ends::Point,
+            alone,
+            exact,
         )
     })
 }
@@ -2009,6 +2138,16 @@ pub(super) enum Across {
     ChamferTapering,
 }
 
+/// Which ends of an open chain [`rolled_chain`] is to make.
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    Any,
+    /// Both in faces across the travel.
+    Faces,
+    /// One of them in a point at least.
+    Point,
+}
+
 /// How an open chain ends at its last vertex.
 enum Close {
     /// In a third face across the travel, which takes the end arc where it cuts the round (see
@@ -2031,7 +2170,7 @@ enum Close {
     },
 }
 
-/// [`chain_free_fillet`]; with `need_point`, only when an end closes in a point and the chain
+/// [`chain_free_fillet`]; `ends`: how it may close; with [`Ends::Point`] only when the chain
 /// is `alone`. With `exact` the strips that are no plain surface go through the ball's true arcs
 /// (see [`Strip`]) where they can; whether any does is told too.
 #[allow(clippy::too_many_arguments)]
@@ -2042,7 +2181,7 @@ fn rolled_chain(
     closed: bool,
     size: f64,
     across: Across,
-    need_point: bool,
+    ends: Ends,
     alone: &dyn Fn() -> bool,
     exact_strips: bool,
 ) -> Option<(Part, bool)> {
@@ -2097,6 +2236,30 @@ fn rolled_chain(
             with: [wa == along[k], wb == along[k]],
         });
     }
+    // free-form faces taken on past their borders, for balls that reach out there: just past an
+    // end of the chain, or a joint, where the face itself ends
+    let grown = {
+        let mut grown = part.clone();
+        let longest = links
+            .iter()
+            .map(|l| (l.edge.end - l.edge.start).length())
+            .fold(0.0, f64::max);
+        let reach = (12.0 * size).max(0.06 * longest);
+        let ends = |f: &Face| {
+            let tips = chain.iter().flat_map(|e| [e.start, e.end]);
+            let near = |p: Vec3| tips.clone().any(|q| (q - p).length() < tol);
+            let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
+            rims.any(|c| near(c.edge.start) || near(c.edge.end))
+        };
+        for f in &mut grown.faces {
+            if ends(f) {
+                if let Some(more) = f.surface.run_on(reach) {
+                    f.surface = more;
+                }
+            }
+        }
+        grown
+    };
     // the travel, its vertices and the arc length of each
     let mut pts: Vec<Vec3> = Vec::new();
     let mut at_vertex: Vec<f64> = Vec::with_capacity(m + 1);
@@ -2123,8 +2286,8 @@ fn rolled_chain(
     let total = path.total();
     at_vertex.push(total);
     let exact = |k: usize, p: Vec3, approx: Vec3| {
-        let (_, na) = foot(part, links[k].faces[0], p, &mut None);
-        let (_, nb) = foot(part, links[k].faces[1], p, &mut None);
+        let (_, na) = foot(&grown, links[k].faces[0], p, &mut None);
+        let (_, nb) = foot(&grown, links[k].faces[1], p, &mut None);
         let t = na.cross(nb);
         let l = t.length();
         if l > 0.05 {
@@ -2137,7 +2300,7 @@ fn rolled_chain(
     // or the chamfer's line in as many steps
     let section = |faces: [usize; 2], e: Vec3, t: Vec3, with: [bool; 2], r: f64| {
         let mut hints = [None, None];
-        section_at(part, faces, e, t, with, r, chamfer, 0.0, &mut hints).map(|(mut o, convex)| {
+        section_at(&grown, faces, e, t, with, r, chamfer, 0.0, &mut hints).map(|(mut o, convex)| {
             let row = o.swap_remove(2);
             let row = if chamfer {
                 in_steps(row[0], row[1])
@@ -2188,7 +2351,7 @@ fn rolled_chain(
             // a plane square to the travel, or any face the travel crosses (not grazing it)
             let prismatic = prismatic(part, l);
             let face = fillet_end(part, &l.edge, v, l.faces[0], l.faces[1], tol).and_then(|end| {
-                let surface = &part.faces[end.third].surface;
+                let surface = &grown.faces[end.third].surface;
                 let square = match surface {
                     Surface::Plane(fr) => fr.z.dot(t).abs(),
                     _ => {
@@ -2239,8 +2402,8 @@ fn rolled_chain(
             let runs_on = incident
                 .iter()
                 .any(|e| !Arc::ptr_eq(e, &l.edge) && leaving(e, v, tol).dot(inward) < -0.999);
-            let (_, na) = foot(part, l.faces[0], v, &mut None);
-            let (_, nb) = foot(part, l.faces[1], v, &mut None);
+            let (_, na) = foot(&grown, l.faces[0], v, &mut None);
+            let (_, nb) = foot(&grown, l.faces[1], v, &mut None);
             let fades = na.dot(nb) > 1f64.to_radians().cos();
             let as_wide = across == Across::Chamfer && (cusp || !fades);
             if as_wide || !(cusp || runs_on || fades) {
@@ -2259,7 +2422,13 @@ fn rolled_chain(
             });
         }
     }
-    if need_point && (!closes.iter().any(|c| matches!(c, Close::Point { .. })) || !alone()) {
+    let pointed = closes.iter().any(|c| matches!(c, Close::Point { .. }));
+    let as_asked = match ends {
+        Ends::Any => true,
+        Ends::Faces => !pointed,
+        Ends::Point => pointed && alone(),
+    };
+    if !as_asked {
         return None;
     }
     // the ball shrinks to nothing towards such a point in a smooth step: at a cusp over one and
@@ -2404,6 +2573,8 @@ fn rolled_chain(
         /// Arc length of the ball's foot on the travel, in the sections of the strip before it
         /// and of the one after.
         s: [f64; 2],
+        /// The places near the vertex where those strips' own ball is this very one.
+        known: [Vec<f64>; 2],
         row: Vec<Vec3>,
         /// The seams, to be shortened from the vertex to the ball's contacts.
         cut: Vec<(Arc<Edge>, Vec3, Vec3)>,
@@ -2443,6 +2614,7 @@ fn rolled_chain(
                 }
                 joints[k] = Some(Joint {
                     s: [sv, sv],
+                    known: Default::default(),
                     row: o,
                     cut: Vec::new(),
                 });
@@ -2497,7 +2669,7 @@ fn rolled_chain(
                     let end = if side == 0 { 0 } else { w };
                     let slack = [prev.faces[side], next.faces[side]]
                         .iter()
-                        .map(|&f| (foot(part, f, q, &mut None).0 - q).length())
+                        .map(|&f| (foot(&grown, f, q, &mut None).0 - q).length())
                         .fold(0.0, f64::max);
                     if cx != convex || (row[end] - q).length() > 1e-3 * size + slack {
                         return None;
@@ -2505,6 +2677,7 @@ fn rolled_chain(
                     row[end] = q;
                     joints[k] = Some(Joint {
                         s: [s, s],
+                        known: Default::default(),
                         row: in_steps(row[0], row[w]),
                         cut: vec![((*seam).clone(), v, q)],
                     });
@@ -2516,7 +2689,7 @@ fn rolled_chain(
                     return None;
                 }
                 let (c, q) = crossing(
-                    part,
+                    [part, &grown],
                     seam,
                     v,
                     [prev.faces[side], next.faces[side]],
@@ -2527,11 +2700,11 @@ fn rolled_chain(
                 )?;
                 // the joint is that ball's arc between its two contacts (the seam's curve may
                 // stray from either of its faces by the model's slack)
-                let (p, _) = foot(part, next.faces[other], c, &mut None);
+                let (p, _) = foot(&grown, next.faces[other], c, &mut None);
                 let (pa, pb) = if side == 0 { (q, p) } else { (p, q) };
                 let slack = [prev.faces[side], next.faces[side]]
                     .iter()
-                    .map(|&f| (foot(part, f, q, &mut None).0 - q).length())
+                    .map(|&f| (foot(&grown, f, q, &mut None).0 - q).length())
                     .fold(0.0, f64::max);
                 if ((pa - c).length() - size).abs() > 1e-3 * size + slack
                     || ((pb - c).length() - size).abs() > 1e-3 * size + slack
@@ -2575,18 +2748,31 @@ fn rolled_chain(
                     (c - p).dot(exact(kk, p, path.dir(s)))
                 };
                 let km = (k + m - 1) % m;
+                // (the roots where the edge's own ball is that very one)
+                let its = |kk: usize, found: &[f64]| -> Vec<f64> {
+                    let off = |s: f64| -> Option<f64> {
+                        let (e, t) = station(kk, s);
+                        let l = &links[kk];
+                        let (o, _) = section(l.faces, e, t, l.with, size).ok()?;
+                        let [a, b] = [0, row.len() - 1].map(|i| (o[i] - row[i]).length());
+                        Some(a.max(b))
+                    };
+                    let is = |s: &f64| off(*s).is_some_and(|d| d < 1e-4 * size);
+                    found.iter().copied().filter(is).collect()
+                };
                 // in the sections of the edge on either side of the vertex
                 let one = *roots(&|s: f64| plane(if s < sv { km } else { k }, s)).first()?;
-                let after = roots(&|s: f64| plane(k, s)).first().copied().unwrap_or(one);
+                let (behind, ahead) = (roots(&|s: f64| plane(km, s)), roots(&|s: f64| plane(k, s)));
+                let after = ahead.first().copied().unwrap_or(one);
                 // (the sections of the edge before, taken on along the next edge, meet the
                 // ball's plane again further on: the strip before ends short of the one after,
                 // or with it where both meet it at one station)
-                let before = roots(&|s: f64| plane(km, s))
-                    .into_iter()
+                let before = (behind.iter().copied())
                     .find(|&s| s <= after + 1e-9 * size)
                     .map(|s| s.min(after));
                 joints[k] = Some(Joint {
                     s: before.map_or([one, one], |b| [b, after]),
+                    known: [its(km, &behind), its(k, &ahead)],
                     row,
                     cut: vec![((*seam).clone(), v, q)],
                 });
@@ -2612,6 +2798,7 @@ fn rolled_chain(
                 }
                 joints[k] = Some(Joint {
                     s: [sv, sv],
+                    known: Default::default(),
                     cut: vec![((*seam).clone(), v, q)],
                     row,
                 });
@@ -2643,7 +2830,7 @@ fn rolled_chain(
                 for (q, seam, side) in [(q0, s0, 0), (q1, s1, 1)] {
                     let slack = [prev.faces[side], next.faces[side]]
                         .iter()
-                        .map(|&f| (foot(part, f, q, &mut None).0 - q).length())
+                        .map(|&f| (foot(&grown, f, q, &mut None).0 - q).length())
                         .fold(0.0, f64::max);
                     let off = (seam.curve.point(seam.curve.inverse(q)) - q).length();
                     if off > 1e-3 * size + slack || slack > 1e-3 * size {
@@ -2652,6 +2839,7 @@ fn rolled_chain(
                 }
                 joints[k] = Some(Joint {
                     s: [sv, sv],
+                    known: Default::default(),
                     cut: vec![((*s0).clone(), v, q0), ((*s1).clone(), v, q1)],
                     row,
                 });
@@ -2662,6 +2850,9 @@ fn rolled_chain(
     // open ends: the end arc, snapped onto the neighbours that a third face shortens,
     // or the vertex itself where the strip closes in a point
     let mut moves: Vec<(Arc<Edge>, Vec3, Vec3)> = Vec::new();
+    // (neighbours that run on past the vertex: as they were, and longer)
+    let mut taken: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
+    let mut widened: Vec<usize> = Vec::new();
     let mut end_rows: Vec<Vec<Vec3>> = Vec::new();
     // the sharp rest of an end edge short of a cusp (from the vertex to the point)
     let mut rests: [Option<Arc<Edge>>; 2] = [None, None];
@@ -2723,7 +2914,7 @@ fn rolled_chain(
             // where two faces close the end: the corner of the end arc on the edge they meet in
             let mut corner: Option<(usize, Vec3)> = None;
             if *cut == Cut::Along {
-                let surface = &part.faces[end.third].surface;
+                let surface = &grown.faces[end.third].surface;
                 let shift: Vec<f64> = match &end.split {
                     None => row
                         .iter()
@@ -2853,7 +3044,7 @@ fn rolled_chain(
                     (cx == convex).then_some(o)
                 };
                 let outside = |p: Vec3| {
-                    let (q, n) = foot(part, end.third, p, &mut None);
+                    let (q, n) = foot(&grown, end.third, p, &mut None);
                     (p - q).dot(n) > 0.0
                 };
                 let n = 48;
@@ -2886,7 +3077,7 @@ fn rolled_chain(
                         }
                     }
                     let at = 0.5 * (lo + hi);
-                    cut_at.push((at, foot(part, end.third, ball_at(at)?[j], &mut None).0));
+                    cut_at.push((at, foot(&grown, end.third, ball_at(at)?[j], &mut None).0));
                 }
                 past[i] = cut_at
                     .iter()
@@ -2896,16 +3087,36 @@ fn rolled_chain(
                 tips[i] = Some([cut_at[0].0, cut_at[w].0]);
                 row = cut_at.into_iter().map(|(_, p)| p).collect();
             }
+            let mut longer: [Option<Arc<Edge>>; 2] = [None, None];
             if *cut != Cut::Square {
-                for (e, q) in [(&end.e1, row[0]), (&end.e2, row[w])] {
+                for (j, (e, q)) in [(&end.e1, row[0]), (&end.e2, row[w])]
+                    .into_iter()
+                    .enumerate()
+                {
                     let far = if (e.start - v).length() < tol {
                         e.end
                     } else {
                         e.start
                     };
                     let a = (q - v).dot(far - v) / (far - v).dot(far - v);
-                    if !(1e-6..1.0 - 1e-6).contains(&a) {
+                    if a.abs() < 1e-6 || a > 1.0 - 1e-6 {
                         return None;
+                    }
+                    // past the vertex, where the face goes on round it: the neighbour runs on
+                    // over the face as far, and the third face with it
+                    if a < 0.0 {
+                        let beyond = if j == 0 {
+                            end.third
+                        } else {
+                            end.split.as_ref().map_or(end.third, |s| s.1)
+                        };
+                        let faces = [l.faces[j], beyond];
+                        // (as it is by now, where the chain's other end took it on too)
+                        let now = taken.iter().find(|(old, _)| Arc::ptr_eq(old, e));
+                        let now = now.map_or(e, |(_, now)| now);
+                        let long = taken_on(part, &grown, faces, now, v, q, 10.0 * size, tol)?;
+                        longer[j] = Some(long);
+                        widened.push(beyond);
                     }
                 }
             }
@@ -2917,15 +3128,32 @@ fn rolled_chain(
                 let q = e.curve.point(e.curve.inverse(p));
                 ((q - p).length() < 0.3 * size).then_some(q)
             };
-            row[0] = on_edge(&end.e1, row[0])?;
-            row[w] = on_edge(&end.e2, row[w])?;
+            for (j, (e, at)) in [(&end.e1, 0), (&end.e2, w)].into_iter().enumerate() {
+                row[at] = match longer[j].take() {
+                    Some(long) => {
+                        let q = if (e.start - v).length() < tol {
+                            long.start
+                        } else {
+                            long.end
+                        };
+                        match taken.iter_mut().find(|(old, _)| Arc::ptr_eq(old, e)) {
+                            Some((_, now)) => *now = long,
+                            None => taken.push((e.clone(), long)),
+                        }
+                        q
+                    }
+                    None => {
+                        let q = on_edge(e, row[at])?;
+                        moves.push((e.clone(), v, q));
+                        q
+                    }
+                };
+            }
             if *cut == Cut::Along {
                 let sq = squares[i].as_ref()?;
                 let along = |a: Vec3, b: Vec3| s + (a - b).dot(path.dir(s));
                 tips[i] = Some([along(row[0], sq[0]), along(row[w], sq[w])]);
             }
-            moves.push((end.e1.clone(), v, row[0]));
-            moves.push((end.e2.clone(), v, row[w]));
             if let (Some((e3, _)), Some((_, x))) = (&end.split, corner) {
                 moves.push((e3.clone(), v, x));
             }
@@ -2935,7 +3163,7 @@ fn rolled_chain(
     }
     // the seams and end neighbours shortened; one met at both its ends (a seam crossed at both,
     // a rim running out over one face) is shortened at both
-    let mut cuts: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
+    let mut cuts = taken;
     let seams = joints
         .iter()
         .flat_map(|j| j.as_ref().map(|j| j.cut.clone()).unwrap_or_default());
@@ -2946,6 +3174,33 @@ fn rolled_chain(
                 let new = cut_edge(&old, v, to, tol)?;
                 cuts.push((old, new));
             }
+        }
+    }
+    // where the balls turn back on their way (a tight bend), a joint's ball comes by more than
+    // once: each strip goes from the last place of the one at its start to the first place of
+    // the one at its end
+    for k in k0..=k1 {
+        let next = (k + 1) % m;
+        let lap = if closed && k == m - 1 { total } else { 0.0 };
+        let places = |at: usize, side: usize| -> Vec<f64> {
+            let j = joints[at].as_ref().expect("joint");
+            match j.known[side].is_empty() {
+                true => vec![j.s[side]],
+                false => j.known[side].clone(),
+            }
+        };
+        let (first, last) = (!closed && k == k0, !closed && k == k1);
+        let from = if first { vec![s_first] } else { places(k, 1) };
+        let to = if last { vec![s_last] } else { places(next, 0) };
+        let pairs = (from.iter()).flat_map(|&a| to.iter().map(move |&b| (a, b + lap)));
+        let nearest =
+            (pairs.filter(|(a, b)| a < b)).min_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0)));
+        let (a, b) = nearest?;
+        if let Some(j) = joints[k].as_mut().filter(|_| !first) {
+            j.s[1] = a;
+        }
+        if let Some(j) = joints[next].as_mut().filter(|_| !last) {
+            j.s[0] = b - lap;
         }
     }
     // the rows of each edge's strip, from the ball at its start to the one at its end
@@ -3002,7 +3257,7 @@ fn rolled_chain(
             let here = !closed && k == if i == 0 { k0 } else { k1 };
             squares[i].as_ref().filter(|_| here)
         };
-        let n = (((sb - sa) / size * 2.0).ceil() as usize).clamp(6, 80);
+        let mut n = (((sb - sa) / size * 2.0).ceil() as usize).clamp(6, 80);
         // a point at either end of this strip: next to it the ball has shrunk to almost
         // nothing, or a fading crease leaves too little angle to place it, and the strip runs
         // on to the point; the contacts must stay short of the faces' other edges there
@@ -3013,43 +3268,63 @@ fn rolled_chain(
             _ => None,
         };
         let (pa, pb) = (point(0), point(1));
-        let mut found: Vec<Option<Vec<Vec3>>> = Vec::with_capacity(n);
-        for i in 1..n {
-            let s = sa + (sb - sa) * i as f64 / n as f64;
-            // (all the way: a cusp narrows with the square of the distance, and a chord across
-            // more than the last step would cut the face's other edge)
-            let r = radius(s);
-            if r < 1e-3 * size {
-                found.push(None);
-                continue;
-            }
-            let (e, t) = station(k, s);
-            let row = match section(link.faces, e, t, link.with, r) {
-                Ok((o, cx)) if cx == convex => o,
-                _ => {
+        // a ball as large as the hollow it rolls in, its centre on the hollow's axis, touches it
+        // anywhere: no strip follows contacts that leap about (its mesh took eight seconds)
+        let leaps = |x: &[Vec3], y: &[Vec3], step: f64| {
+            let leap = |a: Vec3, b: Vec3| (a - b).length() > (1.2 * size).max(4.0 * step);
+            leap(x[0], y[0]) || leap(x[x.len() - 1], y[y.len() - 1])
+        };
+        let (found, step) = loop {
+            let mut found: Vec<Option<Vec<Vec3>>> = Vec::with_capacity(n);
+            for i in 1..n {
+                let s = sa + (sb - sa) * i as f64 / n as f64;
+                // (all the way: a cusp narrows with the square of the distance, and a chord across
+                // more than the last step would cut the face's other edge)
+                let r = radius(s);
+                if r < 1e-3 * size {
                     found.push(None);
                     continue;
                 }
-            };
-            let inside = |rims: &[Vec<Arc<Edge>>; 2]| {
-                (row[0] - e).length() < 0.95 * room(e, &rims[0])
-                    && (row[row.len() - 1] - e).length() < 0.95 * room(e, &rims[1])
-            };
-            if !pa.is_none_or(inside) || !pb.is_none_or(inside) {
+                let (e, t) = station(k, s);
+                let row = match section(link.faces, e, t, link.with, r) {
+                    Ok((o, cx)) if cx == convex => o,
+                    _ => {
+                        found.push(None);
+                        continue;
+                    }
+                };
+                let inside = |rims: &[Vec<Arc<Edge>>; 2]| {
+                    (row[0] - e).length() < 0.95 * room(e, &rims[0])
+                        && (row[row.len() - 1] - e).length() < 0.95 * room(e, &rims[1])
+                };
+                if !pa.is_none_or(inside) || !pb.is_none_or(inside) {
+                    return None;
+                }
+                found.push(Some(row));
+            }
+            // gaps only run up to a point
+            let first = found.iter().position(Option::is_some)?;
+            let last = found.iter().rposition(Option::is_some)?;
+            if (first > 0 && pa.is_none())
+                || (last + 1 < found.len() && pb.is_none())
+                || found[first..=last].iter().any(Option::is_none)
+            {
                 return None;
             }
-            found.push(Some(row));
-        }
-        // gaps only run up to a point
-        let first = found.iter().position(Option::is_some)?;
-        let last = found.iter().rposition(Option::is_some)?;
-        if (first > 0 && pa.is_none())
-            || (last + 1 < found.len() && pb.is_none())
-            || found[first..=last].iter().any(Option::is_none)
-        {
-            return None;
-        }
-        let step = (sb - sa) / n as f64;
+            let step = (sb - sa) / n as f64;
+            let ends = [square(0).unwrap_or(&ra), square(1).unwrap_or(&rb)];
+            let rows = found.iter().flatten();
+            let rows: Vec<&Vec<Vec3>> =
+                [ends[0]].into_iter().chain(rows).chain([ends[1]]).collect();
+            if !rows.windows(2).any(|w| leaps(w[0], w[1], step)) {
+                break (found, step);
+            }
+            // (a ball large for a short edge may only cover much ground between a few stations)
+            if n >= 48 {
+                return None;
+            }
+            n *= 2;
+        };
         // the contacts: the ends of the rows, as far as a cutting end face lets them run
         let mut contacts: [Vec<Vec3>; 2] = [Vec::new(), Vec::new()];
         for (j, side) in contacts.iter_mut().enumerate() {
@@ -3079,15 +3354,6 @@ fn rolled_chain(
         let mut rows = vec![square(0).cloned().unwrap_or(ra)];
         rows.extend(found.into_iter().flatten());
         rows.push(square(1).cloned().unwrap_or(rb));
-        // a ball as large as the hollow it rolls in, its centre on the hollow's axis, touches it
-        // anywhere: no strip follows contacts that leap about (its mesh took eight seconds)
-        let leaps = |x: &[Vec3], y: &[Vec3]| {
-            let leap = |a: Vec3, b: Vec3| (a - b).length() > (1.2 * size).max(4.0 * step);
-            leap(x[0], y[0]) || leap(x[x.len() - 1], y[y.len() - 1])
-        };
-        if rows.windows(2).any(|w| leaps(&w[0], &w[1])) {
-            return None;
-        }
         // the family may not reach far past a joint (a ball almost as large as a hollow it
         // rolls in): closer balls then, and failing those the neighbour's rows
         let mut runs: [Option<Vec<Vec<Vec3>>>; 2] = [None, None];
@@ -3113,7 +3379,7 @@ fn rolled_chain(
                 continue;
             }
             let sign = if end == 0 { -1.0 } else { 1.0 };
-            for frac in [1.0, 0.5, 0.25, 0.125] {
+            for frac in [1.0, 0.5, 0.25, 0.125, 0.06, 0.03] {
                 let found: Option<Vec<Vec<Vec3>>> = (1..=3)
                     .map(|i| {
                         let along = sign * frac * step * i as f64;
@@ -3127,7 +3393,8 @@ fn rolled_chain(
                         (cx == convex).then_some(o)
                     })
                     .collect();
-                // (nor where it leaps to somewhere else)
+                // (nor where it leaps to somewhere else, or is no ball's arc: held at the border of
+                // a face it has gone past)
                 let joint = if end == 0 {
                     &rows[0]
                 } else {
@@ -3135,7 +3402,9 @@ fn rolled_chain(
                 };
                 let found = found.filter(|run| {
                     let all: Vec<&Vec<Vec3>> = [joint].into_iter().chain(run).collect();
-                    !all.windows(2).any(|w| leaps(w[0], w[1]))
+                    let holds = |r: &Vec<Vec3>| super::strip::section(r, chamfer, 2.0 * tol);
+                    !all.windows(2).any(|w| leaps(w[0], w[1], step))
+                        && run.iter().all(|r| holds(r).is_some())
                 });
                 if let Some(mut run) = found {
                     if end == 0 {
@@ -3211,6 +3480,9 @@ fn rolled_chain(
                 |r: &Option<(f64, Vec<Vec3>)>| r.as_ref().is_some_and(|r| !strip.holds(&r.1));
             let off: Vec<bool> = between.iter().map(strays).collect();
             if !off.contains(&true) {
+                if strip.swings {
+                    return None;
+                }
                 break strip;
             }
             // (sections this close that still leap: the strips meet there at a kink, or the
@@ -3324,6 +3596,10 @@ fn rolled_chain(
         })
         .collect();
     let mut out = part.clone();
+    // (a third face that grows with its edge taken on may reach past where its surface ended)
+    for f in widened {
+        out.faces[f].surface = grown.faces[f].surface.clone();
+    }
     // 1. shortened seams and end neighbours everywhere they occur
     for f in &mut out.faces {
         for l in &mut f.loops {
@@ -3441,8 +3717,8 @@ fn rolled_chain(
         let mid = &rows[rows.len() / 2];
         let probe = mid[mid.len() / 2];
         let outward = {
-            let (_, a) = foot(part, links[k].faces[0], mid[0], &mut None);
-            let (_, b) = foot(part, links[k].faces[1], mid[mid.len() - 1], &mut None);
+            let (_, a) = foot(&grown, links[k].faces[0], mid[0], &mut None);
+            let (_, b) = foot(&grown, links[k].faces[1], mid[mid.len() - 1], &mut None);
             unit(a + b)
         };
         let (u, v) = surface.inverse(probe, None);

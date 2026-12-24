@@ -3009,6 +3009,24 @@ fn fillet_with_retries(
             return Ok(done);
         }
     }
+    if size_end.is_none() {
+        let across = match chamfer {
+            true => free::Across::Chamfer,
+            false => free::Across::Round,
+        };
+        // (only with exact skins: the cutters below may yet give the round's exact borders)
+        let given = |p: &Part| {
+            let edges = p.edges();
+            let points = |e: &&Arc<Edge>| matches!(e.curve, Curve::Polyline(_));
+            edges.iter().filter(points).count()
+        };
+        let done = free::lone_strips(part, edge_index, size, across);
+        let done = done.filter(|d| given(d) <= given(part) && rim_result_is_sound(d));
+        if let Some(done) = done {
+            made_by("an edge's strips");
+            return Ok(done);
+        }
+    }
     if size_end.is_none() && !chamfer {
         if let Some(done) = free::closed_rim_fillet(part, edge_index, size) {
             if rim_result_is_sound(&done) {

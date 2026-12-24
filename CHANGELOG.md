@@ -28,6 +28,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - The fields of the Parameters window were too narrow to read an expression in.
 - Where the rims of a pocket meet in its corner, the second rounded edge tapered off to a point
   instead of meeting the first one, and a second chamfer ran on through the wall behind the corner.
+- A hole over a rounded rim, breaking through the wall below it, kept a seam along its bore, and
+  its own rim could not be rounded afterwards.
+- A hole that leaves only a crumb of a face's corner standing, or cuts across it by a hair, fell
+  back to a mesh or was refused: the short cut there was not found.
+- A deep through hole could stop short of coming out exact because its drill was far longer than
+  the part.
+- Two bores of nearly the same size that cross, or a ball with several flats or dents close to each
+  other, were refused or left as a mesh.
 
 ### Changed
 - All the edges of a solid rounded in one step are made in one go, straight on its faces and
@@ -42,6 +50,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - A round or chamfer whose border came out beside its faces is tried again with another
   clearance, and refused where that is more than a fiftieth of its size. Some on imported parts
   were off by a tenth.
+- One feature after another on the same solid goes further before anything is refused or falls back
+  to a mesh. Rounds and chamfers run on over earlier rounds and past corners, on twisted and
+  free-form blocks too, and the rims of slanting and free-form holes are rounded and bevelled with
+  exact borders at larger sizes. Cuts that do not close up at the first try are made again more
+  finely before the mesh takes over.
 
 ## 0.1.0-beta.6 (2026-12-24)
 

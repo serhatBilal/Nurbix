@@ -463,10 +463,26 @@ pub fn round_hole(
         .bounds()
         .map_or(1.0, |(lo, hi)| (hi - lo).length())
         .max(1e-9);
-    // the tool from just outside the face down to the depth (through: past the far side)
+    // the tool from just outside the face down to the depth (through: just past the part on
+    // both sides, as a tool much longer than it takes the measure of what is near to it along)
     let (start, len) = match depth {
         Some(d) => (-1e-3 * size, d + 1e-3 * size),
-        None => (-size, 3.0 * size),
+        None => {
+            let (lo, hi) = part.bounds().unwrap_or((at, at));
+            let mut along = [f64::MAX, f64::MIN];
+            for k in 0..8 {
+                let pick = |i: usize, a: f64, b: f64| if k >> i & 1 == 0 { a } else { b };
+                let c = Vec3::new(
+                    pick(0, lo.x, hi.x),
+                    pick(1, lo.y, hi.y),
+                    pick(2, lo.z, hi.z),
+                );
+                let s = (c - at).dot(dir);
+                along = [along[0].min(s), along[1].max(s)];
+            }
+            let past = 0.05 * size + 0.5 * diameter;
+            (along[0] - past, along[1] - along[0] + 2.0 * past)
+        }
     };
     let frame = crate::geom::Frame::new(at + dir * start, dir, Vec3::new(1.0, 0.0, 0.0));
     let tool = crate::primitives::cylinder_part_in(frame, diameter / 2.0, len);

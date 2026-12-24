@@ -218,7 +218,7 @@ pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
         }
         open[k] = uses[k].values().any(|u| u.len() == 1);
     }
-    let (work, subs) = cut_up(parts[0], parts[1], uses)?;
+    let (work, subs) = cut_up(parts[0], parts[1], uses, super::TOL)?;
     let size = work.size;
     let mut out: [[Vec<Face>; 2]; 2] = Default::default();
     let mut joined = [false; 2];

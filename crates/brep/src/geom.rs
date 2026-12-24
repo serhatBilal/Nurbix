@@ -399,6 +399,148 @@ impl Surface {
         Surface::Nurbs(NurbsPatch::new(Arc::new(s)))
     }
 
+    /// The surface over a wider stretch of its parameters, about `d` more in space on every
+    /// side where it ends (no more than a fifth of it): a B-spline goes on there as its
+    /// outermost polynomials do, and no farther than until they have turned by 60 degrees (one of
+    /// high degree soon curls up out there, back over the surface itself). `None` where it has no
+    /// such side (an elementary surface goes on by itself, a closed one comes round).
+    pub fn run_on(&self, d: f64) -> Option<Surface> {
+        // the part of the way up to where a direction seen at the border has turned too far, or
+        // the parameters run much slower or faster than there
+        let steady = |at: &dyn Fn(f64) -> Vec<Vec3>| -> f64 {
+            let border = at(0.0);
+            let holds = |x: f64| {
+                at(x).iter().zip(&border).all(|(a, b)| {
+                    let (la, lb) = (a.length(), b.length());
+                    lb <= 0.0 || a.dot(*b) > 0.5 * la * lb && la > 0.2 * lb && la < 5.0 * lb
+                })
+            };
+            let steps = 12;
+            let held = (1..=steps).take_while(|&i| holds(i as f64 / steps as f64));
+            held.count() as f64 / steps as f64
+        };
+        let along = |c: &Arc<Curve>| -> Option<Arc<Curve>> {
+            let Curve::Nurbs(n) = &**c else {
+                return None;
+            };
+            if closed_span(c).is_some() {
+                return None;
+            }
+            let (a, b) = n.domain();
+            let by = |t: f64| (d / c.tangent(t).length().max(1e-300)).min(0.2 * (b - a));
+            let far = [by(a), by(b)];
+            let long = nurbix_nurbs::ops::run_on_curve(n, far)?;
+            let on = [(a, -far[0]), (b, far[1])]
+                .map(|(t, way)| way.abs() * steady(&|x| vec![long.derivs_at(t + way * x, 1)[1]]));
+            if on == [0.0; 2] {
+                return None;
+            }
+            let long = if on == far {
+                long
+            } else {
+                nurbix_nurbs::ops::run_on_curve(n, on)?
+            };
+            Some(Arc::new(Curve::Nurbs(Arc::new(long))))
+        };
+        match self {
+            Surface::Nurbs(n) => {
+                let ((u0, u1), (v0, v1)) = (n.domain_u(), n.domain_v());
+                let (cu, cv) = n.closed();
+                // (none past a side drawn together in a point)
+                let by = |at: &dyn Fn(f64) -> [Vec3; 2], span: f64| -> f64 {
+                    let ends = [0.0, 0.25, 0.5, 0.75, 1.0].map(at);
+                    let wide: f64 = ends.windows(2).map(|w| (w[1][0] - w[0][0]).length()).sum();
+                    let slow = ends.iter().map(|e| e[1].length()).fold(f64::MAX, f64::min);
+                    if wide < 1e-9 * d || slow <= 0.0 {
+                        return 0.0;
+                    }
+                    (d / slow).min(0.2 * span)
+                };
+                let along_u = |u: f64| {
+                    let at = |x: f64| {
+                        let p = n.partials(u, v0 + (v1 - v0) * x, 1);
+                        [p[0][0], p[1][0]]
+                    };
+                    by(&at, u1 - u0)
+                };
+                let along_v = |v: f64| {
+                    let at = |x: f64| {
+                        let p = n.partials(u0 + (u1 - u0) * x, v, 1);
+                        [p[0][0], p[0][1]]
+                    };
+                    by(&at, v1 - v0)
+                };
+                let by_u = if cu {
+                    [0.0; 2]
+                } else {
+                    [along_u(u0), along_u(u1)]
+                };
+                let by_v = if cv {
+                    [0.0; 2]
+                } else {
+                    [along_v(v0), along_v(v1)]
+                };
+                if by_u == [0.0; 2] && by_v == [0.0; 2] {
+                    return None;
+                }
+                let wide = nurbix_nurbs::ops::run_on_surface(n, by_u, by_v)?;
+                // (seen across each side: the way out and the normal)
+                let kept = |by: [f64; 2], along_u: bool| -> [f64; 2] {
+                    let ends = if along_u { [u0, u1] } else { [v0, v1] };
+                    [(ends[0], -by[0]), (ends[1], by[1])].map(|(t, way)| {
+                        if way == 0.0 {
+                            return 0.0;
+                        }
+                        let seen = |x: f64| -> Vec<Vec3> {
+                            let across = [0.0, 0.25, 0.5, 0.75, 1.0];
+                            let at = across.map(|y| {
+                                let t = t + way * x;
+                                let (u, v) = if along_u {
+                                    (t, v0 + (v1 - v0) * y)
+                                } else {
+                                    (u0 + (u1 - u0) * y, t)
+                                };
+                                let p = wide.partials(u, v, 1);
+                                [
+                                    if along_u { p[1][0] } else { p[0][1] },
+                                    p[1][0].cross(p[0][1]),
+                                ]
+                            });
+                            at.concat()
+                        };
+                        way.abs() * steady(&seen)
+                    })
+                };
+                let (on_u, on_v) = (kept(by_u, true), kept(by_v, false));
+                if on_u == [0.0; 2] && on_v == [0.0; 2] {
+                    return None;
+                }
+                if (on_u, on_v) == (by_u, by_v) {
+                    return Some(Surface::nurbs(wide));
+                }
+                nurbix_nurbs::ops::run_on_surface(n, on_u, on_v).map(Surface::nurbs)
+            }
+            Surface::Extrusion { curve, dir } => Some(Surface::Extrusion {
+                curve: along(curve)?,
+                dir: *dir,
+            }),
+            Surface::Revolution {
+                curve,
+                origin,
+                axis,
+            } => Some(Surface::Revolution {
+                curve: along(curve)?,
+                origin: *origin,
+                axis: *axis,
+            }),
+            Surface::Offset { base, d: off } => Some(Surface::Offset {
+                base: Arc::new(base.run_on(d)?),
+                d: *off,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn period_u(&self) -> Option<f64> {
         match self {
             Surface::Plane(_) | Surface::Screw { .. } => None,
