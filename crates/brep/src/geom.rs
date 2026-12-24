@@ -676,9 +676,32 @@ impl Surface {
         }
     }
 
+    /// The place `(u, v)`, or where it is on a side of a B-spline patch that is drawn together to
+    /// a point one a hair inside: at the point itself the derivatives tell nothing.
+    fn off_pole(&self, u: f64, v: f64) -> (f64, f64) {
+        let Surface::Nurbs(n) = self else {
+            return (u, v);
+        };
+        let [_, su, sv, ..] = self.derivs2(u, v);
+        let ((a, b), (c, d)) = (n.domain_u(), n.domain_v());
+        let (su, sv) = (su.length() * (b - a), sv.length() * (d - c));
+        let inside = |x: f64, lo: f64, hi: f64| {
+            let e = (hi - lo) * 1e-4;
+            x.clamp(lo + e, hi - e)
+        };
+        if su < 1e-6 * sv {
+            (u, inside(v, c, d))
+        } else if sv < 1e-6 * su {
+            (inside(u, a, b), v)
+        } else {
+            (u, v)
+        }
+    }
+
     /// Normal curvature in the tangent direction `d` (projected onto the tangent plane),
     /// signed against [`Surface::normal`]: positive where the surface bends towards the normal.
     pub fn normal_curvature(&self, u: f64, v: f64, d: Vec3) -> f64 {
+        let (u, v) = self.off_pole(u, v);
         let [_, su, sv, suu, suv, svv] = self.derivs2(u, v);
         let n = self.normal(u, v);
         let d = d - n * d.dot(n);

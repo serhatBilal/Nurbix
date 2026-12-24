@@ -76,7 +76,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Geri al** (Ctrl+Z) ve **Yinele** (Ctrl+Shift+Z) her yerde çalışır.
 
 ## Gövdeyi değiştirme
-- **Radyus ve pah:** **E**'ye basın, bir kenara tıklayın, sonra **Değiştir ▸ Kenara radyus…** ya da **Kenara pah…**. Araç açıkken tıkladığınız her kenar aynı adıma eklenir (ikinci tıklama çıkarır); seçili bir yüzle başlatılırsa o yüzün bütün kenarlarını alır. Teğet devam eden kenarlar birlikte yuvarlanır; yarıçap kenar boyunca değişebilir de.
+- **Radyus ve pah:** **E**'ye basın, bir kenara tıklayın, sonra **Değiştir ▸ Kenara radyus…** ya da **Kenara pah…**. Araç açıkken tıkladığınız her kenar aynı adıma eklenir (ikinci tıklama çıkarır); seçili bir yüzle başlatılırsa o yüzün bütün kenarlarını alır. Teğet devam eden kenarlar birlikte yuvarlanır; yarıçap kenar boyunca değişebilir de. Yansımaların radyusun sınırlarından kırılmadan geçmesi gereken yerde **Eğriliği sürekli (G2)** kutusunu işaretleyin.
 - **Köşe yuvarlatma:** bir kenara köşesine yakın tıklayın, sonra **Değiştir ▸ Köşeyi yuvarlat…**.
 - **Kabuk:** **Değiştir ▸ Kabuk…** gövdeyi bir duvar kalınlığıyla oyar; **F2** ile seçilen yüz açık kalır.
 - **Delik:** düz bir yüz seçin (**F2**), sonra **Değiştir ▸ Delik…**: düz, havşa başlı, konik havşalı ya da dişli; M1.6'dan M24'e metrik ölçüler; boydan boya ya da bir derinliğe.

@@ -273,6 +273,7 @@ impl NurbixApp {
                     size,
                     size_end,
                     chamfer,
+                    smooth,
                     ..
                 } => {
                     if let Some(end) = size_end {
@@ -285,6 +286,14 @@ impl NurbixApp {
                         1e-4,
                         &mut geom_changed,
                     );
+                    if !*chamfer && size_end.is_none() {
+                        ui.label(tr("Curvature"));
+                        let r = ui
+                            .checkbox(smooth, tr("continuous (G2)"))
+                            .on_hover_text(tr(super::solids::SMOOTH));
+                        track(&r, &mut geom_changed);
+                        ui.end_row();
+                    }
                 }
                 Geometry::Boolean { op, .. } => {
                     ui.label(tr("Operation"));

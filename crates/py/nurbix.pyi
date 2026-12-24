@@ -74,9 +74,12 @@ class Part:
         """The volume this part and `other` share (0 when they do not meet)."""
 
     # features
-    def fillet(self, radius: float, edges: Sequence[int], chain: bool = True) -> "Part":
+    def fillet(
+        self, radius: float, edges: Sequence[int], chain: bool = True, smooth: bool = False
+    ) -> "Part":
         """Round `edges` (numbers from `edges`); with `chain`, edges meeting a picked one
-        tangentially are rounded too."""
+        tangentially are rounded too; with `smooth`, the faces' curvature runs on into the
+        rounds (G2)."""
     def chamfer(self, distance: float, edges: Sequence[int], chain: bool = True) -> "Part":
         """Bevel `edges` by `distance`."""
     def shell(self, thickness: float, open: Sequence[int] = ()) -> "Part":

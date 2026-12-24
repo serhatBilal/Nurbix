@@ -1178,6 +1178,29 @@ impl NurbixApp {
                 app.camera.dist = 160.0;
                 app.camera.set_view(-55.0, 25.0);
             }
+            // the same box rounded by arcs and with the faces' curvature running on
+            (_, Some("fillet_smooth")) => {
+                for (k, smooth) in [false, true].into_iter().enumerate() {
+                    let at = [44.0 * k as f64, 0.0, 0.0];
+                    let id = app.add(
+                        Geometry::Box {
+                            sx: 30.0,
+                            sy: 30.0,
+                            sz: 20.0,
+                        },
+                        at,
+                    );
+                    app.selected_edge = None;
+                    (0..12).for_each(|e| app.toggle_edge(id, e));
+                    app.apply_round(crate::model::Rounding {
+                        smooth,
+                        chain: true,
+                        ..crate::model::Rounding::of(8.0, false)
+                    });
+                }
+                app.zebra = true;
+                app.fit_view();
+            }
             (_, Some("zebra")) => {
                 app.add(Geometry::Sphere { r: 20.0 }, [0.0; 3]);
                 app.add(
@@ -1693,7 +1716,7 @@ impl NurbixApp {
                     let found = part.edges().iter().position(|e| on(e.start, e.end, pred));
                     if let Some(ei) = found {
                         app.selected_edge = Some((id, ei));
-                        app.apply_round(chamfer, size, None, false);
+                        app.apply_round(crate::model::Rounding::of(size, chamfer));
                     }
                 }
                 app.selected_edge = None;
@@ -1719,7 +1742,10 @@ impl NurbixApp {
                 app.run_cmd(super::palette::Cmd::Fillet);
                 app.round = app.round.map(|(c, _)| (c, 0.4));
                 if s == "fillet_many_done" {
-                    app.apply_round(false, 0.4, None, true);
+                    app.apply_round(crate::model::Rounding {
+                        chain: true,
+                        ..crate::model::Rounding::of(0.4, false)
+                    });
                     app.round = None;
                     app.selected_edge = None;
                 }
@@ -2050,7 +2076,10 @@ impl NurbixApp {
                 e.start.z == 20.0 && e.end.z == 20.0 && e.start.y == 0.0 && e.end.y == 0.0
             }) {
                 self.selected_edge = Some((a, ei));
-                self.apply_round(false, 1.0, Some(6.0), false);
+                self.apply_round(crate::model::Rounding {
+                    size_end: Some(6.0),
+                    ..crate::model::Rounding::of(1.0, false)
+                });
             }
         }
         // B: corner blend
@@ -2077,7 +2106,7 @@ impl NurbixApp {
                     && (e.start.z - 20.0).abs() < 1e-9
             }) {
                 self.selected_edge = Some((d, ei));
-                self.apply_round(false, 3.0, None, false);
+                self.apply_round(crate::model::Rounding::of(3.0, false));
             }
         }
         // E: plate with a bore, mouth rounded
@@ -2099,7 +2128,7 @@ impl NurbixApp {
                     && (e.start.z - 10.0).abs() < 1e-6
             }) {
                 self.selected_edge = Some((plate, ei));
-                self.apply_round(false, 2.0, None, false);
+                self.apply_round(crate::model::Rounding::of(2.0, false));
             }
         }
         // F: rectangular pocket in a block; round the pocket's floor corner
@@ -2320,7 +2349,10 @@ impl NurbixApp {
             let id = self.add(Geometry::Brep(Arc::new(part)), [0.0, 70.0 * k as f64, 0.0]);
             if let Some(ei) = rim {
                 self.selected_edge = Some((id, ei));
-                self.apply_round(false, 2.0, None, true);
+                self.apply_round(crate::model::Rounding {
+                    chain: true,
+                    ..crate::model::Rounding::of(2.0, false)
+                });
                 eprintln!("keyway demo: {}", self.status);
             }
         }
@@ -2358,7 +2390,10 @@ impl NurbixApp {
             };
             if let Some(ei) = part.edges().iter().position(|e| pick(e.start, e.end)) {
                 app.selected_edge = Some((id, ei));
-                app.apply_round(chamfer, size, None, true);
+                app.apply_round(crate::model::Rounding {
+                    chain: true,
+                    ..crate::model::Rounding::of(size, chamfer)
+                });
                 eprintln!("chain demo: {}", app.status);
             }
         };
@@ -2402,7 +2437,7 @@ impl NurbixApp {
             };
             if let Some(ei) = part.edges().iter().position(|e| vertical(e.start, e.end)) {
                 self.selected_edge = Some((id, ei));
-                self.apply_round(false, 8.0, None, false);
+                self.apply_round(crate::model::Rounding::of(8.0, false));
             }
         }
         round(

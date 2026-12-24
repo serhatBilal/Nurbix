@@ -433,16 +433,25 @@ impl PyPart {
     }
 
     /// The edges `edges` (numbers as in `edges`) rounded with `radius`; with `chain` (the
-    /// default) each takes the edges that run on smoothly from it.
-    #[pyo3(signature = (radius, edges, chain = true))]
+    /// default) each takes the edges that run on smoothly from it; with `smooth` the faces'
+    /// curvature runs on into the rounds (G2).
+    #[pyo3(signature = (radius, edges, chain = true, smooth = false))]
     fn fillet(
         &self,
         py: Python<'_>,
         radius: f64,
         edges: Vec<usize>,
         chain: bool,
+        smooth: bool,
     ) -> PyResult<PyPart> {
-        self.rounded(py, radius, edges, chain, false)
+        let made = self.rounded(py, radius, edges, chain, false)?;
+        if !smooth {
+            return Ok(made);
+        }
+        let (before, ball) = (self.part.clone(), made.part.clone());
+        py.allow_threads(move || nurbix_brep::smooth_rounds(&before, &ball, radius))
+            .map(PyPart::new)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// The edges `edges` bevelled by `distance` (see `fillet`).

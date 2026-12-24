@@ -8,7 +8,6 @@ Sırada ne var, planladığımız sırayla. Tarih yok: Nurbix genç bir proje ve
 - İmzalı kurulum programları: Windows ve macOS bilinmeyen yayımcı uyarısı vermesin.
 
 ## Sonra
-- **Eğriliği sürekli radyus (G2):** yansımaları kırılmadan devam eden geçişler.
 - **Daha sağlam modelleme:** tek parçada uzun işlem zincirleri ve karmaşık serbest yüzlü parçalarda tam kabuk.
 
 ## Daha sonra
@@ -18,6 +17,7 @@ Sırada ne var, planladığımız sırayla. Tarih yok: Nurbix genç bir proje ve
 - En çok istediğiniz şeyler.
 
 ## Yakında bitenler
+- Eğriliği sürekli radyus (G2): yansımaları kırılmadan devam eden geçişler.
 - Belgenin parametreleriyle sürülen gövde konumu ve dönüşü.
 - Tek radyus ya da pah adımında birden çok kenar; köşelerde temiz birleşiyorlar.
 - Önceki bir özellik değişince de doğru yüzü göstermeye devam eden referanslar.

@@ -745,6 +745,7 @@ mod tests {
             size,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         }

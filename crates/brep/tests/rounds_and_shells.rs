@@ -6,8 +6,10 @@
 //!
 //! `NURBIX_STRESS=rounds:0..300` surveys a range of solids and prints what is wrong and what was
 //! refused (each one with `NURBIX_STRESS_ALL`); `rerounds:` the same once an edge is rounded,
-//! with whole chains; `several:` several edges in one step; `shells:`, `rounded:` and `chained:` shells, the last two of solids with
-//! rounded edges, `chained:` along whole chains.
+//! with whole chains; `several:` several edges in one step; `every:` all of them; `smooth:` and
+//! `smooths:` rounds of one edge and of several whose curvature runs on from the faces;
+//! `shells:`, `rounded:` and `chained:` shells, the last two of solids with rounded edges,
+//! `chained:` along whole chains.
 //! `shells:5,72` takes these two, `shells:0..300:25.4` solids so many times as large.
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
@@ -857,6 +859,154 @@ fn rerounds(seed: u64, scale: f64) -> Found {
     Found::default()
 }
 
+/// Every edge of a solid rounded at once.
+fn every(seed: u64, scale: f64) -> Found {
+    let mut f = Found::default();
+    if let Some((part, name)) = solid(seed, scale) {
+        let all: Vec<usize> = (0..part.edges().len()).collect();
+        for size in [0.5, 1.0, 2.0] {
+            f.several(&part, &name, seed, &all, scale * size, false);
+        }
+    }
+    f
+}
+
+/// Rounds made anew with the faces' curvature running on into them: closed, a little nearer to
+/// the edge than the ball's round, and of the faces' curvature where they meet them.
+fn smooth(seed: u64, scale: f64) -> Found {
+    let mut f = Found::default();
+    let Some((part, name)) = solid(seed, scale) else {
+        return f;
+    };
+    let whole = match measure(&part) {
+        Ok(m) => m.0,
+        Err(_) => return f,
+    };
+    let mut r = Rng(seed);
+    for _ in 0..4 {
+        let e = r.below(part.edges().len() as u64) as usize;
+        let size = scale * [0.5, 1.0, 2.0][r.below(3) as usize];
+        let what = format!(
+            "{seed} ({name}) round {size} of edge {e} [{}]",
+            kind(&part, e, size)
+        );
+        let Ok(ball) = fillet_chain(&part, e, size, false) else {
+            continue;
+        };
+        if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+            eprintln!("TRY {what}");
+        }
+        let t = Instant::now();
+        let made = nurbix_brep::smooth_rounds(&part, &ball, size);
+        f.times.push((t.elapsed().as_secs_f64(), what.clone()));
+        match made {
+            Err(why) => {
+                if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
+                    eprintln!("NO {why}");
+                }
+                f.refused.entry(why.to_string()).or_default().push(what);
+            }
+            Ok(p) => {
+                f.done += 1;
+                f.wrong.extend(
+                    unsmooth(&part, &ball, &p, whole, size).map(|w| format!("{what}: {w}")),
+                );
+            }
+        }
+    }
+    f
+}
+
+/// Several edges of a solid rounded in one step, the faces' curvature running on into them.
+fn smooths(seed: u64, scale: f64) -> Found {
+    let mut f = Found::default();
+    let Some((part, name)) = solid(seed, scale) else {
+        return f;
+    };
+    let mut r = Rng(seed ^ 0x5e7e);
+    let count = part.edges().len() as u64;
+    for turn in 0..4 {
+        let size = scale * [0.5, 1.0, 2.0][r.below(3) as usize];
+        let picks: Vec<usize> = match turn {
+            0 => sharp_edges_of(&part, r.below(part.faces.len() as u64) as usize),
+            1 => (0..count as usize).collect(),
+            _ => (0..2 + r.below(4))
+                .map(|_| r.below(count) as usize)
+                .collect(),
+        };
+        let what = format!("{seed} ({name}) round {size} of edges {picks:?}");
+        let Ok(ball) = fillet_edges(&part, &picks, size) else {
+            continue;
+        };
+        // (what is wrong with the ball's rounds is told by `several`)
+        if measure(&ball).is_err() {
+            continue;
+        }
+        let t = Instant::now();
+        let made = nurbix_brep::smooth_rounds(&part, &ball, size);
+        f.times.push((t.elapsed().as_secs_f64(), what.clone()));
+        match made {
+            Err(why) => f.refused.entry(why.to_string()).or_default().push(what),
+            Ok(p) => {
+                f.done += 1;
+                // (some edges are filled and some cut: the volume tells nothing)
+                let wrong = unsmooth(&part, &ball, &p, f64::NAN, size);
+                f.wrong.extend(wrong.map(|w| format!("{what}: {w}")));
+            }
+        }
+    }
+    f
+}
+
+/// What is wrong with `made`, the ball's round `ball` of an edge of `part` (of volume `whole`)
+/// with its curvature running on.
+fn unsmooth(part: &Part, ball: &Part, made: &Part, whole: f64, size: f64) -> Option<String> {
+    let v = match measure(made) {
+        Err(why) => return Some(why),
+        Ok((v, _)) => v,
+    };
+    let round = measure(ball).ok()?.0;
+    // (between square faces the section takes 0.77 of what the arc does, and less than all and
+    // more than half of it at any angle)
+    let left = (v - whole) / (round - whole);
+    let slack = 2e-5 * whole / (round - whole).abs();
+    if left > 1.0 + slack || left < 0.5 - slack {
+        return Some(format!(
+            "changes the volume by {left:.3} of what the ball does"
+        ));
+    }
+    let new = |f: &Face| {
+        !part
+            .faces
+            .iter()
+            .any(|g| format!("{:?}", g.surface) == format!("{:?}", f.surface))
+    };
+    let news: Vec<bool> = made.faces.iter().map(new).collect();
+    let edges = made.edges();
+    let beside = |i: usize| {
+        let on = |f: &Face| {
+            (f.loops.iter().flat_map(|l| &l.coedges)).any(|c| Arc::ptr_eq(&c.edge, &edges[i]))
+        };
+        (0..made.faces.len())
+            .filter(|&f| on(&made.faces[f]) && news[f])
+            .count()
+    };
+    for (i, j) in nurbix_brep::continuity::joins(made, 5.0) {
+        let r = j.report;
+        // (a border between the strip and a face of the part; the curvatures against the ball's)
+        let bent = r.curvature * size;
+        if beside(i) == 1
+            && (r.gap > 1e-3 * size || r.angle_deg > 0.1 || bent > 0.02 && r.curvature > 0.02)
+        {
+            return Some(format!(
+                "edge {i}: gap {:.1e}, {:.3} degrees, curvature {:.3} apart at {:?}",
+                r.gap, r.angle_deg, r.curvature, j.worst[2]
+            ));
+        }
+    }
+    None
+}
+
 fn rounds(seed: u64, scale: f64) -> Found {
     match solid(seed, scale) {
         Some((part, name)) => tries(seed, scale, &part, &name, false),
@@ -1348,6 +1498,9 @@ fn survey() {
         "chained" => chained,
         "rerounds" => rerounds,
         "several" => several,
+        "smooth" => smooth,
+        "every" => every,
+        "smooths" => smooths,
         _ => rounds,
     };
     let seeds: Vec<u64> = match p[1].split_once("..") {

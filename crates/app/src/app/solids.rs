@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// What a curvature continuous round is.
+pub(super) const SMOOTH: &str = "The faces' curvature runs on into the round, so that reflections cross its borders without a kink. The borders stay where they are for an arc of this radius; between them the round is a little fuller.";
+
 impl NurbixApp {
     pub(super) fn duplicate_selected(&mut self) {
         let (units, ids) = self.picked_units();
@@ -309,6 +312,17 @@ impl NurbixApp {
                         ui.add(crate::units::len(end).speed(0.05).range(1e-4..=1e6));
                     });
                 }
+                if !chamfer {
+                    ui.add_enabled(
+                        self.round_end.is_none(),
+                        egui::Checkbox::new(
+                            &mut self.round_smooth,
+                            tr("Curvature continuous (G2)"),
+                        ),
+                    )
+                    .on_hover_text(tr(SMOOTH))
+                    .on_disabled_hover_text(tr("A variable size applies to one edge"));
+                }
                 // (several edges always take what runs on smoothly from them along)
                 let mut always = true;
                 ui.add_enabled(
@@ -354,8 +368,14 @@ impl NurbixApp {
                 if corner {
                     self.apply_corner(size);
                 } else {
-                    let end = self.round_end.take();
-                    self.apply_round(chamfer, size, end, chain);
+                    let size_end = self.round_end.take();
+                    self.apply_round(crate::model::Rounding {
+                        size,
+                        size_end,
+                        chamfer,
+                        smooth: self.round_smooth && !chamfer && size_end.is_none(),
+                        chain,
+                    });
                 }
             }
         }
@@ -618,13 +638,7 @@ impl NurbixApp {
         });
     }
 
-    pub(super) fn apply_round(
-        &mut self,
-        chamfer: bool,
-        size: f64,
-        size_end: Option<f64>,
-        chain: bool,
-    ) {
+    pub(super) fn apply_round(&mut self, how: crate::model::Rounding) {
         let Some((id, edges)) = self.picked_edges() else {
             return;
         };
@@ -638,28 +652,30 @@ impl NurbixApp {
         let refs: Vec<_> = (edges.iter())
             .map(|&e| nurbix_brep::EdgeRef::of(&part, e))
             .collect();
-        let (edge, several) = (edges[0], refs.len() > 1);
+        let several = refs.len() > 1;
+        let how = crate::model::Rounding {
+            size_end: how.size_end.filter(|_| !several),
+            chain: how.chain || several,
+            ..how
+        };
+        let chamfer = how.chamfer;
         let geom = Geometry::Fillet {
             base: Arc::new(Operand {
                 geom: self.bodies[idx].geom.clone(),
                 xf: nurbix_brep::Xform::IDENTITY,
             }),
             edge: refs[0],
-            size,
-            size_end: size_end.filter(|_| !several),
+            size: how.size,
+            size_end: how.size_end,
             chamfer,
-            chain: chain || several,
+            smooth: how.smooth,
+            chain: how.chain,
             more: refs[1..].to_vec(),
         };
         let label = tr(if chamfer { "Chamfer" } else { "Fillet" });
         // worked out once up front so a failure can be told instead of emptying the body
         self.change_body(label.into(), id, move || {
-            let attempt = match size_end {
-                _ if several => crate::model::round_edges(&part, &refs, size, chamfer),
-                Some(end) => nurbix_brep::fillet_edge_var(&part, edge, size, end, chamfer),
-                None if chain => nurbix_brep::fillet_chain(&part, edge, size, chamfer),
-                None => nurbix_brep::fillet_edge(&part, edge, size, chamfer),
-            };
+            let attempt = crate::model::round_edges(&part, &refs, how);
             let said = tr(if chamfer {
                 "Chamfer applied"
             } else {

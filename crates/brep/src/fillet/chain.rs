@@ -213,7 +213,7 @@ fn chain_of(part: &Part, edge: usize, kinks: bool) -> Vec<usize> {
 /// `part` with every planar face along `chain` merged with the faces of the same plane it shares
 /// edges with (a boolean leaves the tops of two united blocks as two faces), so that the faces
 /// along a chain are whole.
-fn merged_planes(part: &Part, chain: &[Arc<Edge>]) -> Part {
+pub(super) fn merged_planes(part: &Part, chain: &[Arc<Edge>]) -> Part {
     let tol = 1e-7 * diag_of(part).max(1.0);
     let plane_of = |f: &Face| match &f.surface {
         Surface::Plane(fr) => Some((fr.z * if f.same_sense { 1.0 } else { -1.0 }, fr.o)),
@@ -522,7 +522,7 @@ fn leaves_straight(face: &Face, p: Vec3, d: Vec3, diag: f64) -> bool {
 
 /// The part with stretches of the chain on one line or circle, between the same two faces and
 /// parted by a vertex nothing else meets at, made one edge each; and the chain's edges in it.
-fn joined_stretches(part: &Part, chain: &[Arc<Edge>]) -> Option<(Part, Vec<Arc<Edge>>)> {
+pub(super) fn joined_stretches(part: &Part, chain: &[Arc<Edge>]) -> Option<(Part, Vec<Arc<Edge>>)> {
     let tol = 1e-7 * diag_of(part).max(1.0);
     let mut out = part.clone();
     let mut chain = chain.to_vec();

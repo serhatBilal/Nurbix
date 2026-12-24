@@ -560,6 +560,8 @@ pub struct NurbixApp {
     round_end: Option<f64>,
     /// The round dialog also rounds the edges that run on smoothly from the picked one.
     round_chain: bool,
+    /// The faces' curvature is to run on into the round.
+    round_smooth: bool,
     /// Those edges while the dialog is open, for the picked ones they were found for.
     round_chain_edges: Option<RoundChains>,
     path: Option<PathBuf>,
@@ -815,6 +817,7 @@ impl NurbixApp {
             shell_dialog: None,
             round_end: None,
             round_chain: true,
+            round_smooth: false,
             round_chain_edges: None,
             path: None,
             dirty: false,

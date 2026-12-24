@@ -57,6 +57,8 @@ pub enum Geometry {
         /// End size of a variable-radius fillet (`size` is the start size).
         size_end: Option<f64>,
         chamfer: bool,
+        /// The faces' curvature runs on into the round (G2), instead of a ball's arc.
+        smooth: bool,
         /// Round the edges that run on smoothly from `edge` too (its tangent chain).
         chain: bool,
         /// More edges rounded in the same step, all of one size: three that meet at a corner
@@ -658,20 +660,20 @@ impl Geometry {
                 size,
                 size_end,
                 chamfer,
+                smooth,
                 chain,
                 ref more,
             } => {
                 let part = evaluated(base)?.transformed(&base.xf);
-                let out = if !more.is_empty() {
-                    let edges: Vec<_> = std::iter::once(edge).chain(more.iter().copied()).collect();
-                    round_edges(&part, &edges, size, chamfer)
-                } else if chain && size_end.is_none() {
-                    nurbix_brep::fillet_ref_chain(&part, &edge, size, chamfer)
-                } else {
-                    nurbix_brep::fillet_ref_var(&part, &edge, size, size_end, chamfer)
-                }
-                .ok()?;
-                onto(out, &part, None)
+                let edges: Vec<_> = std::iter::once(edge).chain(more.iter().copied()).collect();
+                let how = Rounding {
+                    size,
+                    size_end,
+                    chamfer,
+                    smooth,
+                    chain,
+                };
+                onto(round_edges(&part, &edges, how).ok()?, &part, None)
             }
             Geometry::Shell {
                 ref base,
@@ -913,6 +915,7 @@ enum Step {
         size: f64,
         size_end: Option<f64>,
         chamfer: bool,
+        smooth: bool,
         chain: bool,
         more: Vec<nurbix_brep::EdgeRef>,
     },
@@ -947,6 +950,7 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
             size,
             size_end,
             chamfer,
+            smooth,
             chain,
             more,
         } => {
@@ -956,6 +960,7 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
                 size: *size,
                 size_end: *size_end,
                 chamfer: *chamfer,
+                smooth: *smooth,
                 chain: *chain,
                 more: more.clone(),
             });
@@ -1028,6 +1033,7 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 size,
                 size_end,
                 chamfer,
+                smooth,
                 chain,
                 more,
             } => Geometry::Fillet {
@@ -1036,6 +1042,7 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 size: *size,
                 size_end: *size_end,
                 chamfer: *chamfer,
+                smooth: *smooth,
                 chain: *chain,
                 more: more.clone(),
             },
@@ -1109,18 +1116,51 @@ pub fn remove_feature(g: &Geometry, k: usize) -> Option<Geometry> {
     crate::steps::without(g, k).map(|w| w.geom)
 }
 
-/// `edges` of `part` rounded (or bevelled) by `size`, those that run on smoothly from them too.
+/// How a fillet or chamfer step rounds its edges.
+#[derive(Clone, Copy, Debug)]
+pub struct Rounding {
+    pub size: f64,
+    /// Of one edge, the size at its end.
+    pub size_end: Option<f64>,
+    pub chamfer: bool,
+    /// With the faces' curvature running on into the round.
+    pub smooth: bool,
+    /// One edge with those that run on smoothly from it (several always are).
+    pub chain: bool,
+}
+
+impl Rounding {
+    /// Edges by themselves rounded, or bevelled, by `size`.
+    pub fn of(size: f64, chamfer: bool) -> Rounding {
+        Rounding {
+            size,
+            size_end: None,
+            chamfer,
+            smooth: false,
+            chain: false,
+        }
+    }
+}
+
+/// `edges` of `part` rounded or bevelled.
 pub fn round_edges(
     part: &Part,
     edges: &[nurbix_brep::EdgeRef],
-    size: f64,
-    chamfer: bool,
+    how: Rounding,
 ) -> Result<Part, nurbix_brep::FilletError> {
     let at: Option<Vec<usize>> = edges.iter().map(|e| e.resolve(part)).collect();
     let at = at.ok_or(nurbix_brep::FilletError::NoSuchEdge)?;
-    match chamfer {
-        true => nurbix_brep::chamfer_edges(part, &at, size),
-        false => nurbix_brep::fillet_edges(part, &at, size),
+    let Rounding { size, chamfer, .. } = how;
+    let made = match (at.as_slice(), how.size_end) {
+        (&[one], Some(end)) => return nurbix_brep::fillet_edge_var(part, one, size, end, chamfer),
+        (&[one], None) if how.chain => nurbix_brep::fillet_chain(part, one, size, chamfer),
+        (&[one], None) => nurbix_brep::fillet_edge(part, one, size, chamfer),
+        _ if chamfer => nurbix_brep::chamfer_edges(part, &at, size),
+        _ => nurbix_brep::fillet_edges(part, &at, size),
+    }?;
+    match how.smooth && !chamfer {
+        true => nurbix_brep::smooth_rounds(part, &made, size),
+        false => Ok(made),
     }
 }
 
@@ -1149,6 +1189,7 @@ pub fn history(g: &Geometry) -> Vec<String> {
             size,
             size_end,
             chamfer,
+            smooth,
             chain,
             more,
             ..
@@ -1159,8 +1200,9 @@ pub fn history(g: &Geometry) -> Vec<String> {
                 None => format!("{size:.3}"),
             };
             h.push(format!(
-                "{} {sizes}{}",
+                "{} {sizes}{}{}",
                 if *chamfer { "Chamfer" } else { "Fillet" },
+                if *smooth { " G2" } else { "" },
                 match more.len() {
                     0 if *chain && size_end.is_none() => " (chain)".to_string(),
                     0 => String::new(),
@@ -3039,20 +3081,22 @@ pub fn explain_failure(geom: &Geometry) -> String {
             size,
             size_end,
             chamfer,
+            smooth,
             chain,
             more,
         } => match evaluated(base) {
             None => format!("previous feature failed: {}", explain_failure(&base.geom)),
             Some(part) => {
                 let part = part.transformed(&base.xf);
-                let outcome = if !more.is_empty() {
-                    let edges: Vec<_> = std::iter::once(edge).chain(more).copied().collect();
-                    round_edges(&part, &edges, *size, *chamfer)
-                } else if *chain && size_end.is_none() {
-                    nurbix_brep::fillet_ref_chain(&part, edge, *size, *chamfer)
-                } else {
-                    nurbix_brep::fillet_ref_var(&part, edge, *size, *size_end, *chamfer)
+                let edges: Vec<_> = std::iter::once(edge).chain(more).copied().collect();
+                let how = Rounding {
+                    size: *size,
+                    size_end: *size_end,
+                    chamfer: *chamfer,
+                    smooth: *smooth,
+                    chain: *chain,
                 };
+                let outcome = round_edges(&part, &edges, how);
                 match outcome {
                     Err(e) => format!("fillet failed: {e}"),
                     Ok(_) => "fillet failed".to_string(),
@@ -6673,6 +6717,7 @@ mod tests {
                 size: r,
                 size_end: None,
                 chamfer: false,
+                smooth: false,
                 chain: false,
                 more: Vec::new(),
             })
@@ -6694,6 +6739,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         });
@@ -6733,6 +6779,7 @@ mod tests {
                 size: 0.5,
                 size_end: None,
                 chamfer: false,
+                smooth: false,
                 chain: false,
                 more: Vec::new(),
             })
@@ -6800,6 +6847,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -6918,6 +6966,7 @@ mod tests {
             size: 1.0,
             size_end: end,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -6925,6 +6974,38 @@ mod tests {
         assert!(ramp.error.is_none(), "{:?}", ramp.error);
         assert!(ramp.volume < uniform.volume - 1.0);
         assert_eq!(history(&g(Some(3.0))), ["Box", "Fillet 1.000 to 3.000"]);
+    }
+
+    #[test]
+    fn curvature_continuous_fillets_build_and_say_so() {
+        let base = Arc::new(Operand {
+            geom: Geometry::Box {
+                sx: 10.0,
+                sy: 10.0,
+                sz: 10.0,
+            },
+            xf: Xform::IDENTITY,
+        });
+        let part = base.geom.part().unwrap();
+        let all: Vec<_> = (0..12)
+            .map(|e| nurbix_brep::EdgeRef::of(&part, e))
+            .collect();
+        let g = |smooth, size| Geometry::Fillet {
+            base: base.clone(),
+            edge: all[0],
+            size,
+            size_end: None,
+            chamfer: false,
+            smooth,
+            chain: true,
+            more: all[1..].to_vec(),
+        };
+        let (ball, smooth) = (build(&g(false, 2.0)), build(&g(true, 2.0)));
+        assert!(smooth.error.is_none(), "{:?}", smooth.error);
+        assert!(ball.volume < smooth.volume && smooth.volume < 1000.0);
+        let told = history(&g(true, 2.0));
+        assert_eq!(told, ["Box", "Fillet 2.000 G2 (12 edges)"]);
+        assert!(explain_failure(&g(true, 9.0)).starts_with("fillet failed: "));
     }
 
     #[test]
@@ -6955,6 +7036,7 @@ mod tests {
                 size: 3.0,
                 size_end: None,
                 chamfer: false,
+                smooth: false,
                 chain: false,
                 more: Vec::new(),
             };
@@ -6978,6 +7060,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain,
             more: Vec::new(),
         };
@@ -7031,6 +7114,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -7082,6 +7166,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -7113,6 +7198,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -7130,6 +7216,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -7172,6 +7259,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -7264,6 +7352,7 @@ mod tests {
             size: 2.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -7336,6 +7425,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         };
@@ -7403,6 +7493,7 @@ mod tests {
             size: 0.5,
             size_end: None,
             chamfer: false,
+            smooth: false,
             chain: false,
             more: Vec::new(),
         });

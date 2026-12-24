@@ -15,9 +15,13 @@ use std::sync::Arc;
 mod chain;
 mod direct_free;
 mod free;
+mod net;
 mod plain;
 mod rim_arc;
+mod smooth;
 mod strip;
+
+pub use smooth::smooth_rounds;
 
 pub use chain::{fillet_chain, fillet_chain_edges, fillet_ref_chain, tangent_chain};
 
@@ -35,6 +39,8 @@ pub enum FilletError {
     BadSize,
     /// The vertex is not a corner of three planar faces whose edges are all convex or all concave.
     NotACorner,
+    /// The faces' curvature cannot run on into a round there.
+    NotSmooth,
     Boolean(BoolError),
 }
 
@@ -57,6 +63,10 @@ impl std::fmt::Display for FilletError {
                     "the vertex must be a corner of three planar faces whose edges are all convex or all concave (mixed corners are rounded edge by edge)"
                 )
             }
+            FilletError::NotSmooth => write!(
+                f,
+                "the faces' curvature cannot run on into these rounds: one is cut short by another or by a face it touches"
+            ),
             FilletError::Boolean(e) => write!(f, "{e}"),
         }
     }
@@ -2517,6 +2527,11 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
     if picked.is_empty() {
         return Ok(part.clone());
     }
+    if let Some(mut done) = net::rounds(part, &picked, size) {
+        done.name = part.name.clone();
+        done.color = part.color;
+        return Ok(done);
+    }
     let tol = 1e-7 * diag_of(part);
     // the corners where three picked straight edges meet, and nothing else does
     let mut corners: Vec<(Vec3, Vec<Incident>)> = Vec::new();
@@ -2685,6 +2700,11 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
     }
     picked.retain(|&i| !lies_smooth(part, &all[i]));
     one_by_one(part, part.clone(), &picked, size, true)
+}
+
+/// [`fillet_edges`] with the faces' curvature running on into the rounds (see [`smooth_rounds`]).
+pub fn fillet_edges_smooth(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    smooth_rounds(part, &fillet_edges(part, edges, size)?, size)
 }
 
 /// Of the edges `picked` of `part` those to be rounded before the others: at every corner where

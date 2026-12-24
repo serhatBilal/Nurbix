@@ -935,6 +935,9 @@ enum GeomDto {
         #[serde(default)]
         size_end: Option<f64>,
         chamfer: bool,
+        /// The faces' curvature runs on into the round.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        smooth: bool,
         /// The edges that run on smoothly from `edge` are rounded too.
         #[serde(default)]
         chain: bool,
@@ -2345,6 +2348,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             size,
             size_end,
             chamfer,
+            smooth,
             chain,
             more,
         } => GeomDto::Fillet {
@@ -2355,6 +2359,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             size: *size,
             size_end: *size_end,
             chamfer: *chamfer,
+            smooth: *smooth,
             chain: *chain,
             more: more.iter().map(edge_to).collect(),
         },
@@ -2487,6 +2492,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             size,
             size_end,
             chamfer,
+            smooth,
             chain,
             more,
         } => Geometry::Fillet {
@@ -2499,6 +2505,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             size,
             size_end,
             chamfer,
+            smooth,
             chain,
             more: more.into_iter().map(edge_from).collect(),
         },
@@ -3422,6 +3429,7 @@ mod tests {
                     size: 1.0,
                     size_end: Some(2.5),
                     chamfer: false,
+                    smooth: false,
                     chain: false,
                     more: Vec::new(),
                 },
@@ -3588,6 +3596,7 @@ mod tests {
                     size: 0.5,
                     size_end: Some(1.5),
                     chamfer: true,
+                    smooth: false,
                     chain: true,
                     more: Vec::new(),
                 },
@@ -3733,6 +3742,7 @@ mod tests {
             size: 0.5,
             size_end: Some(1.25),
             chamfer: false,
+            smooth: false,
             chain: true,
             more: Vec::new(),
         };
@@ -3759,6 +3769,37 @@ mod tests {
             panic!()
         };
         assert!(!chain);
+    }
+
+    #[test]
+    fn curvature_continuous_fillets_round_trip() {
+        let of = |smooth: bool| {
+            let g = Geometry::Fillet {
+                base: Arc::new(Operand {
+                    geom: Geometry::Box {
+                        sx: 4.0,
+                        sy: 4.0,
+                        sz: 4.0,
+                    },
+                    xf: Xform::IDENTITY,
+                }),
+                edge: nurbix_brep::EdgeRef::index(2),
+                size: 0.5,
+                size_end: None,
+                chamfer: false,
+                smooth,
+                chain: true,
+                more: Vec::new(),
+            };
+            serde_json::to_string(&geom_to(&g)).unwrap()
+        };
+        let read = |s: &str| match geom_from(serde_json::from_str(s).unwrap()).unwrap() {
+            Geometry::Fillet { smooth, .. } => smooth,
+            _ => panic!(),
+        };
+        assert!(read(&of(true)));
+        // the others are written as ever, and files from before have none
+        assert!(!of(false).contains("smooth") && !read(&of(false)));
     }
 
     #[test]

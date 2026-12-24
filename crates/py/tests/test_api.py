@@ -63,6 +63,8 @@ def test_fillet_chamfer_shell():
     lost = 4 * (9 - math.pi * 9 / 4) * 20
     assert r.closed and close(r.volume, 24000 - lost, 2e-3), (r.volume, 24000 - lost)
     assert len([f for f in r.faces if f.kind == "cylinder"]) == 4
+    s = b.fillet(3, upright, smooth=True)
+    assert s.closed and r.volume < s.volume < 24000, (r.volume, s.volume)
     c = b.chamfer(2, upright[:1])
     assert close(c.volume, 24000 - 2 * 2 / 2 * 20)
     top = [f.index for f in b.faces if f.kind == "plane" and f.normal[2] > 0.9]

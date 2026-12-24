@@ -76,7 +76,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Undo** (Ctrl+Z) and **Redo** (Ctrl+Shift+Z) work everywhere.
 
 ## Changing a body
-- **Fillet and chamfer:** press **E**, click an edge, then **Modify ▸ Fillet edge…** or **Chamfer edge…**. While the tool is open, every edge you click is added to the same step (a second click takes it out); started on a picked face, it takes all the face's edges. Edges that run on tangentially are rounded together; a radius can also change along the edge.
+- **Fillet and chamfer:** press **E**, click an edge, then **Modify ▸ Fillet edge…** or **Chamfer edge…**. While the tool is open, every edge you click is added to the same step (a second click takes it out); started on a picked face, it takes all the face's edges. Edges that run on tangentially are rounded together; a radius can also change along the edge. Tick **Curvature continuous (G2)** where reflections should cross the round's borders without a kink.
 - **Round corner:** click an edge near a corner, then **Modify ▸ Round corner…**.
 - **Shell:** **Modify ▸ Shell…** hollows the body to a wall thickness; a face picked with **F2** stays open.
 - **Hole:** pick a flat face (**F2**), then **Modify ▸ Hole…**: simple, counterbored, countersunk or tapped, metric sizes M1.6 to M24, through or to a depth.

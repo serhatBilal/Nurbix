@@ -729,7 +729,14 @@ impl Session {
         let of =
             |part: &Part| -> Vec<EdgeRef> { edges.iter().map(|e| EdgeRef::of(part, *e)).collect() };
         let kind = if chamfer { "chamfer" } else { "fillet" };
-        let round = |part: &Part| crate::model::round_edges(part, &of(part), size.v, chamfer);
+        let how = crate::model::Rounding {
+            size: size.v,
+            size_end: None,
+            chamfer,
+            smooth: !chamfer && args.get("smooth").and_then(Value::as_bool) == Some(true),
+            chain: true,
+        };
+        let round = |part: &Part| crate::model::round_edges(part, &of(part), how);
         let i = self.index(&body)?;
         let Some(base) = self.under(i) else {
             let out = round(&world).map_err(|e| format!("{kind} failed: {e}"))?;
@@ -745,6 +752,7 @@ impl Session {
             size: size.v,
             size_end: None,
             chamfer,
+            smooth: how.smooth,
             chain: true,
             more: refs,
         };

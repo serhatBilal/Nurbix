@@ -10,6 +10,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   joins it, and a second click takes it out; started on a picked face it takes all the face's
   edges. The rims of pockets and the feet of bosses meet in clean mitres in their corners, at any
   angle.
+- **Curvature-continuous fillets (G2).** Tick *Curvature continuous* in the Fillet tool, or later
+  in Properties, and the faces' curvature runs on into the round instead of jumping at its border,
+  so reflections and zebra stripes cross it without a kink. The borders stay where the arc of that
+  radius has them, and corners in which three rounds meet, pockets, bosses and whole boxes are made
+  with them. The assistant's and the Python module's `fillet` take `smooth`.
 - **A body's position and rotation can go by the parameters.** Right-click a value under Placement
   in Properties and give it an expression, as for a size. The bodies joined to it go along, in every
   configuration and member of a part family; the assistant's `parameters` tool does the same.
@@ -25,6 +30,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   instead of meeting the first one, and a second chamfer ran on through the wall behind the corner.
 
 ### Changed
+- All the edges of a solid rounded in one step are made in one go, straight on its faces and
+  without booleans: boxes, prisms, pockets, bosses and steps come out exact to the last corner,
+  hollow corners included. Corners that are not square had small tongues left over, and an L-shaped
+  block was refused.
 - Edges of one corner that are rounded or chamfered one after another meet as if they had been
   made in the other order, at any angle and with any sizes, sharp corners and hollow ones: the
   later one goes on exactly through what the earlier one has cut its edge short by. A chamfer made

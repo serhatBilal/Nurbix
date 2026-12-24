@@ -161,8 +161,8 @@ fn tools() -> Value {
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "faces", "description": "A body's faces by number (what shell takes): kind, area, centre, outward normal, radius.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
-        {"name": "fillet", "description": "Round edges of a body (numbers from `edges`) with `radius`; edges meeting at a corner of three planes get a ball corner.",
-         "inputSchema": schema(json!({"body": body, "radius": amount,
+        {"name": "fillet", "description": "Round edges of a body (numbers from `edges`) with `radius`; edges meeting at a corner of three planes get a ball corner. With `smooth` the faces' curvature runs on into the rounds (G2), their borders where they are for an arc of that radius.",
+         "inputSchema": schema(json!({"body": body, "radius": amount, "smooth": {"type": "boolean"},
             "edges": {"type": "array", "items": {"type": "integer"}}}), &["body", "radius", "edges"])},
         {"name": "chamfer", "description": "Bevel edges of a body (numbers from `edges`) by `distance`.",
          "inputSchema": schema(json!({"body": body, "distance": amount,
@@ -1456,6 +1456,29 @@ pub(crate) mod tests {
         let mut again = Session::default();
         let (t, e) = tool(&mut again, "open", json!({"path": path.to_string_lossy()}));
         assert!(!e && t.starts_with("1 bodies read"), "{t}");
+        // rounds the faces' curvature runs on into are read back too
+        let (t, e) = tool(&mut again, "edges", json!({"body": "plate"}));
+        assert!(!e, "{t}");
+        let edges: Vec<Value> = serde_json::from_str(&t).unwrap();
+        let side = edges
+            .iter()
+            .find(|e| e["kind"] == "line" && (e["length"].as_f64().unwrap() - 34.0).abs() < 1e-6);
+        let side = side.unwrap()["index"].as_u64().unwrap();
+        let round = json!({"body": "plate", "radius": 2, "smooth": true, "edges": [side]});
+        let (t, e) = tool(&mut again, "fillet", round);
+        assert!(!e, "{t}");
+        let made = volume(&mut again, "plate");
+        assert!(made < volume(&mut s, "plate") - 1.0);
+        let (t, e) = tool(
+            &mut again,
+            "export",
+            json!({"path": path.to_string_lossy()}),
+        );
+        assert!(!e, "{t}");
+        let mut third = Session::default();
+        let (t, e) = tool(&mut third, "open", json!({"path": path.to_string_lossy()}));
+        assert!(!e, "{t}");
+        assert!((volume(&mut third, "plate") - made).abs() < 1e-6 * made);
         let _ = std::fs::remove_dir_all(&dir);
         // a picture comes back as a PNG
         let r = call(
