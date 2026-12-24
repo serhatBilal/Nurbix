@@ -2832,6 +2832,7 @@ fn cut_up<'a>(
     b: &'a Part,
     uses: [Uses; 2],
     tol: f64,
+    effort: &mut f64,
 ) -> Result<(Work<'a>, HashMap<Key, Vec<Sub>>), Exact> {
     let parts = [a, b];
     // NURBIX_EXACT_CUTS lists the faces first, and the cuts once they are made
@@ -2896,6 +2897,19 @@ fn cut_up<'a>(
             }
         }
     }
+    // (free-form faces are what takes time)
+    let free = |k: usize, f: usize| {
+        !matches!(
+            parts[k].faces[f].surface,
+            Surface::Plane(_)
+                | Surface::Cylinder { .. }
+                | Surface::Cone { .. }
+                | Surface::Sphere { .. }
+                | Surface::Torus { .. }
+        )
+    };
+    let hard = (pairs.iter()).filter(|(i, j)| free(0, *i) || free(1, *j));
+    *effort += 2.5 * (a.faces.len() + b.faces.len()) as f64 + 30.0 * hard.count() as f64;
     if pairs.len() > 20_000 {
         return Err(Exact::Unfit(CROWDED));
     }
@@ -3029,8 +3043,26 @@ fn unseamed(part: &Part) -> Option<Part> {
 /// The boolean of two closed solids on their faces themselves; `Err` where that is not
 /// taken on (see the module).
 pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
-    let started = std::time::Instant::now();
-    let first = boolean_within(a, b, op, TOL);
+    boolean_told(a, b, op, &mut 0.0)
+}
+
+/// [`boolean_exact`], adding to `effort` what it took: about a millisecond each on a desktop
+/// computer, but told by the sizes of what was looked at, not by the clock. Whether something
+/// is tried once more goes by this, so that a model comes out the same on every computer.
+pub(crate) fn boolean_told(
+    a: &Part,
+    b: &Part,
+    op: BoolOp,
+    effort: &mut f64,
+) -> Result<Part, Exact> {
+    let mut spent = 0.0;
+    let made = tried(a, b, op, &mut spent);
+    *effort += spent;
+    made
+}
+
+fn tried(a: &Part, b: &Part, op: BoolOp, spent: &mut f64) -> Result<Part, Exact> {
+    let first = boolean_within(a, b, op, TOL, spent);
     let Err(Exact::Unfit(why)) = first else {
         return first;
     };
@@ -3043,10 +3075,10 @@ pub fn boolean_exact(a: &Part, b: &Part, op: BoolOp) -> Result<Part, Exact> {
     let (a, b) = (x.as_ref().unwrap_or(a), y.as_ref().unwrap_or(b));
     for tol in [TOL, 0.1 * TOL].into_iter().skip(usize::from(!bare)) {
         // (on a heavy part each try is slow, and the mesh takes what they leave)
-        if started.elapsed().as_secs_f64() > 2.5 {
+        if *spent > 5000.0 {
             break;
         }
-        match boolean_within(a, b, op, tol) {
+        match boolean_within(a, b, op, tol, spent) {
             Err(Exact::Unfit(why)) => {
                 if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
                     eprintln!("exact: nor without seams, within {tol:.0e} ({why})");
@@ -3065,7 +3097,13 @@ const UNSHARED: &str = "an operand's faces do not share their edges";
 const CROWDED: &str = "too many faces near each other";
 const NO_EXTENT: &str = "an operand without extent";
 
-fn boolean_within(a: &Part, b: &Part, op: BoolOp, tol: f64) -> Result<Part, Exact> {
+fn boolean_within(
+    a: &Part,
+    b: &Part,
+    op: BoolOp,
+    tol: f64,
+    effort: &mut f64,
+) -> Result<Part, Exact> {
     let ((a, mut halves), (b, more)) = (a.rings_halved(), b.rings_halved());
     halves.extend(more);
     let (a, b) = (&*a, &*b);
@@ -3092,7 +3130,7 @@ fn boolean_within(a: &Part, b: &Part, op: BoolOp, tol: f64) -> Result<Part, Exac
             return Err(Exact::Unfit(UNSHARED));
         }
     }
-    let (work, subs) = cut_up(a, b, uses, tol)?;
+    let (work, subs) = cut_up(a, b, uses, tol, effort)?;
     let size = work.size;
     // every face's rings: the cuts inside each face (walked both ways on it), and the faces
     // any cut lies on

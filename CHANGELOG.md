@@ -55,6 +55,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   free-form blocks too, and the rims of slanting and free-form holes are rounded and bevelled with
   exact borders at larger sizes. Cuts that do not close up at the first try are made again more
   finely before the mesh takes over.
+- A round or chamfer too large for its faces is refused in seconds where it took up to half a
+  minute, and the message says so more often instead of speaking of a failed cut.
+- How often a cut, round or chamfer is tried again goes by the size of the work and no longer by
+  the clock, so a model comes out the same on a slow or busy computer as on a fast one.
 
 ## 0.1.0-beta.6 (2026-12-24)
 

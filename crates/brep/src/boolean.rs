@@ -343,7 +343,17 @@ fn refine_chain(pts: &[Vec3], sa: &Surface, sb: &Surface, max_move: f64, tol: f6
 /// ([`crate::exact`]: the cuts are exact curves), else through their triangles
 /// ([`boolean_mesh`]).
 pub fn boolean(a: &Part, b: &Part, op: BoolOp) -> Result<Part, BoolError> {
-    boolean_with(a, b, op, false)
+    boolean_with(a, b, op, false, &mut 0.0)
+}
+
+/// [`boolean`], adding to `effort` what it took (see [`crate::exact::boolean_told`]).
+pub(crate) fn boolean_told(
+    a: &Part,
+    b: &Part,
+    op: BoolOp,
+    effort: &mut f64,
+) -> Result<Part, BoolError> {
+    boolean_with(a, b, op, false, effort)
 }
 
 /// What is called with the operands of each boolean that goes to the mesh, and why: a probe's
@@ -359,13 +369,19 @@ pub fn on_mesh_fallback(hook: fn(&Part, &Part, BoolOp, &str)) {
 /// [`boolean`] for a step of a construction that may pass through a part that does not
 /// close (the mesh boolean's result kept rather than refused; see [`boolean_mesh`]).
 pub(crate) fn boolean_allowing_open(a: &Part, b: &Part, op: BoolOp) -> Result<Part, BoolError> {
-    boolean_with(a, b, op, true)
+    boolean_with(a, b, op, true, &mut 0.0)
 }
 
-fn boolean_with(a: &Part, b: &Part, op: BoolOp, allow_open: bool) -> Result<Part, BoolError> {
+fn boolean_with(
+    a: &Part,
+    b: &Part,
+    op: BoolOp,
+    allow_open: bool,
+    effort: &mut f64,
+) -> Result<Part, BoolError> {
     if std::env::var_os("NURBIX_NO_EXACT").is_none() {
         let traced = std::env::var_os("NURBIX_EXACT_DEBUG").is_some();
-        match crate::exact::boolean_exact(a, b, op) {
+        match crate::exact::boolean_told(a, b, op, effort) {
             Ok(part) => {
                 if traced {
                     eprintln!("boolean: on the faces");
@@ -392,7 +408,7 @@ fn boolean_with(a: &Part, b: &Part, op: BoolOp, allow_open: bool) -> Result<Part
             }
         }
     }
-    mesh_boolean(a, b, op, allow_open)
+    mesh_boolean(a, b, op, allow_open, effort)
 }
 
 /// When the two solids' insides are apart (they touch at most), the boolean: the union both
@@ -473,19 +489,29 @@ pub fn touching_only(a: &Part, b: &Part, op: BoolOp) -> Option<Result<Part, Bool
 /// often only closed to a tolerance larger than ours, so on a closedness / boundary failure
 /// the vertex merge tolerance is widened and the operation retried.
 pub fn boolean_mesh(a: &Part, b: &Part, op: BoolOp) -> Result<Part, BoolError> {
-    mesh_boolean(a, b, op, false)
+    mesh_boolean(a, b, op, false, &mut 0.0)
 }
 
 /// [`boolean_mesh`]; with `allow_open` a result that does not close as the program draws it
 /// is kept when no wider tolerance gives one that does (a construction that passes through
 /// such a part and cuts it away again). Without, it is refused: a part handed on should
 /// close, or every later operation on it fails.
-fn mesh_boolean(a: &Part, b: &Part, op: BoolOp, allow_open: bool) -> Result<Part, BoolError> {
+fn mesh_boolean(
+    a: &Part,
+    b: &Part,
+    op: BoolOp,
+    allow_open: bool,
+    effort: &mut f64,
+) -> Result<Part, BoolError> {
     let mut last = BoolError::BrokenBoundary;
     let mut open: Option<Part> = None;
-    let started = std::time::Instant::now();
+    let mut spent = 0.0;
     for tol in [5e-7, 4e-6, 3e-5] {
-        match boolean_tol(a, b, op, tol) {
+        let mut took = 0.0;
+        let made = boolean_tol(a, b, op, tol, &mut took);
+        spent += took;
+        *effort += took;
+        match made {
             Ok((p, from)) if shown_closed(&p) => {
                 let diag = union_bounds(a.bounds(), b.bounds());
                 let diag = diag.map_or(1.0, |(lo, hi)| (hi - lo).length());
@@ -506,7 +532,7 @@ fn mesh_boolean(a: &Part, b: &Part, op: BoolOp, allow_open: bool) -> Result<Part
             Err(e) => return Err(e),
         }
         // each attempt on a heavy part is slow: stop multiplying the wait
-        if started.elapsed().as_secs_f64() > 6.0 {
+        if spent > 6000.0 {
             break;
         }
     }
@@ -1079,6 +1105,7 @@ fn boolean_tol(
     b: &Part,
     op: BoolOp,
     tol_factor: f64,
+    effort: &mut f64,
 ) -> Result<(Part, Vec<u32>), BoolError> {
     // ---- tessellate both operands with identical settings ----
     let bounds = union_bounds(a.bounds(), b.bounds());
@@ -1091,6 +1118,7 @@ fn boolean_tol(
     };
     let (ma, ta, ra) = tessellate_part_tagged(a, &params);
     let (mb, tb, rb) = tessellate_part_tagged(b, &params);
+    *effort += 0.01 * (ma.triangles.len() + mb.triangles.len()) as f64;
     if ra.failed_faces > 0 {
         return Err(BoolError::TessellationFailed("A"));
     }
@@ -1136,6 +1164,7 @@ fn boolean_tol(
     } else {
         ma_near.triangles.len() + mb_near.triangles.len()
     };
+    *effort += 0.035 * mesh.triangles.len().min(30_000) as f64;
     if mesh.triangles.len() > 30 * fed + 20_000 {
         return Err(BoolError::Shattered);
     }

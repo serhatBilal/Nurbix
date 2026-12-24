@@ -3,7 +3,7 @@
 //! The rounded (or bevelled) corner region next to the edge is built as a prism and applied
 //! with a boolean: subtracted from the solid at convex edges, added at concave ones.
 
-use crate::boolean::{boolean, BoolError};
+use crate::boolean::{boolean, boolean_told, BoolError};
 use crate::geom::{Curve, Frame, Surface};
 use crate::hull::hull_part;
 use crate::profile::{extrude, revolve, Loop2, Profile, ProfileAxis, Seg2};
@@ -2836,21 +2836,19 @@ fn one_by_one(
         (lone.0.iter()).partition(|&&i| ends_on_a_curved_face(part, &all[i]));
     curved.extend(flat);
     let curved = (curved, false);
-    let in_order = |steps: &[(usize, bool)]| {
-        let mut out = out.clone();
-        for &(i, whole) in steps {
-            // (cut in two by a round across it, it is there twice; cut to nothing, or taken
-            // with its chain, not at all)
-            for _ in 0..4 {
-                let Some(i) = remains(&out, &all[i]) else {
-                    break;
-                };
-                out = match (whole, chain::whole_stretch(&out, i)) {
-                    (true, _) => chain::fillet_chain(&out, i, size, chamfer)?,
-                    (_, Some((out, i))) => fillet_edge(&out, i, size, chamfer)?,
-                    (_, None) => fillet_edge(&out, i, size, chamfer)?,
-                };
-            }
+    let step = |on: &Part, &(i, whole): &(usize, bool)| -> Result<Part, FilletError> {
+        let mut out = on.clone();
+        // (cut in two by a round across it, it is there twice; cut to nothing, or taken with
+        // its chain, not at all)
+        for _ in 0..4 {
+            let Some(i) = remains(&out, &all[i]) else {
+                break;
+            };
+            out = match (whole, chain::whole_stretch(&out, i)) {
+                (true, _) => chain::fillet_chain(&out, i, size, chamfer)?,
+                (_, Some((out, i))) => fillet_edge(&out, i, size, chamfer)?,
+                (_, None) => fillet_edge(&out, i, size, chamfer)?,
+            };
         }
         Ok(out)
     };
@@ -2864,16 +2862,32 @@ fn one_by_one(
             orders.push(steps);
         }
     }
-    let started = std::time::Instant::now();
+    // (many edges take long: one order for them)
+    if picked.len() > 24 {
+        orders.truncate(1);
+    }
     let mut last = None;
+    // the order tried before, and the solid after each of its steps up to the one that failed:
+    // what the next one begins with alike is not made again
+    let mut before: (&[(usize, bool)], Vec<Part>) = (&[], Vec::new());
     for steps in &orders {
-        match in_order(steps) {
-            Ok(out) => return Ok(out),
-            Err(e) => last = last.or(Some(e)),
+        let alike = steps.iter().zip(before.0).take_while(|(a, b)| a == b);
+        let alike = alike.count();
+        if alike > before.1.len() {
+            // (it would fail at the same step)
+            continue;
         }
-        if started.elapsed().as_secs_f64() > 5.0 {
-            break;
-        }
+        let mut made = std::mem::take(&mut before.1);
+        made.truncate(alike);
+        let failed = steps[alike..].iter().find_map(|s| {
+            let done = step(made.last().unwrap_or(&out), s);
+            done.map(|p| made.push(p)).err()
+        });
+        let Some(e) = failed else {
+            return Ok(made.pop().unwrap_or(out));
+        };
+        last = last.or(Some(e));
+        before = (steps, made);
     }
     Err(last.unwrap_or(FilletError::Degenerate))
 }
@@ -3055,7 +3069,8 @@ fn fillet_with_retries(
         return Err(FilletError::BadSize);
     }
     let mut last = FilletError::Degenerate;
-    let started = std::time::Instant::now();
+    // (told by the work done, not by the clock: the same on every computer)
+    let mut effort = 0.0;
     // the cutter only touches the faces, and that tangent contact can leave the boolean's
     // result open by a sliver (on planes and cylinders too: 43 edges of NIST CTC-02): results
     // are checked before they are taken. Against curved faces other than cylinders (a cone, a
@@ -3132,7 +3147,7 @@ fn fillet_with_retries(
         .flat_map(|w| factors.iter().map(move |f| (w, f)))
     {
         // a failing boolean on a heavy part is slow: do not multiply the wait
-        if started.elapsed().as_secs_f64() > 2.5 {
+        if effort > 2500.0 {
             break;
         }
         let cutter = match edge_cutter_opts(part, edge_index, size, size_end, chamfer, factor, ends)
@@ -3147,7 +3162,7 @@ fn fillet_with_retries(
         } else {
             BoolOp::Subtract
         };
-        match boolean(part, &cutter.part, op) {
+        match boolean_told(part, &cutter.part, op, &mut effort) {
             // closed as the next boolean will see it, and as it is shown: a cutter whose legs
             // pass close to a face (a small hole in a large part) can leave faces lying on each
             // other that only the finer mesh shows (a messy cut on the corpus; and cuts where

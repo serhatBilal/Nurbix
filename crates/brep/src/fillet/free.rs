@@ -778,12 +778,36 @@ pub(super) fn free_cutter(
             return ended(cutter);
         }
     }
-    let cutter = ended(build(false)?)?;
     // an end section that falls back onto its station (a foot on a curved face lying past the
-    // plane of the overhang) pinches a corner of the round face to a point: it meshes into tens
-    // of thousands of triangles, and the cut shatters (FTC-06: 200 s). Then its ends are
-    // flattened past every point of their stations — only then, as cuts that work are sensitive
-    // to the overhang
+    // plane of the overhang) pinches a corner of the round face to a point, and a round too large
+    // for its faces folds: it meshes into tens of thousands of triangles, and the cut shatters
+    // (FTC-06: 200 s; one that serves has a few thousand at most)
+    let crumpled = |cutter: &Part| {
+        let params = crate::tess::TessParams {
+            deflection: diag * 4e-4,
+            max_angle: 0.15,
+            refine: false,
+        };
+        let (mesh, _) = crate::tess::tessellate_part(cutter, &params);
+        mesh.triangles.len() > 20_000
+    };
+    // Then its ends are flattened past every point of their stations - only then, as cuts that
+    // work are sensitive to the overhang
+    let lifted = || -> Result<Cutter, FilletError> {
+        if closed {
+            return Err(FilletError::Degenerate);
+        }
+        let cutter = build(true)?;
+        if crumpled(&cutter) {
+            return Err(FilletError::Degenerate);
+        }
+        ended(cutter)
+    };
+    let cutter = build(false)?;
+    if crumpled(&cutter) {
+        return lifted();
+    }
+    let cutter = ended(cutter)?;
     let near = |o: &Outline, from: Vec3, t: Vec3, by: f64| {
         o.iter()
             .flatten()
@@ -791,20 +815,9 @@ pub(super) fn free_cutter(
     };
     let pinched = !closed
         && (near(&outlines[0], e0, t0, -margin) || near(&outlines[n - 1], e1, t1, margin))
-        && {
-            let params = crate::tess::TessParams {
-                deflection: diag * 4e-4,
-                max_angle: 0.15,
-                refine: false,
-            };
-            crate::tess::tessellate_part(&cutter.part, &params)
-                .0
-                .triangles
-                .len()
-                > 20_000
-        };
+        && crumpled(&cutter.part);
     if pinched {
-        ended(build(true)?)
+        lifted()
     } else {
         Ok(cutter)
     }

@@ -15,7 +15,7 @@ use super::{
     clip_half_space, diag_of, faces_of, fillet_edge, planar_section, rim_result_is_sound,
     third_face_normal, Cutter, EdgeRef, FilletError,
 };
-use crate::boolean::boolean;
+use crate::boolean::boolean_told;
 use crate::geom::{Curve, Frame, Surface};
 use crate::loft::co;
 use crate::profile::Seg2;
@@ -2020,6 +2020,7 @@ pub fn fillet_chain(
     size: f64,
     chamfer: bool,
 ) -> Result<Part, FilletError> {
+    // (the clock only settles how the refusal is worded)
     let started = std::time::Instant::now();
     fillet_chain_or_taper(part, edge, size, chamfer).map_err(|e| {
         let known = matches!(e, FilletError::BadSize);
@@ -2162,10 +2163,10 @@ fn fillet_chain_at(
         return Err(FilletError::BadSize);
     }
     if let Some(Ok(pc)) = cutter {
-        let started = std::time::Instant::now();
+        let mut effort = 0.0;
         for factor in [1.0, 0.4, 2.0, 0.15, 3.5] {
             // a failing boolean on a heavy part is slow: do not multiply the wait
-            if started.elapsed().as_secs_f64() > 2.5 {
+            if effort > 2500.0 {
                 break;
             }
             let Some(cutter) = chain_cutter(part, pc, size, chamfer, factor)? else {
@@ -2176,7 +2177,7 @@ fn fillet_chain_at(
             } else {
                 BoolOp::Subtract
             };
-            match boolean(part, &cutter.part, op) {
+            match boolean_told(part, &cutter.part, op, &mut effort) {
                 Ok(out)
                     if rim_result_is_sound(&out)
                         && super::free::cutter_served(part, &out, &pc.edges, size, chamfer) =>
@@ -2247,6 +2248,7 @@ pub fn fillet_ref_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boolean::boolean;
     use crate::primitives::box_part;
     use crate::profile::{extrude, Loop2, Profile, Seg2};
     use crate::tess::tessellate_part;
