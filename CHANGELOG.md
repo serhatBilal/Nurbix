@@ -19,6 +19,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   whose round would fold over itself as it moves in, still go the slow way.
 - Shells keep an even wall in more corners: where a round along a foot stops half way at a step,
   and where the border between a round and a flat face runs askew into a third wall.
+- What fills a corner of a shell out can end square where no face's own wall ends it: where a round
+  begins behind a third wall, and beside an open floor that meets a rounded wall. These shells are
+  exact now; they took the slow way, up to a quarter of a minute, and could be too thick there.
+- When no exact shell can be made and the wall of the one that is made is found to be off in some
+  corner, Nurbix says so, in the window and over MCP.
 
 ### Fixed
 - Rounds and chamfers along curved edges kept their size only at some places along the edge: between

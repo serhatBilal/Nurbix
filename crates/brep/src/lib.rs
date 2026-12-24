@@ -66,7 +66,9 @@ pub use profile::{
     extrude, extrude_local, revolve, revolve_local, Loop2, Profile, ProfileAxis, ProfileError, Seg2,
 };
 pub use recognize::{mesh_to_brep, Recognized};
-pub use shell::{shell_body, shell_convex, shell_extrude, shell_planar, ShellError};
+pub use shell::{
+    shell_body, shell_convex, shell_extrude, shell_is_uneven, shell_planar, ShellError,
+};
 pub use sweep::{
     sweep, sweep_guided, sweep_local, sweep_local_twisted, sweep_path3, sweep_polyline3,
     sweep_rising, sweep_through_points, sweep_twisted, SweepError,

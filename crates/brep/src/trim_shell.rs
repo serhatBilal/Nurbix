@@ -300,6 +300,15 @@ struct Between {
     on: [usize; 2],
 }
 
+/// Where what fills a hollow edge out ends without another face's sheet there: square to it.
+struct End {
+    /// The hollow edges that tell of the places on their own side of it only.
+    of: Vec<usize>,
+    /// Where it lies, and the way on out of the edge there.
+    at: Vec3,
+    out: Vec3,
+}
+
 struct Trim<'a> {
     part: &'a Part,
     t: f64,
@@ -309,6 +318,8 @@ struct Trim<'a> {
     seams: Vec<Seam>,
     /// The solid's hollow edges.
     hollows: Vec<Between>,
+    /// Where what fills some of them out ends square (none on the first tries).
+    ends: Vec<End>,
     /// Its sharp edges between a kept face and an open one, the kept one first.
     rims: Vec<Between>,
     /// Its corners, with the faces that meet there.
@@ -373,13 +384,13 @@ pub fn shell_trimmed(part: &Part, t: f64, open: &[usize]) -> Made<Part> {
     let (clean, open) = merged(part, open);
     let mut first = None;
     // (how far the sheets go on past the faces' borders, in walls)
-    for reach in [3.0, 10.0] {
-        let made = Trim::new(&clean, t, &open, reach).and_then(|s| s.shell(part));
+    for (reach, ends) in [(3.0, false), (10.0, false), (3.0, true)] {
+        let made = Trim::new(&clean, t, &open, reach, ends).and_then(|s| s.shell(part));
         match made {
             Ok(s) => return Ok(s),
             Err(e) => {
                 if traced() {
-                    eprintln!("shell_trimmed: reach {reach}: {e:?}");
+                    eprintln!("shell_trimmed: reach {reach}, ends {ends}: {e:?}");
                 }
                 first.get_or_insert(e);
             }
@@ -402,10 +413,11 @@ fn beside(n: Vec3, far: f64) -> [Vec3; 4] {
 /// be; `None` where that cannot be told. Asked at places spread over the faces: the cavity's
 /// own lie nowhere nearer than `t` to a kept face and have wall right behind them, and behind
 /// every kept face there is wall as deep as `t` and, where the cavity begins there, no deeper.
-pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part) -> Option<bool> {
+/// (`slack`: how far off the cavity's faces may be, in walls.)
+pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part, slack: f64) -> Option<bool> {
     use rayon::prelude::*;
     let (clean, open) = merged(part, open);
-    let trim = Trim::new(&clean, t, &open, 3.0).ok()?;
+    let trim = Trim::new(&clean, t, &open, 3.0, false).ok()?;
     let params = TessParams {
         deflection: 5e-3 * t,
         max_angle: 0.2,
@@ -428,7 +440,7 @@ pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part) -> Option<
             false => told.into_iter().collect::<Option<Vec<_>>>().map(|_| true),
         }
     };
-    let tol = 1e-5 * trim.size + 1e-3 * t;
+    let tol = 1e-5 * trim.size + slack * t;
     let mut of: Vec<Vec<usize>> = vec![Vec::new(); shell.faces.len()];
     for (k, f) in tags.iter().enumerate() {
         of[*f as usize].push(k);
@@ -473,9 +485,10 @@ pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part) -> Option<
         }
         Some(true)
     };
-    let told = shell.faces.par_iter().zip(&of).map(cavity).collect();
-    if !all(told)? {
-        return Some(false);
+    // (a face of triangles tells nothing: what lies behind the solid's own still can)
+    let inner = all(shell.faces.par_iter().zip(&of).map(cavity).collect());
+    if inner == Some(false) {
+        return inner;
     }
     // (well past the error of the mesh)
     let room = 0.05 * t;
@@ -513,7 +526,10 @@ pub fn walls_right(part: &Part, t: f64, open: &[usize], shell: &Part) -> Option<
         }
         Some(true)
     };
-    all(trim.own.par_iter().enumerate().map(behind).collect())
+    match all(trim.own.par_iter().enumerate().map(behind).collect()) {
+        Some(true) => inner,
+        other => other,
+    }
 }
 
 /// The surface square to a flat face along one of its borders (the way out of the face `n`),
@@ -634,6 +650,97 @@ impl Seam {
     }
 }
 
+/// Where what fills a hollow edge of two kept faces out ends with no sheet of another face
+/// there: at an end of the edge where a face opens; and where the edge runs into a third wall
+/// and comes out behind it as a round, half way between the two.
+fn ends_of(
+    own: &[Own],
+    hollows: &[Between],
+    corners: &[(Vec3, Vec<usize>)],
+    size: f64,
+) -> Vec<End> {
+    let tiny = 1e-6 * size;
+    let mut ends = Vec::new();
+    for (k, e) in hollows.iter().enumerate() {
+        let edge = &e.edge;
+        let whole = (edge.start - edge.end).length() < tiny;
+        if whole || e.on.iter().any(|f| own[*f].open) {
+            continue;
+        }
+        let (ta, tb) = edge.range();
+        for (from, tv, tw) in [(edge.start, ta, tb), (edge.end, tb, ta)] {
+            let Some((_, at)) = corners.iter().find(|c| (c.0 - from).length() < tiny) else {
+                continue;
+            };
+            let way = if tv > tw { 1.0 } else { -1.0 };
+            let out = unit(edge.curve.tangent(tv)) * way;
+            if at.iter().any(|f| own[*f].level) {
+                ends.push(End {
+                    of: vec![k],
+                    at: from,
+                    out,
+                });
+                continue;
+            }
+            let smooth = |r: usize, f: usize| {
+                let mut all = own[r].borders.iter();
+                all.any(|b| b.across == f && b.bend == Bend::Smooth)
+            };
+            let walls = at.iter().filter(|w| !e.on.contains(w) && !own[**w].open);
+            let round = |r: &usize| !own[*r].open && e.on.iter().all(|f| smooth(*r, *f));
+            // (how far on along the edge's curve the round comes out of the wall)
+            let on = |p: Vec3| match &edge.curve {
+                Curve::Circle { frame, .. } => {
+                    let angle = |p: Vec3| {
+                        let l = frame.local(p);
+                        l.y.atan2(l.x)
+                    };
+                    ((angle(p) - angle(from)) * way).rem_euclid(TAU)
+                }
+                _ => (p - from).dot(out),
+            };
+            // (seen on the face that bends, whose own edges with the wall lie alike)
+            let flat = |f: usize| matches!(own[f].placed.surface, Surface::Plane(_));
+            let side = if flat(e.on[0]) { e.on[1] } else { e.on[0] };
+            let mut least = (f64::MAX, 0, 0);
+            for w in walls {
+                for r in (0..own.len()).filter(round) {
+                    for b in own[r].borders.iter().filter(|b| b.across == *w) {
+                        for p in [b.edge.start, b.edge.end] {
+                            let far = on(p);
+                            let on_side = own[side].dist.eval(p).0.abs() < tiny;
+                            if far > 1e-6 && far < least.0 && on_side {
+                                least = (far, *w, r);
+                            }
+                        }
+                    }
+                }
+            }
+            let (least, w, r) = least;
+            if least == f64::MAX {
+                continue;
+            }
+            let (at, out) = match &edge.curve {
+                Curve::Circle { .. } => {
+                    let t = tv + 0.5 * least * way;
+                    (edge.curve.point(t), unit(edge.curve.tangent(t)) * way)
+                }
+                Curve::Line { .. } => (from + out * (0.5 * least), out),
+                _ => continue,
+            };
+            // (the corners on both sides are those of the two faces, the wall and the round)
+            let all = [e.on[0], e.on[1], w, r];
+            let of = (0..hollows.len()).filter(|h| hollows[*h].on.iter().all(|f| all.contains(f)));
+            ends.push(End {
+                of: of.collect(),
+                at,
+                out,
+            });
+        }
+    }
+    ends
+}
+
 /// Points along a line, close to each other.
 fn line(a: Vec3, b: Vec3) -> Vec<Vec3> {
     (0..=128)
@@ -642,7 +749,7 @@ fn line(a: Vec3, b: Vec3) -> Vec<Vec3> {
 }
 
 impl<'a> Trim<'a> {
-    fn new(part: &'a Part, t: f64, open: &[usize], reach: f64) -> Made<Self> {
+    fn new(part: &'a Part, t: f64, open: &[usize], reach: f64, square: bool) -> Made<Self> {
         let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
         let params = TessParams {
             deflection: (0.02 * t).min(1e-3 * size),
@@ -768,6 +875,13 @@ impl<'a> Trim<'a> {
                     }
                 }
             }
+        }
+        let ends = match square {
+            true => ends_of(&own, &hollows, &corners, size),
+            false => Vec::new(),
+        };
+        if square && ends.is_empty() {
+            return no("no corner that ends square");
         }
         let mut sheets: Vec<Sheet> = Vec::new();
         for (fi, f) in part.faces.iter().enumerate() {
@@ -921,6 +1035,31 @@ impl<'a> Trim<'a> {
                 });
             }
         }
+        for e in &ends {
+            let surface = Surface::Plane(Frame::new(e.at, e.out, beside(e.out, 1.0)[0]));
+            let far = 4.0 * t;
+            let known = (sheets.iter_mut()).find(|s| same_surface(&s.surface, &surface, size));
+            if let Some(s) = known {
+                (s.both, s.open) = (true, true);
+                s.reach_to(&[e.at], far);
+                continue;
+            }
+            let face = Face {
+                surface: surface.clone(),
+                same_sense: true,
+                loops: Vec::new(),
+            };
+            sheets.push(Sheet {
+                dist: Offsetable::of(&face).unwrap(),
+                depth: 0.0,
+                surface,
+                same_sense: true,
+                open: true,
+                both: true,
+                faces: Vec::new(),
+                range: [-far, far, -far, far],
+            });
+        }
         let mut seams: Vec<Seam> = Vec::new();
         // (the fences below an outline that bends without a corner touch each other too)
         for o in own.iter().filter(|o| o.level) {
@@ -1004,6 +1143,7 @@ impl<'a> Trim<'a> {
             sheets,
             seams,
             hollows,
+            ends,
             rims,
             corners,
             mesh,
@@ -1121,10 +1261,13 @@ impl<'a> Trim<'a> {
                                 && near(round.nearest(c, s).1)
                         })
                 };
+                // (or `q` lies on that border itself, and `s` below what rises beside it)
+                let along = |b: &Border| k == b.across && near(open.nearest(b, s).1);
                 open.borders.iter().any(|b| {
                     b.bend == Bend::Smooth
                         && !self.own[b.across].open
-                        && (near(b.edge.start) || near(b.edge.end) || before(b))
+                        && (near(b.edge.start) || near(b.edge.end) || before(b) || along(b))
+                        && ![b.edge.start, b.edge.end].iter().any(|v| self.short(*v, s))
                         && open.past(b, s) > 0.0
                         && !self.straight_on(b.across, s, far)
                 })
@@ -1224,7 +1367,7 @@ impl<'a> Trim<'a> {
         edges.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (far, q, k) in edges {
             let on = self.hollows[k].on;
-            if self.goes_round(k, s, q) {
+            if self.goes_round(k, s, q) || self.ended(k, s, q) {
                 continue;
             }
             let under = on.iter().any(|f| self.under(*f, s));
@@ -1250,6 +1393,24 @@ impl<'a> Trim<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether a hollow edge ends square at the corner `v`, and `s` lies close by, short of that.
+    fn short(&self, v: Vec3, s: Vec3) -> bool {
+        self.ends.iter().any(|e| {
+            (e.at - v).length() < 1e-6 * self.size
+                && (s - e.at).length() < 4.0 * self.t
+                && (s - e.at).dot(e.out) < 0.0
+        })
+    }
+
+    /// Whether what fills the hollow edge `k` out, whose nearest point is `q`, ends square
+    /// before `s`.
+    fn ended(&self, k: usize, s: Vec3, q: Vec3) -> bool {
+        self.ends.iter().any(|e| {
+            let past = |p: Vec3| (p - e.at).dot(e.out) > 1e-6 * self.size;
+            e.of.contains(&k) && (s - e.at).length() < 4.0 * self.t && past(s) != past(q)
+        })
     }
 
     /// Whether the hollow edge `k` goes on in another, at its end `q`, where one of its faces
@@ -1397,6 +1558,9 @@ impl<'a> Trim<'a> {
     /// Whether what fills out the hollow edge `k` ends short of `s`, at the fence between an open
     /// face and one of the edge's that goes on smoothly in it, near the corner `q` lies at.
     fn fenced_off(&self, k: usize, s: Vec3, q: Vec3) -> bool {
+        if (self.ends.iter()).any(|e| e.of.contains(&k) && self.short(e.at, s)) {
+            return false;
+        }
         self.hollows[k].on.iter().any(|f| {
             self.own[*f].borders.iter().any(|b| {
                 let open = &self.own[b.across];
@@ -2075,7 +2239,12 @@ impl<'a> Trim<'a> {
         match halves.len() {
             0 => Ok(None),
             2 => Ok(of(on[0]).zip(of(on[1])).map(|(a, b)| [a, b])),
-            _ => no("sheets that run together"),
+            _ => {
+                if traced() {
+                    eprintln!("shell_trimmed: sheets {all:?} at {p:?} part in {halves:?}");
+                }
+                no("sheets that run together")
+            }
         }
     }
 
@@ -2512,13 +2681,13 @@ mod tests {
             .unwrap();
         for open in [vec![], vec![top]] {
             let shell = shell_trimmed(&body, 1.0, &open).unwrap();
-            assert_eq!(walls_right(&body, 1.0, &open, &shell), Some(true));
+            assert_eq!(walls_right(&body, 1.0, &open, &shell, 1e-3), Some(true));
             for other in [0.9, 0.99, 1.01, 1.1] {
-                let told = walls_right(&body, other, &open, &shell);
+                let told = walls_right(&body, other, &open, &shell, 1e-3);
                 assert_eq!(told, Some(false), "taken for {other} thick, open {open:?}");
             }
             // (no cavity at all)
-            assert_eq!(walls_right(&body, 1.0, &open, &body), Some(false));
+            assert_eq!(walls_right(&body, 1.0, &open, &body, 1e-3), Some(false));
         }
     }
 
@@ -2529,8 +2698,8 @@ mod tests {
         let ball = at(sphere_part(9.0), -1.0, -4.0, 10.0);
         let body = boolean(&block, &ball, BoolOp::Subtract).unwrap();
         let by_face = crate::shell::shell_planar(&body, 1.0, &[]).unwrap();
-        assert_eq!(walls_right(&body, 1.0, &[], &by_face), Some(false));
+        assert_eq!(walls_right(&body, 1.0, &[], &by_face, 1e-3), Some(false));
         let shell = crate::shell::shell_body(&body, 1.0, &[]).unwrap();
-        assert_eq!(walls_right(&body, 1.0, &[], &shell), Some(true));
+        assert_eq!(walls_right(&body, 1.0, &[], &shell, 1e-3), Some(true));
     }
 }

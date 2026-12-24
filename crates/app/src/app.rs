@@ -319,7 +319,7 @@ struct ShellJob {
     rev: u64,
     thickness: f64,
     open: Vec<crate::model::PlaneRef>,
-    rx: std::sync::mpsc::Receiver<Result<(), String>>,
+    rx: std::sync::mpsc::Receiver<Result<bool, String>>,
 }
 
 pub struct NurbixApp {

@@ -10,7 +10,9 @@
 //! `shells:5,72` takes these two, `shells:0..300:25.4` solids so many times as large.
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
-use nurbix_brep::{boolean, fillet_edge, mass_props, shell_body, Edge, Face, Part, Surface, Xform};
+use nurbix_brep::{
+    boolean, fillet_edge, mass_props, shell_body, shell_is_uneven, Edge, Face, Part, Surface, Xform,
+};
 use nurbix_mesh::csg::BoolOp;
 use nurbix_mesh::tree::Tree;
 use nurbix_mesh::TriMesh;
@@ -396,6 +398,8 @@ struct Found {
     refused: BTreeMap<String, Vec<String>>,
     /// Shells with faces left as triangles.
     meshed: Vec<String>,
+    /// Shells told to have a wall that is off somewhere.
+    uneven: Vec<String>,
     wrong: Vec<String>,
     times: Vec<(f64, String)>,
 }
@@ -1066,6 +1070,9 @@ fn rounded(seed: u64, scale: f64) -> Found {
             Err(why) => f.refused.entry(why.to_string()).or_default().push(what),
             Ok(p) => {
                 f.done += 1;
+                if shell_is_uneven(&part, t, &open) {
+                    f.uneven.push(what.clone());
+                }
                 if p.faces
                     .iter()
                     .any(|x| matches!(x.surface, Surface::Mesh(_)))
@@ -1639,14 +1646,34 @@ fn shells_of_hard_solids_are_exact() {
 #[test]
 fn shells_of_rounded_solids_are_exact() {
     let seeds = [
-        2, 7, 9, 11, 22, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111, 112,
-        117, 118, 120, 125, 141, 149, 176, 227, 259, 270, 275, 300, 306, 320, 332, 355,
+        2, 7, 9, 11, 22, 30, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111,
+        112, 117, 118, 120, 125, 132, 141, 149, 176, 227, 259, 269, 270, 275, 300, 306, 320, 332,
+        355,
     ];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
         assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
         assert!(f.wrong.is_empty(), "{:?}", f.wrong);
         assert!(f.meshed.is_empty(), "left as triangles: {:?}", f.meshed);
+        assert!(f.uneven.is_empty(), "told to be off: {:?}", f.uneven);
+    }
+}
+
+/// Where no exact shell can be made the walls of the other one are measured: one that is off is
+/// told to be.
+#[test]
+fn a_shell_whose_wall_is_off_is_told() {
+    let found: Vec<Found> = [69, 185, 349]
+        .into_par_iter()
+        .map(|s| rounded(s, 1.0))
+        .collect();
+    for f in &found {
+        assert!(
+            f.wrong.len() <= f.uneven.len(),
+            "{:?} told {:?}",
+            f.wrong,
+            f.uneven
+        );
     }
 }
 

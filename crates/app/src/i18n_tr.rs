@@ -1258,6 +1258,10 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("Shell", "Kabuk"),
     ("Shell (open box)", "Kabuk (açık kutu)"),
     ("Shell applied", "Kabuk uygulandı"),
+    (
+        "Shell applied, but its wall is not even in every corner: measure it there",
+        "Kabuk uygulandı ama duvarı her köşede eşit kalınlıkta değil: köşeleri ölçün",
+    ),
     ("Shell dropped: the body changed meanwhile", "Kabuk bırakıldı: gövde bu arada değişti"),
     ("Shelling…", "Kabuk hesaplanıyor…"),
     ("Shell…", "Kabuk…"),

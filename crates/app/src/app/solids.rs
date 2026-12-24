@@ -655,7 +655,10 @@ impl NurbixApp {
         };
         let faces: Vec<usize> = open.iter().filter_map(|r| r.resolve(&part)).collect();
         match nurbix_brep::shell_body(&part, thickness, &faces) {
-            Ok(_) => self.commit_shell(id, thickness, open),
+            Ok(_) => {
+                let uneven = nurbix_brep::shell_is_uneven(&part, thickness, &faces);
+                self.commit_shell(id, thickness, open, uneven);
+            }
             Err(e) => self.status = tf!("Cannot shell this body: {}", e),
         }
     }
@@ -680,7 +683,7 @@ impl NurbixApp {
             move |_| {
                 // the result stays in the shell's memory: building the body takes it from there
                 nurbix_brep::shell_body(&part, thickness, &faces)
-                    .map(|_| ())
+                    .map(|_| nurbix_brep::shell_is_uneven(&part, thickness, &faces))
                     .map_err(|e| e.to_string())
             },
             || Err("the work stopped".into()),
@@ -717,19 +720,22 @@ impl NurbixApp {
             _ if self.work.cancelled(work::SHELL) => {
                 self.status = tf!("{}: cancelled", tr("Shelling"));
             }
-            Ok(()) if unchanged => self.commit_shell(job.id, job.thickness, job.open),
-            Ok(()) => self.status = tr("Shell dropped: the body changed meanwhile").into(),
+            Ok(uneven) if unchanged => {
+                self.commit_shell(job.id, job.thickness, job.open, uneven);
+            }
+            Ok(_) => self.status = tr("Shell dropped: the body changed meanwhile").into(),
             Err(e) => self.status = tf!("Cannot shell this body: {}", e),
         }
         ctx.request_repaint();
     }
 
-    /// Turn body `id` into its shell.
+    /// Turn body `id` into its shell (`uneven`: its walls are known not to be right everywhere).
     pub(super) fn commit_shell(
         &mut self,
         id: u64,
         thickness: f64,
         open: Vec<crate::model::PlaneRef>,
+        uneven: bool,
     ) {
         let Some(idx) = self.bodies.iter().position(|b| b.id == id) else {
             return;
@@ -748,7 +754,11 @@ impl NurbixApp {
         self.selected_face = None;
         self.push_undo(before);
         self.upload_pending = true;
-        self.status = tr("Shell applied").into();
+        self.status = match uneven {
+            true => tr("Shell applied, but its wall is not even in every corner: measure it there"),
+            false => tr("Shell applied"),
+        }
+        .into();
     }
 
     pub(super) fn pattern_dialog_ui(&mut self, ctx: &egui::Context) {

@@ -1881,10 +1881,18 @@ fn unfold_inner_edges(part: &mut Part, faces: &[usize], max_dev: f64) {
     }
 }
 
+/// A shell, and whether its walls were measured and found not to be right: rounded or too thick
+/// in some corner.
+#[derive(Clone)]
+struct Shelled {
+    part: Part,
+    uneven: bool,
+}
+
 /// Hollowed solids recently made, by a fingerprint of what they were made from: a model
 /// rebuilds its history whenever it is looked at again, and hollowing a large free-form solid
 /// takes a while.
-static RECENT: std::sync::Mutex<Vec<(u64, Part)>> = std::sync::Mutex::new(Vec::new());
+static RECENT: std::sync::Mutex<Vec<(u64, Shelled)>> = std::sync::Mutex::new(Vec::new());
 
 /// A hash of everything [`shell_body`] reads.
 fn fingerprint(part: &Part, thickness: f64, open: &[usize]) -> u64 {
@@ -1922,6 +1930,17 @@ fn fingerprint(part: &Part, thickness: f64, open: &[usize]) -> u64 {
 ///
 /// The last few results are kept: asking again for one of them returns it at once.
 pub fn shell_body(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, ShellError> {
+    shell_told(part, thickness, open).map(|s| s.part)
+}
+
+/// Whether the walls of what [`shell_body`] makes of the same were measured and found not to be
+/// as thick as asked for everywhere: in some corner the wall is off. Such a shell is closed, and
+/// no better one could be made. (At once right after [`shell_body`].)
+pub fn shell_is_uneven(part: &Part, thickness: f64, open: &[usize]) -> bool {
+    shell_told(part, thickness, open).is_ok_and(|s| s.uneven)
+}
+
+fn shell_told(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled, ShellError> {
     let key = fingerprint(part, thickness, open);
     let known = RECENT
         .lock()
@@ -1955,10 +1974,14 @@ pub(crate) fn is_sound(part: &Part) -> bool {
         })
 }
 
-fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, ShellError> {
+fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled, ShellError> {
+    let even = |part: Part| Shelled {
+        part,
+        uneven: false,
+    };
     match shell_convex(part, thickness, open) {
         Err(ShellError::NotConvexPlanar) => {}
-        other => return other,
+        other => return other.map(even),
     }
     let trace = std::env::var_os("NURBIX_SHELL_TRACE").is_some();
     let taken = |made: Result<Part, crate::round_shell::RoundShellError>, what: &str| {
@@ -1995,13 +2018,15 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
                 )
             });
     // (whichever way it is made it is checked from outside: a wrong one is not handed on)
-    let right = |p: &Part, what: &str| {
-        let wrong = told && crate::trim_shell::walls_right(part, thickness, open, p) == Some(false);
+    let within = |p: &Part, what: &str, slack: f64| {
+        use crate::trim_shell::walls_right;
+        let wrong = told && walls_right(part, thickness, open, p, slack) == Some(false);
         if wrong && trace {
             eprintln!("{what}: walls that are not right");
         }
         !wrong
     };
+    let right = |p: &Part, what: &str| within(p, what, 1e-3);
     // the wall's inner side trimmed out of the moved faces, and checked: right wherever it can
     // be made. What follows is for the rest
     let sharp = part.faces.iter().all(|f| {
@@ -2016,7 +2041,7 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
     if told {
         let made = crate::trim_shell::shell_trimmed(part, thickness, open);
         if let Some(p) = taken(made, "shell_trimmed").filter(|p| right(p, "shell_trimmed")) {
-            return Ok(p);
+            return Ok(even(p));
         }
     }
     let simple = analytic && part.faces.len() <= 40;
@@ -2051,15 +2076,18 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Part, S
     };
     let eroded = || {
         let made = crate::erode::shell_erode(part, thickness, open)?;
-        whole(made)
+        let part = whole(made)?;
+        // (what erosion makes is a little off everywhere: that is not worth a word)
+        let uneven = !within(&part, "shell_erode", 0.02);
+        Ok(Shelled { part, uneven })
     };
     if simple {
-        planar().or_else(|e| match exact() {
-            Some(p) => Ok(p),
+        planar().map(even).or_else(|e| match exact() {
+            Some(p) => Ok(even(p)),
             None => eroded().map_err(|_| e),
         })
     } else {
-        eroded().or_else(|e| planar().map_err(|_| e))
+        eroded().or_else(|e| planar().map(even).map_err(|_| e))
     }
 }
 

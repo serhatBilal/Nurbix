@@ -766,6 +766,18 @@ impl Session {
         let shell = |part: &Part| {
             nurbix_brep::shell_body(part, t.v, &open).map_err(|e| format!("shell failed: {e:?}"))
         };
+        // (a closed shell no better one could be made in place of, its walls measured)
+        let told = |made: Result<Value, String>, part: &Part| {
+            made.map(|mut said| {
+                let all = said["content"].as_array_mut();
+                if let Some(all) = all.filter(|_| nurbix_brep::shell_is_uneven(part, t.v, &open)) {
+                    let note =
+                        "the wall is not of that thickness in every corner: measure it there";
+                    all.push(json!({"type": "text", "text": note}));
+                }
+                said
+            })
+        };
         let i = self.index(&body)?;
         let base = self.under(i);
         let part = base.as_ref().and_then(|b| b.geom.part());
@@ -774,8 +786,9 @@ impl Session {
             let all = open.iter().map(|f| PlaneRef::of(p, *f));
             all.collect::<Option<Vec<PlaneRef>>>()
         });
-        let (Some(base), Some(flat)) = (base, flat) else {
-            return self.replace(&body, shell(&world)?);
+        let (Some(base), Some(flat), Some(part)) = (base, flat, part) else {
+            let made = shell(&world)?;
+            return told(self.replace(&body, made), &world);
         };
         let k = params::line_len(&base.geom) as u32;
         let field = params::round_places(&Geometry::Shell {
@@ -790,7 +803,7 @@ impl Session {
             open: flat,
         };
         let bound = vec![(vec![k], field, t.expr.clone())];
-        self.change(i, geom, bound)
+        told(self.change(i, geom, bound), &part)
     }
 
     pub(crate) fn hole(&mut self, args: &Value) -> Result<Value, String> {
