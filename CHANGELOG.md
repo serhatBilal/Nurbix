@@ -5,6 +5,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ## Unreleased
 
+### Added
+
+### Changed
+
+## 0.1.0-beta.6 (2026-12-24)
+
+A second release for the kernel, for solids that are rounded before they are hollowed. Rounds and
+chamfers are true cylinders, tori, planes and cones wherever they can be, and follow the rolling
+ball exactly where they cannot; shells take all of them along, exactly and mostly in a second or
+two; and a shell whose wall is off somewhere is never handed over without a word.
+
 ### Changed
 - Rounds and chamfers along a chain of lines and arcs are made of true cylinders and tori, planes
   and cones, wherever the chain ends: at a slanted or curved face, or where a face goes on round
@@ -40,8 +51,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   rounds; it was six), in a third of the time: a plate with nine pairs of holes that run into each
   other, all rounded, in nine seconds.
 - Two features whose walls just touch, the web between them exactly twice as thick as the wall,
-  no longer send a shell the slow way. In a survey of 720 solids with two rounded chains each,
-  693 are hollowed exactly; where the wall of one of the others is off, Nurbix says so.
+  no longer send a shell the slow way. In a survey of 720 solids with up to two chains
+  rounded, 693 are hollowed exactly; where the wall of one of the others is off, Nurbix says so.
 - Work on free-form surfaces takes less time: the nearest point of a surface is found without
   looking over all of it.
 - When no exact shell can be made and the wall of the one that is made is found to be off in some
