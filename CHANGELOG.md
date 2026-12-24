@@ -22,6 +22,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - What fills a corner of a shell out can end square where no face's own wall ends it: where a round
   begins behind a third wall, and beside an open floor that meets a rounded wall. These shells are
   exact now; they took the slow way, up to a quarter of a minute, and could be too thick there.
+- Where the sharp inner corners of a shell leave no single answer (several walls and rounds that
+  meet at a slant in one corner), its inner corners are rounded by the thickness of the wall
+  instead. Such shells are exact now; they took up to half a minute, were refused, or had a wall
+  that was off.
+- Work on free-form surfaces takes less time: the nearest point of a surface is found without
+  looking over all of it.
 - When no exact shell can be made and the wall of the one that is made is found to be off in some
   corner, Nurbix says so, in the window and over MCP.
 

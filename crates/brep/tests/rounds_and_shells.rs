@@ -1659,11 +1659,25 @@ fn shells_of_rounded_solids_are_exact() {
     }
 }
 
+/// Hollowed with rounded inner corners where sharp ones leave no single answer: pipes along the
+/// inner corners' edges that touch the walls, end in balls and run into each other.
+#[test]
+fn shells_with_rounded_inner_corners_are_exact() {
+    let seeds = [122, 156, 169, 185, 254, 258, 263, 276];
+    let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
+    for (f, seed) in found.iter().zip(seeds) {
+        assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
+        assert!(f.wrong.is_empty(), "{:?}", f.wrong);
+        assert!(f.meshed.is_empty(), "left as triangles: {:?}", f.meshed);
+        assert!(f.uneven.is_empty(), "told to be off: {:?}", f.uneven);
+    }
+}
+
 /// Where no exact shell can be made the walls of the other one are measured: one that is off is
 /// told to be.
 #[test]
 fn a_shell_whose_wall_is_off_is_told() {
-    let found: Vec<Found> = [69, 185, 349]
+    let found: Vec<Found> = [69, 134, 349]
         .into_par_iter()
         .map(|s| rounded(s, 1.0))
         .collect();

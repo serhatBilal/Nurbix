@@ -935,9 +935,14 @@ pub(crate) fn curve_through(
         }
     }
     .unwrap_or_else(|| Curve::Polyline(Arc::new(points.to_vec())));
-    // the stretch of the curve the points cover: its parameters rise along them
+    let range = covered(&curve, points, closed);
+    (curve, range)
+}
+
+/// The stretch of `curve` that points in order along it cover: its parameters rise along them.
+fn covered(curve: &Curve, points: &[Vec3], closed: bool) -> (f64, f64) {
     let (first, last) = (points[0], points[points.len() - 1]);
-    let range = match &curve {
+    match curve {
         Curve::Nurbs(c) => c.domain(),
         Curve::Polyline(p) => (0.0, (p.len() - 1) as f64),
         Curve::Line { .. } => (curve.inverse(first), curve.inverse(last)),
@@ -961,8 +966,7 @@ pub(crate) fn curve_through(
                 (t0, t0 + far)
             }
         }
-    };
-    (curve, range)
+    }
 }
 
 /// A way of fitting a curve through points.
@@ -1057,6 +1061,39 @@ pub fn intersect(a: Patch, b: Patch, tol: f64, grid: usize) -> Vec<SsiCurve> {
         .into_iter()
         .filter_map(|(hits, closed, singular)| tr.finish(&hits, closed, singular))
         .collect()
+}
+
+/// A traced meeting of two surfaces with no spline fitted to it.
+pub(crate) struct Trace {
+    pub points: Vec<Vec3>,
+    pub closed: bool,
+    /// The exact line, circle or ellipse it is, and the stretch of it the points cover.
+    pub exact: Option<(Curve, (f64, f64))>,
+}
+
+/// The meetings of the patches `a` and `b` as [`intersect`] finds them, as points only
+/// (fitting splines takes most of the time where a free-form surface is met).
+pub(crate) fn traces(a: Patch, b: Patch, tol: f64, grid: usize) -> Vec<Trace> {
+    let tr = tracer(a, b, tol);
+    let (chord, size) = (tr.chord, tr.size);
+    let trace = |(hits, closed, _): (Vec<Hit>, bool, bool)| {
+        let points: Vec<Vec3> = hits.iter().map(|h| h.p).collect();
+        let length: f64 = points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        if points.len() < 2 || length <= 4.0 * chord {
+            return None;
+        }
+        let (a, b) = (tr.a.surface, tr.b.surface);
+        let exact = conic(&points, a, b, chord.max(1e-9 * size)).map(|c| {
+            let range = covered(&c, &points, closed);
+            (c, range)
+        });
+        Some(Trace {
+            points,
+            closed,
+            exact,
+        })
+    };
+    tr.trace(grid).into_iter().filter_map(trace).collect()
 }
 
 /// The parameter range a face covers on its surface: the box of its outline laid out in

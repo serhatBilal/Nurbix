@@ -97,7 +97,77 @@ pub struct NurbsPatch {
     near: f64,
     /// The points of the coarse grid that seeds a global closest-point search, evaluated the
     /// first time one is needed (and shared with the clones: they are of the same surface).
-    grid: Arc<std::sync::OnceLock<Vec<Vec3>>>,
+    grid: Arc<std::sync::OnceLock<SeedGrid>>,
+}
+
+/// Points of a surface over a grid of its parameters, in tiles, so that the nearest are found
+/// without looking at each.
+struct SeedGrid {
+    points: Vec<Vec3>,
+    tiles: Vec<Tile>,
+}
+
+/// A few neighbouring points of a [`SeedGrid`]: a ball round them, and which they are.
+struct Tile {
+    middle: Vec3,
+    radius: f64,
+    points: Vec<u32>,
+}
+
+impl SeedGrid {
+    /// Of `rows` rows, one after the other.
+    fn new(points: Vec<Vec3>, rows: usize) -> Self {
+        const SIDE: usize = 8;
+        let across = points.len() / rows;
+        let mut tiles = Vec::new();
+        for i in (0..rows).step_by(SIDE) {
+            for j in (0..across).step_by(SIDE) {
+                let of_row = |r: usize| (j..(j + SIDE).min(across)).map(move |c| r * across + c);
+                let own: Vec<u32> = (i..(i + SIDE).min(rows))
+                    .flat_map(of_row)
+                    .map(|k| k as u32)
+                    .collect();
+                let sum = (own.iter()).fold(Vec3::ZERO, |s, k| s + points[*k as usize]);
+                let middle = sum * (1.0 / own.len() as f64);
+                let off = |k: &u32| (points[*k as usize] - middle).length();
+                let radius = own.iter().map(off).fold(0.0, f64::max);
+                tiles.push(Tile {
+                    middle,
+                    radius,
+                    points: own,
+                });
+            }
+        }
+        Self { points, tiles }
+    }
+
+    /// The four points nearest to `p`, nearest first (of two as near, the earlier one first):
+    /// how far, and which.
+    fn nearest(&self, p: Vec3) -> Vec<(f64, usize)> {
+        let mut found: Vec<(f64, usize)> = Vec::with_capacity(5);
+        let mut tiles: Vec<(f64, &Tile)> = (self.tiles.iter())
+            .map(|t| {
+                let d = (t.middle - p).length();
+                // (rounding must not hide one)
+                (d - t.radius - 1e-12 * (d + t.radius), t)
+            })
+            .collect();
+        tiles.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        for (least, t) in tiles {
+            if found.len() == 4 && least > found[3].0 {
+                break;
+            }
+            for &k in &t.points {
+                let new = ((self.points[k as usize] - p).length(), k as usize);
+                if found.len() < 4 || new < found[3] {
+                    let at = found.partition_point(|f| *f < new);
+                    found.insert(at, new);
+                    found.truncate(4);
+                }
+            }
+        }
+        found
+    }
 }
 
 // the grid is a cache, no part of the surface: it stays out (fingerprints of parts read this)
@@ -1147,29 +1217,22 @@ fn nurbs_surface_inverse_in(
         )
     };
     let grid = patch.grid.get_or_init(|| {
-        (0..=nu)
+        let points = (0..=nu)
             .flat_map(|i| (0..=nv).map(move |j| at(i, j)))
             .map(|(u, v)| s.point_at(u, v))
-            .collect()
+            .collect();
+        SeedGrid::new(points, nu + 1)
     });
     // the nearest seeds, nearest first
-    let mut seeds: Vec<(f64, (f64, f64))> = Vec::with_capacity(4);
-    let mut consider = |(u, v): (f64, f64), q: Vec3| {
-        let d = (q - p).length();
-        if seeds.len() < 4 || d < seeds[seeds.len() - 1].0 {
-            let at = seeds.partition_point(|s| s.0 <= d);
-            seeds.insert(at, (d, (u, v)));
-            seeds.truncate(4);
-        }
-    };
-    for i in 0..=nu {
-        for j in 0..=nv {
-            consider(at(i, j), grid[i * (nv + 1) + j]);
-        }
-    }
+    let mut seeds: Vec<(f64, (f64, f64))> = (grid.nearest(p).into_iter())
+        .map(|(d, k)| (d, at(k / (nv + 1), k % (nv + 1))))
+        .collect();
     if let Some((hu, hv)) = hint {
         let (u, v) = (hu.clamp(lo_u, hi_u), hv.clamp(lo_v, hi_v));
-        consider((u, v), s.point_at(u, v));
+        let d = (s.point_at(u, v) - p).length();
+        let at = seeds.partition_point(|s| s.0 <= d);
+        seeds.insert(at, (d, (u, v)));
+        seeds.truncate(4);
     }
     let Some(&(d0, start)) = seeds.first() else {
         return newton((u0, v0));
@@ -1521,6 +1584,39 @@ impl<'a> Projector<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tiles only save time: the nearest seeds are the ones a look at every point finds,
+    /// in the same order, also where several are as near (a closed surface's seam).
+    #[test]
+    fn seeds_by_tiles_are_the_nearest() {
+        let (rows, across) = (41, 25);
+        let points: Vec<Vec3> = (0..rows)
+            .flat_map(|i| (0..across).map(move |j| (i as f64, j as f64)))
+            .map(|(i, j)| {
+                let (u, v) = (i / 40.0 * TAU, j / 24.0 * TAU);
+                let r = 5.0 + 2.0 * v.cos();
+                Vec3::new(r * u.cos(), r * u.sin(), 2.0 * v.sin())
+            })
+            .map(|p| Vec3::new((p.x * 1e6).round() / 1e6, (p.y * 1e6).round() / 1e6, p.z))
+            .collect();
+        let grid = SeedGrid::new(points.clone(), rows);
+        assert_eq!(
+            grid.tiles.iter().map(|t| t.points.len()).sum::<usize>(),
+            points.len()
+        );
+        for k in 0..2000 {
+            let f = |a: f64| (k as f64 * a).fract() * 2.0 - 1.0;
+            let p = match k % 3 {
+                0 => points[k % points.len()],
+                _ => Vec3::new(9.0 * f(0.618), 9.0 * f(0.414), 4.0 * f(0.732)),
+            };
+            let mut all: Vec<(f64, usize)> = (points.iter().enumerate())
+                .map(|(i, q)| ((*q - p).length(), i))
+                .collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            assert_eq!(grid.nearest(p), all[..4], "nearest to {p:?}");
+        }
+    }
 
     fn frame() -> Frame {
         Frame::new(
