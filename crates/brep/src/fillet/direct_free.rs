@@ -193,6 +193,9 @@ fn ball(
     Some((c, [q1, q2], convex))
 }
 
+/// The least angle at an edge that a chamfer is still told the side of.
+pub(super) const FLAT: f64 = 1e-3;
+
 /// A chamfer's section at the point `e` of the edge (tangent `t`): the points of the two faces
 /// `w` away from it square to the edge, and a point on the solid's side of the line between
 /// them on a convex edge (on the side away from the edge on a concave one), as the ball's
@@ -211,7 +214,7 @@ pub(super) fn bevel(
     let along = |f: bool| if f { t } else { t * -1.0 };
     let convex = n1.cross(n2).dot(along(fw[0])) > 0.0;
     let into = [unit(n1.cross(along(fw[0]))), unit(n2.cross(along(fw[1])))];
-    if into[0].cross(into[1]).length() < 0.02 {
+    if into[0].cross(into[1]).length() < FLAT {
         return None;
     }
     let mut q = [Vec3::ZERO; 2];
@@ -229,7 +232,7 @@ pub(super) fn bevel(
             }
         }
         let (p, _) = foot(part, faces[k], x, &mut hints[k]);
-        if !settled || (p - x).length() > 1e-6 * w || (x - e).dot(into[k]) <= 0.0 {
+        if !settled || (p - x).length() > 1e-6 * w.max(1.0) || (x - e).dot(into[k]) <= 0.0 {
             return None;
         }
         q[k] = x;
@@ -238,7 +241,7 @@ pub(super) fn bevel(
 }
 
 /// The arc of the ball about `c` from `a` to `b` (the short way), a rational quadratic.
-fn arc(c: Vec3, a: Vec3, b: Vec3) -> Option<NurbsCurve> {
+pub(super) fn arc(c: Vec3, a: Vec3, b: Vec3) -> Option<NurbsCurve> {
     let (da, db) = (a - c, b - c);
     let r = 0.5 * (da.length() + db.length());
     let cos = (unit(da).dot(unit(db))).clamp(-1.0, 1.0);

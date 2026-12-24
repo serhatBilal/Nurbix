@@ -17,6 +17,7 @@ mod direct_free;
 mod free;
 mod plain;
 mod rim_arc;
+mod strip;
 
 pub use chain::{fillet_chain, fillet_chain_edges, fillet_ref_chain, tangent_chain};
 
@@ -350,6 +351,60 @@ fn dense_points(e: &Edge, defl: f64, step: f64) -> Vec<(Vec3, bool)> {
     out
 }
 
+/// The border of the faces `side` across from the circle `rim` about `cf`, where all of it lies
+/// on the circle at the radius and height `at`: a full ring, as those faces walk it.
+fn far_border(
+    part: &Part,
+    side: &[usize],
+    rim: &[Arc<Edge>],
+    cf: &Frame,
+    at: (f64, f64),
+    tol: f64,
+) -> Option<Vec<crate::topo::CoEdge>> {
+    let mut ring: Vec<crate::topo::CoEdge> = Vec::new();
+    for ce in (side.iter())
+        .flat_map(|&f| &part.faces[f].loops)
+        .flat_map(|l| &l.coedges)
+    {
+        if rim.iter().any(|r| Arc::ptr_eq(r, &ce.edge)) {
+            continue;
+        }
+        // (a seam between them, or of one with itself)
+        if faces_of(part, &ce.edge).iter().all(|u| side.contains(&u.0)) {
+            continue;
+        }
+        let Curve::Circle { frame, radius } = &ce.edge.curve else {
+            return None;
+        };
+        let off = frame.o - cf.o - cf.z * at.1;
+        if off.length() > tol || (radius - at.0).abs() > tol || frame.z.cross(cf.z).length() > 1e-9
+        {
+            return None;
+        }
+        ring.push(ce.clone());
+    }
+    // (in their order round the circle)
+    let edges: Vec<Arc<Edge>> = ring.iter().map(|c| c.edge.clone()).collect();
+    if edges.is_empty()
+        || rim_edges(part, &edges[0], &|e| {
+            edges.iter().any(|r| Arc::ptr_eq(r, e))
+        })?
+        .len()
+            != edges.len()
+    {
+        return None;
+    }
+    let mut chain = chain_ring(&edges)?;
+    let first = ring.iter().find(|c| Arc::ptr_eq(&c.edge, &chain[0].edge))?;
+    if first.forward != chain[0].forward {
+        chain.reverse();
+        for c in &mut chain {
+            c.forward = !c.forward;
+        }
+    }
+    Some(chain)
+}
+
 /// Round (or chamfer) a rim that goes all the way round, exactly, by editing the faces along it.
 fn direct_circular_fillet(
     part: &Part,
@@ -421,9 +476,14 @@ fn direct_circular_fillet(
         let z = d.dot(axis);
         [(d - axis * z).length() - radius, z]
     };
+    // a side as deep as the round is wide goes altogether: the round runs on to its far border
+    let far = [(r1, z1), (r2, z2)];
+    let far: [Option<Vec<CoEdge>>; 2] =
+        [0, 1].map(|k| far_border(part, &groups[k], &rim, cf, far[k], tol_s));
     for (k, fi) in groups
         .iter()
         .enumerate()
+        .filter(|(k, _)| far[*k].is_none())
         .flat_map(|(k, g)| g.iter().map(move |fi| (k, fi)))
     {
         let foot = if k == 0 { p1 } else { p2 };
@@ -505,6 +565,7 @@ fn direct_circular_fillet(
     for (k, fi) in groups
         .iter()
         .enumerate()
+        .filter(|(k, _)| far[*k].is_none())
         .flat_map(|(k, g)| g.iter().map(move |fi| (k, fi)))
     {
         let (r, z) = sides[k];
@@ -544,6 +605,12 @@ fn direct_circular_fillet(
         }
     }
     let ring = |k: usize| -> Option<Loop> {
+        if let Some(coedges) = &far[k] {
+            // (in the place of the side that goes)
+            return Some(Loop {
+                coedges: coedges.clone(),
+            });
+        }
         let arcs: Vec<Arc<Edge>> = rim
             .iter()
             .filter_map(|e| new_arcs[k].get(&Arc::as_ptr(e)).cloned())
@@ -580,11 +647,17 @@ fn direct_circular_fillet(
         loops: vec![ring(0)?, ring(1)?],
     };
     let mut out_faces: Vec<Face> = Vec::with_capacity(part.faces.len() + 1);
+    let mut face_colors: Vec<Option<[f32; 3]>> = Vec::with_capacity(part.face_colors.len() + 1);
     for (fi, f) in part.faces.iter().enumerate() {
         let Some(k) = groups.iter().position(|g| g.contains(&fi)) else {
             out_faces.push(f.clone());
+            face_colors.extend(part.face_colors.get(fi));
             continue;
         };
+        if far[k].is_some() {
+            continue;
+        }
+        face_colors.extend(part.face_colors.get(fi));
         out_faces.push(Face {
             surface: f.surface.clone(),
             same_sense: f.same_sense,
@@ -613,7 +686,6 @@ fn direct_circular_fillet(
         });
     }
     out_faces.push(rim_face);
-    let mut face_colors = part.face_colors.clone();
     if !face_colors.is_empty() {
         face_colors.push(None);
     }
@@ -2830,6 +2902,60 @@ mod chained {
             .iter()
             .position(|e| f(e.start) && f(e.end))
             .expect("edge")
+    }
+
+    #[test]
+    fn a_round_as_large_as_a_step_takes_its_whole_wall() {
+        // a boss 3 high and a hole 3 deep, rounded 3 (and chamfered as wide) at their feet and
+        // rims: the wall goes, and the round runs into the edge beyond it
+        let block = box_part(40.0, 40.0, 10.0);
+        let rod = |z: f64| {
+            let world = Frame::world();
+            let o = Vec3::new(20.0, 20.0, z);
+            cylinder_part_in(Frame::new(o, world.z, world.x), 8.0, 3.0)
+        };
+        let boss = boolean(&block, &rod(10.0), BoolOp::Union).unwrap();
+        let hole = boolean(&block, &rod(7.0), BoolOp::Subtract).unwrap();
+        let volume = |p: &Part| {
+            let (mut m, rep) = tessellate_part(p, &super::tests::fine(p));
+            assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+            let v = m.signed_volume();
+            m.weld(1e-6);
+            assert!(m.is_watertight());
+            v
+        };
+        let r = 3.0;
+        for (part, z, sign, out) in [
+            (&boss, 10.0, 1.0, 1.0),
+            (&boss, 13.0, -1.0, -1.0),
+            (&hole, 7.0, 1.0, -1.0),
+            (&hole, 10.0, -1.0, 1.0),
+        ] {
+            let at = |p: Vec3| {
+                let d = (p.x - 20.0).hypot(p.y - 20.0);
+                (p.z - z).abs() < 1e-9 && (d - 8.0).abs() < 1e-6
+            };
+            let edge = edge_where(part, at);
+            for chamfer in [false, true] {
+                let done = fillet_edge(part, edge, r, chamfer).unwrap();
+                assert_eq!(done.faces.len(), part.faces.len(), "z {z}");
+                let known =
+                    |e: &Arc<Edge>| matches!(e.curve, Curve::Line { .. } | Curve::Circle { .. });
+                assert!(done.edges().iter().all(known));
+                let (area, middle) = if chamfer {
+                    (0.5 * r * r, r / 3.0)
+                } else {
+                    let share = (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+                    ((1.0 - PI / 4.0) * r * r, share * r)
+                };
+                let want = sign * 2.0 * PI * (8.0 + out * middle) * area;
+                let got = volume(&done) - volume(part);
+                assert!(
+                    (got - want).abs() < 2e-2 * want.abs(),
+                    "z {z}: {got} vs {want}"
+                );
+            }
+        }
     }
 
     #[test]

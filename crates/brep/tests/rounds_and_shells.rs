@@ -6,12 +6,14 @@
 //!
 //! `NURBIX_STRESS=rounds:0..300` surveys a range of solids and prints what is wrong and what was
 //! refused (each one with `NURBIX_STRESS_ALL`); `rerounds:` the same once an edge is rounded,
-//! with whole chains; `shells:` and `rounded:` shells, the latter of solids with a rounded edge.
+//! with whole chains; `shells:`, `rounded:` and `chained:` shells, the last two of solids with
+//! rounded edges, `chained:` along whole chains.
 //! `shells:5,72` takes these two, `shells:0..300:25.4` solids so many times as large.
 
 use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
 use nurbix_brep::{
-    boolean, fillet_edge, mass_props, shell_body, shell_is_uneven, Edge, Face, Part, Surface, Xform,
+    boolean, fillet_chain, fillet_edge, mass_props, shell_body, shell_is_uneven, Edge, Face, Part,
+    Surface, Xform,
 };
 use nurbix_mesh::csg::BoolOp;
 use nurbix_mesh::tree::Tree;
@@ -790,6 +792,8 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
         })
         .map(|(l, v)| (v, tapers(l, v)))
         .collect();
+    let steps = links.iter().flat_map(|l| l.line.windows(2));
+    let whole: f64 = steps.map(|w| (w[1] - w[0]).length()).sum();
     let mut r = Rng(seed ^ 0xbe7e1);
     let mut any = || (r.next() >> 11) as f64 / (1u64 << 53) as f64;
     let mut out = Vec::new();
@@ -803,10 +807,14 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
                 continue;
             }
             let (was, is) = (old.inside(p), new.inside(p));
-            let known: Vec<(f64, bool)> = links.iter().filter_map(|l| depth(l, p)).collect();
-            if known.len() < links.len() {
+            // (in the sections of the edges near it)
+            let away: Vec<f64> = links.iter().map(|l| foot(l, p).0).collect();
+            let near: Vec<usize> = (0..links.len()).filter(|&i| away[i] < 4.0 * size).collect();
+            let known: Option<Vec<(f64, bool)>> =
+                near.iter().map(|&i| depth(&links[i], p)).collect();
+            let Some(known) = known else {
                 continue;
-            }
+            };
             if was != is {
                 if !known
                     .iter()
@@ -818,11 +826,17 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
                 continue;
             }
             // (at the chain's ends the chamfer may taper off, or stop at a slanted face)
-            let near = links.iter().map(|l| foot(l, p)).enumerate();
-            let (at, (_, _, e, _)) = near.min_by(|a, b| a.1 .0.total_cmp(&b.1 .0)).unwrap();
-            let (d, cut) = known[at];
-            let clear = (open.iter())
-                .all(|(v, tapers)| (e - *v).length() > if *tapers { 8.0 } else { 2.0 } * size);
+            let nearest = (0..near.len()).min_by(|a, b| away[near[*a]].total_cmp(&away[near[*b]]));
+            let Some(i) = nearest else {
+                continue;
+            };
+            let (at, (d, cut)) = (near[i], known[i]);
+            let e = foot(&links[at], p).2;
+            let ends = |tapers: bool| match tapers {
+                true => (8.0 * size).max(0.06 * whole),
+                false => 2.0 * size,
+            };
+            let clear = (open.iter()).all(|(v, tapers)| (e - *v).length() > ends(*tapers));
             // (between the two faces, not in a wall across a narrow gap)
             let between = links[at].faces.iter().all(|(f, _)| {
                 let (u, v) = f.surface.inverse(p, None);
@@ -875,7 +889,7 @@ fn tries(seed: u64, scale: f64, part: &Part, name: &str, chain: bool) -> Found {
             }
             let t = Instant::now();
             let made = match chain {
-                true => nurbix_brep::fillet_chain(part, e, size, chamfer),
+                true => fillet_chain(part, e, size, chamfer),
                 false => fillet_edge(part, e, size, chamfer),
             };
             f.times.push((t.elapsed().as_secs_f64(), what.clone()));
@@ -1030,6 +1044,16 @@ fn shells(seed: u64, scale: f64) -> Found {
 /// Shells of the solid once two of its edges are rounded, closed and with an open face: closed
 /// solids with walls of about the right volume.
 fn rounded(seed: u64, scale: f64) -> Found {
+    shells_once_rounded(seed, scale, false)
+}
+
+/// The same with each edge rounded together with those that run on smoothly from it, as the
+/// program does.
+fn chained(seed: u64, scale: f64) -> Found {
+    shells_once_rounded(seed, scale, true)
+}
+
+fn shells_once_rounded(seed: u64, scale: f64, chains: bool) -> Found {
     let mut f = Found::default();
     let Some((mut part, mut name)) = solid(seed, scale) else {
         return f;
@@ -1047,7 +1071,12 @@ fn rounded(seed: u64, scale: f64) -> Found {
             p.faces.iter().filter(ring).count()
         };
         // (one round edge at least, if any will do)
-        if let Ok(p) = fillet_edge(&part, e, size, false) {
+        let made = if chains {
+            fillet_chain(&part, e, size, false)
+        } else {
+            fillet_edge(&part, e, size, false)
+        };
+        if let Ok(p) = made {
             if measure(&p).is_ok() && (left == 1 || torus(&p) > torus(&part)) {
                 name += &format!(", round {size} of edge {e}");
                 (part, left) = (p, left - 1);
@@ -1118,6 +1147,7 @@ fn survey() {
     let check: Check = match p[0] {
         "shells" => shells,
         "rounded" => rounded,
+        "chained" => chained,
         "rerounds" => rerounds,
         _ => rounds,
     };
@@ -1647,10 +1677,26 @@ fn shells_of_hard_solids_are_exact() {
 fn shells_of_rounded_solids_are_exact() {
     let seeds = [
         2, 7, 9, 11, 22, 30, 37, 45, 48, 50, 61, 68, 76, 81, 85, 90, 93, 101, 107, 109, 110, 111,
-        112, 117, 118, 120, 125, 132, 141, 149, 176, 227, 259, 269, 270, 275, 300, 306, 320, 332,
-        355,
+        112, 117, 118, 120, 125, 132, 141, 149, 176, 227, 259, 269, 270, 275, 300, 306, 318, 320,
+        332, 355,
     ];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
+    for (f, seed) in found.iter().zip(seeds) {
+        assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
+        assert!(f.wrong.is_empty(), "{:?}", f.wrong);
+        assert!(f.meshed.is_empty(), "left as triangles: {:?}", f.meshed);
+        assert!(f.uneven.is_empty(), "told to be off: {:?}", f.uneven);
+    }
+}
+
+/// The same with whole chains rounded: two holes or dimples that run into each other with their
+/// ridge and their rims rounded, so that many faces go on smoothly in each other at one corner
+/// (120, 234), a boss with a round rim on a higher one's side (221), a round as large as the wall
+/// beside a cone (12).
+#[test]
+fn shells_of_solids_with_rounded_chains_are_exact() {
+    let seeds = [12, 120, 221, 234];
+    let found: Vec<Found> = seeds.into_par_iter().map(|s| chained(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
         assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
         assert!(f.wrong.is_empty(), "{:?}", f.wrong);
@@ -1854,6 +1900,8 @@ fn a_rim_is_rounded_by_as_much_as_its_corners() {
         }
         p
     };
+    let alone = rayon::ThreadPoolBuilder::new().num_threads(2);
+    let alone = alone.build().unwrap();
     let block = box_part(40.0, 30.0, 20.0);
     let plate =
         box_part(60.0, 50.0, 25.0).transformed(&Xform::translation(Vec3::new(-10.0, -10.0, -10.0)));
@@ -1897,15 +1945,16 @@ fn a_rim_is_rounded_by_as_much_as_its_corners() {
                     _ => false,
                 };
                 assert_eq!(out.faces.iter().filter(tips).count(), few, "{what}");
-                let clock = Instant::now();
-                let more = nurbix_brep::fillet_chain(&body, e, 1.2 * r, chamfer);
+                // (on threads of its own: among the other tests' it would wait for their work)
+                let (more, took) = alone.install(|| {
+                    let clock = Instant::now();
+                    let more = nurbix_brep::fillet_chain(&body, e, 1.2 * r, chamfer);
+                    (more, clock.elapsed().as_secs_f64())
+                });
                 assert!(more.is_err(), "{what}: more goes too?");
                 // (a build without optimisation on a busy machine takes some ten times as long)
                 let limit = if cfg!(debug_assertions) { 30.0 } else { 2.0 };
-                assert!(
-                    clock.elapsed().as_secs_f64() < limit,
-                    "{what}: slow to refuse"
-                );
+                assert!(took < limit, "{what}: slow to refuse");
             }
         }
     }

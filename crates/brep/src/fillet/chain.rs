@@ -1322,29 +1322,41 @@ pub fn fillet_chain(
     chamfer: bool,
 ) -> Result<Part, FilletError> {
     let started = std::time::Instant::now();
-    match fillet_chain_at(part, edge, size, chamfer) {
-        Err(e) => {
-            // a chamfer that cannot be as wide up to an end where one of the faces runs into a
-            // cusp, or the edge on between other faces, tapers off there
-            if chamfer && size > 0.0 && size.is_finite() {
-                let circled = crate::circles::exact_circles(part);
-                let part = circled.as_ref().unwrap_or(part);
-                let chain = tangent_chain(part, edge);
-                if let Some(out) = rolled(part, &chain, size, Across::ChamferTapering) {
-                    super::made_by("a chain's strips, tapering off");
-                    return Ok(out);
-                }
-            }
-            let known = matches!(e, FilletError::BadSize);
-            let smaller = !known
-                && [0.5, 0.2].iter().any(|k| {
-                    started.elapsed().as_secs_f64() < 2.0
-                        && fillet_chain_at(part, edge, size * k, chamfer).is_ok()
-                });
-            Err(if smaller { FilletError::BadSize } else { e })
+    fillet_chain_or_taper(part, edge, size, chamfer).map_err(|e| {
+        let known = matches!(e, FilletError::BadSize);
+        let smaller = !known
+            && [0.5, 0.2].iter().any(|k| {
+                started.elapsed().as_secs_f64() < 2.0
+                    && fillet_chain_or_taper(part, edge, size * k, chamfer).is_ok()
+            });
+        if smaller {
+            FilletError::BadSize
+        } else {
+            e
         }
-        done => done,
-    }
+    })
+}
+
+/// [`fillet_chain_at`]; a chamfer that cannot be as wide up to an end where one of the faces
+/// runs into a cusp, or the edge on between other faces, tapers off there.
+fn fillet_chain_or_taper(
+    part: &Part,
+    edge: usize,
+    size: f64,
+    chamfer: bool,
+) -> Result<Part, FilletError> {
+    fillet_chain_at(part, edge, size, chamfer).or_else(|e| {
+        if chamfer && size > 0.0 && size.is_finite() {
+            let circled = crate::circles::exact_circles(part);
+            let part = circled.as_ref().unwrap_or(part);
+            let chain = tangent_chain(part, edge);
+            if let Some(out) = rolled(part, &chain, size, Across::ChamferTapering) {
+                super::made_by("a chain's strips, tapering off");
+                return Ok(out);
+            }
+        }
+        Err(e)
+    })
 }
 
 /// [`fillet_chain`] at this size alone.
@@ -1617,6 +1629,11 @@ mod tests {
         assert_eq!(count(p, |s| matches!(s, Surface::Nurbs(_))), 0);
     }
 
+    fn only_curves(p: &Part) {
+        let chords = |e: &Arc<Edge>| matches!(e.curve, Curve::Polyline(_));
+        assert_eq!(p.edges().iter().filter(|e| chords(e)).count(), 0);
+    }
+
     /// Between the points a border is made of, too.
     fn borders_lie_on_their_faces(p: &Part) {
         for f in &p.faces {
@@ -1821,7 +1838,40 @@ mod tests {
                 "keyway (key {key}, run out {run_out}): {links} strips, volume {added:+.2}, largest kink {kink:.4}°"
             );
             assert!(kink < 1.0, "kink of {kink:.3}° along the fillet");
+            // (between a point and the next, too: no chords)
+            only_curves(&out);
+            borders_lie_on_their_faces(&out);
         }
+    }
+
+    #[test]
+    fn strips_that_meet_at_a_seam_have_the_ball_there_exactly() {
+        // two dimples that run into each other, the edge between them rounded: the rim of both
+        // runs over that round. Its strips between the top and the dimples are tori, the one
+        // along the round a spline through the ball's true arcs
+        let ball = |x: f64, r: f64| {
+            let at = Vec3::new(x, 20.0, 20.0);
+            crate::primitives::sphere_part(r).transformed(&Xform::translation(at))
+        };
+        let mut part = box_part(44.0, 40.0, 20.0);
+        for b in [ball(18.0, 8.0), ball(28.0, 6.0)] {
+            part = crate::boolean(&part, &b, nurbix_mesh::csg::BoolOp::Subtract).unwrap();
+        }
+        // (the edge the point lies on)
+        let at = |p: &Part, q: Vec3| {
+            let near = |e: &Arc<Edge>| (e.curve.point(e.curve.inverse(q)) - q).length() < 1e-6;
+            p.edges().iter().position(near).expect("edge")
+        };
+        let down = Vec3::new(24.4, 20.0, 20.0 - 4.8);
+        let part = crate::fillet_edge(&part, at(&part, down), 1.0, false).unwrap();
+        let rim = at(&part, Vec3::new(10.0, 20.0, 20.0));
+        assert_eq!(tangent_chain(&part, rim).len(), 4);
+        let (out, change) = rounded(&part, rim, 0.5, false);
+        assert!(change < 0.0);
+        only_curves(&out);
+        borders_lie_on_their_faces(&out);
+        let tori = |p: &Part| count(p, |s| matches!(s, Surface::Torus { .. }));
+        assert_eq!(tori(&out), tori(&part) + 2);
     }
 
     fn turn() -> Xform {

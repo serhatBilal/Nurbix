@@ -208,7 +208,7 @@ struct Sheet {
     faces: Vec<usize>,
     /// The parameters it is taken on over.
     range: [f64; 4],
-    /// With rounded corners, the box the cavity's faces on it lie in.
+    /// The box the cavity's faces on it lie in, where it is known.
     about: Option<Bound>,
 }
 
@@ -286,6 +286,8 @@ struct Seam {
     dist: Offsetable,
     points: Vec<Vec3>,
     closed: bool,
+    /// Whether it is a circle, or an arc of one.
+    round: bool,
     /// With rounded corners, what lies `t` behind it: the edges, or a corner.
     about: Vec<About>,
 }
@@ -618,22 +620,28 @@ fn fence(edge: &Edge, n: Vec3, size: f64, far: f64) -> Option<Surface> {
         }
         // (the border with a strip)
         Curve::Nurbs(c) if (edge.end - edge.start).length() > 1e-6 * size => {
-            let points = along_free(edge, c, far);
+            let points = along_free(edge, c, [far; 2]);
             square_to(&points, |_| n, far)
         }
         _ => None,
     }
 }
 
-/// 129 points along an edge on the curve `c`, and up to `past` on past its ends as far as the
-/// curve goes.
-fn along_free(edge: &Edge, c: &nurbix_nurbs::NurbsCurve, past: f64) -> Vec<Vec3> {
+/// 129 points along an edge on the curve `c`, and up to `past` on past its start and its end as
+/// far as the curve goes.
+fn along_free(edge: &Edge, c: &nurbix_nurbs::NurbsCurve, past: [f64; 2]) -> Vec<Vec3> {
     let (lo, hi) = c.domain();
     let (ta, tb) = edge.range();
-    let way = edge.polyline(1e-3 * past);
+    let way = (0..=64).map(|k| edge.curve.point(ta + (tb - ta) * k as f64 / 64.0));
+    let way: Vec<Vec3> = way.collect();
     let way: f64 = way.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-    let more = past * (tb - ta).abs() / way.max(1e-300);
-    let (lo, hi) = (lo.max(ta.min(tb) - more), hi.min(ta.max(tb) + more));
+    let more = past.map(|p| p * (tb - ta).abs() / way.max(1e-300));
+    let (below, above) = if ta <= tb {
+        (more[0], more[1])
+    } else {
+        (more[1], more[0])
+    };
+    let (lo, hi) = (lo.max(ta.min(tb) - below), hi.min(ta.max(tb) + above));
     (0..=128)
         .map(|k| c.point_at(lo + (hi - lo) * k as f64 / 128.0))
         .collect()
@@ -649,16 +657,29 @@ fn square_to(points: &[Vec3], n: impl Fn(usize) -> Vec3, far: f64) -> Option<Sur
 
 impl Seam {
     /// The seam of the sheets `on` below the edge between their faces, one of them `own`: `t`
-    /// down from it, a line taken on by `past` at both ends, a circle whole.
-    fn new(on: [usize; 2], edge: &Edge, own: &Offsetable, t: f64, past: f64) -> Option<Seam> {
+    /// down from it, taken on by `past` at both ends, but not at one that is `last` (the edge's
+    /// start, its end); a circle whole, but where both are.
+    fn new(
+        on: [usize; 2],
+        edge: &Edge,
+        own: &Offsetable,
+        t: f64,
+        past: f64,
+        last: [bool; 2],
+    ) -> Option<Seam> {
         let down = |p: Vec3| p - own.eval(p).1 * t;
+        let more = last.map(|l| if l { 0.0 } else { past });
         let (square, points, closed) = match &edge.curve {
             Curve::Line { .. } => {
                 let (a, b) = (down(edge.start), down(edge.end));
                 let along = unit(b - a);
                 let n = own.eval(edge.start).1;
                 let square = Surface::Plane(Frame::new(a, along.cross(n), along));
-                (square, line(a - along * past, b + along * past), false)
+                (
+                    square,
+                    line(a - along * more[0], b + along * more[1]),
+                    false,
+                )
             }
             Curve::Circle { frame, .. } => {
                 let z = unit(frame.z);
@@ -674,15 +695,25 @@ impl Seam {
                     true => Surface::Cylinder { frame, radius },
                     false => Surface::Plane(frame),
                 };
-                let round = Curve::Circle { frame, radius };
-                let at = |k: usize| round.point(TAU * (k % 128) as f64 / 128.0);
-                (square, (0..=128).map(at).collect(), true)
+                if last == [true; 2] {
+                    let (ta, tb) = edge.range();
+                    let at = |k: usize| edge.curve.point(ta + (tb - ta) * k as f64 / 128.0);
+                    (square, (0..=128).map(|k| down(at(k))).collect(), false)
+                } else {
+                    let round = Curve::Circle { frame, radius };
+                    let at = |k: usize| round.point(TAU * (k % 128) as f64 / 128.0);
+                    (square, (0..=128).map(at).collect(), true)
+                }
             }
             Curve::Nurbs(c) if (edge.end - edge.start).length() > 1e-6 * t => {
                 // the border of a strip, as far as its curve goes past the edge's ends
-                let above = along_free(edge, c, past);
+                let above = along_free(edge, c, [past; 2]);
                 let points: Vec<Vec3> = above.iter().map(|p| down(*p)).collect();
                 let square = square_to(&points, |k| own.eval(above[k]).1, 3.0 * t)?;
+                let points = match last {
+                    [false, false] => points,
+                    _ => (along_free(edge, c, more).into_iter()).map(down).collect(),
+                };
                 (square, points, false)
             }
             _ => return None,
@@ -698,6 +729,7 @@ impl Seam {
             square,
             points,
             closed,
+            round: matches!(edge.curve, Curve::Circle { .. }),
             about: Vec::new(),
         })
     }
@@ -849,6 +881,33 @@ fn line(a: Vec3, b: Vec3) -> Vec<Vec3> {
     (0..=128)
         .map(|k| a + (b - a) * (k as f64 / 128.0))
         .collect()
+}
+
+/// Adds a seam, or takes it in where one of the same two sheets lies on the same surface: lines
+/// become one, and arcs of a circle that is there whole go.
+fn add_seam(seams: &mut Vec<Seam>, mut seam: Seam, size: f64) {
+    let [i, j] = seam.on;
+    let same = |s: &Seam| {
+        (s.on == seam.on || s.on == [j, i]) && same_surface(&s.square, &seam.square, size)
+    };
+    let mut there: Vec<usize> = (0..seams.len()).filter(|k| same(&seams[*k])).collect();
+    let straight = matches!(seam.square, Surface::Plane(_)) && !seam.round;
+    if !seam.closed && !straight && there.iter().all(|k| !seams[*k].closed) {
+        // (arcs beside each other)
+        there.clear();
+    }
+    let Some(first) = there.first().copied() else {
+        seams.push(seam);
+        return;
+    };
+    for k in there.into_iter().skip(1).rev() {
+        let other = seams.remove(k);
+        seam.take(other);
+    }
+    if seam.closed && !seams[first].closed {
+        std::mem::swap(&mut seams[first], &mut seam);
+    }
+    seams[first].take(seam);
 }
 
 impl<'a> Trim<'a> {
@@ -1185,11 +1244,50 @@ impl<'a> Trim<'a> {
                             square,
                             points: line(v - far, v + far),
                             closed: false,
+                            round: false,
                             about: Vec::new(),
                         });
                     }
                 }
             }
+        }
+        // (a corner where all faces go on smoothly in one another lies right below itself, and
+        // the seams end there, below an open face's outline too: past it they would run on
+        // beside sheets they touch in a point)
+        let ended = |v: Vec3| {
+            let at = corners.iter().find(|c| (c.0 - v).length() < 1e-7 * size);
+            at.is_some_and(|(v, faces)| {
+                let n = own[faces[0]].dist.eval(*v).1;
+                let on = |f: &usize| {
+                    let o = &own[*f];
+                    !o.gone && (o.dist.eval(*v).1 - n).length() < 1e-4
+                };
+                faces.len() > 2 && faces.iter().all(on)
+            })
+        };
+        // (what is left of a face that goes on smoothly in others all round, up to such corners,
+        // lies right below it)
+        let whole = |f: &usize| {
+            let o = &own[*f];
+            let joined = |b: &Border| {
+                let ends = [b.edge.start, b.edge.end];
+                let closed = (ends[0] - ends[1]).length() < 1e-7 * size;
+                b.bend == Bend::Smooth
+                    && !own[b.across].gone
+                    && (closed || ends.map(ended) == [true; 2])
+            };
+            !o.open && !o.gone && !o.borders.is_empty() && o.borders.iter().all(joined)
+        };
+        for s in &mut sheets {
+            if s.open || s.faces.is_empty() || !s.faces.iter().all(whole) {
+                continue;
+            }
+            let mut below = Vec::new();
+            for k in (0..tags.len()).filter(|k| s.faces.contains(&(tags[*k] as usize))) {
+                let dist = &own[tags[k] as usize].dist;
+                below.extend(mesh.triangle_vertices(k).map(|p| p - dist.eval(p).1 * t));
+            }
+            s.about = Some(Bound::of(below.into_iter(), 0.05 * t));
         }
         for (f, o) in own.iter().enumerate().filter(|(_, o)| !o.open) {
             let on = |f: usize| sheets.iter().position(|s: &Sheet| s.faces.contains(&f));
@@ -1206,22 +1304,16 @@ impl<'a> Trim<'a> {
                     Offsetable::Nurbs { .. } => &own[b.across].dist,
                     _ => &o.dist,
                 };
-                let Some(mut seam) = Seam::new([i, j], &b.edge, side, t, (1.0 + reach) * t) else {
+                let last = [b.edge.start, b.edge.end].map(ended);
+                let past = (1.0 + reach) * t;
+                let Some(mut seam) = Seam::new([i, j], &b.edge, side, t, past, last) else {
                     return no("faces that go on in each other along a curve not followed");
                 };
                 if corners_are == Corners::Round {
                     let edge = b.edge.clone();
                     seam.about = vec![About::Edge { edge, face: f }];
                 }
-                let known = seams.iter_mut().find(|s| {
-                    (s.on == seam.on || s.on == [j, i])
-                        && same_surface(&s.square, &seam.square, size)
-                        && s.closed == seam.closed
-                });
-                match known {
-                    Some(s) => s.take(seam),
-                    None => seams.push(seam),
-                }
+                add_seam(&mut seams, seam, size);
             }
         }
         let mut made = Trim {
@@ -1246,7 +1338,34 @@ impl<'a> Trim<'a> {
         if corners_are == Corners::Round {
             made.lay_pipes(reach)?;
         }
+        made.rest_corners();
         Ok(made)
+    }
+
+    /// Takes the places right below corners where three sheets or more touch each other, those of
+    /// faces that all go on smoothly in one another there: known as they are, while where such
+    /// sheets meet is found to within the root of their own error only.
+    fn rest_corners(&mut self) {
+        let sheet = |f: usize| self.sheets.iter().position(|s| s.faces.contains(&f));
+        let mut found = Vec::new();
+        for (v, faces) in &self.corners {
+            let mut told: Vec<(Vec3, Vec<usize>)> = Vec::new();
+            for f in faces {
+                // (the wall ends below an open face's outline)
+                let Some(h) = sheet(*f) else {
+                    continue;
+                };
+                let n = self.own[*f].dist.eval(*v).1;
+                match told.iter_mut().find(|x| (x.0 - n).length() < 1e-4) {
+                    Some(x) if x.1.contains(&h) => {}
+                    Some(x) => x.1.push(h),
+                    None => told.push((n, vec![h])),
+                }
+            }
+            let three = told.iter().filter(|x| x.1.len() > 2);
+            found.extend(three.map(|x| *v - x.0 * self.t));
+        }
+        self.rests.extend(found);
     }
 
     /// The sheet on the surface, a pipe's or a ball's: a new one, or the one that lies there.
@@ -1292,7 +1411,7 @@ impl<'a> Trim<'a> {
         let (t, size) = (self.t, self.size);
         for h in 0..self.sheets.len() {
             let s = &self.sheets[h];
-            if s.open || s.faces.is_empty() {
+            if s.open || s.faces.is_empty() || s.about.is_some() {
                 continue;
             }
             // (beside an opening the wall goes on up to that one's plane)
@@ -1392,7 +1511,9 @@ impl<'a> Trim<'a> {
                 let Some(i) = self.sheets.iter().position(|s| s.faces.contains(&f)) else {
                     continue;
                 };
-                let Some(mut seam) = Seam::new([i, h], &edge, &self.own[f].dist, t, far) else {
+                let Some(mut seam) =
+                    Seam::new([i, h], &edge, &self.own[f].dist, t, far, [false; 2])
+                else {
                     return no("a pipe that touches a face along a curve not followed");
                 };
                 let edge = edge.clone();
@@ -1437,6 +1558,7 @@ impl<'a> Trim<'a> {
                     square,
                     points: (0..=128).map(at).collect(),
                     closed: true,
+                    round: true,
                     about: vec![About::Corner { at: v, way: along }],
                 }
             };
@@ -1618,6 +1740,7 @@ impl<'a> Trim<'a> {
                 square,
                 points: moved,
                 closed: false,
+                round: false,
                 about: vec![About::Edge {
                     edge: edge.clone(),
                     face: f,
@@ -1693,17 +1816,7 @@ impl<'a> Trim<'a> {
     }
 
     fn add_seam(&mut self, seam: Seam) {
-        let [i, j] = seam.on;
-        let size = self.size;
-        let known = self.seams.iter_mut().find(|s| {
-            (s.on == seam.on || s.on == [j, i])
-                && same_surface(&s.square, &seam.square, size)
-                && s.closed == seam.closed
-        });
-        match known {
-            Some(s) => s.take(seam),
-            None => self.seams.push(seam),
-        }
+        add_seam(&mut self.seams, seam, self.size);
     }
 
     /// Whether an open face the kept face `k` rises from has its plane between `s` and the
@@ -2317,7 +2430,19 @@ impl<'a> Trim<'a> {
                 if k > 1 && own.nearest(b, q).0 > reach {
                     continue;
                 }
-                if self.off(h, s) < 0.0 && self.reached(h, q).1 > 1e-7 * self.size {
+                // (a wall that goes on smoothly in another is told of by the same one for both)
+                let (g, beyond, _) = self.reached(h, q);
+                let before = |g: usize| {
+                    self.past_from(
+                        {
+                            let (d, n) = self.own[g].dist.eval(s);
+                            (g, d, n)
+                        },
+                        s,
+                    )
+                    .0 < 0.0
+                };
+                if beyond > 1e-7 * self.size && self.off(h, s) < 0.0 && (g == h || before(g)) {
                     return true;
                 }
                 walls.push(h);
@@ -2713,6 +2838,36 @@ impl<'a> Trim<'a> {
         (runs.into_iter().filter(|r| r.len() > 2).map(run)).collect()
     }
 
+    /// The curve with an end right beside a place where pipes touch faces' sheets taken there
+    /// (one as thick as its edge's arc is wide goes through that arc's middle in a point: what
+    /// is followed on it stops short of that).
+    fn to_rests(&self, mut meet: Meet) -> Meet {
+        if meet.closed || meet.points.len() < 3 {
+            return meet;
+        }
+        for back in [false, true] {
+            let end = if back {
+                meet.points[meet.points.len() - 1]
+            } else {
+                meet.points[0]
+            };
+            let on = |q: &&Vec3| {
+                let off = (**q - end).length();
+                off > 0.0
+                    && off < self.blur()
+                    && (meet.on.iter()).all(|k| self.level(*k, **q).0.abs() < 1e-5 * self.size)
+            };
+            let Some(q) = self.rests.iter().find(on).copied() else {
+                continue;
+            };
+            match back {
+                true => meet.points.push(q),
+                false => meet.points.insert(0, q),
+            }
+        }
+        meet
+    }
+
     /// How far off the place where pipes touch a face's sheet may be found.
     fn blur(&self) -> f64 {
         0.02 * self.t
@@ -2789,7 +2944,8 @@ impl<'a> Trim<'a> {
                     .filter(|q| (**q - p).length() < self.blur());
                 let p = close.find(|q| on_all(q)).copied().unwrap_or(p);
                 let there = by == h || s.at(p).0.abs() < 1e-6 * self.size;
-                if there && s.reaches(p) {
+                let about = s.about.as_ref().is_none_or(|b| b.off(p) <= 0.1 * self.t);
+                if there && about && s.reaches(p) {
                     out.push((x, p));
                 }
             };
@@ -3142,7 +3298,7 @@ impl<'a> Trim<'a> {
                 .filter(|on| !apart(on.0, on.1))
                 .map(|&(i, j)| {
                     let mut out: Vec<Stretch> = Vec::new();
-                    let met = self.curves(i, j).into_iter();
+                    let met = self.curves(i, j).into_iter().map(|m| self.to_rests(m));
                     for meet in met.flat_map(|m| self.about_both(i, j, m)) {
                         let marks = self.crossings(i, j, &meet);
                         let (pts, closed, by) = (meet.points, meet.closed, meet.on);

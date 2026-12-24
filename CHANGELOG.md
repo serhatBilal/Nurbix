@@ -13,6 +13,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - So are those along an arc that ends where more than three faces meet, or at a wall that stops
   short of the round. Shells of such solids are exact and take about a second; they took up to half
   a minute, or were refused.
+- The other rounds and chamfers along a chain (between curved faces, or tapering off to a point)
+  are surfaces through the true arcs of the rolling ball, and their edges are smooth curves on
+  both faces to a millionth of the part's size. The edges were chains of short straight pieces.
 - Solids with a round between two curved faces (where a boss runs into a cone, or a hole into a
   dimple) are hollowed exactly too: the round moves in with its neighbours. This took up to half a
   minute and was refused or, at times, slightly wrong. Some of these solids, such as those
@@ -26,12 +29,26 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   meet at a slant in one corner), its inner corners are rounded by the thickness of the wall
   instead. Such shells are exact now; they took up to half a minute, were refused, or had a wall
   that was off.
+- Solids whose faces all go on smoothly in one another at a corner (two holes that run into each
+  other, their ridge and their rims rounded) are hollowed exactly, in a second or two. They took up
+  to half a minute.
+- A chamfer along a chain that runs out in the tip of a face, as at the root of a turbine blade,
+  keeps its width as long as it can and tapers off there, across the seams between the faces too.
+  It was refused. One that is too wide for the tip is refused as too large, not because of the
+  faces.
 - Work on free-form surfaces takes less time: the nearest point of a surface is found without
   looking over all of it.
 - When no exact shell can be made and the wall of the one that is made is found to be off in some
   corner, Nurbix says so, in the window and over MCP.
 
 ### Fixed
+- The nearest point of a slanted swept face was up to a thousandth of a millimetre off, and with it
+  the rounds, chamfers and cuts along such a face.
+- Where a round along a chain passes from one face to the next, it was up to a few thousandths of a
+  millimetre off its place.
+- A round or chamfer along a full circle as large as the step it stands at (the foot of a boss 3 mm
+  high rounded by 3 mm) takes the whole wall and ends at the edge beyond it, exactly. It was cut by
+  triangles.
 - Rounds and chamfers along curved edges kept their size only at some places along the edge: between
   them they could be off by a hundredth of the size, and by a tenth where the edge turns sharply.
   They are now worked out on the edge itself (not on a polygon close to it), at up to ten times as

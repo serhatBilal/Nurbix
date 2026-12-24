@@ -1705,15 +1705,18 @@ fn rings(
         // thousandth of the shortest edge first, then longer ones until they part by more than the
         // tolerance (closer, a curve fitted through a cut may lie to either side of the true
         // one: a cut leaving tangent to a face's edge seemed to start out of the face); where
-        // none parts them so far, the first chord that tells them apart at all
+        // none parts them so far, the one that parts them furthest
         let parted = 2.0 * work.tol;
-        let mut first: Option<usize> = None;
-        let least = outs
-            .iter()
-            .map(|c| halves[*c].length())
-            .fold(half.length(), f64::min);
-        'along: for along in [1e-3, 1e-2, 5e-2, 0.2] {
-            let (back, back_length) = half.arm(true, along * least);
+        let mut furthest: Option<(f64, usize)> = None;
+        let of_outs = (outs.iter().map(|c| halves[*c].length())).fold(f64::MAX, f64::min);
+        let least = half.length().min(of_outs);
+        // (a short edge that arrives does not keep the ones that leave from being told apart
+        // further out: a round's cut 0.1 long beside one of 5)
+        let near = [1e-3, 1e-2, 5e-2, 0.2].map(|a| a * least);
+        let far = [1e-2, 5e-2, 0.2].map(|a| a * of_outs);
+        let further = far.into_iter().filter(|a| *a > near[3]);
+        'along: for along in near.into_iter().chain(further) {
+            let (back, back_length) = half.arm(true, along);
             let back = flat(back);
             let mut best: Option<(f64, usize)> = None;
             let mut second = f64::MAX;
@@ -1727,7 +1730,7 @@ fn rings(
                 let angle = if twin {
                     TAU
                 } else {
-                    let (d, length) = other.arm(false, along * least);
+                    let (d, length) = other.arm(false, along);
                     let d = flat(d);
                     let a = (-(back.cross(d).dot(n)).atan2(back.dot(d))).rem_euclid(TAU);
                     if !(1e-6..=TAU - 1e-6).contains(&a) {
@@ -1750,13 +1753,16 @@ fn rings(
             if second - angle >= 1e-6 {
                 // how far apart the chords' ends are across: the gap in angle times the
                 // shorter chord (the nearest other edge's, which is that far at the least)
-                if apart && (second - angle).min(1.0) * shortest >= parted {
+                let gap = (second - angle).min(1.0) * shortest;
+                if apart && gap >= parted {
                     return Ok(c);
                 }
-                first.get_or_insert(c);
+                if furthest.is_none_or(|f| gap > f.0) {
+                    furthest = Some((gap, c));
+                }
             }
         }
-        if let Some(c) = first {
+        if let Some((_, c)) = furthest {
             return Ok(c);
         }
         if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {

@@ -812,13 +812,8 @@ impl Surface {
             Surface::Offset { base, d } => base.inverse_extended_at(p, hint, d.abs()),
             // a B-spline generator continues its end spans too
             Surface::Extrusion { curve, dir } => match &**curve {
-                Curve::Nurbs(c) => {
-                    let seeds = nurbs_curve_seeds(c);
-                    let on = |q: Vec3| nurbs_curve_inverse_in(c, q, &seeds, 0.2);
-                    let mut u = on(p);
-                    for _ in 0..4 {
-                        u = on(p - *dir * (p - curve.point(u)).dot(*dir));
-                    }
+                Curve::Nurbs(_) => {
+                    let u = ruling_near(curve, *dir, p, 0.2);
                     (u, (p - curve.point(u)).dot(*dir))
                 }
                 _ => self.inverse(p, hint),
@@ -1074,12 +1069,7 @@ impl Surface {
                     let u = curve.inverse(q);
                     (u, (p - curve.point(u)).dot(*dir) / dd)
                 } else {
-                    let curve = Projector::new(curve);
-                    let mut u = curve.inverse(p);
-                    for _ in 0..4 {
-                        let q = p - *dir * ((p - curve.point(u)).dot(*dir) / dd);
-                        u = curve.inverse(q);
-                    }
+                    let u = ruling_near(curve, *dir, p, 0.0);
                     (u, (p - curve.point(u)).dot(*dir) / dd)
                 }
             }
@@ -1111,6 +1101,38 @@ fn closed_span(c: &Curve) -> Option<(f64, f64)> {
         .fold(0.0, f64::max)
         .max(1e-12);
     ((pa - pb).length() < 1e-9 * size && b > a).then_some((a, b - a))
+}
+
+/// The parameter of `c` whose line along `dir` passes nearest to `p`: seen along that way, where
+/// each of these lines is one point. A B-spline goes on past its ends by `margin` of its domain.
+fn ruling_near(c: &Curve, dir: Vec3, p: Vec3, margin: f64) -> f64 {
+    let dd = dir.dot(dir).max(1e-300);
+    let flat = |q: Vec3| q - dir * (q.dot(dir) / dd);
+    match c {
+        Curve::Line { o, dir } => {
+            let (o, dir) = (flat(*o), flat(*dir));
+            Curve::Line { o, dir }.inverse(flat(p))
+        }
+        Curve::Polyline(pts) => {
+            let seen = pts.iter().map(|q| flat(*q)).collect();
+            Curve::Polyline(Arc::new(seen)).inverse(flat(p))
+        }
+        Curve::Nurbs(n) => {
+            let ctrl = n.control_points().iter().map(|q| {
+                let r = flat(Vec3::new(q.x, q.y, q.z));
+                nurbix_nurbs::Vec4 {
+                    x: r.x,
+                    y: r.y,
+                    z: r.z,
+                    w: q.w,
+                }
+            });
+            let seen = NurbsCurve::from_homogeneous(n.degree(), n.knots().to_vec(), ctrl.collect());
+            let c = seen.as_ref().unwrap_or(n);
+            nurbs_curve_inverse_in(c, flat(p), &nurbs_curve_seeds(c), margin)
+        }
+        Curve::Circle { .. } | Curve::Ellipse { .. } => c.inverse(p),
+    }
 }
 
 /// `t` brought into a closed B-spline's domain (other curves take it as it is).
@@ -1584,6 +1606,41 @@ impl<'a> Projector<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nearest point of a swept surface, also where the curve swept runs aslant to the
+    /// sweep: the line there from any point off the surface is square to it.
+    #[test]
+    fn the_foot_on_a_slanted_extrusion_is_square_to_it() {
+        let pts = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(4.0, 1.0, 6.0),
+            Vec3::new(9.0, -1.0, 11.0),
+            Vec3::new(13.0, 2.0, 20.0),
+        ];
+        let c = nurbix_nurbs::fit::interpolate_curve(&pts, 3).unwrap();
+        let dir = Vec3::new(0.0, 0.0, 1.0);
+        for curve in [
+            Curve::Nurbs(Arc::new(c)),
+            Curve::Line {
+                o: pts[0],
+                dir: pts[3] - pts[0],
+            },
+        ] {
+            let s = Surface::Extrusion {
+                curve: Arc::new(curve),
+                dir,
+            };
+            for k in 1..20 {
+                let (u, v) = (k as f64 / 20.0, 3.0 - k as f64);
+                let (q, n) = (s.point(u, v), s.normal(u, v));
+                for off in [0.0, 0.3, -0.3] {
+                    let (a, b) = s.inverse(q + n * off, None);
+                    let miss = (s.point(a, b) - q).length();
+                    assert!(miss < 1e-9, "{k}: {miss:e}");
+                }
+            }
+        }
+    }
 
     /// The tiles only save time: the nearest seeds are the ones a look at every point finds,
     /// in the same order, also where several are as near (a closed surface's seam).
