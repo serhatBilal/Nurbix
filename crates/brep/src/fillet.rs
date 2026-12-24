@@ -1281,7 +1281,7 @@ pub fn edge_cutter_var(
     size_end: Option<f64>,
     chamfer: bool,
 ) -> Result<Cutter, FilletError> {
-    edge_cutter_opts(part, edge_index, size, size_end, chamfer, 1.0)
+    edge_cutter_opts(part, edge_index, size, size_end, chamfer, 1.0, Ends::Chain)
 }
 
 /// Section of the cutter for a fillet (radius `size`) or chamfer (leg `size`) of an edge between
@@ -1362,6 +1362,7 @@ fn edge_cutter_opts(
     size_end: Option<f64>,
     chamfer: bool,
     leg_factor: f64,
+    ends: Ends,
 ) -> Result<Cutter, FilletError> {
     if size <= 0.0 || !size.is_finite() || size_end.is_some_and(|e| e <= 0.0 || !e.is_finite()) {
         return Err(FilletError::BadSize);
@@ -1437,7 +1438,22 @@ fn edge_cutter_opts(
     // over its whole section, or the corner keeps a step where the two cuts should meet in a
     // mitre: it runs on past the end until it does
     let reach = 1.5 * big * (1.0 + 0.1 * leg_factor) * (1.0 + 1.0 / (0.5 * phi).tan());
+    let deep = if chamfer {
+        big
+    } else {
+        big / (0.5 * phi).tan()
+    };
     let run_on = |v: Vec3, outward: Vec3| -> f64 {
+        // (one of a chain's edges goes on into the next one's cutter)
+        if ends != Ends::Chain {
+            match past_the_end(part, edge, v, outward, [u1, u2], deep, [chamfer, convex]) {
+                Past::Lip(far) if size_end.is_none() && ends == Ends::Through => {
+                    return far + 0.1 * leg_factor * big;
+                }
+                Past::Lip(_) | Past::Solid => return 0.0,
+                Past::Open => {}
+            }
+        }
         if !convex || size_end.is_some() {
             return margin;
         }
@@ -1491,13 +1507,13 @@ fn edge_cutter_opts(
             // size at the overhanging ends: the linear ramp extended by the margin
             let at = |s: f64| (size + (end - size) * s / len).max(1e-6 * size);
             let far = Frame {
-                o: frame.o + d * (len + 2.0 * margin),
+                o: frame.o + d * (len + run0 + run1),
                 ..frame
             };
             crate::loft::loft(
-                &profile_for(at(-margin))?,
+                &profile_for(at(-run0))?,
                 &frame,
-                &profile_for(at(len + margin))?,
+                &profile_for(at(len + run1))?,
                 &far,
             )
             .map_err(|_| FilletError::Degenerate)?
@@ -1794,6 +1810,140 @@ fn third_face_normal(part: &Part, v: Vec3, d: Vec3, skip: [usize; 2]) -> Option<
         found = Some(n);
     }
     found
+}
+
+/// How a cutter ends where its edge runs on smoothly into another one.
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    /// As anywhere: that edge is rounded too, by the next cutter.
+    Chain,
+    /// Under the earlier round that has cut the edge short, or flat where there is none.
+    Through,
+    /// Flat.
+    Flat,
+}
+
+/// What the cutter of an edge meets past the edge's end: see [`past_the_end`].
+enum Past {
+    /// Nothing the edge says: the face there tells (see [`third_face_normal`]).
+    Open,
+    /// What an earlier round has left of the corner over the edge, gone this far past the end.
+    Lip(f64),
+    /// The solid (or in a hollow corner the open), going on.
+    Solid,
+}
+
+/// What lies past the end `v` of the straight `edge` (going on along `out`, its faces lying `u`
+/// from it), whose cutter reaches `deep` into both faces. Where another edge runs on
+/// smoothly from it, the solid goes on there. An earlier round has mostly cut the edge short,
+/// and the next edge bends in over it: the cutter goes on through what is left of the corner,
+/// as if the edges had been taken off the other way round. Anywhere else it must end at `v`,
+/// or it leaves a ledge in the solid as deep as its overhang. (In a hollow corner the same holds
+/// of what is filled in.)
+fn past_the_end(
+    part: &Part,
+    edge: &Arc<Edge>,
+    v: Vec3,
+    out: Vec3,
+    u: [Vec3; 2],
+    deep: f64,
+    [chamfer, convex]: [bool; 2],
+) -> Past {
+    let tol = 1e-7 * diag_of(part);
+    let smooth = 2f64.to_radians().cos();
+    let mut past = Past::Open;
+    for e in part.edges() {
+        if Arc::ptr_eq(&e, edge) || e.is_degenerate() {
+            continue;
+        }
+        let (ts, te) = e.end_tangents();
+        let from_start = (e.start - v).length() < tol;
+        let leaving = match (from_start, (e.end - v).length() < tol) {
+            (true, false) => ts,
+            (false, true) => -te,
+            _ => continue,
+        };
+        if leaving.dot(out) < smooth {
+            continue;
+        }
+        let mut line = e.polyline(0.01 * deep);
+        if !from_start {
+            line.reverse();
+        }
+        let mut level = (if from_start { te } else { -ts }).dot(out) < 0.05;
+        let (mut far, mut clear) = (0.0, false);
+        for p in line {
+            let (h, a) = ((p - v).dot(out), u.map(|u| (p - v).dot(u)));
+            if a.iter().any(|a| *a < -1e-3 * deep) {
+                return Past::Solid;
+            }
+            if h < far - tol {
+                // (round a narrow corner it comes back)
+                level = true;
+                break;
+            }
+            far = h;
+            if a.iter().any(|a| *a > deep) {
+                clear = true;
+                break;
+            }
+        }
+        if !clear && !level {
+            // (something else has cut the next edge short before it bent away)
+            match open_from(part, v, out, u, deep, [chamfer, convex]) {
+                Some(h) => far = far.max(h),
+                None => return Past::Solid,
+            }
+        }
+        // (the farthest of them)
+        past = match past {
+            Past::Lip(other) => Past::Lip(far.max(other)),
+            _ => Past::Lip(far),
+        };
+    }
+    past
+}
+
+/// How far past the end `v` of an edge, along `out`, the solid first leaves the whole corner free
+/// that its round (or chamfer), reaching `deep` along its faces' directions `u`, takes off (or
+/// fills the whole of it already, in a hollow corner).
+fn open_from(
+    part: &Part,
+    v: Vec3,
+    out: Vec3,
+    u: [Vec3; 2],
+    deep: f64,
+    [chamfer, convex]: [bool; 2],
+) -> Option<f64> {
+    let p = crate::tess::TessParams::for_part(part);
+    let p = crate::tess::TessParams {
+        deflection: p.deflection.min(0.005 * deep),
+        ..p
+    };
+    let solid = nurbix_mesh::tree::Tree::new(&crate::tess::tessellate_part(part, &p).0);
+    // places in the corner, near the round and halfway to the edge: a round's section touches
+    // the two faces, whose control point the edge is
+    let half = (0.5 * u[0].dot(u[1]).clamp(-1.0, 1.0).acos()).sin();
+    let places: Vec<Vec3> = (0..=10)
+        .flat_map(|k| {
+            let s = 0.02 + 0.096 * k as f64;
+            let [a, b] = u.map(|u| u * deep);
+            let q = match chamfer {
+                true => a * (1.0 - s) + b * s,
+                // (the arc as a rational quadratic, its weight the sine of half the angle)
+                false => {
+                    let (wa, wm, wb) = ((1.0 - s).powi(2), 2.0 * s * (1.0 - s) * half, s * s);
+                    (a * wa + b * wb) / (wa + wm + wb)
+                }
+            };
+            [q * 0.95, q * 0.5]
+        })
+        .collect();
+    let step = 0.05 * deep;
+    let most = (diag_of(part) / step).min(400.0) as usize;
+    (1..most)
+        .map(|k| step * k as f64)
+        .find(|h| (places.iter()).all(|q| solid.inside(v + out * *h + *q) != convex))
 }
 
 /// Whether the open edge ends at a face, other than its own two, that is not flat.
@@ -2428,7 +2578,7 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         }
         let cutters: Vec<Cutter> = lone
             .iter()
-            .map(|&i| edge_cutter_opts(part, i, size, None, false, 1.0).ok())
+            .map(|&i| edge_cutter_opts(part, i, size, None, false, 1.0, Ends::Chain).ok())
             .collect::<Option<_>>()?;
         let mut cur = from.clone();
         for add in [false, true] {
@@ -2666,7 +2816,7 @@ fn fillet_with_retries(
     // a line (or an arc) between faces that keep one section along it, ending on planes: the
     // B-Rep edited directly, first - no boolean, so no tangent contact for one to trip on
     if size_end.is_none() && std::env::var_os("NURBIX_DIRECT_LAST").is_none() {
-        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer) {
+        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer, points) {
             made_by("a straight edge's edit");
             return Ok(done);
         }
@@ -2714,12 +2864,32 @@ fn fillet_with_retries(
     } else {
         &[1.0, 0.4, 2.0, 0.15, 3.5]
     };
-    for &factor in factors {
+    // (a round's cutter that goes on under an earlier round touches both that round and the face
+    // the two are tangent to in one point: where the boolean trips on it, it ends flat)
+    // (and an end of an edge can come out beside its faces where the cutter just passes another
+    // edge: the next clearance mostly serves better, and the closest of all is taken)
+    let loose = |p: &Part| (0..p.faces.len()).map(|f| apart(p, f)).fold(0.0, f64::max);
+    let mut close = None;
+    let (mut least, mut best) = (f64::MAX, None::<(f64, Part)>);
+    let ways: &[Ends] = match points {
+        true => &[Ends::Through, Ends::Flat],
+        false => &[Ends::Chain],
+    };
+    for (&ends, &factor) in ways
+        .iter()
+        .flat_map(|w| factors.iter().map(move |f| (w, f)))
+    {
         // a failing boolean on a heavy part is slow: do not multiply the wait
         if started.elapsed().as_secs_f64() > 2.5 {
             break;
         }
-        let cutter = edge_cutter_opts(part, edge_index, size, size_end, chamfer, factor)?;
+        let cutter = match edge_cutter_opts(part, edge_index, size, size_end, chamfer, factor, ends)
+        {
+            Ok(cutter) => cutter,
+            // (one before it did)
+            Err(_) if best.is_some() => break,
+            Err(e) => return Err(e),
+        };
         let op = if cutter.add {
             BoolOp::Union
         } else {
@@ -2736,17 +2906,6 @@ fn fillet_with_retries(
                     && (size_end.is_some()
                         || free::cutter_served(part, &out, &own, size, chamfer)) =>
             {
-                // where the edge ends on an earlier round, carried on to meet it in a mitre
-                if size_end.is_none() && !chamfer {
-                    for (prism, add) in direct_free::mitre_prisms(part, edge_index, size) {
-                        let op = if add { BoolOp::Union } else { BoolOp::Subtract };
-                        if let Ok(next) = boolean(&out, &prism, op) {
-                            if rim_result_is_sound(&next) {
-                                out = next;
-                            }
-                        }
-                    }
-                }
                 made_by(if round_end {
                     "a cutter, at a curved end"
                 } else {
@@ -2754,7 +2913,26 @@ fn fillet_with_retries(
                 });
                 out.name = part.name.clone();
                 out.color = part.color;
-                return Ok(out);
+                let off = loose(&out);
+                let close = *close.get_or_insert_with(|| (1.5 * loose(part)).max(1e-4 * size));
+                if off <= close {
+                    return Ok(out);
+                }
+                if trace() {
+                    eprintln!("fillet: an edge ends {off:.2e} beside its face");
+                }
+                // (one that hardly mends it: it is the faces that lie so, not the cut)
+                let same = off > 0.5 * least;
+                least = least.min(off);
+                if off > close.max(0.02 * size) {
+                    // (no round any more, where its border runs beside it)
+                    last = FilletError::Degenerate;
+                } else if best.as_ref().is_none_or(|(b, _)| off < *b) {
+                    best = Some((off, out));
+                }
+                if same {
+                    break;
+                }
             }
             Ok(_) => last = FilletError::Degenerate,
             Err(e) => {
@@ -2767,11 +2945,14 @@ fn fillet_with_retries(
             }
         }
     }
+    if let Some((_, out)) = best {
+        return Ok(out);
+    }
     // a line (or an arc) between faces that keep one section along it, ending on planes: the
     // B-Rep edited directly where the boolean could not rebuild the result (the round meets the
     // faces tangentially, which can leave its mesh open by a sliver)
     if size_end.is_none() {
-        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer) {
+        if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer, points) {
             made_by("a straight edge's edit");
             return Ok(done);
         }

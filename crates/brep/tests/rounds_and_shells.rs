@@ -568,6 +568,47 @@ fn kind(part: &Part, edge: usize, size: f64) -> String {
     format!("{long}{hollow} {curve} {}/{} {ends}", two[0], two[1])
 }
 
+/// The ball of radius `size` that rolls along `edge`, at the edge's point `q` (going along `t`
+/// there): whether it touches both of the edge's faces themselves, and nothing holds it off.
+/// Near an end that runs out on a face narrower than the round it touches one of them only, or
+/// where that face would go on: the round has its section there too, as anywhere.
+fn held(part: &Part, solid: &Tree, edge: &Edge, size: f64, q: Vec3, t: Vec3) -> bool {
+    let beside = |f: &&Face| {
+        let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
+        rims.any(|c| std::ptr::eq(&*c.edge, edge))
+    };
+    let [f, g] = part.faces.iter().filter(beside).collect::<Vec<_>>()[..] else {
+        return true;
+    };
+    let foot = |f: &Face, p: Vec3| {
+        let (u, v) = f.surface.inverse(p, None);
+        let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+        (f.surface.point(u, v), n)
+    };
+    [-1.0, 1.0].into_iter().any(|side| {
+        // (from the edge's point: the place in its plane as far from both faces, inside or out)
+        let mut c = q;
+        for _ in 0..30 {
+            let ((a, n), (b, m)) = (foot(f, c), foot(g, c));
+            let det = n.cross(m).dot(t);
+            if det.abs() < 1e-6 {
+                return false;
+            }
+            let (x, y, z) = (
+                side * size - (c - a).dot(n),
+                side * size - (c - b).dot(m),
+                (q - c).dot(t),
+            );
+            c += (m.cross(t) * x + t.cross(n) * y + n.cross(m) * z) / det;
+        }
+        let free = |p: Vec3| solid.near(p, 0.0, f64::MAX)[0].0;
+        let feet = [foot(f, c).0, foot(g, c).0];
+        solid.inside(c) == (side < 0.0)
+            && free(c) > 0.97 * size
+            && feet.iter().all(|p| free(*p) < 0.02 * size)
+    })
+}
+
 /// Places by the edge `edge` of `part` that `round`, the same with that edge rounded by `size`,
 /// has changed though a ball of that radius reaches them: such a ball inside the solid holds what
 /// it touches, and one outside keeps what it touches free. By the meshes alone.
@@ -635,7 +676,17 @@ fn overdone(part: &Part, round: &Part, edge: &Edge, size: f64, seed: u64) -> Vec
             }
             false
         });
-        if fits {
+        let along = || {
+            let near = line.windows(2).map(|w| {
+                let d = w[1] - w[0];
+                let t = ((p - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+                let q = w[0] + d * t;
+                ((p - q).length(), q, d / d.length().max(1e-300))
+            });
+            let (_, q, t) = near.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            held(part, &old, edge, size, q, t)
+        };
+        if fits && along() {
             let what = if inside { "cut away" } else { "filled in" };
             out.push(format!("{p:?} is {what}, and a ball reaches it"));
         }
@@ -723,8 +774,10 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
         });
         near.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
     };
-    // how deep in the chamfer's section a place is (below 0: outside), and whether it is a cut
-    let depth = |l: &Link, p: Vec3| -> Option<(f64, bool)> {
+    // how deep in the chamfer's section a place is (below 0: outside), whether it is a cut, and
+    // whether the section's two points lie on the solid itself (not under a wall beside a face
+    // narrower than the chamfer, which stays standing)
+    let depth = |l: &Link, p: Vec3| -> Option<(f64, bool, bool)> {
         let (_, _, e, t) = foot(l, p);
         let p = p - t * (p - e).dot(t);
         let [(f1, w1), (f2, w2)] = l.faces[..] else {
@@ -755,7 +808,8 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
             .dot(unit(up))
             .min(across + 0.05 * size)
             .min((b - a).length() - across + 0.05 * size);
-        Some((deep, d1.dot(n2) < 0.0))
+        let bare = |x: Vec3| old.near(x, 0.0, f64::MAX)[0].0 < 0.02 * size;
+        Some((deep, d1.dot(n2) < 0.0, bare(a) && bare(b)))
     };
     // the chain's open ends, and whether the two faces run into each other there, or another
     // edge goes off along the chain's own (the chamfer may taper off to such an end)
@@ -810,7 +864,7 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
             // (in the sections of the edges near it)
             let away: Vec<f64> = links.iter().map(|l| foot(l, p).0).collect();
             let near: Vec<usize> = (0..links.len()).filter(|&i| away[i] < 4.0 * size).collect();
-            let known: Option<Vec<(f64, bool)>> =
+            let known: Option<Vec<(f64, bool, bool)>> =
                 near.iter().map(|&i| depth(&links[i], p)).collect();
             let Some(known) = known else {
                 continue;
@@ -818,7 +872,7 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
             if was != is {
                 if !known
                     .iter()
-                    .any(|(d, cut)| *cut == was && *d > -0.05 * size)
+                    .any(|(d, cut, _)| *cut == was && *d > -0.05 * size)
                 {
                     let what = if was { "cut away" } else { "filled in" };
                     out.push(format!("{p:?} is {what}, outside the chamfer"));
@@ -830,7 +884,7 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
             let Some(i) = nearest else {
                 continue;
             };
-            let (at, (d, cut)) = (near[i], known[i]);
+            let (at, (d, cut, bare)) = (near[i], known[i]);
             let e = foot(&links[at], p).2;
             let ends = |tapers: bool| match tapers {
                 true => (8.0 * size).max(0.06 * whole),
@@ -843,7 +897,8 @@ fn misbevelled(part: &Part, made: &Part, chain: &[&Edge], size: f64, seed: u64) 
                 let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
                 ((p - f.surface.point(u, v)).dot(n) < 0.0) == cut
             });
-            if clear && between && was == cut && d > 0.05 * size && (p - e).length() < 0.95 * size {
+            let clear = clear && between && bare;
+            if clear && was == cut && d > 0.05 * size && (p - e).length() < 0.95 * size {
                 let what = if was { "left" } else { "left open" };
                 out.push(format!("{p:?} is {what}, inside the chamfer"));
             }
@@ -1750,7 +1805,7 @@ fn a_shell_of_a_plate_with_many_free_form_rounds_is_exact() {
 /// inner corners' edges that touch the walls, end in balls and run into each other.
 #[test]
 fn shells_with_rounded_inner_corners_are_exact() {
-    let seeds = [122, 156, 169, 185, 254, 258, 263, 276];
+    let seeds = [121, 122, 156, 169, 185, 254, 258, 263, 276];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| rounded(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
         assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
@@ -2003,11 +2058,12 @@ fn a_rim_is_rounded_by_as_much_as_its_corners() {
 
 /// Solids of the surveys whose rounds came out wrong once, though closed: a fill hanging over a
 /// hole beside it, a cut going on into a boss, a ball rolled on planes where there was a dimple
-/// or an earlier round, an arc's contact circle crossing another feature's border.
+/// or an earlier round, an arc's contact circle crossing another feature's border, a fill that
+/// ended in a ledge where the edge runs on round a corner.
 #[test]
 fn rounds_beside_other_features_change_nothing_else() {
     let first: [u64; 13] = [5, 23, 93, 115, 117, 122, 186, 206, 208, 213, 221, 269, 291];
-    let then: [u64; 11] = [5, 25, 35, 77, 102, 115, 125, 156, 160, 227, 237];
+    let then: [u64; 13] = [5, 25, 35, 77, 102, 115, 125, 156, 160, 227, 237, 471, 802];
     let (a, b) = rayon::join(
         || all(rounds, first.to_vec(), 1.0),
         || all(rerounds, then.to_vec(), 1.0),
@@ -2264,5 +2320,104 @@ fn a_round_between_curved_faces_keeps_its_radius_all_along() {
             (radius / size - 1.0).abs() < 1e-3,
             "{name}: {radius} at {k}"
         );
+    }
+}
+
+/// A block 20 high and 30 deep whose post at the origin has the angle `turn` more or less than a
+/// right one: `front` lies on y = 0, the other wall is turned.
+fn slanted_block(turn: f64) -> Part {
+    let block =
+        box_part(80.0, 30.0, 20.0).transformed(&Xform::translation(Vec3::new(-40.0, 0.0, 0.0)));
+    let beyond = box_part(100.0, 200.0, 40.0)
+        .transformed(&Xform::translation(Vec3::new(-100.0, -100.0, -10.0)))
+        .transformed(&Xform::rotation_about(Vec3::new(0.0, 0.0, 1.0), -turn));
+    boolean(&block, &beyond, BoolOp::Subtract).unwrap()
+}
+
+/// Edges of one corner rounded or bevelled one after another meet as if they had been made in
+/// the other order: what the first has cut an edge short by, the second goes on through. No lip
+/// is left over it, no ledge cut beside it and no face too many made. The same in hollow corners.
+#[test]
+fn edges_made_one_after_another_meet_in_any_order() {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let front = |v: Vec3| near(v.y, 0.0) && near(v.z, 20.0);
+    let foot = |v: Vec3| near(v.y, 0.0) && near(v.z, 0.0);
+    let post = |v: Vec3| near(v.x, 0.0) && near(v.y, 0.0);
+    let mut cases = Vec::new();
+    for turn in [0.0, 0.5, -0.5] {
+        for r in [2.0, 3.0, 4.0] {
+            for size in [1.0, 2.0, 3.0, 4.0] {
+                for k in 0..4 {
+                    cases.push((turn, r, size, k & 1 > 0, k & 2 > 0));
+                }
+            }
+        }
+    }
+    cases
+        .into_par_iter()
+        .for_each(|(turn, r, size, chamfer, hollow)| {
+            let mut block = slanted_block(turn);
+            if hollow {
+                // (what is solid there is open here)
+                let around = box_part(120.0, 120.0, 60.0);
+                let around =
+                    around.transformed(&Xform::translation(Vec3::new(-60.0, -40.0, -20.0)));
+                block = boolean(&around, &block, BoolOp::Subtract).unwrap();
+            }
+            let left = |v: Vec3| near(v.x * turn.cos(), v.y * turn.sin()) && near(v.z, 20.0);
+            let on = |p: &Part, at: &dyn Fn(Vec3) -> bool, size: f64, chamfer: bool| {
+                fillet_edge(p, edge_at(p, at), size, chamfer)
+            };
+            let other = on(&block, &post, size, chamfer).unwrap();
+            // the post after the front, after front and foot, and after front and left
+            let ways: [&[&dyn Fn(Vec3) -> bool]; 3] =
+                [&[&front], &[&front, &foot], &[&front, &left]];
+            for (k, way) in ways.into_iter().enumerate() {
+                let what = format!(
+                "hollow {hollow}, turn {turn}, round {r}, then {size} chamfer {chamfer}, way {k}"
+            );
+                let first = way
+                    .iter()
+                    .fold(block.clone(), |p, at| on(&p, at, r, false).expect(&what));
+                let got = on(&first, &post, size, chamfer).expect(&what);
+                let want = way
+                    .iter()
+                    .fold(other.clone(), |p, at| on(&p, at, r, false).expect(&what));
+                let (got_v, want_v) = (
+                    measure(&got).expect(&what).0,
+                    measure(&want).expect(&what).0,
+                );
+                assert!(
+                    (got_v - want_v).abs() < 1e-3,
+                    "{what}: {got_v}, not {want_v}"
+                );
+                assert_eq!(got.faces.len(), first.faces.len() + 1, "{what}");
+                assert_eq!(want.faces.len(), got.faces.len(), "{what}");
+            }
+        });
+}
+
+/// An edge that goes on smoothly where the solid grows out (up the round at the foot of a block)
+/// is rounded up to there: its round ends flat, and nothing beside it is cut.
+#[test]
+fn an_edge_that_ends_at_a_foot_round_ends_flat() {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let block =
+        box_part(20.0, 15.0, 20.0).transformed(&Xform::translation(Vec3::new(8.0, 8.0, 5.0)));
+    let part = boolean(&box_part(40.0, 30.0, 10.0), &block, BoolOp::Union).unwrap();
+    for (r, size) in [(2.0, 1.0), (2.0, 3.0), (3.0, 3.0)] {
+        let foot = edge_at(&part, |v| near(v.y, 8.0) && near(v.z, 10.0));
+        let first = fillet_edge(&part, foot, r, false).unwrap();
+        let post = edge_at(&first, |v| near(v.x, 8.0) && near(v.y, 8.0));
+        for (chamfer, area) in [
+            (true, 0.5 * size * size),
+            (false, (1.0 - PI / 4.0) * size * size),
+        ] {
+            let made = fillet_edge(&first, post, size, chamfer).unwrap();
+            let got = measure(&first).unwrap().0 - measure(&made).unwrap().0;
+            let want = area * (15.0 - r);
+            assert!((got - want).abs() < 1e-3, "{r}, {size}: {got}, not {want}");
+            assert_eq!(made.faces.len(), first.faces.len() + 2);
+        }
     }
 }

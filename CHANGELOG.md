@@ -8,6 +8,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ### Added
 
 ### Changed
+- Edges of one corner that are rounded or chamfered one after another meet as if they had been
+  made in the other order, at any angle and with any sizes, sharp corners and hollow ones: the
+  later one goes on exactly through what the earlier one has cut its edge short by. A chamfer made
+  after a round left a lip and a small ledge there, and rounds left narrow extra faces. An edge
+  that runs on into the round at the foot of a block ends flat where the round begins.
+- A round or chamfer whose border came out beside its faces is tried again with another
+  clearance, and refused where that is more than a fiftieth of its size. Some on imported parts
+  were off by a tenth.
 
 ## 0.1.0-beta.6 (2026-12-24)
 
