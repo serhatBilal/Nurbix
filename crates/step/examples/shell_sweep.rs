@@ -1,4 +1,5 @@
-//! Shell every part (closed, small wall) and report the outcome.
+//! Shell every part (closed, small wall) and report the outcome: how many of the result's faces
+//! are triangles, and whether its walls were found to be off somewhere.
 use nurbix_brep::{shell_body, shell_erode, tessellate_part, TessParams};
 
 fn main() {
@@ -29,9 +30,13 @@ fn main() {
                 let v1 = m1.signed_volume();
                 m1.weld(1e-5);
                 let wt = m1.is_watertight();
+                let mesh =
+                    |f: &&nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
                 println!(
-                    "part {i} ({} faces): ok, volume {:.1} → {:.1}, failed faces {} watertight {wt} in {:.0?}",
+                    "part {i} ({} faces): ok, mesh {} off {}, volume {:.1} → {:.1}, failed faces {} watertight {wt} in {:.0?}",
                     part.faces.len(),
+                    out.faces.iter().filter(mesh).count(),
+                    nurbix_brep::shell_is_uneven(part, t, &[]),
                     m0.signed_volume(),
                     v1,
                     rep.failed_faces,

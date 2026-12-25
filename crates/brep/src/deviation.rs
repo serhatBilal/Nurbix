@@ -50,8 +50,13 @@ impl Laid {
         };
         if within {
             let n = s.normal(u, v) * if self.face.same_sense { 1.0 } else { -1.0 };
-            let l = n.length();
-            return (q, (l > 1e-300).then(|| n * (1.0 / l)));
+            let n = n * (1.0 / n.length().max(1e-300));
+            // (a patch ends at its border: not right above or below a place there, that face
+            // alone does not tell the side)
+            let off = p - q;
+            let aside = (off - n * off.dot(n)).length();
+            let square = n.length() > 0.5 && aside <= 1e-4 * off.length() + 1e-9;
+            return (q, square.then_some(n));
         }
         let on = |e: &Arc<Edge>| {
             let (ta, tb) = e.range();
@@ -128,7 +133,9 @@ pub fn distances(part: &Part, points: &[Vec3]) -> (Vec<f64>, Vec<Vec3>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::Frame;
     use crate::primitives::{box_part, cylinder_part, sphere_part};
+    use crate::profile::Profile;
 
     #[test]
     fn points_are_measured_to_the_faces_themselves() {
@@ -155,6 +162,25 @@ mod tests {
         let u = Vec3::new(0.3, -0.5, 0.8);
         let p = c + u * (6.5 / u.length());
         assert!((off(&part, [p.x, p.y, p.z]) + 0.5).abs() < 1e-9);
+        // beside the sharp edges of a twisted blade, whose sides are patches that end there
+        let frame = |turn: f64, z: f64| {
+            let x = Vec3::new(turn.cos(), turn.sin(), 0.0);
+            Frame::new(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, 1.0), x)
+        };
+        let slim = Profile::rectangle(14.0, 5.0);
+        let part = crate::loft::loft(&slim, &frame(0.0, 3.0), &slim, &frame(0.5, 20.0)).unwrap();
+        let far = 14.0f64.hypot(5.0);
+        let round = (0..6000).map(|k| {
+            let (a, r) = (k as f64 * 2.399963, far + 0.01 + (k % 23) as f64 * 0.1);
+            Vec3::new(r * a.cos(), r * a.sin(), 3.0 + (k % 173) as f64 * 0.1)
+        });
+        let round: Vec<Vec3> = round.collect();
+        let inside = distances(&part, &round)
+            .0
+            .iter()
+            .filter(|d| **d <= 0.0)
+            .count();
+        assert_eq!(inside, 0, "all of them lie outside");
         let part = box_part(10.0, 10.0, 10.0);
         let (_, hi) = part.bounds().unwrap();
         let got = off(&part, [hi.x + 1.0, hi.y + 1.0, hi.z + 1.0]);

@@ -78,6 +78,7 @@ pub use tess::{
     tessellate_part_tagged, try_tessellate_face, TessParams, TessReport,
 };
 pub use topo::{CoEdge, Edge, Face, Loop, Part};
+pub use trim_shell::shell_one_way;
 pub use unify::unify;
 pub use xform::{Reflection, SketchPlane, Xform};
 

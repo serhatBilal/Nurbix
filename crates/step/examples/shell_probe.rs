@@ -1,9 +1,10 @@
 //! `shell_probe file.step part thickness [open faces...]` — shell one part with an absolute
 //! wall and report the outcome (closedness, volumes, time). With `ANALYZE` set, the faces
-//! whose triangles leave edges open (or shared by more than two) are listed.
+//! whose triangles leave edges open (or shared by more than two) are listed. `TRIM`, `LOOSE`
+//! and `ERODE` try that one way alone; a negative thickness is a part of the diagonal.
 use nurbix_brep::{
-    shell_body, shell_erode, tessellate_part, tessellate_part_tagged, Curve, Part, Surface,
-    TessParams,
+    shell_body, shell_erode, shell_one_way, tessellate_part, tessellate_part_tagged, Curve, Part,
+    Surface, TessParams,
 };
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
@@ -12,11 +13,14 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let model = nurbix_step::read_step(&std::fs::read_to_string(&a[1]).unwrap()).unwrap();
     let idx: usize = a[2].parse().unwrap();
-    let t: f64 = a[3].parse().unwrap();
+    let mut t: f64 = a[3].parse().unwrap();
     let open: Vec<usize> = a[4..].iter().filter_map(|s| s.parse().ok()).collect();
     let part = &model.parts[idx];
     let (lo, hi) = part.bounds().unwrap();
     println!("bounds {lo:?} .. {hi:?}, diag {:.3}", (hi - lo).length());
+    if t < 0.0 {
+        t *= -(hi - lo).length();
+    }
     if std::env::var_os("ANALYZE_ONLY").is_some() {
         // the file holds a saved result: the first `t` faces are the solid's own
         let solid = Part {
@@ -30,10 +34,14 @@ fn main() {
     let erode = std::env::var_os("ERODE").is_some();
     let res = if std::env::var_os("NOSHELL").is_some() {
         Ok(part.clone())
+    } else if std::env::var_os("TRIM").is_some() {
+        shell_one_way(part, t, &open, false)
+    } else if std::env::var_os("LOOSE").is_some() {
+        shell_one_way(part, t, &open, true)
     } else if erode {
-        shell_erode(part, t, &open)
+        shell_erode(part, t, &open).map_err(|e| e.to_string())
     } else {
-        shell_body(part, t, &open)
+        shell_body(part, t, &open).map_err(|e| e.to_string())
     };
     match res {
         Ok(out) => {

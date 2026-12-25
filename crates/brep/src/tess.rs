@@ -1270,14 +1270,18 @@ fn align_start(seq: Poly, axis: usize, period: f64, target: f64, near: f64) -> P
     };
     let across = |q: &Uv| (at(*q, other) - near).abs();
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| {
-        let (di, dj) = (dist(&uv[i]), dist(&uv[j]));
-        if (di - dj).abs() < 1e-9 {
-            across(&uv[i]).total_cmp(&across(&uv[j]))
-        } else {
-            di.total_cmp(&dj)
-        }
-    });
+    order.sort_by(|&i, &j| dist(&uv[i]).total_cmp(&dist(&uv[j])));
+    // (those as near as makes no difference, a run at a time: "about equal" is no order to sort by)
+    let mut from = 0;
+    while from < n {
+        let d = dist(&uv[order[from]]);
+        let run = order[from..]
+            .iter()
+            .take_while(|&&i| dist(&uv[i]) - d < 1e-9);
+        let to = from + run.count().max(1);
+        order[from..to].sort_by(|&i, &j| across(&uv[i]).total_cmp(&across(&uv[j])));
+        from = to;
+    }
     // the seam to the vertex taken runs straight from (target, near): of the nearest, the
     // first whose seam keeps clear of the loop itself (a loop that comes back over the same
     // stretch of the period, as a rim notched there, has two vertices across from the

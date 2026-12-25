@@ -2018,15 +2018,16 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled
                 )
             });
     // (whichever way it is made it is checked from outside: a wrong one is not handed on)
-    let within = |p: &Part, what: &str, slack: f64| {
+    let within = |p: &Part, what: &str, slack: f64, loose: bool| {
         use crate::trim_shell::walls_right;
-        let wrong = told && walls_right(part, thickness, open, p, slack) == Some(false);
+        let wrong =
+            (told || loose) && walls_right(part, thickness, open, p, slack, loose) == Some(false);
         if wrong && trace {
             eprintln!("{what}: walls that are not right");
         }
         !wrong
     };
-    let right = |p: &Part, what: &str| within(p, what, 1e-3);
+    let right = |p: &Part, what: &str| within(p, what, 1e-3, false);
     // the wall's inner side trimmed out of the moved faces, and checked: right wherever it can
     // be made. What follows is for the rest
     let sharp = part.faces.iter().all(|f| {
@@ -2041,6 +2042,15 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled
     if told {
         let made = crate::trim_shell::shell_trimmed(part, thickness, open);
         if let Some(p) = taken(made, "shell_trimmed").filter(|p| right(p, "shell_trimmed")) {
+            return Ok(even(p));
+        }
+    }
+    // (a part whose faces are free-form, or meet only as well as a file's do)
+    let loose = part.faces.len() <= 1000;
+    if loose {
+        let made = crate::trim_shell::shell_loose(part, thickness, open);
+        let made = taken(made, "shell_loose");
+        if let Some(p) = made.filter(|p| within(p, "shell_loose", 1e-3, true)) {
             return Ok(even(p));
         }
     }
@@ -2078,7 +2088,7 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled
         let made = crate::erode::shell_erode(part, thickness, open)?;
         let part = whole(made)?;
         // (what erosion makes is a little off everywhere: that is not worth a word)
-        let uneven = !within(&part, "shell_erode", 0.02);
+        let uneven = !within(&part, "shell_erode", 0.02, !told && loose);
         Ok(Shelled { part, uneven })
     };
     if simple {

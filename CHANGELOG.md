@@ -25,6 +25,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - A page on how to report a security problem in private (`SECURITY.md`).
 
 ### Fixed
+- **Shells of free-form parts are exact.** A fan wheel read from a STEP file, thirteen twisted
+  blades on a hub with all their small transition faces, came out with an inside of triangles whose
+  wall was half as thick as asked for in some places and several times as thick in others. Its
+  inside is now made of the moved faces themselves, for walls up to 0.6 mm on that wheel, 80 mm
+  across. A wall that could not be made even is told as such for large parts and free-form ones
+  too.
+- Deviation could tell a place right beside a sharp edge of a free-form face to be on the wrong
+  side of it.
+- Reading a few files could stop with an error while a face that runs all the way round was cut
+  into triangles.
 - The fields of the Parameters window were too narrow to read an expression in.
 - Where the rims of a pocket meet in its corner, the second rounded edge tapered off to a point
   instead of meeting the first one, and a second chamfer ran on through the wall behind the corner.

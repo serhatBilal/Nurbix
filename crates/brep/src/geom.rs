@@ -8,7 +8,9 @@
 //! * Torus      `P = c + (R + r cos v)(cos u·x + sin u·y) + r sin v·z`
 
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3};
+use std::cell::RefCell;
 use std::f64::consts::TAU;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Right-handed orthonormal frame.
@@ -1319,7 +1321,8 @@ fn nurbs_surface_inverse(patch: &NurbsPatch, p: Vec3, hint: Option<(f64, f64)>) 
 }
 
 /// Newton steps towards the point of the patch closest to `p` from `start`, the parameters
-/// kept within the domain grown by `margin` of it in the open directions.
+/// kept within the domain grown by `margin` of it in the open directions. No step leads
+/// further off.
 fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: f64) -> (f64, f64) {
     let s: &NurbsSurface = patch;
     let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
@@ -1330,13 +1333,27 @@ fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: 
     );
     let (lo_u, hi_u, lo_v, hi_v) = (u0 - mu, u1 + mu, v0 - mv, v1 + mv);
     let (mut u, mut v) = start;
+    // (steps told by the slopes alone shrink by as much as `p` lies off the surface in its radii:
+    // where they do so slowly the way it bends is taken into account too)
+    let (mut bends, mut last) = (false, f64::MAX);
+    let mut d = s.partials(u, v, 1);
+    let tiny = 1e-14 * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()));
     for _ in 0..40 {
-        let d = s.partials(u, v, 1);
         let (su, sv, r) = (d[1][0], d[0][1], d[0][0] - p);
         let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let det = a * c - b * b;
         let (g1, g2) = (-r.dot(su), -r.dot(sv));
-        let (du, dv) = if det.abs() < 1e-18 {
+        // (only towards a nearest point, and not where the surface all but bends round `p`)
+        let bent = [r.dot(d[2][0]), r.dot(d[1][1]), r.dot(d[0][2])];
+        let (x, y, z) = (a + bent[0], b + bent[1], c + bent[2]);
+        let full = x * z - y * y;
+        let told = bends && x > 1e-2 * a && z > 1e-2 * c && full > 1e-2 * det;
+        let (a2, b2, c2, det2) = match told {
+            true => (x, y, z, full),
+            false => (a, b, c, det),
+        };
+        let flat = det.abs() < 1e-18;
+        let (mut du, mut dv) = if flat {
             // one parameter moves nothing here (a collapsed row: a pole, the point a strip
             // closes in): a step along the other alone leads off it, and the search goes on
             // from there with both (it used to stop, and a search begun on such a row never
@@ -1349,16 +1366,45 @@ fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: 
                 break;
             }
         } else {
-            ((g1 * c - g2 * b) / det, (a * g2 - b * g1) / det)
+            ((g1 * c2 - g2 * b2) / det2, (a2 * g2 - b2 * g1) / det2)
         };
-        // across the seam of a closed direction the iteration wraps around
-        let (nu, nv) = patch.wrap(u + du, v + dv);
-        let (nu, nv) = (nu.clamp(lo_u, hi_u), nv.clamp(lo_v, hi_v));
-        let settled = (nu - u).abs() < 1e-14 * (u1 - u0) && (nv - v).abs() < 1e-14 * (v1 - v0);
-        (u, v) = (nu, nv);
-        if settled {
+        // (held at a border it would leave: along that alone)
+        let leaves = |x: f64, dx: f64, lo: f64, hi: f64| x <= lo && dx < 0.0 || x >= hi && dx > 0.0;
+        if !flat {
+            if !cu && leaves(u, du, lo_u, hi_u) {
+                (du, dv) = (0.0, g2 / c2);
+            } else if !cv && leaves(v, dv, lo_v, hi_v) {
+                (du, dv) = (g1 / a2, 0.0);
+            }
+        }
+        let was = r.length();
+        let mut next = None;
+        for _ in 0..8 {
+            // across the seam of a closed direction the iteration wraps around
+            let (nu, nv) = patch.wrap(u + du, v + dv);
+            let (nu, nv) = (nu.clamp(lo_u, hi_u), nv.clamp(lo_v, hi_v));
+            let there = s.partials(nu, nv, if bends { 2 } else { 1 });
+            if flat || (there[0][0] - p).length() <= was + tiny {
+                next = Some((nu, nv, there));
+                break;
+            }
+            (du, dv) = (0.5 * du, 0.5 * dv);
+        }
+        let Some((nu, nv, there)) = next else {
+            break;
+        };
+        let step = ((nu - u).abs() / (u1 - u0)).max((nv - v).abs() / (v1 - v0));
+        (u, v, d) = (nu, nv, there);
+        // (or no more than rounding is left of it)
+        if step < 1e-14 || step < 1e-11 && step > 0.3 * last {
             break;
         }
+        // (once near: a step from afar can lead elsewhere)
+        if !bends && step < 1e-2 && step > 1e-3 * last {
+            bends = true;
+            d = s.partials(u, v, 2);
+        }
+        last = step;
     }
     (u, v)
 }
@@ -1671,8 +1717,43 @@ impl Curve {
     }
 }
 
-fn nurbs_curve_inverse(c: &NurbsCurve, p: Vec3) -> f64 {
-    nurbs_curve_inverse_from(c, p, &nurbs_curve_seeds(c))
+fn nurbs_curve_inverse(c: &Arc<NurbsCurve>, p: Vec3) -> f64 {
+    nurbs_curve_inverse_from(c, p, &kept_seeds(c))
+}
+
+/// The samples of a curve, with its parameters there.
+type Seeds = Rc<[(f64, Vec3)]>;
+
+/// [`nurbs_curve_seeds`], kept for the curves last asked for by this thread: one is searched for
+/// the points nearest to many others, one after the other.
+fn kept_seeds(c: &Arc<NurbsCurve>) -> Seeds {
+    const KEPT: usize = 256;
+    /// (a curve of more control points has its samples made anew: they would take much room)
+    const MOST: usize = 64;
+    type Kept = Vec<Option<(Arc<NurbsCurve>, Seeds)>>;
+    thread_local! {
+        static SEEDS: RefCell<Kept> = const { RefCell::new(Vec::new()) };
+    }
+    if c.control_points().len() > MOST {
+        return nurbs_curve_seeds(c).into();
+    }
+    // (a curve kept here stays alive, so its address is no other one's)
+    let at = (Arc::as_ptr(c) as usize >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+    let at = at >> (usize::BITS - KEPT.ilog2());
+    SEEDS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.is_empty() {
+            kept.resize_with(KEPT, || None);
+        }
+        if let Some((of, seeds)) = &kept[at] {
+            if Arc::ptr_eq(of, c) {
+                return seeds.clone();
+            }
+        }
+        let seeds: Seeds = nurbs_curve_seeds(c).into();
+        kept[at] = Some((c.clone(), seeds.clone()));
+        seeds
+    })
 }
 
 /// The samples of a NURBS curve that seed a closest-point search on it.
