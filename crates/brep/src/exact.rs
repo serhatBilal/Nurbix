@@ -78,6 +78,22 @@ fn face_normal(f: &Face, p: Vec3) -> Vec3 {
     }
 }
 
+/// The way out of the face `f` at its point `p`, a corner of it that is reached from `from`. At
+/// the tip of a cone or of a spindle there is no one normal: the axis then, by which the edges
+/// that meet there lie round it in their order.
+fn normal_at_corner(f: &Face, p: Vec3, from: Vec3, tol: f64) -> Vec3 {
+    let axis = match &f.surface {
+        Surface::Cone { frame, .. } | Surface::Torus { frame, .. } => frame.z,
+        _ => return face_normal(f, p),
+    };
+    let tips = crate::tess::poles(&f.surface);
+    if !tips.iter().any(|(tip, _)| (*tip - p).length() < tol) {
+        return face_normal(f, p);
+    }
+    let axis = unit(axis);
+    axis * axis.dot(face_normal(f, from)).signum()
+}
+
 /// Whether two faces lie on one surface and face the same way (told by their normals where the
 /// second is: a plane may be given from either side).
 fn one_way(a: &Face, b: &Face, size: f64) -> bool {
@@ -1698,7 +1714,11 @@ fn rings(
         if outs.len() == 1 {
             return Ok(outs[0]);
         }
-        let n = face_normal(f, half.end());
+        // (a little back along it, where it reaches a tip)
+        let (ta, tb) = half.edge.range();
+        let back = if half.fwd { 0.9 } else { 0.1 };
+        let from = half.edge.curve.point(ta + (tb - ta) * back);
+        let n = normal_at_corner(f, half.end(), from, work.on);
         let flat = |v: Vec3| unit(v - n * v.dot(n));
         // edges that leave tangent to each other (a round's cutter meets the faces it rolls on
         // so) are told apart by where they have got to a little further along: a chord of a
@@ -1874,14 +1894,19 @@ fn rings(
     Ok(out)
 }
 
-/// Rings on a sphere that bound pieces with nothing in common, sorted into those that may share
+/// Rings on a sphere (or a torus that runs through its axis) that bound pieces with nothing in common, sorted into those that may share
 /// one; `None` where all may.
 ///
 /// Two rings about one pole bound a band or a cap each, by the ways they run. Laid out together
 /// they always make the band: so each is laid out alone here, and two share a piece only where
 /// each lies on the other's.
 fn caps_apart(f: &Face, rings: &[Vec<CoEdge>], size: f64) -> Option<Vec<Vec<usize>>> {
-    if !matches!(f.surface, Surface::Sphere { .. }) {
+    let closed = match &f.surface {
+        Surface::Sphere { .. } => true,
+        Surface::Torus { major, minor, .. } => minor > major,
+        _ => false,
+    };
+    if !closed {
         return None;
     }
     let alone: Vec<_> = (rings.iter())

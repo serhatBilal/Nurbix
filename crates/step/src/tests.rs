@@ -1666,3 +1666,46 @@ fn pmi_given_in_the_program_reads_back_as_it_was_given() {
     assert_eq!(said, want);
     assert!(back.semantic.iter().all(|s| s.callouts == [s.part]));
 }
+
+/// A torus that runs through its axis is written as what STEP calls a degenerate one, and which
+/// part of it a face is on is told: the outer one round a small disc's rim, the inner one along a
+/// spindle.
+#[test]
+fn tori_that_run_through_their_axis_roundtrip_through_step() {
+    use nurbix_brep::fillet::fillet_edge;
+    use nurbix_brep::profile::{revolve_local, Loop2, Profile, ProfileAxis, Seg2};
+    use std::f64::consts::{PI, TAU};
+    let disc = cylinder_part(1.3, 4.0);
+    let rim = (disc.edges().iter()).position(|e| e.start.z > 3.9 && e.end.z > 3.9);
+    let round = fillet_edge(&disc, rim.unwrap(), 1.0, false).unwrap();
+    // (an arc of radius 5 about (-3, 0), from (0, -4) to (0, 4), turned about the y axis)
+    let half = (0.6f64).acos();
+    let arc = Seg2::Arc {
+        center: [-3.0, 0.0],
+        r: 5.0,
+        a0: -half,
+        a1: half,
+    };
+    let back = Seg2::Line {
+        a: [0.0, 4.0],
+        b: [0.0, -4.0],
+    };
+    let segs = vec![arc, back];
+    let (outer, holes) = (Loop2 { segs }, Vec::new());
+    let spindle = revolve_local(&Profile { outer, holes }, ProfileAxis::Y, TAU).unwrap();
+    // (the sum of the discs of radius sqrt(25 - y^2) - 3)
+    let want = PI * (2.0 * (34.0 * 4.0 - 64.0 / 3.0) - 6.0 * (12.0 + 25.0 * (0.8f64).asin()));
+    let got = volume(&spindle);
+    assert!((got - want).abs() < 1e-2 * want, "{got} for {want}");
+    for (part, outer) in [(round, ".T."), (spindle, ".F.")] {
+        let text = write_step(std::slice::from_ref(&part), "through the axis");
+        let own = text
+            .lines()
+            .find(|l| l.contains("DEGENERATE_TOROIDAL_SURFACE"));
+        assert!(own.unwrap_or_default().contains(outer), "{own:?}");
+        let back = read_step(&text).unwrap();
+        assert_eq!(back.warnings, Vec::<String>::new());
+        let (va, vb) = (volume(&part), volume(&back.parts[0]));
+        assert!((va - vb).abs() / va < 1e-6, "{va} vs {vb}");
+    }
+}

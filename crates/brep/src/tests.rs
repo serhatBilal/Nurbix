@@ -201,6 +201,92 @@ fn extrude_respects_plane_and_negative_depth() {
     assert_eq!(extrude_local(&open, 1.0).unwrap_err(), ProfileError::Open);
 }
 
+/// An arc whose ends lie on the axis, its centre beyond it (a spindle), on it (a ball) or before
+/// it (an apple), turned by any angle: closed, and of the right volume. Cut through its tips, beside
+/// them, or drilled along the axis, both pieces are closed and make up the whole.
+#[test]
+fn arcs_turned_about_an_axis_through_their_ends_are_sound() {
+    use crate::profile::*;
+    use crate::{boolean, primitives, Part, Xform};
+    use nurbix_mesh::csg::BoolOp;
+    use nurbix_nurbs::Vec3;
+    let volume = |p: &Part| {
+        let mut fine = TessParams::for_part(p);
+        fine.deflection = 2e-3;
+        let (mut m, rep) = tessellate_part(p, &fine);
+        m.weld(1e-6);
+        assert!(rep.failed_faces == 0 && m.is_watertight());
+        m.signed_volume()
+    };
+    for c in [-3.0f64, -0.5, 0.0, 0.5, 3.0] {
+        let h = (25.0 - c * c).sqrt();
+        let a = h.atan2(-c);
+        let arc = Seg2::Arc {
+            center: [c, 0.0],
+            r: 5.0,
+            a0: -a,
+            a1: a,
+        };
+        let back = Seg2::Line {
+            a: [0.0, h],
+            b: [0.0, -h],
+        };
+        let outer = Loop2 {
+            segs: vec![arc, back],
+        };
+        let profile = Profile {
+            outer,
+            holes: Vec::new(),
+        };
+        // (half of x squared over dy along the arc, by the antiderivative of
+        // (c + 5 cos t)^2 * 5 cos t / 2)
+        let of = |t: f64| {
+            let (s, c2) = (t.sin(), (2.0 * t).sin());
+            let cos = s;
+            let cos2 = t / 2.0 + c2 / 4.0;
+            let cos3 = s - s * s * s / 3.0;
+            2.5 * (c * c * cos + 10.0 * c * cos2 + 25.0 * cos3)
+        };
+        let area = of(a) - of(-a);
+        for turn in [TAU, 2.0, PI, 4.5] {
+            let part = revolve_local(&profile, ProfileAxis::Y, turn).unwrap();
+            let (got, want) = (volume(&part), turn * area);
+            assert!(
+                (got - want).abs() < 6e-3 * want,
+                "{c} {turn}: {got}, {want}"
+            );
+        }
+        // (its seam anywhere)
+        let whole = revolve_local(&profile, ProfileAxis::Y, TAU).unwrap();
+        let turned = |k: usize| {
+            let spin = Xform::rotation_about(Vec3::new(0.0, 1.0, 0.0), 0.7 * k as f64);
+            volume(&whole.transformed(&spin))
+        };
+        assert!((0..9).all(|k| (turned(k) - TAU * area).abs() < 6e-3 * TAU * area));
+        let wide = 5.0 + c;
+        let at = |x: f64| {
+            let slab = primitives::box_part(40.0, 40.0, 40.0);
+            slab.transformed(&Xform::translation(Vec3::new(x, -20.0, -20.0)))
+        };
+        let quarter = Xform::rotation_about(Vec3::new(1.0, 0.0, 0.0), PI / 2.0);
+        let drill = |x: f64| {
+            let tool = primitives::cylinder_part(0.2 * wide, 40.0).transformed(&quarter);
+            tool.transformed(&Xform::translation(Vec3::new(x, 20.0, 0.0)))
+        };
+        let tools = [at(0.0), at(0.3 * wide), drill(0.0), drill(0.4 * wide)];
+        for (k, tool) in tools.iter().enumerate() {
+            let ops = [BoolOp::Subtract, BoolOp::Intersect];
+            let [left, taken] = ops.map(|op| volume(&boolean(&whole, tool, op).unwrap()));
+            let sum = left + taken;
+            let off = (sum - TAU * area).abs();
+            assert!(off < 1e-2 * TAU * area, "{c}, tool {k}: {left} + {taken}");
+            if k == 0 {
+                assert!((left - taken).abs() < 1e-2 * sum, "{c}: {left}, {taken}");
+            }
+        }
+    }
+}
+
 #[test]
 fn revolved_profiles_match_pappus_volumes() {
     use crate::profile::*;

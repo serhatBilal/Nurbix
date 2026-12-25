@@ -876,7 +876,8 @@ impl Reader<'_> {
             | "CYLINDRICAL_SURFACE"
             | "CONICAL_SURFACE"
             | "SPHERICAL_SURFACE"
-            | "TOROIDAL_SURFACE" => r.params.get(2)?.f64()?,
+            | "TOROIDAL_SURFACE"
+            | "DEGENERATE_TOROIDAL_SURFACE" => r.params.get(2)?.f64()?,
             _ => return None,
         };
         let pl = self.rec(refp(r, 1)?, "AXIS2_PLACEMENT_3D").ok()?;

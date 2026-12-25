@@ -585,6 +585,18 @@ impl W {
         self.emit(format!("STYLED_ITEM('color',(#{psa}),#{target})"));
     }
 
+    /// A torus, or, where it runs through its axis, the outer or the inner part of it.
+    fn torus(&mut self, frame: &Frame, major: f64, minor: f64, outer: bool) -> u64 {
+        let a = self.placement(frame);
+        let (big, small) = (r(major), r(minor));
+        self.emit(if major < minor {
+            let outer = if outer { ".T." } else { ".F." };
+            format!("DEGENERATE_TOROIDAL_SURFACE('',#{a},{big},{small},{outer})")
+        } else {
+            format!("TOROIDAL_SURFACE('',#{a},{big},{small})")
+        })
+    }
+
     fn surface(&mut self, s: &Surface) -> u64 {
         match s {
             Surface::Plane(f) => {
@@ -615,14 +627,7 @@ impl W {
                 frame,
                 major,
                 minor,
-            } => {
-                let a = self.placement(frame);
-                self.emit(format!(
-                    "TOROIDAL_SURFACE('',#{a},{},{})",
-                    r(*major),
-                    r(*minor)
-                ))
-            }
+            } => self.torus(frame, *major, *minor, true),
             Surface::Revolution {
                 curve,
                 origin,
@@ -789,7 +794,14 @@ impl W {
             } else {
                 &f.surface
             };
-            let s = self.surface(surf);
+            let s = match surf {
+                Surface::Torus {
+                    frame,
+                    major,
+                    minor,
+                } if major < minor => self.torus(frame, *major, *minor, !on_the_inside(f)),
+                _ => self.surface(surf),
+            };
             let face = self.emit(format!(
                 "ADVANCED_FACE('',({}),#{s},{})",
                 bounds.join(","),
@@ -820,6 +832,32 @@ impl W {
         }
         solid
     }
+}
+
+/// Whether a face of a torus that runs through its axis is on the inner part of it.
+fn on_the_inside(f: &nurbix_brep::Face) -> bool {
+    let Surface::Torus {
+        frame,
+        major,
+        minor,
+    } = &f.surface
+    else {
+        return false;
+    };
+    let z = frame.z / frame.z.length();
+    let off = |p: Vec3| {
+        let d = p - frame.o;
+        let h = d.dot(z);
+        let rho = (d - z * h).length();
+        let from = |to: f64| (((rho - to).powi(2) + h * h).sqrt() - minor).abs();
+        from(-*major) - from(*major)
+    };
+    let coedges = f.loops.iter().flat_map(|l| &l.coedges);
+    let mids = coedges.map(|c| {
+        let (a, b) = c.edge.range();
+        off(c.edge.curve.point((a + b) * 0.5))
+    });
+    mids.sum::<f64>() < -1e-9 * minor
 }
 
 /// Degree-1 B-spline surface sampled from a screw face over the parameter box of its loops.
@@ -902,7 +940,7 @@ fn record_text(
                 scale_value(p, s);
             }
         }
-        "TOROIDAL_SURFACE" | "ELLIPSE" => {
+        "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" | "ELLIPSE" => {
             for k in [2, 3] {
                 if let Some(p) = params.get_mut(k) {
                     scale_value(p, s);

@@ -537,7 +537,8 @@ impl<'a> Reader<'a> {
                     radius: num(&r.params, 2)?,
                 }
             }
-            "TOROIDAL_SURFACE" => {
+            // (one that runs through its axis; which part of it a face is on, its borders tell)
+            "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" => {
                 let r = self.rec(id, name)?;
                 Surface::Torus {
                     frame: self.placement(refp(&r.params, 1)?)?,

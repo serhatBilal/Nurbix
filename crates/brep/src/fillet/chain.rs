@@ -2000,13 +2000,15 @@ fn chain_direct(
     }
     // the fillet must fit inside both faces: their other edges stay clear of it
     let fine = 1e-3 * reach.min(diag);
-    let mut chain_pts: Vec<Vec3> = pc.edges.iter().flat_map(|e| e.polyline(fine)).collect();
+    let chain_pts: Vec<Vec3> = pc.edges.iter().flat_map(|e| e.polyline(fine)).collect();
+    // (and out to a mitre, where it tapers to a point: how far it reaches beside each place)
+    let mut tips: Vec<([Vec3; 1], f64)> = Vec::new();
     for (mitre, &[_, k]) in mitres.iter().zip(&corners) {
-        // (out to the mitre)
         let v = vert[from[k]].v;
-        let steps = (1..=8).map(|i| i as f64 / 8.0);
-        let far = [mitre.curve.start, mitre.curve.end];
-        chain_pts.extend(steps.flat_map(|s| far.map(|q| v + (q - v) * s)));
+        for s in (1..=8).map(|i| i as f64 / 8.0) {
+            let far = [mitre.curve.start, mitre.curve.end];
+            tips.extend(far.map(|q| ([v + (q - v) * s], (1.02 - s) * 1.05 * reach)));
+        }
     }
     let beside = under.iter().flatten().filter_map(|u| u.beside.as_ref());
     let mut faces_seen = chain_faces.clone();
@@ -2023,7 +2025,10 @@ fn chain_direct(
                 {
                     continue;
                 }
-                if gap(&e.polyline(fine), &chain_pts) < 1.05 * reach {
+                let line = e.polyline(fine);
+                if gap(&line, &chain_pts) < 1.05 * reach
+                    || tips.iter().any(|(p, by)| gap(&line, p) < *by)
+                {
                     return None;
                 }
             }

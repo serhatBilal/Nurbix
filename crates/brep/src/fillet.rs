@@ -18,6 +18,7 @@ mod free;
 mod net;
 mod plain;
 mod rim_arc;
+mod shrink;
 mod smooth;
 mod strip;
 
@@ -2852,6 +2853,14 @@ fn one_by_one(
                 (_, None) => fillet_edge(&out, i, size, chamfer)?,
             };
         }
+        // (cut short by an earlier round, it may have ended there: it goes on to where the edge
+        // of the part as given ended)
+        if !whole && !reaches_its_ends(part, &out, i, size, chamfer) {
+            if let Some(better) = with_first_cutter(part, on, i, size, chamfer) {
+                made_by("a cutter along the edge as it was");
+                return Ok(better);
+            }
+        }
         Ok(out)
     };
     // (in any order they meet alike, but not in every one can each be made)
@@ -2892,6 +2901,83 @@ fn one_by_one(
         before = (steps, made);
     }
     Err(last.unwrap_or(FilletError::Degenerate))
+}
+
+/// Whether the round (or the chamfer) of the edge `i` of `part`, in `done` with others, takes off
+/// (or fills in) close to the edge's ends what it does alone.
+fn reaches_its_ends(part: &Part, done: &Part, i: usize, size: f64, chamfer: bool) -> bool {
+    let edges = part.edges();
+    let places = free::by_the_ends(part, &edges[i], size, chamfer);
+    let mut params = crate::tess::TessParams::for_part(done);
+    params.deflection = params.deflection.min(0.03 * size);
+    let tree = |p: &Part| nurbix_mesh::tree::Tree::new(&crate::tess::tessellate_part(p, &params).0);
+    let now = tree(done);
+    let mut left = places.into_iter().filter(|(p, off)| now.inside(*p) == *off);
+    let Some(first) = left.next() else {
+        return true;
+    };
+    let left: Vec<(Vec3, bool)> = std::iter::once(first).chain(left).collect();
+    // (another face may stand there: what the edge takes alone tells)
+    let was = tree(part);
+    let Ok(alone) = fillet_edge(part, i, size, chamfer) else {
+        return true;
+    };
+    let alone = tree(&alone);
+    !(left.iter()).any(|(p, off)| was.inside(*p) == *off && alone.inside(*p) != *off)
+}
+
+/// The edge `i` of `part` rounded or bevelled in `on`, which is `part` with others done, by
+/// a cutter along the edge as it was, where that reaches the edge's ends.
+fn with_first_cutter(part: &Part, on: &Part, i: usize, size: f64, chamfer: bool) -> Option<Part> {
+    let own = [part.edges()[i].clone()];
+    [Ends::Through, Ends::Flat, Ends::Chain]
+        .into_iter()
+        .find_map(|ends| {
+            let cutter = edge_cutter_opts(part, i, size, None, chamfer, 1.0, ends).ok()?;
+            let op = match cutter.add {
+                true => BoolOp::Union,
+                false => BoolOp::Subtract,
+            };
+            let mut out = boolean(on, &cutter.part, op).ok()?;
+            out.name = part.name.clone();
+            out.color = part.color;
+            let good = rim_result_is_sound(&out)
+                && free::cutter_served(part, &out, &own, size, chamfer)
+                && reaches_its_ends(part, &out, i, size, chamfer)
+                && (!cutter.add || fills_as_alone(part, on, &out, i, size, chamfer));
+            good.then_some(out)
+        })
+}
+
+/// Whether `done`, which is `on` (`part` with others done) with the edge `i` filled in, is filled
+/// only where that edge does so alone, and not where another round has taken off.
+fn fills_as_alone(part: &Part, on: &Part, done: &Part, i: usize, size: f64, chamfer: bool) -> bool {
+    let Ok(alone) = fillet_edge(part, i, size, chamfer) else {
+        return false;
+    };
+    let mut params = crate::tess::TessParams::for_part(done);
+    params.deflection = params.deflection.min(0.02 * size);
+    let mesh = |p: &Part| crate::tess::tessellate_part(p, &params).0;
+    let tree = |p: &Part| nurbix_mesh::tree::Tree::new(&mesh(p));
+    let (was, before, alone) = (tree(part), tree(on), tree(&alone));
+    let made = mesh(done);
+    // places a little under the skin
+    let mut places = made.triangles.iter().flat_map(|t| {
+        let [a, b, c] = t.map(|k| made.vertices[k as usize]);
+        let n = (b - a).cross(c - a);
+        let n = n / n.length().max(1e-300);
+        let mid = (a + b + c) / 3.0;
+        [mid, (mid + a) * 0.5, (mid + b) * 0.5, (mid + c) * 0.5].map(|p| p - n * (0.1 * size))
+    });
+    let wrong = |p: Vec3| !before.inside(p) && (was.inside(p) || !alone.inside(p));
+    // (one that lies on a face is told by what is around it)
+    let by = 0.03 * size;
+    let around = [
+        Vec3::new(by, 0.0, 0.0),
+        Vec3::new(0.0, by, 0.0),
+        Vec3::new(0.0, 0.0, by),
+    ];
+    !places.any(|p| wrong(p) && around.iter().all(|d| wrong(p + *d) && wrong(p - *d)))
 }
 
 /// The edge of `part` that is still where `edge` was, wholly or a piece of it, and still sharp.
@@ -3022,6 +3108,11 @@ fn fillet_with_retries(
     if size_end.is_none() && std::env::var_os("NURBIX_DIRECT_LAST").is_none() {
         if let Some(done) = chain::edge_direct(part, edge_index, size, chamfer, points) {
             made_by("a straight edge's edit");
+            return Ok(done);
+        }
+        let round = || net::beside_round_walls(part, edge_index, size);
+        if let Some(done) = (!chamfer).then(round).flatten() {
+            made_by("an upright edge's edit");
             return Ok(done);
         }
     }

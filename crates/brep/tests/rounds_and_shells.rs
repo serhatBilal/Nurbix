@@ -2874,6 +2874,200 @@ fn several_edges_are_rounded_in_one_step() {
     }
 }
 
+/// Every edge of a plate whose outline has arcs and corners rounded in one step: a D, a lens, a
+/// plate with three round corners and a sharp one, up to a ball as round as those corners. The
+/// solid is the plate shrunk by the ball and grown by it again, which tells its volume exactly;
+/// its faces are planes, cylinders, tori and balls.
+#[test]
+fn every_edge_of_a_plate_with_arcs_and_corners_is_rounded_in_one_step() {
+    let (tall, turn) = (7.0, 0.5 * PI);
+    let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a, b };
+    let arc = |center: [f64; 2], r: f64, a0: f64, a1: f64| Seg2::Arc { center, r, a0, a1 };
+    // the piece of a disc of radius `r` beyond a line `d` from its centre: area and outline
+    let beyond = |r: f64, d: f64| {
+        let (half, chord) = ((d / r).acos(), (r * r - d * d).sqrt());
+        (r * r * half - d * chord, 2.0 * r * half, 2.0 * chord)
+    };
+    // the outlines, and the area and the length of each moved in by the ball's radius
+    type Moved = Box<dyn Fn(f64) -> (f64, f64) + Sync>;
+    let d = vec![
+        line([0.0, 8.0], [0.0, -8.0]),
+        arc([0.0, 0.0], 8.0, -turn, turn),
+    ];
+    let d_moved = move |s: f64| {
+        let (area, round, chord) = beyond(8.0 - s, s);
+        (area, round + chord)
+    };
+    let at = (7.0f64 / 12.0).acos();
+    let lens = vec![
+        arc([-7.0, 0.0], 12.0, -at, at),
+        arc([7.0, 0.0], 12.0, PI - at, PI + at),
+    ];
+    let lens_moved = move |s: f64| {
+        let (area, round, _) = beyond(12.0 - s, 7.0);
+        (2.0 * area, 2.0 * round)
+    };
+    let (w, h) = (20.0, 14.0);
+    let plate = vec![
+        line([0.0, 0.0], [w - 2.0, 0.0]),
+        arc([w - 2.0, 2.0], 2.0, -turn, 0.0),
+        line([w, 2.0], [w, h - 2.0]),
+        arc([w - 2.0, h - 2.0], 2.0, 0.0, turn),
+        line([w - 2.0, h], [2.0, h]),
+        arc([2.0, h - 2.0], 2.0, turn, PI),
+        line([0.0, h - 2.0], [0.0, 0.0]),
+    ];
+    let plate_moved = move |s: f64| {
+        let (a, b, r) = (w - 2.0 * s, h - 2.0 * s, 2.0 - s);
+        let (cut, less) = (3.0 * (1.0 - PI / 4.0) * r * r, 3.0 * (2.0 - turn) * r);
+        (a * b - cut, 2.0 * (a + b) - less)
+    };
+    let all: [(&str, Vec<Seg2>, Moved); 3] = [
+        ("D", d, Box::new(d_moved)),
+        ("lens", lens, Box::new(lens_moved)),
+        ("plate", plate, Box::new(plate_moved)),
+    ];
+    all.into_par_iter().for_each(|(name, segs, moved)| {
+        let count = segs.len();
+        let outer = Loop2 { segs: segs.clone() };
+        let holes = Vec::new();
+        let part = extrude_local(&Profile { outer, holes }, tall).unwrap();
+        for s in [0.4, 1.3, 2.0] {
+            let every: Vec<usize> = (0..part.edges().len()).collect();
+            let out = fillet_edges(&part, &every, s).unwrap();
+            let (area, round) = moved(s);
+            let inner = tall - 2.0 * s;
+            let skin = (2.0 * area + round * inner) * s;
+            let bends = (PI * inner + turn * round) * s * s;
+            let want = area * inner + skin + bends + 4.0 / 3.0 * PI * s * s * s;
+            let got = fine_volume(&out, 1e-4);
+            // (the mesh of the rounds lies within by about two thirds of its deflection)
+            assert!((got - want).abs() < 0.04, "{name} {s}: {got} for {want}");
+            let plain = |f: &Face| {
+                let s = &f.surface;
+                matches!(s, Surface::Plane(_) | Surface::Cylinder { .. })
+                    || matches!(s, Surface::Torus { .. } | Surface::Sphere { .. })
+            };
+            assert!(out.faces.iter().all(plain), "{name} {s}");
+            // the plate's own faces, a round for every edge that is sharp and one along each
+            // piece of the outline, a ball in every sharp corner
+            let sharp = if *name == "plate" { 1 } else { 2 };
+            assert_eq!(out.faces.len(), 2 + 3 * count + 3 * sharp, "{name} {s}");
+        }
+    });
+}
+
+/// The volume of a solid of planes and rounds, from a mesh that lies this close to them.
+fn fine_volume(p: &Part, deflection: f64) -> f64 {
+    let mut fine = nurbix_brep::TessParams::for_part(p);
+    fine.deflection = deflection;
+    let (mut m, rep) = nurbix_brep::tessellate_part(p, &fine);
+    m.weld(1e-6);
+    assert!(rep.failed_faces == 0 && m.is_watertight());
+    m.signed_volume()
+}
+
+/// Every edge of a pocket (or a boss) with corners inwards and outwards: its uprights, its rim and
+/// its floor meet in balls and quarter rings.
+#[test]
+fn every_edge_of_a_pocket_with_an_inner_corner_is_rounded_in_one_step() {
+    use nurbix_brep::profile::{Loop2, Profile, Seg2};
+    use std::f64::consts::PI;
+    let corners = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 8.0],
+        [8.0, 8.0],
+        [8.0, 18.0],
+        [0.0, 18.0],
+    ];
+    let segs = (0..6).map(|i| Seg2::Line {
+        a: corners[i],
+        b: corners[(i + 1) % 6],
+    });
+    let outer = Loop2 {
+        segs: segs.collect(),
+    };
+    let holes = Vec::new();
+    let (tall, area) = (6.0, 20.0 * 8.0 + 8.0 * 10.0);
+    let shape = extrude_local(&Profile { outer, holes }, tall).unwrap();
+    let block = box_part(36.0, 34.0, 20.0);
+    let block = block.transformed(&Xform::translation(Vec3::new(-8.0, -8.0, -20.0)));
+    let sunk = shape.transformed(&Xform::translation(Vec3::new(0.0, 0.0, -tall)));
+    let own = |p: &Part, low: f64| {
+        let edges = p.edges();
+        let on = |v: Vec3| {
+            let inside = v.x > -1e-6 && v.x < 20.0 + 1e-6 && v.y > -1e-6 && v.y < 18.0 + 1e-6;
+            inside && v.z > low - 1e-6 && v.z < low + tall + 1e-6
+        };
+        let all = (0..edges.len()).filter(|&i| on(edges[i].start) && on(edges[i].end));
+        all.collect::<Vec<usize>>()
+    };
+    let solids = [
+        (boolean(&block, &sunk, BoolOp::Subtract).unwrap(), -tall),
+        (boolean(&block, &shape, BoolOp::Union).unwrap(), 0.0),
+    ];
+    solids.par_iter().for_each(|(part, low)| {
+        let edges = own(part, *low);
+        assert_eq!(edges.len(), 18);
+        for s in [0.5, 1.5, 2.5] {
+            let out = fillet_edges(part, &edges, s).unwrap();
+            // five corners lose what the sixth gains; what the rim takes the foot gives, but
+            // for the bends
+            let ground = area - 4.0 * (1.0 - PI / 4.0) * s * s;
+            let bends = 2.0 * PI * (5.0 / 3.0 - PI / 2.0) * s * s * s;
+            let own = (ground * tall + bends) * if *low < 0.0 { -1.0 } else { 1.0 };
+            let want = 36.0 * 34.0 * 20.0 + own;
+            let got = fine_volume(&out, 1e-4);
+            assert!((got - want).abs() < 0.04, "{low} {s}: {got} for {want}");
+            let free = |f: &&Face| matches!(f.surface, Surface::Nurbs(_));
+            assert_eq!(out.faces.iter().filter(free).count(), 0, "{low} {s}");
+            // its floor or top, walls, uprights, rounds of both outlines and what turns them
+            assert_eq!(out.faces.len(), 6 + 1 + 6 + 6 + 12 + 12, "{low} {s}");
+        }
+    });
+}
+
+/// Edges shorter than the ball can follow, and small faces it cannot touch, are swallowed: the box
+/// is rounded as if the narrow bevel and the small cut off its corners were not there.
+#[test]
+fn a_ball_too_big_for_a_narrow_bevel_rounds_over_it() {
+    use std::f64::consts::PI;
+    let sides = [24.0, 18.0, 14.0];
+    let block = box_part(sides[0], sides[1], sides[2]);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let edge = edge_at(&block, |v| near(v.y, 0.0) && near(v.z, sides[2]));
+    let bevelled = fillet_edge(&block, edge, 0.6, true).unwrap();
+    // (a slanted slab over the corner far from the bevel)
+    let slab = box_part(40.0, 40.0, 10.0);
+    let axis = Vec3::new(-1.0, 1.0, 0.0) / 2.0f64.sqrt();
+    let lean = Xform::rotation_about(axis, 2.0f64.sqrt().atan());
+    let n = Vec3::new(1.0, 1.0, 1.0) / 3.0f64.sqrt();
+    let lean = slab
+        .transformed(&Xform::translation(Vec3::new(-20.0, -20.0, 0.0)))
+        .transformed(&lean);
+    let up = lean.faces.iter().any(|f| match &f.surface {
+        Surface::Plane(at) => (at.z / at.z.length() - n).length() < 1e-9,
+        _ => false,
+    });
+    assert!(up);
+    let at = Vec3::new(sides[0], sides[1], sides[2]) - n * 0.9;
+    let cut = lean.transformed(&Xform::translation(at));
+    let both = boolean(&bevelled, &cut, BoolOp::Subtract).unwrap();
+    for (part, edges) in [(&bevelled, 15), (&both, 18)] {
+        assert_eq!(part.edges().len(), edges);
+        let every: Vec<usize> = (0..edges).collect();
+        let r = 2.0;
+        let out = fillet_edges(part, &every, r).unwrap();
+        let [a, b, c] = sides.map(|s| s - 2.0 * r);
+        let skin = 2.0 * (a * b + b * c + c * a) * r;
+        let want = a * b * c + skin + PI * r * r * (a + b + c) + 4.0 / 3.0 * PI * r * r * r;
+        let got = fine_volume(&out, 1e-4);
+        assert!((got - want).abs() < 0.06, "{got} for {want}");
+        assert_eq!(out.faces.len(), 6 + 12 + 8);
+    }
+}
+
 /// An edge that goes on smoothly where the solid grows out (up the round at the foot of a block)
 /// is rounded up to there: its round ends flat, and nothing beside it is cut.
 #[test]

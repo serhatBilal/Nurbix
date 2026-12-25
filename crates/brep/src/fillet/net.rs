@@ -1,16 +1,18 @@
-//! Edges between flat faces (and arcs between a flat face and a round wall square to it) rounded
-//! together, as many as are picked: the B-Rep edited at once, with no boolean. What a round ends
+//! Edges between flat faces (and those between round walls and flat ones square to them: the
+//! arcs of an outline, and the straight edges its corners rise in) rounded together, as many as are picked: the B-Rep edited at once, with no boolean. What a round ends
 //! in is told by the vertex there: the ball stands still where three rounds meet, a chain runs on
 //! smoothly, two rounds meet in a mitre, one alone ends in the face it runs up to.
 
 use super::{
-    chain, diag_of, faces_of, free, lies_smooth, remains, rim_result_is_sound, trace, FilletError,
+    chain, diag_of, faces_of, free, lies_smooth, remains, rim_result_is_sound, shrink, trace,
+    FilletError,
 };
 use crate::geom::{unwrap_near, Curve, Frame, Surface};
 use crate::ssi;
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 fn unit(v: Vec3) -> Vec3 {
@@ -27,8 +29,8 @@ struct Pick {
     turn: f64,
 }
 
-/// A round's end: where it touches its two faces, and the edge across from the one to the other.
-type End = ([Vec3; 2], Arc<Edge>);
+/// A round's end: where it touches its two faces, and the edges across from the one to the other.
+type End = ([Vec3; 2], Vec<Arc<Edge>>);
 
 struct Net<'a> {
     part: &'a Part,
@@ -43,6 +45,8 @@ struct Net<'a> {
     across: Vec<(usize, Vec3, Arc<Edge>)>,
     /// The balls: their centres, outward or not, and their borders.
     balls: Vec<(Vec3, f64, Vec<Arc<Edge>>)>,
+    /// Where the ball is too big for some of the edges: what there is in their place.
+    shrunk: Option<shrink::Shrunk>,
 }
 
 /// The point as far from three planes through `v` as `off` is long, on their inner side for a
@@ -59,7 +63,92 @@ fn arc(c: Vec3, a: Vec3, b: Vec3) -> Edge {
     Edge::new(Curve::Circle { frame, radius }, a, b, true)
 }
 
+/// Where the circles about `o` of the radii `r` cross, in a plane.
+fn crossings(o: [[f64; 2]; 2], r: [f64; 2]) -> Option<[[f64; 2]; 2]> {
+    let d = [o[1][0] - o[0][0], o[1][1] - o[0][1]];
+    let l = d[0].hypot(d[1]);
+    let a = (r[0] * r[0] - r[1] * r[1] + l * l) / (2.0 * l);
+    let h = r[0] * r[0] - a * a;
+    (l > 1e-9 * (r[0] + r[1]) && h > 0.0).then(|| {
+        let (e, h) = ([d[0] / l, d[1] / l], h.sqrt());
+        [h, -h].map(|h| [o[0][0] + e[0] * a - e[1] * h, o[0][1] + e[1] * a + e[0] * h])
+    })
+}
+
+/// The line in which a round touches a face of its own, or the point it shrinks to.
+enum Border {
+    Along(Arc<Edge>),
+    Point,
+}
+
 impl Net<'_> {
+    fn surface(&self, f: usize) -> &Surface {
+        &self.part.faces[f].surface
+    }
+
+    fn is_flat(&self, f: usize) -> bool {
+        matches!(self.surface(f), Surface::Plane(_))
+    }
+
+    /// Whether the face `f` keeps one section along `way`.
+    fn runs_along(&self, f: usize, way: Vec3) -> bool {
+        match self.surface(f) {
+            Surface::Plane(at) => unit(at.z).dot(way).abs() < 1e-9,
+            Surface::Cylinder { frame, .. } => unit(frame.z).cross(way).length() < 1e-9,
+            _ => false,
+        }
+    }
+
+    /// The point of the face `f`'s surface nearest the ball's centre `c`.
+    fn foot(&self, f: usize, c: Vec3) -> Vec3 {
+        let (u, v) = self.surface(f).inverse(c, None);
+        self.surface(f).point(u, v)
+    }
+
+    /// The centre of the ball beside the point `at` of a straight edge, one of whose faces at
+    /// least is round: in the plane square to the edge, where the walls moved by the ball's
+    /// radius cross, the place nearest the edge.
+    fn between_walls(&self, p: &Pick, at: Vec3, way: Vec3) -> Option<Vec3> {
+        let r = p.turn * self.size;
+        let n = self.normals(p, at);
+        let x = n[0];
+        let y = way.cross(x);
+        let flat = |q: Vec3| [(q - at).dot(x), (q - at).dot(y)];
+        // the axis of a round wall and how far from it the centre lies
+        let circle = |i: usize| match self.surface(p.faces[i]) {
+            Surface::Cylinder { frame, radius } => {
+                let o = flat(frame.o);
+                let away = flat(at + n[i]);
+                let out = away[0] * o[0] + away[1] * o[1] < 0.0;
+                let far = if out { radius - r } else { radius + r };
+                (far > 0.01 * self.size).then_some((o, far))
+            }
+            _ => None,
+        };
+        let round = [0, 1].map(|i| !self.is_flat(p.faces[i]));
+        let places = match round {
+            [true, true] => {
+                let ((a, r), (b, s)) = (circle(0)?, circle(1)?);
+                crossings([a, b], [r, s])?
+            }
+            [false, false] => return None,
+            _ => {
+                let i = usize::from(round[1]);
+                let (o, far) = circle(i)?;
+                let m = flat(at + n[1 - i]);
+                let off = o[0] * m[0] + o[1] * m[1] + r;
+                let half = far * far - off * off;
+                if half <= 0.0 {
+                    return None;
+                }
+                let half = half.sqrt();
+                [half, -half].map(|h| [o[0] - m[0] * off - m[1] * h, o[1] - m[1] * off + m[0] * h])
+            }
+        };
+        let [a, b] = places.map(|q| (q[0].hypot(q[1]), at + x * q[0] + y * q[1]));
+        Some(if a.0 < b.0 { a.1 } else { b.1 })
+    }
+
     fn normal(&self, f: usize, p: Vec3) -> Vec3 {
         let f = &self.part.faces[f];
         let (u, v) = f.surface.inverse(p, None);
@@ -75,9 +164,12 @@ impl Net<'_> {
         if f == g || (edge.end - edge.start).length() < 1e3 * self.tol {
             return None;
         }
-        let surface = |f: usize| &self.part.faces[f].surface;
-        let known = match (&edge.curve, surface(f), surface(g)) {
+        let known = match (&edge.curve, self.surface(f), self.surface(g)) {
             (Curve::Line { .. }, Surface::Plane(_), Surface::Plane(_)) => true,
+            (Curve::Line { .. }, _, _) => {
+                let way = unit(edge.end - edge.start);
+                [f, g].into_iter().all(|f| self.runs_along(f, way))
+            }
             (
                 Curve::Circle { frame, radius },
                 Surface::Plane(p),
@@ -139,6 +231,13 @@ impl Net<'_> {
         if !(-0.985..0.9999).contains(&cos) {
             return None;
         }
+        let straight = matches!(p.edge.curve, Curve::Line { .. });
+        if straight && p.faces.iter().any(|f| !self.is_flat(*f)) {
+            let c = self.between_walls(p, at, way)?;
+            let q = p.faces.map(|f| self.foot(f, c));
+            let ahead = |i: usize| (q[i] - at).dot(into[i]) > self.tol;
+            return (ahead(0) && ahead(1)).then_some((q, c));
+        }
         let leg = self.size * ((1.0 - cos) / (1.0 + cos)).sqrt();
         let q = into.map(|d| at + d * leg);
         Some((q, q[0] - n[0] * (p.turn * self.size)))
@@ -154,6 +253,172 @@ impl Net<'_> {
         let end = usize::from((e.start - v).length() > self.tol);
         let at = self.short.entry(i).or_default();
         at[end].is_none().then(|| at[end] = Some(p))
+    }
+
+    /// The ball that stands still in the corner `v` between three faces, all of whose edges are
+    /// the picks `here`.
+    fn ball(&mut self, v: Vec3, here: &[(usize, usize)]) -> Option<()> {
+        let turn = self.picks[here[0].0].turn;
+        let r = turn * self.size;
+        let flat = |k: usize| matches!(self.picks[k].edge.curve, Curve::Line { .. });
+        let mut faces: Vec<usize> = here.iter().flat_map(|k| self.picks[k.0].faces).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        let [f, g, h] = faces[..] else { return None };
+        let centre = if [f, g, h].iter().all(|f| self.is_flat(*f)) {
+            between(v, [f, g, h].map(|f| self.normal(f, v)), r)?
+        } else {
+            // over the edge the walls rise in, on a flat face square to it
+            here.iter().find_map(|&(k, end)| {
+                let p = &self.picks[k];
+                let top = *[f, g, h].iter().find(|f| !p.faces.contains(f))?;
+                let (way, n) = (self.place(p, end as f64).1, self.normal(top, v));
+                let over = self.is_flat(top) && flat(k) && n.cross(way).length() < 1e-9;
+                over.then(|| Some(self.touch(p, v, way)?.1 - n * r))?
+            })?
+        };
+        let mut borders = Vec::with_capacity(3);
+        for &(k, end) in here {
+            let q = self.picks[k].faces.map(|f| self.foot(f, centre));
+            let e = Arc::new(arc(centre, q[0], q[1]));
+            borders.push(e.clone());
+            self.ends[k][end] = Some((q, vec![e]));
+        }
+        self.balls.push((centre, turn, borders));
+        Some(())
+    }
+
+    /// Whether the pick `k` is still there with a ball as big as this (see [`shrink`]).
+    fn is_there(&self, k: usize) -> bool {
+        self.shrunk.as_ref().is_none_or(|s| s.sides[k].there)
+    }
+
+    /// Where the ball is too big for some of the edges between corners of three flat faces: the
+    /// edges and the balls there are instead, and the places of the corners those stand for.
+    /// Nothing where it is not. `None` where it cannot be told.
+    fn shrink(&mut self, vertices: &[(Vec3, Vec<(usize, usize)>)]) -> Option<Vec<Vec3>> {
+        let mut corners: Vec<shrink::Corner> = Vec::new();
+        let no = [None, None];
+        let mut ends: Vec<[Option<usize>; 2]> = vec![no; self.picks.len()];
+        let mut old = Vec::new();
+        for (v, here) in vertices {
+            let at = |p: Vec3| (p - *v).length() < self.tol;
+            let all = self.all.iter().filter(|e| at(e.start) || at(e.end));
+            let mut faces: Vec<usize> = here.iter().flat_map(|k| self.picks[k.0].faces).collect();
+            faces.sort_unstable();
+            faces.dedup();
+            let turn = self.picks[here[0].0].turn;
+            let alike = here.iter().all(|k| self.picks[k.0].turn == turn);
+            let &[f, g, h] = &faces[..] else { continue };
+            if here.len() != 3 || all.count() != 3 || !alike {
+                continue;
+            }
+            if ![f, g, h].iter().all(|f| self.is_flat(*f)) {
+                continue;
+            }
+            for &(k, end) in here {
+                ends[k][end] = Some(corners.len());
+            }
+            let faces = [f, g, h];
+            corners.push(shrink::Corner { at: *v, faces });
+            old.push(*v);
+        }
+        let turn = self.picks[0].turn;
+        let sides = self.picks.iter().zip(&ends).map(|(p, ends)| shrink::Side {
+            faces: p.faces,
+            corners: *ends,
+            way: unit(p.edge.end - p.edge.start),
+            there: true,
+        });
+        let sides: Vec<shrink::Side> = sides.collect();
+        let count = sides.len();
+        // (a flat face's normal is the same everywhere)
+        let normal = |f: usize| self.normal(f, Vec3::ZERO);
+        let shrunk = shrink::shrunk(corners, sides, normal, (self.size, turn));
+        let shrunk = shrunk.or_else(|| {
+            if trace() {
+                eprintln!("fillet net: too large, and what is left cannot be told");
+            }
+            None
+        })?;
+        if shrunk.sides.len() == count && shrunk.gone.is_empty() {
+            return Some(Vec::new());
+        }
+        // the new edges, as long as the rounds along them
+        let mut new = Vec::new();
+        for s in &shrunk.sides[count..] {
+            let [f, g] = s.faces;
+            let [n, m] = [normal(f), normal(g)];
+            // (into each face: away from what the other bounds, or towards it)
+            let with = [n.cross(s.way).dot(m), m.cross(s.way).dot(n)].map(|d| d * turn < 0.0);
+            let ends = s.corners.map(|c| {
+                let c = &shrunk.corners[c?];
+                let ball = between(c.at, c.faces.map(normal), turn * self.size)?;
+                Some(c.at + s.way * (ball - c.at).dot(s.way))
+            });
+            let [Some(a), Some(b)] = ends else {
+                return None;
+            };
+            let line = Curve::Line { o: a, dir: b - a };
+            new.push(Pick {
+                edge: Arc::new(Edge::new(line, a, b, true)),
+                faces: s.faces,
+                with,
+                turn,
+            });
+        }
+        self.picks.extend(new);
+        self.ends.resize_with(self.picks.len(), || [None, None]);
+        let balls: Vec<(Vec3, Vec<(usize, usize)>)> = (shrunk.corners.iter().enumerate())
+            .map(|(c, corner)| {
+                let sides = shrunk.sides.iter().enumerate().filter(|(_, s)| s.there);
+                let here = sides.flat_map(|(k, s)| {
+                    let ends = s.corners.into_iter().enumerate();
+                    ends.filter(|(_, x)| *x == Some(c))
+                        .map(move |(end, _)| (k, end))
+                });
+                (corner.at, here.collect())
+            })
+            .collect();
+        self.shrunk = Some(shrunk);
+        for (at, here) in balls.iter().filter(|b| !b.1.is_empty()) {
+            if here.len() != 3 {
+                return None;
+            }
+            self.ball(*at, here)?;
+        }
+        Some(old)
+    }
+
+    /// The loop of the face `f` that has the pick `first`, along the borders of the picks there
+    /// are, from ball to ball.
+    fn walk(&self, f: usize, first: usize) -> Option<Vec<(usize, bool)>> {
+        let sides = &self.shrunk.as_ref()?.sides;
+        let with = |k: usize| {
+            let i = self.picks[k].faces.iter().position(|g| *g == f)?;
+            Some(self.picks[k].with[i])
+        };
+        let mut way = vec![(first, with(first)?)];
+        loop {
+            let &(k, forward) = way.last()?;
+            let to = sides[k].corners[usize::from(forward)]?;
+            let mut on = (0..sides.len()).filter(|&j| {
+                let s = &sides[j];
+                j != k && s.there && s.faces.contains(&f) && s.corners.contains(&Some(to))
+            });
+            let next = on.next()?;
+            let forward = with(next)?;
+            if on.next().is_some() || sides[next].corners[usize::from(!forward)] != Some(to) {
+                return None;
+            }
+            if next == first {
+                return Some(way);
+            }
+            if way.len() > sides.len() {
+                return None;
+            }
+            way.push((next, forward));
+        }
     }
 
     /// The vertex `v`, where the picks `here` end.
@@ -184,22 +449,7 @@ impl Net<'_> {
         };
         match (here, others.as_slice()) {
             // the ball stands still between three faces
-            ([a, b, c], []) if [a, b, c].iter().all(|k| flat(k.0)) => {
-                let mut faces: Vec<usize> =
-                    here.iter().flat_map(|k| self.picks[k.0].faces).collect();
-                faces.sort_unstable();
-                faces.dedup();
-                let [f, g, h] = faces[..] else { return None };
-                let centre = between(v, [f, g, h].map(|f| self.normal(f, v)), r)?;
-                let mut borders = Vec::with_capacity(3);
-                for &(k, end) in here {
-                    let q = self.picks[k].faces.map(|f| centre + self.normal(f, v) * r);
-                    let e = Arc::new(arc(centre, q[0], q[1]));
-                    borders.push(e.clone());
-                    self.ends[k][end] = Some((q, e));
-                }
-                self.balls.push((centre, turn, borders));
-            }
+            ([_, _, _], []) => self.ball(v, here)?,
             (&[a, b], more) => {
                 let ((wa, da), (wb, db)) = (ways(a), ways(b));
                 let shared = |f: &usize| self.picks[b.0].faces.contains(f);
@@ -215,8 +465,8 @@ impl Net<'_> {
                         return None;
                     }
                     let e = Arc::new(arc(c, qa[0], qa[1]));
-                    self.ends[a.0][a.1] = Some((qa, e.clone()));
-                    self.ends[b.0][b.1] = Some((qb, e));
+                    self.ends[a.0][a.1] = Some((qa, vec![e.clone()]));
+                    self.ends[b.0][b.1] = Some((qb, vec![e]));
                     match more {
                         [] => {}
                         [g] => self.cut(*g, v, qa[1 - i])?,
@@ -229,14 +479,15 @@ impl Net<'_> {
                         return None;
                     }
                     let walls = [self.picks[a.0].faces[1 - i], self.picks[b.0].faces[1 - j]];
-                    if walls[0] == walls[1] {
+                    if walls[0] == walls[1]
+                        || [one, walls[0], walls[1]].iter().any(|f| !self.is_flat(*f))
+                    {
                         return None;
                     }
                     let [m, n] = walls.map(|f| self.normal(f, v));
                     let top = self.normal(one, v);
                     let c = between(v, [top, m, n], r)?;
                     let p = c + top * r;
-                    // (both reach the edge between the walls in one place)
                     let u = unit(m.cross(n));
                     let on = |n: Vec3, d: Vec3| -> Option<Vec3> {
                         let (q, e) = (c + n * r, d - u * d.dot(u));
@@ -244,15 +495,53 @@ impl Net<'_> {
                         (e.dot(e) > 1e-9).then(|| q + d * s)
                     };
                     let (q, w) = (on(m, da)?, on(n, db)?);
-                    if (q - w).length() > self.tol {
-                        return None;
-                    }
-                    let cut = (p - c).cross(q - c);
-                    let e = Arc::new(self.slanted(c, [p, c + m * r], da, (q, cut), [p, q])?);
-                    let order = |i: usize| if i == 0 { [p, q] } else { [q, p] };
-                    self.ends[a.0][a.1] = Some((order(i), e.clone()));
-                    self.ends[b.0][b.1] = Some((order(j), e));
-                    self.cut(*g, v, q)?;
+                    let ends = if (q - w).length() < self.tol {
+                        // (both reach the edge between the walls in one place)
+                        let cut = (p - c).cross(q - c);
+                        let e = self.slanted(c, [p, c + m * r], da, (q, cut), [p, q])?;
+                        let e = vec![Arc::new(e)];
+                        self.cut(*g, v, q)?;
+                        [(q, e.clone()), (q, e)]
+                    } else {
+                        // the one that turns less ends first, on its wall; the other goes on
+                        // over that wall to the edge
+                        let swap = top.dot(m) < top.dot(n);
+                        let ((m, da), (n, db), wall, w) = match swap {
+                            false => ((m, da), (n, db), walls[0], w),
+                            true => ((n, db), (m, da), walls[1], q),
+                        };
+                        let (cut, slope) = (da - db, db.dot(m));
+                        if cut.dot(da) < 0.01 || slope.abs() < 0.05 {
+                            return None;
+                        }
+                        let q = c + m * r - da * (m.dot(cut) * r / da.dot(cut));
+                        if (q - w).length() < 20.0 * self.tol {
+                            return None;
+                        }
+                        let first = self.slanted(c, [p, c + m * r], da, (c, cut), [p, q])?;
+                        let from = q - db * (q - c).dot(db);
+                        let rest = self.slanted(c, [from, c + n * r], db, (q, m), [q, w])?;
+                        let (first, rest) = (Arc::new(first), Arc::new(rest));
+                        self.across.push((wall, v, rest.clone()));
+                        self.cut(*g, v, w)?;
+                        let (short, long) = ((q, vec![first.clone()]), (w, vec![first, rest]));
+                        match swap {
+                            false => [short, long],
+                            true => [long, short],
+                        }
+                    };
+                    // (from the first of a round's faces to the second)
+                    let end = |i: usize, (q, mut e): (Vec3, Vec<Arc<Edge>>)| {
+                        if i == 0 {
+                            ([p, q], e)
+                        } else {
+                            e.reverse();
+                            ([q, p], e)
+                        }
+                    };
+                    let [x, y] = ends;
+                    self.ends[a.0][a.1] = Some(end(i, x));
+                    self.ends[b.0][b.1] = Some(end(j, y));
                 }
             }
             (&[a], &[g, h]) => {
@@ -296,7 +585,7 @@ impl Net<'_> {
                     (q, arc(c, q[0], q[1]))
                 };
                 let e = Arc::new(e);
-                self.ends[a.0][a.1] = Some((ends, e.clone()));
+                self.ends[a.0][a.1] = Some((ends, vec![e.clone()]));
                 self.cut(g, v, ends[0])?;
                 self.cut(h, v, ends[1])?;
                 self.across.push((cap, v, e));
@@ -340,7 +629,7 @@ impl Net<'_> {
     }
 
     /// The line in which a round touches a face of its own.
-    fn border(&self, k: usize, i: usize) -> Option<Edge> {
+    fn border(&self, k: usize, i: usize) -> Option<Border> {
         let p = &self.picks[k];
         let [Some(s), Some(e)] = &self.ends[k] else {
             return None;
@@ -351,21 +640,31 @@ impl Net<'_> {
                 let z = unit(frame.z);
                 let o = frame.o + z * (a - frame.o).dot(z);
                 let radius = (a - o).length();
+                // (a corner as round as the ball: it stands still there)
+                if radius < self.tol && (b - a).length() < self.tol {
+                    return Some(Border::Point);
+                }
                 let (ta, tb) = p.edge.range();
                 let curve = Curve::Circle {
                     frame: Frame { o, ..*frame },
                     radius,
                 };
-                let on = (curve.point(ta) - a)
+                // (short of the edge's own end where a ball stands in a corner)
+                let [sa, sb] =
+                    [(a, ta), (b, tb)].map(|(p, t)| unwrap_near(curve.inverse(p), t, TAU));
+                let on = (curve.point(sa) - a)
                     .length()
-                    .max((curve.point(tb) - b).length());
-                (radius > 0.01 * self.size && on < self.tol)
-                    .then(|| Edge::spanning(curve, a, b, ta, tb))
+                    .max((curve.point(sb) - b).length());
+                let long = (sb - sa) * (tb - ta).signum() * radius > 1e3 * self.tol;
+                (radius > 0.01 * self.size && on < self.tol && long)
+                    .then(|| Border::Along(Arc::new(Edge::spanning(curve, a, b, sa, sb))))
             }
             _ => {
                 let way = p.edge.end - p.edge.start;
-                ((b - a).dot(way) > 1e3 * self.tol * way.length())
-                    .then(|| Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true))
+                ((b - a).dot(way) > 20.0 * self.tol * way.length()).then(|| {
+                    let line = Curve::Line { o: a, dir: b - a };
+                    Border::Along(Arc::new(Edge::new(line, a, b, true)))
+                })
             }
         }
     }
@@ -402,13 +701,18 @@ impl Net<'_> {
                 let z = unit(frame.z);
                 let o = frame.o + z * (c - frame.o).dot(z);
                 let major = (c - o).length();
-                if major < 1.001 * self.size {
+                // (less than the ball's radius: only the outer side of the torus is used)
+                if major < self.tol {
+                    let (frame, radius) = (Frame::new(c, z.cross(middle), middle), self.size);
+                    Surface::Sphere { frame, radius }
+                } else if major < 0.01 * self.size {
                     return None;
-                }
-                Surface::Torus {
-                    frame: Frame::new(o, z, o - c),
-                    major,
-                    minor: self.size,
+                } else {
+                    Surface::Torus {
+                        frame: Frame::new(o, z, o - c),
+                        major,
+                        minor: self.size,
+                    }
                 }
             }
             _ => Surface::Cylinder {
@@ -428,16 +732,69 @@ impl Net<'_> {
             edge: e.clone(),
             forward: (e.start - from).length() <= (e.end - from).length(),
         };
-        let mut borders: Vec<[Arc<Edge>; 2]> = Vec::with_capacity(self.picks.len());
+        let mut borders: Vec<[Border; 2]> = Vec::with_capacity(self.picks.len());
         for k in 0..self.picks.len() {
-            borders.push([Arc::new(self.border(k, 0)?), Arc::new(self.border(k, 1)?)]);
+            borders.push(match self.is_there(k) {
+                true => [self.border(k, 0)?, self.border(k, 1)?],
+                false => [Border::Point, Border::Point],
+            });
         }
         let mut stays: HashMap<*const Edge, Arc<Edge>> = HashMap::new();
         for &i in self.short.keys() {
             stays.insert(Arc::as_ptr(&self.all[i]), self.stays(i)?);
         }
+        let gone = self.shrunk.as_ref().map_or(&[][..], |s| &s.gone);
+        // (the faces whose loops are others where the ball is too big for some edge)
+        let changed = |f: usize| {
+            let new = |(k, p): (usize, &Pick)| {
+                let given = self.all.iter().any(|e| Arc::ptr_eq(e, &p.edge));
+                p.faces.contains(&f) && (!given || !self.is_there(k))
+            };
+            self.shrunk.is_some() && self.picks.iter().enumerate().any(new)
+        };
         for (fi, f) in out.faces.iter_mut().enumerate() {
+            if gone.contains(&fi) {
+                // (nothing else may have been on it)
+                if f.loops.len() != 1 {
+                    return None;
+                }
+                continue;
+            }
             for l in &mut f.loops {
+                if changed(fi) {
+                    let of = |c: &CoEdge| {
+                        let own = |p: &Pick| Arc::ptr_eq(&p.edge, &c.edge);
+                        self.picks.iter().position(own)
+                    };
+                    let picks: Vec<Option<usize>> = l.coedges.iter().map(of).collect();
+                    let sides = &self.shrunk.as_ref()?.sides;
+                    let whole = |k: &Option<usize>| {
+                        k.is_some_and(|k| sides[k].corners.iter().all(|c| c.is_some()))
+                    };
+                    if picks.iter().all(whole) {
+                        let first = picks.iter().flatten().find(|k| self.is_there(**k))?;
+                        let coedge = |(k, forward): (usize, bool)| {
+                            let i = self.picks[k].faces.iter().position(|g| *g == fi)?;
+                            match &borders[k][i] {
+                                Border::Along(edge) => Some(CoEdge {
+                                    edge: edge.clone(),
+                                    forward,
+                                }),
+                                Border::Point => None,
+                            }
+                        };
+                        let walk = self.walk(fi, *first)?.into_iter().map(coedge);
+                        l.coedges = walk.collect::<Option<_>>()?;
+                        continue;
+                    }
+                    // (one that is none of balls alone may keep nothing of what changes)
+                    let part_of = |k: &Option<usize>| {
+                        k.is_some_and(|k| sides[k].corners.iter().any(|c| c.is_some()))
+                    };
+                    if picks.iter().any(part_of) {
+                        return None;
+                    }
+                }
                 let mut new = Vec::with_capacity(l.coedges.len() + 4);
                 for c in &l.coedges {
                     let own = self
@@ -447,7 +804,11 @@ impl Net<'_> {
                     let edge = match own {
                         Some(k) => {
                             let i = self.picks[k].faces.iter().position(|g| *g == fi)?;
-                            borders[k][i].clone()
+                            match &borders[k][i] {
+                                Border::Along(e) => e.clone(),
+                                // (its neighbours in the loop meet there)
+                                Border::Point => continue,
+                            }
                         }
                         None => (stays.get(&Arc::as_ptr(&c.edge)))
                             .unwrap_or(&c.edge)
@@ -477,23 +838,45 @@ impl Net<'_> {
             });
         };
         for (k, p) in self.picks.iter().enumerate() {
+            if !self.is_there(k) {
+                continue;
+            }
             let (surface, same) = self.strip(k)?;
             let [Some((s, first)), Some((e, last))] = &self.ends[k] else {
                 return None;
             };
-            // (the first face's border the other way than that face has it)
-            let there = CoEdge {
-                edge: borders[k][0].clone(),
-                forward: !p.with[0],
+            // (each face's border the other way than that face has it)
+            let along = |i: usize| match &borders[k][i] {
+                Border::Along(edge) => Some(CoEdge {
+                    edge: edge.clone(),
+                    forward: !p.with[i],
+                }),
+                Border::Point => None,
             };
-            let back = CoEdge {
-                edge: borders[k][1].clone(),
-                forward: !p.with[1],
+            // (an end from the place `from` on)
+            let across = |end: &[Arc<Edge>], from: Vec3| -> Vec<CoEdge> {
+                let near = |v: Vec3| (v - from).length() < self.tol;
+                let turned = !end.first().is_some_and(|e| near(e.start) || near(e.end));
+                let mut edges: Vec<Arc<Edge>> = end.to_vec();
+                if turned {
+                    edges.reverse();
+                }
+                let mut at = from;
+                let next = |e: Arc<Edge>| {
+                    let c = co(&e, at);
+                    at = if c.forward { e.end } else { e.start };
+                    c
+                };
+                edges.into_iter().map(next).collect()
             };
-            let coedges = match p.with[0] {
-                false => vec![there, co(last, e[0]), back, co(first, s[1])],
-                true => vec![there, co(first, s[0]), back, co(last, e[1])],
+            let (one, other) = match p.with[0] {
+                false => (across(last, e[0]), across(first, s[1])),
+                true => (across(first, s[0]), across(last, e[1])),
             };
+            let mut coedges: Vec<CoEdge> = along(0).into_iter().collect();
+            coedges.extend(one);
+            coedges.extend(along(1));
+            coedges.extend(other);
             add(surface, same, coedges);
         }
         for (c, turn, borders) in &self.balls {
@@ -503,12 +886,12 @@ impl Net<'_> {
                 let k = self
                     .ends
                     .iter()
-                    .position(|ends| ends.iter().flatten().any(|x| Arc::ptr_eq(&x.1, e)))?;
+                    .position(|ends| ends.iter().flatten().any(|x| Arc::ptr_eq(&x.1[0], e)))?;
                 let [Some((s, first)), Some((t, _))] = &self.ends[k] else {
                     return None;
                 };
                 let p = &self.picks[k];
-                let at_first = Arc::ptr_eq(first, e);
+                let at_first = Arc::ptr_eq(&first[0], e);
                 let from = match (p.with[0], at_first) {
                     (false, true) => s[1],
                     (false, false) => t[0],
@@ -543,17 +926,33 @@ impl Net<'_> {
         if !out.face_colors.is_empty() {
             out.face_colors.resize(out.faces.len(), None);
         }
+        let mut gone = gone.to_vec();
+        gone.sort_unstable();
+        for &f in gone.iter().rev() {
+            out.faces.remove(f);
+            if !out.face_colors.is_empty() {
+                out.face_colors.remove(f);
+            }
+        }
         out.names.clear();
         Some(out)
     }
 
-    /// Whether the borders on flat faces stay clear of what else is on them, and nothing lies in
+    /// Whether the borders on the faces stay clear of what else is on them, and nothing lies in
     /// the strips the rounds take of them.
     fn clear(&self, out: &Part) -> bool {
         let defl = 0.01 * self.size;
+        let gone = self.shrunk.as_ref().map_or(&[][..], |s| &s.gone);
         for (fi, f) in self.part.faces.iter().enumerate() {
-            let Surface::Plane(at) = &f.surface else {
+            if gone.contains(&fi) {
                 continue;
+            }
+            let now = fi - gone.iter().filter(|g| **g < fi).count();
+            // (a round wall unrolled)
+            let (at, round) = match &f.surface {
+                Surface::Plane(at) => (at, None),
+                Surface::Cylinder { frame, radius } => (frame, Some(*radius)),
+                _ => continue,
             };
             let own: Vec<(usize, usize)> = (0..self.picks.len())
                 .filter_map(|k| Some((k, self.picks[k].faces.iter().position(|g| *g == fi)?)))
@@ -561,9 +960,12 @@ impl Net<'_> {
             if own.is_empty() {
                 continue;
             }
-            let to = |p: Vec3| {
+            let to = |p: Vec3, near: f64| {
                 let q = at.local(p);
-                [q.x, q.y]
+                match round {
+                    None => [q.x, q.y],
+                    Some(r) => [unwrap_near(q.y.atan2(q.x), near / r, TAU) * r, q.z],
+                }
             };
             // every edge that stays: no point of it in a strip
             let picked = |e: &Arc<Edge>| self.picks.iter().any(|p| Arc::ptr_eq(&p.edge, e));
@@ -602,7 +1004,8 @@ impl Net<'_> {
                         let Some((on, _)) = self.touch(pick, q, way) else {
                             return false;
                         };
-                        let (deep, leg) = ((p - q).dot(into), (on[i] - q).length());
+                        let deep = (p - q).length() * (p - q).dot(into).signum();
+                        let leg = (on[i] - q).length();
                         // (an edge that leaves the vertex slanted comes out where it is cut)
                         let from = [c.edge.start, c.edge.end].into_iter().any(ends);
                         if deep > self.tol && deep < leg - self.tol && !from {
@@ -612,12 +1015,32 @@ impl Net<'_> {
                 }
             }
             // the outlines as they are now do not cross each other
-            let lines: Vec<Vec<[f64; 2]>> = (out.faces[fi].loops.iter().flat_map(|l| &l.coedges))
-                .map(|c| c.edge.polyline(defl).into_iter().map(to).collect())
-                .collect();
+            let mut lines: Vec<Vec<[f64; 2]>> = Vec::new();
+            for l in &out.faces[now].loops {
+                let mut near = 0.0;
+                for c in &l.coedges {
+                    let mut line = c.edge.polyline(defl);
+                    if !c.forward {
+                        line.reverse();
+                    }
+                    let unrolled = line.into_iter().map(|p| {
+                        let q = to(p, near);
+                        near = q[0];
+                        q
+                    });
+                    lines.push(unrolled.collect());
+                }
+            }
             for i in 0..lines.len() {
                 for j in i + 1..lines.len() {
-                    if crossing(&lines[i], &lines[j], self.tol) {
+                    let turns = round.map_or(0..=0, |_| -1..=1);
+                    let met = turns.into_iter().any(|k| {
+                        let by = k as f64 * TAU * round.unwrap_or(0.0);
+                        let moved: Vec<[f64; 2]> =
+                            lines[j].iter().map(|q| [q[0] + by, q[1]]).collect();
+                        crossing(&lines[i], &moved, self.tol)
+                    });
+                    if met {
                         return false;
                     }
                 }
@@ -670,6 +1093,7 @@ fn together(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
         short: HashMap::new(),
         across: Vec::new(),
         balls: Vec::new(),
+        shrunk: None,
     };
     for &i in picked {
         let p = net.pick(i)?;
@@ -688,7 +1112,11 @@ fn together(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
             }
         }
     }
+    let old = net.shrink(&vertices)?;
     for (v, here) in &vertices {
+        if old.contains(v) {
+            continue;
+        }
         if net.node(*v, here).is_none() {
             if trace() {
                 eprintln!("fillet net: {} rounds do not meet at {v:?}", here.len());
@@ -696,8 +1124,14 @@ fn together(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
             return None;
         }
     }
-    let out = net.build()?;
-    let edges: Vec<Arc<Edge>> = net.picks.iter().map(|p| p.edge.clone()).collect();
+    let Some(out) = net.build() else {
+        if trace() {
+            eprintln!("fillet net: {} edges cannot be joined", picked.len());
+        }
+        return None;
+    };
+    let given = net.picks[..picked.len()].iter();
+    let edges: Vec<Arc<Edge>> = given.map(|p| p.edge.clone()).collect();
     let good = net.clear(&out)
         && rim_result_is_sound(&out)
         && free::cutter_served(part, &out, &edges, size, false);
@@ -712,6 +1146,117 @@ fn together(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
     good.then_some(out)
 }
 
+/// `part` and its edges `picked` with the faces and edges made whole there that a boolean has
+/// left in pieces (the tops of two united blocks, up to the ends of an edge between them).
+fn made_whole(part: &Part, picked: &[usize]) -> (Part, Vec<Arc<Edge>>) {
+    let all = part.edges();
+    let tol = 1e-7 * diag_of(part).max(1.0);
+    let edges: Vec<Arc<Edge>> = picked.iter().map(|&i| all[i].clone()).collect();
+    let at_an_end = |v: Vec3| {
+        let near = |w: Vec3| (w - v).length() < tol;
+        edges.iter().any(|e| near(e.start) || near(e.end))
+    };
+    let ends = all
+        .iter()
+        .filter(|e| at_an_end(e.start) || at_an_end(e.end));
+    let beside: Vec<Arc<Edge>> = ends.cloned().collect();
+    let merged = chain::merged_planes(part, &beside);
+    chain::joined_stretches(&merged, &edges).unwrap_or((merged, edges))
+}
+
+/// The straight edge `i` of `part` rounded alone, where a wall beside it is round.
+pub(super) fn beside_round_walls(part: &Part, i: usize, size: f64) -> Option<Part> {
+    let edges = part.edges();
+    let edge = edges.get(i)?;
+    let round = |f: &(usize, bool)| matches!(part.faces[f.0].surface, Surface::Cylinder { .. });
+    let known = matches!(edge.curve, Curve::Line { .. }) && faces_of(part, edge).iter().any(round);
+    if !known || !(size > 0.0 && size.is_finite()) {
+        return None;
+    }
+    let (whole, edges) = made_whole(part, &[i]);
+    let [edge] = &edges[..] else { return None };
+    let i = whole.edges().iter().position(|e| Arc::ptr_eq(e, edge))?;
+    together(&whole, &[i], size)
+}
+
+/// Which of the edges `picks` meet (the same number for each of a group), and which must be
+/// rounded before another: the edge that turns the other way than the two it meets in a corner.
+/// Where groups wait for each other so (the rim and the floor of a pocket that is an L), those
+/// edges are rounded alone and first: the others run on smoothly round them. `None` where more
+/// than three meet.
+#[allow(clippy::type_complexity)]
+fn in_groups(
+    part: &Part,
+    picks: &[usize],
+    all: &[Arc<Edge>],
+    tol: f64,
+) -> Option<(Vec<usize>, Vec<(usize, usize)>)> {
+    // the corners, and the picks (their places in `picks`) that meet in each
+    let at = |i: usize, v: Vec3| {
+        let ends = [all[i].start, all[i].end];
+        ends.iter().any(|w| (*w - v).length() < tol)
+    };
+    let mut seen: Vec<Vec3> = Vec::new();
+    let mut corners: Vec<Vec<usize>> = Vec::new();
+    for v in picks.iter().flat_map(|&i| [all[i].start, all[i].end]) {
+        if !seen.iter().any(|w| (*w - v).length() < tol) {
+            seen.push(v);
+            corners.push((0..picks.len()).filter(|&k| at(picks[k], v)).collect());
+        }
+    }
+    // the one of three that turns the other way than the two others
+    let odd = |here: &[usize]| -> Option<usize> {
+        let out = |k: &usize| super::sticks_out(part, &all[picks[*k]]);
+        let turns: Vec<bool> = here.iter().map(out).collect();
+        let n = turns.iter().filter(|t| **t).count();
+        let at = turns.iter().position(|t| *t == (n == 1))?;
+        (here.len() == 3 && n % 3 != 0).then(|| here[at])
+    };
+    let odds: Vec<Option<usize>> = corners.iter().map(|c| odd(c)).collect();
+    let grouped = |first: &[usize]| -> Option<(Vec<usize>, Vec<(usize, usize)>)> {
+        let mut group: Vec<usize> = (0..picks.len()).collect();
+        let mut before = Vec::new();
+        for (here, odd) in corners.iter().zip(&odds) {
+            let alone = |k: &usize| *odd == Some(*k) || first.contains(k);
+            let (under, over): (Vec<usize>, Vec<usize>) = here.iter().partition(|k| alone(k));
+            if here.len() > 3 || under.len() > 1 {
+                return None;
+            }
+            for w in over.windows(2) {
+                let (from, to) = (group[w[0]], group[w[1]]);
+                for g in &mut group {
+                    if *g == from {
+                        *g = to;
+                    }
+                }
+            }
+            if let ([under], [over, ..]) = (&under[..], &over[..]) {
+                before.push((*under, *over));
+            }
+        }
+        Some((group, before))
+    };
+    let (group, before) = grouped(&[])?;
+    // (whether they can be done one group after another)
+    let mut left = group.clone();
+    loop {
+        let waits = |g: &usize| {
+            let on =
+                |&(under, over): &(usize, usize)| group[over] == *g && left.contains(&group[under]);
+            before.iter().any(on)
+        };
+        let Some(next) = left.iter().copied().find(|g| !waits(g)) else {
+            break;
+        };
+        left.retain(|g| *g != next);
+    }
+    if left.is_empty() {
+        return Some((group, before));
+    }
+    let first: Vec<usize> = odds.iter().flatten().copied().collect();
+    grouped(&first)
+}
+
 /// The edges `picked` of `part` rounded by `size`, those that meet at a time together, and those
 /// a round of another runs over (the hollow upright edge under a rim) before it. `None` where
 /// that cannot be done so.
@@ -719,12 +1264,8 @@ pub(super) fn rounds(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
     if picked.len() < 2 {
         return None;
     }
-    // (faces and edges a boolean has left in pieces made whole)
-    let all = part.edges();
-    let edges: Vec<Arc<Edge>> = picked.iter().map(|&i| all[i].clone()).collect();
-    let merged = chain::merged_planes(part, &edges);
-    let (merged, edges) = chain::joined_stretches(&merged, &edges).unwrap_or((merged, edges));
-    let part = &merged;
+    let (whole, edges) = made_whole(part, picked);
+    let part = &whole;
     let all = part.edges();
     let place = |e: &Arc<Edge>| all.iter().position(|f| Arc::ptr_eq(e, f));
     let picked: Vec<usize> = edges.iter().map(place).collect::<Option<_>>()?;
@@ -738,52 +1279,7 @@ pub(super) fn rounds(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
             }
         }
     }
-    // which of them meet, and which must be there before another
-    let mut group: Vec<usize> = (0..picks.len()).collect();
-    let mut before: Vec<(usize, usize)> = Vec::new();
-    let mut seen: Vec<Vec3> = Vec::new();
-    for v in picks.iter().flat_map(|&i| [all[i].start, all[i].end]) {
-        if seen.iter().any(|w| (*w - v).length() < tol) {
-            continue;
-        }
-        seen.push(v);
-        let at = |i: usize| {
-            [all[i].start, all[i].end]
-                .iter()
-                .any(|w| (*w - v).length() < tol)
-        };
-        let here: Vec<usize> = (0..picks.len()).filter(|&k| at(picks[k])).collect();
-        let out = |k: usize| super::sticks_out(part, &all[picks[k]]);
-        let mut join = |a: usize, b: usize| {
-            let (from, to) = (group[a], group[b]);
-            for g in &mut group {
-                if *g == from {
-                    *g = to;
-                }
-            }
-        };
-        match here[..] {
-            [_] => {}
-            [a, b] => join(a, b),
-            [a, b, c] => {
-                let turns = [a, b, c].map(out);
-                match turns.iter().filter(|t| **t).count() {
-                    0 | 3 => {
-                        join(a, b);
-                        join(b, c);
-                    }
-                    n => {
-                        let odd = turns.iter().position(|t| *t == (n == 1))?;
-                        let odd = [a, b, c][odd];
-                        let rest: Vec<usize> = here.iter().copied().filter(|k| *k != odd).collect();
-                        join(rest[0], rest[1]);
-                        before.push((odd, rest[0]));
-                    }
-                }
-            }
-            _ => return None,
-        }
-    }
+    let (group, before) = in_groups(part, &picks, &all, tol)?;
     let mut left: Vec<usize> = group.clone();
     left.sort_unstable();
     left.dedup();

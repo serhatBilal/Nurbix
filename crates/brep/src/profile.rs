@@ -766,12 +766,8 @@ pub fn revolve_local(
 
     if !full {
         // end caps: the profile itself and its rotated copy
-        let first_off_axis = loops[0]
-            .segs
-            .iter()
-            .map(|s| v3(s.start(), 0.0))
-            .find(|p| !on_axis(*p));
-        let tangent_z = first_off_axis.map_or(1.0, |p| a.cross(unit3(p - a * p.dot(a))).dot(z));
+        // (from the side the profile is on: all its corners may lie on the axis)
+        let tangent_z = a.cross(x_ref).dot(z);
         let cap = |edges: &[Vec<Arc<Edge>>], normal_z: f64, xf: &Xform| {
             let forward = normal_z > 0.0;
             let loops: Vec<Loop> = edges

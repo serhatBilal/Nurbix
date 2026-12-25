@@ -962,7 +962,11 @@ fn loop_to_uv(face: &Face, l: &crate::topo::Loop, defl: f64) -> Option<LoopUv> {
         return None;
     }
     let first3 = p3[0].unwrap();
-    let (cu, cv) = surface.inverse(first3, hint);
+    let (mut cu, cv) = surface.inverse(first3, hint);
+    // (at a pole its own parameter means nothing: the walk came back there with this one)
+    if let (Some(0), Some(h), Some(period)) = (pole_at(first3), hint, surface.period_u()) {
+        cu = uv[0].0 + ((h.0 - uv[0].0) / period).round() * period;
+    }
     let wind = |d: f64, per: Option<f64>| per.map_or(0, |p| (d / p).round() as i32);
     let mut wu = wind(cu - uv[0].0, surface.period_u());
     let mut wv = wind(cv - uv[0].1, surface.period_v());
@@ -986,6 +990,25 @@ fn loop_to_uv(face: &Face, l: &crate::topo::Loop, defl: f64) -> Option<LoopUv> {
         close(&mut uv, &mut p3);
         if uv.len() < 3 {
             return None;
+        }
+    }
+    // from pole to pole and back the nearest turn is no better a guess: the face lies on the
+    // left of its loop, or it is the rest of the turn between the two
+    if let (&[a, b], Some(period), false) = (&crossings[..], surface.period_u(), seam) {
+        let n = uv.len();
+        let area: f64 = (0..n)
+            .map(|i| {
+                let (p, q) = (uv[i], uv[(i + 1) % n]);
+                p.0 * q.1 - q.0 * p.1
+            })
+            .sum();
+        if area * sense < 0.0 && a < b && b < n {
+            let mean = |r: &[Uv]| r.iter().map(|q| q.0).sum::<f64>() / r.len() as f64;
+            let rest = mean(&[&uv[..a], &uv[b..]].concat());
+            let way = if mean(&uv[a..b]) > rest { -1.0 } else { 1.0 };
+            for q in &mut uv[a..b] {
+                q.0 += way * period;
+            }
         }
     }
     Some(LoopUv {
@@ -1145,7 +1168,7 @@ pub(crate) fn well_placed(face: &Face) -> Option<Face> {
 /// Points where one parameter of the surface loses its meaning, with that parameter (0: `u`,
 /// 1: `v`): the poles of a sphere, the apex of a cone, the axis points of a spindle torus, the
 /// ends on the axis of a curve revolved, the sides of a B-spline patch collapsed to a point.
-fn poles(surface: &Surface) -> Vec<(Vec3, usize)> {
+pub(crate) fn poles(surface: &Surface) -> Vec<(Vec3, usize)> {
     match surface {
         Surface::Sphere { frame, radius } => {
             vec![
@@ -1341,13 +1364,28 @@ fn align_start(seq: Poly, axis: usize, period: f64, target: f64, near: f64) -> P
     Poly { uv: nuv, p3: np3 }
 }
 
-fn pole_v(surface: &Surface, face: &Face, w_positive: bool) -> Option<f64> {
+/// The `v` of the pole, apex or point on the axis that a loop once round it (`loop_v`, the way
+/// `w_positive`) closes the face `face` towards.
+fn pole_v(surface: &Surface, face: &Face, w_positive: bool, loop_v: &[Uv]) -> Option<f64> {
     match surface {
         // a spindle torus (tube wider than its spine) closes on its axis where the tube's
-        // circle crosses it, above and below
+        // circle crosses it, above and below: the next of these, on the inner part of it as on
+        // the outer
         Surface::Torus { major, minor, .. } if major.abs() < *minor => {
             let v = (-major / minor).acos();
-            Some(if w_positive == face.same_sense { v } else { -v })
+            let (lo, hi) = loop_v.iter().fold((f64::MAX, f64::MIN), |(lo, hi), q| {
+                (lo.min(q.1), hi.max(q.1))
+            });
+            let turn = std::f64::consts::TAU;
+            // (one the loop itself runs to is met to rounding)
+            let slack = 1e-6;
+            Some(if w_positive == face.same_sense {
+                let next = |v: f64| v + ((hi - slack - v) / turn).ceil() * turn;
+                next(v).min(next(-v))
+            } else {
+                let last = |v: f64| v + ((lo + slack - v) / turn).floor() * turn;
+                last(v).max(last(-v))
+            })
         }
         Surface::Sphere { .. } => {
             let up = w_positive == face.same_sense;
@@ -1607,7 +1645,19 @@ fn boundary_polygons(face: &Face, p: &TessParams) -> Option<Vec<Poly>> {
                     (0.5 * (lo + hi), 0.5 * (hi - lo))
                 })
                 .collect();
-            let pv = pole_v(surface, face, winding[0].0.wu > 0)?;
+            let (first, _) = &winding[0];
+            let pv = pole_v(surface, face, first.wu > 0, &first.poly.uv)?;
+            // (a loop that runs through that pole itself: it closes along the pole line)
+            let there = |q: &Uv| (q.1 - pv).abs() < 1e-6 && period > 0.0;
+            if let Some(start) = first.poly.uv.iter().position(there) {
+                if start > 0 {
+                    rotate_loop(&mut winding[0].0, start, 0, period);
+                }
+                let (l, _) = &winding[0];
+                flat.push(winding_sequence(l, 0, period));
+                nest_loops(&mut flat, surface);
+                return Some(flat);
+            }
             if period > 0.0 {
                 let clear = |u: f64| {
                     spans
@@ -1758,7 +1808,7 @@ fn boundary_polygons(face: &Face, p: &TessParams) -> Option<Vec<Poly>> {
 fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<Poly>> {
     let surface = &face.surface;
     let (pu, pv) = match (surface, surface.period_u(), surface.period_v()) {
-        (Surface::Torus { major, minor, .. }, ..) if minor >= major => return Some(None),
+        (Surface::Torus { major, minor, .. }, Some(pu), _) if minor >= major => (pu, None),
         (Surface::Sphere { .. }, Some(pu), _) => (pu, None),
         (_, Some(pu), Some(pv)) => (pu, Some(pv)),
         _ => return Some(None),
@@ -1806,7 +1856,25 @@ fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<P
             let v0 = gap(1, pv)?;
             (v0, v0 + pv)
         }
-        None => (-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+        None => match surface {
+            // the inner or the outer part of one that runs through its axis, as the rings lie
+            Surface::Torus { major, minor, .. } => {
+                let tip = (-major / minor).max(-1.0).acos();
+                // (one ring tells: another may be counted a turn on)
+                let of = rings[0].uv.iter();
+                let (sum, n) = of.fold((0.0, 0.0), |(s, n), q| (s + q.1, n + 1.0));
+                let turn = std::f64::consts::TAU;
+                let half = std::f64::consts::PI;
+                let v = sum / n;
+                let to = |middle: f64| middle + ((v - middle) / turn).round() * turn;
+                let (outer, inner) = (to(0.0), to(half));
+                match (v - outer).abs() <= tip {
+                    true => (outer - tip, outer + tip),
+                    false => (inner - half + tip, inner + half - tip),
+                }
+            }
+            _ => (-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+        },
     };
     let u1 = u0 + pu;
     let (du, dv) = grid_steps(surface, (u0, v0), (u1, v1), p);
@@ -1815,7 +1883,7 @@ fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<P
     for k in 0..4 {
         let (a, b) = (corners[k], corners[(k + 1) % 4]);
         uv.push(a);
-        // (a sphere's top and bottom are its poles, a point each)
+        // (a sphere's top and bottom are its poles, a point each, a spindle's its tips)
         if k % 2 == 1 {
             uv.extend(between(a, b, dv));
         } else if pv.is_some() {

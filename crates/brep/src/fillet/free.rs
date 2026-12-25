@@ -1268,6 +1268,45 @@ pub(super) fn cutter_served(
     true
 }
 
+/// Places beside `edge`, close to its ends, that its round (or its chamfer) takes off, or, where
+/// `false`, fills in, as far as its two faces tell.
+pub(super) fn by_the_ends(part: &Part, edge: &Edge, size: f64, chamfer: bool) -> Vec<(Vec3, bool)> {
+    let uses = part.faces.iter().enumerate().flat_map(|(f, face)| {
+        let of = face.loops.iter().flat_map(|l| &l.coedges);
+        of.filter(|c| std::ptr::eq(&*c.edge, edge))
+            .map(move |c| (f, c.forward))
+    });
+    let [(f1, fw1), (f2, fw2)] = uses.collect::<Vec<_>>()[..] else {
+        return Vec::new();
+    };
+    let (a, b) = edge.range();
+    let long = Path::new(edge.polyline(diag_of(part) * 5e-4), false).total();
+    let mut hints = [None, None];
+    let mut out = Vec::new();
+    for k in [0.1, 0.3, 0.6, 1.0] {
+        let part_of = k * size / long;
+        if part_of > 0.5 || f1 == f2 {
+            break;
+        }
+        for t in [a + (b - a) * part_of, b - (b - a) * part_of] {
+            let (e, way) = (edge.curve.point(t), edge.curve.tangent(t));
+            let way = unit(way) * (b - a).signum();
+            let of = [fw1, fw2];
+            let section = section_at(part, [f1, f2], e, way, of, size, chamfer, 0.0, &mut hints);
+            let Ok((o, convex)) = section else { continue };
+            let arc = &o[2];
+            let mid = match arc[..] {
+                [a, b] => (a + b) * 0.5,
+                _ => arc[arc.len() / 2],
+            };
+            if (mid - e).length() > 0.15 * size {
+                out.extend([0.5, 0.8].map(|deep| (e + (mid - e) * deep, convex)));
+            }
+        }
+    }
+    out
+}
+
 /// Whether `done` is `part` with material only taken off, or only filled in, next to `edges`:
 /// the round (or chamfer) of a chain does one of them. Where one cutter after the other goes
 /// through triangles, the second can stumble over the slivers the first has left at their

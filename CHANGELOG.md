@@ -16,6 +16,22 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   be edited alone.
 - A round or bevel along a narrow neck, where its two sides would cross each other, is refused as
   too large.
+- **Every edge at once, also where corners and arcs mix.** Picking all edges of a plate, a pocket or
+  a boss with straight, rounded, inner and outer corners gives exact cylinders, quarter rings and
+  balls in one step. Before, some came out with sharp mitres where a ball belongs, with a corner
+  left unfilled (an L-shaped pocket with all its edges picked), or not at all.
+- **A ball too big for a short edge or a narrow face rounds over it.** Rounding all edges of a solid
+  with a small bevel, a cut corner or a short edge left sharp creases there. The round now goes from
+  one large face to the next, as a rolling ball does.
+- Two rounds that meet at a corner of slanted walls are joined exactly where one of them ends first.
+  Most such picks were refused before.
+- A round that another one had cut short is carried on to the end of its edge.
+- **Spindles and apples.** An arc turned about an axis through its two ends came out inside out, or
+  as the wrong part of its ring, where its centre lies beyond the axis (an olive, a rugby ball), and
+  the cut faces of a half disc turned by less than a full turn looked inwards. Such solids are now
+  right, and cut, drilled and joined exactly.
+- STEP files with a torus that runs through its own axis (`DEGENERATE_TOROIDAL_SURFACE`) are read,
+  and such faces are written that way.
 
 ### Added
 
