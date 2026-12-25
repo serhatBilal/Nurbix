@@ -2874,6 +2874,126 @@ fn several_edges_are_rounded_in_one_step() {
     }
 }
 
+/// Rounds in one step that run over each other are what each of them takes alone, or refused:
+/// these left a gap between them, or took what no ball reaches.
+#[test]
+fn rounds_that_run_over_each_other_are_right_or_refused() {
+    let seeds = [7, 125, 357];
+    let found: Vec<Found> = seeds.into_par_iter().map(|s| several(s, 1.0)).collect();
+    for (f, seed) in found.iter().zip(seeds) {
+        assert!(f.done > 0, "{seed}: {:?}", f.refused);
+        assert!(f.wrong.is_empty(), "{:?}", f.wrong);
+    }
+}
+
+/// Every edge of a plate with inner corners bevelled in one step: the upright edge in an inner
+/// corner is filled first, and the bevel along the rim goes on round what fills it, up to a size
+/// that leaves hardly anything of a side between two corners.
+#[test]
+fn every_edge_of_a_plate_with_inner_corners_is_bevelled_in_one_step() {
+    let tall = 7.0;
+    let plate = |c: &[[f64; 2]]| {
+        let segs = (0..c.len()).map(|i| Seg2::Line {
+            a: c[i],
+            b: c[(i + 1) % c.len()],
+        });
+        let outer = Loop2 {
+            segs: segs.collect(),
+        };
+        let holes = vec![];
+        extrude_local(&Profile { outer, holes }, tall).unwrap()
+    };
+    let (a, b) = (3.0, 10.0);
+    let l = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 8.0],
+        [8.0, 8.0],
+        [8.0, 18.0],
+        [0.0, 18.0],
+    ];
+    let cross = [
+        [-a, -b],
+        [a, -b],
+        [a, -a],
+        [b, -a],
+        [b, a],
+        [a, a],
+        [a, b],
+        [-a, b],
+        [-a, a],
+        [-b, a],
+        [-b, -a],
+        [-a, -a],
+    ];
+    // (area, length of the outline, outer corners, inner corners)
+    let l = (plate(&l), [240.0, 76.0, 5.0, 1.0]);
+    let cross = (plate(&cross), [204.0, 80.0, 8.0, 4.0]);
+    let every = |p: &Part| (0..p.edges().len()).collect::<Vec<usize>>();
+    for (part, [area, round, outer, inner]) in [&l, &cross] {
+        for s in [0.3, 1.0, 2.0, 2.2] {
+            let out = chamfer_edges(part, &every(part), s).unwrap();
+            // (the outline with its inner corners filled, moved in by the bevel's depth, less
+            // what is left of the outer corners' triangles)
+            let filled = area + inner * s * s / 2.0;
+            let around = round - inner * s * (2.0 - 2.0f64.sqrt());
+            let corners = outer - 2.0 * inner * (PI / 8.0).tan();
+            let rim = filled * s - around * s * s / 2.0 + corners * s.powi(3) / 3.0
+                - outer * s.powi(3) / 12.0;
+            let want = (tall - 2.0 * s) * (filled - outer * s * s / 2.0) + 2.0 * rim;
+            let got = fine_volume(&out, 1e-3);
+            assert!((got - want).abs() < 1e-6 * want, "{s}: {got} for {want}");
+        }
+    }
+    // a little more, and nothing of a side is left between the bevels of its corners: refused, not
+    // left with steps where they end
+    assert!(chamfer_edges(&cross.0, &every(&cross.0), 2.4).is_err());
+}
+
+/// Every edge of a plate whose outline has arcs that run into corners bevelled in one step: the
+/// rims whole, in mitres, and the upright edges right through them, the same at the top as at the
+/// foot.
+#[test]
+fn every_edge_of_a_plate_with_arcs_and_corners_is_bevelled_in_one_step() {
+    let tall = 7.0;
+    let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a, b };
+    let arc = |center: [f64; 2], r: f64, a0: f64, a1: f64| Seg2::Arc { center, r, a0, a1 };
+    let d = vec![
+        line([0.0, 8.0], [0.0, -8.0]),
+        arc([0.0, 0.0], 8.0, -0.5 * PI, 0.5 * PI),
+    ];
+    let (r, w) = (6.0f64, 2.0f64);
+    let (t, x) = ((w / r).asin(), (r * r - w * w).sqrt());
+    let keyhole = vec![
+        arc([0.0, 0.0], r, t, 2.0 * PI - t),
+        line([x, -w], [13.0, -w]),
+        line([13.0, -w], [13.0, w]),
+        line([13.0, w], [x, w]),
+    ];
+    for (segs, sizes) in [(d, vec![0.3, 1.0, 2.0]), (keyhole, vec![0.3, 1.0, 1.4])] {
+        let outer = Loop2 { segs };
+        let holes = vec![];
+        let part = extrude_local(&Profile { outer, holes }, tall).unwrap();
+        let edges = part.edges();
+        let low = |i: &usize| edges[*i].start.z.max(edges[*i].end.z) < 1e-9;
+        let upright = |i: &usize| (edges[*i].start.z - edges[*i].end.z).abs() > 1e-9;
+        let every = 0..edges.len();
+        let but_foot = every.clone().filter(|i| !low(i)).collect::<Vec<_>>();
+        let uprights = every.clone().filter(upright).collect::<Vec<_>>();
+        for s in sizes {
+            let taken = |picks: &[usize]| {
+                let out = chamfer_edges(&part, picks, s).unwrap();
+                let points = |e: &&Arc<Edge>| matches!(e.curve, nurbix_brep::Curve::Polyline(_));
+                assert_eq!(out.edges().iter().filter(points).count(), 0, "{s}");
+                fine_volume(&part, 2e-4) - fine_volume(&out, 2e-4)
+            };
+            let all = taken(&every.clone().collect::<Vec<_>>());
+            let twice = 2.0 * taken(&but_foot) - taken(&uprights);
+            assert!((all - twice).abs() < 0.01, "{s}: {all} and {twice}");
+        }
+    }
+}
+
 /// Every edge of a plate whose outline has arcs and corners rounded in one step: a D, a lens, a
 /// plate with three round corners and a sharp one, up to a ball as round as those corners. The
 /// solid is the plate shrunk by the ball and grown by it again, which tells its volume exactly;

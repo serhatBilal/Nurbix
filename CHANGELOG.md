@@ -26,6 +26,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Two rounds that meet at a corner of slanted walls are joined exactly where one of them ends first.
   Most such picks were refused before.
 - A round that another one had cut short is carried on to the end of its edge.
+- **Several edges at once are checked against each edge alone.** Where rounds or bevels picked
+  together ran over each other, the result sometimes kept a gap or a small step between them, or
+  lost material no ball reaches. Such a result is now tried in another order, and refused with a
+  reason of its own if none is right.
+- **Bevels round an inner corner.** Bevelling all edges of an L- or cross-shaped plate was refused
+  at some sizes, and at others left a small post standing in the inner corners. The bevel along the
+  rim now goes on round what fills them, up to sizes that leave hardly anything of a side.
+- All edges of a D or a keyhole are bevelled in one step at every size that fits.
 - **Spindles and apples.** An arc turned about an axis through its two ends came out inside out, or
   as the wrong part of its ring, where its centre lies beyond the axis (an olive, a rugby ball), and
   the cut faces of a half disc turned by less than a full turn looked inwards. Such solids are now

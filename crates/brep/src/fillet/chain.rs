@@ -1570,6 +1570,25 @@ fn far_end(e: &Edge, v: Vec3) -> Vec3 {
     }
 }
 
+/// The corners of the line through `points` on this side of the plane through `v` across `out`,
+/// and where it runs through that plane.
+fn up_to(points: &[Vec3], v: Vec3, out: Vec3) -> Vec<Vec3> {
+    let past = |p: Vec3| (p - v).dot(out);
+    let mut line = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        if let Some(&q) = i.checked_sub(1).and_then(|i| points.get(i)) {
+            let (a, b) = (past(q), past(p));
+            if a * b < 0.0 {
+                line.push(q + (p - q) * (a / (a - b)));
+            }
+        }
+        if past(p) <= 0.0 {
+            line.push(p);
+        }
+    }
+    line
+}
+
 /// Least distance between two point sets.
 fn gap(a: &[Vec3], b: &[Vec3]) -> f64 {
     let mut best = f64::MAX;
@@ -2010,6 +2029,20 @@ fn chain_direct(
             tips.extend(far.map(|q| ([v + (q - v) * s], (1.02 - s) * 1.05 * reach)));
         }
     }
+    // (at an end where the border stays short of the edge's own, past a corner that turns in, it
+    // reaches nothing that lies beyond that end)
+    let mut short: Vec<(usize, Vec3, Vec3)> = Vec::new();
+    for (j, x) in vert.iter().enumerate().filter(|(_, x)| x.is_end()) {
+        let (k, out) = (x.edge()?, x.out());
+        for (role, q) in pc.roles[k].iter().zip(&pts[j]) {
+            let to = *q - x.v;
+            if pc.arc(k).is_none() && to.dot(out) < tol && to.length() > tol {
+                // (it ends along the line from the edge's end to the border's)
+                let across = out - to * (to.dot(out) / to.dot(to));
+                short.extend([(role.0, x.v, out), (role.0, x.v, across)]);
+            }
+        }
+    }
     let beside = under.iter().flatten().filter_map(|u| u.beside.as_ref());
     let mut faces_seen = chain_faces.clone();
     faces_seen.sort_unstable();
@@ -2025,7 +2058,8 @@ fn chain_direct(
                 {
                     continue;
                 }
-                let line = e.polyline(fine);
+                let ends = short.iter().filter(|s| s.0 == f);
+                let line = ends.fold(e.polyline(fine), |line, (_, v, out)| up_to(&line, *v, *out));
                 if gap(&line, &chain_pts) < 1.05 * reach
                     || tips.iter().any(|(p, by)| gap(&line, p) < *by)
                 {

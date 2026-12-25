@@ -13,6 +13,7 @@ use nurbix_nurbs::Vec3;
 use std::sync::Arc;
 
 mod chain;
+mod check;
 mod direct_free;
 mod free;
 mod net;
@@ -42,6 +43,8 @@ pub enum FilletError {
     NotACorner,
     /// The faces' curvature cannot run on into a round there.
     NotSmooth,
+    /// Several rounds run over each other so that they cannot be told apart in one step.
+    RunTogether,
     Boolean(BoolError),
 }
 
@@ -67,6 +70,10 @@ impl std::fmt::Display for FilletError {
             FilletError::NotSmooth => write!(
                 f,
                 "the faces' curvature cannot run on into these rounds: one is cut short by another or by a face it touches"
+            ),
+            FilletError::RunTogether => write!(
+                f,
+                "these edges cannot be done in one step: their rounds or bevels run over each other; do them one after another"
             ),
             FilletError::Boolean(e) => write!(f, "{e}"),
         }
@@ -2666,7 +2673,10 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         out.name = part.name.clone();
         out.color = part.color;
     }
-    let in_turn = one_by_one(part, out.clone(), &rest, size, false);
+    // (one alone has nothing to meet)
+    let good =
+        |p: &Part| picked.len() < 2 || check::as_the_ball_rolls(part, p, &picked, size, false);
+    let in_turn = one_by_one(part, out.clone(), &rest, size, false, &good);
     let meshed = |p: &Part| {
         let of = p.faces.iter();
         of.filter(|f| matches!(f.surface, Surface::Mesh(_))).count()
@@ -2678,9 +2688,9 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         p.name = part.name.clone();
         p.color = part.color;
         let rest: Vec<usize> = (rest.into_iter()).filter(|i| !lone.contains(i)).collect();
-        let made = one_by_one(part, p, &rest, size, false);
+        let made = one_by_one(part, p, &rest, size, false, &good);
         if in_turn.is_err() || (made.as_ref()).is_ok_and(|p| meshed(p) <= meshed(part)) {
-            return made;
+            return made.or(in_turn);
         }
     }
     in_turn
@@ -2701,8 +2711,129 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
         return Err(FilletError::NoSuchEdge);
     }
     picked.retain(|&i| !lies_smooth(part, &all[i]));
-    let (done, left) = chain::outlines(part, &picked, size, true);
-    one_by_one(part, done, &left, size, true)
+    if let Some((turned, picks)) = odd_corners_bevelled(part, &picked, size) {
+        return chamfer_edges(&turned, &picks, size);
+    }
+    let good =
+        |p: &Part| picked.len() < 2 || check::as_the_ball_rolls(part, p, &picked, size, true);
+    // (the edges that stand on a rim bevelled whole come after it; where that leaves something of
+    // what they take, they come first)
+    let on_rims = stand_on_rims(part, &picked);
+    let with_last = |last: &[usize]| {
+        let first: Vec<usize> = (picked.iter().copied())
+            .filter(|i| !last.contains(i))
+            .collect();
+        let (mut done, mut left) = chain::outlines(part, &first, size, true);
+        for &i in last {
+            // (as it would be cut alone, right through the rims' bevels)
+            match with_first_cutter(part, &done, i, size, true) {
+                Some(cut) if left.is_empty() => done = cut,
+                _ => left.push(i),
+            }
+        }
+        left.sort_unstable();
+        one_by_one(part, done, &left, size, true, &good)
+    };
+    match with_last(&on_rims) {
+        Err(_) if !on_rims.is_empty() => with_last(&[]),
+        done => done,
+    }
+}
+
+/// Those of the edges `picked` of `part` that end in a corner of a plane face whose whole outline
+/// is picked, and are not in one themselves.
+fn stand_on_rims(part: &Part, picked: &[usize]) -> Vec<usize> {
+    let all = part.edges();
+    let index = |e: &Arc<Edge>| all.iter().position(|x| Arc::ptr_eq(x, e));
+    // (those of parallel faces together: a plate's top and its foot)
+    let mut rims: Vec<(Vec3, Vec<Vec<usize>>)> = Vec::new();
+    for f in &part.faces {
+        let Surface::Plane(at) = &f.surface else {
+            continue;
+        };
+        let n = at.z / at.z.length();
+        for l in &f.loops {
+            let Some(own) = (l.coedges.iter())
+                .map(|c| index(&c.edge).filter(|i| picked.contains(i)))
+                .collect::<Option<Vec<usize>>>()
+            else {
+                continue;
+            };
+            match rims.iter_mut().find(|r| r.0.cross(n).length() < 1e-9) {
+                Some(r) => r.1.push(own),
+                None => rims.push((n, vec![own])),
+            }
+        }
+    }
+    let tol = 1e-7 * diag_of(part);
+    let meet = |a: usize, b: usize| {
+        let ends = |i: usize| [all[i].start, all[i].end];
+        let near = |v: Vec3| ends(b).iter().any(|w| (*w - v).length() < tol);
+        ends(a).into_iter().any(near)
+    };
+    // (those with the most arcs first, then those with the most edges; of two that share a corner
+    // only one goes whole)
+    rims.sort_by_key(|(_, r)| {
+        let edges = || r.iter().flatten();
+        let bent = edges().filter(|&&i| !matches!(all[i].curve, Curve::Line { .. }));
+        std::cmp::Reverse((bent.count(), edges().count()))
+    });
+    let mut whole: Vec<Vec<usize>> = Vec::new();
+    for r in rims.into_iter().flat_map(|r| r.1) {
+        let mut before = whole.iter().flatten();
+        if !before.any(|&a| r.iter().any(|&b| a == b || meet(a, b))) {
+            whole.push(r);
+        }
+    }
+    let rim = |i: usize| whole.iter().flatten().any(|&k| k == i);
+    let others = picked.iter().copied().filter(|&i| !rim(i));
+    others
+        .filter(|&i| whole.iter().flatten().any(|&k| meet(i, k)))
+        .collect()
+}
+
+/// `part` with those of the edges `picked` bevelled that turn the other way than the two they meet
+/// in a corner (the upright edges in a pocket's corners, with its rim), and the edges left to
+/// bevel in it: the others, and in every such corner the one the bevel has put between the two,
+/// which they run on along. `None` where there is no such corner, or it does not come out so.
+fn odd_corners_bevelled(part: &Part, picked: &[usize], size: f64) -> Option<(Part, Vec<usize>)> {
+    let all = part.edges();
+    let corners = picked_corners(part, picked);
+    let odd: Vec<(Vec3, usize, Vec<usize>)> = (corners.into_iter())
+        .filter_map(|(v, here)| odd_one(part, &here).map(|i| (v, i, here)))
+        .collect();
+    if odd.is_empty() {
+        return None;
+    }
+    let mut first: Vec<usize> = odd.iter().map(|o| o.1).collect();
+    first.sort_unstable();
+    first.dedup();
+    let out = one_by_one(part, part.clone(), &first, size, true, &|_| true).ok()?;
+    let now = out.edges();
+    let tol = 1e-6 * diag_of(part);
+    let rest = picked.iter().filter(|i| !first.contains(i));
+    let mut picks: Vec<usize> = rest
+        .map(|&i| remains(&out, &all[i]))
+        .collect::<Option<_>>()?;
+    for (v, i, here) in &odd {
+        // where the other two begin now
+        let begins = |k: usize| {
+            let e = &now[remains(&out, &all[k])?];
+            let nearer = (e.start - *v).length() < (e.end - *v).length();
+            Some(if nearer { e.start } else { e.end })
+        };
+        let others = here.iter().filter(|k| *k != i).map(|&k| begins(k));
+        let ends = others.collect::<Option<Vec<Vec3>>>()?;
+        let near = |p: Vec3, q: Vec3| (p - q).length() < tol;
+        let between = |e: &Arc<Edge>| {
+            (near(e.start, ends[0]) && near(e.end, ends[1]))
+                || (near(e.start, ends[1]) && near(e.end, ends[0]))
+        };
+        picks.push(now.iter().position(between)?);
+    }
+    picks.sort_unstable();
+    picks.dedup();
+    Some((out, picks))
 }
 
 /// [`fillet_edges`] with the faces' curvature running on into the rounds (see [`smooth_rounds`]).
@@ -2710,11 +2841,8 @@ pub fn fillet_edges_smooth(part: &Part, edges: &[usize], size: f64) -> Result<Pa
     smooth_rounds(part, &fillet_edges(part, edges, size)?, size)
 }
 
-/// Of the edges `picked` of `part` those to be rounded before the others: at every corner where
-/// three of them (and nothing else) meet, one. Its round lets the other two run on smoothly into
-/// each other round the corner. It is the one that turns the other way than those two (the
-/// upright edge in a pocket's corner); where all three turn alike, any one.
-fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
+/// The corners of `part` where three edges and nothing else meet, all of them `picked`.
+fn picked_corners(part: &Part, picked: &[usize]) -> Vec<(Vec3, Vec<usize>)> {
     let all = part.edges();
     let tol = 1e-7 * diag_of(part);
     let mut corners: Vec<(Vec3, Vec<usize>)> = Vec::new();
@@ -2731,18 +2859,33 @@ fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
             corners.push((v, here));
         }
     }
+    corners
+}
+
+/// Of the three edges `here` that meet in a corner the one that turns the other way than the other
+/// two (the upright edge in a pocket's corner), if there is one.
+fn odd_one(part: &Part, here: &[usize]) -> Option<usize> {
+    let all = part.edges();
+    let out: Vec<usize> = (here.iter().copied())
+        .filter(|&i| sticks_out(part, &all[i]))
+        .collect();
+    match out[..] {
+        [one] => Some(one),
+        [_, _] => here.iter().copied().find(|i| !out.contains(i)),
+        _ => None,
+    }
+}
+
+/// Of the edges `picked` of `part` those to be rounded before the others: at every corner where
+/// three of them (and nothing else) meet, one. Its round lets the other two run on smoothly into
+/// each other round the corner. It is the one that turns the other way than those two (the
+/// upright edge in a pocket's corner); where all three turn alike, any one.
+fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
+    let corners = picked_corners(part, picked);
     let mut first: Vec<usize> = Vec::new();
     let mut alike = Vec::new();
     for (_, here) in &corners {
-        let out: Vec<usize> = (here.iter().copied())
-            .filter(|&i| sticks_out(part, &all[i]))
-            .collect();
-        let odd = match out[..] {
-            [one] => Some(one),
-            [_, _] => here.iter().copied().find(|i| !out.contains(i)),
-            _ => None,
-        };
-        match odd {
+        match odd_one(part, here) {
             Some(i) => first.push(i),
             None => alike.push(here),
         }
@@ -2798,6 +2941,7 @@ fn one_by_one(
     picked: &[usize],
     size: f64,
     chamfer: bool,
+    good: &dyn Fn(&Part) -> bool,
 ) -> Result<Part, FilletError> {
     let all = part.edges();
     let first = match chamfer {
@@ -2873,15 +3017,15 @@ fn one_by_one(
             orders.push(steps);
         }
     }
-    // (many edges take long: one order for them)
-    if picked.len() > 24 {
-        orders.truncate(1);
-    }
     let mut last = None;
     // the order tried before, and the solid after each of its steps up to the one that failed:
     // what the next one begins with alike is not made again
     let mut before: (&[(usize, bool)], Vec<Part>) = (&[], Vec::new());
     for steps in &orders {
+        // (many edges take long: another order for them only where their rounds run together)
+        if picked.len() > 24 && !matches!(last, None | Some(FilletError::RunTogether)) {
+            break;
+        }
         let alike = steps.iter().zip(before.0).take_while(|(a, b)| a == b);
         let alike = alike.count();
         if alike > before.1.len() {
@@ -2895,7 +3039,14 @@ fn one_by_one(
             done.map(|p| made.push(p)).err()
         });
         let Some(e) = failed else {
-            return Ok(made.pop().unwrap_or(out));
+            let done = made.last().unwrap_or(&out);
+            if good(done) {
+                return Ok(made.pop().unwrap_or(out));
+            }
+            last = Some(FilletError::RunTogether);
+            made.pop();
+            before = (steps, made);
+            continue;
         };
         last = last.or(Some(e));
         before = (steps, made);
@@ -2986,7 +3137,10 @@ fn remains(part: &Part, edge: &Edge) -> Option<usize> {
     let (a, b) = edge.range();
     let all = part.edges();
     [0.5, 0.3, 0.7, 0.1, 0.9].iter().find_map(|k| {
-        let p = edge.curve.point(a + (b - a) * k);
+        let t = a + (b - a) * k;
+        let (p, way) = (edge.curve.point(t), edge.curve.tangent(t));
+        // (an edge that only ends there goes another way)
+        let along = |d: Vec3| way.cross(d).length() < 1e-3 * way.length() * d.length();
         all.iter().position(|e| {
             let (c, d) = e.range();
             let (c, d) = (c.min(d), c.max(d));
@@ -2998,6 +3152,7 @@ fn remains(part: &Part, edge: &Edge) -> Option<usize> {
             within.copied().any(|t| t > c - slack && t < d + slack)
                 && (e.curve.point(t) - p).length() < tol
                 && !e.is_degenerate()
+                && along(e.curve.tangent(t))
                 && !lies_smooth(part, e)
         })
     })
