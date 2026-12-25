@@ -31,6 +31,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   inside is now made of the moved faces themselves, for walls up to 0.6 mm on that wheel, 80 mm
   across. A wall that could not be made even is told as such for large parts and free-form ones
   too.
+- **So are shells of machined parts with engraved letters.** On most of the public test parts of
+  NIST, plates and castings with drilled holes, rounds and letters cut in less deep than the wall
+  is thick, a thin wall came out as triangles that were off here and there, or not at all. Their
+  insides are made of exact faces now, and in a fraction of the time.
+- The pointed end of a drilled hole was taken for a wall that is off: a right shell was thrown away
+  for a worse one, and told as uneven. Deviation and the smallest gap between bodies measured past
+  the tip of a cone to its rim instead of to the tip.
 - Deviation could tell a place right beside a sharp edge of a free-form face to be on the wrong
   side of it.
 - Reading a few files could stop with an error while a face that runs all the way round was cut

@@ -16,6 +16,33 @@ pub(crate) struct Laid {
     face: Face,
     outline: Option<Vec<Vec<[f64; 2]>>>,
     edges: Vec<Arc<Edge>>,
+    /// The tip of the cone it lies on, where it goes all round that.
+    tip: Option<Vec3>,
+}
+
+/// The tip of the cone a face lies on, where that goes all round it.
+fn round_tip(face: &Face, outline: &[Vec<[f64; 2]>]) -> Option<Vec3> {
+    let Surface::Cone {
+        frame,
+        radius,
+        semi_angle,
+    } = &face.surface
+    else {
+        return None;
+    };
+    let tan = semi_angle.tan();
+    let tip = frame.o - frame.z * (radius / tan);
+    // (asked for a little below it)
+    let ends = face.loops.iter().flat_map(|l| &l.coedges);
+    let far = ends.map(|c| (c.edge.start - tip).length());
+    let little = 1e-3 * far.fold(0.0, f64::max);
+    let ring = tip + frame.z * (little * tan.signum());
+    let wide = little * tan.abs();
+    let round = [frame.x, -frame.x, frame.y, -frame.y].map(|d| ring + d * wide);
+    let whole = tip.x.is_finite()
+        && little > 0.0
+        && (round.iter()).all(|p| outline_contains(face, outline, *p));
+    whole.then_some(tip)
 }
 
 impl Laid {
@@ -27,8 +54,10 @@ impl Laid {
             .filter(|ce| seen.insert(Arc::as_ptr(&ce.edge)) && !ce.edge.is_degenerate())
             .map(|ce| ce.edge.clone())
             .collect();
+        let outline = face_outline(&face, fine);
         Laid {
-            outline: face_outline(&face, fine),
+            tip: outline.as_ref().and_then(|o| round_tip(&face, o)),
+            outline,
             edges,
             face,
         }
@@ -72,7 +101,7 @@ impl Laid {
                 .into_iter()
                 .min_by(|a, b| (*a - p).length().total_cmp(&(*b - p).length()))
         };
-        let border = self.edges.iter().filter_map(on);
+        let border = self.edges.iter().filter_map(on).chain(self.tip);
         let nearest = border.min_by(|a, b| (*a - p).length().total_cmp(&(*b - p).length()));
         (nearest.unwrap_or(foot), None)
     }
@@ -162,6 +191,39 @@ mod tests {
         let u = Vec3::new(0.3, -0.5, 0.8);
         let p = c + u * (6.5 / u.length());
         assert!((off(&part, [p.x, p.y, p.z]) + 0.5).abs() < 1e-9);
+        // past the tip of a cone, outside it and in a hole of its shape: to the tip
+        let line = |a, b| crate::profile::Seg2::Line { a, b };
+        let bit = Profile {
+            outer: crate::profile::Loop2 {
+                segs: vec![
+                    line([0.0, -6.0], [5.0, 0.0]),
+                    line([5.0, 0.0], [0.0, 0.0]),
+                    line([0.0, 0.0], [0.0, -6.0]),
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let upright = Frame::new(
+            Vec3::new(1.0, 2.0, 20.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let (axis, turn) = (crate::profile::ProfileAxis::Y, std::f64::consts::TAU);
+        let bit = crate::profile::revolve(&bit, &upright, axis, turn).unwrap();
+        let block = box_part(30.0, 30.0, 20.0);
+        let to = Vec3::new(1.0, 2.0, 20.0) - Vec3::new(15.0, 15.0, 20.0);
+        let block = block.transformed(&crate::Xform::translation(to));
+        let holed =
+            crate::boolean::boolean(&block, &bit, nurbix_mesh::csg::BoolOp::Subtract).unwrap();
+        for (x, y, z) in [(0.0, 0.0, -1.0), (0.2, -0.3, -1.5), (0.0, 0.4, -2.0)] {
+            let p = [1.0 + x, 2.0 + y, 14.0 + z];
+            let far = Vec3::new(x, y, z).length();
+            let got = [off(&bit, p), off(&holed, p)];
+            assert!(
+                (got[0] - far).abs() < 1e-9 && (got[1] + far).abs() < 1e-9,
+                "{got:?} {far}"
+            );
+        }
         // beside the sharp edges of a twisted blade, whose sides are patches that end there
         let frame = |turn: f64, z: f64| {
             let x = Vec3::new(turn.cos(), turn.sin(), 0.0);

@@ -72,9 +72,14 @@ struct Border {
     fwd: bool,
     across: usize,
     bend: Bend,
+    /// Whether the two go on in each other with a small kink (told in the tolerant way only).
+    slight: bool,
     /// The box it lies in.
     bound: Bound,
 }
+
+/// The cosine of the largest kink at which a hollow edge is taken to go on in the next one.
+const KINK: f64 = 0.96;
 
 /// How two faces meet in an edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +153,27 @@ struct Own {
 }
 
 impl Own {
+    /// The tip of the cone the face lies on, where that is hollow and the face goes all round it
+    /// (told `little` below it).
+    fn hollow_tip(&self, little: f64) -> Option<Vec3> {
+        let Offsetable::Cone {
+            o,
+            axis,
+            r0,
+            alpha,
+            s,
+        } = self.dist
+        else {
+            return None;
+        };
+        let tan = alpha.tan();
+        let tip = o - axis * (r0 / tan);
+        let (down, wide) = (axis * (little * tan.signum()), little * tan.abs());
+        let round = beside(axis, wide).map(|d| tip + down + d);
+        let whole = |p: &Vec3| lies_in(&self.placed, &self.outline, *p);
+        (s < 0.0 && tip.x.is_finite() && round.iter().all(whole)).then_some(tip)
+    }
+
     /// How far `p` is from the face, the nearest point of it, and whether that lies within
     /// its borders (then the way it faces tells the side); a point a little within otherwise.
     fn distance(&self, p: Vec3, little: f64) -> (f64, Vec3, Option<f64>) {
@@ -507,6 +533,8 @@ struct Trim<'a> {
     rims: Vec<Between>,
     /// Its corners, with the faces that meet there.
     corners: Vec<(Vec3, Vec<usize>)>,
+    /// The tips of kept faces round a hollow cone (a drilled hole's end).
+    tips: Vec<(usize, Vec3)>,
     mesh: TriMesh,
 }
 
@@ -1478,6 +1506,7 @@ impl<'a> Trim<'a> {
                     fwd: c.forward,
                     across,
                     bend,
+                    slight: soft && bend != Bend::Smooth && best.1 > KINK,
                 });
             }
             // the middles of its largest triangles and of some spread over it, on the surface
@@ -1866,7 +1895,9 @@ impl<'a> Trim<'a> {
                 let n = s.points.len();
                 for p in s.points.iter().skip(n / 4).take(n / 2) {
                     let off = s.on.map(|k| sheets[k].at(*p).0.abs());
-                    loose = loose.max(off[0].max(off[1]));
+                    // (where a moved round has folded over itself there is no seam to be on)
+                    let off = Some(off[0].max(off[1])).filter(|off| *off < 0.02 * t);
+                    loose = loose.max(off.unwrap_or(0.0));
                 }
             }
             if traced() {
@@ -1898,8 +1929,13 @@ impl<'a> Trim<'a> {
             ends,
             rims,
             corners,
+            tips: Vec::new(),
             mesh,
         };
+        made.tips = (made.own.iter().enumerate())
+            .filter(|(_, o)| !o.open)
+            .filter_map(|(f, o)| Some((f, o.hollow_tip(1e-3 * t)?)))
+            .collect();
         if corners_are == Corners::Round {
             made.lay_pipes(reach)?;
         }
@@ -2737,6 +2773,9 @@ impl<'a> Trim<'a> {
         if self.corners_are == Corners::Round {
             return Ok(true);
         }
+        if self.behind_tip(s) {
+            return Ok(false);
+        }
         // (a corner's tip is no further from its edge than this but between faces that all but
         // lie on each other)
         let mut edges: Vec<(f64, Vec3, usize)> = (self.hollows.iter().enumerate())
@@ -2753,7 +2792,7 @@ impl<'a> Trim<'a> {
             if self.goes_round(k, s, q) || self.ended(k, s, q) {
                 continue;
             }
-            if self.soft && far > 2.0 * self.tip(k, q) {
+            if self.soft && far > self.tip_at(k, q) {
                 continue;
             }
             let under = on.iter().any(|f| self.under(*f, s));
@@ -2786,6 +2825,45 @@ impl<'a> Trim<'a> {
     fn tip(&self, k: usize, q: Vec3) -> f64 {
         let [n, m] = self.hollows[k].on.map(|f| self.own[f].dist.eval(q).1);
         self.t / (0.5 * (1.0 + n.dot(m))).max(0.0).sqrt().max(1e-3)
+    }
+
+    /// How far off its point `q` at most the hollow edge `k` fills a corner out: at an end of it
+    /// that is where the sheets of its two faces and of a third one there meet.
+    fn tip_at(&self, k: usize, q: Vec3) -> f64 {
+        let tiny = 1e-6 * self.size;
+        let tip = self.tip(k, q);
+        let on = self.hollows[k].on;
+        let Some(corner) = self.corners.iter().find(|c| (c.0 - q).length() < tiny) else {
+            return 2.0 * tip;
+        };
+        let [n, m] = on.map(|f| self.own[f].dist.eval(q).1);
+        let across = n.cross(m);
+        let kept = |g: &&usize| !on.contains(g) && !self.own[**g].open;
+        // (no farther than four walls: faces that all but touch meet anywhere)
+        let far = corner.1.iter().filter(kept).filter_map(|g| {
+            let o = self.own[*g].dist.eval(q).1;
+            let whole = across.dot(o);
+            let x = m.cross(o) + o.cross(n) + across;
+            (whole.abs() > 1e-3).then(|| (x.length() * self.t / whole.abs()).min(4.0 * self.t))
+        });
+        1.1 * far.fold(tip, f64::max)
+    }
+
+    /// Whether `s` lies past the tip of a hollow cone, before that of the cone moved in.
+    fn behind_tip(&self, s: Vec3) -> bool {
+        self.tips.iter().any(|(f, tip)| {
+            let dist = &self.own[*f].dist;
+            let Offsetable::Cone { axis, alpha, .. } = dist else {
+                return false;
+            };
+            // (only where the tip is the cone's nearest point; that lies as far off as the cone is
+            // pointed)
+            let off = (s - *tip).dot(*axis) * -alpha.signum();
+            let aside = (s - *tip - *axis * (s - *tip).dot(*axis)).length();
+            aside * alpha.tan().abs() < off
+                && off < self.t / alpha.sin().abs()
+                && dist.eval(s).0 > -self.t
+        })
     }
 
     /// Whether `s` lies no farther off a hollow edge than the tip of the corner behind it.
@@ -2823,6 +2901,9 @@ impl<'a> Trim<'a> {
         let e = &self.hollows[k];
         let at_end = |e: &Edge| (e.start - q).length() < tiny || (e.end - q).length() < tiny;
         let whole = (e.edge.start - e.edge.end).length() < tiny;
+        if self.soft && !whole && self.kinks_on(k, s, q) {
+            return true;
+        }
         if whole || !e.on.iter().any(|f| self.own[*f].smooth) {
             return false;
         }
@@ -2856,6 +2937,39 @@ impl<'a> Trim<'a> {
                 smooth(a, c) && smooth(b, d) && !askew
             };
             h != k && at_end(&o.edge) && !level && (goes(c, d) || goes(d, c))
+        })
+    }
+
+    /// Whether the hollow edge `k` goes on in another at its end `q` with no more than a small
+    /// kink, and `s` lies well past that end.
+    fn kinks_on(&self, k: usize, s: Vec3, q: Vec3) -> bool {
+        let e = &self.hollows[k];
+        // (the way out of the edge `e` at its end `v`)
+        let out = |e: &Between, v: Vec3| -> Option<Vec3> {
+            let edge = &e.edge;
+            let (ta, tb) = edge.range();
+            let at = |t: f64| (edge.curve.point(t) - v).length() < 1e-6 * self.size;
+            let t = [ta, tb].into_iter().find(|t| at(*t))?;
+            let on = edge.curve.point(t + (0.5 * (ta + tb) - t) * 1e-3);
+            let way = unit(edge.curve.tangent(t));
+            Some(if way.dot(on - v) > 0.0 { -way } else { way })
+        };
+        let Some(way) = out(e, q).filter(|way| (s - q).dot(*way) > 0.0) else {
+            return false;
+        };
+        let well = (s - q).dot(way) > 0.1 * self.t;
+        let like = |f: usize, g: usize| {
+            let [n, m] = [f, g].map(|f| self.own[f].dist.eval(q).1);
+            f == g || n.dot(m) > KINK
+        };
+        let [a, b] = e.on;
+        self.hollows.iter().enumerate().any(|(h, o)| {
+            let [c, d] = o.on;
+            let turned = |f: usize, g: usize| f != g && self.turned([f, g], q, s, way);
+            let next = |c: usize, d: usize| {
+                like(a, c) && like(b, d) && (well || turned(a, c) || turned(b, d))
+            };
+            h != k && (next(c, d) || next(d, c)) && out(o, q).is_some_and(|on| on.dot(way) < -KINK)
         })
     }
 
@@ -3217,7 +3331,8 @@ impl<'a> Trim<'a> {
             let mut further = Vec::new();
             for b in ring.iter().flat_map(|k| &self.own[*k].borders) {
                 let next = &self.own[b.across];
-                if b.bend != Bend::Smooth || next.open || been.contains(&b.across) {
+                let on = b.bend == Bend::Smooth || b.slight;
+                if !on || next.open || been.contains(&b.across) {
                     continue;
                 }
                 been.push(b.across);
@@ -3438,11 +3553,81 @@ impl<'a> Trim<'a> {
             if !smooth(o) || !(by(q, slack) || by(b.edge.start, tiny) || by(b.edge.end, tiny)) {
                 return false;
             }
+            // (not round a face that has turned away from there)
+            if n.dot(own.dist.eval(own.nearest(o, foot).1).1) < 0.0 {
+                return false;
+            }
             let near = self.at_corner(own, b, o, foot);
-            let past = || self.seam_past(own, o, p, foot) < -slack;
+            let past = || self.seam_past(own, o, p, foot) < -slack && !self.turns(own, o, p, slack);
             (near || (own.nearest(o, foot).1 - q).length() < slack) && past()
         };
-        !(smooth(b) && self.seam_past(own, b, p, foot) < -slack) && !own.borders.iter().any(passed)
+        // (past a small kink the next one may cross it again: it goes on half the way there)
+        let slight = own
+            .borders
+            .iter()
+            .filter(|o| o.slight && !self.own[o.across].open);
+        let kinked = (slight.map(|o| (o, own.nearest(o, foot))))
+            .min_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+            .is_some_and(|(o, (off, q, into))| {
+                off < 4.0 * self.t
+                    && n.dot(own.dist.eval(q).1) > 0.0
+                    && own.past(o, foot) < 0.0
+                    && self.turned([f, o.across], q, p, into)
+            });
+        if kinked {
+            return false;
+        }
+        let past = smooth(b) && self.seam_past(own, b, p, foot) < -slack;
+        !(past && !self.turns(own, b, p, slack)) && !own.borders.iter().any(passed)
+    }
+
+    /// Whether the place `p` of a curve that runs `along`, the sheets of `on` meet there, lies
+    /// below a border two of their faces share in a small kink: the way from it into the first.
+    fn kink_between(&self, on: [usize; 2], p: Vec3, along: Vec3) -> Option<Vec3> {
+        let along = unit(along);
+        self.sheets[on[0]].faces.iter().find_map(|f| {
+            let own = &self.own[*f];
+            own.borders.iter().find_map(|b| {
+                if !b.slight || !self.sheets[on[1]].faces.contains(&b.across) {
+                    return None;
+                }
+                let (off, q, into) = own.nearest(b, p);
+                let runs = unit(b.edge.curve.tangent(param_on(&b.edge, q)));
+                (off < 2.0 * self.t && runs.dot(along).abs() > 0.9).then_some(into)
+            })
+        })
+    }
+
+    /// Whether two faces that meet in a small kink at `q` bend towards each other from there on
+    /// to `p`, along the way `way`: past the place where their sheets run side by side.
+    fn turned(&self, on: [usize; 2], q: Vec3, p: Vec3, way: Vec3) -> bool {
+        let part = |x: Vec3| {
+            let [n, m] = on.map(|f| self.own[f].dist.eval(x).1);
+            (n - m).dot(way)
+        };
+        part(q) * part(p) < 0.0
+    }
+
+    /// Whether the border `o` of a face, in which that goes on smoothly in the next one, ends in
+    /// a corner of the face of more than half a turn, and `p` lies past it only behind the hollow
+    /// edge the corner has too: the moved face goes on down to that one's.
+    fn turns(&self, own: &Own, o: &Border, p: Vec3, slack: f64) -> bool {
+        let tiny = 1e-6 * self.size;
+        let (ta, tb) = o.edge.range();
+        let ends = [(o.edge.start, ta, 1.0), (o.edge.end, tb, -1.0)];
+        ends.into_iter().any(|(v, at, way)| {
+            let way = unit(o.edge.curve.tangent(at)) * (way * (tb - ta).signum());
+            (p - v).length() < 4.0 * self.t
+                && own.borders.iter().any(|h| {
+                    h.bend == Bend::Hollow
+                        && !self.own[h.across].open
+                        && [h.edge.start, h.edge.end]
+                            .iter()
+                            .any(|w| (*w - v).length() < tiny)
+                        && way.dot(own.nearest(h, v).2) < -0.1
+                        && self.own[h.across].dist.eval(p).0 > -(self.t + slack)
+                })
+        })
     }
 
     /// The surface of a [`Trim::level`].
@@ -3900,6 +4085,7 @@ impl<'a> Trim<'a> {
             .collect();
         // where the other sheets leave the most room
         let mut best = (0.0, pts[n / 2], pts[n / 2] - pts[n / 2 - 1]);
+        let mut clear = best;
         for f in [0.5, 0.3, 0.7, 0.12, 0.88] {
             let x = f * (n - 1) as f64;
             let k = (x.floor() as usize).min(n - 2);
@@ -3913,23 +4099,57 @@ impl<'a> Trim<'a> {
                 let touch = |k: usize| self.seams(k, h).next().is_some();
                 self.soft && off < 4.0 * self.loose && (touch(i) || touch(j))
             };
-            let room = (self.sheets.iter().enumerate())
-                .filter(|(h, _)| *h != i && *h != j && !with.contains(h) && self.reaches(*h, p))
-                .map(|(h, s)| (h, s.at(p).0.abs()))
-                .filter(|(h, off)| !same(*h, *off))
-                .map(|x| x.1)
-                .fold(f64::MAX, f64::min);
+            let (mut room, mut all) = (f64::MAX, f64::MAX);
+            for (h, s) in self.sheets.iter().enumerate() {
+                if h == i || h == j || with.contains(&h) || !self.reaches(h, p) {
+                    continue;
+                }
+                let off = s.at(p).0.abs();
+                all = all.min(off);
+                if !same(h, off) {
+                    room = room.min(off);
+                }
+            }
             if room > best.0 {
                 best = (room, p, along);
             }
+            if all > clear.0 {
+                clear = (all, p, along);
+            }
         }
-        let (room, p, along) = best;
+        // (better where none of those lies as close)
+        let (room, p, along) = match clear.0 > 8.0 * self.loose {
+            true => clear,
+            false => best,
+        };
         // (past a border where another face goes on from one of them the edge is that one's)
         if self.soft && on[1] < self.sheets.len() && !on.iter().all(|h| self.reaches_by(*h, p, 0.0))
         {
             return Ok(None);
         }
         let little = (0.02 * self.t).min(0.25 * room);
+        if self.soft && self.corners_are != Corners::Round {
+            // (where two faces meet in a small kink their sheets all but touch: past it one of
+            // them does not go on up to where they cross again; and where they cross first it is
+            // known which of the two goes which way)
+            let slight = |h: &usize| {
+                let mut faces = self.sheets.get(*h).into_iter().flat_map(|s| &s.faces);
+                faces.any(|f| self.own[*f].borders.iter().any(|b| b.slight))
+            };
+            let kinked: Vec<usize> = on.iter().copied().filter(slight).collect();
+            let off = |f: &&f64| {
+                let x = **f * (n - 1) as f64;
+                let k = (x.floor() as usize).min(n - 2);
+                let p = pts[k] + (pts[k + 1] - pts[k]) * (x - k as f64);
+                kinked.iter().any(|h| !self.reaches(*h, p))
+            };
+            if !kinked.is_empty() && [0.12, 0.3, 0.7, 0.88].iter().filter(off).count() > 1 {
+                return Ok(None);
+            }
+            if let Some(way) = self.kink_between([i, j], p, along) {
+                return self.rests([i, j], i, way, p, along, little);
+            }
+        }
         if self.corners_are == Corners::Round {
             // (inside another wall there is no edge, however close other sheets pass)
             let kept = !self.sheets[i].open && !self.sheets[j].open;
@@ -3963,7 +4183,7 @@ impl<'a> Trim<'a> {
         if self.soft && on[1] >= self.sheets.len() {
             let seam = &self.seams[on[1] - self.sheets.len()];
             if let Some(way) = self.way_off(seam, p) {
-                return self.rests([i, j], seam, way, p, along, little);
+                return self.rests([i, j], seam.on[0], way, p, along, little);
             }
         }
         if !with.is_empty() {
@@ -3976,6 +4196,14 @@ impl<'a> Trim<'a> {
         let c = a.dot(b);
         let sine2 = 1.0 - c * c;
         if sine2 < 1e-8 {
+            if traced() {
+                let (a, b) = (pts[0], pts[n - 1]);
+                eprintln!("shell_trimmed: sheets {i} and {j} touch along {a:?}..{p:?}..{b:?}");
+            }
+            if self.soft && on[1] < self.sheets.len() {
+                // (of faces that are no neighbours: a wall and a round of two marks in a row)
+                return self.touching([i, j], p, along, room);
+            }
             return no("sheets that touch along a curve");
         }
         // the ways that change the distance to one of the two alone
@@ -4089,7 +4317,7 @@ impl<'a> Trim<'a> {
         let Some(way) = self.way_off(seam, p) else {
             return Ok(None);
         };
-        self.rests(on, seam, way, p, along, little)
+        self.rests(on, seam.on[0], way, p, along, little)
     }
 
     /// The way from the place `p` of a seam onto the first of its sheets, where `p` lies right
@@ -4132,30 +4360,80 @@ impl<'a> Trim<'a> {
                 About::Corner { .. } => None,
             })
         };
-        told.or_else(|| self.soft.then(past).flatten())
+        // (unless the sheets bend apart by enough to see for themselves)
+        told.or_else(|| {
+            (self.soft && !self.part_at(seam.on, p))
+                .then(past)
+                .flatten()
+        })
+    }
+
+    /// Whether the two sheets of a seam have bent apart beside its place `p`, by far more than
+    /// the part's own faces miss each other.
+    fn part_at(&self, on: [usize; 2], p: Vec3) -> bool {
+        let ns = on.map(|h| self.sheets[h].at(p).1);
+        let far = (on.iter()).fold(0.2 * self.t, |far, h| far.min(0.8 * self.sheets[*h].bent()));
+        // (which way the seam runs does not matter: the most they part in any)
+        let some = beside(ns[0], far).into_iter().map(|d| {
+            let feet = on.map(|h| {
+                let (off, n) = self.sheets[h].at(p + d);
+                p + d - n * off
+            });
+            (feet[0] - feet[1]).length()
+        });
+        some.fold(0.0, f64::max) > (1e-6 * self.size).max(4.0 * self.loose)
     }
 
     /// [`Trim::resting`], the way from the seam onto the first of its sheets known.
     fn rests(
         &self,
         on: [usize; 2],
-        seam: &Seam,
+        first: usize,
         way: Vec3,
         p: Vec3,
         along: Vec3,
         little: f64,
     ) -> Made<Option<[Walked; 2]>> {
-        let n = self.sheets[seam.on[0]].at(p).1;
+        let n = self.sheets[first].at(p).1;
         if self.hollow(p + n * little)? || !self.hollow(p - n * little)? {
             return Ok(None);
         }
         // (each face on the left of its edges, seen from the wall)
         let walked = |h: usize| {
             let n = self.sheets[h].at(p).1;
-            let into = if h == seam.on[0] { way } else { -way };
+            let into = if h == first { way } else { -way };
             (false, into.cross(n).dot(along) > 0.0)
         };
         Ok(Some(on.map(walked)))
+    }
+
+    /// How far aside of the place `p` of a seam its two sheets can be told apart by: up to `most`
+    /// where no other sheet passes between (those square to the seam do not, however close by
+    /// they cross it), else `least`.
+    fn aside(&self, on: [usize; 2], p: Vec3, aside: Vec3, most: f64, least: f64) -> f64 {
+        let others: Vec<(usize, f64)> = (0..self.sheets.len())
+            .filter(|h| !on.contains(h) && self.reaches(*h, p))
+            .map(|h| (h, self.sheets[h].at(p).0))
+            .collect();
+        let clear = |far: f64| {
+            [-far, far].into_iter().all(|way| {
+                let x = p + aside * way;
+                let feet = on.map(|h| {
+                    let (d, n) = self.sheets[h].at(x);
+                    x - n * d
+                });
+                let little = 0.5 * (feet[0] - feet[1]).length();
+                others.iter().all(|(h, off)| {
+                    let mut at = feet.iter().map(|q| self.sheets[*h].at(*q).0);
+                    at.all(|d| d * off.signum() > little)
+                })
+            })
+        };
+        let mut far = most;
+        while far > least && !clear(far) {
+            far *= 0.5;
+        }
+        far.max(least)
     }
 
     /// [`Trim::sides`] at the place `p` of a seam, which runs `along`: an edge of the cavity
@@ -4171,8 +4449,13 @@ impl<'a> Trim<'a> {
         let ns = on.map(|h| self.sheets[h].at(p).1);
         let aside = unit(along.cross(ns[0]));
         // (as far aside as the sheets bend apart by enough to tell what lies between them)
-        let far = (0.2 * self.t).min(0.4 * room);
-        let far = (on.iter()).fold(far, |far, h| far.min(0.3 * self.sheets[*h].bent()));
+        let part = if self.soft { 0.8 } else { 0.3 };
+        let bent = |far: f64| (on.iter()).fold(far, |f, h| f.min(part * self.sheets[*h].bent()));
+        let far = bent((0.2 * self.t).min(0.4 * room));
+        let far = match self.soft {
+            true => self.aside(on, p, aside, bent(0.2 * self.t), far),
+            false => far,
+        };
         // whether each parts them on that side, and has the cavity on its wall's side there
         let parted = |way: f64| -> Made<[Option<bool>; 2]> {
             let feet = on.map(|h| {
@@ -4773,6 +5056,104 @@ mod tests {
                 assert_eq!(walls_right(&body, t, &[], &shell, 1e-3, true), Some(true));
                 assert_eq!(wrong_places(&body, &shell, t, 2.2 * t), [0, 0], "walls {t}");
             }
+        }
+    }
+
+    /// A drilled hole with a pointed end: the wall behind its tip is as pointed.
+    #[test]
+    fn a_drilled_hole_with_a_pointed_end_gets_walls_told_even() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let block = at(box_part(40.0, 40.0, 30.0), -20.0, -20.0, 0.0);
+        for (deep, half, r, t) in [
+            (8.0, 1.03, 5.0, 2.0),
+            (6.0, 0.6, 5.0, 2.0),
+            (9.0, 1.03, 2.0, 3.0),
+        ] {
+            let r: f64 = r;
+            let tip = r / f64::tan(half);
+            let line = |a, b| crate::profile::Seg2::Line { a, b };
+            let bit = crate::profile::Profile {
+                outer: crate::profile::Loop2 {
+                    segs: vec![
+                        line([0.0, -deep - tip], [r, -deep]),
+                        line([r, -deep], [r, 1.0]),
+                        line([r, 1.0], [0.0, 1.0]),
+                        line([0.0, 1.0], [0.0, -deep - tip]),
+                    ],
+                },
+                holes: Vec::new(),
+            };
+            // (turned round the profile's own y)
+            let frame = Frame::new(
+                up * 30.0,
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            );
+            let bit = crate::profile::revolve(
+                &bit,
+                &frame,
+                crate::profile::ProfileAxis::Y,
+                std::f64::consts::TAU,
+            )
+            .unwrap();
+            let body = boolean(&block, &bit, BoolOp::Subtract).unwrap();
+            for loose in [false, true] {
+                let shell = match loose {
+                    true => shell_loose(&body, t, &[]).unwrap(),
+                    false => shell_trimmed(&body, t, &[]).unwrap(),
+                };
+                assert_eq!(walls_right(&body, t, &[], &shell, 1e-3, loose), Some(true));
+                assert_eq!(wrong_places(&body, &shell, t, 2.2 * t), [0, 0]);
+            }
+        }
+    }
+
+    /// Letters cut in and standing proud, whose lines run into arcs with a kink of four degrees:
+    /// beside it the moved line and the moved arc cross twice.
+    #[test]
+    fn letters_whose_lines_all_but_run_on_in_arcs_get_even_walls() {
+        use crate::profile::{extrude, Loop2, Profile, Seg2};
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let top = Frame::new(up * 20.0, up, Vec3::new(1.0, 0.0, 0.0));
+        let block = at(box_part(60.0, 50.0, 20.0), -30.0, -25.0, 0.0);
+        let letter = |aside: f64| {
+            let (h, r) = (3.0, 3.0f64.hypot(aside));
+            let end = f64::atan2(h, -aside);
+            let line = |a, b| Seg2::Line { a, b };
+            let segs = vec![
+                line([0.0, h], [-5.0, h]),
+                line([-5.0, h], [-5.0, -h]),
+                line([-5.0, -h], [0.0, -h]),
+                Seg2::Arc {
+                    center: [aside, 0.0],
+                    r,
+                    a0: -end,
+                    a1: end,
+                },
+            ];
+            Profile {
+                outer: Loop2 { segs },
+                holes: Vec::new(),
+            }
+        };
+        for (aside, deep) in [-0.2, 0.2]
+            .iter()
+            .flat_map(|a| [-3.0, -1.0, 1.0, 3.0].map(|d| (*a, d)))
+        {
+            let mark = extrude(&letter(aside), &top, deep).unwrap();
+            let op = match deep < 0.0 {
+                true => BoolOp::Subtract,
+                false => BoolOp::Union,
+            };
+            let body = boolean(&block, &mark, op).unwrap();
+            let shell = shell_loose(&body, 2.0, &[]);
+            let shell = shell.unwrap_or_else(|e| panic!("{aside} aside, {deep} deep: {e:?}"));
+            assert_eq!(walls_right(&body, 2.0, &[], &shell, 1e-3, true), Some(true));
+            assert_eq!(
+                wrong_places(&body, &shell, 2.0, 4.4),
+                [0, 0],
+                "{aside} aside, {deep} deep"
+            );
         }
     }
 
