@@ -200,13 +200,6 @@ pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
     // whether a body has a border
     let mut open = [false; 2];
     for (k, part) in parts.iter().enumerate() {
-        if part
-            .faces
-            .iter()
-            .any(|f| matches!(f.surface, Surface::Mesh(_)))
-        {
-            return Err(SplitError::Unfit("a face of triangles"));
-        }
         for (fi, f) in part.faces.iter().enumerate() {
             for ce in f.loops.iter().flat_map(|l| &l.coedges) {
                 let of = uses[k].entry(Arc::as_ptr(&ce.edge)).or_default();

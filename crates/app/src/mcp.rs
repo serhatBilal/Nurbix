@@ -178,7 +178,7 @@ fn tools() -> Value {
         {"name": "render", "description": "A picture (PNG) of bodies (default all) from the front right, above.",
          "inputSchema": schema(json!({"bodies": {"type": "array", "items": {"type": "string"}},
             "width": {"type": "integer"}, "height": {"type": "integer"}}), &[])},
-        {"name": "solidify", "description": "Make a closed mesh body (from STL, OBJ, 3MF or JT) a solid: its planes, cylinders, cones, spheres and tori exact faces, the rest facets.",
+        {"name": "solidify", "description": "Make a closed mesh body (from STL, OBJ, 3MF or JT) a solid: its planes, cylinders, cones, spheres and tori exact faces with true edges, free-form ones a face of triangles each.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "delete", "description": "Remove a body from the session.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
@@ -1164,7 +1164,7 @@ impl Session {
             .unwrap_or_default()
             .to_string();
         Ok(text(format!(
-            "{summary}\n{} planes, {} cylinders, {} cones, {} spheres, {} tori, {} facets",
+            "{summary}\n{} planes, {} cylinders, {} cones, {} spheres, {} tori, {} faces of triangles",
             count.planes, count.cylinders, count.cones, count.spheres, count.tori, count.facets
         )))
     }

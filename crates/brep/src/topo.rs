@@ -353,6 +353,13 @@ pub struct Face {
     pub loops: Vec<Loop>,
 }
 
+impl Face {
+    /// Whether it is a face of its own triangles.
+    pub(crate) fn is_mesh(&self) -> bool {
+        matches!(self.surface, Surface::Mesh(_))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Part {
     pub name: String,

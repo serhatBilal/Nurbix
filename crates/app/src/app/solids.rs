@@ -504,7 +504,7 @@ impl NurbixApp {
 
     /// Modify ▸ Mesh to solid: the selected mesh body made a solid of planes, cylinders, cones,
     /// spheres and tori
-    /// where its triangles lie on them, facets elsewhere.
+    /// where its triangles lie on them, faces of triangles elsewhere.
     /// A modelled thread cut from the picked circular edge into its shaft or hole.
     pub(super) fn apply_thread(&mut self) {
         let Some((id, ei)) = self.selected_edge else {
@@ -626,7 +626,7 @@ impl NurbixApp {
                 );
             }
             let said = tf!(
-                "Mesh to solid: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} facets",
+                "Mesh to solid: {} planes, {} cylinders, {} cones, {} spheres, {} tori, {} faces of triangles",
                 count.planes,
                 count.cylinders,
                 count.cones,

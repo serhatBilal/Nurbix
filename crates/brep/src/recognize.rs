@@ -1,58 +1,31 @@
-//! A closed triangle mesh made a solid of planes and cylinders where its triangles lie on them
-//! (an STL, 3MF or JT part that a CAD system tessellated): faces to pick, fillet, shell and
-//! export as exact surfaces; what is neither stays faceted (a plane a facet).
+//! A closed triangle mesh made a solid of planes, cylinders, cones, spheres and tori where its
+//! triangles lie on them (an STL, 3MF or JT part that a CAD system tessellated): faces to pick,
+//! fillet, shell and export as exact surfaces; a stretch that is none of these is a face of its
+//! own triangles.
 //!
-//! The triangles are grouped: planes first (neighbours whose normals stay within a third of a
-//! degree of the seed's and whose corners stay on its plane), kept where they are planes of the
-//! part rather than the long facets of a curved face (a facet meets two groups or more across
-//! smooth edges, the facets either side of it); then cylinders out of the facets, among neighbours meeting at
-//! less than 25°: an axis square to every normal (the smallest eigenvector of the normals'
-//! moment) and a circle through the corners seen along it (Kåsa's fit), every corner within the
-//! tolerance. Each triangle is a face of [`crate::primitives::faceted_part`] given its group's
-//! surface, and [`crate::unify::unify`] merges the faces of one surface.
+//! The triangles are sorted by the surface their corners lie on ([`segment`], fitted in [`fit`]),
+//! and the solid is made of one face for every stretch on one surface, with the exact curves
+//! where two of them meet ([`border`]): the rim of a hole is a circle, not the sides of a
+//! polygon. The solid is checked against the mesh: closed, and holding what the mesh holds and
+//! what the surfaces bulge over their triangles. A surface that does not pass is given up for its
+//! triangles.
 
-use crate::geom::{Frame, Surface};
+mod border;
+mod fit;
+mod segment;
+
+use crate::boolean::{rebuild_tagged, weld_tagged, Refine};
+use crate::geom::{Curve, MeshSurface, Surface};
 use crate::primitives::faceted_part;
-use crate::topo::Part;
+use crate::tess::{tessellate_part_tagged, TessParams};
+use crate::topo::{CoEdge, Edge, Part};
+use border::{border, bulge, corner, whole, Side};
+use fit::{across, Kind};
+use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
-use std::collections::{HashMap, HashSet};
-
-/// How far a cylinder's facet may lean off square to its axis (a true one's does not at all:
-/// its corners lie on two circles; more lets strips of rounds and free-form faces pass).
-static TILT: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| 3f64.to_radians());
-
-/// What a group of triangles turned out to be.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
-    Plane {
-        n: Vec3,
-        o: Vec3,
-    },
-    Cylinder {
-        o: Vec3,
-        axis: Vec3,
-        r: f64,
-    },
-    Sphere {
-        c: Vec3,
-        r: f64,
-    },
-    /// A cone: a point of its axis, the axis (the way the radius grows), the radius there,
-    /// the half angle.
-    Cone {
-        o: Vec3,
-        axis: Vec3,
-        r: f64,
-        semi: f64,
-    },
-    /// A torus: its centre, axis, the radius of its middle circle and of its tube.
-    Torus {
-        c: Vec3,
-        axis: Vec3,
-        major: f64,
-        minor: f64,
-    },
-}
+use segment::{borders, segments, Mesh, Segments};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// How many faces of each kind the solid got.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -62,1220 +35,483 @@ pub struct Recognized {
     pub spheres: usize,
     pub cones: usize,
     pub tori: usize,
-    /// Faces left as facets (triangles of curved faces not recognised).
+    /// Faces of triangles: free-form ones, and what else was not recognised.
     pub facets: usize,
 }
 
-/// The eigenvector of the symmetric `m` with the smallest eigenvalue (Jacobi rotations).
-#[allow(clippy::needless_range_loop)]
-fn smallest_eigenvector(m: [[f64; 3]; 3]) -> Vec3 {
-    let mut a = m;
-    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..50 {
-        let (mut p, mut q, mut big) = (0, 1, 0.0);
-        for i in 0..3 {
-            for j in i + 1..3 {
-                if a[i][j].abs() > big {
-                    (p, q, big) = (i, j, a[i][j].abs());
-                }
-            }
-        }
-        if big < 1e-15 {
-            break;
-        }
-        let theta = 0.5 * (2.0 * a[p][q]).atan2(a[q][q] - a[p][p]);
-        let (c, s) = (theta.cos(), theta.sin());
-        for k in 0..3 {
-            let (akp, akq) = (a[k][p], a[k][q]);
-            a[k][p] = c * akp - s * akq;
-            a[k][q] = s * akp + c * akq;
-        }
-        for k in 0..3 {
-            let (apk, aqk) = (a[p][k], a[q][k]);
-            a[p][k] = c * apk - s * aqk;
-            a[q][k] = s * apk + c * aqk;
-        }
-        for row in &mut v {
-            let (vp, vq) = (row[p], row[q]);
-            row[p] = c * vp - s * vq;
-            row[q] = s * vp + c * vq;
-        }
-    }
-    let k = (0..3)
-        .min_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))
-        .unwrap_or(0);
-    let e = Vec3::new(v[0][k], v[1][k], v[2][k]);
-    e * (1.0 / e.length().max(1e-300))
-}
-
-/// The eigenvector of the symmetric `m` (n × n) with the smallest eigenvalue, that eigenvalue
-/// and the largest (Jacobi rotations).
-#[allow(clippy::needless_range_loop)]
-fn smallest_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, f64, f64) {
-    let n = a.len();
-    let mut v: Vec<Vec<f64>> = (0..n)
-        .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
-        .collect();
-    let scale = a
-        .iter()
-        .flatten()
-        .fold(0.0f64, |m, x| m.max(x.abs()))
-        .max(1e-300);
-    for _ in 0..100 * n * n {
-        let (mut p, mut q, mut big) = (0, 1, 0.0);
-        for i in 0..n {
-            for j in i + 1..n {
-                if a[i][j].abs() > big {
-                    (p, q, big) = (i, j, a[i][j].abs());
-                }
-            }
-        }
-        if big <= 1e-15 * scale {
-            break;
-        }
-        let theta = 0.5 * (2.0 * a[p][q]).atan2(a[q][q] - a[p][p]);
-        let (c, s) = (theta.cos(), theta.sin());
-        for k in 0..n {
-            let (akp, akq) = (a[k][p], a[k][q]);
-            a[k][p] = c * akp - s * akq;
-            a[k][q] = s * akp + c * akq;
-        }
-        for k in 0..n {
-            let (apk, aqk) = (a[p][k], a[q][k]);
-            a[p][k] = c * apk - s * aqk;
-            a[q][k] = s * apk + c * aqk;
-        }
-        for row in &mut v {
-            let (vp, vq) = (row[p], row[q]);
-            row[p] = c * vp - s * vq;
-            row[q] = s * vp + c * vq;
-        }
-    }
-    let k = (0..n)
-        .min_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))
-        .unwrap_or(0);
-    let big = (0..n).map(|i| a[i][i]).fold(f64::MIN, f64::max);
-    ((0..n).map(|i| v[i][k]).collect(), a[k][k], big)
-}
-
-/// `a x = b` by Gaussian elimination with pivoting; `None` when singular.
-fn solve_n(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
-    let n = b.len();
-    let scale = a
-        .iter()
-        .flatten()
-        .fold(0.0f64, |m, x| m.max(x.abs()))
-        .max(1e-300);
-    for c in 0..n {
-        let p = (c..n).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
-        if a[p][c].abs() <= 1e-13 * scale {
-            return None;
-        }
-        a.swap(c, p);
-        b.swap(c, p);
-        for r in c + 1..n {
-            let f = a[r][c] / a[c][c];
-            let pivot = a[c].clone();
-            for (x, y) in a[r].iter_mut().zip(pivot).skip(c) {
-                *x -= f * y;
-            }
-            b[r] -= f * b[c];
-        }
-    }
-    let mut x = vec![0.0; n];
-    for r in (0..n).rev() {
-        let s: f64 = (r + 1..n).map(|k| a[r][k] * x[k]).sum();
-        x[r] = (b[r] - s) / a[r][r];
-    }
-    x.iter().all(|v| v.is_finite()).then_some(x)
-}
-
-/// The sphere best through `pts` (least squares of x² + y² + z² + D x + E y + F z + G about
-/// their mean): centre and radius.
-fn fit_sphere_pts(pts: &[Vec3]) -> Option<(Vec3, f64)> {
-    let m = pts.len() as f64;
-    let mean = pts.iter().fold(Vec3::ZERO, |s, p| s + *p) * (1.0 / m.max(1.0));
-    let mut ata = vec![vec![0.0; 4]; 4];
-    let mut atb = vec![0.0; 4];
-    for p in pts {
-        let q = *p - mean;
-        let row = [q.x, q.y, q.z, 1.0];
-        let rhs = -(q.x * q.x + q.y * q.y + q.z * q.z);
-        for i in 0..4 {
-            for j in 0..4 {
-                ata[i][j] += row[i] * row[j];
-            }
-            atb[i] += row[i] * rhs;
-        }
-    }
-    let x = solve_n(ata, atb)?;
-    let c = Vec3::new(-0.5 * x[0], -0.5 * x[1], -0.5 * x[2]);
-    let r2 = c.x * c.x + c.y * c.y + c.z * c.z - x[3];
-    (r2 > 0.0).then(|| (c + mean, r2.sqrt()))
-}
-
-/// The axis that every normal line of a surface of revolution meets (H. Pottmann's line
-/// geometry: the line (d, m) meets the line through p along n when d · (p × n) + m · n = 0;
-/// the weighted least-squares line is the smallest eigenvector of the 6 × 6 moment of
-/// (p × n, n)): a point of it and its unit direction, if the lines do meet one line.
-fn revolution_axis(lines: &[(Vec3, Vec3, f64)]) -> Option<(Vec3, Vec3)> {
-    let mut a = vec![vec![0.0; 6]; 6];
-    for &(p, n, w) in lines {
-        let pn = p.cross(n);
-        let row = [pn.x, pn.y, pn.z, n.x, n.y, n.z];
-        for i in 0..6 {
-            for j in 0..6 {
-                a[i][j] += w * row[i] * row[j];
-            }
-        }
-    }
-    let (x, low, high) = smallest_eigen(a);
-    let d = Vec3::new(x[0], x[1], x[2]);
-    let m = Vec3::new(x[3], x[4], x[5]);
-    let len = d.length();
-    // (the facets' normal lines through their centroids miss the axis by a little, a chord's
-    // worth; the corners' fit to the profile after this is the real test)
-    if len < 1e-6 || low > 1e-2 * high.max(1e-300) {
-        return None;
-    }
-    let (d, m) = (d * (1.0 / len), m * (1.0 / len));
-    Some((d.cross(m), d))
-}
-
-/// The axis through `q0` along `d` refined from points of a surface of revolution about it:
-/// grouped into rings by height along it (`ring` apart), each ring that is one circle (square
-/// to the axis, within `slack`) centred on the axis; the line through the centres, three
-/// times over.
-fn refine_axis(pts: &[Vec3], mut q0: Vec3, mut d: Vec3, ring: f64, slack: f64) -> (Vec3, Vec3) {
-    for _ in 0..3 {
-        let x0 = if d.x.abs() < 0.9 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
-        };
-        let ex = (x0 - d * x0.dot(d)) * (1.0 / (x0 - d * x0.dot(d)).length());
-        let ey = d.cross(ex);
-        let mut rings: HashMap<i64, Vec<Vec3>> = HashMap::new();
-        for p in pts {
-            let z = (*p - q0).dot(d);
-            rings.entry((z / ring).round() as i64).or_default().push(*p);
-        }
-        let mut keys: Vec<&i64> = rings.keys().collect();
-        keys.sort_unstable();
-        let centres: Vec<Vec3> = keys
-            .into_iter()
-            .map(|k| &rings[k])
-            .filter(|r| r.len() >= 4)
-            .filter_map(|r| {
-                let flat: Vec<[f64; 2]> = r
-                    .iter()
-                    .map(|p| [(*p - q0).dot(ex), (*p - q0).dot(ey)])
-                    .collect();
-                let (c, rad) = fit_circle(&flat)?;
-                // one circle (a torus has an inner and an outer ring at most heights)
-                let worst = flat
-                    .iter()
-                    .map(|q| ((q[0] - c[0]).hypot(q[1] - c[1]) - rad).abs())
-                    .fold(0.0, f64::max);
-                if worst > slack.max(1e-3 * rad) {
-                    return None;
-                }
-                let z = r.iter().map(|p| (*p - q0).dot(d)).sum::<f64>() / r.len() as f64;
-                Some(q0 + ex * c[0] + ey * c[1] + d * z)
-            })
-            .collect();
-        if centres.len() < 2 {
-            break;
-        }
-        let m = centres.len() as f64;
-        let mean = centres.iter().fold(Vec3::ZERO, |s, c| s + *c) * (1.0 / m);
-        let mut cov = [[0.0; 3]; 3];
-        for c in &centres {
-            let r = *c - mean;
-            let v = [r.x, r.y, r.z];
-            for i in 0..3 {
-                for j in 0..3 {
-                    cov[i][j] -= v[i] * v[j];
-                }
-            }
-        }
-        // the largest spread: the smallest eigenvector of the negated moment
-        let mut nd = smallest_eigenvector(cov);
-        if nd.dot(d) < 0.0 {
-            nd = -nd;
-        }
-        if nd.dot(d) < 0.99 {
-            break;
-        }
-        q0 = mean;
-        d = nd;
-    }
-    (q0, d)
-}
-
-/// The circle best through `pts` (Kåsa: least squares of x² + y² + D x + E y + F): centre
-/// and radius.
-fn fit_circle(pts: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
-    // normal equations of [x y 1] · [D E F] = -(x² + y²)
-    let mut m = [[0.0; 3]; 3];
-    let mut b = [0.0; 3];
-    for p in pts {
-        let row = [p[0], p[1], 1.0];
-        let rhs = -(p[0] * p[0] + p[1] * p[1]);
-        for i in 0..3 {
-            for j in 0..3 {
-                m[i][j] += row[i] * row[j];
-            }
-            b[i] += row[i] * rhs;
-        }
-    }
-    let det = |m: &[[f64; 3]; 3]| {
-        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-    };
-    let d = det(&m);
-    if d.abs() < 1e-300 {
-        return None;
-    }
-    let solve = |k: usize| {
-        let mut mk = m;
-        for (i, row) in mk.iter_mut().enumerate() {
-            row[k] = b[i];
-        }
-        det(&mk) / d
-    };
-    let (dd, ee, ff) = (solve(0), solve(1), solve(2));
-    let c = [-dd / 2.0, -ee / 2.0];
-    let r2 = c[0] * c[0] + c[1] * c[1] - ff;
-    (r2 > 0.0).then(|| (c, r2.sqrt()))
-}
-
 /// The solid of the closed mesh (`vertices` welded, `triangles` outward), its faces planes and
-/// cylinders where the triangles lie on them within `tol`, and how many of each it got.
+/// curved ones where the triangles lie on them within `tol`, and how many of each it got.
 pub fn mesh_to_brep(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
     name: &str,
     tol: f64,
 ) -> (Part, Recognized) {
-    let all = Round {
-        spheres: true,
-        cones: true,
-        tori: true,
-    };
-    let (part, count) = build(vertices, triangles, name, tol, all);
-    if count.spheres + count.cones + count.tori == 0 {
-        return (part, count);
-    }
-    // spheres, cones and tori kept where the solid still meshes closed and holds what the
-    // solid without them holds (both tessellated alike, so that the chords' loss, the same
-    // in both, is no reason to refuse them); else one kind left out at a time, cones first
-    // (a cone fits a stretch of a round at its corners most easily), and at last none
-    let none = Round {
-        spheres: false,
-        cones: false,
-        tori: false,
-    };
-    let (plain, plain_count) = build(vertices, triangles, name, tol, none);
-    let volume_of = |p: &Part| {
-        let (mut m, rep) = crate::tess::tessellate_part(p, &crate::tess::TessParams::for_part(p));
-        let size = p.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
-        m.weld(1e-6 * size);
-        (rep.failed_faces == 0 && m.is_watertight()).then(|| m.signed_volume())
-    };
-    let Some(w) = volume_of(&plain).filter(|w| *w != 0.0) else {
-        return (plain, plain_count);
-    };
-    let holds = |p: &Part| volume_of(p).is_some_and(|v| (v / w - 1.0).abs() <= 5e-3);
-    if holds(&part) {
-        return (part, count);
-    }
-    let tries = [
-        Round {
-            cones: false,
-            ..all
-        },
-        Round { tori: false, ..all },
-        Round {
-            spheres: false,
-            ..all
-        },
-        Round {
-            spheres: true,
-            ..none
-        },
-    ];
-    for kinds in tries {
-        let (p, c) = build(vertices, triangles, name, tol, kinds);
-        if c.spheres + c.cones + c.tori > 0 && holds(&p) {
-            return (p, c);
+    let mesh = Mesh::new(vertices, triangles);
+    let far = |f: &dyn Fn(&Vec3) -> f64| vertices.iter().map(f).fold(0.0, f64::max);
+    let most = far(&|p| p.x.abs().max(p.y.abs()).max(p.z.abs()));
+    let mid = vertices.first().copied().unwrap_or(Vec3::ZERO);
+    let size = 2.0 * far(&|p| (*p - mid).length());
+    // how exact the corners can be at best: numbers of 32 bits in most files
+    let fine = (2.5e-7 * most.max(0.5 * size)).min(0.5 * tol);
+    let mut segments = segments(&mesh, tol, fine);
+    if traced() {
+        let mut each: HashMap<u32, usize> = HashMap::new();
+        for g in &segments.tags {
+            *each.entry(*g).or_default() += 1;
+        }
+        for (g, k) in segments.kinds.iter().enumerate() {
+            let n = each.get(&(g as u32)).copied().unwrap_or(0);
+            if !k.is_plane() || n > 20 {
+                eprintln!("recognize: {n} triangles on {k:?}");
+            }
         }
     }
-    (plain, plain_count)
+    // borders drawn through the mesh's corners straight, where their curves get in each other's
+    // way
+    let mut rough: BTreeSet<(u32, u32)> = BTreeSet::new();
+    for _ in 0..12 {
+        let trouble = match build(&mesh, &segments, &rough, name, tol, fine, size) {
+            Ok(done) => return done,
+            Err(trouble) => trouble,
+        };
+        // (faces of triangles, numbered after the others, are never in the way)
+        let Trouble {
+            why,
+            mut bad,
+            mut at,
+        } = trouble;
+        let known = segments.kinds.len() as u32;
+        bad.retain(|g| *g < known);
+        at.retain(|(_, h)| *h < known);
+        if traced() {
+            let kinds = bad.iter().map(|g| segments.kinds[*g as usize]);
+            let kinds: Vec<Kind> = kinds.take(2).collect();
+            eprintln!("recognize: {why}: {} {kinds:?} {}", bad.len(), at.len());
+        }
+        // the borders in the way, or all those of the faces in the way, drawn straight
+        let sides = borders(&mesh, &segments.tags);
+        let was = rough.len();
+        rough.extend(at.iter().copied());
+        if at.is_empty() {
+            let of = sides.keys().filter(|s| bad.contains(&s.0));
+            rough.extend(of.map(|&(g, h)| (g.min(h), g.max(h))));
+        }
+        if rough.len() > was {
+            continue;
+        }
+        // else the curved faces among them given up, or those beside them, or the planes, or
+        // all
+        let curved = |g: &u32| !segments.kinds[*g as usize].is_plane();
+        let flat = |g: &u32| !segments.facet[*g as usize];
+        let own: BTreeSet<u32> = bad.iter().copied().filter(curved).collect();
+        let next = || -> BTreeSet<u32> {
+            let of = sides.keys().filter(|s| bad.contains(&s.0));
+            of.map(|s| s.1).filter(curved).collect()
+        };
+        let all = || (0..segments.kinds.len() as u32).filter(curved).collect();
+        let planes = || bad.iter().copied().filter(flat).collect();
+        let ways: [&dyn Fn() -> BTreeSet<u32>; 4] = [&|| own.clone(), &next, &planes, &all];
+        let bad = ways.iter().map(|w| w()).find(|b| !b.is_empty());
+        let bad = bad.unwrap_or_default();
+        if bad.is_empty() {
+            break;
+        }
+        give_up(&mesh, &mut segments, &bad);
+    }
+    let part = crate::unify::unify(&faceted_part(vertices, &mesh.t, name));
+    let count = Recognized {
+        planes: part.faces.len(),
+        ..Default::default()
+    };
+    (part, count)
 }
 
-/// Which of spheres, cones and tori [`build`] looks for.
-#[derive(Clone, Copy)]
-struct Round {
-    spheres: bool,
-    cones: bool,
-    tori: bool,
+/// Whether to tell on the way what is found and what is given up (`NURBIX_RECOGNIZE_TRACE`).
+fn traced() -> bool {
+    std::env::var_os("NURBIX_RECOGNIZE_TRACE").is_some()
 }
 
-/// [`mesh_to_brep`] itself; spheres, cones and tori as `round` asks.
+/// Why a solid could not be made: the tags whose surfaces are in the way, and the pairs of tags
+/// whose borders are.
+struct Trouble {
+    why: &'static str,
+    bad: BTreeSet<u32>,
+    at: BTreeSet<(u32, u32)>,
+}
+
+impl Trouble {
+    fn of(why: &'static str, bad: impl IntoIterator<Item = u32>) -> Trouble {
+        Trouble {
+            why,
+            bad: bad.into_iter().collect(),
+            at: BTreeSet::new(),
+        }
+    }
+}
+
+/// The faces of `part` made from the tags `from` whose meshes in `m` (`marks` tells the face of
+/// each triangle) do not meet, and the borders where they do not.
+fn left_open(part: &Part, m: &TriMesh, marks: &[u32], from: &[u32], size: f64) -> Trouble {
+    let mut open: HashMap<(u32, u32), i32> = HashMap::new();
+    let sides = |t: &[u32; 3]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+    for (a, b) in m.triangles.iter().flat_map(sides) {
+        *open.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+    }
+    let mut out = Trouble::of("faces do not close", []);
+    if open.values().all(|n| *n == 0) {
+        return out;
+    }
+    let mut with: HashMap<*const Edge, Vec<u32>> = HashMap::new();
+    for (f, g) in part.faces.iter().zip(from) {
+        for c in f.loops.iter().flat_map(|l| &l.coedges) {
+            with.entry(Arc::as_ptr(&c.edge)).or_default().push(*g);
+        }
+    }
+    for (t, f) in m.triangles.iter().zip(marks) {
+        for (a, b) in sides(t) {
+            if open[&(a.min(b), a.max(b))] == 0 {
+                continue;
+            }
+            let g = from[*f as usize];
+            out.bad.insert(g);
+            let ends = [a, b].map(|i| m.vertices[i as usize]);
+            let edges = (part.faces[*f as usize].loops.iter()).flat_map(|l| &l.coedges);
+            let far = |c: &CoEdge| {
+                let off = |p: Vec3| (c.edge.curve.point(c.edge.curve.inverse(p)) - p).length();
+                off(ends[0]).max(off(ends[1]))
+            };
+            let near = edges.map(|c| (far(c), &c.edge));
+            let near = near.min_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some((_, e)) = near.filter(|x| x.0 < 1e-5 * size) {
+                let sides = &with[&Arc::as_ptr(e)];
+                let other = sides.iter().copied().find(|h| *h != g).unwrap_or(g);
+                out.at.insert((g.min(other), g.max(other)));
+            }
+        }
+    }
+    out
+}
+
+/// The triangles of the tags `bad` made facets, a plane each.
+fn give_up(mesh: &Mesh, segments: &mut Segments, bad: &BTreeSet<u32>) {
+    for t in 0..mesh.t.len() {
+        if bad.contains(&segments.tags[t]) && !mesh.thin(t as u32) {
+            segments.tags[t] = segments.kinds.len() as u32;
+            let facet = mesh.facets[t];
+            segments.kinds.push(Kind::Plane {
+                n: facet.n,
+                o: facet.mid,
+            });
+            segments.facet.push(true);
+        }
+    }
+    mesh.thin_ones_with_others(&mut segments.tags);
+}
+
+/// `segments` with the facets that go on smoothly into each other made one tag: a face of
+/// triangles. A few of them by themselves are planes instead, those of a low roof.
+fn with_regions(mesh: &Mesh, segments: &Segments) -> Segments {
+    let mut out = Segments {
+        tags: segments.tags.clone(),
+        kinds: segments.kinds.clone(),
+        facet: segments.facet.clone(),
+    };
+    let loose = |t: usize| segments.facet[segments.tags[t] as usize];
+    let mut done = vec![false; mesh.t.len()];
+    for first in 0..mesh.t.len() {
+        if done[first] || !loose(first) {
+            continue;
+        }
+        done[first] = true;
+        let mut all = vec![first];
+        let mut round = false;
+        let mut k = 0;
+        while k < all.len() {
+            for (s, smooth) in mesh.beside(all[k] as u32) {
+                let s = s as usize;
+                if smooth && loose(s) && !done[s] {
+                    done[s] = true;
+                    all.push(s);
+                }
+                round |= smooth && !segments.kinds[segments.tags[s] as usize].is_plane();
+            }
+            k += 1;
+        }
+        let own: BTreeSet<u32> = all.iter().map(|&t| segments.tags[t]).collect();
+        if own.len() < 8 && !round {
+            for g in own {
+                out.facet[g as usize] = false;
+            }
+            continue;
+        }
+        let tag = out.kinds.len() as u32;
+        out.kinds
+            .push(segments.kinds[segments.tags[first] as usize]);
+        out.facet.push(true);
+        for t in all {
+            out.tags[t] = tag;
+        }
+    }
+    out
+}
+
+/// The solid of the mesh sorted into `segments`; else the tags whose surfaces are in the way.
 fn build(
-    vertices: &[Vec3],
-    triangles: &[[u32; 3]],
+    mesh: &Mesh,
+    segments: &Segments,
+    rough: &BTreeSet<(u32, u32)>,
     name: &str,
     tol: f64,
-    round: Round,
-) -> (Part, Recognized) {
-    // the triangles faceted_part keeps (it skips the degenerate ones)
-    let kept: Vec<[u32; 3]> = triangles
-        .iter()
-        .copied()
-        .filter(|t| {
-            let [a, b, c] = t.map(|i| vertices[i as usize]);
-            (b - a).cross(c - a).length() >= 1e-14
+    fine: f64,
+    size: f64,
+) -> Result<(Part, Recognized), Trouble> {
+    let began = std::time::Instant::now();
+    let Segments { tags, kinds, facet } = &with_regions(mesh, segments);
+    // the corners where surfaces meet put on them all
+    let mut at: Vec<Vec<u32>> = vec![Vec::new(); mesh.v.len()];
+    for (t, g) in mesh.t.iter().zip(tags) {
+        for &c in t {
+            if !at[c as usize].contains(g) {
+                at[c as usize].push(*g);
+            }
+        }
+    }
+    let vertices: Vec<Vec3> = (mesh.v.iter().zip(&at))
+        .map(|(p, here)| {
+            let known = here.iter().filter(|g| !facet[**g as usize]);
+            let known: Vec<&Kind> = known.map(|g| &kinds[*g as usize]).collect();
+            match known.len() {
+                0 | 1 => *p,
+                _ => corner(*p, &known, 3.0 * tol),
+            }
         })
         .collect();
-    let mut part = faceted_part(vertices, &kept, name);
-    // the kinds of round surface looked for
-    let wanted = |k: Kind| match k {
-        Kind::Sphere { .. } => round.spheres,
-        Kind::Cone { .. } => round.cones,
-        Kind::Torus { .. } => round.tori,
-        _ => true,
-    };
-    let n = kept.len();
-    let corner = |t: usize, k: usize| vertices[kept[t][k] as usize];
-    let normal: Vec<Vec3> = (0..n)
-        .map(|t| {
-            let c = (corner(t, 1) - corner(t, 0)).cross(corner(t, 2) - corner(t, 0));
-            c * (1.0 / c.length())
+    // a ball's poles along the axis of what it meets most of, its rims round them
+    let mut beside: HashMap<u32, (f64, Vec3)> = HashMap::new();
+    for ((g, h), long) in borders(mesh, tags) {
+        if !matches!(kinds[g as usize], Kind::Sphere { .. }) || facet[h as usize] {
+            continue;
+        }
+        let axis = match kinds[h as usize] {
+            Kind::Plane { n, .. } => Some(n),
+            other => other.axis().map(|a| a.1),
+        };
+        if let Some(axis) = axis {
+            let best = beside.entry(g).or_insert((0.0, axis));
+            if long > best.0 {
+                *best = (long, axis);
+            }
+        }
+    }
+    let mut first = vec![None; kinds.len()];
+    for (t, g) in tags.iter().enumerate() {
+        first[*g as usize].get_or_insert(t);
+    }
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let surfaces: Vec<Surface> = (kinds.iter().enumerate())
+        .map(|(g, k)| {
+            let mid = first[g].map_or(Vec3::ZERO, |t| mesh.facets[t].mid);
+            let x = match k.axis() {
+                Some((o, axis)) => (mid - o) - axis * (mid - o).dot(axis),
+                None => match k {
+                    Kind::Plane { n, .. } => across(*n).0,
+                    _ => mid,
+                },
+            };
+            if facet[g] {
+                let none = MeshSurface {
+                    points: Vec::new(),
+                    tris: Vec::new(),
+                };
+                return Surface::Mesh(Arc::new(none));
+            }
+            k.surface(x, beside.get(&(g as u32)).map_or(up, |b| b.1))
         })
         .collect();
-    let area: Vec<f64> = (0..n)
-        .map(|t| {
-            0.5 * (corner(t, 1) - corner(t, 0))
-                .cross(corner(t, 2) - corner(t, 0))
-                .length()
-        })
-        .collect();
-    // neighbours across each edge
-    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
-    for (t, tri) in kept.iter().enumerate() {
-        for k in 0..3 {
-            let (i, j) = (tri[k], tri[(k + 1) % 3]);
-            by_edge.entry((i.min(j), i.max(j))).or_default().push(t);
+    let draw = |points: &[Vec3], g: u32, h: u32, alone: bool| {
+        let (g, h) = (g as usize, h as usize);
+        let side = |g: usize| Side {
+            kind: &kinds[g],
+            surface: &surfaces[g],
+        };
+        if rough.contains(&(g.min(h) as u32, g.max(h) as u32)) {
+            let curve = Curve::Polyline(Arc::new(points.to_vec()));
+            return (curve, points[0], points[points.len() - 1]);
         }
+        // (as exact as the corners are)
+        let off = |p: &Vec3| kinds[g].off(*p).abs().max(kinds[h].off(*p).abs());
+        let worst = points.iter().map(off).fold(0.0, f64::max);
+        border(
+            points,
+            side(g),
+            side(h),
+            alone,
+            worst.clamp(fine, tol),
+            size,
+        )
+    };
+    let placed = TriMesh {
+        vertices,
+        triangles: mesh.t.clone(),
+        ..Default::default()
+    };
+    let made = rebuild_tagged(
+        &placed,
+        tags,
+        &surfaces,
+        1e-9 * size,
+        size,
+        Refine::Curves(&draw),
+        0.0,
+        None,
+    );
+    if traced() {
+        let what = made.as_ref().map(|m| m.0.len());
+        eprintln!(
+            "recognize: faces {what:?} made after {:.2?}",
+            began.elapsed()
+        );
     }
-    let mut nbrs: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for ts in by_edge.values() {
-        if let [a, b] = ts.as_slice() {
-            nbrs[*a].push(*b);
-            nbrs[*b].push(*a);
-        }
-    }
-    // (in order: the same mesh gives the same solid every time)
-    for list in &mut nbrs {
-        list.sort_unstable();
-    }
-    let angle = |a: usize, b: usize| normal[a].dot(normal[b]).clamp(-1.0, 1.0).acos();
-    let sharp = 25f64.to_radians();
-
-    // planar groups, the largest triangles first as seeds
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|a, b| area[*b].total_cmp(&area[*a]));
-    let mut group = vec![usize::MAX; n];
-    let mut groups: Vec<(Vec<usize>, Kind)> = Vec::new();
-    let flat = 0.3f64.to_radians();
-    for &seed in &order {
-        if group[seed] != usize::MAX {
+    let (mut faces, mut from) = made.unwrap_or_default();
+    // whole balls and rings
+    let seen: BTreeSet<u32> = from.iter().copied().collect();
+    let bordered: BTreeSet<u32> = borders(mesh, tags).into_keys().map(|k| k.0).collect();
+    for g in tags.iter().copied().collect::<BTreeSet<u32>>() {
+        if seen.contains(&g) || bordered.contains(&g) {
             continue;
         }
-        let (n0, o0) = (normal[seed], corner(seed, 0));
-        let g = groups.len();
-        let mut members = vec![seed];
-        group[seed] = g;
-        let mut k = 0;
-        while k < members.len() {
-            let t = members[k];
-            k += 1;
-            for &u in &nbrs[t] {
-                if group[u] != usize::MAX || normal[u].dot(n0) < flat.cos() {
-                    continue;
-                }
-                if (0..3).all(|c| (corner(u, c) - o0).dot(n0).abs() <= tol) {
-                    group[u] = g;
-                    members.push(u);
+        let Some(ball) = whole(&kinds[g as usize]) else {
+            return Err(Trouble::of("a closed face", [g]));
+        };
+        let t = first[g as usize].unwrap_or(0);
+        let out = kinds[g as usize].normal(mesh.facets[t].mid);
+        let inward = out.dot(mesh.facets[t].n) < 0.0;
+        for mut f in ball.faces {
+            if inward {
+                f.same_sense = !f.same_sense;
+                for l in &mut f.loops {
+                    *l = l.reversed();
                 }
             }
-        }
-        // the plane through the group: area-weighted normal and centroid
-        let mut nn = Vec3::ZERO;
-        let mut oo = Vec3::ZERO;
-        let mut aa = 0.0;
-        for &t in &members {
-            nn += normal[t] * area[t];
-            oo += (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (area[t] / 3.0);
-            aa += area[t];
-        }
-        groups.push((
-            members,
-            Kind::Plane {
-                n: nn * (1.0 / nn.length().max(1e-300)),
-                o: oo * (1.0 / aa.max(1e-300)),
-            },
-        ));
-    }
-    // a plane of the part, or a facet of a curved face: a facet meets two other groups or more
-    // across smooth edges (the facets beside it), a plane of the part at most one (a round
-    // running into it) and the rest across sharp edges
-    let soft = 0.2f64.to_radians();
-    let mut smooth_nbrs: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
-    for t in 0..n {
-        for &u in &nbrs[t] {
-            let (g, h) = (group[t], group[u]);
-            let a = angle(t, u);
-            if g != h && a > soft && a < sharp && !smooth_nbrs[g].contains(&h) {
-                smooth_nbrs[g].push(h);
-            }
+            faces.push(f);
+            from.push(g);
         }
     }
-    let real: Vec<bool> = smooth_nbrs.iter().map(|s| s.len() < 2).collect();
-    // the cylinder through the corners of `tris`, every corner within the tolerance
-    let fit_cylinder = |tris: &[usize]| -> Option<Kind> {
-        let mut m = [[0.0; 3]; 3];
-        for &t in tris {
-            let v = normal[t];
-            let c = [v.x, v.y, v.z];
-            for i in 0..3 {
-                for j in 0..3 {
-                    m[i][j] += area[t] * c[i] * c[j];
-                }
+    if faces.is_empty() {
+        return Err(Trouble::of("no faces", []));
+    }
+    let part = Part {
+        name: name.to_string(),
+        faces,
+        ..Default::default()
+    };
+    // the solid must be closed, and hold what the mesh does and what its surfaces bulge over it
+    let mut params = TessParams::for_part(&part);
+    let mut long: Vec<f64> = Vec::new();
+    for (t, g) in tags.iter().enumerate() {
+        if !kinds[*g as usize].is_plane() {
+            long.push(kinds[*g as usize].off(mesh.facets[t].mid).abs());
+        }
+    }
+    long.sort_by(f64::total_cmp);
+    if let Some(sag) = long.get(long.len() / 2) {
+        params.deflection = params.deflection.min(sag.max(1e-5 * size));
+    }
+    // (as coarse as it is shown, and as fine as the mesh was)
+    let meshed = |params: &TessParams| -> Result<(TriMesh, Vec<u32>), Trouble> {
+        let (m, marks, rep) = tessellate_part_tagged(&part, params);
+        if rep.failed_faces > 0 {
+            if traced() {
+                eprintln!("recognize: {:?}", rep.failures);
+            }
+            let bad = rep.failures.iter().map(|f| from[f.0]);
+            return Err(Trouble::of("faces do not mesh", bad));
+        }
+        let (m, marks) = weld_tagged(&m, &marks, 1e-7 * size);
+        let open = left_open(&part, &m, &marks, &from, size);
+        match open.bad.is_empty() {
+            true => Ok((m, marks)),
+            false => Err(open),
+        }
+    };
+    let shown = TessParams::for_part(&part);
+    if params.deflection < shown.deflection {
+        meshed(&shown)?;
+    }
+    let (m, marks) = meshed(&params)?;
+    // (a face that covers the other side of its borders)
+    let mut areas = vec![(0.0, 0.0); kinds.len()];
+    for (f, g) in mesh.facets.iter().zip(tags) {
+        areas[*g as usize].0 += f.area;
+    }
+    for (t, f) in m.triangles.iter().zip(&marks) {
+        let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+        areas[from[*f as usize] as usize].1 += 0.5 * (b - a).cross(c - a).length();
+    }
+    let wrong = |a: &(f64, f64)| a.1 > 1.5 * a.0 + tol * size || a.0 > 1.5 * a.1 + tol * size;
+    let bad = (0..kinds.len() as u32).filter(|g| wrong(&areas[*g as usize]));
+    let bad: BTreeSet<u32> = bad.collect();
+    if !bad.is_empty() {
+        if traced() {
+            for g in bad.iter().take(5) {
+                let g = *g as usize;
+                eprintln!("recognize: areas {:?}, {:?}", areas[g], kinds[g]);
             }
         }
-        let axis = smallest_eigenvector(m);
-        if tris.iter().any(|&t| normal[t].dot(axis).abs() > TILT.sin()) {
-            return None;
-        }
-
-        let x = if axis.x.abs() < 0.9 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
+        return Err(Trouble::of("faces cover the wrong side", bad));
+    }
+    let volume = |v: &[Vec3], tris: &[[u32; 3]]| -> f64 {
+        let o = v.first().copied().unwrap_or(Vec3::ZERO);
+        let six = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| v[i as usize] - o);
+            a.dot(b.cross(c))
         };
-        let mut pts: Vec<Vec3> = tris
-            .iter()
-            .flat_map(|&t| (0..3).map(move |c| (t, c)))
-            .map(|(t, c)| corner(t, c))
-            .collect();
-        pts.sort_by(|a, b| {
-            a.x.total_cmp(&b.x)
-                .then(a.y.total_cmp(&b.y))
-                .then(a.z.total_cmp(&b.z))
-        });
-        pts.dedup_by(|a, b| (*a - *b).length() < 1e-12);
-        // the axis refined from the corners' rings (the normals' moment leans by the facets
-        // at the ends of a hole, cut off by the faces it opens into)
-        let axis = {
-            let mean = pts.iter().fold(Vec3::ZERO, |s, p| s + *p) * (1.0 / pts.len().max(1) as f64);
-            refine_axis(&pts, mean, axis, 20.0 * tol, 10.0 * tol).1
-        };
-        let ex = (x - axis * x.dot(axis)) * (1.0 / (x - axis * x.dot(axis)).length());
-        let ey = axis.cross(ex);
-        let flat2: Vec<[f64; 2]> = pts.iter().map(|p| [p.dot(ex), p.dot(ey)]).collect();
-        let (c, r) = fit_circle(&flat2)?;
-        let worst = flat2
-            .iter()
-            .map(|p| ((p[0] - c[0]).hypot(p[1] - c[1]) - r).abs())
-            .fold(0.0, f64::max);
-        if worst > tol {
-            return None;
-        }
-        // a facet of a cylinder is a chord of it, inside it: one whose middle stands outside
-        // is of a surface curving less, or the other way (a strip of a round or a free-form
-        // face that its corners happen to fit)
-        let outside = tris.iter().any(|&t| {
-            let m = (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (1.0 / 3.0);
-            let q = [m.dot(ex), m.dot(ey)];
-            (q[0] - c[0]).hypot(q[1] - c[1]) > r + 0.1 * tol
-        });
-        if outside {
-            return None;
-        }
-        Some(Kind::Cylinder {
-            o: ex * c[0] + ey * c[1],
-            axis,
-            r,
-        })
+        tris.iter().map(six).sum::<f64>() / 6.0
     };
-
-    // the unique corners of `tris`
-    let corners_of = |tris: &[usize]| -> Vec<Vec3> {
-        let mut pts: Vec<Vec3> = tris
-            .iter()
-            .flat_map(|&t| (0..3).map(move |c| (t, c)))
-            .map(|(t, c)| corner(t, c))
-            .collect();
-        pts.sort_by(|a, b| {
-            a.x.total_cmp(&b.x)
-                .then(a.y.total_cmp(&b.y))
-                .then(a.z.total_cmp(&b.z))
-        });
-        pts.dedup_by(|a, b| (*a - *b).length() < 1e-12);
-        pts
-    };
-    let mid = |t: usize| (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (1.0 / 3.0);
-    // the sphere through the corners of `tris`, every corner within the tolerance and every
-    // facet facing roughly to or from its centre (thin facets at a pole lean, chords as they
-    // are; the corners on it say the rest)
-    let fit_sphere = |tris: &[usize]| -> Option<Kind> {
-        let pts = corners_of(tris);
-        if pts.len() < 6 {
-            return None;
-        }
-        let (c, r) = fit_sphere_pts(&pts)?;
-        let (lo, hi) = pts.iter().fold((pts[0], pts[0]), |(l, h), p| {
-            (
-                Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)),
-                Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
-            )
-        });
-        // (nearly flat facets fit a huge sphere: a plane)
-        if r > 20.0 * (hi - lo).length() || r <= tol {
-            return None;
-        }
-        if pts.iter().any(|p| ((*p - c).length() - r).abs() > tol) {
-            return None;
-        }
-        // facets are chords, inside the ball
-        if tris.iter().any(|&t| (mid(t) - c).length() > r + 0.1 * tol) {
-            return None;
-        }
-        let radial = tris.iter().all(|&t| {
-            let d = mid(t) - c;
-            normal[t].dot(d).abs() >= 0.7 * d.length()
-        });
-        radial.then_some(Kind::Sphere { c, r })
-    };
-    // a cone or a torus through the corners of `tris`: the axis every facet's normal line
-    // meets, then the corners seen in the plane through it (distance along it, from it) on a
-    // line (a cone) or a circle (a torus), every corner within the tolerance
-    let fit_revolution = |tris: &[usize]| -> Option<Kind> {
-        let lines: Vec<(Vec3, Vec3, f64)> =
-            tris.iter().map(|&t| (mid(t), normal[t], area[t])).collect();
-        let (mut q0, mut d) = revolution_axis(&lines)?;
-        let pts = corners_of(tris);
-        if pts.len() < 6 {
-            return None;
-        }
-        // the axis refined from the corners, ring by ring
-        (q0, d) = refine_axis(&pts, q0, d, 20.0 * tol, 10.0 * tol);
-        let rz: Vec<[f64; 2]> = pts
-            .iter()
-            .map(|p| {
-                let rel = *p - q0;
-                let z = rel.dot(d);
-                [z, (rel - d * z).length()]
-            })
-            .collect();
-        // a line r = a z + b
-        let m = rz.len() as f64;
-        let (sz, sr) = rz.iter().fold((0.0, 0.0), |s, q| (s.0 + q[0], s.1 + q[1]));
-        let (mz, mr) = (sz / m, sr / m);
-        let (mut szz, mut szr) = (0.0, 0.0);
-        for q in &rz {
-            szz += (q[0] - mz) * (q[0] - mz);
-            szr += (q[0] - mz) * (q[1] - mr);
-        }
-        if szz > 0.0 {
-            let a = szr / szz;
-            let b = mr - a * mz;
-            // the distance across the line, in the plane through the axis
-            let off = rz
-                .iter()
-                .map(|q| (q[1] - a * q[0] - b).abs() / (1.0 + a * a).sqrt())
-                .fold(0.0, f64::max);
-            if off <= tol && a.abs() > 1f64.to_radians().tan() {
-                // the axis turned the way the radius grows; the radius where the corners
-                // are on average along it
-                let (axis, a, mz) = if a > 0.0 { (d, a, mz) } else { (-d, -a, -mz) };
-                return Some(Kind::Cone {
-                    o: q0 + axis * mz,
-                    axis,
-                    r: mr,
-                    semi: a.atan(),
-                });
-            }
-        }
-        // a circle in the (z, r) plane: a torus, its middle circle R from the axis
-        let (cc, rho) = fit_circle(&rz)?;
-        let worst = rz
-            .iter()
-            .map(|q| ((q[0] - cc[0]).hypot(q[1] - cc[1]) - rho).abs())
-            .fold(0.0, f64::max);
-        if worst > tol || cc[1] <= tol || rho <= tol {
-            return None;
-        }
-        Some(Kind::Torus {
-            c: q0 + d * cc[0],
-            axis: d,
-            major: cc[1],
-            minor: rho,
-        })
-    };
-
-    // cylinders out of the facets of curved faces, over smooth neighbours
-    let is_curved: Vec<bool> = (0..n).map(|t| !real[group[t]]).collect();
-    let curved = |t: usize| is_curved[t];
-    let mut seen = vec![false; n];
-    for start in 0..n {
-        if seen[start] || !curved(start) {
+    let mut want = volume(mesh.v, &mesh.t);
+    let mut slack = 1e-5 * want.abs();
+    for (f, g) in mesh.facets.iter().zip(tags) {
+        if facet[*g as usize] {
             continue;
         }
-        let mut comp = vec![start];
-        seen[start] = true;
-        let mut k = 0;
-        while k < comp.len() {
-            let t = comp[k];
-            k += 1;
-            for &u in &nbrs[t] {
-                if !seen[u] && curved(u) && angle(t, u) < sharp {
-                    seen[u] = true;
-                    comp.push(u);
-                }
-            }
-        }
-        if comp.len() < 4 {
+        let by = bulge(&kinds[*g as usize], f.mid, f.n, f.area);
+        want += by;
+        slack += 0.35 * by.abs() + 0.05 * tol * f.area;
+    }
+    let mut got = volume(&m.vertices, &m.triangles);
+    for (t, g) in m.triangles.iter().zip(&marks) {
+        let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+        let n = (b - a).cross(c - a) * 0.5;
+        let g = from[*g as usize] as usize;
+        if facet[g] {
             continue;
         }
-        // the whole stretch one cylinder, or else cylinders grown inside it from pairs of
-        // facets (a hole running into rounds and chamfers is one smooth stretch)
-        let norev = !(round.spheres || round.cones || round.tori);
-        if let Some(kind) = fit_cylinder(&comp)
-            .or_else(|| fit_sphere(&comp).filter(|k| wanted(*k)))
-            .or_else(|| fit_revolution(&comp).filter(|k| wanted(*k)))
-        {
-            let g = groups.len();
-            for &t in &comp {
-                group[t] = g;
-            }
-            groups.push((comp, kind));
-            continue;
-        }
-        let inside: HashSet<usize> = comp.iter().copied().collect();
-        let mut taken: HashSet<usize> = HashSet::new();
-        for &seed in &comp {
-            if taken.contains(&seed) {
-                continue;
-            }
-            // a neighbouring facet turned against it: the axis is square to both normals, the
-            // centre where their normal lines cross
-            let grow = |u: usize| -> Option<(Vec<usize>, f64, Vec3)> {
-                let axis = normal[seed].cross(normal[u]);
-                if axis.length() < 1e-9 {
-                    return None;
-                }
-                let axis = axis * (1.0 / axis.length());
-                // the centre where the two facets' normal lines cross
-                let lines_centre = || -> Option<Vec3> {
-                    let mid = |t: usize| (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (1.0 / 3.0);
-                    let (p, q) = (mid(seed), mid(u));
-                    let (d1, d2) = (normal[seed], normal[u]);
-                    let w = q - p;
-                    let (a11, a12, a22) = (d1.dot(d1), -d1.dot(d2), d2.dot(d2));
-                    let (b1, b2) = (w.dot(d1), -w.dot(d2));
-                    let det = a11 * a22 - a12 * a12;
-                    if det.abs() < 1e-12 {
-                        return None;
-                    }
-                    Some(p + d1 * ((b1 * a22 - a12 * b2) / det))
-                };
-                // from the edge the two share and the far corner of each, all on the cylinder:
-                // seen along the axis, the centre of the circle through them. (Their middles'
-                // normal lines miss the axis where long thin facets meet at a small turn: a
-                // middle is off its chord's middle.)
-                let edge_centre = || -> Option<Vec3> {
-                    let near =
-                        |t: usize, p: Vec3| (0..3).any(|c| (corner(t, c) - p).length() < 1e-12);
-                    let shared: Vec<Vec3> = (0..3)
-                        .map(|c| corner(seed, c))
-                        .filter(|p| near(u, *p))
-                        .collect();
-                    if shared.len() != 2 {
-                        return None;
-                    }
-                    let far_of = |t: usize| {
-                        (0..3)
-                            .map(|c| corner(t, c))
-                            .find(|p| !shared.iter().any(|q| (*q - *p).length() < 1e-12))
-                    };
-                    let (p1, p2) = (far_of(seed)?, far_of(u)?);
-                    let x0 = if axis.x.abs() < 0.9 {
-                        Vec3::new(1.0, 0.0, 0.0)
-                    } else {
-                        Vec3::new(0.0, 1.0, 0.0)
-                    };
-                    let ex =
-                        (x0 - axis * x0.dot(axis)) * (1.0 / (x0 - axis * x0.dot(axis)).length());
-                    let ey = axis.cross(ex);
-                    let flat = |v: Vec3| [v.dot(ex), v.dot(ey)];
-                    // the shared corner farther from both far corners across the axis
-                    let e = shared.iter().copied().max_by(|a, b| {
-                        let w = |q: Vec3| {
-                            let (f, g, h) = (flat(q), flat(p1), flat(p2));
-                            (f[0] - g[0])
-                                .hypot(f[1] - g[1])
-                                .min((f[0] - h[0]).hypot(f[1] - h[1]))
-                        };
-                        w(*a).total_cmp(&w(*b))
-                    })?;
-                    let (a2, b2, c2) = (flat(e), flat(p1), flat(p2));
-                    let d = 2.0
-                        * (a2[0] * (b2[1] - c2[1])
-                            + b2[0] * (c2[1] - a2[1])
-                            + c2[0] * (a2[1] - b2[1]));
-                    let scale =
-                        (b2[0] - a2[0]).hypot(b2[1] - a2[1]) * (c2[0] - a2[0]).hypot(c2[1] - a2[1]);
-                    if d.abs() <= 1e-9 * scale.max(1e-300) {
-                        return None;
-                    }
-                    let sq = |q: [f64; 2]| q[0] * q[0] + q[1] * q[1];
-                    let cx = (sq(a2) * (b2[1] - c2[1])
-                        + sq(b2) * (c2[1] - a2[1])
-                        + sq(c2) * (a2[1] - b2[1]))
-                        / d;
-                    let cy = (sq(a2) * (c2[0] - b2[0])
-                        + sq(b2) * (a2[0] - c2[0])
-                        + sq(c2) * (b2[0] - a2[0]))
-                        / d;
-                    Some(ex * cx + ey * cy + axis * e.dot(axis))
-                };
-                let centre = edge_centre().or_else(lines_centre)?;
-                let r = {
-                    let rel = |v: Vec3| {
-                        let d = v - centre;
-                        (d - axis * d.dot(axis)).length()
-                    };
-                    (0..3).map(|c| rel(corner(seed, c))).sum::<f64>() / 3.0
-                };
-                let dist = |v: Vec3| {
-                    let rel = v - centre;
-                    (rel - axis * rel.dot(axis)).length()
-                };
-                if r.is_nan() || r <= tol {
-                    return None;
-                }
-                // grow over the facets that fit it
-                let fits = |t: usize| {
-                    normal[t].dot(axis).abs() < TILT.sin()
-                        && (0..3).all(|c| (dist(corner(t, c)) - r).abs() < 4.0 * tol)
-                };
-                let mut grown = vec![seed];
-                let mut mark: HashSet<usize> = HashSet::from([seed]);
-                let mut k = 0;
-                while k < grown.len() {
-                    let t = grown[k];
-                    k += 1;
-                    for &v in &nbrs[t] {
-                        if inside.contains(&v)
-                            && !taken.contains(&v)
-                            && !mark.contains(&v)
-                            && angle(t, v) < sharp
-                            && fits(v)
-                        {
-                            mark.insert(v);
-                            grown.push(v);
-                        }
-                    }
-                }
-                Some((grown, r, axis))
-            };
-            // the first neighbour turned against it (not across a sharp edge: that is another
-            // face, and the axis square to both normals would be wrong), its normal line
-            // meeting the seed's at the axis
-            let best = nbrs[seed]
-                .iter()
-                .copied()
-                .filter(|&u| {
-                    inside.contains(&u)
-                        && !taken.contains(&u)
-                        && angle(seed, u) > soft
-                        && angle(seed, u) < sharp
-                })
-                .filter_map(grow)
-                .max_by_key(|g| g.0.len());
-            let Some((grown, r, axis)) = best else {
-                continue;
-            };
-            if grown.len() < 4 {
-                continue;
-            }
-            // a cylinder runs along its axis; a strip of a ball fits one across it only, as
-            // wide as a facet
-            let along: Vec<f64> = grown
-                .iter()
-                .flat_map(|&t| (0..3).map(move |c| (t, c)))
-                .map(|(t, c)| corner(t, c).dot(axis))
-                .collect();
-            let (lo, hi) = along
-                .iter()
-                .fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
-            if hi - lo < 0.25 * r {
-                continue;
-            }
-            if let Some(cyl) = fit_cylinder(&grown) {
-                let g = groups.len();
-                for &t in &grown {
-                    group[t] = g;
-                    taken.insert(t);
-                }
-                groups.push((grown, cyl));
-            }
-        }
-        // what no cylinder took: its smooth pieces spheres, cones or tori (rounds running
-        // into cylinders are one smooth stretch with them)
-        let mut left_seen: HashSet<usize> = HashSet::new();
-        for &start in &comp {
-            if taken.contains(&start) || left_seen.contains(&start) {
-                continue;
-            }
-            let mut piece = vec![start];
-            left_seen.insert(start);
-            let mut k = 0;
-            while k < piece.len() {
-                let t = piece[k];
-                k += 1;
-                for &u in &nbrs[t] {
-                    if inside.contains(&u)
-                        && !taken.contains(&u)
-                        && !left_seen.contains(&u)
-                        && angle(t, u) < sharp
-                    {
-                        left_seen.insert(u);
-                        piece.push(u);
-                    }
-                }
-            }
-            if piece.len() < 4 || norev {
-                continue;
-            }
-            if let Some(kind) = fit_sphere(&piece)
-                .filter(|k| wanted(*k))
-                .or_else(|| fit_revolution(&piece).filter(|k| wanted(*k)))
-            {
-                let g = groups.len();
-                for &t in &piece {
-                    group[t] = g;
-                }
-                groups.push((piece, kind));
-            }
-        }
+        let kind = &kinds[g];
+        got += bulge(kind, (a + b + c) * (1.0 / 3.0), n, n.length());
     }
-
-    // cylinders found in pieces of one: the same surface, so that their faces merge
-    for g in 0..groups.len() {
-        let Kind::Cylinder { o, axis, r } = groups[g].1 else {
-            continue;
-        };
-        for h in g + 1..groups.len() {
-            let Kind::Cylinder {
-                o: o2,
-                axis: a2,
-                r: r2,
-            } = groups[h].1
-            else {
-                continue;
-            };
-            let off = o2 - o;
-            let close = 10.0 * tol;
-            if axis.cross(a2).length() < 0.5f64.to_radians().sin()
-                && (off - axis * off.dot(axis)).length() < close
-                && (r - r2).abs() < close
-            {
-                groups[h].1 = groups[g].1;
-            }
-        }
+    if traced() {
+        eprintln!("recognize: built after {:.2?}", began.elapsed());
     }
-
-    // how far `p` is off a group's surface
-    let off = |k: Kind, p: Vec3| -> f64 {
-        match k {
-            Kind::Plane { n, o } => (p - o).dot(n).abs(),
-            Kind::Cylinder { o, axis, r } => {
-                let rel = p - o;
-                ((rel - axis * rel.dot(axis)).length() - r).abs()
-            }
-            Kind::Sphere { c, r } => ((p - c).length() - r).abs(),
-            Kind::Cone { o, axis, r, semi } => {
-                let rel = p - o;
-                let z = rel.dot(axis);
-                let rho = (rel - axis * z).length();
-                ((rho - (r + z * semi.tan())) * semi.cos()).abs()
-            }
-            Kind::Torus {
-                c,
-                axis,
-                major,
-                minor,
-            } => {
-                let rel = p - c;
-                let z = rel.dot(axis);
-                let rho = (rel - axis * z).length();
-                ((rho - major).hypot(z) - minor).abs()
-            }
+    if (got - want).abs() > slack {
+        if traced() {
+            eprintln!("recognize: volume {got} for {want}, slack {slack}");
         }
-    };
-    // the surface's normal direction (either way) at `p`
-    let along = |k: Kind, p: Vec3| -> Vec3 {
-        let unit = |v: Vec3| v * (1.0 / v.length().max(1e-300));
-        match k {
-            Kind::Plane { n, .. } => n,
-            Kind::Cylinder { o, axis, .. } => {
-                let rel = p - o;
-                unit(rel - axis * rel.dot(axis))
-            }
-            Kind::Sphere { c, .. } => unit(p - c),
-            Kind::Cone { o, axis, semi, .. } => {
-                let rel = p - o;
-                let radial = unit(rel - axis * rel.dot(axis));
-                unit(radial * semi.cos() - axis * semi.sin())
-            }
-            Kind::Torus { c, axis, major, .. } => {
-                let rel = p - c;
-                let radial = unit(rel - axis * rel.dot(axis));
-                unit(p - (c + radial * major))
-            }
-        }
-    };
-    // small flat groups lying on a curved face beside them (facets the plane search took
-    // together, round a ball's pole) go with it: their corners on it and their facets facing
-    // as it does, within 45° (slivers round a pole lean up to 30°; a cylinder's end cap has its
-    // corners on it too, but faces along its axis)
-    let curved_kind = |k: Kind| !matches!(k, Kind::Plane { .. });
-    // (again while any goes: one beside another that went is beside the curved face now)
-    let mut again = true;
-    while again {
-        again = false;
-        for g in 0..groups.len() {
-            if curved_kind(groups[g].1) || groups[g].0.is_empty() {
-                continue;
-            }
-            let members = groups[g].0.clone();
-            let beside: Vec<usize> = members
-                .iter()
-                .flat_map(|&t| nbrs[t].iter().map(|&u| group[u]))
-                .filter(|&h| h != g && curved_kind(groups[h].1))
-                .collect();
-            let target = beside.into_iter().find(|&h| {
-                let k = groups[h].1;
-                members.iter().all(|&t| {
-                    let m = (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (1.0 / 3.0);
-                    (0..3).all(|c| off(k, corner(t, c)) <= tol)
-                        && normal[t].dot(along(k, m)).abs() >= 45f64.to_radians().cos()
-                })
-            });
-            if let Some(h) = target {
-                for &t in &members {
-                    group[t] = h;
-                }
-                groups[h].0.extend(members);
-                groups[g].0.clear();
-                again = true;
-            }
-        }
+        return Err(Trouble::of("volume", []));
     }
-
-    // spheres, cones and tori found in pieces of one: the same surface
-    let close = 10.0 * tol;
-    for g in 0..groups.len() {
-        for h in g + 1..groups.len() {
-            let same = match (groups[g].1, groups[h].1) {
-                (Kind::Sphere { c, r }, Kind::Sphere { c: c2, r: r2 }) => {
-                    (c - c2).length() < close && (r - r2).abs() < close
-                }
-                (
-                    Kind::Torus {
-                        c,
-                        axis,
-                        major,
-                        minor,
-                    },
-                    Kind::Torus {
-                        c: c2,
-                        axis: a2,
-                        major: m2,
-                        minor: n2,
-                    },
-                ) => {
-                    (c - c2).length() < close
-                        && axis.cross(a2).length() < 0.5f64.to_radians().sin()
-                        && (major - m2).abs() < close
-                        && (minor - n2).abs() < close
-                }
-                (
-                    Kind::Cone { o, axis, r, semi },
-                    Kind::Cone {
-                        o: o2,
-                        axis: a2,
-                        r: r2,
-                        semi: s2,
-                    },
-                ) => {
-                    // the same apex, axis and angle
-                    let apex = |o: Vec3, axis: Vec3, r: f64, semi: f64| o - axis * (r / semi.tan());
-                    axis.dot(a2) > 0.5f64.to_radians().cos()
-                        && (semi - s2).abs() < 0.5f64.to_radians()
-                        && (apex(o, axis, r, semi) - apex(o2, a2, r2, s2)).length() < close
-                }
-                _ => false,
-            };
-            if same {
-                groups[h].1 = groups[g].1;
-            }
-        }
-    }
-
-    // a sphere's, cone's or torus' surface, and which way a facet `t` on it faces by it
-    let round_surface = |k: Kind, t: usize| -> Option<(Surface, bool)> {
-        let x_of = |axis: Vec3| {
-            let x = if axis.x.abs() < 0.9 {
-                Vec3::new(1.0, 0.0, 0.0)
-            } else {
-                Vec3::new(0.0, 1.0, 0.0)
-            };
-            x - axis * x.dot(axis)
-        };
-        let surface = match k {
-            Kind::Sphere { c, r } => Surface::Sphere {
-                frame: Frame::new(c, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
-                radius: r,
-            },
-            Kind::Cone { o, axis, r, semi } => Surface::Cone {
-                frame: Frame::new(o, axis, x_of(axis)),
-                radius: r,
-                semi_angle: semi,
-            },
-            Kind::Torus {
-                c,
-                axis,
-                major,
-                minor,
-            } => Surface::Torus {
-                frame: Frame::new(c, axis, x_of(axis)),
-                major,
-                minor,
-            },
-            _ => return None,
-        };
-        let m = (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (1.0 / 3.0);
-        let (u, v) = surface.inverse(m, None);
-        let same = surface.normal(u, v).dot(normal[t]) > 0.0;
-        Some((surface, same))
-    };
-    // every triangle's face given its group's surface
     let mut count = Recognized::default();
-    let mut used = vec![false; groups.len()];
-    for (t, face) in part.faces.iter_mut().enumerate() {
-        let g = group[t];
-        match groups[g].1 {
-            Kind::Plane { n: nn, o } => {
-                let x = corner(t, 1) - corner(t, 0);
-                face.surface = Surface::Plane(Frame::new(o, nn, x - nn * x.dot(nn)));
-                face.same_sense = true;
-                if !used[g] {
-                    if real[g] {
-                        count.planes += 1;
-                    } else {
-                        count.facets += 1;
-                    }
-                }
-            }
-            Kind::Cylinder { o, axis, r } => {
-                let mid = (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (1.0 / 3.0);
-                let rel = mid - o;
-                let radial = rel - axis * rel.dot(axis);
-                face.surface = Surface::Cylinder {
-                    frame: Frame::new(o, axis, radial),
-                    radius: r,
-                };
-                // a boss faces away from the axis, a hole towards it
-                face.same_sense = normal[t].dot(radial) > 0.0;
-                if !used[g] {
-                    count.cylinders += 1;
-                }
-            }
-            Kind::Sphere { .. } | Kind::Cone { .. } | Kind::Torus { .. } => {
-                if let Some((surface, same)) = round_surface(groups[g].1, t) {
-                    face.surface = surface;
-                    face.same_sense = same;
-                }
-                if !used[g] {
-                    match groups[g].1 {
-                        Kind::Sphere { .. } => count.spheres += 1,
-                        Kind::Cone { .. } => count.cones += 1,
-                        _ => count.tori += 1,
-                    }
-                }
-            }
-        }
-        used[g] = true;
-    }
-    // a whole ball or ring: the exact solid (a sphere's or a torus' facets do not merge into
-    // faces that mesh closed against one another along edges that are the mesh's chords)
-    if !groups.is_empty() && (0..n).all(|t| groups[group[t]].1 == groups[group[0]].1) {
-        let x = if let Kind::Sphere { c, .. } | Kind::Torus { c, .. } = groups[group[0]].1 {
-            Some(c)
-        } else {
-            None
+    for g in from.iter().collect::<BTreeSet<_>>() {
+        let n = match (&kinds[*g as usize], facet[*g as usize]) {
+            (_, true) => &mut count.facets,
+            (Kind::Plane { .. }, _) => &mut count.planes,
+            (Kind::Cylinder { .. }, _) => &mut count.cylinders,
+            (Kind::Cone { .. }, _) => &mut count.cones,
+            (Kind::Sphere { .. }, _) => &mut count.spheres,
+            (Kind::Torus { .. }, _) => &mut count.tori,
         };
-        if let Some(c) = x {
-            let (solid, axis) = match groups[group[0]].1 {
-                Kind::Sphere { r, .. } => {
-                    (crate::primitives::sphere_part(r), Vec3::new(0.0, 0.0, 1.0))
-                }
-                Kind::Torus {
-                    axis, major, minor, ..
-                } => (crate::primitives::torus_part(major, minor), axis),
-                _ => unreachable!(),
-            };
-            let x0 = if axis.x.abs() < 0.9 {
-                Vec3::new(1.0, 0.0, 0.0)
-            } else {
-                Vec3::new(0.0, 1.0, 0.0)
-            };
-            let to = Frame::new(c, axis, x0 - axis * x0.dot(axis));
-            let mut solid =
-                solid.transformed(&crate::xform::Xform::from_frames(&Frame::world(), &to));
-            solid.name = name.to_string();
-            // a mesh turned inside out (its normals inward) stays so
-            let inward = (0..n).filter(|&t| {
-                let d = (corner(t, 0) + corner(t, 1) + corner(t, 2)) * (1.0 / 3.0) - c;
-                normal[t].dot(d) < 0.0
-            });
-            if inward.count() * 2 > n && matches!(groups[group[0]].1, Kind::Sphere { .. }) {
-                for f in &mut solid.faces {
-                    f.same_sense = !f.same_sense;
-                }
-            }
-            return (solid, count);
-        }
+        *n += 1;
     }
-    // spheres' and tori's facets merged too, where the result still meshes closed
-    if count.spheres + count.tori > 0 {
-        let merged = crate::unify::unify_with(&part, true);
-        let (mut m, rep) =
-            crate::tess::tessellate_part(&merged, &crate::tess::TessParams::for_part(&merged));
-        let size = merged.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
-        m.weld(1e-6 * size);
-        if rep.failed_faces == 0 && m.is_watertight() {
-            return (merged, count);
-        }
-    }
-    (crate::unify::unify(&part), count)
+    Ok((part, count))
 }
 
 #[cfg(test)]
@@ -1284,6 +520,7 @@ mod tests {
     use crate::boolean;
     use crate::primitives::{box_part, cone_part, cylinder_part, sphere_part, torus_part};
     use crate::tess::{tessellate_part, TessParams};
+    use crate::topo::Face;
     use crate::xform::Xform;
     use nurbix_mesh::csg::BoolOp;
 
@@ -1334,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cylinder_is_two_planes_and_a_band_and_a_ball_stays_faceted() {
+    fn a_cylinder_is_two_planes_and_a_band() {
         let (solid, count, v) = round_trip(&cylinder_part(8.0, 20.0));
         assert_eq!((count.planes, count.cylinders), (2, 1), "{count:?}");
         assert_eq!(solid.faces.len(), 3);
@@ -1430,17 +667,180 @@ mod tests {
         assert!((closed_volume(&solid) - v).abs() < 5e-3 * v);
     }
 
+    fn meshed(part: &Part, deflection: f64) -> TriMesh {
+        let params = TessParams {
+            deflection,
+            ..TessParams::for_part(part)
+        };
+        let (mut m, _) = tessellate_part(part, &params);
+        m.weld(1e-6);
+        m
+    }
+
+    fn kinds(c: &Recognized) -> [usize; 6] {
+        [c.planes, c.cylinders, c.spheres, c.cones, c.tori, c.facets]
+    }
+
     #[test]
-    fn eigenvectors_and_circles() {
-        let e = smallest_eigenvector([[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 0.5]]);
-        assert!((e.z.abs() - 1.0).abs() < 1e-12);
-        let pts: Vec<[f64; 2]> = (0..7)
-            .map(|k| {
-                let t = k as f64;
-                [3.0 + 2.0 * t.cos(), -1.0 + 2.0 * t.sin()]
-            })
-            .collect();
-        let (c, r) = fit_circle(&pts).unwrap();
-        assert!((c[0] - 3.0).abs() < 1e-9 && (c[1] + 1.0).abs() < 1e-9 && (r - 2.0).abs() < 1e-9);
+    fn a_rounded_post_is_known_however_fine_its_mesh_is() {
+        let post = cylinder_part(8.0, 20.0);
+        let top = |e: &Arc<Edge>| e.start.z > 19.9 && e.end.z > 19.9;
+        let rim = post.edges().iter().position(top).unwrap();
+        let rounded = crate::fillet::fillet_edge(&post, rim, 2.0, false).unwrap();
+        let v = closed_volume(&rounded);
+        for deflection in [0.2, 0.1, 0.04, 0.01] {
+            let m = meshed(&rounded, deflection);
+            let (solid, count) = mesh_to_brep(&m.vertices, &m.triangles, "mesh", 1e-4);
+            assert_eq!(kinds(&count), [2, 1, 0, 0, 1, 0], "{deflection}");
+            assert_eq!(solid.faces.len(), 4, "{deflection}");
+            // (nearer the solid than its mesh is)
+            assert!((closed_volume(&solid) - v).abs() < 1e-3 * v, "{deflection}");
+        }
+    }
+
+    #[test]
+    fn a_flat_ring_is_no_ball_though_its_edges_are_on_one() {
+        // a bushing with a chamfer: every two of its circles are on a ball
+        let ring = boolean(
+            &cylinder_part(20.0, 6.0),
+            &cylinder_part(9.0, 20.0).transformed(&Xform::translation(Vec3::new(0.0, 0.0, -5.0))),
+            BoolOp::Subtract,
+        )
+        .unwrap();
+        let top = |e: &Arc<Edge>| {
+            let far = |p: Vec3| p.x.hypot(p.y) > 19.0 && p.z > 5.9;
+            far(e.start) && far(e.end)
+        };
+        let rim = ring.edges().iter().position(top).unwrap();
+        let ring = crate::fillet::fillet_edge(&ring, rim, 1.0, true).unwrap();
+        let v = closed_volume(&ring);
+        for deflection in [0.3, 0.1, 0.02] {
+            let m = meshed(&ring, deflection);
+            let (solid, count) = mesh_to_brep(&m.vertices, &m.triangles, "mesh", 1e-4);
+            assert_eq!(kinds(&count), [2, 2, 0, 1, 0, 0], "{deflection}");
+            assert!((closed_volume(&solid) - v).abs() < 1e-3 * v, "{deflection}");
+        }
+    }
+
+    #[test]
+    fn a_hole_of_a_mesh_has_a_round_edge_that_can_be_rounded() {
+        let hole =
+            cylinder_part(5.0, 30.0).transformed(&Xform::translation(Vec3::new(20.0, 15.0, -10.0)));
+        let drilled = boolean(&box_part(40.0, 30.0, 10.0), &hole, BoolOp::Subtract).unwrap();
+        let (solid, _, _) = round_trip(&drilled);
+        let round = |e: &Arc<Edge>| matches!(e.curve, Curve::Circle { .. }) && e.start.z > 9.0;
+        let rim = solid.edges().iter().position(round).expect("a true circle");
+        let rounded = crate::fillet::fillet_edge(&solid, rim, 1.0, false).unwrap();
+        let ring = |f: &Face| match f.surface {
+            Surface::Torus { major, minor, .. } => {
+                (major - 6.0).abs() < 1e-4 && (minor - 1.0).abs() < 1e-9
+            }
+            _ => false,
+        };
+        assert!(rounded.faces.iter().any(ring));
+        closed_volume(&rounded);
+    }
+
+    /// A block whose top is waved both ways, as a mesh.
+    fn waved(n: usize) -> TriMesh {
+        let at = |i: usize, j: usize| {
+            let (x, y) = (i as f64 / n as f64, j as f64 / n as f64);
+            let wave = (7.0 * x).sin() * (5.0 * y + 0.6).cos() + 0.4 * (3.0 * x * y).sin();
+            Vec3::new(40.0 * x, 30.0 * y, 12.0 + 1.5 * wave)
+        };
+        let mut m = TriMesh::default();
+        let mut quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
+            let k = m.vertices.len() as u32;
+            m.vertices.extend([a, b, c, d]);
+            m.triangles.extend([[k, k + 1, k + 2], [k, k + 2, k + 3]]);
+        };
+        let low = |p: Vec3| Vec3::new(p.x, p.y, 0.0);
+        for i in 0..n {
+            for j in 0..n {
+                quad(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                let floor = [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)];
+                let [a, b, c, d] = floor.map(low);
+                quad(a, b, c, d);
+            }
+            let sides = [
+                (at(i, 0), at(i + 1, 0)),
+                (at(n, i), at(n, i + 1)),
+                (at(i + 1, n), at(i, n)),
+                (at(0, i + 1), at(0, i)),
+            ];
+            for (a, b) in sides {
+                quad(low(a), low(b), b, a);
+            }
+        }
+        m.weld(1e-9);
+        m
+    }
+
+    #[test]
+    fn a_free_form_top_is_one_face_and_what_is_drilled_elsewhere_stays_exact() {
+        let m = waved(24);
+        assert!(m.is_watertight());
+        let v = m.signed_volume();
+        let (solid, count) = mesh_to_brep(&m.vertices, &m.triangles, "mesh", 1e-4);
+        assert_eq!(kinds(&count), [5, 0, 0, 0, 0, 1]);
+        assert_eq!(solid.faces.len(), 6);
+        assert!((closed_volume(&solid) - v).abs() < 1e-6 * v);
+        // a blind hole from below ends well under the top: its faces are exact, the top whole
+        let drill =
+            cylinder_part(4.0, 10.0).transformed(&Xform::translation(Vec3::new(20.0, 15.0, -5.0)));
+        let drilled = crate::exact::boolean_exact(&solid, &drill, BoolOp::Subtract).unwrap();
+        assert_eq!(drilled.faces.len(), 8);
+        let gone = std::f64::consts::PI * 16.0 * 5.0;
+        assert!((closed_volume(&drilled) - (v - gone)).abs() < 1e-3 * v);
+        // one through the top is not for the exact way, but it is made
+        let drill =
+            cylinder_part(4.0, 40.0).transformed(&Xform::translation(Vec3::new(20.0, 15.0, -5.0)));
+        assert!(crate::exact::boolean_exact(&solid, &drill, BoolOp::Subtract).is_err());
+        let through = boolean(&solid, &drill, BoolOp::Subtract).unwrap();
+        assert!(closed_volume(&through) < v - 0.8 * std::f64::consts::PI * 16.0 * 10.0);
+    }
+
+    #[test]
+    fn a_low_roof_is_planes() {
+        // a hip roof on a block: its four slopes meet at less than a coarse round's steps
+        let (a, b, h, top) = (30.0, 20.0, 8.0, 11.0);
+        let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let points = vec![
+            v(0.0, 0.0, 0.0),
+            v(a, 0.0, 0.0),
+            v(a, b, 0.0),
+            v(0.0, b, 0.0),
+            v(0.0, 0.0, h),
+            v(a, 0.0, h),
+            v(a, b, h),
+            v(0.0, b, h),
+            v(10.0, 10.0, top),
+            v(20.0, 10.0, top),
+        ];
+        let tris: Vec<[u32; 3]> = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+            [4, 5, 9],
+            [4, 9, 8],
+            [5, 6, 9],
+            [6, 7, 8],
+            [6, 8, 9],
+            [7, 4, 8],
+        ];
+        let (solid, count) = mesh_to_brep(&points, &tris, "roof", 1e-4);
+        assert_eq!(kinds(&count), [9, 0, 0, 0, 0, 0]);
+        assert_eq!(solid.faces.len(), 9);
+        assert!(solid
+            .edges()
+            .iter()
+            .all(|e| !matches!(e.curve, Curve::Polyline(_))));
     }
 }

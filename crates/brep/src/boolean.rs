@@ -1267,6 +1267,10 @@ fn boolean_tol(
     Ok((part, from))
 }
 
+/// A caller's curve through a chain of border vertices between two tags (whether the chain is a
+/// ring no other border begins on), with its ends.
+pub(crate) type DrawChain<'a> = dyn Fn(&[Vec3], u32, u32, bool) -> (Curve, Vec3, Vec3) + Sync + 'a;
+
 /// A caller's placement of a chain of border vertices between two tags.
 pub(crate) type PlaceChain<'a> = dyn Fn(&[Vec3], u32, u32) -> Vec<Vec3> + Sync + 'a;
 
@@ -1276,6 +1280,8 @@ pub(crate) enum Refine<'a> {
     Surfaces,
     /// The caller's own placement of a chain between two tags.
     With(&'a PlaceChain<'a>),
+    /// The caller's own curve through a chain between two tags, and its ends.
+    Curves(&'a DrawChain<'a>),
 }
 
 /// The triangles along each directed edge of a mesh, found by the edge's first vertex: for the
@@ -1546,6 +1552,11 @@ pub(crate) fn rebuild_tagged(
             let (s, e) = (raw[0], raw[raw.len() - 1]);
             return Arc::new(Edge::new(Curve::Polyline(Arc::new(raw)), s, e, true));
         }
+        if let (Refine::Curves(f), (Some(g1), Some(g2))) = (&refine, owners) {
+            let alone = c[0] == c[c.len() - 1] && pass(c[0]);
+            let (curve, s, e) = f(&raw, group_tag[&g1].1, group_tag[&g2].1, alone);
+            return Arc::new(Edge::new(curve, s, e, true));
+        }
         // a caller that knows the exact border between two tags puts the chain on it first
         let pts = match (&refine, owners) {
             (Refine::With(f), (Some(g1), Some(g2))) => f(&raw, group_tag[&g1].1, group_tag[&g2].1),
@@ -1756,7 +1767,9 @@ pub(crate) fn rebuild_tagged(
         });
     }
     // a slit is where an operand's face only grazed the other; what is left there may not close
-    if drop_slits(&mut faces, &mut face_tags, 1e-6 * diag) > 0 && !closes_up(&faces) {
+    // (a caller with its own curves looks at that itself)
+    let slits = drop_slits(&mut faces, &mut face_tags, 1e-6 * diag);
+    if slits > 0 && !matches!(refine, Refine::Curves(_)) && !closes_up(&faces) {
         return Err(BoolError::BrokenBoundary);
     }
     if faces.is_empty() {

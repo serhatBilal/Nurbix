@@ -2889,6 +2889,11 @@ fn cut_up<'a>(
     };
     // the faces' boxes, to pass over pairs apart
     let bounds = |f: &Face| -> [Vec3; 2] {
+        if let Surface::Mesh(m) = &f.surface {
+            let pad = Vec3::new(1.0, 1.0, 1.0) * (1e-6 * size);
+            let [lo, hi] = box_of(&m.points);
+            return [lo - pad, hi + pad];
+        }
         let [u0, u1, v0, v1] = ssi::face_range(f);
         let mut lo = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
         let mut hi = lo * -1.0;
@@ -2917,7 +2922,13 @@ fn cut_up<'a>(
                 || lb.y > ha.y
                 || la.z > hb.z
                 || lb.z > ha.z;
-            if !apart {
+            // (a face of triangles has no curves to be cut along: it must be out of reach)
+            if apart {
+            } else if [&a.faces[i], &b.faces[j]].iter().any(|f| f.is_mesh()) {
+                if triangles_meet([a, b], [i, j], size) {
+                    return Err(Exact::Unfit(TRIANGLES));
+                }
+            } else {
                 pairs.push((i, j));
             }
         }
@@ -2965,7 +2976,7 @@ fn cut_up<'a>(
                     || lo.z - pad > fhi.z
                     || flo.z > hi.z + pad;
                 let face = &parts[1 - k].faces[fi];
-                if apart || !work.lies_on(&e, face) {
+                if apart || face.is_mesh() || !work.lies_on(&e, face) {
                     continue;
                 }
                 let mut seen: Vec<Key> = Vec::new();
@@ -3026,6 +3037,87 @@ fn cut_up<'a>(
     work.complete_splits()?;
     let subs = work.subs()?;
     Ok((work, subs))
+}
+
+/// The box round `points`.
+fn box_of(points: &[Vec3]) -> [Vec3; 2] {
+    let far = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
+    points.iter().fold([far, far * -1.0], |[lo, hi], p| {
+        [
+            Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+            Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+        ]
+    })
+}
+
+/// Whether the faces `at` of `parts`, one of them of triangles, come as near each other as
+/// triangles tell.
+fn triangles_meet(parts: [&Part; 2], at: [usize; 2], size: f64) -> bool {
+    let mut stray = 1e-5 * size;
+    let mut all: [Vec<[Vec3; 3]>; 2] = Default::default();
+    for k in 0..2 {
+        let face = &parts[k].faces[at[k]];
+        if let Surface::Mesh(m) = &face.surface {
+            let own = m.tris.iter().map(|t| t.map(|i| m.points[i as usize]));
+            all[k] = own.collect();
+            continue;
+        }
+        let params = TessParams::for_part(parts[k]);
+        stray += 2.0 * params.deflection;
+        let alone = Part {
+            faces: vec![face.clone()],
+            ..Default::default()
+        };
+        let (mesh, report) = tessellate_part(&alone, &params);
+        if report.failed_faces > 0 {
+            return true;
+        }
+        all[k] = (0..mesh.triangles.len())
+            .map(|t| mesh.triangle_vertices(t))
+            .collect();
+    }
+    let apart = |[la, ha]: &[Vec3; 2], [lb, hb]: &[Vec3; 2]| {
+        la.x > hb.x + stray
+            || lb.x > ha.x + stray
+            || la.y > hb.y + stray
+            || lb.y > ha.y + stray
+            || la.z > hb.z + stray
+            || lb.z > ha.z + stray
+    };
+    // (those of each in reach of the other's box, then each with each)
+    let whole = [&all[0], &all[1]].map(|a| box_of(&a.concat()));
+    let near = [0, 1].map(|k| -> Vec<([Vec3; 3], [Vec3; 2])> {
+        let boxed = all[k].iter().map(|t| (*t, box_of(t)));
+        boxed.filter(|(_, b)| !apart(b, &whole[1 - k])).collect()
+    });
+    let (some, others) = (&near[0], &near[1]);
+    some.iter().any(|(s, sb)| {
+        let mut close = others.iter().filter(|(_, tb)| !apart(sb, tb));
+        close.any(|(t, _)| !parted(s, t, stray))
+    })
+}
+
+/// Whether a plane passes between the triangles `a` and `b` with room for `gap`.
+fn parted(a: &[Vec3; 3], b: &[Vec3; 3], gap: f64) -> bool {
+    let sides = |t: &[Vec3; 3]| [t[1] - t[0], t[2] - t[1], t[0] - t[2]];
+    let (ea, eb) = (sides(a), sides(b));
+    let (na, nb) = (ea[0].cross(ea[1]), eb[0].cross(eb[1]));
+    let mut across = vec![na, nb];
+    for x in ea {
+        across.push(na.cross(x));
+        across.extend(eb.iter().map(|y| x.cross(*y)));
+    }
+    across.extend(eb.iter().map(|y| nb.cross(*y)));
+    across.into_iter().any(|n| {
+        let long = n.length();
+        let span = |t: &[Vec3; 3]| {
+            let at = t.map(|p| p.dot(n));
+            let most = at.iter().copied().fold(f64::MIN, f64::max);
+            (at.iter().copied().fold(f64::MAX, f64::min), most)
+        };
+        let ((la, ha), (lb, hb)) = (span(a), span(b));
+        long > 0.0 && (la - hb).max(lb - ha) > gap * long
+    })
 }
 
 /// `part` with the seams taken off its bands (cylinders and cones between two rims); `None`
@@ -3133,13 +3225,6 @@ fn boolean_within(
     halves.extend(more);
     let (a, b) = (&*a, &*b);
     let parts = [a, b];
-    if parts
-        .iter()
-        .flat_map(|p| &p.faces)
-        .any(|f| matches!(f.surface, Surface::Mesh(_)))
-    {
-        return Err(Exact::Unfit(TRIANGLES));
-    }
     // closed by shared edges: every edge walked twice
     let mut uses: [Uses; 2] = [HashMap::new(), HashMap::new()];
     for (k, part) in parts.iter().enumerate() {
