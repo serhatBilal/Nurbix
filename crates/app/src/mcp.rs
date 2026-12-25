@@ -9,7 +9,7 @@
 use crate::assembly::{self, Model};
 use crate::doc::Settings;
 use crate::files::{self, PALETTE};
-use crate::model::{refresh_cache, Body, BuiltCache, Geometry, Pmi};
+use crate::model::{boxes_joined, refresh_cache, Body, BuiltCache, Geometry, Pmi};
 use nurbix_brep::tess::{tessellate_part_tagged, TessParams};
 use nurbix_brep::{Curve, Part, Surface, Xform};
 use nurbix_nurbs::Vec3;
@@ -938,6 +938,9 @@ impl Session {
                         Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
                     )
                 });
+                // (its faces' own box: a round's triangles end short of it)
+                let own = c.part.as_ref().and_then(|p| p.transformed(&wx).bounds());
+                let (lo, hi) = own.map_or((lo, hi), |b| boxes_joined((lo, hi), b));
                 let sheet = c.part.as_ref().is_some_and(|p| p.is_sheet());
                 let holds = match sheet {
                     true => format!("open surface, area {:.3} mm2", c.area * wx.s.powi(2)),

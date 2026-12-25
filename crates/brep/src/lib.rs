@@ -10,6 +10,7 @@ pub mod deviation;
 pub mod direct;
 pub mod erode;
 pub mod exact;
+mod extent;
 pub mod features;
 pub mod fill;
 pub mod fillet;

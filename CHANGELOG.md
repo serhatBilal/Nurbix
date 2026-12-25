@@ -38,6 +38,18 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - The pointed end of a drilled hole was taken for a wall that is off: a right shell was thrown away
   for a worse one, and told as uneven. Deviation and the smallest gap between bodies measured past
   the tip of a cone to its rim instead of to the tip.
+- **The corners inside a shell are where its walls meet.** Where a shell's inside has to be told out
+  of a grid, as beside pockets that touch a drilled hole, its corners could lie up to half a grid
+  cell off, and a flat inner face drawn through such a corner leaned over the whole wall. Its
+  exact faces also run past more of the places where only triangles will do.
+- **The size of a part counts what bulges out past its edges.** The box round a cone or a ball had
+  no height, and that round domes, rings and free-form skins could be up to a third too small.
+  Size limits in the design rules, the Python module's overlap check and the safe height of its
+  drilling programs went by it, and the shells of some such solids were refused. Sizes shown and
+  told to the assistant are those of the faces now, not of the triangles they are drawn by, which
+  end a few hundredths of a millimetre short on a round.
+- A closed shell could be shown, and exported as a mesh, with two triangles missing beside a
+  strip of an open face as thin as a hair.
 - Deviation could tell a place right beside a sharp edge of a free-form face to be on the wrong
   side of it.
 - Reading a few files could stop with an error while a face that runs all the way round was cut

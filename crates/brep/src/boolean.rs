@@ -1551,6 +1551,17 @@ pub(crate) fn rebuild_tagged(
             (Refine::With(f), (Some(g1), Some(g2))) => f(&raw, group_tag[&g1].1, group_tag[&g2].1),
             _ => raw,
         };
+        // (its ends stay where they are, for other chains begin there; none does where a ring
+        // that meets no other happens to begin: that begins at the next point then)
+        let alone = c[0] == c[c.len() - 1] && pass(c[0]);
+        let pts = match &refine {
+            Refine::With(_) if alone && pts.len() > 4 => {
+                let mut ring = pts[1..pts.len() - 1].to_vec();
+                ring.push(ring[0]);
+                ring
+            }
+            _ => pts,
+        };
         let (s, e) = (pts[0], pts[pts.len() - 1]);
         let d = e - s;
         let l2 = d.dot(d);
@@ -1565,6 +1576,13 @@ pub(crate) fn rebuild_tagged(
                 analytic_conic(&pts, surface_of(g1), surface_of(g2), false)
             }
             _ => None,
+        };
+        let (s, e) = match &exact {
+            Some(circle) if alone => {
+                let on = circle.point(circle.inverse(s));
+                (on, on)
+            }
+            _ => (s, e),
         };
         let curve = if straight {
             Curve::Line { o: s, dir: d }

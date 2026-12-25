@@ -97,6 +97,10 @@ pub struct NurbsPatch {
     closed_v: bool,
     /// Distance at which a closest point found from a hint is trusted without a global search.
     near: f64,
+    /// The box round the control points: all of the surface lies in it.
+    hull: (Vec3, Vec3),
+    /// The boxes of faces on it, once they were asked for (shared with the clones).
+    pub(crate) boxes: Arc<std::sync::Mutex<Vec<crate::extent::FaceBox>>>,
     /// The points of the coarse grid that seeds a global closest-point search, evaluated the
     /// first time one is needed (and shared with the clones: they are of the same surface).
     grid: Arc<std::sync::OnceLock<SeedGrid>>,
@@ -230,8 +234,15 @@ impl NurbsPatch {
             closed_u,
             closed_v,
             near,
+            hull: (lo, hi),
+            boxes: Default::default(),
             grid: Default::default(),
         }
+    }
+
+    /// A box all of the surface lies in.
+    pub fn hull(&self) -> (Vec3, Vec3) {
+        self.hull
     }
 
     pub fn closed(&self) -> (bool, bool) {

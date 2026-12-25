@@ -105,7 +105,30 @@ impl Edge {
     /// The box round the edge's points as [`Part::bounds`] samples them.
     pub(crate) fn extent(&self) -> (Vec3, Vec3) {
         *self.extent.0.get_or_init(|| {
-            let pts = self.polyline(1e-3 * (self.end - self.start).length().max(1e-3));
+            let mut pts = self.polyline(1e-3 * (self.end - self.start).length().max(1e-3));
+            // (an arc's own ends the way of each axis)
+            let round = match &self.curve {
+                Curve::Circle { frame, radius } => Some((frame, *radius, *radius)),
+                Curve::Ellipse { frame, a, b } => Some((frame, *a, *b)),
+                _ => None,
+            };
+            if let Some((frame, a, b)) = round {
+                let (lo, hi) = (self.ta.min(self.tb), self.ta.max(self.tb));
+                let ways = [
+                    (frame.x.x, frame.y.x),
+                    (frame.x.y, frame.y.y),
+                    (frame.x.z, frame.y.z),
+                ];
+                for (x, y) in ways {
+                    let t = (b * y).atan2(a * x);
+                    for t in [t, t + std::f64::consts::PI] {
+                        let t = lo + (t - lo).rem_euclid(std::f64::consts::TAU);
+                        if t <= hi {
+                            pts.push(self.curve.point(t));
+                        }
+                    }
+                }
+            }
             pts.iter().fold((pts[0], pts[0]), |(lo, hi), v| {
                 (
                     Vec3::new(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z)),
@@ -454,7 +477,16 @@ impl Part {
         out
     }
 
+    /// The box round the part, with what of its faces bulges out past their edges.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        if self.is_wire() {
+            return crate::wire::bounds(&self.wires);
+        }
+        crate::extent::of(self)
+    }
+
+    /// The box round the part's edges alone.
+    pub(crate) fn edge_bounds(&self) -> Option<(Vec3, Vec3)> {
         if self.is_wire() {
             return crate::wire::bounds(&self.wires);
         }

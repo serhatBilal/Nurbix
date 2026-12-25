@@ -2129,6 +2129,23 @@ fn shells_with_rounded_inner_corners_are_exact() {
     }
 }
 
+/// Where the walls' inner side can only be told out of a grid, the corners its faces meet in are
+/// put where they do meet: a flat face drawn through a corner half a cell off it leans over the
+/// whole wall (349, a pocket beside a blind hole; 156). A shell whose faces share a triangle's
+/// three points is closed as it is shown (213).
+#[test]
+fn walls_told_out_of_a_grid_end_in_the_right_corners() {
+    let seeds = [156, 213, 349];
+    let found: Vec<Found> = seeds.into_par_iter().map(|s| chained(s, 1.0)).collect();
+    for (f, seed) in found.iter().zip(seeds) {
+        assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
+        assert!(f.wrong.is_empty(), "{:?}", f.wrong);
+        // (156 itself has a rim of short straight pieces, a hundredth off its round)
+        let even = seed == 156 || f.uneven.is_empty();
+        assert!(even, "told to be off: {:?}", f.uneven);
+    }
+}
+
 /// Where no exact shell can be made the walls of the other one are measured: one that is off is
 /// told to be.
 #[test]

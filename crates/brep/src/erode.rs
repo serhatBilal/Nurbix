@@ -3241,6 +3241,83 @@ impl Field<'_> {
         (verts, tris, gens)
     }
 
+    /// The corners of a labelled cavity (vertices where three or more elements meet) moved from
+    /// where the grid has them, up to a cell off, to where the elements' offsets meet: a face
+    /// drawn through a corner off its surface leans over all of the triangles there. Corners
+    /// that are one then (four elements at a point come out of the grid as two corners) are
+    /// made one, and any that still falls on another vertex stays where it was. Gives the
+    /// places the moved corners had before, by vertex.
+    fn place_corners(
+        &self,
+        verts: &mut [Vec3],
+        tris: &mut Vec<[u32; 3]>,
+        gens: &mut Vec<Gen>,
+    ) -> HashMap<u32, Vec3> {
+        let mut around: Vec<Vec<Gen>> = vec![Vec::new(); verts.len()];
+        for (t3, g) in tris.iter().zip(gens.iter()) {
+            for &v in t3 {
+                if !around[v as usize].contains(g) {
+                    around[v as usize].push(*g);
+                }
+            }
+        }
+        let reach = 2.0 * self.h;
+        let tol = (1e-6 * self.diag).max(3.0 * self.slack);
+        let found: Vec<(usize, Option<Vec3>)> = around
+            .par_iter()
+            .enumerate()
+            .filter(|(_, gs)| gs.len() >= 3)
+            .map(|(v, gs)| {
+                let p = verts[v];
+                let n = gs.len().min(6);
+                let mut best: Option<Vec3> = None;
+                for i in 0..n {
+                    for j in i + 1..n {
+                        for k in j + 1..n {
+                            let Some(q) = self.triple([gs[i], gs[j], gs[k]], p, reach) else {
+                                continue;
+                            };
+                            let all = gs.iter().all(|&g| self.residual(g, q).0.abs() < tol);
+                            let nearer = best.is_none_or(|b| (q - p).length() < (b - p).length());
+                            if all && nearer {
+                                best = Some(q);
+                            }
+                        }
+                    }
+                }
+                (v, best)
+            })
+            .collect();
+        let mut before: HashMap<u32, Vec3> = HashMap::new();
+        for (v, q) in &found {
+            if let Some(q) = q {
+                before.insert(*v as u32, std::mem::replace(&mut verts[*v], *q));
+            }
+        }
+        let merged = merge_junctions(verts, tris, gens, 0.01 * self.t);
+        let used: HashSet<u32> = tris.iter().flatten().copied().collect();
+        before.retain(|v, _| used.contains(v));
+        let cell = 1e-4 * self.t;
+        let key = |p: Vec3| [p.x, p.y, p.z].map(|x| (x / cell).round() as i64);
+        let mut at: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+        for &v in &used {
+            at.entry(key(verts[v as usize])).or_default().push(v);
+        }
+        for v in at.values().filter(|l| l.len() > 1).flatten() {
+            if let Some(p) = before.remove(v) {
+                verts[*v as usize] = p;
+            }
+        }
+        if trace_on() {
+            eprintln!(
+                "erode: labelled cavity: {} corners, {} placed, {merged} merged",
+                found.len(),
+                before.len()
+            );
+        }
+        before
+    }
+
     /// `None` when the exact faces will not close up: most points where three elements meet
     /// cannot be found (thin walls meeting in many small features), seen before the costly
     /// splitting, or the splitting gave up in many places.
@@ -3712,15 +3789,31 @@ fn exact_share(part: &Part, outer: usize) -> f64 {
 /// The labelled cavity (see [`shell_labelled_with`]); when less than half of it comes out
 /// exact, again with the necks left to triangles from the start, the better kept (necks
 /// started as triangles cost the faces near them where the rounds would have kept them, so
-/// only a cavity that lost most of its faces is tried so).
+/// only a cavity that lost most of its faces is tried so). The corners are moved to where the
+/// faces meet; where that does not close or costs many faces they are left on the grid.
 fn shell_labelled(field: &Field) -> Result<Part, ShellError> {
-    let first = shell_labelled_with(field, false);
     let outer = field.part.faces.len();
-    let a = first.as_ref().map_or(0.0, |p| exact_share(p, outer));
+    let share =
+        |made: &Result<Part, ShellError>| made.as_ref().map_or(0.0, |p| exact_share(p, outer));
+    // (closed as it is shown, where the solid itself is)
+    let closed = crate::shell::is_sound(field.part);
+    let sound = |made: &Result<Part, ShellError>| {
+        (made.as_ref()).is_ok_and(|p| !closed || crate::shell::is_sound(p))
+    };
+    let mut first = shell_labelled_with(field, false, true);
+    let mut a = share(&first);
+    let whole = sound(&first);
+    if a < 0.9 || !whole {
+        let plain = shell_labelled_with(field, false, false);
+        let b = share(&plain);
+        if !whole && sound(&plain) || b > a + 0.05 && (!whole || sound(&plain)) {
+            (first, a) = (plain, b);
+        }
+    }
     if a >= 0.5 {
         return first;
     }
-    match shell_labelled_with(field, true) {
+    match shell_labelled_with(field, true, false) {
         Ok(p) if exact_share(&p, outer) > a + 0.05 => Ok(p),
         _ => first,
     }
@@ -3728,16 +3821,21 @@ fn shell_labelled(field: &Field) -> Result<Part, ShellError> {
 
 /// The cavity's level set, each triangle labelled by its nearest element, made faces: exact
 /// where they close up, triangles where they do not (see the module). With `necks`, the
-/// places where two facing walls' border cannot be placed start as triangles.
-fn shell_labelled_with(field: &Field, necks: bool) -> Result<Part, ShellError> {
+/// places where two facing walls' border cannot be placed start as triangles; with `corners`,
+/// the points where three faces meet are moved to where they do (see [`Field::place_corners`]).
+fn shell_labelled_with(field: &Field, necks: bool, corners: bool) -> Result<Part, ShellError> {
     let part = field.part;
     let diag = field.diag;
     let trace = std::env::var_os("NURBIX_ERODE_TRACE").is_some();
     let clock = std::time::Instant::now();
-    let (verts, tris, gens) = field.cavity_mesh_labelled();
+    let (mut verts, mut tris, mut gens) = field.cavity_mesh_labelled();
     if tris.is_empty() {
         return Err(ShellError::TooThick);
     }
+    let mut placed_corners = match corners {
+        true => field.place_corners(&mut verts, &mut tris, &mut gens),
+        false => HashMap::new(),
+    };
     let mut ids: HashMap<Gen, u32> = HashMap::new();
     let mut tag_gen: Vec<Gen> = Vec::new();
     let mut tags: Vec<u32> = Vec::with_capacity(gens.len());
@@ -3768,7 +3866,7 @@ fn shell_labelled_with(field: &Field, necks: bool) -> Result<Part, ShellError> {
     {
         return Err(ShellError::TooThick);
     }
-    let mesh = nurbix_mesh::TriMesh {
+    let mut mesh = nurbix_mesh::TriMesh {
         vertices: verts,
         normals: Vec::new(),
         triangles: tris,
@@ -3886,7 +3984,7 @@ fn shell_labelled_with(field: &Field, necks: bool) -> Result<Part, ShellError> {
             && vol < solid
             && expected.is_none_or(|e| (vol - e).abs() <= slack(e))
     };
-    for round in 0..12 {
+    for round in 0..18 {
         let round_tags: Vec<u32> = tags
             .iter()
             .map(|t| if faceted.contains(t) { facets } else { *t })
@@ -3903,7 +4001,8 @@ fn shell_labelled_with(field: &Field, necks: bool) -> Result<Part, ShellError> {
         };
         // a vertex between the faces of triangles and one exact face moves onto that face's
         // surface: the exact face's border lies on it (as its own surface must hold its
-        // edges), and the triangles beside follow
+        // edges), and the triangles beside follow; with a third face between, onto the border
+        // of the two exact ones
         let mut round_mesh = mesh.clone();
         {
             let mut around: Vec<[u32; 3]> = vec![[u32::MAX; 3]; mesh.vertices.len()];
@@ -3924,7 +4023,17 @@ fn shell_labelled_with(field: &Field, necks: bool) -> Result<Part, ShellError> {
                 .into_par_iter()
                 .filter_map(|v| {
                     let tags = around[v];
-                    if crowded[v] || tags[2] != u32::MAX || !tags[..2].contains(&facets) {
+                    if crowded[v] {
+                        return None;
+                    }
+                    if tags[2] != u32::MAX {
+                        let p = mesh.vertices[v];
+                        let gs: Vec<Gen> = tags.iter().filter_map(|t| gen_of(*t)).collect();
+                        let [a, b] = gs[..] else { return None };
+                        let q = field.onto_border(a, b, p, 2.0 * field.h);
+                        return q.map(|q| (v, q));
+                    }
+                    if !tags[..2].contains(&facets) {
                         return None;
                     }
                     let other = if tags[0] == facets { tags[1] } else { tags[0] };
@@ -4034,6 +4143,42 @@ fn shell_labelled_with(field: &Field, necks: bool) -> Result<Part, ShellError> {
         }
         if clock.elapsed().as_secs_f64() > 120.0 {
             break;
+        }
+        // corners moved to where their faces meet that stand by what does not close go back
+        // first: at a corner the grid does not tell (faces all but touching) it puts faces'
+        // corners in another order than they have
+        let back: Vec<u32> = {
+            let ends: Vec<Vec3> = bad
+                .iter()
+                .flat_map(|((a, b), _)| [m.vertices[*a as usize], m.vertices[*b as usize]])
+                .collect();
+            let lost: HashSet<u32> = failed
+                .iter()
+                .filter(|f| **f >= outer)
+                .map(|f| inner_tag[*f - outer])
+                .collect();
+            let of_lost: HashSet<u32> = (mesh.triangles.iter().zip(&round_tags))
+                .filter(|(_, t)| lost.contains(t))
+                .flat_map(|(t3, _)| *t3)
+                .collect();
+            let near = |p: Vec3| ends.iter().any(|q| (*q - p).length() < 2.0 * field.h);
+            (placed_corners.iter())
+                .filter(|(v, was)| {
+                    of_lost.contains(v) || near(**was) || near(mesh.vertices[**v as usize])
+                })
+                .map(|(v, _)| *v)
+                .collect()
+        };
+        if !back.is_empty() {
+            if trace {
+                eprintln!("erode: labelled cavity: {} corners put back", back.len());
+            }
+            for v in back {
+                if let Some(p) = placed_corners.remove(&v) {
+                    mesh.vertices[v as usize] = p;
+                }
+            }
+            continue;
         }
         // every face that could not be meshed is given up to triangles, and at each bad
         // edge the exact face at fault: one whose boundary runs there but whose triangles do
@@ -5314,7 +5459,8 @@ mod tests {
         let out = shell_labelled(&Field::new(&b, 1.0, &[top]).unwrap()).expect("the tray");
         let v = solid_volume(&out);
         // walls and floor 1 thick: 1000 less the 8 × 8 × 9 inside
-        assert!((v - 424.0).abs() < 0.02 * 424.0, "{v}");
+        // (all of its corners where the walls meet, not a grid's cell off)
+        assert!((v - 424.0).abs() < 1e-4 * 424.0, "{v}");
         let planes = out
             .faces
             .iter()

@@ -3230,9 +3230,12 @@ pub fn build(geom: &Geometry) -> Built {
                 c
             });
             let mut built = finish_colored(mesh, edges, false, rep.failed_faces, colors);
-            if part.is_wire() {
-                // (curves alone: their box is theirs)
-                built.bounds = part.bounds().unwrap_or(built.bounds);
+            // (the part's own box: a round's triangles end short of it; curves have none)
+            if let Some((lo, hi)) = part.bounds() {
+                built.bounds = match part.is_wire() {
+                    true => (lo, hi),
+                    false => boxes_joined(built.bounds, (lo, hi)),
+                };
             }
             built.edge_polys = edge_polys;
             built.tri_face = tags;
@@ -3510,6 +3513,15 @@ pub fn refresh_cache(bodies: &[Body], cache: &mut BuiltCache) {
         }
     }
     cache.prune(bodies);
+}
+
+/// The box round two boxes.
+pub fn boxes_joined(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
+    let ((al, ah), (bl, bh)) = (a, b);
+    (
+        Vec3::new(al.x.min(bl.x), al.y.min(bl.y), al.z.min(bl.z)),
+        Vec3::new(ah.x.max(bh.x), ah.y.max(bh.y), ah.z.max(bh.z)),
+    )
 }
 
 pub fn world_bounds(

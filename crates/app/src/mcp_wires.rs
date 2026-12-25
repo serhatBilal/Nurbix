@@ -1056,7 +1056,9 @@ mod tests {
             "loft",
             json!({"sections": [section(0.0), section(30.0)], "guides": ["left", "right"], "name": "vase"}),
         );
-        assert!(said.contains("to [14.0, 10.0, 30.0]"), "{said}");
+        // (the faces' own size: the triangles shown end a few hundredths short of it)
+        let size = "[-14.0, -10.0, 0.0] to [14.0, 10.0, 30.0]";
+        assert!(said.contains(size), "{said}");
         let off = said
             .split("at the most ")
             .nth(1)

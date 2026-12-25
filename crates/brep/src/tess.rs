@@ -20,9 +20,11 @@ pub struct TessParams {
 }
 
 impl TessParams {
+    /// As fine as a part of this size is shown. (The size of its edges' box: what bulges out
+    /// past them is all the finer.)
     pub fn for_part(part: &Part) -> Self {
         let diag = part
-            .bounds()
+            .edge_bounds()
             .map_or(1.0, |(lo, hi)| (hi - lo).length())
             .max(1e-6);
         TessParams {
@@ -209,7 +211,7 @@ fn tessellate_part_with(
         // (a fiftieth of the chords' sag at the default deflection: the points moved or added
         // stay on the surfaces to well within what the triangles keep anyway)
         let diag = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
-        heal_t_junctions(&mut results, 1e-5 * diag);
+        heal_t_junctions(&mut results, 1e-5 * diag, p.deflection);
     }
     let mut mesh = TriMesh::default();
     let mut tags: Vec<u32> = Vec::new();
@@ -310,7 +312,7 @@ fn snap_rims(meshes: &[Option<TriMesh>], tol: f64) -> Vec<Option<TriMesh>> {
 /// face's rim lies on a side of the other's, a T-junction, and the mesh does not close there.
 /// Each such side is split at the points lying on it (within `tol`), its triangle fanned from
 /// its third corner through them; kept only when the faces are left less open.
-fn heal_t_junctions(results: &mut [FaceMesh], tol: f64) {
+fn heal_t_junctions(results: &mut [FaceMesh], tol: f64, deflection: f64) {
     use std::collections::{HashMap, HashSet};
     let original: Vec<Option<TriMesh>> =
         results.iter().map(|r| r.0.as_ref().ok().cloned()).collect();
@@ -509,12 +511,16 @@ fn heal_t_junctions(results: &mut [FaceMesh], tol: f64) {
     if open_count(&healed) < open_count(&original) {
         // (faces that close but for rounding have nothing to split: where sides a tolerance
         // apart were taken for one, as at a sliver of a face, the mending itself opens them.
-        // Their points are made one at the most)
+        // Their points are made one at the most. Fins go afterwards, and open nothing)
         let closed = |meshes: &[Option<TriMesh>]| {
             let mut all = TriMesh::default();
-            for m in meshes.iter().flatten() {
+            let mut tags: Vec<u32> = Vec::new();
+            for (f, m) in meshes.iter().enumerate() {
+                let Some(m) = m else { continue };
                 all.append(m);
+                tags.resize(all.triangles.len(), f as u32);
             }
+            drop_fins(&mut all, &mut tags, deflection);
             all.weld(1e-2 * tol);
             all.is_watertight()
         };
@@ -2225,6 +2231,11 @@ pub(crate) fn outline_contains(face: &Face, outline: &[Vec<[f64; 2]>], q: Vec3) 
     );
     nu.iter()
         .any(|du| nv.iter().any(|dv| inside(u + du, v + dv)))
+}
+
+/// Whether the parameters `u`, `v`, laid out as a face's [`face_outline`] is, lie within that.
+pub(crate) fn outline_holds(outline: &[Vec<[f64; 2]>], u: f64, v: f64) -> bool {
+    point_in_polys(outline, u, v)
 }
 
 fn point_in_polys(polys: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {
