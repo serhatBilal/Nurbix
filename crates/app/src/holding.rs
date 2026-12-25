@@ -2,7 +2,7 @@
 //! in the bodies as they are now, or said to be gone.
 
 use crate::model::{Body, BuiltCache, FaceRef};
-use nurbix_brep::{Curve, Edge, EdgeRef, Part, Surface, Xform};
+use nurbix_brep::{Curve, Edge, EdgeForm, EdgeRef, Form, Part, Surface, Xform};
 use nurbix_mesh::drawing::placed::{EdgeKey, FaceKey, Held, On, Target};
 use nurbix_nurbs::Vec3;
 use std::f64::consts::TAU;
@@ -81,7 +81,7 @@ fn unit(v: Vec3) -> Vec3 {
 }
 
 /// `piece` of `part` (whose edges are `edges`) placed by `x`; `None` for what cannot be
-/// measured from: a free-form curve or surface.
+/// measured from: a free-form curve or surface that is no plain one, nor turned about an axis.
 pub fn held(part: &Part, edges: &[Arc<Edge>], x: &Xform, piece: Piece) -> Option<Held> {
     match piece {
         Piece::End(i, end) => {
@@ -90,15 +90,19 @@ pub fn held(part: &Part, edges: &[Arc<Edge>], x: &Xform, piece: Piece) -> Option
         }
         Piece::Edge(i) => {
             let e = edges.get(i)?;
-            match &e.curve {
-                Curve::Line { .. } => Some(Held::Line(x.point(e.start), x.point(e.end))),
-                Curve::Circle { frame, radius } => Some(Held::Circle {
-                    centre: x.point(frame.o),
-                    axis: unit(x.dir(frame.z)),
+            match e.form()? {
+                EdgeForm::Line => Some(Held::Line(x.point(e.start), x.point(e.end))),
+                EdgeForm::Arc {
+                    centre,
+                    axis,
+                    radius,
+                    ..
+                } => Some(Held::Circle {
+                    centre: x.point(centre),
+                    axis: unit(x.dir(axis)),
                     radius: radius * x.s,
                     arc: arc_of(e, edges).map(|(d, sweep)| (unit(x.dir(d)), sweep)),
                 }),
-                _ => None,
             }
         }
         Piece::Face(i) => {
@@ -118,7 +122,22 @@ pub fn held(part: &Part, edges: &[Arc<Edge>], x: &Xform, piece: Piece) -> Option
                     })
                     .collect()
             };
-            match &f.surface {
+            // from one end to the other of what the faces `on` have along an axis
+            let over = |frame: &nurbix_brep::Frame, pts: &[Vec3]| -> Option<(Vec3, Vec3)> {
+                let z = unit(frame.z);
+                let along = pts.iter().map(|p| (*p - frame.o).dot(z));
+                let lo = along.clone().fold(f64::MAX, f64::min);
+                let hi = along.fold(f64::MIN, f64::max);
+                (hi > lo).then(|| (x.point(frame.o + z * lo), x.point(frame.o + z * hi)))
+            };
+            let Some((surface, _)) = f.surface.plain() else {
+                let Form::Turned(frame) = f.surface.form() else {
+                    return None;
+                };
+                let (a, b) = over(&frame, &points(&mut std::iter::once(f)))?;
+                return Some(Held::Axis(a, b));
+            };
+            match &*surface {
                 Surface::Plane(p) => Some(Held::Plane {
                     normal: unit(x.dir(p.z)),
                     rim: points(&mut std::iter::once(f))
@@ -130,18 +149,13 @@ pub fn held(part: &Part, edges: &[Arc<Edge>], x: &Xform, piece: Piece) -> Option
                     // all the faces on it together: a hole in two halves is one
                     let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
                     let same = |g: &&nurbix_brep::Face| {
-                        nurbix_brep::naming::same_surface(&f.surface, &g.surface, size)
+                        (g.surface.plain()).is_some_and(|(g, _)| {
+                            nurbix_brep::naming::same_surface(&surface, &g, size)
+                        })
                     };
                     let pts = points(&mut part.faces.iter().filter(same));
-                    let z = unit(frame.z);
-                    let along = pts.iter().map(|p| (*p - frame.o).dot(z));
-                    let lo = along.clone().fold(f64::MAX, f64::min);
-                    let hi = along.fold(f64::MIN, f64::max);
-                    if hi <= lo {
-                        return None;
-                    }
-                    let (a, b) = (x.point(frame.o + z * lo), x.point(frame.o + z * hi));
-                    match &f.surface {
+                    let (a, b) = over(frame, &pts)?;
+                    match &*surface {
                         Surface::Cylinder { radius, .. } => Some(Held::Cylinder {
                             a,
                             b,
@@ -168,26 +182,40 @@ pub fn held(part: &Part, edges: &[Arc<Edge>], x: &Xform, piece: Piece) -> Option
 /// The direction to the middle of the circular edge `e` and how far round it goes; `None` when
 /// it goes all the way, alone or with the others on its circle.
 fn arc_of(e: &Edge, edges: &[Arc<Edge>]) -> Option<(Vec3, f64)> {
-    let Curve::Circle { frame, radius } = &e.curve else {
+    let Some(EdgeForm::Arc {
+        centre,
+        axis,
+        radius,
+        mid,
+        sweep,
+    }) = e.form()
+    else {
         return None;
     };
-    let sweep = |e: &Edge| (e.range().1 - e.range().0).abs();
     let tol = 1e-6 * radius;
+    let ends = |g: &Edge| {
+        [g.start, g.end]
+            .iter()
+            .all(|p| ((*p - centre).length() - radius).abs() < 10.0 * tol)
+    };
     let whole: f64 = edges
         .iter()
-        .filter(|g| {
-            matches!(&g.curve, Curve::Circle { frame: f, radius: r }
-                if (r - radius).abs() < tol
-                    && (f.o - frame.o).length() < tol
-                    && unit(f.z).cross(unit(frame.z)).length() < 1e-6)
+        .filter(|g| ends(g))
+        .filter_map(|g| match g.form()? {
+            EdgeForm::Arc {
+                centre: c,
+                axis: z,
+                radius: r,
+                sweep,
+                ..
+            } => ((r - radius).abs() < tol
+                && (c - centre).length() < tol
+                && z.cross(axis).length() < 1e-6)
+                .then_some(sweep),
+            EdgeForm::Line => None,
         })
-        .map(|g| sweep(g))
         .sum();
-    if whole > TAU - 1e-6 {
-        return None;
-    }
-    let (a, b) = e.range();
-    Some((unit(e.curve.point(0.5 * (a + b)) - frame.o), sweep(e)))
+    (whole <= TAU - 1e-6).then_some((mid, sweep))
 }
 
 /// How far round the axis of `frame` the points `pts` of a face's edges go: `None` all the way

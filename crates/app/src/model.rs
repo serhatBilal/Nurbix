@@ -4746,15 +4746,10 @@ pub fn pick_face(
     Some((id, face, origin + dir * t))
 }
 
-/// World-space axis (point on it, unit direction) of a cylindrical, conical or toroidal face.
+/// World-space axis (point on it, unit direction) of a face turned about one.
 pub fn face_axis(body: &Body, built: &Built, face: usize) -> Option<(Vec3, Vec3)> {
     let part = built.part.as_ref()?;
-    let frame = match &part.faces.get(face)?.surface {
-        nurbix_brep::Surface::Cylinder { frame, .. }
-        | nurbix_brep::Surface::Cone { frame, .. }
-        | nurbix_brep::Surface::Torus { frame, .. } => frame,
-        _ => return None,
-    };
+    let frame = part.faces.get(face)?.surface.axis()?;
     let wx = body.world_xform();
     let d = wx.dir(frame.z);
     Some((wx.point(frame.o), d * (1.0 / d.length().max(1e-300))))
@@ -4762,7 +4757,8 @@ pub fn face_axis(body: &Body, built: &Built, face: usize) -> Option<(Vec3, Vec3)
 
 /// The world centre of a spherical face.
 pub fn face_centre(body: &Body, built: &Built, face: usize) -> Option<Vec3> {
-    match &built.part.as_ref()?.faces.get(face)?.surface {
+    let part = built.part.as_ref()?;
+    match &*part.faces.get(face)?.surface.plain()?.0 {
         nurbix_brep::Surface::Sphere { frame, .. } => Some(body.world_xform().point(frame.o)),
         _ => None,
     }
@@ -4770,7 +4766,8 @@ pub fn face_centre(body: &Body, built: &Built, face: usize) -> Option<Vec3> {
 
 /// The world radius of a cylindrical face.
 pub fn face_radius(body: &Body, built: &Built, face: usize) -> Option<f64> {
-    match &built.part.as_ref()?.faces.get(face)?.surface {
+    let part = built.part.as_ref()?;
+    match &*part.faces.get(face)?.surface.plain()?.0 {
         nurbix_brep::Surface::Cylinder { radius, .. } => Some(radius * body.world_xform().s),
         _ => None,
     }
@@ -4865,11 +4862,12 @@ fn take_along(bodies: &mut [Body], was: &Body, i: usize, group: &[usize]) {
 pub fn face_plane(body: &Body, built: &Built, face: usize) -> Option<crate::sketch::SketchPlane> {
     let part = built.part.as_ref()?;
     let f = part.faces.get(face)?;
-    let nurbix_brep::Surface::Plane(fr) = &f.surface else {
+    let (surface, turned) = f.surface.plain()?;
+    let nurbix_brep::Surface::Plane(fr) = &*surface else {
         return None;
     };
     let wx = body.world_xform();
-    let n = wx.dir(fr.z * if f.same_sense { 1.0 } else { -1.0 });
+    let n = wx.dir(fr.z * if f.same_sense != turned { 1.0 } else { -1.0 });
     let (o, x) = (wx.point(fr.o), wx.dir(fr.x));
     let u = |v: Vec3| {
         let l = v.length();

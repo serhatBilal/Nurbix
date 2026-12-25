@@ -104,6 +104,8 @@ pub struct NurbsPatch {
     /// The points of the coarse grid that seeds a global closest-point search, evaluated the
     /// first time one is needed (and shared with the clones: they are of the same surface).
     grid: Arc<std::sync::OnceLock<SeedGrid>>,
+    /// What it really is, once it was asked (shared with the clones).
+    pub(crate) form: Arc<std::sync::OnceLock<crate::recognize::form::Form>>,
 }
 
 /// Points of a surface over a grid of its parameters, in tiles, so that the nearest are found
@@ -237,6 +239,7 @@ impl NurbsPatch {
             hull: (lo, hi),
             boxes: Default::default(),
             grid: Default::default(),
+            form: Default::default(),
         }
     }
 

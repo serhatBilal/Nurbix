@@ -2210,6 +2210,8 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("Flat face", "Düz yüz"),
     ("Ring", "Halka"),
     ("Free-form face", "Serbest biçimli yüz"),
+    ("Turned face", "Dönel yüz"),
+    ("Straight-lined face", "Düz doğrulu yüz"),
     ("Straightness", "Doğrusallık"),
     ("Flatness", "Düzlemsellik"),
     ("Circularity", "Dairesellik"),

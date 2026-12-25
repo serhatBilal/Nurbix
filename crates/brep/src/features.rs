@@ -196,11 +196,15 @@ pub fn drawing_features(part: &Part, mesh: &TriMesh, xf: &Xform) -> Vec<Feature>
         }
     };
     for face in &part.faces {
+        // (a hole whose faces are given in free form is a hole)
+        let Some((surface, turned)) = face.surface.plain() else {
+            continue;
+        };
         // the surface normal points out of a cylinder or sphere: a face turned against it has
         // the material outside
-        let concave = !face.same_sense;
+        let concave = face.same_sense == turned;
         let vote = if concave { 1 } else { -1 };
-        match &face.surface {
+        match &*surface {
             Surface::Cylinder { frame, radius } => {
                 let defl = (radius * 1e-3).max(size * 1e-7);
                 let pts: Vec<Vec3> = face.loops.iter().flat_map(|l| l.polyline(defl)).collect();
@@ -285,7 +289,7 @@ pub fn drawing_features(part: &Part, mesh: &TriMesh, xf: &Xform) -> Vec<Feature>
                 }
             }
             Surface::Plane(f) => {
-                let n = if face.same_sense { f.z } else { -f.z };
+                let n = if concave { -f.z } else { f.z };
                 let polys: Vec<Vec<Vec3>> =
                     face.loops.iter().map(|l| l.polyline(size * 1e-4)).collect();
                 // the outer loop's area less the holes'

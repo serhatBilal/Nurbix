@@ -291,16 +291,12 @@ impl NurbixApp {
         straight.then_some((a, u))
     }
 
-    /// The axis of the picked face, when it is a cylinder or a cone.
+    /// The axis of the picked face, when it is turned about one.
     pub(super) fn picked_face_axis(&self) -> Option<(nurbix_nurbs::Vec3, nurbix_nurbs::Vec3)> {
         let (id, f) = self.selected_face?;
         let b = self.bodies.iter().find(|b| b.id == id)?;
         let part = self.cache.get(id)?.part.clone()?;
-        let frame = match &part.faces.get(f)?.surface {
-            nurbix_brep::Surface::Cylinder { frame, .. }
-            | nurbix_brep::Surface::Cone { frame, .. } => *frame,
-            _ => return None,
-        };
+        let frame = part.faces.get(f)?.surface.axis()?;
         let wx = b.world_xform();
         Some((wx.point(frame.o), wx.dir(frame.z)))
     }

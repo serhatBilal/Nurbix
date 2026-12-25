@@ -48,6 +48,8 @@ fn kin_name(k: Kin) -> &'static str {
         Kin::Cone => "Cone",
         Kin::Sphere => "Ball",
         Kin::Torus => "Ring",
+        Kin::Turned => "Turned face",
+        Kin::Straight => "Straight-lined face",
         Kin::Free => "Free-form face",
     }
 }
@@ -583,14 +585,12 @@ impl NurbixApp {
                         if ui.button(tf!("Datum {}", next)).clicked() {
                             say = Some(Says::Datum(next));
                         }
-                        if matches!(kin, Kin::Cylinder | Kin::Sphere)
-                            && ui.button(tr("Size")).clicked()
-                        {
+                        if kin.is_sized() && ui.button(tr("Size")).clicked() {
                             say = Some(Says::Size(Size::default()));
                         }
                         let one = callout::features(part, &t.on).len() == 1;
                         if one
-                            && !matches!(kin, Kin::Free)
+                            && !matches!(kin, Kin::Straight | Kin::Free)
                             && ui
                                 .button(tr("Distance…"))
                                 .on_hover_text(tr(
@@ -847,7 +847,7 @@ fn callout_ui(ui: &mut egui::Ui, part: &Part, all: &[Callout], k: usize, c: &mut
             if f.what.is_form() {
                 f.datums.clear();
             }
-            let sized = matches!(kin, Kin::Cylinder | Kin::Sphere);
+            let sized = kin.is_sized();
             ui.horizontal(|ui| {
                 ui.label(tr("Zone"));
                 ui.add(
@@ -856,7 +856,7 @@ fn callout_ui(ui: &mut egui::Ui, part: &Part, all: &[Callout], k: usize, c: &mut
                         .range(0.0..=100.0)
                         .max_decimals(4),
                 );
-                if sized || kin == Kin::Cone || f.round {
+                if sized || kin.has_axis() || f.round {
                     ui.checkbox(&mut f.round, "Ø")
                         .on_hover_text(tr("A round zone about the axis"));
                 }

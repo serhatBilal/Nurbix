@@ -5,7 +5,7 @@
 
 use crate::holding::{held, Piece};
 use crate::model::{Body, Built, BuiltCache, FaceRef, PartPmi, Pmi};
-use nurbix_brep::{Part, Surface, Xform};
+use nurbix_brep::{Form, Part, Surface, Xform};
 use nurbix_mesh::drawing::gdt::{self, Block, Characteristic, Frame, Kin, Material};
 use nurbix_mesh::drawing::placed::{self, Held, Look, Measured, Placed, Way};
 use nurbix_mesh::drawing::Given as Drawn;
@@ -83,12 +83,17 @@ pub fn plane_of(c: &Callout) -> Option<usize> {
 }
 
 pub fn kin(part: &Part, face: usize) -> Kin {
-    match part.faces.get(face).map(|f| &f.surface) {
-        Some(Surface::Plane(_)) => Kin::Plane,
-        Some(Surface::Cylinder { .. }) => Kin::Cylinder,
-        Some(Surface::Cone { .. }) => Kin::Cone,
-        Some(Surface::Sphere { .. }) => Kin::Sphere,
-        Some(Surface::Torus { .. }) => Kin::Torus,
+    match part.faces.get(face).map(|f| f.surface.form()) {
+        Some(Form::Plain(s, _)) => match s {
+            Surface::Plane(_) => Kin::Plane,
+            Surface::Cylinder { .. } => Kin::Cylinder,
+            Surface::Cone { .. } => Kin::Cone,
+            Surface::Sphere { .. } => Kin::Sphere,
+            Surface::Torus { .. } => Kin::Torus,
+            _ => Kin::Free,
+        },
+        Some(Form::Turned(_)) => Kin::Turned,
+        Some(Form::Straight(_)) => Kin::Straight,
         _ => Kin::Free,
     }
 }
@@ -97,9 +102,10 @@ pub fn kin(part: &Part, face: usize) -> Kin {
 /// two halves is one feature).
 pub fn feature(part: &Part, face: usize) -> Vec<usize> {
     let mut out = vec![face];
-    if face >= part.faces.len() || matches!(kin(part, face), Kin::Plane | Kin::Free) {
+    let own = part.faces.get(face).and_then(|f| f.surface.plain());
+    let Some((own, _)) = own.filter(|(s, _)| !matches!(**s, Surface::Plane(_))) else {
         return out;
-    }
+    };
     let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
     let edges = |i: usize| -> Vec<*const nurbix_brep::Edge> {
         let f = &part.faces[i];
@@ -111,8 +117,10 @@ pub fn feature(part: &Part, face: usize) -> Vec<usize> {
     };
     let same: Vec<(usize, Vec<_>)> = (0..part.faces.len())
         .filter(|i| {
-            let (a, b) = (&part.faces[face].surface, &part.faces[*i].surface);
-            *i != face && nurbix_brep::naming::same_surface(a, b, size)
+            let same = |(s, _): (std::borrow::Cow<Surface>, bool)| {
+                nurbix_brep::naming::same_surface(&own, &s, size)
+            };
+            *i != face && part.faces[*i].surface.plain().is_some_and(same)
         })
         .map(|i| (i, edges(i)))
         .collect();
@@ -165,10 +173,7 @@ pub fn letters(part: &Part, all: &[Callout]) -> Vec<(String, bool)> {
         .filter_map(|c| match &c.says {
             Says::Datum(l) => {
                 let f = c.on.iter().find_map(|f| f.found(part))?;
-                Some((
-                    l.clone(),
-                    matches!(kin(part, f), Kin::Cylinder | Kin::Sphere),
-                ))
+                Some((l.clone(), kin(part, f).is_sized()))
             }
             _ => None,
         })
@@ -242,11 +247,7 @@ pub fn check(
                     return Err("nothing can be measured from this face");
                 };
                 measured(c, &[a, b]).ok_or("the two are neither side by side nor at an angle")?;
-            } else if f
-                .on
-                .iter()
-                .any(|f| !matches!(kin(part, f[0]), Kin::Cylinder | Kin::Sphere))
-            {
+            } else if f.on.iter().any(|f| !kin(part, f[0]).is_sized()) {
                 return Err(
                     "a size is one of a hole, a pin or a ball: pick a second face for a distance",
                 );
@@ -1289,6 +1290,75 @@ pub(crate) mod tests {
                 .collect(),
             ..Frame::default()
         }
+    }
+
+    /// `part` as some systems write it: every curved face and edge a B-spline.
+    fn in_free_form(part: &Part) -> Part {
+        use nurbix_brep::{Curve, Edge};
+        use nurbix_nurbs::{primitives, NurbsCurve};
+        let mut out = part.clone();
+        let mut made: HashMap<*const Edge, Arc<Edge>> = HashMap::new();
+        for f in &mut out.faces {
+            if let Surface::Cylinder { frame, radius } = &f.surface {
+                let ends = [-20.0, 40.0].map(|z| frame.o + frame.x * *radius + frame.z * z);
+                let line = NurbsCurve::new_bspline(1, vec![0.0, 0.0, 1.0, 1.0], &ends).unwrap();
+                let turn = std::f64::consts::TAU;
+                let s = primitives::make_revolved_surface(&line, frame.o, frame.z, turn).unwrap();
+                let s = Surface::nurbs(s);
+                let p = f.loops[0].coedges[0].edge.start;
+                let [a, b] = [&f.surface, &s].map(|s| {
+                    let (u, v) = s.inverse(p, None);
+                    s.normal(u, v)
+                });
+                f.same_sense ^= a.dot(b) < 0.0;
+                f.surface = s;
+            }
+            for c in f.loops.iter_mut().flat_map(|l| &mut l.coedges) {
+                let old = c.edge.clone();
+                let edge = made.entry(Arc::as_ptr(&old)).or_insert_with(|| {
+                    let n = Curve::Nurbs(Arc::new(old.to_nurbs().unwrap()));
+                    Arc::new(Edge::new(n, old.start, old.end, true))
+                });
+                c.edge = edge.clone();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_hole_given_in_free_form_is_a_hole() {
+        let b = Bench::new(plate(60.0));
+        let (part, mesh) = (b.part(), b.built().mesh.clone());
+        let free = in_free_form(&part);
+        let bore = (0..free.faces.len())
+            .find(|i| matches!(free.faces[*i].surface, Surface::Nurbs(_)))
+            .unwrap();
+        assert_eq!(kin(&free, bore), Kin::Cylinder);
+        assert_eq!(feature(&free, bore), feature(&part, bore));
+        let Some(Held::Cylinder {
+            a,
+            b: end,
+            radius,
+            arc: None,
+        }) = hold(&free, bore)
+        else {
+            panic!("{:?}", hold(&free, bore))
+        };
+        assert!((radius - 4.0).abs() < 1e-9 && ((end - a).length() - 10.0).abs() < 1e-9);
+        // its rim is a circle, whole or in two halves
+        let (edges, x) = (free.edges(), Xform::IDENTITY);
+        let round = |i: &usize| {
+            matches!(held(&free, &edges, &x, Piece::Edge(*i)),
+                Some(Held::Circle { radius, arc: None, .. }) if (radius - 4.0).abs() < 1e-9)
+        };
+        assert!((0..edges.len()).filter(round).count() >= 4);
+        // the drawing calls out what it does of the part as it was
+        let found = |p: &Part| nurbix_brep::drawing_features(p, &mesh, &Xform::IDENTITY).len();
+        assert_eq!(found(&free), found(&part));
+        // a size is given to it, roundness too, and none of that to a wavy face
+        let frame = frame(Characteristic::Cylindricity, 0.02, &[]);
+        assert!(frame.check(kin(&free, bore), &[]).is_ok());
+        assert!(frame.check(Kin::Free, &[]).is_err());
     }
 
     /// The plate toleranced as a shop would have it.

@@ -11,7 +11,7 @@ use crate::derived::reseated;
 use crate::model::{Body, BuiltCache, FaceRef, RefGeom, RefKind};
 use crate::seat::{carried, motion, on_face, On};
 use crate::sketch::{SketchData, SketchPlane};
-use nurbix_brep::{Curve, EdgeRef, Frame, Part, Surface, Xform};
+use nurbix_brep::{EdgeForm, EdgeRef, Frame, Part, Xform};
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -222,15 +222,13 @@ pub fn edge_line(part: &Part, index: usize) -> Option<(Vec3, Vec3)> {
     let e = part.edges().into_iter().nth(index)?;
     let d = e.end - e.start;
     let l = d.length();
-    (matches!(e.curve, Curve::Line { .. }) && l > 0.0).then(|| (e.start, d * (1.0 / l)))
+    (e.form() == Some(EdgeForm::Line) && l > 0.0).then(|| (e.start, d * (1.0 / l)))
 }
 
-/// The axis of a cylinder or cone of `part`.
+/// The axis a face of `part` is turned about.
 pub fn round_axis(part: &Part, index: usize) -> Option<(Vec3, Vec3)> {
-    match &part.faces.get(index)?.surface {
-        Surface::Cylinder { frame, .. } | Surface::Cone { frame, .. } => Some((frame.o, frame.z)),
-        _ => None,
-    }
+    let frame = part.faces.get(index)?.surface.axis()?;
+    Some((frame.o, frame.z))
 }
 
 impl LineOf {

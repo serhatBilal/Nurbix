@@ -67,6 +67,7 @@ pub use pipe::{pipe, pipe_local, PipeError};
 pub use profile::{
     extrude, extrude_local, revolve, revolve_local, Loop2, Profile, ProfileAxis, ProfileError, Seg2,
 };
+pub use recognize::form::{EdgeForm, Form};
 pub use recognize::{mesh_to_brep, Recognized};
 pub use shell::{
     shell_body, shell_convex, shell_extrude, shell_is_uneven, shell_planar, ShellError,

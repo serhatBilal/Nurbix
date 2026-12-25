@@ -11,7 +11,7 @@ use crate::doc::Settings;
 use crate::files::{self, PALETTE};
 use crate::model::{boxes_joined, refresh_cache, Body, BuiltCache, Geometry, Pmi};
 use nurbix_brep::tess::{tessellate_part_tagged, TessParams};
-use nurbix_brep::{Curve, Part, Surface, Xform};
+use nurbix_brep::{Curve, EdgeForm, Form, Part, Surface, Xform};
 use nurbix_nurbs::Vec3;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -159,7 +159,7 @@ fn tools() -> Value {
             "origin": {"type": "array", "items": {"type": "number"}}}), &["body"])},
         {"name": "edges", "description": "A body's edges by number (what fillet and chamfer take): kind (line, circle, ellipse, curve), ends, middle, length, radius.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
-        {"name": "faces", "description": "A body's faces by number (what shell takes): kind, area, centre, outward normal, radius.",
+        {"name": "faces", "description": "A body's faces by number (what shell takes): kind (plane, cylinder, cone, sphere, torus, also when the file gave them as B-splines; turned about an axis with another outline; straight one way; any other surface), area, centre, outward normal, radius.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "fillet", "description": "Round edges of a body (numbers from `edges`) with `radius`; edges meeting at a corner of three planes get a ball corner. With `smooth` the faces' curvature runs on into the rounds (G2), their borders where they are for an arc of that radius.",
          "inputSchema": schema(json!({"body": body, "radius": amount, "smooth": {"type": "boolean"},
@@ -1068,11 +1068,11 @@ impl Session {
                 let (ta, tb) = e.range();
                 let line = e.polyline(1e-5 * size);
                 let length: f64 = line.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-                let (kind, radius) = match &e.curve {
-                    Curve::Line { .. } => ("line", None),
-                    Curve::Circle { radius, .. } => ("circle", Some(round(*radius))),
-                    Curve::Ellipse { .. } => ("ellipse", None),
-                    Curve::Nurbs(_) | Curve::Polyline(_) => ("curve", None),
+                let (kind, radius) = match (e.form(), &e.curve) {
+                    (Some(EdgeForm::Line), _) => ("line", None),
+                    (Some(EdgeForm::Arc { radius, .. }), _) => ("circle", Some(round(radius))),
+                    (_, Curve::Ellipse { .. }) => ("ellipse", None),
+                    _ => ("curve", None),
                 };
                 json!({"index": i, "kind": kind, "start": arr3(e.start), "end": arr3(e.end),
                        "middle": arr3(e.curve.point(0.5 * (ta + tb))), "length": round(length),
@@ -1119,13 +1119,18 @@ impl Session {
                 };
                 let (u, v) = f.surface.inverse(centre, None);
                 let normal = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
-                let (kind, radius) = match &f.surface {
-                    Surface::Plane(_) => ("plane", None),
-                    Surface::Cylinder { radius, .. } => ("cylinder", Some(round(*radius))),
-                    Surface::Cone { .. } => ("cone", None),
-                    Surface::Sphere { radius, .. } => ("sphere", Some(round(*radius))),
-                    Surface::Torus { .. } => ("torus", None),
-                    _ => ("surface", None),
+                let (kind, radius) = match f.surface.form() {
+                    Form::Plain(s, _) => match s {
+                        Surface::Plane(_) => ("plane", None),
+                        Surface::Cylinder { radius, .. } => ("cylinder", Some(round(radius))),
+                        Surface::Cone { .. } => ("cone", None),
+                        Surface::Sphere { radius, .. } => ("sphere", Some(round(radius))),
+                        Surface::Torus { .. } => ("torus", None),
+                        _ => ("surface", None),
+                    },
+                    Form::Turned(_) => ("turned", None),
+                    Form::Straight(_) => ("straight", None),
+                    Form::Free => ("surface", None),
                 };
                 json!({"index": i, "kind": kind, "area": round(area[i]), "centre": arr3(centre),
                        "normal": arr3(normal), "radius": radius})

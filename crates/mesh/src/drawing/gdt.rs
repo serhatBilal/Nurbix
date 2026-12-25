@@ -177,7 +177,28 @@ pub enum Kin {
     Cone,
     Sphere,
     Torus,
+    /// Turned about an axis, its outline any curve.
+    Turned,
+    /// Straight one way, its section any curve.
+    Straight,
     Free,
+}
+
+impl Kin {
+    /// It is turned about an axis or a centre.
+    pub fn is_round(self) -> bool {
+        !matches!(self, Kin::Plane | Kin::Straight | Kin::Free)
+    }
+
+    /// A feature of size: a hole, a pin or a ball.
+    pub fn is_sized(self) -> bool {
+        matches!(self, Kin::Cylinder | Kin::Sphere)
+    }
+
+    /// It has an axis that can lean or lie elsewhere.
+    pub fn has_axis(self) -> bool {
+        matches!(self, Kin::Cylinder | Kin::Cone | Kin::Turned)
+    }
 }
 
 impl Frame {
@@ -209,18 +230,20 @@ impl Frame {
         if self.zone < 5e-5 && self.material == Material::Any {
             return Err("the tolerance zone must be above 0");
         }
-        let turned = matches!(kin, Kin::Cylinder | Kin::Cone | Kin::Sphere | Kin::Torus);
         let fits = match self.what {
             C::Flatness => kin == Kin::Plane,
             C::Cylindricity => kin == Kin::Cylinder,
-            C::Circularity => turned,
-            C::Straightness => matches!(kin, Kin::Plane | Kin::Cylinder | Kin::Cone),
-            C::Coaxiality => matches!(kin, Kin::Cylinder | Kin::Cone | Kin::Sphere),
-            C::CircularRunout | C::TotalRunout => turned || kin == Kin::Plane,
-            C::Perpendicularity | C::Parallelism | C::Angularity => {
-                matches!(kin, Kin::Plane | Kin::Cylinder | Kin::Cone)
+            C::Circularity => kin.is_round(),
+            // (of the lines a face is straight along)
+            C::Straightness => {
+                matches!(kin, Kin::Plane | Kin::Cylinder | Kin::Cone | Kin::Straight)
             }
-            C::Position | C::Symmetry => kin != Kin::Free,
+            C::Coaxiality => kin.has_axis() || kin == Kin::Sphere,
+            C::CircularRunout | C::TotalRunout => kin.is_round() || kin == Kin::Plane,
+            C::Perpendicularity | C::Parallelism | C::Angularity => {
+                kin.has_axis() || kin == Kin::Plane
+            }
+            C::Position | C::Symmetry => kin.is_round() || kin == Kin::Plane,
             C::LineProfile | C::SurfaceProfile => true,
         };
         if !fits {
@@ -244,8 +267,8 @@ impl Frame {
                 | C::Position
                 | C::Coaxiality
         );
-        let sized = matches!(kin, Kin::Cylinder | Kin::Sphere);
-        if self.round && !(axis && (sized || kin == Kin::Cone)) {
+        let sized = kin.is_sized();
+        if self.round && !(axis && (sized || kin.has_axis())) {
             return Err("a round zone (Ø) is one of an axis or a centre");
         }
         if self.material != Material::Any && !(axis && sized) {
@@ -1095,6 +1118,16 @@ mod tests {
         f.material = Material::Any;
         assert!(!ok(&f, Kin::Cylinder), "no zone at all");
         assert!(ok(&frame(C::SurfaceProfile, &[]), Kin::Free));
+        // a turned face of any outline has roundness, runout and an axis, a straight one lines
+        assert!(!ok(&frame(C::Circularity, &[]), Kin::Free));
+        assert!(ok(&frame(C::Circularity, &[]), Kin::Turned));
+        assert!(ok(&frame(C::TotalRunout, &["A"]), Kin::Turned));
+        assert!(!ok(&frame(C::Straightness, &[]), Kin::Turned));
+        assert!(ok(&frame(C::Straightness, &[]), Kin::Straight));
+        assert!(!ok(&frame(C::Position, &["A"]), Kin::Straight));
+        f = frame(C::Coaxiality, &["A"]);
+        f.round = true;
+        assert!(ok(&f, Kin::Turned));
     }
 
     #[test]

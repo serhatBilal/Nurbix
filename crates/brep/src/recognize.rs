@@ -12,6 +12,7 @@
 
 mod border;
 mod fit;
+pub(crate) mod form;
 mod segment;
 
 use crate::boolean::{rebuild_tagged, weld_tagged, Refine};
