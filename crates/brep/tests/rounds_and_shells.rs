@@ -2064,43 +2064,59 @@ fn shells_of_solids_with_rounded_chains_are_exact() {
 }
 
 /// A plate with three pairs of holes that run into each other, their ridges and rims rounded:
-/// a dozen free-form rounds, hollowed exactly too.
+/// tori and cylinders where the holes are upright, a dozen free-form rounds where they lean,
+/// hollowed exactly too.
 #[test]
-fn a_shell_of_a_plate_with_many_free_form_rounds_is_exact() {
+fn a_shell_of_a_plate_with_many_rounds_is_exact() {
     let at =
         |p: Part, x: f64, y: f64, z: f64| p.transformed(&Xform::translation(Vec3::new(x, y, z)));
     let pairs = [15.0, 45.0, 75.0];
-    let mut part = box_part(90.0, 30.0, 15.0);
-    for x in pairs {
-        for hole in [
-            at(cylinder_part(6.0, 10.0), x - 3.0, 15.0, 9.0),
-            at(cylinder_part(5.0, 10.0), x + 4.0, 16.0, 11.0),
-        ] {
-            part = boolean(&part, &hole, BoolOp::Subtract).unwrap();
+    [0.0, 0.1].into_par_iter().for_each(|lean| {
+        let hole = |r: f64| {
+            let across = Vec3::new(1.0, 0.0, 0.0);
+            cylinder_part(r, 10.0).transformed(&Xform::rotation_about(across, lean))
+        };
+        let mut part = box_part(90.0, 30.0, 15.0);
+        for x in pairs {
+            for hole in [
+                at(hole(6.0), x - 3.0, 15.0, 9.0),
+                at(hole(5.0), x + 4.0, 16.0, 11.0),
+            ] {
+                part = boolean(&part, &hole, BoolOp::Subtract).unwrap();
+            }
         }
-    }
-    let beside = |p: Vec3, x: f64| (p.x - x).abs() < 12.0;
-    for x in pairs {
-        let ridge = edge_at(&part, |p| {
-            let off = (p.x - x + 3.0).hypot(p.y - 15.0) - 6.0;
-            let next = (p.x - x - 4.0).hypot(p.y - 16.0) - 5.0;
-            off.abs() < 1e-6 && next.abs() < 1e-6 && p.z > 11.0 - 1e-6
-        });
-        part = fillet_edge(&part, ridge, 1.0, false).unwrap();
-    }
-    for x in pairs {
-        let rim = edge_at(&part, |p| (p.z - 15.0).abs() < 1e-9 && beside(p, x));
-        part = fillet_chain(&part, rim, 0.8, false).unwrap();
-    }
-    let free = |f: &&Face| matches!(f.surface, Surface::Nurbs(_));
-    let free = part.faces.iter().filter(free).count();
-    assert!(free > 6, "{free} free-form rounds only");
-    let out = shell_body(&part, 1.0, &[]).unwrap();
-    let mesh = |f: &Face| matches!(f.surface, Surface::Mesh(_));
-    assert!(!out.faces.iter().any(mesh), "left as triangles");
-    let off = misplaced(&part, &out, 1.0, &[], 1);
-    assert!(off.is_empty(), "{off:?}");
-    assert!(!shell_is_uneven(&part, 1.0, &[]));
+        let beside = |p: Vec3, x: f64| (p.x - x).abs() < 12.0;
+        for x in pairs {
+            // (the ridge of the two that lies at the smaller y)
+            let edges = part.edges();
+            let stands =
+                |e: &Edge| beside((e.start + e.end) * 0.5, x) && (e.start.z - e.end.z).abs() > 3.0;
+            let ridges = (0..edges.len()).filter(|&i| {
+                stands(&edges[i]) && ((edges[i].start.x + edges[i].end.x) * 0.5 - x).abs() < 6.0
+            });
+            let ridge = ridges
+                .min_by(|&i, &j| edges[i].start.y.total_cmp(&edges[j].start.y))
+                .unwrap();
+            part = fillet_edge(&part, ridge, 1.0, false).unwrap();
+        }
+        for x in pairs {
+            let rim = edge_at(&part, |p| (p.z - 15.0).abs() < 1e-9 && beside(p, x));
+            part = fillet_chain(&part, rim, 0.8, false).unwrap();
+        }
+        let count = |kind: fn(&Surface) -> bool| {
+            let of = |f: &&Face| kind(&f.surface);
+            part.faces.iter().filter(of).count()
+        };
+        let free = count(|s| matches!(s, Surface::Nurbs(_)));
+        let tori = count(|s| matches!(s, Surface::Torus { .. }));
+        assert_eq!((free, tori), if lean > 0.0 { (9, 0) } else { (0, 9) });
+        let out = shell_body(&part, 1.0, &[]).unwrap();
+        let mesh = |f: &Face| matches!(f.surface, Surface::Mesh(_));
+        assert!(!out.faces.iter().any(mesh), "left as triangles");
+        let off = misplaced(&part, &out, 1.0, &[], 1);
+        assert!(off.is_empty(), "{off:?}");
+        assert!(!shell_is_uneven(&part, 1.0, &[]));
+    });
 }
 
 /// Hollowed with rounded inner corners where sharp ones leave no single answer: pipes along the

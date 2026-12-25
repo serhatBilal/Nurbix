@@ -4,7 +4,8 @@
 //! foot outline of an extruded shape, the rim or floor of a pocket) is rounded by editing the
 //! B-Rep: both faces are trimmed to exact contact lines and circles and the fillet takes the
 //! chain's place as cylinders along its lines and tori around its arcs (planes and cones for a
-//! bevel), meeting the walls tangentially without any intersection. Where an end of the chain
+//! bevel), meeting the walls tangentially without any intersection. Where such an outline turns in
+//! a sharp corner, its pieces meet there in a mitre ([`outline`]). Where an end of the chain
 //! does not allow that, one section swept along the whole chain cuts it with a single boolean.
 //! A chain between curved faces (the rim of a keyway milled into a shaft: its sides and the
 //! intersection curves of its round ends) is rounded in one piece too, by one family of rolling
@@ -484,6 +485,78 @@ impl PlaneChain {
             }
             _ => ts,
         }
+    }
+
+    /// Where the edges `last` and `first`, which meet in a corner of the chain, meet when both
+    /// are moved by the section vector `by`; with `straight`, both taken on from the corner
+    /// along their tangents, whatever they are.
+    fn corner_at(&self, [last, first]: [usize; 2], by: [f64; 2], straight: bool) -> Option<Vec3> {
+        let n = self.normal;
+        let (_, v, _, te) = self.ends(last);
+        let ts = self.ends(first).2;
+        let left = [n.cross(te), n.cross(ts)];
+        let turn = te.cross(ts).dot(n);
+        if turn.abs() < 1e-3 {
+            return None;
+        }
+        // (from the vertex, in the plane: a point and the direction, or a centre and the radius)
+        let arcs = [last, first].map(|k| self.arc(k).filter(|_| !straight));
+        let radii = arcs.map(|a| a.map(|(o, r, sense, _)| (o - v, r - sense * by[0])));
+        if radii.iter().flatten().any(|(_, r)| *r <= 0.0) {
+            return None;
+        }
+        let on_line = |k: usize| (left[k] * by[0], [te, ts][k]);
+        let q = match radii {
+            [None, None] => {
+                let ((p, d), (q, e)) = (on_line(0), on_line(1));
+                p + d * ((q - p).cross(e).dot(n) / d.cross(e).dot(n))
+            }
+            [Some((o, r)), None] | [None, Some((o, r))] => {
+                let k = if radii[0].is_none() { 0 } else { 1 };
+                let (p, d) = on_line(k);
+                let mid = p + d * (o - p).dot(d);
+                let rest = r * r - (mid - o).dot(mid - o);
+                if rest <= 0.0 {
+                    return None;
+                }
+                let (a, b) = (mid - d * rest.sqrt(), mid + d * rest.sqrt());
+                self.same_turn([a, b], &arcs, v, [te, ts], turn)?
+            }
+            [Some((o, r)), Some((c, q))] => {
+                let d = c - o;
+                let far = d.length();
+                if far < 1e-9 * r.max(q) {
+                    return None;
+                }
+                let along = (far * far + r * r - q * q) / (2.0 * far);
+                let rest = r * r - along * along;
+                if rest <= 0.0 {
+                    return None;
+                }
+                let (mid, side) = (o + d * (along / far), n.cross(d / far) * rest.sqrt());
+                self.same_turn([mid - side, mid + side], &arcs, v, [te, ts], turn)?
+            }
+        };
+        Some(v + q + n * by[1])
+    }
+
+    /// The one of two crossings (from the corner `v`, in the plane) at which the last edge and
+    /// the first one turn as they do at the corner itself.
+    fn same_turn(
+        &self,
+        at: [Vec3; 2],
+        arcs: &[Option<(Vec3, f64, f64, Vec3)>; 2],
+        v: Vec3,
+        own: [Vec3; 2],
+        turn: f64,
+    ) -> Option<Vec3> {
+        let n = self.normal;
+        let heading = |k: usize, q: Vec3| match arcs[k] {
+            Some((o, _, sense, _)) => n.cross(unit(q - (o - v))) * sense,
+            None => own[k],
+        };
+        let turns = |q: &Vec3| heading(0, *q).cross(heading(1, *q)).dot(n) * turn > 0.0;
+        at.into_iter().find(turns)
     }
 
     /// For an arc edge `k`: its centre, radius, sense of travel about the normal and the radial
@@ -1364,6 +1437,131 @@ impl Under {
     }
 }
 
+/// The curve of a round's (or a chamfer's) section with these contact points and centre.
+fn square_section([a, b, o]: [Vec3; 3], size: f64, chamfer: bool) -> Curve {
+    match chamfer {
+        true => Curve::Line { o: a, dir: b - a },
+        false => Curve::Circle {
+            frame: Frame::new(o, unit((a - o).cross(b - o)), a - o),
+            radius: size,
+        },
+    }
+}
+
+/// A corner two edges of a chain meet in: the pieces of the round (or chamfer) along them meet
+/// there in a mitre.
+struct Mitre {
+    /// From the contact with the first of the chain's faces to that with the second.
+    curve: Arc<Edge>,
+    /// Where the two (arcs) would not meet past an outer corner: which of the chain's faces they
+    /// share. There both go on straight, each in a piece of its own, from the section square to
+    /// it to the mitre.
+    straight_on: Option<usize>,
+    /// The third edge of the corner, and what is left of it.
+    third: Arc<Edge>,
+    rest: Arc<Edge>,
+}
+
+impl Mitre {
+    /// Between the edges `before` and `after` of the chain; `sec` is the section: the contact
+    /// points and the centre, in section axes. `None` where the corner has other edges than
+    /// these two and one between the two faces they do not share, or that one ends before the
+    /// mitre.
+    fn of(
+        part: &Part,
+        pc: &PlaneChain,
+        [before, after]: [usize; 2],
+        sec: [[f64; 2]; 3],
+        size: f64,
+        chamfer: bool,
+        tol: f64,
+    ) -> Option<Mitre> {
+        let between = [before, after];
+        let v = pc.ends(after).0;
+        let (first, end) = (pc.roles[after], pc.roles[before]);
+        // the face the two edges share, and the two they do not
+        let common = (0..2).find(|&i| first[i].0 == end[i].0)?;
+        let walls = [first[1 - common].0, end[1 - common].0];
+        if walls[0] == walls[1] {
+            return None;
+        }
+        let mut here = edges_at(part, v, tol);
+        here.retain(|e| !between.iter().any(|&k| Arc::ptr_eq(e, &pc.edges[k])));
+        let [third] = &here[..] else {
+            return None;
+        };
+        let uses: Vec<usize> = faces_of(part, third).iter().map(|u| u.0).collect();
+        if uses.len() != 2 || !walls.iter().all(|w| uses.contains(w)) {
+            return None;
+        }
+        // at every place of the section the two pieces run on in the plane, as far from the
+        // edge the one as the other: they meet where these two lines or circles cross
+        let [a, b, c] = sec;
+        let ways = [a, b].map(|p| [p[0] - c[0], p[1] - c[1]]);
+        let all = (ways[0][0] * ways[1][0] + ways[0][1] * ways[1][1]) / (size * size);
+        let all = all.clamp(-1.0, 1.0).acos();
+        let place = |s: f64| match chamfer {
+            true => [0, 1].map(|x| a[x] + (b[x] - a[x]) * s),
+            false => {
+                let of = |x: f64| (x * all).sin() / all.sin();
+                [0, 1].map(|x| c[x] + of(1.0 - s) * ways[0][x] + of(s) * ways[1][x])
+            }
+        };
+        let n = 32;
+        let points = |straight: bool| -> Option<Vec<Vec3>> {
+            let at = |i: usize| pc.corner_at(between, place(i as f64 / n as f64), straight);
+            (0..=n).map(at).collect()
+        };
+        let straight = || {
+            // (an outer corner, both of its walls square to the plane)
+            let turn = pc.ends(before).3.cross(pc.ends(after).2).dot(pc.normal);
+            let outer = turn * sec[common][0] < 0.0 && sec[1 - common][0].abs() < tol;
+            let points = points(true).filter(|_| outer)?;
+            // (no spike)
+            let far = (points[if common == 0 { 0 } else { n }] - v).length();
+            (far < 4.0 * sec[common][0].abs()).then_some(points)
+        };
+        let (points, straight_on) = match points(false) {
+            Some(points) => (points, None),
+            None => (straight()?, Some(common)),
+        };
+        let (from, to) = (points[0], points[n]);
+        let deep = if common == 0 { to } else { from };
+        let rest = match &third.curve {
+            Curve::Line { .. } => trimmed(third, v, deep, false, tol)?,
+            _ => cut_back(third, v, deep, tol)??,
+        };
+        let own = |k: usize| -> Surface {
+            let t = if k == after {
+                pc.ends(k).2
+            } else {
+                pc.ends(k).3
+            };
+            let [a, b, o] = sec.map(|p| v + pc.at(t, p));
+            match pc.arc(k).filter(|_| straight_on.is_none()) {
+                None if chamfer => Surface::Plane(Frame::new(a, t.cross(b - a), t)),
+                None => Surface::Cylinder {
+                    frame: Frame::new(o, t, pc.normal.cross(t)),
+                    radius: size,
+                },
+                Some((centre, _, _, mid)) => {
+                    let line = square_section([a, b, o], size, chamfer);
+                    crate::sweep::revolved(&line, centre, pc.normal, mid)
+                }
+            }
+        };
+        let (one, two) = (own(after), own(before));
+        let long = (to - from).length();
+        let (curve, range) = crate::ssi::curve_through(&points, false, &one, &two, tol, long);
+        Some(Mitre {
+            curve: Arc::new(Edge::spanning(curve, from, to, range.0, range.1)),
+            straight_on,
+            third: third.clone(),
+            rest,
+        })
+    }
+}
+
 /// The end of `e` that is not at `v`.
 fn far_end(e: &Edge, v: Vec3) -> Vec3 {
     match (e.start - v).length() < (e.end - v).length() {
@@ -1383,7 +1581,67 @@ fn gap(a: &[Vec3], b: &[Vec3]) -> f64 {
     best
 }
 
-/// Round (or bevel) a [`PlaneChain`] by editing the B-Rep, see the module docs. The chain's
+/// A vertex of a [`PlaneChain`] as one or both of its edges there see it.
+struct Vertex {
+    v: Vec3,
+    /// The travel there.
+    t: Vec3,
+    /// The edge that ends there, and the one that starts.
+    prev: Option<usize>,
+    next: Option<usize>,
+    /// The corner of the chain it is one side of.
+    corner: Option<usize>,
+}
+
+impl Vertex {
+    /// Whether the chain ends there.
+    fn is_end(&self) -> bool {
+        self.corner.is_none() && (self.prev.is_none() || self.next.is_none())
+    }
+
+    /// Its only edge (the one that ends there, where there are two).
+    fn edge(&self) -> Option<usize> {
+        self.prev.or(self.next)
+    }
+
+    /// The way on past an end.
+    fn out(&self) -> Vec3 {
+        if self.prev.is_none() {
+            -self.t
+        } else {
+            self.t
+        }
+    }
+}
+
+/// Whether two of the contact curves on one face cross, or come within `tol` of each other
+/// other than where one goes on into the next.
+fn contacts_cross(
+    pc: &PlaneChain,
+    contact: &[Vec<Option<Arc<Edge>>>; 2],
+    fine: f64,
+    tol: f64,
+) -> bool {
+    let x = unit(pc.ends(0).2);
+    let y = pc.normal.cross(x);
+    (0..2).any(|i| {
+        let lines: Vec<(usize, Vec<[f64; 2]>)> = (contact[i].iter().enumerate())
+            .filter_map(|(k, e)| {
+                let points = e.as_ref()?.polyline(fine);
+                let flat = points.iter().map(|p| [p.dot(x), p.dot(y)]);
+                Some((pc.roles[k][i].0, flat.collect()))
+            })
+            .collect();
+        (0..lines.len()).any(|a| {
+            (a + 1..lines.len())
+                .filter(|&b| lines[a].0 == lines[b].0)
+                .any(|b| super::net::crossing(&lines[a].1, &lines[b].1, tol))
+        })
+    })
+}
+
+/// Round (or bevel) a [`PlaneChain`] by editing the B-Rep, see the module docs. Where two of its
+/// edges meet at an angle, the round's pieces meet in a mitre ([`Mitre`]). The chain's other
 /// inner vertices may only carry seams between the faces on one side, straight along the
 /// section; an open chain must end on planes (square to it where it ends in an arc) whose
 /// edges with the chain's faces are straight. The fillet must fit inside both faces. `None`
@@ -1404,26 +1662,53 @@ fn chain_direct(
     let diag = diag_of(part);
     let tol = 1e-7 * diag.max(1.0);
     let m = pc.edges.len();
-    // the vertices of the chain with the travel there (an open chain has one more)
-    let count = if pc.closed { m } else { m + 1 };
-    let vert: Vec<(Vec3, Vec3)> = (0..count)
-        .map(|j| {
-            if j < m {
-                let (s, _, ts, _) = pc.ends(j);
-                (s, ts)
-            } else {
-                let (_, e, _, te) = pc.ends(m - 1);
-                (e, te)
-            }
-        })
-        .collect();
-    // the edges must meet tangentially for the pieces of the fillet to
-    for j in 1..if pc.closed { m + 1 } else { m } {
-        let (_, _, _, te) = pc.ends(j - 1);
-        if te.dot(vert[j % count].1) < 1.0 - 1e-9 {
-            return None;
+    // the chain's vertices: one where two edges run on into each other, and two (the end of the
+    // one and the start of the other) where they meet in a corner
+    let mut vert: Vec<Vertex> = Vec::with_capacity(m + 1);
+    let (mut from, mut to) = (vec![0; m], vec![0; m]);
+    let mut corners: Vec<[usize; 2]> = Vec::new();
+    for (k, from) in from.iter_mut().enumerate() {
+        let (v, _, t, _) = pc.ends(k);
+        let before = if k > 0 {
+            Some(k - 1)
+        } else {
+            pc.closed.then_some(m - 1)
+        };
+        let smooth = before.is_some_and(|b| pc.ends(b).3.dot(t) >= 1.0 - 1e-9);
+        *from = vert.len();
+        vert.push(Vertex {
+            v,
+            t,
+            prev: before.filter(|_| smooth),
+            next: Some(k),
+            corner: before.filter(|_| !smooth).map(|_| corners.len()),
+        });
+        if let Some(b) = before.filter(|_| !smooth) {
+            corners.push([b, k]);
         }
     }
+    for (k, to) in to.iter_mut().enumerate() {
+        let after = if k + 1 < m {
+            Some(k + 1)
+        } else {
+            pc.closed.then_some(0)
+        };
+        *to = match after.filter(|&a| vert[from[a]].prev == Some(k)) {
+            Some(a) => from[a],
+            None => {
+                let (_, v, _, t) = pc.ends(k);
+                vert.push(Vertex {
+                    v,
+                    t,
+                    prev: Some(k),
+                    next: None,
+                    corner: after.and_then(|a| vert[from[a]].corner),
+                });
+                vert.len() - 1
+            }
+        };
+    }
+    let count = vert.len();
     // the section: contact points on both faces, and the ball centre
     let [u0, u1] = pc.u;
     let (phi, reach, p) = pc.feet(size, chamfer);
@@ -1434,7 +1719,7 @@ fn chain_direct(
     // the square sections at the vertices
     let mut sec: Vec<[Vec3; 3]> = vert
         .iter()
-        .map(|&(v, t)| [v + pc.at(t, p[0]), v + pc.at(t, p[1]), v + pc.at(t, c)])
+        .map(|x| [p[0], p[1], c].map(|q| x.v + pc.at(x.t, q)))
         .collect();
     // the arcs whose contact on a side is a point: that point, the same at both ends
     let mut tip: Vec<[Option<Vec3>; 2]> = vec![[None; 2]; m];
@@ -1445,7 +1730,7 @@ fn chain_direct(
         for i in 0..2 {
             if (radius - sense * p[i][0]).abs() < tol {
                 let at = centre + pc.normal * p[i][1];
-                (sec[k][i], sec[(k + 1) % count][i]) = (at, at);
+                (sec[from[k]][i], sec[to[k]][i]) = (at, at);
                 tip[i] = Some(at);
             }
         }
@@ -1456,12 +1741,21 @@ fn chain_direct(
     let mut others: Vec<Vec<(Arc<Edge>, usize)>> = Vec::with_capacity(count);
     let mut third: Vec<Option<usize>> = vec![None; count];
     let mut under: Vec<Option<Under>> = (0..count).map(|_| None).collect();
-    for (j, &(v, t)) in vert.iter().enumerate() {
-        let open_end = !pc.closed && (j == 0 || j == m);
-        let last = if j == 0 { 0 } else { m - 1 };
-        if open_end && alone && pc.arc(last).is_none() {
-            let (edge, own) = (&pc.edges[last], pc.roles[last].map(|r| r.0));
-            let (out, round) = (if j == 0 { -t } else { t }, (!chamfer).then_some(size));
+    for (j, x) in vert.iter().enumerate() {
+        let v = x.v;
+        if x.corner.is_some() {
+            others.push(Vec::new());
+            continue;
+        }
+        let (prev, next) = match (x.prev, x.next) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) | (None, Some(a)) => (a, a),
+            (None, None) => return None,
+        };
+        let open_end = x.is_end();
+        if open_end && alone && pc.arc(prev).is_none() {
+            let (edge, own) = (&pc.edges[prev], pc.roles[prev].map(|r| r.0));
+            let (out, round) = (x.out(), (!chamfer).then_some(size));
             under[j] = Under::mitre(part, edge, own, (v, out), sec[j], round, tol).or_else(|| {
                 let kind = (round, pc.convex);
                 Under::of(part, edge, own, (v, out), sec[j], kind, tol)
@@ -1471,11 +1765,6 @@ fn chain_direct(
                 continue;
             }
         }
-        let (prev, next) = if pc.closed {
-            ((j + m - 1) % m, j)
-        } else {
-            (j.max(1) - 1, j.min(m - 1))
-        };
         let mut here = Vec::new();
         let mut sides = [false, false];
         for e in edges_at(part, v, tol) {
@@ -1519,7 +1808,7 @@ fn chain_direct(
         let Some(f) = *end else {
             continue;
         };
-        let (v, t) = vert[j];
+        let (v, t) = (vert[j].v, vert[j].t);
         let Surface::Plane(fr) = &part.faces[f].surface else {
             return None;
         };
@@ -1527,8 +1816,7 @@ fn chain_direct(
         if nt.abs() > 1.0 - 1e-9 {
             continue;
         }
-        let k = if j == 0 { 0 } else { m - 1 };
-        if pc.arc(k).is_some() || nt.abs() < 0.2 {
+        if vert[j].edge().is_none_or(|k| pc.arc(k).is_some()) || nt.abs() < 0.2 {
             return None;
         }
         for q in &mut pts[j] {
@@ -1539,6 +1827,21 @@ fn chain_direct(
     for (j, end) in under.iter().enumerate() {
         if let Some(end) = end {
             (pts[j][0], pts[j][1]) = (end.ends[0], end.ends[1]);
+        }
+    }
+    let mitres = (corners.iter())
+        .map(|&between| Mitre::of(part, pc, between, [p[0], p[1], c], size, chamfer, tol))
+        .collect::<Option<Vec<Mitre>>>()?;
+    // (the mitre at a vertex, where the chain's own piece runs to it: not where it is an arc
+    // that goes on straight)
+    let meets = |j: usize| {
+        let arc = || vert[j].edge().is_some_and(|k| pc.arc(k).is_some());
+        let mitre = &mitres[vert[j].corner?];
+        (mitre.straight_on.is_none() || !arc()).then_some(mitre)
+    };
+    for (j, pts) in pts.iter_mut().enumerate() {
+        if let Some(mitre) = meets(j) {
+            (pts[0], pts[1]) = (mitre.curve.start, mitre.curve.end);
         }
     }
     // (of an imported part a face and its edges may lie a little apart: the edges are what the
@@ -1560,9 +1863,28 @@ fn chain_direct(
     // every piece keeps a length
     for k in 0..m {
         let (_, _, ts, _) = pc.ends(k);
-        let (a, b) = (&pts[k], &pts[(k + 1) % count]);
+        let (a, b) = (&pts[from[k]], &pts[to[k]]);
         if pc.arc(k).is_none() && (0..2).any(|i| (b[i] - a[i]).dot(ts) < 1e-6 * diag) {
             return None;
+        }
+        // (an arc is cut back at a corner, or taken on there)
+        let to_mitre = meets(from[k]).is_some() || meets(to[k]).is_some();
+        if let (Some((centre, _, sense, _)), true) = (pc.arc(k), to_mitre) {
+            let (from, to, ..) = pc.ends(k);
+            let turned = |a: Vec3, b: Vec3| {
+                let flat = |q: Vec3| q - centre - pc.normal * (q - centre).dot(pc.normal);
+                let (a, b) = (flat(a), flat(b));
+                (sense * a.cross(b).dot(pc.normal)).atan2(a.dot(b))
+            };
+            let whole = turned(from, to).rem_euclid(TAU);
+            let kept = |i: usize| {
+                let left = whole - turned(from, a[i]) + turned(to, b[i]);
+                let radius = (a[i] - centre - pc.normal * p[i][1]).length();
+                tip[k][i].is_some() || left * radius > 1e-6 * diag && left < TAU - 1e-3
+            };
+            if !kept(0) || !kept(1) {
+                return None;
+            }
         }
     }
     // seams and end edges, shortened (or taken on)
@@ -1572,13 +1894,21 @@ fn chain_direct(
         // edge with the end face lies the other way, and is taken on to the contact
         let longer = third[j].is_some();
         for (e, role) in here {
-            let (v, to) = (vert[j].0, pts[j][*role]);
+            let (v, to) = (vert[j].v, pts[j][*role]);
             // (one between both ends of the chain is changed at each)
             match cuts.iter_mut().find(|(old, _)| Arc::ptr_eq(old, e)) {
                 Some((_, new)) => *new = trimmed(new, v, to, longer, tol)?,
                 None => cuts.push((e.clone(), trimmed(e, v, to, longer, tol)?)),
             }
         }
+    }
+
+    for Mitre { third, rest, .. } in &mitres {
+        if cuts.iter().any(|(old, _)| Arc::ptr_eq(old, third)) {
+            // (one between two of its vertices)
+            return None;
+        }
+        cuts.push((third.clone(), rest.clone()));
     }
 
     let mut gone: Vec<Arc<Edge>> = Vec::new();
@@ -1601,7 +1931,7 @@ fn chain_direct(
                 side.push(None);
                 continue;
             }
-            let (a, b) = (pts[k][i], pts[(k + 1) % count][i]);
+            let (a, b) = (pts[from[k]][i], pts[to[k]][i]);
             let e = match pc.arc(k) {
                 None => Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true),
                 Some((centre, radius, sense, _)) => {
@@ -1617,6 +1947,10 @@ fn chain_direct(
             side.push(Some(Arc::new(e)));
         }
     }
+    // (nor may two of them cross: one stretch of the chain too close to another)
+    if contacts_cross(pc, &contact, 1e-3 * reach.min(diag), tol) {
+        return None;
+    }
     // the sections where the pieces meet and the ends close, from face 0 to face 1
     let mut junction: Vec<Vec<Arc<Edge>>> = Vec::with_capacity(count);
     for j in 0..count {
@@ -1624,12 +1958,16 @@ fn chain_direct(
             junction.push(end.pieces.iter().map(|(_, e)| e.clone()).collect());
             continue;
         }
+        if let Some(mitre) = meets(j) {
+            junction.push(vec![mitre.curve.clone()]);
+            continue;
+        }
         let [a, b, centre] = pts[j];
         let e = if chamfer {
             Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true)
         } else if let Some(n) = slant[j] {
             // a slanted end cuts the fillet's cylinder in an ellipse
-            let t = vert[j].1;
+            let t = vert[j].t;
             let along = unit(t - n * n.dot(t));
             let z = unit((a - centre).cross(b - centre));
             let frame = Frame::new(centre, z, along);
@@ -1662,7 +2000,14 @@ fn chain_direct(
     }
     // the fillet must fit inside both faces: their other edges stay clear of it
     let fine = 1e-3 * reach.min(diag);
-    let chain_pts: Vec<Vec3> = pc.edges.iter().flat_map(|e| e.polyline(fine)).collect();
+    let mut chain_pts: Vec<Vec3> = pc.edges.iter().flat_map(|e| e.polyline(fine)).collect();
+    for (mitre, &[_, k]) in mitres.iter().zip(&corners) {
+        // (out to the mitre)
+        let v = vert[from[k]].v;
+        let steps = (1..=8).map(|i| i as f64 / 8.0);
+        let far = [mitre.curve.start, mitre.curve.end];
+        chain_pts.extend(steps.flat_map(|s| far.map(|q| v + (q - v) * s)));
+    }
     let beside = under.iter().flatten().filter_map(|u| u.beside.as_ref());
     let mut faces_seen = chain_faces.clone();
     faces_seen.sort_unstable();
@@ -1690,12 +2035,11 @@ fn chain_direct(
         let Some(end) = end else {
             continue;
         };
-        let (v, t) = vert[j];
-        let out = if j == 0 { -t } else { t };
+        let (v, t, out) = (vert[j].v, vert[j].t, vert[j].out());
         let [a, b, centre] = sec[j];
         let inward = t.cross(b - a);
         let inward = unit(inward * inward.dot(centre - v).signum());
-        let last = if j == 0 { 0 } else { m - 1 };
+        let last = vert[j].edge()?;
         let own = pc.roles[last].map(|r| r.0);
         let near: Vec<usize> = own
             .into_iter()
@@ -1749,9 +2093,44 @@ fn chain_direct(
             }
         }
     }
+    // (and the face two edges share at a corner to the lines in which arcs go on to the mitre)
+    let mut goes_on: Vec<(usize, Arc<Edge>)> = Vec::new();
+    for (mitre, &[k, next]) in mitres.iter().zip(&corners) {
+        let Some(i) = mitre.straight_on else {
+            continue;
+        };
+        let far = [mitre.curve.start, mitre.curve.end][i];
+        let mut lines = Vec::new();
+        for (j, a, b) in [
+            (to[k], pts[to[k]][i], far),
+            (from[next], far, pts[from[next]][i]),
+        ] {
+            if meets(j).is_none() {
+                let line = Curve::Line { o: a, dir: b - a };
+                lines.push((j, Arc::new(Edge::new(line, a, b, true))));
+            }
+        }
+        let last = contact[i][k].as_ref()?;
+        let whole = |l: &&mut Loop| l.coedges.iter().any(|ce| Arc::ptr_eq(&ce.edge, last));
+        let l = out.faces[pc.roles[k][i].0].loops.iter_mut().find(whole)?;
+        let at = l
+            .coedges
+            .iter()
+            .position(|ce| Arc::ptr_eq(&ce.edge, last))?;
+        let edges = lines.iter().map(|(_, e)| e);
+        match l.coedges[at].forward {
+            true => drop(l.coedges.splice(at + 1..at + 1, edges.map(|e| co(e, true)))),
+            false => drop(l.coedges.splice(at..at, edges.rev().map(|e| co(e, false)))),
+        }
+        goes_on.extend(lines);
+    }
     // 3. an end face loses its corner to the end section, used against the fillet's sense
     for (j, sections) in junction.iter().enumerate() {
-        let want = if j == 0 { !along } else { along };
+        let want = if vert[j].prev.is_none() {
+            !along
+        } else {
+            along
+        };
         let faces: Vec<usize> = match (&under[j], third[j]) {
             (Some(end), _) => end.pieces.iter().map(|p| p.0).collect(),
             (None, Some(f)) => vec![f],
@@ -1788,13 +2167,50 @@ fn chain_direct(
         }
     }
     // 4. the fillet: one face per edge between its contact curves and end sections
+    let made = |surface: Surface, [a, b, centre]: [Vec3; 3], corner: Vec3, contact, ends| -> Face {
+        // outward at the middle of the start section: away from the material
+        let (mid, out_dir) = if chamfer {
+            let mid = (a + b) * 0.5;
+            (mid, corner - mid)
+        } else {
+            let mid = centre + unit(unit(a - centre) + unit(b - centre)) * size;
+            (mid, mid - centre)
+        };
+        let (u, v) = surface.inverse(mid, None);
+        let same_sense = (surface.normal(u, v).dot(out_dir) > 0.0) == pc.convex;
+        let [q0, q1]: [Option<&Arc<Edge>>; 2] = contact;
+        let [j0, j1]: [&[Arc<Edge>]; 2] = ends;
+        let there = |j: &[Arc<Edge>]| -> Vec<CoEdge> { j.iter().map(|e| co(e, true)).collect() };
+        let back = |j: &[Arc<Edge>]| j.iter().rev().map(|e| co(e, false)).collect();
+        let (first, second): (_, Vec<CoEdge>) = match along {
+            true => (there(j0), back(j1)),
+            false => (there(j1), back(j0)),
+        };
+        let coedges = (q0.map(|q| co(q, !along)).into_iter())
+            .chain(first)
+            .chain(q1.map(|q| co(q, along)))
+            .chain(second)
+            .collect();
+        Face {
+            surface,
+            same_sense,
+            loops: vec![Loop { coedges }],
+        }
+    };
+    let straight = |[a, b, centre]: [Vec3; 3], t: Vec3| match chamfer {
+        true => Surface::Plane(Frame::new(a, t.cross(b - a), t)),
+        false => Surface::Cylinder {
+            frame: Frame::new(centre, t, pc.normal.cross(t)),
+            radius: size,
+        },
+    };
     for k in 0..m {
         let (_, _, ts, _) = pc.ends(k);
         let surface = match pc.arc(k) {
             // (its poles aside, square to the arc's middle)
             Some((_, _, _, mid)) if !chamfer && tip[k].iter().any(|t| t.is_some()) => {
-                let o = sec[k][2];
-                if (sec[(k + 1) % count][2] - o).length() > tol {
+                let o = sec[from[k]][2];
+                if (sec[to[k]][2] - o).length() > tol {
                     return None;
                 }
                 Surface::Sphere {
@@ -1804,69 +2220,35 @@ fn chain_direct(
             }
             Some((centre, _, _, mid)) => {
                 // (a line from its wide end, which tells the cone)
-                let line = match (&junction[k][0].curve, tip[k][0]) {
-                    (Curve::Line { dir, .. }, Some(_)) => Curve::Line {
-                        o: sec[k][1],
-                        dir: -*dir,
-                    },
+                let [a, b, o] = sec[from[k]];
+                let line = match (&junction[from[k]][0].curve, tip[k][0]) {
+                    // (where it starts in a corner, the section square to it)
+                    _ if meets(from[k]).is_some() => square_section([a, b, o], size, chamfer),
+                    (Curve::Line { dir, .. }, Some(_)) => Curve::Line { o: b, dir: -*dir },
                     (curve, _) => curve.clone(),
                 };
                 crate::sweep::revolved(&line, centre, pc.normal, mid)
             }
-            None if chamfer => {
-                let [a, b, _] = sec[k];
-                Surface::Plane(Frame::new(a, ts.cross(b - a), ts))
-            }
-            None => Surface::Cylinder {
-                frame: Frame::new(sec[k][2], ts, pc.normal.cross(ts)),
-                radius: size,
-            },
+            None => straight(sec[from[k]], ts),
         };
-        // outward at the middle of the start section: away from the material
-        let [a, b, centre] = sec[k];
-        let (mid, out_dir) = if chamfer {
-            let mid = (a + b) * 0.5;
-            let corner = vert[k].0;
-            (
-                mid,
-                if pc.convex {
-                    corner - mid
-                } else {
-                    mid - corner
-                },
-            )
-        } else {
-            let mid = centre + unit(unit(a - centre) + unit(b - centre)) * size;
-            (
-                mid,
-                if pc.convex {
-                    mid - centre
-                } else {
-                    centre - mid
-                },
-            )
+        let contacts = [contact[0][k].as_ref(), contact[1][k].as_ref()];
+        let ends = [&junction[from[k]][..], &junction[to[k]][..]];
+        let start = &vert[from[k]];
+        out.faces
+            .push(made(surface, sec[from[k]], start.v, contacts, ends));
+    }
+    // (and one for each arc that goes on straight to the mitre)
+    for (j, line) in &goes_on {
+        let x = &vert[*j];
+        let mitre = &mitres[x.corner?];
+        let curve = std::slice::from_ref(&mitre.curve);
+        let contacts = [0, 1].map(|i| (mitre.straight_on == Some(i)).then_some(line));
+        let ends = match x.next {
+            Some(_) => [curve, &junction[*j][..]],
+            None => [&junction[*j][..], curve],
         };
-        let (u, v) = surface.inverse(mid, None);
-        let same_sense = surface.normal(u, v).dot(out_dir) > 0.0;
-        let (q0, q1) = (&contact[0][k], &contact[1][k]);
-        let (j0, j1) = (&junction[k], &junction[(k + 1) % count]);
-        let contact = |q: &Option<Arc<Edge>>, forward: bool| q.as_ref().map(|q| co(q, forward));
-        let there = |j: &[Arc<Edge>]| -> Vec<CoEdge> { j.iter().map(|e| co(e, true)).collect() };
-        let back = |j: &[Arc<Edge>]| j.iter().rev().map(|e| co(e, false)).collect();
-        let (first, second): (_, Vec<CoEdge>) = match along {
-            true => (there(j0), back(j1)),
-            false => (there(j1), back(j0)),
-        };
-        let coedges = (contact(q0, !along).into_iter())
-            .chain(first)
-            .chain(contact(q1, along))
-            .chain(second)
-            .collect();
-        out.faces.push(Face {
-            surface,
-            same_sense,
-            loops: vec![Loop { coedges }],
-        });
+        out.faces
+            .push(made(straight(sec[*j], x.t), sec[*j], x.v, contacts, ends));
     }
     rim_result_is_sound(&out).then_some(out)
 }
@@ -1884,6 +2266,105 @@ pub(super) fn edge_direct(
         return None;
     }
     chain_direct(part, &plane_chain(part, &[edge])?, size, chamfer, alone)
+}
+
+/// The edges `own` in order along the line they make (its index in `own` for each): `None` where
+/// they do not all hang together so, or three of them meet.
+fn in_a_line(edges: &[Arc<Edge>], own: &[usize], tol: f64) -> Option<Vec<usize>> {
+    let ends = |i: usize| [edges[i].start, edges[i].end];
+    let at = |i: usize, v: Vec3| ends(i).iter().any(|w| (*w - v).length() < tol);
+    let here = |v: Vec3| -> Vec<usize> { own.iter().copied().filter(|&i| at(i, v)).collect() };
+    let open = |i: usize| ends(i).into_iter().find(|&v| here(v).len() == 1);
+    // (from an end, where it has one)
+    let first = own.iter().copied().find(|&i| open(i).is_some());
+    let first = first.or(own.first().copied())?;
+    let from = open(first).unwrap_or(edges[first].start);
+    let (mut line, mut v) = (vec![first], from);
+    loop {
+        let i = *line.last()?;
+        v = ends(i).into_iter().find(|w| (*w - v).length() >= tol)?;
+        match here(v)[..] {
+            [_] => break,
+            [a, b] => {
+                let next = if a == i { b } else { a };
+                if next == first {
+                    break;
+                }
+                line.push(next);
+            }
+            _ => return None,
+        }
+    }
+    (line.len() == own.len()).then_some(line)
+}
+
+/// The edges `own` of `part`, an outline (or a stretch of one) in one plane that turns in
+/// corners, rounded or bevelled in one piece, with mitres in those corners: see
+/// [`chain_direct`]. `None` for any others.
+pub(super) fn outline(part: &Part, own: &[usize], size: f64, chamfer: bool) -> Option<Part> {
+    if own.len() < 2 || !(size > 0.0 && size.is_finite()) {
+        return None;
+    }
+    let line = in_a_line(&part.edges(), own, 1e-6 * diag_of(part))?;
+    let pc = plane_chain(part, &line)?;
+    if pc.too_tight(size, chamfer, 1e-7 * diag_of(part)) {
+        return None;
+    }
+    let out = chain_direct(part, &pc, size, chamfer, true)?;
+    super::made_by("an outline's edit");
+    Some(out)
+}
+
+/// Those of the edges `picked` (each with the edges that run on smoothly from it) that make
+/// outlines turning in corners, done as [`outline`] does them, and the picked ones left over.
+pub(super) fn outlines(
+    part: &Part,
+    picked: &[usize],
+    size: f64,
+    chamfer: bool,
+) -> (Part, Vec<usize>) {
+    let all = part.edges();
+    let tol = 1e-6 * diag_of(part);
+    let meet = |a: &Edge, b: &Edge| {
+        let near = |v: Vec3| (b.start - v).length() < tol || (b.end - v).length() < tol;
+        near(a.start) || near(a.end)
+    };
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for &i in picked {
+        let mut own = tangent_chain(part, i);
+        let (with, others): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| {
+            let mut pairs = g.iter().flat_map(|&a| own.iter().map(move |&b| (a, b)));
+            pairs.any(|(a, b)| a == b || meet(&all[a], &all[b]))
+        });
+        own.extend(with.into_iter().flatten());
+        own.sort_unstable();
+        own.dedup();
+        groups = others;
+        groups.push(own);
+    }
+    let (mut out, mut done) = (part.clone(), Vec::new());
+    for own in groups {
+        if tangent_chain(part, own[0]).len() >= own.len() {
+            // (one chain)
+            continue;
+        }
+        let edges: Vec<Arc<Edge>> = own.iter().map(|&i| all[i].clone()).collect();
+        let healed = merged_planes(&out, &edges);
+        let (healed, edges) = joined_stretches(&healed, &edges).unwrap_or((healed, edges));
+        let now = healed.edges();
+        let place = |e: &Arc<Edge>| now.iter().position(|x| Arc::ptr_eq(x, e));
+        let Some(at) = edges.iter().map(place).collect::<Option<Vec<usize>>>() else {
+            continue;
+        };
+        if let Some(mut made) = outline(&healed, &at, size, chamfer) {
+            made.name = part.name.clone();
+            made.color = part.color;
+            out = made;
+            done.extend(own);
+        }
+    }
+    let left = picked.iter().copied().filter(|i| !done.contains(i));
+    (out, left.collect())
 }
 
 /// The cutter for a [`PlaneChain`]: its section swept along the whole chain, so that the
@@ -3516,5 +3997,254 @@ mod tests {
         let (out, change) = rounded(&part, e, 1.0, false);
         assert!((change - want).abs() < 0.02, "{change} vs {want}");
         assert_eq!(count(&out, |s| matches!(s, Surface::Torus { .. })), 1);
+    }
+
+    /// The solid `kind` of an outline within 20 x 14: a plate of it (0), a pocket (1, 2) or a
+    /// boss (3) on a block; the edges of the outline (the plate's top, the pocket's rim, its
+    /// floor, the boss's foot), how it moves there with the depth (inwards 1, outwards -1) and
+    /// what a round does (takes off -1, fills 1).
+    fn of_an_outline(
+        plate: impl Fn(f64, f64) -> Part,
+        kind: usize,
+    ) -> (Part, Vec<usize>, f64, f64) {
+        let big = box_part(60.0, 50.0, 10.0)
+            .transformed(&Xform::translation(Vec3::new(-20.0, -18.0, 0.0)));
+        let on_it = |b: Part, op| boolean(&big, &b, op).unwrap();
+        let (part, z, side, sign) = match kind {
+            0 => (plate(0.0, 6.0), 6.0, 1.0, -1.0),
+            1 => (on_it(plate(5.0, 12.0), BoolOp::Subtract), 10.0, -1.0, -1.0),
+            2 => (on_it(plate(5.0, 12.0), BoolOp::Subtract), 5.0, 1.0, 1.0),
+            _ => (on_it(plate(5.0, 16.0), BoolOp::Union), 10.0, -1.0, 1.0),
+        };
+        let on = |p: Vec3| {
+            (p.z - z).abs() < 1e-9 && p.x > -1.0 && p.x < 21.0 && p.y > -1.0 && p.y < 15.0
+        };
+        let edges = part.edges();
+        let rim = (0..edges.len()).filter(|&i| on(edges[i].start) && on(edges[i].end));
+        let rim = rim.collect();
+        (part, rim, side, sign)
+    }
+
+    /// What a round (or a chamfer) of `size` takes along an outline whose area is `area(l)` when
+    /// moved in by `l`: slice by slice over the depth.
+    fn taken(area: impl Fn(f64) -> f64, side: f64, size: f64, chamfer: bool) -> f64 {
+        let n = 2000;
+        let slice = |i: usize| {
+            let up = (i as f64 + 0.5) / n as f64;
+            let l = match chamfer {
+                true => size * up,
+                false => size * (1.0 - (1.0 - (1.0 - up) * (1.0 - up)).sqrt()),
+            };
+            (area(0.0) - area(side * l)).abs() * size / n as f64
+        };
+        (0..n).map(slice).sum()
+    }
+
+    /// Frame of the plane `z = at`.
+    fn level(at: f64) -> Frame {
+        let (up, ex) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        Frame::new(Vec3::new(0.0, 0.0, at), up, ex)
+    }
+
+    /// A plate whose upright corners are rounded, but one: the chain along its top runs all
+    /// round and ends where it began, in a mitre (it was left open there, with a gap or a burr,
+    /// or refused). So too a pocket of that outline, its floor, and the foot of a boss.
+    #[test]
+    fn a_chain_all_round_closes_in_a_mitre_at_its_one_sharp_corner() {
+        let (w, h, r) = (20.0, 14.0, 2.0);
+        let arc = |x: f64, y: f64, a: f64| Seg2::Arc {
+            center: [x, y],
+            r,
+            a0: a * PI / 2.0,
+            a1: (a + 1.0) * PI / 2.0,
+        };
+        let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a, b };
+        let outer = Loop2 {
+            segs: vec![
+                line([0.0, 0.0], [w - r, 0.0]),
+                arc(w - r, r, 3.0),
+                line([w, r], [w, h - r]),
+                arc(w - r, h - r, 0.0),
+                line([w - r, h], [r, h]),
+                arc(r, h - r, 1.0),
+                line([0.0, h - r], [0.0, 0.0]),
+            ],
+        };
+        let profile = Profile {
+            outer,
+            holes: vec![],
+        };
+        let plate = |a: f64, b: f64| extrude(&profile, &level(a), b - a).unwrap();
+        // the outline's area, moved in by `l`
+        let area =
+            |l: f64| (w - 2.0 * l) * (h - 2.0 * l) - 3.0 * (r - l).powi(2) * (1.0 - PI / 4.0);
+        for kind in 0..4 {
+            let (part, rim, side, sign) = of_an_outline(plate, kind);
+            assert_eq!(tangent_chain(&part, rim[0]).len(), 7);
+            for (size, chamfer) in [(0.4, false), (1.5, false), (0.4, true), (1.5, true)] {
+                let (out, change) = rounded(&part, rim[0], size, chamfer);
+                let want = sign * taken(area, side, size, chamfer);
+                let what = format!("{kind} {size} {chamfer}: {change} for {want}");
+                assert!(
+                    (change - want).abs() < 0.0015 * want.abs() + 0.003,
+                    "{what}"
+                );
+                assert_eq!(out.faces.len(), part.faces.len() + 7, "{what}");
+                only_curves(&out);
+                only_plain(&out);
+                borders_lie_on_their_faces(&out);
+            }
+        }
+    }
+
+    /// All edges of an outline that turns in corners where arcs end: half a disc and a lens (the
+    /// corners stayed open or kept a burr, chamfers were refused).
+    #[test]
+    fn outlines_with_arcs_and_corners_are_rounded_whole() {
+        let whole = |segs: Vec<Seg2>| Profile {
+            outer: Loop2 { segs },
+            holes: vec![],
+        };
+        let half = whole(vec![
+            Seg2::Line {
+                a: [4.0, 14.0],
+                b: [4.0, 0.0],
+            },
+            Seg2::Arc {
+                center: [4.0, 7.0],
+                r: 7.0,
+                a0: -PI / 2.0,
+                a1: PI / 2.0,
+            },
+        ]);
+        let t = 0.5f64.acos();
+        let side = |x: f64, a: f64| Seg2::Arc {
+            center: [x, 7.0],
+            r: 8.0,
+            a0: a - t,
+            a1: a + t,
+        };
+        let lens = whole(vec![side(6.0, 0.0), side(14.0, PI)]);
+        // (a circle's piece past a chord `d` from its centre)
+        let cap = |r: f64, d: f64| r * r * (d / r).acos() - d * (r * r - d * d).sqrt();
+        let half_area = |l: f64| cap(7.0 - l, l);
+        let lens_area = |l: f64| 2.0 * cap(8.0 - l, 4.0);
+        let shapes: [(&Profile, &dyn Fn(f64) -> f64); 2] =
+            [(&half, &half_area), (&lens, &lens_area)];
+        for (n, (profile, area)) in shapes.into_iter().enumerate() {
+            let plate = |a: f64, b: f64| extrude(profile, &level(a), b - a).unwrap();
+            for kind in 0..4 {
+                let (part, rim, side, sign) = of_an_outline(plate, kind);
+                assert_eq!(rim.len(), 2);
+                for (size, chamfer) in [(0.4, false), (1.4, false), (0.4, true), (1.4, true)] {
+                    let made = match chamfer {
+                        true => crate::fillet::chamfer_edges(&part, &rim, size),
+                        false => crate::fillet::fillet_edges(&part, &rim, size),
+                    };
+                    let out = made.unwrap();
+                    let volume = |p: &Part| {
+                        let mut fine = super::super::tests::fine(p);
+                        fine.deflection = 5e-4;
+                        let (mut m, rep) = tessellate_part(p, &fine);
+                        m.weld(1e-6);
+                        assert!(m.is_watertight() && rep.failed_faces == 0);
+                        m.signed_volume()
+                    };
+                    let (v0, v1) = (volume(&part), volume(&out));
+                    let want = sign * taken(area, side, size, chamfer);
+                    let what = format!("{n} {kind} {size} {chamfer}: {} for {want}", v1 - v0);
+                    assert!(
+                        (v1 - v0 - want).abs() < 0.0015 * want.abs() + 0.003,
+                        "{what}"
+                    );
+                    assert_eq!(out.faces.len(), part.faces.len() + 2, "{what}");
+                    only_curves(&out);
+                    borders_lie_on_their_faces(&out);
+                }
+            }
+        }
+    }
+
+    /// Two stretches of an outline too close for their rounds to pass each other (a neck narrower
+    /// than both together, though every arc is wide enough): refused.
+    #[test]
+    fn rounds_that_would_cross_in_a_neck_are_refused() {
+        // two discs of radius 5, their centres 12 apart, joined by a bar 2 wide with its inner
+        // corners rounded
+        let bar =
+            box_part(12.0, 2.0, 6.0).transformed(&Xform::translation(Vec3::new(4.0, 6.0, 0.0)));
+        let disc = |x: f64| {
+            crate::primitives::cylinder_part(5.0, 6.0)
+                .transformed(&Xform::translation(Vec3::new(x, 7.0, 0.0)))
+        };
+        let two = boolean(&disc(4.0), &disc(16.0), BoolOp::Union).unwrap();
+        let mut part = boolean(&two, &bar, BoolOp::Union).unwrap();
+        for _ in 0..4 {
+            let inner = |p: Vec3| p.x > 6.0 && p.x < 14.0 && (p.y - 7.0).abs() < 1.0 + 1e-6;
+            let edges = part.edges();
+            let up = edges.iter().position(|e| {
+                inner(e.start) && inner(e.end) && (e.start.z - e.end.z).abs() > 5.0 && {
+                    let x = e.start.x;
+                    ((x - 4.0).hypot(1.0) - 5.0).abs() < 1e-6
+                        || ((x - 16.0).hypot(1.0) - 5.0).abs() < 1e-6
+                }
+            });
+            part = fillet_edge(&part, up.expect("corner"), 0.6, false).unwrap();
+        }
+        let top = edge_where(&part, |p| p.z > 5.9 && p.x > 6.0 && p.x < 14.0);
+        for chamfer in [false, true] {
+            assert!(fillet_chain(&part, top, 0.9, chamfer).is_ok());
+            assert!(fillet_chain(&part, top, 1.2, chamfer).is_err());
+        }
+    }
+
+    /// A chain that runs all round and ends in a corner where arcs meet. Round the outside of a corner they may
+    /// bend away before they meet: there the round goes on straight to the mitre.
+    #[test]
+    fn a_chain_all_round_closes_where_arcs_end_in_its_corner() {
+        // a disc of radius 8 about (10, 7) with a bite of radius `bite` out of its side
+        for (bite, kind, size, chamfer, straight) in [
+            (2.0, 0, 0.5, false, 0),
+            (2.0, 1, 0.5, true, 0),
+            (3.0, 2, 0.5, false, 0),
+            (2.15, 3, 0.7, false, 0),
+            (2.15, 1, 1.4, true, 2),
+            (2.15, 3, 1.9, false, 2),
+        ] {
+            let tall = |r: f64, x: f64, a: f64, b: f64| {
+                crate::primitives::cylinder_part(r, b - a)
+                    .transformed(&Xform::translation(Vec3::new(x, 7.0, a)))
+            };
+            let plate = |a: f64, b: f64| {
+                let bitten = boolean(
+                    &tall(8.0, 10.0, a, b),
+                    &tall(bite, 18.0, a - 1.0, b + 1.0),
+                    BoolOp::Subtract,
+                )
+                .unwrap();
+                let up = edge_where(&bitten, |p| {
+                    (p.x - 18.0).hypot(p.y - 7.0) < bite + 1e-6 && p.y > 7.0 && p.z > a - 1e-9
+                });
+                fillet_edge(&bitten, up, 0.6, false).unwrap()
+            };
+            let (part, rim, _, sign) = of_an_outline(plate, kind);
+            let chain = tangent_chain(&part, rim[0]);
+            let (out, change) = rounded(&part, rim[0], size, chamfer);
+            assert!(change * sign > 0.0);
+            let what = format!("{bite} {kind} {size} {chamfer}");
+            let more = out.faces.len() - part.faces.len();
+            assert_eq!(more, chain.len() + straight, "{what}");
+            only_curves(&out);
+            borders_lie_on_their_faces(&out);
+            // nothing is left of the corner
+            let (e0, e1) = (&part.edges()[chain[0]], &part.edges()[chain[1]]);
+            let on = |p: Vec3| (p - e1.start).length() < 1e-6 || (p - e1.end).length() < 1e-6;
+            let corner = if on(e0.start) { e0.end } else { e0.start };
+            let near = |p: Vec3| (p - corner).length() < 0.9 * size;
+            assert!(
+                out.edges().iter().all(|e| !near(e.start) && !near(e.end)),
+                "{what}"
+            );
+        }
     }
 }

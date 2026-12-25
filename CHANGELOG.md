@@ -5,6 +5,18 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ## Unreleased
 
+### Fixed
+- **Outlines with sharp corners among rounded ones are rounded whole.** Rounding or bevelling the
+  top of a plate with one sharp corner and three rounded ones, of a D, a lens or a keyhole, or the
+  rim, the floor or the foot of a pocket or a boss of such a shape, left the sharp corners open or
+  with a burr, took seconds, or was refused. The pieces now meet in an exact mitre in every corner,
+  whatever lines and arcs run into it. Where two arcs bend away from each other before they could
+  meet, the round goes on straight to the mitre.
+- The rim of a dimple is rounded where a hole or another cut stands too close to it for the rim to
+  be edited alone.
+- A round or bevel along a narrow neck, where its two sides would cross each other, is refused as
+  too large.
+
 ### Added
 
 ### Changed

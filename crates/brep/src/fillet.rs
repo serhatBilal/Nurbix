@@ -993,15 +993,6 @@ fn general_circular_cutter(
         return Err(FilletError::NotBetweenPlanes);
     }
     let sec = circular_section(part, edge, cf, radius, faces)?;
-    // spherical neighbours are handled by the direct B-Rep edit only: a revolved cutter that
-    // is nearly coincident with the sphere defeats the boolean
-    if sec
-        .curves
-        .iter()
-        .any(|c| matches!(c, Curve2::Circle { .. }))
-    {
-        return Err(FilletError::NotBetweenPlanes);
-    }
     let (radial, axis, convex) = (sec.radial, sec.axis, sec.convex);
     let sgn = if convex { 1.0 } else { -1.0 };
     let profile = curved_profile(&sec.curves[0], &sec.curves[1], sgn, size, 0.1 * size)?;
@@ -2532,6 +2523,16 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         done.color = part.color;
         return Ok(done);
     }
+    let (done, left) = chain::outlines(part, &picked, size, false);
+    if left.len() < picked.len() {
+        let left: Vec<usize> = (left.iter())
+            .filter_map(|&i| remains(&done, &all[i]))
+            .collect();
+        return match left.is_empty() {
+            true => Ok(done),
+            false => fillet_edges(&done, &left, size),
+        };
+    }
     let tol = 1e-7 * diag_of(part);
     // the corners where three picked straight edges meet, and nothing else does
     let mut corners: Vec<(Vec3, Vec<Incident>)> = Vec::new();
@@ -2699,7 +2700,8 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
         return Err(FilletError::NoSuchEdge);
     }
     picked.retain(|&i| !lies_smooth(part, &all[i]));
-    one_by_one(part, part.clone(), &picked, size, true)
+    let (done, left) = chain::outlines(part, &picked, size, true);
+    one_by_one(part, done, &left, size, true)
 }
 
 /// [`fillet_edges`] with the faces' curvature running on into the rounds (see [`smooth_rounds`]).
@@ -3272,6 +3274,31 @@ mod tests {
         m.weld(1e-6);
         assert!(m.is_watertight());
         v
+    }
+
+    /// The rim of a dimple with a hole drilled so close to it that the round runs into the hole:
+    /// the same solid as the dimple rounded first and drilled then.
+    #[test]
+    fn the_rim_of_a_dimple_is_rounded_beside_a_hole() {
+        use crate::primitives::{cylinder_part, sphere_part};
+        let at = |p: Part, x: f64, z: f64| p.transformed(&Xform::translation(Vec3::new(x, 0.0, z)));
+        let block = box_part(20.0, 20.0, 8.0)
+            .transformed(&Xform::translation(Vec3::new(-10.0, -10.0, 0.0)));
+        let dimpled = boolean(&block, &at(sphere_part(6.0), 0.0, 11.0), BoolOp::Subtract).unwrap();
+        let rim = 27.0f64.sqrt();
+        let hole = at(cylinder_part(0.5, 10.0), rim + 0.51, -1.0);
+        let rounded = |p: &Part| {
+            let on = |q: Vec3| (q.x.hypot(q.y) - rim).abs() < 1e-6 && (q.z - 8.0).abs() < 1e-6;
+            let edges = p.edges();
+            let e = edges.iter().position(|e| on(e.start) && on(e.end)).unwrap();
+            fillet_edge(p, e, 0.8, false).unwrap()
+        };
+        let drilled = |p: &Part| boolean(p, &hole, BoolOp::Subtract).unwrap();
+        let (one, other) = (rounded(&drilled(&dimpled)), drilled(&rounded(&dimpled)));
+        let (a, b) = (volume(&one), volume(&other));
+        assert!(volume(&drilled(&dimpled)) - a > 0.8);
+        assert!((a - b).abs() < 0.01, "{a} vs {b}");
+        assert_eq!(one.faces.len(), other.faces.len());
     }
 
     /// Index of the straight edge whose end points are (approximately) `a` and `b`.

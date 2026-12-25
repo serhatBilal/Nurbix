@@ -628,7 +628,7 @@ impl Net<'_> {
 }
 
 /// Whether two lines of points cross, but at their ends.
-fn crossing(a: &[[f64; 2]], b: &[[f64; 2]], tol: f64) -> bool {
+pub(super) fn crossing(a: &[[f64; 2]], b: &[[f64; 2]], tol: f64) -> bool {
     let bounds = |l: &[[f64; 2]]| {
         l.iter()
             .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |s, p| {
@@ -820,12 +820,12 @@ pub(super) fn rounds(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
     out
 }
 
-/// The edges `own` rounded the other ways, where they are one edge or one chain.
+/// The edges `own` rounded the other ways, where they are one edge, one chain or one outline.
 fn alone(part: &Part, own: &[usize], size: f64) -> Result<Part, FilletError> {
     let first = *own.first().ok_or(FilletError::NoSuchEdge)?;
     let chain = super::tangent_chain(part, first);
     if own.iter().any(|i| !chain.contains(i)) {
-        return Err(FilletError::Degenerate);
+        return chain::outline(part, own, size, false).ok_or(FilletError::Degenerate);
     }
     super::fillet_chain(part, first, size, false)
 }
