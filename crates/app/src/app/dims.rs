@@ -87,9 +87,9 @@ fn off(l: &[P2], p: P2) -> f64 {
     }
 }
 
-/// What lies within `tol` of `p` (in the view's coordinates), the likeliest first: an end of an
-/// edge close by, then faces, then edges.
-fn under(near: &[Hold], p: P2, tol: f64) -> Vec<Hold> {
+/// What lies within `tol` of `p` (in the coordinates of the view `v`), the likeliest first: an
+/// end of an edge close by, then faces, then edges.
+fn under(v: &View, near: &[Hold], p: P2, tol: f64) -> Vec<Hold> {
     let mut hits: Vec<(f64, &Hold)> = near
         .iter()
         .filter_map(|h| {
@@ -104,12 +104,26 @@ fn under(near: &[Hold], p: P2, tol: f64) -> Vec<Hold> {
         })
         .collect();
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // looking at a corner, things drawn on one another are of different sizes: the nearest of
+    // them, and of each kind that alone
+    let corner = placed::at_a_corner(v);
+    if corner {
+        let key = |(rank, h): &(f64, &Hold)| {
+            let step = (rank / (0.1 * tol)).round();
+            (step, placed::depth(v, &h.held, p))
+        };
+        hits.sort_by(|a, b| {
+            let (a, b) = (key(a), key(b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+    }
+    let most = if corner { 1 } else { 3 };
     let mut out: Vec<Hold> = Vec::new();
     for (_, h) in hits {
         // (of each kind a few: what lies behind one another measures the same)
         let kind = std::mem::discriminant(&h.piece);
         let same = |o: &&Hold| std::mem::discriminant(&o.piece) == kind;
-        if out.iter().filter(same).count() < 3 {
+        if out.iter().filter(same).count() < most {
             out.push(h.clone());
         }
     }
@@ -257,7 +271,7 @@ impl Preview {
         } else {
             let q = [local[0] / s + v.min[0], local[1] / s + v.min[1]];
             let near = self.near.views.get(&v.name).map_or(&[][..], |n| n);
-            under(near, q, tol / s)
+            under(v, near, q, tol / s)
         };
         let mark = |h: &Hold| {
             for l in &h.lines {
@@ -354,7 +368,7 @@ pub(super) fn dims_ui(ui: &mut egui::Ui, setup: &mut Setup, p: &mut Preview) {
         if ui
             .add(egui::Button::new(tr("Add dimension")).selected(!on))
             .on_hover_text(tr(
-                "Click an edge, a face seen from the side, a circle or a corner on the sheet, then another or the place of the value. The dimension follows the model.",
+                "Click an edge, a face seen from the side, a circle or a corner on the sheet, then another or the place of the value. The dimension follows the model. On the isometric view it gives true lengths.",
             ))
             .clicked()
         {
@@ -451,10 +465,15 @@ fn one_ui(
                     _ => None,
                 })
                 .collect();
-            if ways.iter().any(|w| (w.1 - ways[0].1).abs() > 1e-9) {
+            let differ = ways.iter().any(|w| (w.1 - ways[0].1).abs() > 1e-9);
+            // (the same length can stand in two planes of the model there)
+            let turns = !differ && ways.len() == 2 && placed::at_a_corner(v);
+            if differ || turns {
                 ui.horizontal_wrapped(|ui| {
-                    for (w, _) in ways {
+                    for (k, (w, _)) in ways.into_iter().enumerate() {
                         let said = match w {
+                            _ if turns && k == 0 => tr("in one plane"),
+                            _ if turns => tr("in the other"),
                             Way::Level => tr("horizontal"),
                             Way::Upright => tr("vertical"),
                             Way::Along => tr("aligned"),
@@ -558,15 +577,15 @@ mod tests {
         let near = &p.near.views["Front"];
         // the two ends of the slab from the side are its faces, a corner its corner
         let (left, right) = (
-            under(near, [0.1, 10.0], 0.5),
-            under(near, [39.9, 10.0], 0.5),
+            under(v, near, [0.1, 10.0], 0.5),
+            under(v, near, [39.9, 10.0], 0.5),
         );
         assert!(matches!(left[0].piece, Piece::Face(_)));
         assert!(matches!(
-            under(near, [0.1, 0.1], 0.5)[0].piece,
+            under(v, near, [0.1, 0.1], 0.5)[0].piece,
             Piece::End(..)
         ));
-        assert!(under(near, [20.0, 10.0], 0.5).is_empty());
+        assert!(under(v, near, [20.0, 10.0], 0.5).is_empty());
         let two = pair(v, &left, &right).unwrap();
         let held: Vec<Held> = two.iter().map(|h| h.held.clone()).collect();
         let mut d = reaching(v, 1.0, &held, [20.0, -15.0]).unwrap();
@@ -595,6 +614,58 @@ mod tests {
         p.picked = Some(("Front".into(), "P0#0".into()));
         assert!(remove_picked(&mut drawing.sheets[0], &mut p));
         assert!(drawing.sheets[0].placed.is_empty() && p.picked.is_none());
+    }
+
+    #[test]
+    fn the_isometric_view_is_dimensioned_in_true_lengths() {
+        // a cube, whose far corner is drawn on its near one
+        let cube = Geometry::Box {
+            sx: 30.0,
+            sy: 30.0,
+            sz: 30.0,
+        };
+        let bodies = vec![crate::holding::body(1, cube)];
+        let mut cache = BuiltCache::default();
+        refresh_cache(&bodies, &mut cache);
+        let mut drawing = Drawing::default();
+        drawing.sheets[0].bare = true;
+        let mut p = Preview::default();
+        (p.made_of, p.views) = ("1".into(), drawing_views_of(&bodies, &cache, &drawing, 0));
+        p.tool = Some(Tool::default());
+        p.near_up_to_date(&bodies, &cache, &drawing);
+        let views = &p.views.as_ref().unwrap().0;
+        let v = views.iter().find(|v| v.name == "Isometric").unwrap();
+        let near = &p.near.views["Isometric"];
+        // every edge, those behind dashed
+        let mut all = std::collections::HashSet::new();
+        for h in near.iter().filter(|h| matches!(h.piece, Piece::Edge(_))) {
+            let [a, b] = h.lines[0][..] else { panic!() };
+            let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+            let hits = under(v, near, mid, 1.0);
+            assert_eq!(hits.len(), 1);
+            let Piece::Edge(i) = hits[0].piece else {
+                panic!()
+            };
+            all.insert(i);
+            // its length is 30, though it is drawn shorter
+            let held = [hits[0].held.clone()];
+            let d = reaching(v, 1.0, &held, [mid[0] - v.min[0], -10.0]).unwrap();
+            let mut sh = Sheet::default();
+            placed::draw(&mut sh, v, 1.0, &d, &held, 0).unwrap();
+            assert_eq!(sh.texts[0].text, "30");
+            assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 25.0);
+        }
+        assert_eq!(all.len(), 12);
+        // the corner in the middle is the near one, and no face is picked
+        let mid = [0.5 * (v.min[0] + v.max[0]), 0.5 * (v.min[1] + v.max[1])];
+        let hit = &under(v, near, mid, 1.0)[0];
+        let Held::Point(q) = hit.held else { panic!() };
+        let ends = near.iter().filter_map(|h| match h.held {
+            Held::Point(p) => Some(p.dot(v.dir)),
+            _ => None,
+        });
+        assert!(q.dot(v.dir) < ends.fold(f64::MAX, f64::min) + 1e-9);
+        assert!(near.iter().all(|h| !matches!(h.piece, Piece::Face(_))));
     }
 
     #[test]

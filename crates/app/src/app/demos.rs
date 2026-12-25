@@ -1413,6 +1413,7 @@ impl NurbixApp {
                             ..Section::default()
                         }),
                     ),
+                    Shown::side(Side::Isometric),
                 ];
                 if let Some(solid) = solid {
                     let (edges, x) = (solid.edges(), nurbix_brep::Xform::IDENTITY);
@@ -1479,6 +1480,15 @@ impl NurbixApp {
                         [1.0, 9.0, 0.0],
                         Placed::default(),
                     );
+                    // true lengths on the isometric view
+                    for (of, place) in [
+                        ([left, right], [0.0, -9.0, 0.0]),
+                        ([bottom, top], [1.0, 9.0, 0.0]),
+                        ([large, small], [1.0, 14.0, 0.0]),
+                        ([large, None], [215.0, 14.0, 0.0]),
+                    ] {
+                        add("Isometric", of, place, Placed::default());
+                    }
                 }
                 app.drawing_preview.pick_placed("Top", 5);
             }

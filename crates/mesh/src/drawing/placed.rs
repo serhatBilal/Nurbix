@@ -7,6 +7,9 @@ use super::{fmt_num, inside_circle, Kind, Sheet, Text, View};
 use nurbix_nurbs::Vec3;
 use std::f64::consts::{PI, TAU};
 
+mod slanted;
+pub use slanted::{at_a_corner, depth};
+
 /// An edge of a body, kept so that it is found again (as `nurbix_brep::EdgeRef` is).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeKey {
@@ -226,6 +229,23 @@ fn at_angle(t: f64) -> P2 {
     [t.cos(), t.sin()]
 }
 
+/// The directions of a circle or an angle seen square on.
+const SQUARE_ON: [P2; 2] = [[1.0, 0.0], [0.0, 1.0]];
+
+/// How much of each of the two directions `b` there is in `p`.
+fn in_basis(b: [P2; 2], p: P2) -> P2 {
+    let turn = b[0][0] * b[1][1] - b[0][1] * b[1][0];
+    [
+        (p[0] * b[1][1] - p[1] * b[1][0]) / turn,
+        (b[0][0] * p[1] - b[0][1] * p[0]) / turn,
+    ]
+}
+
+/// The point `p` in the two directions `b`.
+fn out_of(b: [P2; 2], p: P2) -> P2 {
+    go([b[0][0] * p[0], b[0][1] * p[0]], b[1], p[1])
+}
+
 /// What a view shows of a [`Held`], in its coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Seen {
@@ -339,27 +359,37 @@ pub fn seen(v: &View, h: &Held) -> Result<Seen, &'static str> {
 /// What a dimension measures in its view (in the view's coordinates, uncut by its breaks).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Measured {
-    /// A distance along the unit direction `along`: each end's place along it, and from where
-    /// to where it lies across (along `along` turned a quarter left).
+    /// A distance along the unit direction `along`, its extension lines along `across` (`along`
+    /// turned a quarter left where the view is square on): each end's place along the one, and
+    /// from where to where it lies along the other.
     Distance {
         along: P2,
+        across: P2,
         ends: [(f64, P2); 2],
         value: f64,
         diameter: bool,
     },
+    /// `basis`: how the view draws the two directions of its plane the arc's angles are counted
+    /// from (foreshortened where it is seen at a slant).
     Round {
         centre: P2,
         radius: f64,
         arc: Option<(f64, f64)>,
         ball: bool,
+        basis: [P2; 2],
     },
     /// The angle between two lines meeting at `at`: their unit directions, and each one's
-    /// stretch along its own from there.
+    /// stretch along its own from there, in the plane of `basis` (as a circle's).
     Angle {
         at: P2,
         dirs: [P2; 2],
         reach: [P2; 2],
+        basis: [P2; 2],
     },
+}
+
+fn quarter_left(d: P2) -> P2 {
+    [-d[1], d[0]]
 }
 
 /// The stretch of the line `a`–`b` across `along`.
@@ -382,6 +412,7 @@ fn between(a: P2, b: P2, way: Way, size: f64) -> Result<Measured, &'static str> 
     }
     Ok(Measured::Distance {
         along,
+        across: quarter_left(along),
         ends: [
             (dot(a, along), across(along, a, a)),
             (dot(b, along), across(along, b, b)),
@@ -393,6 +424,9 @@ fn between(a: P2, b: P2, way: Way, size: f64) -> Result<Measured, &'static str> 
 
 /// What `d` measures on `v` of what it holds to.
 pub fn measure(v: &View, held: &[Held], way: Way) -> Result<Measured, &'static str> {
+    if slanted::is(v, held) {
+        return slanted::measure(v, held, way);
+    }
     let size = (v.max[0] - v.min[0]).max(v.max[1] - v.min[1]).max(1e-9);
     let mut on = Vec::new();
     for h in held {
@@ -421,6 +455,7 @@ pub fn measure(v: &View, held: &[Held], way: Way) -> Result<Measured, &'static s
                 radius,
                 arc,
                 ball: matches!(held[0], Held::Sphere { .. }),
+                basis: SQUARE_ON,
             }),
             Seen::Side(a, b, radius) => {
                 let axis = unit(sub(b, a)).ok_or(SLANT)?;
@@ -433,6 +468,7 @@ pub fn measure(v: &View, held: &[Held], way: Way) -> Result<Measured, &'static s
                 let lies = across(along, a, b);
                 Ok(Measured::Distance {
                     along,
+                    across: quarter_left(along),
                     ends: [(c - radius, lies), (c + radius, lies)],
                     value: 2.0 * radius,
                     diameter: true,
@@ -478,6 +514,7 @@ pub fn measure(v: &View, held: &[Held], way: Way) -> Result<Measured, &'static s
                 at,
                 dirs: [d, e],
                 reach: [lies(a, b, d), lies(p, q, e)],
+                basis: SQUARE_ON,
             })
         }
         _ => Err(SLANT),
@@ -496,6 +533,7 @@ fn square_to(d: P2, a: (P2, P2), b: (P2, P2), size: f64) -> Result<Measured, &'s
     }
     Ok(Measured::Distance {
         along,
+        across: quarter_left(along),
         ends: [(p, across(along, a.0, a.1)), (q, across(along, b.0, b.1))],
         value: (p - q).abs(),
         diameter: false,
@@ -505,6 +543,9 @@ fn square_to(d: P2, a: (P2, P2), b: (P2, P2), size: f64) -> Result<Measured, &'s
 /// Where `v` draws `h` (its coordinates, breaks taken out): lines and circles as polylines, a
 /// point as one of a single point; none when it does not show it in a way that can be measured.
 pub fn outline(v: &View, h: &Held) -> Vec<Vec<P2>> {
+    if slanted::is(v, std::slice::from_ref(h)) {
+        return slanted::outline(v, h);
+    }
     let Some((arm, h)) = on_arm(v, h) else {
         return Vec::new();
     };
@@ -580,16 +621,15 @@ struct Run {
 }
 
 impl Run {
-    fn new(v: &View, s: f64, along: P2, ends: [(f64, P2); 2]) -> Run {
-        let n = [-along[1], along[0]];
+    fn new(v: &View, s: f64, along: P2, n: P2, ends: [(f64, P2); 2]) -> Run {
         let on = |u: f64, w: f64| {
             let p = v.broken(go([along[0] * u, along[1] * u], n, w));
             [(p[0] - v.min[0]) * s, (p[1] - v.min[1]) * s]
         };
         let ends = ends.map(|(u, w)| {
             let (p, q) = (on(u, w[0]), on(u, w[1]));
-            let (a, b) = (dot(p, n), dot(q, n));
-            (dot(p, along), [a.min(b), a.max(b)])
+            let ([u, a], [_, b]) = (in_basis([along, n], p), in_basis([along, n], q));
+            (u, [a.min(b), a.max(b)])
         });
         Run {
             along,
@@ -636,9 +676,15 @@ pub fn place_at(v: &View, s: f64, m: &Measured, p: P2) -> [f64; 3] {
         [(q[0] - v.min[0]) * s, (q[1] - v.min[1]) * s]
     };
     match m {
-        Measured::Distance { along, ends, .. } => {
-            let run = Run::new(v, s, *along, *ends);
-            let (w, u) = (dot(p, run.across), dot(p, run.along) - run.middle());
+        Measured::Distance {
+            along,
+            across,
+            ends,
+            ..
+        } => {
+            let run = Run::new(v, s, *along, *across, *ends);
+            let [u, w] = in_basis([run.along, run.across], p);
+            let u = u - run.middle();
             let u = if u.abs() < 2.5 { 0.0 } else { u };
             if w >= run.high {
                 [1.0, w - run.high, u]
@@ -648,16 +694,26 @@ pub fn place_at(v: &View, s: f64, m: &Measured, p: P2) -> [f64; 3] {
                 [(w - run.low) / (run.high - run.low), 0.0, u]
             }
         }
-        Measured::Round { centre, radius, .. } => {
+        Measured::Round {
+            centre,
+            radius,
+            basis,
+            ..
+        } => {
             let d = sub(p, on(*centre));
+            let [x, y] = in_basis(*basis, d);
+            let t = y.atan2(x);
+            let rim = out_of(*basis, at_angle(t));
             [
-                d[1].atan2(d[0]).to_degrees(),
-                d[0].hypot(d[1]) - radius * s,
+                t.to_degrees(),
+                d[0].hypot(d[1]) - radius * s * rim[0].hypot(rim[1]),
                 0.0,
             ]
         }
-        Measured::Angle { at, dirs, .. } => {
-            let d = sub(p, on(*at));
+        Measured::Angle {
+            at, dirs, basis, ..
+        } => {
+            let d = in_basis(*basis, sub(p, on(*at)));
             // on which side of each line, along the other
             let turn = dirs[0][0] * dirs[1][1] - dirs[0][1] * dirs[1][0];
             let a = (d[0] * dirs[1][1] - d[1] * dirs[1][0]) / turn;
@@ -681,6 +737,9 @@ pub fn place_at(v: &View, s: f64, m: &Measured, p: P2) -> [f64; 3] {
 /// millimetres as in [`place_at`]): over or under them level, beside them upright, else
 /// straight along.
 pub fn way_towards(v: &View, s: f64, held: &[Held], p: P2) -> Way {
+    if slanted::is(v, held) {
+        return slanted::way_towards(v, held, [p[0] / s + v.min[0], p[1] / s + v.min[1]]);
+    }
     let ends = |h: &Held| match on_arm(v, h).and_then(|(_, h)| seen(v, &h).ok()) {
         Some(Seen::Point(a)) | Some(Seen::Circle(a, ..)) => vec![a],
         Some(Seen::Line(a, b, _)) | Some(Seen::Side(a, b, _)) => vec![a, b],
@@ -848,6 +907,7 @@ pub fn draw(
     match m {
         Measured::Distance {
             along,
+            across,
             ends,
             value,
             diameter,
@@ -858,13 +918,14 @@ pub fn draw(
                 (true, true) => format!("R{}", fmt_num(0.5 * value)),
                 _ => fmt_num(value),
             };
-            distance(sh, &Run::new(v, s, along, ends), d, &number);
+            distance(sh, &Run::new(v, s, along, across, ends), d, &number);
         }
         Measured::Round {
             centre,
             radius,
             arc,
             ball,
+            basis,
         } => {
             let small = arc.is_some_and(|(_, sweep)| sweep <= PI + 1e-6);
             let as_radius = d.radius.unwrap_or(small);
@@ -874,9 +935,26 @@ pub fn draw(
                 if as_radius { "R" } else { "Ø" },
                 fmt_num(if as_radius { radius } else { 2.0 * radius })
             );
-            round(sh, on(centre), radius * s, arc, as_radius, d, &number);
+            let ring = Ring {
+                c: on(centre),
+                r: radius * s,
+                basis,
+            };
+            round(sh, &ring, arc, as_radius, d, &number);
         }
-        Measured::Angle { at, dirs, reach } => angle(sh, on(at), &dirs, reach, s, d),
+        Measured::Angle {
+            at,
+            dirs,
+            reach,
+            basis,
+        } => {
+            let ring = Ring {
+                c: on(at),
+                r: d.place[1].max(4.0),
+                basis,
+            };
+            angle(sh, &ring, &dirs, reach, s, d);
+        }
     }
     end_item(sh);
     Ok(())
@@ -933,19 +1011,47 @@ fn distance(sh: &mut Sheet, run: &Run, d: &Placed, number: &str) {
     value.write(sh, run.at(mid, w), readable(run.along));
 }
 
-fn round(
-    sh: &mut Sheet,
+/// A circle on the paper, in sheet millimetres, as the view foreshortens it.
+struct Ring {
     c: P2,
     r: f64,
+    basis: [P2; 2],
+}
+
+impl Ring {
+    /// The place at the angle `t`, `r` from the middle.
+    fn at(&self, t: f64, r: f64) -> P2 {
+        go(self.c, out_of(self.basis, at_angle(t)), r)
+    }
+
+    /// The thin arc from the angle `a` to `b`.
+    fn arc(&self, sh: &mut Sheet, a: f64, b: f64) {
+        if self.basis == SQUARE_ON {
+            return arc_thin(sh, self.c, self.r, a, b);
+        }
+        let n = ((b - a) / 0.1).ceil().max(2.0) as usize;
+        let on = |k: usize| self.at(a + (b - a) * k as f64 / n as f64, self.r);
+        for k in 0..n {
+            line(sh, on(k), on(k + 1), Kind::Thin);
+        }
+    }
+}
+
+fn round(
+    sh: &mut Sheet,
+    ring: &Ring,
     arc: Option<(f64, f64)>,
     as_radius: bool,
     d: &Placed,
     number: &str,
 ) {
     let t = d.place[0].to_radians();
-    let dir = at_angle(t);
+    let (c, tip) = (ring.c, ring.at(t, ring.r));
+    let out = sub(tip, c);
+    let r = out[0].hypot(out[1]);
+    let dir = unit(out).unwrap_or([1.0, 0.0]);
     let beyond = d.place[1].max(-r);
-    let (tip, elbow) = (go(c, dir, r), go(c, dir, r + beyond));
+    let elbow = go(c, dir, r + beyond);
     if beyond >= 0.0 {
         line(sh, elbow, tip, Kind::Thin);
         arrow(sh, tip, go(tip, dir, 9.0));
@@ -977,49 +1083,45 @@ fn round(
         if off.abs() > half {
             let end = mid + half * off.signum();
             let on = mid + off;
-            arc_thin(sh, c, r, end.min(on), end.max(on));
+            ring.arc(sh, end.min(on), end.max(on));
         }
     }
 }
 
-fn angle(sh: &mut Sheet, c: P2, dirs: &[P2; 2], reach: [P2; 2], s: f64, d: &Placed) {
+fn angle(sh: &mut Sheet, ring: &Ring, dirs: &[P2; 2], reach: [P2; 2], s: f64, d: &Placed) {
     let which = (d.place[2].max(0.0) as usize).min(3);
     let (from, by) = sector(dirs, which);
-    let r = d.place[1].max(4.0);
+    let r = ring.r;
     for (k, a) in [from, from + by].into_iter().enumerate() {
         // the line carried on to the arc where it does not reach it
         let back = if which & (1 << k) != 0 { -1.0 } else { 1.0 };
         let (p, q) = (reach[k][0] * s * back, reach[k][1] * s * back);
         let (near, far) = (p.min(q), p.max(q));
-        let u = at_angle(a);
+        let at = |t: f64| ring.at(a, t);
         if r > far + 1.0 {
-            line(
-                sh,
-                go(c, u, far.max(0.0) + 1.0),
-                go(c, u, r + 1.5),
-                Kind::Thin,
-            );
+            line(sh, at(far.max(0.0) + 1.0), at(r + 1.5), Kind::Thin);
         } else if r < near - 1.0 {
-            line(sh, go(c, u, near - 1.0), go(c, u, r - 1.5), Kind::Thin);
+            line(sh, at(near - 1.0), at(r - 1.5), Kind::Thin);
         }
     }
-    let on = |a: f64| go(c, at_angle(a), r);
+    let on = |a: f64| ring.at(a, r);
     let step = HEAD / r * by.signum();
     let (a, b) = (from, from + by);
     if by.abs() * r >= 2.0 * HEAD + 1.0 {
-        arc_thin(sh, c, r, a.min(b), a.max(b));
+        ring.arc(sh, a.min(b), a.max(b));
         arrow(sh, on(a), on(a + step));
         arrow(sh, on(b), on(b - step));
     } else {
         let (a0, b0) = (a - 1.7 * step, b + 1.7 * step);
-        arc_thin(sh, c, r, a0.min(b0), a0.max(b0));
+        ring.arc(sh, a0.min(b0), a0.max(b0));
         arrow(sh, on(a), on(a - step));
         arrow(sh, on(b), on(b + step));
     }
     let value = Value::new(d, &format!("{}°", fmt_num(by.abs().to_degrees())));
     let at = from + by * d.place[0].clamp(0.0, 1.0);
-    let u = at_angle(at);
-    let turned = readable([-u[1], u[0]]);
+    let u = unit(out_of(ring.basis, at_angle(at))).unwrap_or([1.0, 0.0]);
+    // (along the arc there)
+    let turned = readable(out_of(ring.basis, quarter_left(at_angle(at))));
     // over the arc, or under it where that is the way the value reads
     let up = at_angle((turned + 90.0).to_radians());
     let sag = r - (r * r - (0.5 * value.width).min(r).powi(2)).max(0.0).sqrt();

@@ -57,7 +57,7 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({"name": "sheets", "description": "Say what the technical drawing's sheets are (all of them, in order), each with its paper, scale, bodies and views; a sheet without `views` gets front, top, left and isometric. Sections: `step` [where along the line, the plane's place past it], `bend` [where, degrees]. Details: `centre` as shares of the view's width and height (0 to 1). Broken views: the band taken out `from`, `to` as shares of the width. A section or detail may be of a view on another sheet of the same bodies; it is marked there. Says how each sheet came out. Without `sheets`: says what they are. Kept with the session's project; `drawing` writes them.",
                "inputSchema": schema(json!({"sheets": {"type": "array", "items": sheet}}), &[])}),
-        json!({"name": "dimensions", "description": "Dimensions placed by hand on a view of a sheet of the drawing (`sheets`), measuring the model's own edges and faces, so that they follow it. Each of `add` is on a `view` (as Front or Section A-A; any but the isometric) and measures `of`: one thing (an edge's length, a circle's or a round face's diameter or radius) or two (the distance or the angle between them). A thing is a body with an `edge` (numbers from `edges`), one `end` of that edge, or a `face` (numbers from `faces`; a flat one seen from the side). `way` is for two points and for one edge: horizontal, vertical or aligned; the one that measures if left out. Says what each on the sheet measures, by number.",
+        json!({"name": "dimensions", "description": "Dimensions placed by hand on a view of a sheet of the drawing (`sheets`), measuring the model's own edges and faces, so that they follow it. Each of `add` is on a `view` (as Front or Section A-A; on Isometric it gives true lengths, drawn in the plane it lies in) and measures `of`: one thing (an edge's length, a circle's or a round face's diameter or radius) or two (the distance or the angle between them). A thing is a body with an `edge` (numbers from `edges`), one `end` of that edge, or a `face` (numbers from `faces`; a flat one seen from the side). `way` is for two points and for one edge: horizontal, vertical or aligned; the one that measures if left out (on Isometric horizontal is over the ground, and what lies along an axis can be drawn in two planes: horizontal or vertical in the one, aligned in the other). Says what each on the sheet measures, by number.",
                "inputSchema": schema(json!({
                    "sheet": {"type": "integer", "description": "1 if left out"},
                    "add": {"type": "array", "items": {"type": "object", "properties": {
@@ -716,13 +716,24 @@ mod tests {
         for bad in [
             json!({"sheet": 5}),
             json!({"remove": [4]}),
-            json!({"add": [{"view": "Isometric", "of": [{"body": "plate", "edge": 0}]}]}),
+            json!({"add": [{"view": "Isometric", "of": [{"body": "plate", "face": 0}]}]}),
             json!({"add": [{"view": "Front", "of": [{"body": "plate", "edge": 99}]}]}),
             json!({"add": [{"view": "Front", "of": [{"body": "plate"}]}]}),
         ] {
             let (t, e) = call(&mut s, "dimensions", bad);
             assert!(e, "{t}");
         }
+        // on the isometric view an edge says its true length
+        let edge = json!([{"view": "Isometric", "of": [{"body": "plate", "edge": 0}]}]);
+        let (t, e) = call(&mut s, "dimensions", json!({"add": edge}));
+        assert!(!e && t.contains("2 on Isometric:"), "{t}");
+        let said = |t: &str, on: &str| -> String {
+            let l = t.lines().find(|l| l.contains(on)).unwrap();
+            l.split(on).nth(1).unwrap().trim().into()
+        };
+        assert_eq!(said(&t, "on Isometric:"), said(&t, "on Top:"), "{t}");
+        let (t, e) = call(&mut s, "dimensions", json!({"remove": [2]}));
+        assert!(!e, "{t}");
         let kept = s.settings.drawing.sheets[0].placed.clone();
         assert_eq!(kept.len(), 1);
         let (t, e) = call(&mut s, "sheets", json!({"sheets": sheets}));
