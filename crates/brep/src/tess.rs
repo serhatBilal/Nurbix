@@ -2764,10 +2764,13 @@ fn tessellate_face_metric(
 
     // Adaptive refinement: split free edges whose chord strays from the surface by more than
     // the deflection (long triangles spanning a curved region, e.g. between boundary vertices).
-    // (Without refinement only those that go more than a third of the way round: they cut right
-    // across a pipe, and one that all but closes the turn joins two neighbouring points of the
-    // boundary by way of the inside, a second edge between them.)
+    // (Without refinement only those of round faces that go more than a third of the way round:
+    // across a pipe one that all but closes the turn joins two neighbouring points of the
+    // boundary by way of the inside, a second edge between them; and on cylinders and cones those
+    // that stray at all far: a round that runs from mitre to mitre became a bevel, its ends cut off
+    // in ears the round across the mitre has too, past what [`drop_fins`] knows them by.)
     let periods = [surface.period_u(), surface.period_v()];
+    let straight = matches!(surface, Surface::Cylinder { .. } | Surface::Cone { .. });
     if (p.refine || periods.iter().any(Option::is_some)) && !matches!(surface, Surface::Plane(_)) {
         let mut budget = 4_000usize;
         for _ in 0..6 {
@@ -2793,12 +2796,14 @@ fn tessellate_face_metric(
                     let um = (0.5 * (ua.0 + ub.0), 0.5 * (ua.1 + ub.1));
                     let round =
                         |way: f64, period: Option<f64>| period.is_some_and(|x| way.abs() > x / 3.0);
-                    if !p.refine
-                        && !round(ua.0 - ub.0, periods[0])
-                        && !round(ua.1 - ub.1, periods[1])
+                    let most = match p.refine
+                        || round(ua.0 - ub.0, periods[0])
+                        || round(ua.1 - ub.1, periods[1])
                     {
-                        continue;
-                    }
+                        true => 3.0,
+                        false if straight => 2.5,
+                        false => f64::INFINITY,
+                    };
                     // ... and on a ruled strip only across the surface: where its ends are
                     // sampled at different parameters (a circle against an ellipse) the
                     // parameter midpoint lies beside the chord's along the surface, which is
@@ -2814,7 +2819,7 @@ fn tessellate_face_metric(
                     } else {
                         d.length()
                     };
-                    if off > 3.0 * p.deflection {
+                    if off > most * p.deflection {
                         adds.push((off, um));
                     }
                 }

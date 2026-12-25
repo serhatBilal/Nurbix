@@ -391,4 +391,68 @@ mod tests {
         assert!((volume(&out).0 - want).abs() < 1e-6);
         assert!(draft_extrude(&p, &Frame::world(), 10.0, 1.2).is_err());
     }
+
+    /// Outlines whose lines run on in arcs and arcs in one another, drafted in and out: where
+    /// they touch they often miss each other by rounding, and were refused.
+    #[test]
+    fn outlines_with_rounded_corners_are_drafted() {
+        use std::f64::consts::PI;
+        for (w, h, r) in [(20.0, 14.0, 2.0), (17.3, 9.1, 1.7), (31.0, 12.7, 3.3)] {
+            for turn in [0.0, 0.3, 1.1] {
+                let arc = |x: f64, y: f64, a: f64| Seg2::Arc {
+                    center: [x, y],
+                    r,
+                    a0: a * PI / 2.0,
+                    a1: (a + 1.0) * PI / 2.0,
+                };
+                let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a, b };
+                let slot = |x: f64, a: f64| Seg2::Arc {
+                    center: [x, 0.5 * h],
+                    r: 0.5 * r,
+                    a0: a + 0.5 * PI,
+                    a1: a + 1.5 * PI,
+                };
+                let outer = Loop2 {
+                    segs: vec![
+                        line([r, 0.0], [w - r, 0.0]),
+                        arc(w - r, r, 3.0),
+                        line([w, r], [w, h - r]),
+                        arc(w - r, h - r, 0.0),
+                        line([w - r, h], [r, h]),
+                        arc(r, h - r, 1.0),
+                        line([0.0, h - r], [0.0, r]),
+                        arc(r, r, 2.0),
+                    ],
+                };
+                let (a, b, half) = (0.3 * w, 0.7 * w, 0.5 * r);
+                let hole = Loop2 {
+                    segs: vec![
+                        slot(a, 0.0),
+                        line([a, 0.5 * h - half], [b, 0.5 * h - half]),
+                        slot(b, PI),
+                        line([b, 0.5 * h + half], [a, 0.5 * h + half]),
+                    ],
+                };
+                let holes = vec![hole];
+                let p = Profile { outer, holes }.scaled_rotated(1.0, turn);
+                for lean in [0.15f64, 0.02, -0.02, -0.08] {
+                    let deep = 5.0;
+                    let at = |z: f64| {
+                        let l = z * lean.tan();
+                        let (c, half) = (r - l, half + l);
+                        (w - 2.0 * l) * (h - 2.0 * l)
+                            - (4.0 - PI) * c * c
+                            - (PI * half * half + (b - a) * 2.0 * half)
+                    };
+                    let want = deep / 6.0 * (at(0.0) + 4.0 * at(0.5 * deep) + at(deep));
+                    let part = draft_extrude(&p, &Frame::world(), deep, lean);
+                    let part = part.unwrap_or_else(|e| panic!("{w} {turn} {lean}: {e}"));
+                    let (got, closed) = volume(&part);
+                    assert!(closed);
+                    let what = format!("{w} {turn} {lean}: {got}, not {want}");
+                    assert!((got - want).abs() < 1e-3 * want, "{what}");
+                }
+            }
+        }
+    }
 }

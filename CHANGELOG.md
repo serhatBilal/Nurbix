@@ -48,6 +48,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   failed.
 - The borders of rounds lie on their faces also where a round runs over a notch in the rim or ends
   in a slanted wall: they were up to a tenth of a millimetre off there.
+- **Outlines with rounded corners can be extruded with a draft.** Where a line runs on smoothly in
+  an arc the two often miss each other by rounding when the outline is moved in or out, and the
+  step gave nothing.
+- A round made by a boolean whose border runs beside its faces by more than 0.4 % of its radius is
+  made another way or refused; up to 2 % was let through.
+- The triangles booleans fall back on follow a round that runs from mitre to mitre. They cut
+  straight across it, which left gaps at the mitres.
 
 ### Added
 - **Dimensions on the isometric view.** Edges, corners and circles are dimensioned there as on the
@@ -59,6 +66,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   about an axis with any outline take roundness, runout, position and coaxiality.
 - **Own features go on curved faces too**: a standoff on a pipe, a keyhole in a dome. They stand
   square to the face at the point clicked and reach down to it all round.
+- **Rounds and bevels larger than the rounded corners they run past.** A 3 mm round or bevel along
+  the top of a plate whose corners are rounded by 2 mm was refused. The corner's piece now ends in a
+  point, and above it the sides' pieces meet in an exact mitre. So too for the rim and the floor of
+  a pocket and the foot of a boss, with slanted walls, and between lines and arcs. Such parts are
+  hollowed with exact walls.
 - **A flat face between round walls can be moved**: the end of a shaft, the top of a plate with
   round corners, the floor of a slot. Only faces between flat walls could be until now.
 - **Assemblies from Parasolid, JT and Rhino files open as components**, nested as in the file, like

@@ -103,11 +103,14 @@ pub(crate) fn intersect(a: Carrier, b: Carrier, near: P2) -> Option<P2> {
         | (Carrier::Circle { c, r }, Carrier::Line { p, d }) => {
             let f = sub(p, c);
             let (b, cc) = (f[0] * d[0] + f[1] * d[1], f[0] * f[0] + f[1] * f[1] - r * r);
+            // (a line that touches the circle misses it by rounding as often as not, and what
+            // it goes in by rounding comes out of the root ten thousand times as large)
             let disc = b * b - cc;
-            if disc < 0.0 {
+            let touches = 1e-10 * r * r;
+            if disc < -touches {
                 return None;
             }
-            let s = disc.sqrt();
+            let s = if disc < touches { 0.0 } else { disc.sqrt() };
             pick(&[
                 [p[0] + d[0] * (-b - s), p[1] + d[1] * (-b - s)],
                 [p[0] + d[0] * (-b + s), p[1] + d[1] * (-b + s)],
@@ -115,11 +118,17 @@ pub(crate) fn intersect(a: Carrier, b: Carrier, near: P2) -> Option<P2> {
         }
         (Carrier::Circle { c: c0, r: r0 }, Carrier::Circle { c: c1, r: r1 }) => {
             let d = dist(c0, c1);
-            if d < 1e-12 || d > r0 + r1 || d < (r0 - r1).abs() {
+            let slack = 1e-10 * r0.min(r1);
+            if d < 1e-12 || d > r0 + r1 + slack || d < (r0 - r1).abs() - slack {
                 return None;
             }
             let x = (d * d + r0 * r0 - r1 * r1) / (2.0 * d);
-            let h = (r0 * r0 - x * x).max(0.0).sqrt();
+            let h = r0 * r0 - x * x;
+            let h = if h < 1e-10 * r0.min(r1).powi(2) {
+                0.0
+            } else {
+                h.sqrt()
+            };
             let u = [(c1[0] - c0[0]) / d, (c1[1] - c0[1]) / d];
             let m = [c0[0] + u[0] * x, c0[1] + u[1] * x];
             pick(&[
@@ -355,6 +364,7 @@ pub(crate) enum Offsetable {
         alpha: f64,
         s: f64,
     },
+    /// (`major` below zero: the part across the axis from the tube's middle)
     Torus {
         o: Vec3,
         axis: Vec3,
@@ -411,9 +421,7 @@ fn across_axis(f: &Face) -> bool {
 
 impl Offsetable {
     pub(crate) fn of(f: &Face) -> Option<Offsetable> {
-        if across_axis(f) {
-            return None;
-        }
+        let across = across_axis(f);
         let sense = if f.same_sense { 1.0 } else { -1.0 };
         Some(match &f.surface {
             Surface::Plane(fr) => {
@@ -431,6 +439,7 @@ impl Offsetable {
                 r: *radius,
                 s: sense,
             },
+            Surface::Cone { .. } if across => return None,
             Surface::Cone {
                 frame,
                 radius,
@@ -449,9 +458,9 @@ impl Offsetable {
             } => Offsetable::Torus {
                 o: frame.o,
                 axis: frame.z,
-                major: *major,
+                major: if across { -*major } else { *major },
                 minor: *minor,
-                s: sense,
+                s: if across { -sense } else { sense },
             },
             Surface::Nurbs(_) => Offsetable::Nurbs {
                 surface: f.surface.clone(),
@@ -466,6 +475,11 @@ impl Offsetable {
             },
             Surface::Mesh(_) => return None,
         })
+    }
+
+    /// Whether it is the part of a torus that lies across its axis from the tube's middle.
+    pub(crate) fn across(&self) -> bool {
+        matches!(self, Offsetable::Torus { major, .. } if *major < 0.0)
     }
 
     /// Signed distance (outside positive) and its unit gradient at `p`.
@@ -559,9 +573,16 @@ impl Offsetable {
                 radius: r0 - s * t / alpha.cos(),
                 semi_angle: *semi_angle,
             },
-            (Offsetable::Torus { minor, s, .. }, Surface::Torus { frame, major, .. }) => {
+            (
+                Offsetable::Torus {
+                    minor, s, major: m, ..
+                },
+                Surface::Torus { frame, major, .. },
+            ) => {
                 let nm = minor - s * t;
-                (nm > 1e-9).then_some(Surface::Torus {
+                // (what lies across the axis is gone once the tube no longer reaches it)
+                let least = if *m < 0.0 { *major } else { 0.0 };
+                (nm > least + 1e-9).then_some(Surface::Torus {
                     frame: *frame,
                     major: *major,
                     minor: nm,

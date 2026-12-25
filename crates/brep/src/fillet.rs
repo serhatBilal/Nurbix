@@ -3439,8 +3439,9 @@ fn fillet_with_retries(
                 // (one that hardly mends it: it is the faces that lie so, not the cut)
                 let same = off > 0.5 * least;
                 least = least.min(off);
-                if off > close.max(0.02 * size) {
-                    // (no round any more, where its border runs beside it)
+                if off > close.max(4e-3 * size) {
+                    // (no round any more, where its border runs beside it: they lie either
+                    // within a six hundredth of the size, or from a hundredth on)
                     last = FilletError::Degenerate;
                 } else if best.as_ref().is_none_or(|(b, _)| off < *b) {
                     best = Some((off, out));

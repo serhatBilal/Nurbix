@@ -283,6 +283,26 @@ impl Sheet {
         }
     }
 
+    /// The tip of a cone, or that of the part of a torus across its axis which lies nearer `p`.
+    fn tip(&self, p: Vec3) -> Option<Vec3> {
+        match &self.surface {
+            Surface::Cone {
+                frame,
+                radius,
+                semi_angle,
+            } => Some(frame.o - frame.z * (radius / semi_angle.tan())),
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } if self.dist.across() => {
+                let high = (minor * minor - major * major).sqrt();
+                Some(frame.o + frame.z * high.copysign(frame.local(p).z))
+            }
+            _ => None,
+        }
+    }
+
     /// How far `p` lies from the sheet, positive on the wall's side, and the way that grows.
     fn at(&self, p: Vec3) -> (f64, Vec3) {
         let (d, n) = self.dist.eval(p);
@@ -395,7 +415,11 @@ impl Sheet {
             }
             Surface::Torus { frame, major, .. } if v1 - v0 < TAU => {
                 let l = frame.local(p);
-                (v0..=v1).contains(&l.z.atan2(l.x.hypot(l.y) - major))
+                let rho = l.x.hypot(l.y);
+                match self.dist.across() {
+                    true => (v0..=v1).contains(&l.z.atan2(-rho - major).rem_euclid(TAU)),
+                    false => (v0..=v1).contains(&l.z.atan2(rho - major)),
+                }
             }
             Surface::Offset { .. } | Surface::Nurbs(_) => {
                 // (its borders are where they are to within the strip's own error)
@@ -1103,11 +1127,22 @@ impl Seam {
     ) -> Option<Seam> {
         let down = |p: Vec3| p - own.eval(p).1 * t;
         let more = last.map(|l| if l { 0.0 } else { past });
+        // (by its middle: an end can be the tip of a cone, where no one way is down; but a face of
+        // free form can twist along the edge)
+        let (ta, tb) = edge.range();
+        let free = matches!(own, Offsetable::Nurbs { .. } | Offsetable::Swept { .. });
+        let middle = match free {
+            true => edge.start,
+            false => edge.curve.point(0.5 * (ta + tb)),
+        };
         let (square, points, closed) = match &edge.curve {
             Curve::Line { .. } => {
-                let (a, b) = (down(edge.start), down(edge.end));
+                let n = own.eval(middle).1;
+                let (a, b) = match free {
+                    true => (down(edge.start), down(edge.end)),
+                    false => (edge.start - n * t, edge.end - n * t),
+                };
                 let along = unit(b - a);
-                let n = own.eval(edge.start).1;
                 let square = Surface::Plane(Frame::new(a, along.cross(n), along));
                 (
                     square,
@@ -1117,7 +1152,7 @@ impl Seam {
             }
             Curve::Circle { frame, .. } => {
                 let z = unit(frame.z);
-                let p = down(edge.start);
+                let p = down(middle);
                 let o = frame.o + z * (p - frame.o).dot(z);
                 let (out, radius) = (unit(p - o), (p - o).length());
                 if radius < 1e-3 * t {
@@ -1125,14 +1160,17 @@ impl Seam {
                 }
                 let frame = Frame::new(o, z, out);
                 // (square enough to the faces: they lie in the circle's plane or cross it)
-                let square = match own.eval(edge.start).1.dot(z).abs() > 0.7 {
+                let square = match own.eval(middle).1.dot(z).abs() > 0.7 {
                     true => Surface::Cylinder { frame, radius },
                     false => Surface::Plane(frame),
                 };
                 if last == [true; 2] {
-                    let (ta, tb) = edge.range();
                     let at = |k: usize| edge.curve.point(ta + (tb - ta) * k as f64 / 128.0);
-                    (square, (0..=128).map(|k| down(at(k))).collect(), false)
+                    let below = |p: Vec3| match free {
+                        true => down(p),
+                        false => o + unit((p - o) - z * (p - o).dot(z)) * radius,
+                    };
+                    (square, (0..=128).map(|k| below(at(k))).collect(), false)
                 } else {
                     let round = Curve::Circle { frame, radius };
                     let at = |k: usize| round.point(TAU * (k % 128) as f64 / 128.0);
@@ -1637,10 +1675,14 @@ impl<'a> Trim<'a> {
                 Surface::Torus { major, minor, .. } if *minor < 0.999 * major => {
                     [0.0, TAU, 0.0, TAU]
                 }
-                // (one that runs through its own axis: its outer half, short of that)
+                // (one that runs through its own axis: its outer half, short of that, or what
+                // lies across)
                 Surface::Torus { major, minor, .. } => {
-                    let most = (-major / minor).acos() - 1e-3;
-                    [0.0, TAU, -most, most]
+                    let tip = (-major / minor).acos();
+                    match own[fi].dist.across() {
+                        true => [0.0, TAU, tip + 1e-3, TAU - tip - 1e-3],
+                        false => [0.0, TAU, 1e-3 - tip, tip - 1e-3],
+                    }
                 }
                 // (a strip: as far as it is given)
                 Surface::Offset { base, .. } => match &**base {
@@ -3972,6 +4014,21 @@ impl<'a> Trim<'a> {
                 }
                 let x = 0.5 * (lo + hi);
                 let p = on(x);
+                // (through a tip, where no way on can be told: its place is known)
+                let tip = [i, j, h].into_iter().find_map(|t| {
+                    let q = self.sheets[t].tip(p)?;
+                    let (from, to) = (pts[k], pts[k + 1] - pts[k]);
+                    let s = ((q - from).dot(to) / to.dot(to)).clamp(0.0, 1.0);
+                    let level = |t: &usize| self.level(*t, q).0.abs() < 1e-7 * self.size;
+                    let near = (from + to * s - q).length() < 0.1 * way;
+                    let there = t == h || self.reaches(h, q);
+                    let on = near && [a, b, by, h].iter().all(level);
+                    on.then_some((there, (k as f64 + s, q)))
+                });
+                if let Some((there, at)) = tip {
+                    out.extend(there.then_some(at));
+                    return;
+                }
                 let p = self
                     .onto(p, &[a, b, by])
                     .filter(|q| (*q - p).length() < 1e-5 * self.size)
@@ -4064,6 +4121,18 @@ impl<'a> Trim<'a> {
     /// the cavity, and these two are its faces there.
     fn sides(&self, i: usize, j: usize, on: [usize; 2], pts: &[Vec3]) -> Made<Option<[Walked; 2]>> {
         let n = pts.len();
+        // (where a plane touches a cone, or two tubes that run through one axis each other, their
+        // seam goes on past the tip: nothing of the one lies there)
+        let past = |h: usize| {
+            let tipped = match &self.sheets[h].surface {
+                Surface::Cone { .. } => true,
+                _ => self.sheets[h].dist.across(),
+            };
+            tipped && !self.reaches(h, pts[(n - 1) / 2] + (pts[n / 2] - pts[(n - 1) / 2]) * 0.5)
+        };
+        if on[1] >= self.sheets.len() && (past(i) || past(j)) {
+            return Ok(None);
+        }
         // sheets the whole stretch lies on too (its ends may be the ends of those as well)
         let runs = |h: usize| {
             let s = &self.sheets[h];

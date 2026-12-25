@@ -410,7 +410,15 @@ fn misplaced(part: &Part, shell: &Part, t: f64, open: &[usize], seed: u64) -> Ve
         };
         let under =
             above.is_some_and(|(d, k, q)| d < 2.0 * t && (p - q).dot(normal(&lid, k)) < -0.97 * d);
-        if d > t && is_wall && (below || under) && bulges() {
+        // (a face that comes to an opening at a slant, a bevel's: its wall runs on along it up to
+        // the opening's plane, past where the face itself, and so the nearest place, ends)
+        let runs_on = || {
+            let lid = above.map_or(Vec3::ZERO, |(_, k, _)| normal(&lid, k));
+            let ends = around.iter().take_while(|x| x.0 < d + 1e-6 * t);
+            let mut ends = ends.map(|x| (normal(&kept, x.1), x.2));
+            ends.any(|(n, q)| n.dot(lid) < 0.95 && (q - p).dot(n) < 1.03 * t)
+        };
+        if d > t && is_wall && (below || under && !runs_on()) && bulges() {
             out.push(format!("{p:?} is {d:.3} below a face and still wall"));
         }
     }
@@ -2369,8 +2377,8 @@ fn a_box_with_round_corners_and_a_round_rim_is_hollowed_exactly() {
 }
 
 /// A box (or a pocket of that shape in a plate) with its standing edges rounded, then its rim
-/// (the pocket's floor) by as much: balls in the corners, or cones' tips for a chamfer. By more
-/// it does not go, and is refused at once.
+/// (the pocket's floor) by as much: balls in the corners, or cones' tips for a chamfer. And by
+/// more: past the corners' faces, which end in a point, the sides' meet in mitres.
 #[test]
 fn a_rim_is_rounded_by_as_much_as_its_corners() {
     let r = 3.0;
@@ -2434,10 +2442,34 @@ fn a_rim_is_rounded_by_as_much_as_its_corners() {
                     let more = nurbix_brep::fillet_chain(&body, e, 1.2 * r, chamfer);
                     (more, clock.elapsed().as_secs_f64())
                 });
-                assert!(more.is_err(), "{what}: more goes too?");
                 // (a build without optimisation on a busy machine takes some ten times as long)
                 let limit = if cfg!(debug_assertions) { 30.0 } else { 2.0 };
-                assert!(took < limit, "{what}: slow to refuse");
+                assert!(took < limit, "{what}: slow past the corners");
+                // past what the corners have, the sides' faces meet in mitres above them: what
+                // goes of the outline when it is moved in by `l`
+                let more = more.unwrap_or_else(|e| panic!("{what}, more: {e}"));
+                let size = 1.2 * r;
+                let strip = |l: f64| {
+                    let corner = match l < r {
+                        true => PI / 4.0 * (r * r - (r - l) * (r - l)),
+                        false => 2.0 * r * l - l * l - (1.0 - PI / 4.0) * r * r,
+                    };
+                    long * l + ends * corner
+                };
+                let n = 20000;
+                let slices = (0..n).map(|i| {
+                    let up = (i as f64 + 0.5) / n as f64;
+                    strip(match chamfer {
+                        true => size * up,
+                        false => size * (1.0 - (1.0 - up * up).sqrt()),
+                    })
+                });
+                let want = sign * slices.sum::<f64>() * size / n as f64;
+                let got = measure(&more).unwrap().0 - whole;
+                assert!(
+                    (got - want).abs() < 1e-3 * want.abs(),
+                    "{what}, more: {got}, not {want}"
+                );
             }
         }
     }
@@ -3334,6 +3366,91 @@ fn thin_slanted_holes_are_closed_without_refinement() {
             mesh.weld(size * 5e-7);
             assert_eq!(told.failed_faces, 0);
             assert!(mesh.is_watertight(), "{deg} degrees, {hole} in {bore}");
+        }
+    }
+}
+
+/// A plate 40 by 30 by 20 whose upright corners are rounded by 3, and its top rim by 6 (or
+/// bevelled): in the corners the rim's faces end in a point, and above it the round's (or the
+/// bevel's) long pieces meet in mitres. Closed as booleans see it, and hollowed exactly, closed
+/// and open.
+#[test]
+fn a_plate_whose_rim_is_wider_than_its_corners_is_hollowed_exactly() {
+    let (w, h, high, r, size, t) = (40.0, 30.0, 20.0, 3.0, 6.0, 2.0);
+    let plate = box_part(w, h, high);
+    let edges = plate.edges();
+    let up: Vec<usize> = (0..edges.len())
+        .filter(|&i| (edges[i].end.z - edges[i].start.z).abs() > 1.0)
+        .collect();
+    let plate = fillet_edges(&plate, &up, r).unwrap();
+    let rim = edge_at(&plate, |p| (p.z - high).abs() < 1e-9);
+    // the outline's area, moved in by `l`
+    let area = |l: f64| {
+        (w - 2.0 * l) * (h - 2.0 * l) - 4.0 * f64::max(r - l, 0.0).powi(2) * (1.0 - PI / 4.0)
+    };
+    let sum = |deep: f64, of: &dyn Fn(f64) -> f64| -> f64 {
+        let n = 20000;
+        let slices = (0..n).map(|i| of(deep * (i as f64 + 0.5) / n as f64));
+        slices.sum::<f64>() * deep / n as f64
+    };
+    for bevel in [false, true] {
+        let part = fillet_chain(&plate, rim, size, bevel).unwrap();
+        let scale = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+        let coarse = nurbix_brep::TessParams {
+            deflection: scale * 4e-4,
+            max_angle: 0.15,
+            refine: false,
+        };
+        let (mut mesh, told) = nurbix_brep::tessellate_part(&part, &coarse);
+        mesh.weld(scale * 5e-7);
+        assert!(mesh.is_watertight() && told.failed_faces == 0, "{bevel}");
+        // the wall's inner side `d` below its top, and in the way out of an open one
+        let small = size - t;
+        let slope = size + t * 2f64.sqrt();
+        let inside = |d: f64| match bevel {
+            true => area(f64::max(slope - t - d, t)),
+            false => area(size - (small * small - (small - d) * (small - d)).sqrt()),
+        };
+        let deep = if bevel { slope - 2.0 * t } else { small };
+        let closed = sum(deep, &inside) + area(t) * (high - 2.0 * t - deep);
+        let what = format!("bevel {bevel}");
+        hollowed(&what, &part, &[], closed);
+        let mouth = match bevel {
+            true => sum(t, &|d| area(slope - d)),
+            false => area(size) * t,
+        };
+        let open = [flat_at(&part, high)];
+        hollowed(&format!("{what}, open"), &part, &open, closed + mouth);
+    }
+}
+
+/// A round that runs from mitre to mitre along a plate's side is closed at the settings booleans
+/// see it with, and is no bevel there: chords cut its ends off in ears, which the round across
+/// the mitre had too.
+#[test]
+fn rounds_from_mitre_to_mitre_are_round_without_refinement() {
+    let plate = box_part(20.0, 14.0, 6.0);
+    let edges = plate.edges();
+    let rim: Vec<usize> = (0..edges.len())
+        .filter(|&i| edges[i].start.z > 5.9 && edges[i].end.z > 5.9)
+        .collect();
+    for size in [0.4, 1.0, 2.5] {
+        let part = fillet_edges(&plate, &rim, size).unwrap();
+        let scale = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+        for (off, max_angle) in [(1e-3, 0.2), (4e-4, 0.15), (1e-4, 0.1)] {
+            let coarse = nurbix_brep::TessParams {
+                deflection: scale * off,
+                max_angle,
+                refine: false,
+            };
+            let (mut mesh, told) = nurbix_brep::tessellate_part(&part, &coarse);
+            let volume = mesh.signed_volume();
+            mesh.weld(scale * 5e-7);
+            let what = format!("round {size} at {off}");
+            assert!(mesh.is_watertight() && told.failed_faces == 0, "{what}");
+            let exact = measure(&part).unwrap().0;
+            let skin = 4.0 * off * scale * 68.0 * 1.6 * size;
+            assert!((volume - exact).abs() < skin, "{what}: {volume}, {exact}");
         }
     }
 }
