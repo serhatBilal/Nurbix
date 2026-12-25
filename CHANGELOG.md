@@ -6,6 +6,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+
+### Changed
+
+## 0.1.0-beta.7 (2026-12-25)
+
+Rounding and hollowing reach further. Many edges, or all of a solid, are rounded in one step, with
+curvature-continuous borders if you like; what is rounded one step after another meets cleanly in
+any order; and real parts from other programs, with twisted blades, drilled holes and engraved
+letters, are hollowed with exact faces. The Python module comes ready-made for the first time.
+
+### Added
 - **Fillet and chamfer several edges in one step.** While the tool is open, every edge clicked
   joins it, and a second click takes it out; started on a picked face it takes all the face's
   edges. The rims of pockets and the feet of bosses meet in clean mitres in their corners, at any

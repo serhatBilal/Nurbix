@@ -68,7 +68,7 @@
 - **Eskiz:** her düzlemde ya da düz yüzeyde kısıtlı 2B eskizler — çizgi, dikdörtgen, daire, yay, çokgen, kanal, spline, elips, TrueType/OpenType yazı, kırpma; 23 kısıt türü ve düzenlenebilir ölçüler.
 - **Katılar:** ekstrüzyon (eğimli), döndürme, loft (daralma, burulma), yol boyunca süpürme, boru, helis (yay, diş), kabuk; yüzey üzerindeki eskizler cep açar ya da çıkıntı ekler.
 - **Eğriler ve yüzeyler:** uzayda spline'lar, gövdeye izdüşürülen eğriler, kesişimler; eğrilerden yüzeyler, doldurma, G2 ya da G3 sürekli geçişler, kontrol noktalarıyla biçimlendirme, tam kesim, dikme ve onarma.
-- **Değiştirme:** tam hassas birleştirme, çıkarma ve kesişim; yuvarlatma ve pah (değişken yarıçaplı ve teğet zincirler boyunca), köşe geçişleri, delikler, çoğaltma, aynalama; başarısız özellikler nedenini söyler.
+- **Değiştirme:** tam hassas birleştirme, çıkarma ve kesişim; yuvarlatma ve pah (aynı anda birçok kenar, değişken yarıçap, teğet zincirler, eğriliği sürekli G2), köşe geçişleri, delikler, çoğaltma, aynalama; başarısız özellikler nedenini söyler.
 - **Montaj:** bağlantılarla tutulan, tekrar kullanılan ve yerinde düzenlenen bileşenler; dosyasını izleyen parça dosyaları, kapalı mekanizmalar, patlatılmış görünüşler, çakışma denetimi.
 - **Teknik resim:** her birinde istenen sayıda görünüş bulunan çok sayfalı resimler; tam gizli çizgili izdüşüm, kesit ve detaylar, otomatik ve elle konan ölçüler, GD&T; modelin 3B toleransları resme ve STEP'e geçer; SVG, DXF ve PDF çıktısı.
 - **Yeniden kullanım ve denetim:** tek tablodan parça aileleri, çalışırken izlenen kurallar (en ince duvar, boşluk, kütle), kendi özelliklerinizi her parçaya yerleştirme.
