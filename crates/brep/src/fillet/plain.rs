@@ -152,16 +152,18 @@ pub(super) fn border(pts: &[Vec3], tol: f64, ends: f64) -> Option<Edge> {
 /// The border through `pts` where the surfaces `a` and `b` cross.
 pub(super) fn crossing(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64, diag: f64) -> Arc<Edge> {
     // (a ball's arc has few points: more between them, all on both surfaces)
-    let onto = |q: Vec3| ssi::onto_both(q, a, b, 0.01 * tol).unwrap_or(q);
+    let onto = |q: Vec3| ssi::onto_both(q, a, b, 0.01 * tol);
     let mut all = pts.to_vec();
     let last = all.len() - 1;
     for q in &mut all[1..last] {
-        *q = onto(*q);
+        *q = onto(*q).unwrap_or(*q);
     }
     for _ in 0..2 {
         let mut more = vec![all[0]];
         for w in all.windows(2) {
-            more.extend([onto((w[0] + w[1]) * 0.5), w[1]]);
+            // (one left on its chord would bend the curve off both)
+            more.extend(onto((w[0] + w[1]) * 0.5));
+            more.push(w[1]);
         }
         all = more;
     }

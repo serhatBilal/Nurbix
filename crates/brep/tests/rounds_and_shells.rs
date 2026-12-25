@@ -12,11 +12,11 @@
 //! `chained:` along whole chains.
 //! `shells:5,72` takes these two, `shells:0..300:25.4` solids so many times as large.
 
-use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, sphere_part};
+use nurbix_brep::primitives::{box_part, cone_part, cylinder_part, cylinder_part_in, sphere_part};
 use nurbix_brep::profile::{extrude_local, Loop2, Profile, Seg2};
 use nurbix_brep::{
     boolean, chamfer_edges, fillet_chain, fillet_edge, fillet_edges, mass_props, sharp_edges_of,
-    shell_body, shell_is_uneven, Edge, Face, Part, Surface, Xform,
+    shell_body, shell_is_uneven, Edge, Face, Frame, Part, Surface, Xform,
 };
 use nurbix_mesh::csg::BoolOp;
 use nurbix_mesh::tree::Tree;
@@ -316,6 +316,26 @@ fn measure(p: &Part) -> Result<(f64, f64), String> {
     }
     let m = mass_props(p, &mesh, &tags);
     Ok((m.volume, m.area))
+}
+
+/// How far an edge of `p` lies off a face it borders, at most: by its curve and the face's
+/// surface, not by triangles.
+fn off_its_faces(p: &Part) -> f64 {
+    let mut worst: f64 = 0.0;
+    for f in &p.faces {
+        if matches!(f.surface, Surface::Mesh(_)) {
+            continue;
+        }
+        for c in f.loops.iter().flat_map(|l| &l.coedges) {
+            let (a, b) = c.edge.range();
+            for k in 0..=24 {
+                let q = c.edge.curve.point(a + (b - a) * k as f64 / 24.0);
+                let (u, v) = f.surface.inverse(q, None);
+                worst = worst.max((f.surface.point(u, v) - q).length());
+            }
+        }
+    }
+    worst
 }
 
 /// Places in `part` that `shell` (its shell with walls `t` thick, without the faces `open`) has
@@ -1431,6 +1451,11 @@ fn shells_once_rounded(seed: u64, scale: f64, chains: bool) -> Found {
             }
         }
     }
+    let off = off_its_faces(&part);
+    if off > 2e-5 * part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length()) {
+        f.wrong
+            .push(format!("{seed} ({name}): an edge {off:.5} off its face"));
+    }
     let t = scale * [0.5, 1.0][r.below(2) as usize];
     let flat = |k: &usize| matches!(part.faces[*k].surface, Surface::Plane { .. });
     let flat: Vec<usize> = (0..part.faces.len()).filter(flat).collect();
@@ -2156,9 +2181,24 @@ fn walls_told_out_of_a_grid_end_in_the_right_corners() {
     for (f, seed) in found.iter().zip(seeds) {
         assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);
         assert!(f.wrong.is_empty(), "{:?}", f.wrong);
-        // (156 itself has a rim of short straight pieces, a hundredth off its round)
-        let even = seed == 156 || f.uneven.is_empty();
-        assert!(even, "told to be off: {:?}", f.uneven);
+        assert!(f.uneven.is_empty(), "told to be off: {:?}", f.uneven);
+    }
+}
+
+/// A round's borders lie on the faces they part: where it runs over a notch in the rim, whose
+/// border then touches it (156: the cut across the round stopped short and the rim was left in
+/// straight bits, a tenth of a millimetre off), and where its end crosses a wall at a slant
+/// (375: points were left on the chord, a few thousandths off).
+#[test]
+fn the_borders_of_rounds_lie_on_their_faces() {
+    for (seed, edge, size) in [(156, 15, 3.0), (375, 17, 1.0)] {
+        let (part, name) = solid(seed, 1.0).unwrap();
+        let out = fillet_chain(&part, edge, size, false).unwrap();
+        assert!(measure(&out).is_ok(), "{name}");
+        let off = off_its_faces(&out);
+        assert!(off < 3e-4, "{name}: {off}");
+        let bits = |e: &&std::sync::Arc<Edge>| matches!(e.curve, nurbix_brep::Curve::Polyline(_));
+        assert_eq!(out.edges().iter().filter(bits).count(), 0, "{name}");
     }
 }
 
@@ -3209,6 +3249,91 @@ fn an_edge_that_ends_at_a_foot_round_ends_flat() {
             let want = area * (15.0 - r);
             assert!((got - want).abs() < 1e-3, "{r}, {size}: {got}, not {want}");
             assert_eq!(made.faces.len(), first.faces.len() + 2);
+        }
+    }
+}
+
+/// A block 16 wide with a bore along x and a thin hole, `slant` from square to the bore's wall,
+/// that runs from the bore out through the top.
+fn slanted_hole(slant: f64, bore: f64, hole: f64) -> Part {
+    let block = box_part(16.0, 16.0, 16.0);
+    let along = |o: Vec3, axis: Vec3| Frame::new(o, axis, Vec3::new(0.0, 1.0, 0.0));
+    let bored = along(Vec3::new(-1.0, 8.0, 8.0), Vec3::new(1.0, 0.0, 0.0));
+    let bored = cylinder_part_in(bored, bore, 18.0);
+    let axis = Vec3::new(slant.sin(), 0.0, slant.cos());
+    let thin = along(Vec3::new(4.0, 8.0, 8.0), axis);
+    let thin = cylinder_part_in(thin, hole, 9.0 / slant.cos());
+    let part = boolean(&block, &bored, BoolOp::Subtract).unwrap();
+    boolean(&part, &thin, BoolOp::Subtract).unwrap()
+}
+
+/// The rim of a thin slanted hole in a bore: at its sharp end the ball goes round a bend that is
+/// tighter the more the hole slants. Up to the size where the way of the ball's middle bends as
+/// tightly as the ball itself the round is exact; beyond, it would fold back over itself, and is
+/// refused as too large.
+#[test]
+fn a_slanted_rim_is_rounded_until_the_round_folds() {
+    let bore = 2.6;
+    for (deg, hole) in [
+        (20, 0.28),
+        (30, 0.28),
+        (40, 0.5),
+        (50, 0.28),
+        (50, 0.5),
+        (60, 0.5),
+    ] {
+        let slant = f64::from(deg).to_radians();
+        // how tightly the way of the middle bends at the sharp end: it lies on the cylinders
+        // the ball's radius outside the hole and outside the bore
+        let bend = |r: f64| {
+            let across = 1.0 / ((hole + r) * slant.cos()) + slant.tan() / (bore + r);
+            1.0 / across.hypot(1.0 / (bore + r))
+        };
+        let (mut fits, mut folds) = (0.0, 10.0);
+        for _ in 0..50 {
+            let r = 0.5 * (fits + folds);
+            *if bend(r) > r { &mut fits } else { &mut folds } = r;
+        }
+        let part = slanted_hole(slant, bore, hole);
+        let on_the_bore = |p: Vec3| ((p.y - 8.0).hypot(p.z - 8.0) - bore).abs() < 1e-4;
+        let rim = edge_at(&part, |p| {
+            on_the_bore(p) && p.z > 8.0 && p.x > 0.1 && p.x < 15.9
+        });
+        for part_of in [0.3, 0.7, 0.95] {
+            let what = format!("{deg} degrees, hole {hole}, {part_of} of {fits:.3}");
+            let out = fillet_chain(&part, rim, part_of * fits, false);
+            let out = out.unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(measure(&out).is_ok(), "{what}");
+            let off = off_its_faces(&out);
+            assert!(off < 1e-5, "{what}: {off}");
+        }
+        for part_of in [1.05, 1.5] {
+            let out = fillet_chain(&part, rim, part_of * fits, false);
+            let refused = matches!(out, Err(nurbix_brep::FilletError::BadSize));
+            assert!(
+                refused,
+                "{deg} degrees, hole {hole}, {part_of} of {fits:.3}"
+            );
+        }
+    }
+}
+/// The wall of a thin slanted hole closes at the settings booleans see their solids with too: a
+/// chord most of the way round it once ran beside the rim and doubled an edge of it.
+#[test]
+fn thin_slanted_holes_are_closed_without_refinement() {
+    for (bore, deg) in [(2.0, 20), (2.0, 30), (2.0, 40), (2.6, 30), (4.0, 30)] {
+        for hole in [0.15, 0.28] {
+            let part = slanted_hole(f64::from(deg).to_radians(), bore, hole);
+            let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+            let coarse = nurbix_brep::TessParams {
+                deflection: size * 4e-4,
+                max_angle: 0.15,
+                refine: false,
+            };
+            let (mut mesh, told) = nurbix_brep::tessellate_part(&part, &coarse);
+            mesh.weld(size * 5e-7);
+            assert_eq!(told.failed_faces, 0);
+            assert!(mesh.is_watertight(), "{deg} degrees, {hole} in {bore}");
         }
     }
 }

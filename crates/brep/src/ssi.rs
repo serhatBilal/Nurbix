@@ -15,7 +15,7 @@
 //! few control points as keep it within the tolerance.
 
 use crate::geom::{unwrap_near, Curve, Frame, Surface};
-use crate::topo::{Face, Part};
+use crate::topo::{Edge, Face, Part};
 use nurbix_nurbs::fit::{
     approximate_curve_within, interpolate_curve, interpolate_curve_ends, interpolate_curve_local,
 };
@@ -1056,11 +1056,35 @@ fn stray_points(
     (out, strays)
 }
 
-/// The point of the meeting of the surfaces `a` and `b` near `q`: projected onto each in turn
-/// until the two projections agree within a tenth of `tol` (where the surfaces cross, this
-/// closes in on their curve); `None` if it does not settle.
-pub(crate) fn onto_both(q: Vec3, a: &Surface, b: &Surface, tol: f64) -> Option<Vec3> {
-    let mut q = q;
+/// The point of the meeting of the surfaces `a` and `b` near `q`, within a tenth of `tol` of
+/// both. Where they cross, the line their tangent planes at its feet share is gone to, again
+/// and again; where they all but touch (or that does not close in), `q` is projected onto each
+/// in turn until the two agree; `None` if that does not settle.
+pub(crate) fn onto_both(at: Vec3, a: &Surface, b: &Surface, tol: f64) -> Option<Vec3> {
+    let mut q = at;
+    let mut feet = (None, None);
+    let mut last = f64::MAX;
+    for _ in 0..12 {
+        let (u, v) = a.inverse(q, feet.0);
+        let (s, t) = b.inverse(q, feet.1);
+        feet = (Some((u, v)), Some((s, t)));
+        let (pa, pb) = (a.point(u, v), b.point(s, t));
+        let off = (q - pa).length().max((q - pb).length());
+        if off <= 0.1 * tol {
+            return Some(q);
+        }
+        let (na, nb) = (a.normal(u, v), b.normal(s, t));
+        let c = na.dot(nb);
+        let det = 1.0 - c * c;
+        // (each step at least halves what is left, or this is not its way)
+        if det < 4e-4 || off > 0.5 * last {
+            break;
+        }
+        last = off;
+        let (da, db) = ((q - pa).dot(na), (q - pb).dot(nb));
+        q = q + na * ((c * db - da) / det) + nb * ((c * da - db) / det);
+    }
+    let mut q = at;
     for _ in 0..60 {
         let (u, v) = a.inverse(q, None);
         let qa = a.point(u, v);
@@ -1263,6 +1287,19 @@ fn faces_meet(a: &Face, b: &Face, tol: f64, at: Option<&[Vec3]>) -> Vec<SsiCurve
             None => true,
         })
     };
+    // within a hair of the border of each face that is not under it
+    let beside = |h: &Hit| {
+        [a, b].iter().zip(&outlines).all(|(f, o)| {
+            let on_border = |e: &Edge| {
+                let t = crate::exact::param_on(e, h.p);
+                (e.curve.point(t) - h.p).length() <= 2.0 * tol
+            };
+            let mut border = f.loops.iter().flat_map(|l| &l.coedges);
+            o.as_ref()
+                .is_none_or(|o| crate::tess::outline_contains(f, o, h.p))
+                || border.any(|c| on_border(&c.edge))
+        })
+    };
     // the last point within both faces from `from` (within) towards `to` (without)
     let edge = |from: &Hit, to: &Hit| -> Hit {
         let d = to.p - from.p;
@@ -1358,6 +1395,9 @@ fn faces_meet(a: &Face, b: &Face, tol: f64, at: Option<&[Vec3]>) -> Vec<SsiCurve
             dense
         };
         let mut within: Vec<bool> = hits.iter().map(&inside).collect();
+        if !closed {
+            run_out(&hits, &mut within, &beside, 0.01 * tr.size);
+        }
         if within.iter().all(|w| *w) {
             out.extend(tr.finish(&hits, closed, singular));
             continue;
@@ -1416,6 +1456,31 @@ fn faces_meet(a: &Face, b: &Face, tol: f64, at: Option<&[Vec3]>) -> Vec<SsiCurve
         }
     }
     out
+}
+
+/// The ends of an open branch that runs out along a face's border, touching it there (a round
+/// that begins at a bored hole's rim: the two cuts leave the rim's corner in one direction):
+/// where it leaves the face lies open to a hundred times the tolerance, but where it ends does
+/// not. So a last stretch no longer than `most` and all `beside` the border counts as within.
+fn run_out(hits: &[Hit], within: &mut [bool], beside: &dyn Fn(&Hit) -> bool, most: f64) {
+    let n = hits.len();
+    let (Some(first), Some(last)) = (
+        within.iter().position(|w| *w),
+        within.iter().rposition(|w| *w),
+    ) else {
+        return;
+    };
+    let long = |r: std::ops::Range<usize>| -> f64 {
+        r.map(|i| (hits[i + 1].p - hits[i].p).length()).sum()
+    };
+    let own = long(first..last);
+    let most = most.min(0.5 * own);
+    if first > 0 && long(0..first) <= most && hits[..first].iter().all(beside) {
+        within[..first].fill(true);
+    }
+    if last + 1 < n && long(last..n - 1) <= most && hits[last + 1..].iter().all(beside) {
+        within[last + 1..].fill(true);
+    }
 }
 
 /// Whether the segments a0-a1 and b0-b1 of the plane cross (touching at an end counts).
@@ -1502,6 +1567,33 @@ mod tests {
     const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
     const Y: Vec3 = Vec3::new(0.0, 1.0, 0.0);
     const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
+    #[test]
+    fn a_point_beside_two_surfaces_is_brought_onto_both() {
+        // a ring cut by a plane beside its axis, near where it lies flattest to the plane
+        let ring = Surface::Torus {
+            frame: world(Vec3::ZERO, X, Z),
+            major: 5.5,
+            minor: 1.0,
+        };
+        for (y, off) in [(4.0, 0.01), (4.4, 0.003), (4.49, 1e-4)] {
+            let wall = Surface::Plane(world(Vec3::new(0.0, y, 0.0), Y, X));
+            let z = (4.5f64 * 4.5 - y * y).sqrt();
+            for d in [Y, Z, X, (Y + Z) * -1.0] {
+                let p = onto_both(Vec3::new(0.0, y, z) + d * off, &ring, &wall, 1e-7).unwrap();
+                let (u, v) = ring.inverse(p, None);
+                assert!((ring.point(u, v) - p).length() < 1e-8, "{y}");
+                assert!((p.y - y).abs() < 1e-8, "{y}");
+                assert!(
+                    (p - Vec3::new(0.0, y, z)).length() < 8.0 * off,
+                    "{y}: {p:?}"
+                );
+            }
+        }
+        // apart: nothing
+        let wall = Surface::Plane(world(Vec3::new(0.0, 7.0, 0.0), Y, X));
+        assert!(onto_both(Vec3::new(0.0, 6.6, 0.0), &ring, &wall, 1e-7).is_none());
+    }
 
     /// Every point lies on both surfaces, and the chords stay within the tolerance.
     fn check(c: &SsiCurve, a: &Surface, b: &Surface, tol: f64) {

@@ -23,6 +23,22 @@ pub(super) fn section(row: &[Vec3], chamfer: bool, tol: f64) -> Option<NurbsCurv
     on.then(|| arc(c, row[0], row[last])).flatten()
 }
 
+/// How far the round goes on from its section `a` to the next one `b` where it goes on least,
+/// against the ball's middle: 1 on a straight way, 0 where the way bends as tightly as the ball
+/// itself. Below that the round folds back over itself: what the ball leaves behind on the inside
+/// of the bend runs against its travel. `None` where that cannot be told.
+pub(super) fn advance(a: &[Vec3], b: &[Vec3]) -> Option<f64> {
+    let middle = |r: &[Vec3]| circumcentre(r[0], r[r.len() / 2], r[r.len() - 1]);
+    let (c, d) = (middle(a)?, middle(b)?);
+    let on = d - c;
+    let far = on.length();
+    if a.len() != b.len() || far <= 1e-6 * (a[0] - c).length() {
+        return None;
+    }
+    let each = a.iter().zip(b).map(|(p, q)| (*q - *p).dot(on));
+    Some(each.fold(f64::MAX, f64::min) / (far * far))
+}
+
 pub(super) struct Strip {
     pub surface: Surface,
     /// Its borders on the two faces.
@@ -94,9 +110,15 @@ impl Strip {
     /// Whether the section `row` lies on the strip.
     pub(super) fn holds(&self, row: &[Vec3]) -> bool {
         let last = row.len() - 1;
-        let on = |c: &Curve, p: Vec3| (c.point(c.inverse(p)) - p).length() <= self.tol;
-        on(&self.sides[0], row[0]) && on(&self.sides[1], row[last]) && {
-            let (u, v) = self.surface.inverse(row[last / 2], None);
+        let at = [
+            self.sides[0].inverse(row[0]),
+            self.sides[1].inverse(row[last]),
+        ];
+        let on = |c: &Curve, t: f64, p: Vec3| (c.point(t) - p).length() <= self.tol;
+        on(&self.sides[0], at[0], row[0]) && on(&self.sides[1], at[1], row[last]) && {
+            // (looked for from between its ends: where the ball goes round a tight bend the
+            // strip comes near itself, and the nearest place at large may be another)
+            let (u, v) = (self.surface).inverse(row[last / 2], Some((0.5, 0.5 * (at[0] + at[1]))));
             (self.surface.point(u, v) - row[last / 2]).length() <= self.tol
         }
     }

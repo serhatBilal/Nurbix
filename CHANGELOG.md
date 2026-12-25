@@ -40,6 +40,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   right, and cut, drilled and joined exactly.
 - STEP files with a torus that runs through its own axis (`DEGENERATE_TOROIDAL_SURFACE`) are read,
   and such faces are written that way.
+- **Parts with thin slanted holes can be cut and joined.** The wall of a thin hole that meets a bore
+  or a face at a slant was often left with a gap in the triangles booleans fall back on, and the
+  next step was refused.
+- A round along the rim of a slanted hole that is too large for its sharp end, where it would fold
+  back over itself, is refused as too large. Before, a wrong face came out, or the step after it
+  failed.
+- The borders of rounds lie on their faces also where a round runs over a notch in the rim or ends
+  in a slanted wall: they were up to a tenth of a millimetre off there.
 
 ### Added
 - **Dimensions on the isometric view.** Edges, corners and circles are dimensioned there as on the

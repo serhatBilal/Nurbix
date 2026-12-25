@@ -2764,7 +2764,11 @@ fn tessellate_face_metric(
 
     // Adaptive refinement: split free edges whose chord strays from the surface by more than
     // the deflection (long triangles spanning a curved region, e.g. between boundary vertices).
-    if p.refine && !matches!(surface, Surface::Plane(_)) {
+    // (Without refinement only those that go more than a third of the way round: they cut right
+    // across a pipe, and one that all but closes the turn joins two neighbouring points of the
+    // boundary by way of the inside, a second edge between them.)
+    let periods = [surface.period_u(), surface.period_v()];
+    if (p.refine || periods.iter().any(Option::is_some)) && !matches!(surface, Surface::Plane(_)) {
         let mut budget = 4_000usize;
         for _ in 0..6 {
             let mut adds: Vec<(f64, Uv)> = Vec::new();
@@ -2787,6 +2791,14 @@ fn tessellate_face_metric(
                     let (ua, ub) = (info[ia].0, info[ib].0);
                     let (pa, pb) = (surface.point(ua.0, ua.1), surface.point(ub.0, ub.1));
                     let um = (0.5 * (ua.0 + ub.0), 0.5 * (ua.1 + ub.1));
+                    let round =
+                        |way: f64, period: Option<f64>| period.is_some_and(|x| way.abs() > x / 3.0);
+                    if !p.refine
+                        && !round(ua.0 - ub.0, periods[0])
+                        && !round(ua.1 - ub.1, periods[1])
+                    {
+                        continue;
+                    }
                     // ... and on a ruled strip only across the surface: where its ends are
                     // sampled at different parameters (a circle against an ellipse) the
                     // parameter midpoint lies beside the chord's along the surface, which is

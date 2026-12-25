@@ -4,7 +4,7 @@
 //! cutter is a solid whose side faces are NURBS surfaces interpolated through the stations
 //! (legs, and one smooth fillet face on the ball), applied with the usual boolean.
 
-use super::strip::Strip;
+use super::strip::{advance, Strip};
 use super::{
     clip_half_space, clip_near, diag_of, faces_of, third_face_normal, Cutter, FilletError,
 };
@@ -850,6 +850,7 @@ pub(super) fn lone_strips(
                 Ends::Faces,
                 &always,
                 exact,
+                &Default::default(),
             )
         });
     }
@@ -869,7 +870,7 @@ pub(super) fn lone_strips(
             l.coedges.splice(at..=at, two);
         }
     }
-    chain_free_fillet(&halved, &halves, &[true, true], true, size, across)
+    chain_free_fillet(&halved, &halves, &[true, true], true, size, across).ok()?
 }
 
 /// Round a rim that closes on itself (an elliptical or free-form hole, say) by editing the
@@ -2098,7 +2099,8 @@ fn run_on(row: &[Vec3]) -> Option<Vec<Vec3>> {
 /// fillet strips. The faces are trimmed to the contact curves and each edge of the chain gives
 /// one NURBS strip of the ball surface; an open chain closes at its ends in third faces as a
 /// single edge does (see [`Close::Face`]), or in a point (see [`Close::Point`]). `None` when the
-/// chain is not of that kind.
+/// chain is not of that kind; refused where the ball goes round a bend tighter than itself (the
+/// narrow end of a slanted hole's rim): the round would fold back over itself there.
 pub(super) fn chain_free_fillet(
     part: &Part,
     chain: &[Arc<Edge>],
@@ -2106,9 +2108,10 @@ pub(super) fn chain_free_fillet(
     closed: bool,
     size: f64,
     across: Across,
-) -> Option<Part> {
+) -> Result<Option<Part>, FilletError> {
     let always = || true;
-    exact_or_sampled(|exact| {
+    let folded = std::cell::Cell::new(false);
+    let out = exact_or_sampled(|exact| {
         rolled_chain(
             part,
             chain,
@@ -2119,8 +2122,13 @@ pub(super) fn chain_free_fillet(
             Ends::Any,
             &always,
             exact,
+            &folded,
         )
-    })
+    });
+    match folded.get() && out.is_none() {
+        true => Err(FilletError::BadSize),
+        false => Ok(out),
+    }
 }
 
 /// What `made` makes with exact strips; with sampled ones where that does not close up.
@@ -2155,6 +2163,7 @@ pub(super) fn pointed_edge_fillet(
             Ends::Point,
             alone,
             exact,
+            &Default::default(),
         )
     })
 }
@@ -2225,6 +2234,7 @@ enum Close {
 /// [`chain_free_fillet`]; `ends`: how it may close; with [`Ends::Point`] only when the chain
 /// is `alone`. With `exact` the strips that are no plain surface go through the ball's true arcs
 /// (see [`Strip`]) where they can; whether any does is told too.
+/// `folded` is set where the round would fold back over itself (see [`advance`]).
 #[allow(clippy::too_many_arguments)]
 fn rolled_chain(
     part: &Part,
@@ -2236,6 +2246,7 @@ fn rolled_chain(
     ends: Ends,
     alone: &dyn Fn() -> bool,
     exact_strips: bool,
+    folded: &std::cell::Cell<bool>,
 ) -> Option<(Part, bool)> {
     let chamfer = across != Across::Round;
     let m = chain.len();
@@ -3490,6 +3501,47 @@ fn rolled_chain(
             [before, after]
         })
         .collect();
+    // (looked at closer where the round goes on slowly: the fold may lie between two sections)
+    let folds = |k: usize, rows: &[(f64, &Vec<Vec3>)]| -> bool {
+        let link = &links[k];
+        let between = |a: f64, b: f64| {
+            let s = 0.5 * (a + b);
+            let (e, t) = station(k, s);
+            let (o, _) = section(link.faces, e, t, link.with, radius(s)).ok()?;
+            Some((s, o))
+        };
+        type Placed = (f64, Vec<Vec3>);
+        let mut pairs: Vec<(Placed, Placed, usize)> = rows
+            .windows(2)
+            .filter(|w| advance(w[0].1, w[1].1).is_some_and(|x| x < 0.5))
+            .map(|w| ((w[0].0, w[0].1.clone()), (w[1].0, w[1].1.clone()), 0))
+            .collect();
+        while let Some((a, b, depth)) = pairs.pop() {
+            match advance(&a.1, &b.1) {
+                Some(x) if x < -1e-3 => {
+                    if super::trace() {
+                        eprintln!("fillet: the round folds over itself");
+                    }
+                    return true;
+                }
+                Some(x) if x < 0.5 && depth < 4 => {
+                    if let Some(mid) = between(a.0, b.0) {
+                        pairs.push((a, mid.clone(), depth + 1));
+                        pairs.push((mid, b, depth + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    };
+    let placed = |k: usize| -> Vec<(f64, &Vec<Vec3>)> {
+        places[k].iter().copied().zip(&strips[k]).collect()
+    };
+    if !chamfer && (0..m).any(|k| folds(k, &placed(k))) {
+        folded.set(true);
+        return None;
+    }
     // a strip along a line or an arc whose sections all lie on a cylinder, a torus, a plane or a
     // cone is that, not a spline through them
     let fine = 1e-9 * diag.max(1.0);
@@ -3532,17 +3584,27 @@ fn rolled_chain(
                 |r: &Option<(f64, Vec<Vec3>)>| r.as_ref().is_some_and(|r| !strip.holds(&r.1));
             let off: Vec<bool> = between.iter().map(strays).collect();
             if !off.contains(&true) {
+                let close: Vec<(f64, &Vec<Vec3>)> = rows.iter().map(|r| (r.0, &r.1)).collect();
+                if !chamfer && folds(k, &close) {
+                    folded.set(true);
+                    return None;
+                }
                 if strip.swings {
                     return None;
                 }
                 break strip;
             }
             // (sections this close that still leap: the strips meet there at a kink, or the
-            // faces with a gap between them; next to a point they may have to be close)
-            let close = if whole { 1e-2 } else { 1e-3 };
+            // faces with a gap between them; next to a point they may have to be close, and so
+            // at the narrow ends of a slanted hole's rim, which the ball goes round in a wide
+            // sweep: there they come together as they get closer)
             let leaps = |i: usize| {
-                let (a, b) = (rows[i].0, rows[i + 1].0);
-                off[i] && b - a < close * radius(a).min(radius(b))
+                let ((a, x), (b, y)) = (&rows[i], &rows[i + 1]);
+                let r = radius(*a).min(radius(*b));
+                let tip = |j: usize| (x[j * (x.len() - 1)] - y[j * (y.len() - 1)]).length();
+                let sweeps = tip(0).max(tip(1)) < 0.2 * r;
+                let close = if whole && !sweeps { 1e-2 } else { 1e-3 };
+                off[i] && b - a < close * r
             };
             if rows.len() > 400 || (0..off.len()).any(leaps) {
                 return None;
@@ -3576,6 +3638,9 @@ fn rolled_chain(
     } else {
         None
     };
+    if folded.get() {
+        return None;
+    }
     let all_exact = skins.is_some();
     let skins = skins.unwrap_or_else(|| (0..m).map(|_| None).collect());
     // the surfaces known before the fits

@@ -2663,13 +2663,16 @@ fn fillet_chain_at(
     // rebuilds every face of the part from its mesh)
     let all = part.edges();
     let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
-    let strips = travel(&all, &chain, 1e-6 * diag_of(part)).and_then(|(forward, closed)| {
-        let across = match chamfer {
-            true => Across::Chamfer,
-            false => Across::Round,
-        };
-        super::free::chain_free_fillet(part, &edges, &forward, closed, size, across)
-    });
+    let strips = match travel(&all, &chain, 1e-6 * diag_of(part)) {
+        Some((forward, closed)) => {
+            let across = match chamfer {
+                true => Across::Chamfer,
+                false => Across::Round,
+            };
+            super::free::chain_free_fillet(part, &edges, &forward, closed, size, across)?
+        }
+        None => None,
+    };
     if let Some(out) = strips.filter(rim_result_is_sound) {
         super::made_by("a chain's strips");
         return Ok(named(out));
@@ -2748,7 +2751,8 @@ fn rolled(part: &Part, chain: &[usize], size: f64, across: Across) -> Option<Par
         .map(|e| all.iter().position(|h| Arc::ptr_eq(h, e)))
         .collect::<Option<_>>()?;
     let (forward, closed) = travel(&all, &chain, 1e-6 * diag_of(&healed))?;
-    let mut out = super::free::chain_free_fillet(&healed, &picked, &forward, closed, size, across)?;
+    let mut out =
+        super::free::chain_free_fillet(&healed, &picked, &forward, closed, size, across).ok()??;
     out.name = part.name.clone();
     out.color = part.color;
     rim_result_is_sound(&out).then_some(out)
@@ -3444,6 +3448,7 @@ mod tests {
             size,
             Across::Round,
         )
+        .unwrap()
         .expect("rolled");
         let split_change = solid(&out).0 - solid(&split).0;
         assert_eq!(out.faces.len(), whole.faces.len());
@@ -3615,6 +3620,7 @@ mod tests {
                 1.0,
                 Across::Round,
             )
+            .unwrap()
             .expect("rolled");
             let want = -K * (17.0 - XBAR / s + 17.0 + (3.0 - XBAR) * PI / 2.0);
             let change = volume(&out) - volume(&part);
@@ -3654,6 +3660,7 @@ mod tests {
             1.0,
             Across::Round,
         )
+        .unwrap()
         .expect("rolled");
         let (v0, _, _) = solid(&part);
         let (v1, closed, failed) = solid(&out);
@@ -3708,6 +3715,7 @@ mod tests {
             1.0,
             Across::Round,
         )
+        .unwrap()
         .expect("rolled");
         // removed: the spandrel's points (y in from the front, w down from the top) each run
         // from the left side to the hollow
