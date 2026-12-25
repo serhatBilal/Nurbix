@@ -8,7 +8,7 @@ pub mod writer;
 
 pub use writer::{write_step, write_step_pmi, write_step_tree, PmiOut, SemanticOut};
 
-use nurbix_brep::{Part, Xform};
+use nurbix_brep::Part;
 
 #[derive(Debug)]
 pub enum Error {
@@ -27,30 +27,7 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The products of a file and what each is made of.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Tree {
-    pub products: Vec<Product>,
-    /// Those that are part of no other.
-    pub roots: Vec<usize>,
-}
-
-/// A part or an assembly: its solids (indices of parts) and the products in it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Product {
-    pub name: String,
-    pub parts: Vec<usize>,
-    pub kids: Vec<Use>,
-}
-
-/// A product in another: where it is there. The name is that of the occurrence, empty when it
-/// has none of its own.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Use {
-    pub product: usize,
-    pub name: String,
-    pub xform: Xform,
-}
+pub use nurbix_brep::tree::{Product, Tree, Use};
 
 #[derive(Debug, Default)]
 pub struct StepModel {

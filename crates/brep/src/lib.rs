@@ -44,6 +44,7 @@ pub mod sweep;
 pub mod tess;
 pub mod thread;
 pub mod topo;
+pub mod tree;
 mod trim_shell;
 pub mod unify;
 pub mod weldment;

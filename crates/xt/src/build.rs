@@ -1,8 +1,9 @@
-//! The B-Rep of the nodes: bodies (placed by their assembly instances), their faces, loops and
+//! The B-Rep of the nodes: bodies and the assemblies they are in, their faces, loops and
 //! edges, the geometry under them, colours and names. XT lengths are metres; parts come out in
 //! millimetres.
 
 use crate::text::{Header, Node, Nodes};
+use nurbix_brep::tree::{Affine, Nest, Nested, Settled, Tree};
 use nurbix_brep::{CoEdge, Curve, Edge, Face, Frame, Loop, Part, Surface, Xform};
 use nurbix_nurbs::{fit, NurbsCurve, NurbsSurface, Vec3, Vec4};
 use std::collections::HashMap;
@@ -22,7 +23,7 @@ const FIN: u16 = 17;
 const REGION: u16 = 19;
 const POINT: u16 = 29;
 
-/// A part of the file: its name and solid (millimetres, placed).
+/// A part of the file: its name and solid (millimetres).
 #[derive(Clone, Debug)]
 pub struct XtPart {
     pub name: String,
@@ -31,9 +32,29 @@ pub struct XtPart {
 
 #[derive(Clone, Debug, Default)]
 pub struct XtModel {
+    /// Each part once, in its own frame.
     pub parts: Vec<XtPart>,
+    /// The parts where the file's assemblies put them, in the order met on the way through
+    /// `tree`.
+    pub placed: Vec<(usize, Xform)>,
+    /// The assemblies, `None` when there is none.
+    pub tree: Option<Tree>,
     /// What the reader noticed (schema, modeller, faces it could not build), for `info`.
     pub notes: Vec<String>,
+}
+
+impl XtModel {
+    /// The parts in their places.
+    pub fn bodies(&self) -> Vec<XtPart> {
+        let put = |&(i, x): &(usize, Xform)| {
+            let XtPart { name, part } = &self.parts[i];
+            XtPart {
+                name: name.clone(),
+                part: part.transformed(&x),
+            }
+        };
+        self.placed.iter().map(put).collect()
+    }
 }
 
 /// A curve's parameter range (a closed analytic curve: one turn; a polyline: its points).
@@ -872,55 +893,130 @@ fn placement(n: &Nodes, t: &Node) -> Xform {
     x
 }
 
-/// The bodies under `root` with their placements and names (assemblies walked down).
-fn bodies(
-    n: &Nodes,
-    root: u32,
-    at: Xform,
-    name: &str,
-    out: &mut Vec<(u32, Xform, String)>,
-    depth: usize,
-) {
-    let Some(node) = n.get(root) else { return };
-    if depth > 64 {
-        return;
+/// The bodies and assemblies under the root as products, the bodies numbered as they are met.
+struct Products<'a> {
+    ctx: Ctx<'a>,
+    nest: Nest,
+    of: HashMap<u32, usize>,
+    bodies: Vec<u32>,
+}
+
+impl Products<'_> {
+    /// The product of node `i` (a body or an assembly).
+    fn product(&mut self, i: u32) -> Option<usize> {
+        if let Some(&k) = self.of.get(&i) {
+            return Some(k);
+        }
+        let n = self.ctx.n;
+        let node = n.get(i)?;
+        if node.ty != BODY && node.ty != ASSEMBLY {
+            return None;
+        }
+        let k = self.nest.products.len();
+        self.of.insert(i, k);
+        self.nest.products.push(Nested {
+            name: self.ctx.name(node).unwrap_or_default(),
+            ..Default::default()
+        });
+        if node.ty == BODY {
+            self.nest.products[k].parts = vec![(self.bodies.len(), Affine::IDENTITY)];
+            self.bodies.push(i);
+            return Some(k);
+        }
+        let mut inst = n.ptr(node, "sub_instance");
+        for _ in 0..100_000 {
+            let Some(it) = n.get(inst).filter(|x| x.ty == INSTANCE) else {
+                break;
+            };
+            let at = n.get(n.ptr(it, "transform"));
+            let at = at.map_or(Affine::IDENTITY, |t| Affine::from(&placement(n, t)));
+            if let Some(kid) = self.product(n.ptr(it, "part")) {
+                let name = self.ctx.name(it).unwrap_or_default();
+                let of = &mut self.nest.products[kid].name;
+                if of.is_empty() {
+                    // "nut:2" is a nut
+                    let bare = name.rsplit_once(':');
+                    let bare = bare.filter(|(_, n)| n.bytes().all(|b| b.is_ascii_digit()));
+                    *of = bare.map_or(name.as_str(), |(b, _)| b).to_string();
+                }
+                self.nest.products[k].kids.push((kid, name, at));
+            }
+            inst = n.ptr(it, "next_in_part");
+        }
+        gather(&mut self.nest, k);
+        Some(k)
     }
-    match node.ty {
-        BODY => out.push((root, at, name.to_string())),
-        ASSEMBLY => {
-            let mut inst = n.ptr(node, "sub_instance");
-            let mut k = 0;
-            while inst != 0 && k < 100_000 {
-                k += 1;
-                let Some(i) = n.get(inst) else { break };
-                if i.ty != INSTANCE {
-                    break;
-                }
-                let place = n
-                    .get(n.ptr(i, "transform"))
-                    .map(|t| placement(n, t))
-                    .unwrap_or(Xform::translation(Vec3::ZERO));
-                let part = n.ptr(i, "part");
-                let label = format!("{name}#{k}");
-                bodies(n, part, place.then(&at), &label, out, depth + 1);
-                inst = n.ptr(i, "next_in_part");
-            }
-        }
-        74 | 176 => {
+
+    /// The products `i` stands for: itself, or those of the list it is.
+    fn roots(&mut self, i: u32, depth: usize) {
+        let n = self.ctx.n;
+        let Some(node) = n.get(i).filter(|_| depth < 64) else {
+            return;
+        };
+        if matches!(node.ty, 74 | 176) {
             for p in n.ptrs(node, "entries") {
-                if p != 0 {
-                    bodies(n, p, at, name, out, depth + 1);
-                }
+                self.roots(p, depth + 1);
             }
+        } else if let Some(k) = self.product(i) {
+            self.nest.roots.push(k);
         }
-        _ => {}
+    }
+}
+
+/// The bodies of one part may come as so many instances, all of one name and in one place:
+/// they are put in one product.
+fn gather(nest: &mut Nest, k: usize) {
+    let products = &mut nest.products;
+    let mut groups: Vec<Vec<(usize, String, Affine)>> = Vec::new();
+    let mut at: HashMap<(String, String, [i64; 12]), usize> = HashMap::new();
+    for kid in std::mem::take(&mut products[k].kids) {
+        let p = &products[kid.0];
+        let key = (p.name.clone(), kid.1.clone(), kid.2.key());
+        let g = *at.entry(key).or_insert(groups.len());
+        // (the same body twice in one place is two of them)
+        let bodies = |g: &Vec<(usize, String, Affine)>| {
+            p.kids.is_empty()
+                && g.iter()
+                    .all(|o| o.0 != kid.0 && products[o.0].kids.is_empty())
+        };
+        match groups.get_mut(g).filter(|g| bodies(g)) {
+            Some(g) => g.push(kid),
+            None => groups.push(vec![kid]),
+        }
+    }
+    for g in groups {
+        let (first, name, place) = g[0].clone();
+        let mut kid = first;
+        if g.len() > 1 {
+            let parts = g.iter().flat_map(|o| products[o.0].parts.clone());
+            let whole = Nested {
+                name: products[first].name.clone(),
+                parts: parts.collect(),
+                ..Default::default()
+            };
+            kid = products.len();
+            products.push(whole);
+        }
+        products[k].kids.push((kid, name, place));
     }
 }
 
 pub(crate) fn model(n: &Nodes, h: &Header) -> Result<XtModel, String> {
-    let mut placed = Vec::new();
-    bodies(n, 1, Xform::translation(Vec3::ZERO), "", &mut placed, 0);
-    if placed.is_empty() {
+    let mut walk = Products {
+        ctx: Ctx {
+            n,
+            surfaces: HashMap::new(),
+            curves: HashMap::new(),
+            edges: HashMap::new(),
+            missing: HashMap::new(),
+        },
+        nest: Nest::default(),
+        of: HashMap::new(),
+        bodies: Vec::new(),
+    };
+    walk.roots(1, 0);
+    let mut settled = walk.nest.settle().unwrap_or_default();
+    if settled.placed.is_empty() {
         // no root to walk from: every body
         let mut all: Vec<u32> = n
             .map
@@ -929,18 +1025,14 @@ pub(crate) fn model(n: &Nodes, h: &Header) -> Result<XtModel, String> {
             .map(|(k, _)| *k)
             .collect();
         all.sort_unstable();
-        placed = all
-            .into_iter()
-            .map(|b| (b, Xform::translation(Vec3::ZERO), String::new()))
-            .collect();
+        settled.parts = (0..all.len()).map(|i| (i, Affine::IDENTITY)).collect();
+        settled.placed = (0..all.len()).map(|i| (i, Xform::IDENTITY)).collect();
+        settled.tree = None;
+        walk.bodies = all;
     }
-    let mut ctx = Ctx {
-        n,
-        surfaces: HashMap::new(),
-        curves: HashMap::new(),
-        edges: HashMap::new(),
-        missing: HashMap::new(),
-    };
+    let Products {
+        mut ctx, bodies, ..
+    } = walk;
     // the faces of every body (by the shells they bound)
     let mut faces_of: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut ids: Vec<u32> = n.map.keys().copied().collect();
@@ -957,14 +1049,18 @@ pub(crate) fn model(n: &Nodes, h: &Header) -> Result<XtModel, String> {
             faces_of.entry(n.ptr(sh, "body")).or_default().push(i);
         }
     }
-    let mut built: HashMap<u32, (Part, Option<[f32; 3]>)> = HashMap::new();
+    let mut built: HashMap<usize, Part> = HashMap::new();
     let mut parts = Vec::new();
-    for (k, (b, place, label)) in placed.iter().enumerate() {
-        if !built.contains_key(b) {
-            let body = &n.map[b];
+    for (k, (b, at)) in settled.parts.iter().enumerate() {
+        let part = built.entry(*b).or_insert_with(|| {
+            let body = &n.map[&bodies[*b]];
             let mut part = Part::default();
             let mut colours = Vec::new();
-            for &fi in faces_of.get(b).map(|v| v.as_slice()).unwrap_or(&[]) {
+            for &fi in faces_of
+                .get(&bodies[*b])
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+            {
                 if let Some(face) = ctx.face(fi) {
                     colours.push(ctx.colour(&n.map[&fi]));
                     part.faces.push(face);
@@ -973,30 +1069,25 @@ pub(crate) fn model(n: &Nodes, h: &Header) -> Result<XtModel, String> {
             if colours.iter().any(|c| c.is_some()) {
                 part.face_colors = colours;
             }
-            let colour = ctx.colour(body);
-            part.color = colour;
+            part.color = ctx.colour(body);
             part.name = ctx.name(body).unwrap_or_default();
-            built.insert(*b, (part, colour));
+            part
+        });
+        // (the file's transforms scale evenly)
+        let mut part = at.part(part).unwrap_or_default();
+        if part.name.is_empty() {
+            part.name = match settled.parts.len() {
+                1 => "Body".to_string(),
+                _ => format!("Body {}", k + 1),
+            };
         }
-        let (part, _) = &built[b];
-        if part.faces.is_empty() {
-            continue;
-        }
-        let mut p = if place.is_identity() {
-            part.clone()
-        } else {
-            part.transformed(place)
-        };
-        let name = if !p.name.is_empty() {
-            p.name.clone()
-        } else if placed.len() == 1 {
-            "Body".to_string()
-        } else {
-            format!("Body {}{}", k + 1, label)
-        };
-        p.name = name.clone();
-        parts.push(XtPart { name, part: p });
+        let name = part.name.clone();
+        parts.push(XtPart { name, part });
     }
+    // bodies nothing could be read of are left out
+    let empty: Vec<bool> = parts.iter().map(|p| p.part.faces.is_empty()).collect();
+    parts.retain(|p| !p.part.faces.is_empty());
+    let Settled { placed, tree, .. } = settled.without(&empty);
     let modeller = h.modeller.split_whitespace().last().unwrap_or("?");
     let mut notes = vec![format!("{} (modeller {modeller})", h.schema)];
     let mut missing: Vec<_> = ctx.missing.into_iter().collect();
@@ -1007,5 +1098,68 @@ pub(crate) fn model(n: &Nodes, h: &Header) -> Result<XtModel, String> {
     if parts.is_empty() {
         return Err(format!("no solid could be built ({})", notes.join("; ")));
     }
-    Ok(XtModel { parts, notes })
+    Ok(XtModel {
+        parts,
+        placed,
+        tree,
+        notes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bodies_of_one_part_are_one_product() {
+        let part = |name: &str, i: usize| Nested {
+            name: name.into(),
+            parts: vec![(i, Affine::IDENTITY)],
+            ..Default::default()
+        };
+        let at = |x: f64| Affine {
+            t: Vec3::new(x, 0.0, 0.0),
+            ..Affine::IDENTITY
+        };
+        // a switch of three bodies twice, a nut twice in one place, and a pin named alike
+        // in another
+        let kids = [(1, 0.0), (2, 0.0), (3, 0.0), (4, 0.0), (4, 0.0)];
+        let kids = kids
+            .into_iter()
+            .chain([(1, 5.0), (2, 5.0), (3, 5.0), (5, 7.0)]);
+        let top = Nested {
+            kids: kids.map(|(k, x)| (k, String::new(), at(x))).collect(),
+            ..Default::default()
+        };
+        let mut nest = Nest {
+            products: vec![
+                top,
+                part("switch", 0),
+                part("switch", 1),
+                part("switch", 2),
+                part("nut", 3),
+                part("switch", 4),
+            ],
+            roots: vec![0],
+        };
+        gather(&mut nest, 0);
+        let s = nest.settle().unwrap();
+        let tree = s.tree.unwrap();
+        let top = &tree.products[tree.roots[0]];
+        let of = |u: &nurbix_brep::tree::Use| {
+            let p = &tree.products[u.product];
+            (p.name.clone(), p.parts.len())
+        };
+        let got: Vec<(String, usize)> = top.kids.iter().map(of).collect();
+        let want = [
+            ("switch", 3),
+            ("nut", 1),
+            ("nut", 1),
+            ("switch", 3),
+            ("switch", 1),
+        ];
+        assert_eq!(got, want.map(|(n, k)| (n.to_string(), k)));
+        assert_eq!(top.kids[0].product, top.kids[3].product);
+        assert_eq!(s.placed.len(), 9);
+    }
 }

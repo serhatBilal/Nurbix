@@ -3,7 +3,10 @@
 use crate::archive::*;
 use nurbix_brep::geom::{Curve, Frame, Surface};
 use nurbix_brep::topo::{CoEdge, Edge, Face, Loop, Part};
+use nurbix_brep::tree::{Affine, Nest, Nested, Tree};
+use nurbix_brep::Xform;
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const BREP: &str = "60B5DBC5-E660-11d3-BFE4-0010830122F0";
@@ -19,6 +22,8 @@ const POLYLINE_CURVE: &str = "4ED7D4E6-E947-11d3-BFE5-0010830122F0";
 const POLY_CURVE: &str = "4ED7D4E0-E947-11d3-BFE5-0010830122F0";
 const LAYER: &str = "95809813-E985-11d3-BFE5-0010830122F0";
 const EXTRUSION: &str = "36F53175-72B8-4d47-BF1F-B4E6FC24F4B9";
+const INSTANCE: &str = "F9CFB638-B9D4-4340-87E3-C56E7865D96A";
+const BLOCK: &str = "26F8BFF6-2618-417f-A158-153D64A94989";
 const MESH: &str = "4ED7D4E4-E947-11d3-BFE5-0010830122F0";
 
 /// A body read: its part, its object's name, layer and own colour (when the object's colour
@@ -36,10 +41,15 @@ pub type MeshObject = (nurbix_mesh::TriMesh, String, Option<usize>, Option<[u8; 
 /// What a `.3dm` file held.
 #[derive(Default)]
 pub struct Model {
-    /// The solids and sheets read.
+    /// The solids and sheets read, each once (in millimetres, those of a block in its frame).
     pub parts: Vec<Object>,
-    /// The meshes read (in millimetres), with their names, layers and own colours.
+    /// The meshes read, likewise, with their names, layers and own colours.
     pub meshes: Vec<MeshObject>,
+    /// The objects where they are, in the order met on the way through `tree`: those of
+    /// `parts`, then, counted on, those of `meshes`.
+    pub placed: Vec<(usize, Xform)>,
+    /// The blocks as they are nested, `None` when there is none.
+    pub tree: Option<Tree>,
     /// The layers: name and colour.
     pub layers: Vec<(String, [u8; 3])>,
     /// Millimetres per model unit.
@@ -951,13 +961,12 @@ fn brep(d: &mut Rd, warnings: &mut Vec<String>) -> R<Part> {
     })
 }
 
-/// A surface alone as a sheet: one face bounded by its domain's edges is not attempted here;
-/// such objects are reported.
-fn object_record(r: &mut Rd, model: &mut Model) -> R<()> {
+/// An object of the table: into the model when it is a solid, sheet, surface or mesh, else
+/// reported.
+fn object_record(r: &mut Rd, model: &mut Model, blocks: &mut Blocks) -> R<()> {
     let mut kind = 0i64;
-    let mut name = String::new();
-    let mut layer = None;
-    let mut color = None;
+    let mut a = Attributes::default();
+    let mut put = None;
     let mut part: Option<Part> = None;
     let mut tri: Option<nurbix_mesh::TriMesh> = None;
     while r.left() > 0 {
@@ -984,6 +993,11 @@ fn object_record(r: &mut Rd, model: &mut Model) -> R<()> {
                         Ok(p) => part = Some(p),
                         Err(e) => model.warnings.push(format!("an extrusion: {e}")),
                     }
+                } else if is(&u, INSTANCE) {
+                    match instance(&mut data) {
+                        Ok(i) => put = Some(i),
+                        Err(e) => model.warnings.push(format!("a block: {e}")),
+                    }
                 } else if kind == 8 {
                     // a surface on its own: a sheet over its whole domain
                     match surface_data(&u, &mut data) {
@@ -1004,10 +1018,7 @@ fn object_record(r: &mut Rd, model: &mut Model) -> R<()> {
                 }
             }
             TCODE_OBJECT_RECORD_ATTRIBUTES => {
-                let (n, l, c) = attributes(&mut sub);
-                name = n;
-                layer = l;
-                color = c;
+                a = attributes(&mut sub);
             }
             _ => {}
         }
@@ -1015,13 +1026,24 @@ fn object_record(r: &mut Rd, model: &mut Model) -> R<()> {
             break;
         }
     }
+    let Attributes {
+        id,
+        name,
+        layer,
+        color,
+    } = a;
+    if let Some((of, at)) = put {
+        blocks.uses.push((id, name.clone(), of, at));
+    }
     if let Some(m) = tri {
+        blocks.meshes.push(id);
         model.meshes.push((m, name.clone(), layer, color));
     }
     if let Some(mut p) = part {
         if !p.faces.is_empty() {
             p.name = name.clone();
             outward(&mut p);
+            blocks.parts.push(id);
             model.parts.push(Object {
                 part: p,
                 name,
@@ -1035,15 +1057,16 @@ fn object_record(r: &mut Rd, model: &mut Model) -> R<()> {
 
 /// An object's name, layer and colour from its attributes (V5 on: its id, its layer, then
 /// numbered items in order; read until one this does not know).
-fn attributes(r: &mut Rd) -> (String, Option<usize>, Option<[u8; 3]>) {
+fn attributes(r: &mut Rd) -> Attributes {
     let mut d = *r;
     let (mut name, mut layer, mut color, mut source) = (String::new(), None, None, 0u8);
+    let mut id = [0u8; 16];
     let _ = (|| -> R<()> {
         let (major, _) = d.version_byte()?;
         if major != 2 {
             return Ok(());
         }
-        d.bytes(16)?;
+        id = d.bytes(16)?.try_into().unwrap();
         layer = usize::try_from(d.i32()?).ok();
         loop {
             match d.u8()? {
@@ -1077,7 +1100,220 @@ fn attributes(r: &mut Rd) -> (String, Option<usize>, Option<[u8; 3]>) {
         Ok(())
     })();
     // colour source 1: the object's own colour (0 its layer's, 3 its parent's)
-    (name, layer, color.filter(|_| source == 1))
+    Attributes {
+        id,
+        name,
+        layer,
+        color: color.filter(|_| source == 1),
+    }
+}
+
+#[derive(Default)]
+struct Attributes {
+    id: [u8; 16],
+    name: String,
+    layer: Option<usize>,
+    color: Option<[u8; 3]>,
+}
+
+/// What the file says of its blocks and of who is who.
+#[derive(Default)]
+struct Blocks {
+    /// The blocks: their ids, names and the ids of the objects in them.
+    defs: Vec<([u8; 16], String, Vec<[u8; 16]>)>,
+    /// The ids of the parts and of the meshes read.
+    parts: Vec<[u8; 16]>,
+    meshes: Vec<[u8; 16]>,
+    /// The blocks put somewhere: the id and name of the object, the id of the block and where.
+    uses: Vec<([u8; 16], String, [u8; 16], Affine)>,
+}
+
+/// A block definition: its id, name and the ids of the objects in it (`opennurbs_instance.cpp`,
+/// both the layout up to V5 and that since V6).
+fn block(d: &mut Rd) -> R<([u8; 16], String, Vec<[u8; 16]>)> {
+    let ids = |r: &mut Rd| -> R<Vec<[u8; 16]>> {
+        let n = r.count()?;
+        if n > r.left() / 16 {
+            return Err("a block's list of objects runs past its end".into());
+        }
+        (0..n)
+            .map(|_| Ok(r.bytes(16)?.try_into().unwrap()))
+            .collect()
+    };
+    let mut old = *d;
+    let Ok(mut c) = d.expect(TCODE_ANONYMOUS_CHUNK) else {
+        old.version_byte()?;
+        let id = old.bytes(16)?.try_into().unwrap();
+        let of = ids(&mut old)?;
+        return Ok((id, old.utf16()?, of));
+    };
+    c.i32()?;
+    c.i32()?;
+    let mut a = c.expect(TCODE_MODEL_ATTRIBUTES_CHUNK)?;
+    a.i32()?;
+    a.i32()?;
+    let (mut id, mut name) = ([0u8; 16], String::new());
+    // serial numbers, id, type, index, name: each there only when its first byte is 1
+    if a.u8()? == 1 {
+        a.bytes(12)?;
+    }
+    if a.u8()? == 1 {
+        id = a.bytes(16)?.try_into().unwrap();
+    }
+    for _ in 0..2 {
+        if a.u8()? == 1 {
+            a.i32()?;
+        }
+    }
+    if a.u8()? == 1 {
+        name = a.utf16()?;
+    }
+    // its kind, units, description, links and box
+    c.i32()?;
+    c.expect(TCODE_ANONYMOUS_CHUNK)?;
+    for _ in 0..3 {
+        c.utf16()?;
+    }
+    c.bbox()?;
+    // (a linked block has its objects in another file)
+    let of = if c.u8()? != 0 {
+        ids(&mut c)?
+    } else {
+        Vec::new()
+    };
+    Ok((id, name, of))
+}
+
+/// A block put somewhere: its id and the transform (rows, for column vectors).
+fn instance(d: &mut Rd) -> R<([u8; 16], Affine)> {
+    d.version_byte()?;
+    let id = d.bytes(16)?.try_into().unwrap();
+    let mut m = [0.0; 16];
+    for v in &mut m {
+        *v = d.f64()?;
+    }
+    if m.iter().any(|v| !v.is_finite()) || m[12..] != [0.0, 0.0, 0.0, 1.0] {
+        return Err("its transform is no placement".into());
+    }
+    Ok((
+        id,
+        Affine {
+            m: [0, 4, 8].map(|i| [m[i], m[i + 1], m[i + 2]]),
+            t: Vec3::new(m[3], m[7], m[11]),
+        },
+    ))
+}
+
+/// Puts the objects of blocks where the file has the blocks.
+fn place_blocks(model: &mut Model, blocks: Blocks) {
+    let n = model.parts.len();
+    let mut nest = Nest::default();
+    // what each object is: a part or mesh by number, or a block put somewhere
+    let bodies = blocks.parts.iter().chain(&blocks.meshes);
+    let bodies: HashMap<[u8; 16], usize> = bodies.enumerate().map(|(i, id)| (*id, i)).collect();
+    let uses = blocks.uses.iter().enumerate();
+    let uses: HashMap<[u8; 16], usize> = uses.map(|(i, u)| (u.0, i)).collect();
+    let defs = blocks.defs.iter().enumerate();
+    let defs: HashMap<[u8; 16], usize> = defs.map(|(i, d)| (d.0, i + 1)).collect();
+    let mm = model.mm_per_unit;
+    let mut lost = 0;
+    let mut used = |(_, name, of, at): &(_, String, [u8; 16], Affine)| {
+        let kid = defs.get(of).copied();
+        lost += usize::from(kid.is_none());
+        let at = Affine {
+            t: at.t * mm,
+            ..*at
+        };
+        Some((kid?, name.clone(), at))
+    };
+    let mut inside = vec![false; blocks.parts.len() + blocks.meshes.len()];
+    let mut nested = vec![false; blocks.uses.len()];
+    nest.products.push(Nested::default());
+    for (_, name, of) in &blocks.defs {
+        let mut p = Nested {
+            name: name.clone(),
+            ..Default::default()
+        };
+        for id in of {
+            if let Some(&i) = bodies.get(id) {
+                inside[i] = true;
+                p.parts.push((i, Affine::IDENTITY));
+            } else if let Some(&u) = uses.get(id) {
+                nested[u] = true;
+                p.kids.extend(used(&blocks.uses[u]));
+            }
+        }
+        nest.products.push(p);
+    }
+    for (i, inside) in inside.iter().enumerate() {
+        if !inside {
+            nest.products[0].parts.push((i, Affine::IDENTITY));
+        }
+    }
+    for (u, nested) in blocks.uses.iter().zip(&nested) {
+        if !nested {
+            let kid = used(u);
+            nest.products[0].kids.extend(kid);
+        }
+    }
+    nest.roots = vec![0];
+    if lost > 0 {
+        model
+            .warnings
+            .push(format!("{lost} blocks not in the file left out"));
+    }
+    let Some(settled) = nest.settle() else {
+        model
+            .warnings
+            .push("the blocks hold themselves: left as they are".into());
+        model.placed = (0..inside.len()).map(|i| (i, Xform::IDENTITY)).collect();
+        return;
+    };
+    // the objects as they are needed: some mirrored or scaled, unused blocks' not at all
+    let mut stretched = 0;
+    let (mut parts, mut meshes) = (Vec::new(), Vec::new());
+    // (where each goes: among the parts, or among the meshes)
+    let mut to = Vec::new();
+    for (i, a) in &settled.parts {
+        if *i >= n {
+            let (m, name, layer, color) = &model.meshes[*i - n];
+            to.push((false, meshes.len()));
+            meshes.push((a.mesh(m), name.clone(), *layer, *color));
+            continue;
+        }
+        let o = &model.parts[*i];
+        if let Some(part) = a.part(&o.part) {
+            to.push((true, parts.len()));
+            let (name, layer, color) = (o.name.clone(), o.layer, o.color);
+            parts.push(Object {
+                part,
+                name,
+                layer,
+                color,
+            });
+        } else {
+            let params = nurbix_brep::TessParams::for_part(&o.part);
+            let (mesh, _) = nurbix_brep::tessellate_part(&o.part, &params);
+            stretched += 1;
+            to.push((false, meshes.len()));
+            meshes.push((a.mesh(&mesh), o.name.clone(), o.layer, o.color));
+        }
+    }
+    if stretched > 0 {
+        let s = format!("{stretched} solids stretched unevenly by their block: read as triangles");
+        model.warnings.push(s);
+    }
+    let first = parts.len();
+    let number = |i: usize| to[i].1 + if to[i].0 { 0 } else { first };
+    let placed = settled.placed.iter();
+    model.placed = placed.map(|&(i, x)| (number(i), x)).collect();
+    model.tree = settled.tree;
+    for p in model.tree.iter_mut().flat_map(|t| &mut t.products) {
+        for i in &mut p.parts {
+            *i = number(*i);
+        }
+    }
+    (model.parts, model.meshes) = (parts, meshes);
 }
 
 pub fn read(data: &[u8]) -> R<Model> {
@@ -1086,6 +1322,7 @@ pub fn read(data: &[u8]) -> R<Model> {
         mm_per_unit: 1.0,
         ..Default::default()
     };
+    let mut blocks = Blocks::default();
     while f.left() >= 8 {
         let (tc, _, mut sub) = f.chunk()?;
         match tc {
@@ -1093,8 +1330,24 @@ pub fn read(data: &[u8]) -> R<Model> {
                 while sub.left() >= 8 {
                     let (rc, _, mut rec) = sub.chunk()?;
                     if rc == TCODE_OBJECT_RECORD {
-                        if let Err(e) = object_record(&mut rec, &mut model) {
+                        if let Err(e) = object_record(&mut rec, &mut model, &mut blocks) {
                             model.warnings.push(format!("an object record: {e}"));
+                        }
+                    } else if rc & TCODE_SHORT != 0 {
+                        break;
+                    }
+                }
+            }
+            TCODE_INSTANCE_DEFINITION_TABLE => {
+                while sub.left() >= 8 {
+                    let (rc, _, mut rec) = sub.chunk()?;
+                    if rc == TCODE_INSTANCE_DEFINITION_RECORD {
+                        match object(&mut rec) {
+                            Ok((u, mut d)) if is(&u, BLOCK) => match block(&mut d) {
+                                Ok(b) => blocks.defs.push(b),
+                                Err(e) => model.warnings.push(format!("a block's objects: {e}")),
+                            },
+                            _ => {}
                         }
                     } else if rc & TCODE_SHORT != 0 {
                         break;
@@ -1149,6 +1402,7 @@ pub fn read(data: &[u8]) -> R<Model> {
             }
         }
     }
+    place_blocks(&mut model, blocks);
     Ok(model)
 }
 
@@ -1237,5 +1491,163 @@ mod tests {
         // and turned round, the same stretch the other way
         let r = brep_edge(Curve::Nurbs(c.clone()), b, a, (at(0.5), at(1.0)), true);
         assert!(nearest(&r) < 1e-2, "{}", nearest(&r));
+    }
+    /// A box (1) and a mesh (2) in blocks, as [`place_blocks`] is given them.
+    fn placed(uses: &[(u8, u8, Affine)], defs: &[(u8, &str, &[u8])]) -> Model {
+        let id = |k: u8| [k; 16];
+        let mut model = Model {
+            mm_per_unit: 1.0,
+            ..Default::default()
+        };
+        model.parts.push(Object {
+            part: nurbix_brep::primitives::box_part(1.0, 2.0, 3.0),
+            name: "box".into(),
+            layer: None,
+            color: None,
+        });
+        let tri = nurbix_mesh::TriMesh {
+            vertices: [0.0, 1.0, 2.0].map(|x| Vec3::new(x, x * x, 0.0)).to_vec(),
+            normals: Vec::new(),
+            triangles: vec![[0, 1, 2]],
+        };
+        model.meshes.push((tri, "mesh".into(), None, None));
+        let defs = defs.iter().map(|(k, name, of)| {
+            let of = of.iter().map(|k| id(*k)).collect();
+            (id(*k), name.to_string(), of)
+        });
+        let uses = uses.iter();
+        let blocks = Blocks {
+            defs: defs.collect(),
+            parts: vec![id(1)],
+            meshes: vec![id(2)],
+            uses: uses
+                .map(|(k, of, at)| (id(*k), String::new(), id(*of), *at))
+                .collect(),
+        };
+        place_blocks(&mut model, blocks);
+        model
+    }
+
+    fn at(m: [f64; 3], x: f64) -> Affine {
+        let mut a = Affine::IDENTITY;
+        for (k, v) in m.into_iter().enumerate() {
+            a.m[k][k] = v;
+        }
+        a.t = Vec3::new(x, 0.0, 0.0);
+        a
+    }
+
+    #[test]
+    fn blocks_in_blocks_mirrored_and_stretched() {
+        // block 10 holds the box and the mesh, block 11 block 10 mirrored; both in the model,
+        // and 10 once more stretched
+        let m = placed(
+            &[
+                (20, 10, at([-1.0, 1.0, 1.0], 5.0)),
+                (21, 11, at([1.0; 3], 100.0)),
+                (22, 10, at([1.0; 3], 200.0)),
+                (23, 10, at([2.0, 1.0, 1.0], 300.0)),
+            ],
+            &[(10, "pair", &[1, 2]), (11, "turned", &[20])],
+        );
+        assert_eq!(m.placed.len(), 6);
+        let n = m.parts.len();
+        // the box as it is and mirrored; stretched it goes as triangles
+        assert_eq!((n, m.meshes.len()), (2, 4));
+        assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
+        let lo = |&(i, x): &(usize, Xform)| {
+            let of = Affine::from(&x);
+            let (a, b) = match m.parts.get(i) {
+                Some(o) => o.part.transformed(&x).bounds().unwrap(),
+                None => of.mesh(&m.meshes[i - n].0).bounds().unwrap(),
+            };
+            (a.x, b.x)
+        };
+        let mut x: Vec<(f64, f64)> = m.placed.iter().map(lo).collect();
+        x.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        // (the box runs from 0 to 1, the mesh from 0 to 2)
+        let want = [
+            (103.0, 105.0),
+            (104.0, 105.0),
+            (200.0, 201.0),
+            (200.0, 202.0),
+            (300.0, 302.0),
+            (300.0, 304.0),
+        ];
+        for (g, w) in x.iter().zip(want) {
+            assert!((g.0 - w.0).abs() + (g.1 - w.1).abs() < 1e-9, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn blocks_that_are_not_there_or_hold_themselves_do_no_harm() {
+        let one = at([1.0; 3], 1.0);
+        let m = placed(&[(20, 99, one)], &[(10, "unused", &[1])]);
+        // (the box is in a block that is put nowhere)
+        assert_eq!((m.placed.len(), m.parts.len(), m.meshes.len()), (1, 0, 1));
+        assert!(m.tree.is_none() && m.warnings.len() == 1);
+        let m = placed(&[(20, 10, one)], &[(10, "itself", &[1, 20])]);
+        assert_eq!(m.placed.len(), 1, "{:?}", m.warnings);
+        let m = placed(&[(20, 10, one), (21, 10, one)], &[(10, "itself", &[1, 20])]);
+        assert_eq!(m.placed.len(), 2);
+        assert!(m.warnings.iter().any(|w| w.contains("themselves")));
+    }
+
+    #[test]
+    fn both_layouts_of_a_block_are_read() {
+        let text = |s: &str| {
+            let mut out = ((s.len() + 1) as i32).to_le_bytes().to_vec();
+            out.extend(s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            out
+        };
+        let chunk = |tc: u32, d: Vec<u8>| {
+            let mut out = tc.to_le_bytes().to_vec();
+            out.extend((d.len() as i64).to_le_bytes());
+            out.extend(d);
+            out
+        };
+        let of = [2i32.to_le_bytes().to_vec(), vec![7; 16], vec![8; 16]].concat();
+        let old = [vec![0x11], vec![3; 16], of.clone(), text("bolt")].concat();
+        let version = [1i32.to_le_bytes(), 0i32.to_le_bytes()].concat();
+        // no serial number, an id, no type, an index, a name
+        let head = [
+            version.clone(),
+            vec![0, 1],
+            vec![3; 16],
+            vec![2, 1, 5, 0, 0, 0, 1],
+            text("bolt"),
+        ];
+        let new = [
+            version.clone(),
+            chunk(TCODE_MODEL_ATTRIBUTES_CHUNK, head.concat()),
+            1i32.to_le_bytes().to_vec(),
+            chunk(TCODE_ANONYMOUS_CHUNK, version.clone()),
+            text("a bolt"),
+            text(""),
+            text(""),
+            vec![0; 48],
+            vec![1],
+            of,
+            vec![0],
+        ];
+        for d in [old, chunk(TCODE_ANONYMOUS_CHUNK, new.concat())] {
+            let mut r = Rd {
+                d: &d,
+                pos: 0,
+                end: d.len(),
+                version: 60,
+            };
+            let (id, name, of) = block(&mut r).unwrap();
+            assert_eq!((id, name.as_str()), ([3; 16], "bolt"));
+            assert_eq!(of, [[7; 16], [8; 16]]);
+            for cut in 0..d.len() {
+                let _ = block(&mut Rd {
+                    d: &d[..cut],
+                    pos: 0,
+                    end: cut,
+                    version: 60,
+                });
+            }
+        }
     }
 }

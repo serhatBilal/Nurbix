@@ -62,7 +62,7 @@ fn sample_solids_build() {
                 let mut failed = 0;
                 let mut vol = 0.0;
                 let mut open = 0;
-                for part in &m.parts {
+                for part in &m.bodies() {
                     let (mut mesh, rep) = nurbix_brep::tessellate_part(&part.part, &params);
                     faces += rep.faces;
                     failed += rep.failed_faces;
@@ -96,7 +96,7 @@ fn failed_faces_of_a_sample() {
         max_angle: 0.2,
         refine: true,
     };
-    for part in &m.parts {
+    for part in &m.bodies() {
         let (_, rep) = nurbix_brep::tessellate_part(&part.part, &params);
         for (fi, why) in rep.failures.iter().take(4) {
             let f = &part.part.faces[*fi];
@@ -132,7 +132,7 @@ fn vertices_and_open_edges_of_a_sample() {
         max_angle: 0.2,
         refine: true,
     };
-    for part in &m.parts {
+    for part in &m.bodies() {
         for (fi, f) in part.part.faces.iter().enumerate() {
             let worst = f
                 .loops
@@ -183,7 +183,7 @@ fn solids(data: &[u8], deflection: f64) -> Vec<(String, f64, bool, Vec3, Vec3)> 
         max_angle: 0.1,
         refine: true,
     };
-    m.parts
+    m.bodies()
         .iter()
         .map(|p| {
             let (mut mesh, rep) = nurbix_brep::tessellate_part(&p.part, &params);
@@ -242,6 +242,15 @@ fn an_assembly_places_its_bodies_by_their_transforms() {
         assert!((v - 4e6 * length).abs() < 1e-6 * v);
         z += length;
     }
+    // each is a part in the assembly, moved there
+    let m = read_xt(LONGBAR).unwrap();
+    let tree = m.tree.unwrap();
+    let top = &tree.products[tree.roots[0]];
+    assert!(top.parts.is_empty() && top.kids.len() == 4);
+    assert_eq!(tree.products[top.kids[0].product].name, "Part4");
+    assert!((top.kids[0].xform.t.z - 17000.0).abs() < 1e-6);
+    // (a part alone is no assembly)
+    assert!(read_xt(NUT).unwrap().tree.is_none());
 }
 
 #[test]

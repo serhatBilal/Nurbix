@@ -52,7 +52,7 @@ pub struct NewBody {
 /// What a file brought in.
 pub struct Imported {
     pub bodies: Vec<NewBody>,
-    /// How the bodies are nested (a STEP assembly): the bodies come in the order met on the way
+    /// How the bodies are nested (an assembly): the bodies come in the order met on the way
     /// through it, their placements those of the assembly.
     pub tree: Option<nurbix_step::Tree>,
     /// One line on it, for the status bar.
@@ -193,22 +193,19 @@ fn import_iges(path: &Path, stem: &str) -> Result<Imported, String> {
 fn import_xt(path: &Path, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let model = nurbix_xt::read_xt(&bytes)?;
-    let n = model.parts.len();
-    let faces: usize = model.parts.iter().map(|p| p.part.faces.len()).sum();
-    let mut bodies = Vec::with_capacity(n);
-    for (i, p) in model.parts.into_iter().enumerate() {
+    let n = model.placed.len();
+    let faces = model.placed.iter();
+    let faces: usize = faces.map(|p| model.parts[p.0].part.faces.len()).sum();
+    let parts = model.parts.into_iter().enumerate().map(|(i, p)| {
         let color = p.part.color.unwrap_or(PALETTE[i % PALETTE.len()]);
         let name = if n == 1 && (p.name == "Body" || p.name.is_empty()) {
             stem.to_string()
         } else {
-            p.name.clone()
+            p.name
         };
-        bodies.push(new_body(
-            Geometry::Brep(Arc::new(p.part)),
-            name,
-            Some(color),
-        ));
-    }
+        new_body(Geometry::Brep(Arc::new(p.part)), name, Some(color))
+    });
+    let bodies = placed(parts.collect(), &model.placed);
     // binary data: from the start (as JT files embed it) or after the text header's last line
     let after = bytes
         .windows(16)
@@ -235,15 +232,25 @@ fn import_xt(path: &Path, stem: &str) -> Result<Imported, String> {
         facts.push(("not read", rest));
     }
     Ok(Imported {
-        tree: None,
+        tree: model.tree,
         bodies,
         summary,
         facts,
     })
 }
 
-/// A JT file's tessellated parts as mesh bodies, placed and coloured as the file says.
-/// A FreeCAD document's bodies, or the solids of an OCCT BRep text file.
+/// The bodies of `parts` where they are: by number, the parts of an assembly over and over.
+fn placed(parts: Vec<NewBody>, places: &[(usize, Xform)]) -> Vec<NewBody> {
+    let body = |&(i, xf): &(usize, Xform)| {
+        let p = &parts[i];
+        NewBody {
+            xf,
+            ..new_body(p.geom.clone(), p.name.clone(), p.color)
+        }
+    };
+    places.iter().map(body).collect()
+}
+
 /// A Rhino file: its B-Reps and surfaces, named as in the file (else after it), coloured by
 /// their own colour or their layer's (a layer left black takes the palette's).
 fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
@@ -261,7 +268,15 @@ fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
         ));
     }
     let n = model.parts.len();
-    let faces: usize = model.parts.iter().map(|o| o.part.faces.len()).sum();
+    let breps = model.placed.iter().filter(|p| p.0 < n);
+    let faces: usize = breps
+        .clone()
+        .map(|p| model.parts[p.0].part.faces.len())
+        .sum();
+    let (breps, meshes) = (
+        breps.count(),
+        model.placed.iter().filter(|p| p.0 >= n).count(),
+    );
     let (parts, repaired_parts, turned) =
         repaired(model.parts.iter().map(|o| o.part.clone()).collect());
     let mut bodies = Vec::with_capacity(n);
@@ -304,6 +319,7 @@ fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
             Some(color),
         ));
     }
+    let bodies = placed(bodies, &model.placed);
     let mut facts = vec![("format", "Rhino 3dm".to_string())];
     if (model.mm_per_unit - 1.0).abs() > 1e-12 {
         facts.push((
@@ -314,17 +330,17 @@ fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
     warnings_fact(&mut facts, &model.warnings);
     repair_fact(&mut facts, repaired_parts, turned);
     Ok(Imported {
-        tree: None,
+        tree: model.tree,
         bodies,
         summary: format!(
-            "Imported {} — {n} B-Reps, {faces} faces, {} meshes (Rhino 3dm)",
+            "Imported {} — {breps} B-Reps, {faces} faces, {meshes} meshes (Rhino 3dm)",
             path.display(),
-            model.meshes.len()
         ),
         facts,
     })
 }
 
+/// A FreeCAD document's bodies, or the solids of an OCCT BRep text file.
 fn import_occt(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (named, format, warnings): (Vec<(String, nurbix_brep::Part)>, &str, Vec<String>) =
@@ -378,14 +394,16 @@ fn import_occt(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     })
 }
 
+/// A JT file's parts, their exact bodies where it has them and else their triangles, placed and
+/// coloured as the file says.
 fn import_jt(path: &Path, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let model = nurbix_jt::read_jt(&bytes)?;
-    let n = model.parts.len();
-    let mut tris = 0;
-    let mut bodies = Vec::with_capacity(n);
+    let n = model.placed.len();
+    let tris = model.placed.iter();
+    let tris: usize = tris.map(|p| model.parts[p.0].mesh.triangles.len()).sum();
+    let mut parts = Vec::with_capacity(model.parts.len());
     for (i, p) in model.parts.into_iter().enumerate() {
-        tris += p.mesh.triangles.len();
         let color = p.color.unwrap_or(PALETTE[i % PALETTE.len()]);
         let name = match (p.name.is_empty(), n) {
             (true, 1) => stem.to_string(),
@@ -396,8 +414,9 @@ fn import_jt(path: &Path, stem: &str) -> Result<Imported, String> {
             Some(b) => Geometry::Brep(Arc::new(b)),
             None => Geometry::Mesh(Arc::new(p.mesh)),
         };
-        bodies.push(new_body(geometry, name, Some(color)));
+        parts.push(new_body(geometry, name, Some(color)));
     }
+    let bodies = placed(parts, &model.placed);
     let mut notes = model.notes.into_iter();
     let mut facts = vec![("format", notes.next().unwrap_or_else(|| "JT".into()))];
     let rest: Vec<String> = notes.collect();
@@ -410,7 +429,7 @@ fn import_jt(path: &Path, stem: &str) -> Result<Imported, String> {
         facts.push(("notes", rest.join("; ")));
     }
     Ok(Imported {
-        tree: None,
+        tree: model.tree,
         bodies,
         summary,
         facts,

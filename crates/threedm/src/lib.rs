@@ -15,15 +15,18 @@
 //! as one-face sheets. Curves: NURBS, lines, arcs, polylines and poly-curves (joined into one
 //! NURBS). Surfaces: NURBS (turned to close round `u` where they close round `v` only), planes,
 //! surfaces of revolution (cylinders, cones, balls and tori where they are, else general) and
-//! sum surfaces (exact NURBS). Left out, and reported: meshes, lone curves and points,
-//! annotations, blocks, B-Reps of the oldest layout, extrusions with mitred ends.
+//! sum surfaces (exact NURBS). Meshes, and blocks: the instance definition table gives the
+//! objects in each, instance references put them (moved, mirrored or stretched) in the model
+//! and in other blocks. Left out, and reported: lone curves and points, annotations, B-Reps
+//! of the oldest layout, extrusions with mitred ends, blocks linked to other files.
 
 mod archive;
 mod object;
 
 pub use object::{Model, Object};
 
-/// A `.3dm` file's parts (B-Reps, and surfaces as one-face sheets), with what was skipped.
+/// A `.3dm` file's parts (B-Reps, and surfaces as one-face sheets) and meshes, how its blocks
+/// put them, and what was skipped.
 pub fn read_3dm(data: &[u8]) -> Result<Model, String> {
     object::read(data)
 }

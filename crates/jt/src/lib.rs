@@ -1,5 +1,5 @@
-//! JT reader (`.jt`, JT File Format 9 and 10): the tessellated parts of a file, placed by its
-//! assembly, with their names and colours, in millimetres.
+//! JT reader (`.jt`, JT File Format 9 and 10): the tessellated parts of a file, the assemblies
+//! they are in, their names and colours, in millimetres.
 //!
 //! A part's finest level of detail is read: its triangles (stored by the JT 9 topology coder),
 //! vertex coordinates and normals. Each decoded topology and vertex array is checked against
@@ -27,8 +27,7 @@ mod tests;
 
 pub use lsg::{JtModel, JtPart};
 
-/// Reads a JT file: its parts (tessellations placed by their assembly instances) in
-/// millimetres.
+/// Reads a JT file: its parts (tessellations) in millimetres and where its assemblies put them.
 pub fn read_jt(data: &[u8]) -> Result<JtModel, String> {
     let (version, major) = file::version(data)?;
     if major < 9 {

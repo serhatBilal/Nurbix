@@ -42,6 +42,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   and such faces are written that way.
 
 ### Added
+- **Assemblies from Parasolid, JT and Rhino files open as components**, nested as in the file, like
+  those of STEP files. A screw that is there thirty times is one part with thirty places: change
+  one and all change, and the STEP file written from it has the shape once. Blocks of Rhino files,
+  which were left out, are read, mirrored, scaled and nested ones too.
 
 ### Changed
 - **Mesh to solid finds the part behind the mesh.** Planes, cylinders, cones, balls and rings come

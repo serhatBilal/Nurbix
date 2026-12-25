@@ -20,8 +20,7 @@ use text::{Nodes, ParseError};
 
 pub use build::{XtModel, XtPart};
 
-/// Reads a Parasolid text file: its parts (bodies, placed by their assembly instances) in
-/// millimetres.
+/// Reads a Parasolid file: its parts (bodies) in millimetres and where its assemblies put them.
 pub fn read_xt(data: &[u8]) -> Result<XtModel, String> {
     let (nodes, header) = parse(data)?;
     build::model(&nodes, &header)

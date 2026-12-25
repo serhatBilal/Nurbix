@@ -1,14 +1,16 @@
 //! The Logical Scene Graph of JT 9: nodes, their attributes (materials and transforms) and
-//! properties (names, units, the shape segments), walked into placed parts.
+//! properties (names, units, the shape segments), walked into parts and the assemblies they
+//! are in.
 
 use crate::file::{jt_type, Cur, Guid, JtFile, END};
 use crate::shape::{self, Corner, Shape};
+use nurbix_brep::tree::{Affine, Nest, Nested, Settled, Tree};
+use nurbix_brep::Xform;
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
 
-/// A part of a JT file: one placed instance of a part's tessellation, in millimetres, and its
-/// exact B-Rep when the file carries one (Parasolid XT) and it can be placed (no mirror, no
+/// A part of a JT file: its tessellation in its own frame, in millimetres, and its exact B-Rep when the file carries one (Parasolid XT) and it can be placed (no mirror, no
 /// unequal scaling).
 pub struct JtPart {
     pub name: String,
@@ -18,9 +20,31 @@ pub struct JtPart {
 }
 
 pub struct JtModel {
+    /// Each part once, in its own frame.
     pub parts: Vec<JtPart>,
+    /// The parts where the file's assemblies put them, in the order met on the way through
+    /// `tree`.
+    pub placed: Vec<(usize, Xform)>,
+    /// The assemblies, `None` when there is none.
+    pub tree: Option<Tree>,
     /// What the reader noticed (version, assumed units, shapes it skipped), for `info`.
     pub notes: Vec<String>,
+}
+
+impl JtModel {
+    /// The parts in their places.
+    pub fn bodies(&self) -> Vec<JtPart> {
+        let put = |&(i, x): &(usize, Xform)| {
+            let p = &self.parts[i];
+            JtPart {
+                name: p.name.clone(),
+                mesh: Affine::from(&x).mesh(&p.mesh),
+                brep: p.brep.as_ref().map(|b| b.transformed(&x)),
+                color: p.color,
+            }
+        };
+        self.placed.iter().map(put).collect()
+    }
 }
 
 const PARTITION: Guid = jt_type(0x10dd_103e);
@@ -282,6 +306,11 @@ fn clean(name: &str) -> String {
 #[derive(Clone)]
 struct State {
     m: [f64; 16],
+    /// The same from the level it is in on down.
+    here: [f64; 16],
+    level: usize,
+    /// Whether the node above is the instance the level is for.
+    fresh: bool,
     m_final: bool,
     color: Option<[f32; 3]>,
     color_final: bool,
@@ -302,7 +331,16 @@ struct Placed {
     state: State,
 }
 
+/// A product of the graph where the walk meets it: a part or an assembly.
+#[derive(Default)]
+struct Level {
+    name: String,
+    /// The products in it, the names of the occurrences and where they are.
+    kids: Vec<(usize, String, [f64; 16])>,
+}
+
 struct Graph {
+    levels: Vec<Level>,
     nodes: HashMap<i32, Node>,
     attrs: HashMap<i32, Attr>,
     props: HashMap<i32, Props>,
@@ -349,6 +387,14 @@ impl Graph {
                 st.name = clean(n);
             }
         }
+        // an instance is a product in the one above, and so is a part without one
+        let named = self.props.get(&id).and_then(|p| p.name.as_deref());
+        let named = named.map(clean).filter(|n| !n.is_empty());
+        let opens = node.kind == Kind::Instance || (node.kind == Kind::Part && !st.fresh);
+        if let (true, Some(n)) = (st.fresh, &named) {
+            // (the name of what the instance is of, its own being the occurrence's)
+            self.levels[st.level].name.clone_from(n);
+        }
         for a in &node.attrs {
             // state flags: 1 final (descendants keep this value), 2 forced (overrides an
             // ancestor's final), 4 ignored
@@ -360,11 +406,28 @@ impl Graph {
                 }
                 Some(Attr::Transform { state, m }) if applies(*state, st.m_final) => {
                     st.m = mul(m, &st.m);
+                    st.here = mul(m, &st.here);
                     st.m_final |= state & 1 != 0;
                 }
                 _ => {}
             }
         }
+        if opens {
+            if self.levels.len() >= MAX_PLACED {
+                return Err("too many instances".into());
+            }
+            self.levels.push(Level {
+                name: named.clone().unwrap_or_default(),
+                ..Default::default()
+            });
+            let new = self.levels.len() - 1;
+            let own = named.filter(|_| node.kind == Kind::Instance);
+            let kid = (new, own.unwrap_or_default(), st.here);
+            self.levels[st.level].kids.push(kid);
+            st.level = new;
+            st.here = IDENTITY;
+        }
+        st.fresh = node.kind == Kind::Instance;
         let children: Vec<i32> = match node.kind {
             Kind::Lod => node.children.iter().take(1).copied().collect(),
             Kind::Switch => usize::try_from(node.selected)
@@ -424,6 +487,7 @@ pub(crate) fn model(f: &JtFile) -> Result<JtModel, String> {
         nodes: HashMap::new(),
         attrs: HashMap::new(),
         props: HashMap::new(),
+        levels: vec![Level::default()],
         placed: Vec::new(),
         parts: 0,
         other_shapes: 0,
@@ -478,6 +542,10 @@ pub(crate) fn model(f: &JtFile) -> Result<JtModel, String> {
         root,
         State {
             m: IDENTITY,
+            here: IDENTITY,
+            level: 0,
+            // (the name of the root is the file's)
+            fresh: true,
             m_final: false,
             color: None,
             color_final: false,
@@ -503,13 +571,133 @@ pub(crate) fn model(f: &JtFile) -> Result<JtModel, String> {
             g.other_shapes
         ));
     }
-    let parts = build(f, &g.placed, &mut notes)?;
-    Ok(JtModel { parts, notes })
+    let (parts, settled) = settled(f, g, &mut notes)?;
+    let Settled { placed, tree, .. } = settled;
+    Ok(JtModel {
+        parts,
+        placed,
+        tree,
+        notes,
+    })
 }
 
-/// Decodes each shape segment once and gathers the placed shapes into parts: one per part
-/// instance and colour.
-fn build(f: &JtFile, placed: &[Placed], notes: &mut Vec<String>) -> Result<Vec<JtPart>, String> {
+/// A shape in its product, to tell the same ones by: the segments of its triangles and of its
+/// part's exact body, its place, colour and units, and which of the parts of the product it is
+/// of.
+type Same = (
+    Guid,
+    Option<Guid>,
+    [i64; 12],
+    Option<[u32; 3]>,
+    [u64; 2],
+    usize,
+);
+/// The products in a product, likewise.
+type Within = Vec<(usize, String, [i64; 12])>;
+
+/// The parts of the graph and how they are nested: products that are the same (each instance
+/// of a part may come with nodes of its own) are read once.
+fn settled(
+    f: &JtFile,
+    mut g: Graph,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<JtPart>, Settled), String> {
+    let unit = g.placed.first().and_then(|p| p.state.unit);
+    if g.placed.iter().any(|p| p.state.unit != unit) {
+        // branches of several units: what is above them has none, so all goes in one
+        g.levels = vec![Level::default()];
+        for p in &mut g.placed {
+            p.state.here = p.state.m;
+            p.state.level = 0;
+        }
+    }
+    let mm = unit.unwrap_or(1000.0);
+    let place = |m: &[f64; 16]| affine(m, mm).key();
+    let mut shapes: Vec<Vec<usize>> = vec![Vec::new(); g.levels.len()];
+    for (i, p) in g.placed.iter().enumerate() {
+        shapes[p.state.level].push(i);
+    }
+    // (what is in a level comes after it)
+    let mut same: HashMap<(String, Vec<Same>, Within), usize> = HashMap::new();
+    let mut to: Vec<usize> = (0..g.levels.len()).collect();
+    for (k, level) in g.levels.iter().enumerate().rev() {
+        let first = shapes[k].first().map_or(0, |&i| g.placed[i].state.part);
+        let own = shapes[k].iter().map(|&i| {
+            let Placed { segment, state: s } = &g.placed[i];
+            (
+                *segment,
+                s.xt,
+                place(&s.here),
+                s.color.map(|c| c.map(f32::to_bits)),
+                [s.unit, s.local_unit].map(|u| u.unwrap_or(0.0).to_bits()),
+                s.part - first,
+            )
+        });
+        let kids = level.kids.iter();
+        let kids = kids.map(|(i, name, m)| (to[*i], name.clone(), place(m)));
+        let key = (level.name.clone(), own.collect(), kids.collect());
+        to[k] = *same.entry(key).or_insert(k);
+    }
+    let kept = g
+        .placed
+        .iter()
+        .filter(|p| to[p.state.level] == p.state.level);
+    let (parts, of) = build(f, kept, notes)?;
+    let products = g.levels.iter().enumerate().map(|(k, l)| {
+        let own = of.iter().enumerate().filter(|(_, l)| **l == k);
+        let kids = l.kids.iter();
+        Nested {
+            name: l.name.clone(),
+            parts: own.map(|(i, _)| (i, Affine::IDENTITY)).collect(),
+            kids: kids
+                .map(|(i, name, m)| {
+                    // (one named as what it is of has no name of its own)
+                    let own = *name != g.levels[*i].name;
+                    let name = if own { name.clone() } else { String::new() };
+                    (to[*i], name, affine(m, mm))
+                })
+                .collect(),
+        }
+    });
+    let nest = Nest {
+        products: products.collect(),
+        roots: vec![0],
+    };
+    let settled = nest.settle().ok_or("the assemblies hold too many parts")?;
+    let put = |&(i, a): &(usize, Affine)| {
+        let p: &JtPart = &parts[i];
+        let brep = p.brep.as_ref();
+        JtPart {
+            name: p.name.clone(),
+            mesh: a.mesh(&p.mesh),
+            brep: brep.and_then(|b| a.part(b)),
+            color: p.color,
+        }
+    };
+    let parts = settled.parts.iter().map(put).collect();
+    Ok((parts, settled))
+}
+
+/// A transform of the file (its rows act on points: p' = p·M) with lengths in millimetres.
+fn affine(m: &[f64; 16], mm: f64) -> Affine {
+    let mut a = Affine::IDENTITY;
+    for (i, row) in a.m.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = m[j * 4 + i];
+        }
+    }
+    a.t = Vec3::new(m[12], m[13], m[14]) * mm;
+    a
+}
+
+/// Decodes each shape segment once and gathers the shapes into parts, in the frames of their
+/// products: one per part and colour. Gives the level of each with it.
+fn build<'a>(
+    f: &JtFile,
+    placed: impl Iterator<Item = &'a Placed>,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<JtPart>, Vec<usize>), String> {
+    let mut of: Vec<usize> = Vec::new();
     let mut shapes: HashMap<Guid, Result<Shape, String>> = HashMap::new();
     let mut parts: Vec<JtPart> = Vec::new();
     let mut index: HashMap<(usize, Option<[u32; 3]>), usize> = HashMap::new();
@@ -556,6 +744,7 @@ fn build(f: &JtFile, placed: &[Placed], notes: &mut Vec<String>) -> Result<Vec<J
                     Ok(Some(Some(b))) if !closes(&b) => open += 1,
                     Ok(Some(Some(b))) => {
                         index.insert(brep_key, parts.len());
+                        of.push(p.state.level);
                         parts.push(JtPart {
                             name: p.state.name.clone(),
                             mesh,
@@ -579,6 +768,7 @@ fn build(f: &JtFile, placed: &[Placed], notes: &mut Vec<String>) -> Result<Vec<J
             Some(&i) => parts[i].mesh.append(&mesh),
             None => {
                 index.insert(key, parts.len());
+                of.push(p.state.level);
                 parts.push(JtPart {
                     name: p.state.name.clone(),
                     mesh,
@@ -614,7 +804,7 @@ fn build(f: &JtFile, placed: &[Placed], notes: &mut Vec<String>) -> Result<Vec<J
             "{xt_failed} B-Rep parts not read (first: {e}): kept as triangles"
         ));
     }
-    Ok(parts)
+    Ok((parts, of))
 }
 
 /// The exact body of an XT B-Rep segment (in millimetres, as nurbix-xt gives it): the
@@ -632,7 +822,7 @@ fn xt_part(f: &JtFile, seg: Guid) -> Result<Option<nurbix_brep::Part>, String> {
         return Ok(None);
     };
     let model = nurbix_xt::read_xt(&data[at..])?;
-    let mut parts = model.parts.into_iter();
+    let mut parts = model.bodies().into_iter();
     let first = parts.next().ok_or("a B-Rep segment without bodies")?;
     // several bodies of one part: one solid list
     let mut part = first.part;
@@ -655,10 +845,10 @@ fn closes(part: &nurbix_brep::Part) -> bool {
     report.failures.is_empty() && mesh.is_watertight()
 }
 
-/// A B-Rep at a shape's place, when the placement is a similarity (rotation, equal scaling,
+/// A B-Rep at a shape's place in its product, when the placement is a similarity (rotation, equal scaling,
 /// translation): the part's unit to the root's through the JT transform.
 fn place_brep(b: &nurbix_brep::Part, st: &State) -> Option<nurbix_brep::Part> {
-    let m = &st.m;
+    let m = &st.here;
     let root = st.unit.unwrap_or(1000.0);
     let local = st.local_unit.unwrap_or(1000.0);
     let k = root / local;
@@ -685,7 +875,7 @@ fn place_brep(b: &nurbix_brep::Part, st: &State) -> Option<nurbix_brep::Part> {
             }
         }
     }
-    let x = nurbix_brep::Xform {
+    let x = Xform {
         r,
         t: Vec3::new(m[12], m[13], m[14]) * root,
         s,
@@ -693,9 +883,9 @@ fn place_brep(b: &nurbix_brep::Part, st: &State) -> Option<nurbix_brep::Part> {
     Some(b.transformed(&x))
 }
 
-/// A shape's triangles in millimetres at its place: a vertex per position and normal pair.
+/// A shape's triangles in millimetres at its place in its product: a vertex per position and normal pair.
 fn place(s: &Shape, st: &State) -> TriMesh {
-    let m = &st.m;
+    let m = &st.here;
     let unit = st.unit.unwrap_or(1000.0);
     let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
         + m[2] * (m[4] * m[9] - m[5] * m[8]);
@@ -779,6 +969,9 @@ mod place_tests {
     fn state(m: [f64; 16]) -> State {
         State {
             m,
+            here: m,
+            level: 0,
+            fresh: false,
             m_final: false,
             color: None,
             color_final: false,
@@ -863,7 +1056,7 @@ mod place_tests {
         );
         // a mirror cannot place a B-Rep
         let mut mirrored = st.clone();
-        mirrored.m[10] = -mirrored.m[10];
+        mirrored.here[10] = -mirrored.here[10];
         assert!(place_brep(&brep, &mirrored).is_none());
     }
 }

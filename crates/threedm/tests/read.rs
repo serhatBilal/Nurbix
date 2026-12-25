@@ -117,3 +117,27 @@ fn a_mesh_object() {
     assert_eq!(*layer, Some(0));
     assert_eq!(m.layers[0].0, "mesh");
 }
+
+#[test]
+fn a_block_is_a_product_where_the_file_puts_it() {
+    // three solids in a block, the block put twice (a Rhino 8 file)
+    let m = read_3dm(&file("v8_blocks.3dm")).unwrap();
+    assert_eq!((m.parts.len(), m.placed.len()), (3, 6));
+    let tree = m.tree.as_ref().unwrap();
+    let top = &tree.products[tree.roots[0]];
+    assert!(top.parts.is_empty() && top.kids.len() == 2);
+    let block = &tree.products[top.kids[0].product];
+    assert_eq!((block.name.as_str(), block.parts.len()), ("Block 01", 3));
+    assert_eq!(top.kids[0].product, top.kids[1].product);
+    // the two stand 121.129 apart along x, their solids in the same order
+    for k in 0..3 {
+        let ((i, a), (j, b)) = (m.placed[k], m.placed[k + 3]);
+        assert_eq!(i, j);
+        let d = b.t - a.t;
+        assert!(
+            (d.x - 121.129).abs() < 1e-3 && d.y.abs() + d.z.abs() < 1e-9,
+            "{d:?}"
+        );
+        assert!(solid(&m.parts[i].part).1);
+    }
+}

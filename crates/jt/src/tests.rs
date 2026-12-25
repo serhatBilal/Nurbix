@@ -291,7 +291,7 @@ const FTC11: &[u8] = include_bytes!("../tests/data/nist-ftc-11-part.jt");
 
 fn size(m: &JtModel) -> [f64; 3] {
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for p in &m.parts {
+    for p in &m.bodies() {
         let (a, b) = p.mesh.bounds().unwrap();
         for (k, (x, y)) in [(a.x, b.x), (a.y, b.y), (a.z, b.z)].into_iter().enumerate() {
             lo[k] = lo[k].min(x);
@@ -302,7 +302,7 @@ fn size(m: &JtModel) -> [f64; 3] {
 }
 
 fn closed(m: &JtModel) -> bool {
-    m.parts.iter().all(|p| {
+    m.bodies().iter().all(|p| {
         let mut w = p.mesh.clone();
         w.weld(1e-9);
         w.is_watertight()
@@ -312,7 +312,7 @@ fn closed(m: &JtModel) -> bool {
 #[test]
 fn nist_ctc_01_reads_at_its_size_and_volume() {
     let m = read_jt(CTC01).unwrap();
-    assert_eq!(m.parts.len(), 1);
+    assert_eq!(m.bodies().len(), 1);
     let s = size(&m);
     for (got, want) in s.iter().zip([800.0, 450.0, 150.0]) {
         assert!((got - want).abs() < 1e-3, "size {s:?}");
@@ -334,7 +334,11 @@ fn nist_ftc_11_reads_at_its_size_and_volume() {
         assert!(got <= &(want + 1e-3) && want - got < 0.15, "size {s:?}");
     }
     // the STEP solid: 5116.55 mm³
-    let v = m.parts.iter().map(|p| p.mesh.signed_volume()).sum::<f64>();
+    let v = m
+        .bodies()
+        .iter()
+        .map(|p| p.mesh.signed_volume())
+        .sum::<f64>();
     assert!((v / 5116.55 - 1.0).abs() < 1e-2, "volume {v}");
     assert!(closed(&m));
     // normals point out of the triangles they belong to
@@ -357,18 +361,18 @@ const MTC: &[u8] = include_bytes!("../tests/data/nist-mtc-assembly.jt");
 fn nist_mtc_assembly_places_its_parts() {
     // JT 10.5: xz segments, move-to-front packets, an inch assembly with 36 placed parts
     let m = read_jt(MTC).unwrap();
-    assert_eq!(m.parts.len(), 36);
+    assert_eq!(m.bodies().len(), 36);
     let s = size(&m);
     for (got, want) in s.iter().zip([152.4, 101.6, 107.65]) {
         assert!((got - want).abs() < 0.01, "size {s:?}");
     }
     assert!(closed(&m));
-    let count = |what: &str| m.parts.iter().filter(|p| p.name.contains(what)).count();
+    let count = |what: &str| m.bodies().iter().filter(|p| p.name.contains(what)).count();
     assert_eq!(count("HEX NUT"), 10);
     assert_eq!(count("SOCKET HEAD CAP SCREW"), 18);
     // the ten nuts are copies of one part: equal volumes, different places
-    let nuts: Vec<_> = m
-        .parts
+    let bodies = m.bodies();
+    let nuts: Vec<_> = bodies
         .iter()
         .filter(|p| p.name.contains("HEX NUT"))
         .collect();
@@ -384,6 +388,20 @@ fn nist_mtc_assembly_places_its_parts() {
         }
     }
     assert!(m.notes.iter().all(|n| !n.contains("metres assumed")));
+    // its eight parts are read once each, in the assemblies the file has them in: ten nuts,
+    // each an assembly with the one nut in it
+    assert_eq!((m.parts.len(), m.placed.len()), (8, 36));
+    let tree = m.tree.as_ref().unwrap();
+    let top = &tree.products[tree.roots[0]];
+    assert_eq!(top.name, "NIST mtc crada assembly");
+    let name = |k: usize| tree.products[k].name.as_str();
+    let nuts = top.kids.iter().filter(|u| name(u.product).contains("NUT"));
+    let nuts: Vec<usize> = nuts.map(|u| u.product).collect();
+    assert_eq!(nuts.len(), 10);
+    assert!(nuts.iter().all(|k| *k == nuts[0]));
+    let nut = &tree.products[nuts[0]];
+    assert!(nut.parts.is_empty() && nut.kids.len() == 1);
+    assert_eq!(tree.products[nut.kids[0].product].parts.len(), 1);
 }
 
 /// The distance from `p` to triangle `t`.
@@ -415,7 +433,8 @@ fn nist_mtc_breps_lie_on_their_triangles() {
         max_angle: 0.3,
         refine: false,
     };
-    let breps: Vec<_> = m.parts.iter().filter(|p| p.brep.is_some()).collect();
+    let bodies = m.bodies();
+    let breps: Vec<_> = bodies.iter().filter(|p| p.brep.is_some()).collect();
     // 35 parts close when tessellated (21 before the slanted extrusions' inverse and the
     // seeds per knot span); one empty segment stays triangles
     assert_eq!(breps.len(), 35);
@@ -508,16 +527,16 @@ fn sample_files() {
             continue;
         }
         let m = r.unwrap_or_else(|e| panic!("{name}: {e}"));
-        let tris: usize = m.parts.iter().map(|p| p.mesh.triangles.len()).sum();
+        let tris: usize = m.bodies().iter().map(|p| p.mesh.triangles.len()).sum();
         eprintln!(
             "{name}: {} parts, {tris} triangles, size {:?}, {:?}",
-            m.parts.len(),
+            m.bodies().len(),
             size(&m).map(|x| (x * 1000.0).round() / 1000.0),
             m.notes
         );
         assert!(!m.parts.is_empty(), "{name}");
         if name.starts_with("example_block") {
-            assert_eq!((m.parts.len(), tris), (1, 12));
+            assert_eq!((m.bodies().len(), tris), (1, 12));
             let s = size(&m);
             assert!(s
                 .iter()
@@ -534,8 +553,8 @@ fn sample_files() {
         }
         if name.starts_with("SampleJT_Server") {
             // mm parts in an inch assembly: the transforms scale them
-            let board = m
-                .parts
+            let bodies = m.bodies();
+            let board = bodies
                 .iter()
                 .find(|p| p.name == "mother_board_SOLIDS")
                 .unwrap();
@@ -546,8 +565,7 @@ fn sample_files() {
                 (d[2] - 240.0).abs() < 0.01 && (d[1] - 136.0).abs() < 0.01,
                 "{d:?}"
             );
-            let cover = m
-                .parts
+            let cover = bodies
                 .iter()
                 .find(|p| p.name == "front_cover_SOLIDS")
                 .unwrap();
@@ -557,15 +575,10 @@ fn sample_files() {
             assert!((d[1] - 24.8 * 25.4).abs() < 0.01 && (d[2] - 54.8 * 25.4).abs() < 0.01);
             // the parts inside the covers' envelope, but the wheels, feet, handles and the
             // laptop on top
-            let env: Vec<_> = m
-                .parts
+            let env: Vec<_> = bodies
                 .iter()
                 .filter(|p| p.name.starts_with("front_cover") || p.name.starts_with("rear_cover"))
-                .chain(
-                    m.parts
-                        .iter()
-                        .filter(|p| p.name.starts_with("chassis_rack")),
-                )
+                .chain(bodies.iter().filter(|p| p.name.starts_with("chassis_rack")))
                 .map(|p| p.mesh.bounds().unwrap())
                 .collect();
             let lo = env.iter().fold([f64::MAX; 3], |l, (a, _)| {
@@ -574,8 +587,7 @@ fn sample_files() {
             let hi = env.iter().fold([f64::MIN; 3], |h, (_, b)| {
                 [h[0].max(b.x), h[1].max(b.y), h[2].max(b.z)]
             });
-            let outside = m
-                .parts
+            let outside = bodies
                 .iter()
                 .filter(|p| {
                     let (a, b) = p.mesh.bounds().unwrap();
@@ -591,11 +603,7 @@ fn sample_files() {
                     .any(|&g| g < -25.4)
                 })
                 .count();
-            assert!(
-                outside < m.parts.len() / 20,
-                "{outside} of {}",
-                m.parts.len()
-            );
+            assert!(outside < bodies.len() / 20, "{outside} of {}", bodies.len());
         }
     }
 }
