@@ -3,6 +3,8 @@
 //! the part; the project's parameters are the feature's values, its family their ready sizes,
 //! its rules what the values have to meet.
 
+mod curved;
+
 use crate::assembly::Model;
 use crate::doc::{Configuration, Settings};
 use crate::i18n::tf;
@@ -223,7 +225,8 @@ pub struct Placed {
     /// The ready size it was begun from.
     pub size: Option<String>,
     pub values: Values,
-    /// The flat face it stands on.
+    /// The face it stands on: a flat one's plane, or the plane that touches a curved one at
+    /// its place.
     pub on: On,
     pub at: [f64; 3],
     /// Where its X points.
@@ -234,9 +237,18 @@ fn v3(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
 
+/// The plane that touches the curved face `face` of `part` at its point nearest `at`.
+fn touching(part: &Part, face: usize, at: Vec3) -> Option<On> {
+    let (q, n) = crate::seat::touching(part, face, at)?;
+    Some(On {
+        face: crate::seat::face_ref(part, face)?,
+        origin: [q.x, q.y, q.z],
+        normal: [n.x, n.y, n.z],
+    })
+}
+
 impl Placed {
-    /// On the flat face `face` of `part` at the point of it nearest `at`; none when the face
-    /// is not flat.
+    /// On the face `face` of `part` at the point of it nearest `at`.
     pub fn on(
         feature: Arc<Feature>,
         size: Option<String>,
@@ -245,8 +257,10 @@ impl Placed {
         at: Vec3,
         x: Option<Vec3>,
     ) -> Result<Placed, String> {
-        let on =
-            crate::seat::on_face(part, face, &Xform::IDENTITY).ok_or("the face has to be flat")?;
+        let on = match crate::seat::on_face(part, face, &Xform::IDENTITY) {
+            Some(on) => on,
+            None => touching(part, face, at).ok_or("nothing can stand on this face")?,
+        };
         let values = feature.values(size.as_deref())?;
         let n = v3(on.normal);
         let at = at - n * (at - v3(on.origin)).dot(n);
@@ -280,8 +294,53 @@ impl Placed {
         Ok(())
     }
 
-    /// Moved to the point of the face nearest `p`.
-    pub fn put_at(&mut self, p: Vec3) {
+    /// The curved face of `part` it stands on; none when that is flat, or not there.
+    fn curved(&self, part: &Part) -> Option<usize> {
+        let i = self.on.face.found(part)?;
+        crate::seat::on_face(part, i, &Xform::IDENTITY)
+            .is_none()
+            .then_some(i)
+    }
+
+    /// How its face has moved on `part` since (see [`crate::seat::motion`]); on a curved one it
+    /// goes to the nearest point, turned the least that lays it there.
+    fn motion(&self, part: &Part) -> Option<(Xform, Vec3, Vec3)> {
+        let at = v3(self.at);
+        let Some(i) = self.curved(part) else {
+            return crate::seat::motion(&self.on, at, &Xform::IDENTITY, part);
+        };
+        let (q, n) = crate::seat::touching(part, i, at)?;
+        self.moved(q, n)
+    }
+
+    /// The motion that takes its place to `q`, where the normal is `n`; none when it is there.
+    fn moved(&self, q: Vec3, n: Vec3) -> Option<(Xform, Vec3, Vec3)> {
+        let (at, up) = (v3(self.at), v3(self.on.normal));
+        let (turn, axis) = (n.dot(up), up.cross(n));
+        if (q - at).length() < 1e-9 * (1.0 + at.length()) && axis.length() < 1e-9 {
+            return None;
+        }
+        let spin = match axis.length() > 1e-12 {
+            true => {
+                let by = axis.length().atan2(turn);
+                Xform::rotation_about(axis * (1.0 / axis.length()), by)
+            }
+            false => Xform::IDENTITY,
+        };
+        let m = Xform::translation(-at)
+            .then(&spin)
+            .then(&Xform::translation(q));
+        Some((m, q, n))
+    }
+
+    /// Moved to the point of its face on `part` nearest `p`.
+    pub fn put_at(&mut self, part: &Part, p: Vec3) {
+        if let Some((q, n)) = (self.curved(part)).and_then(|i| crate::seat::touching(part, i, p)) {
+            if let Some(moved) = self.moved(q, n) {
+                self.take(moved);
+            }
+            return;
+        }
         let n = v3(self.on.normal);
         let p = p - n * (p - v3(self.on.origin)).dot(n);
         self.at = [p.x, p.y, p.z];
@@ -289,14 +348,17 @@ impl Placed {
 
     /// Its place written down anew where its face is on `part` now.
     pub fn settle(&mut self, part: &Part) {
-        let to = Xform::IDENTITY;
-        if let Some((m, o, n)) = crate::seat::motion(&self.on, v3(self.at), &to, part) {
-            let (at, x) = (m.point(v3(self.at)), m.dir(v3(self.x)));
-            self.at = [at.x, at.y, at.z];
-            self.x = [x.x, x.y, x.z];
-            self.on.origin = [o.x, o.y, o.z];
-            self.on.normal = [n.x, n.y, n.z];
+        if let Some(moved) = self.motion(part) {
+            self.take(moved);
         }
+    }
+
+    fn take(&mut self, (m, o, n): (Xform, Vec3, Vec3)) {
+        let (at, x) = (m.point(v3(self.at)), m.dir(v3(self.x)));
+        self.at = [at.x, at.y, at.z];
+        self.x = [x.x, x.y, x.z];
+        self.on.origin = [o.x, o.y, o.z];
+        self.on.normal = [n.x, n.y, n.z];
     }
 
     /// Turned by `degrees` about the face's normal.
@@ -309,7 +371,7 @@ impl Placed {
     /// Its frame on the face as that is on `part` now.
     pub fn frame(&self, part: &Part) -> Frame {
         let (at, x, n) = (v3(self.at), v3(self.x), v3(self.on.normal));
-        match crate::seat::motion(&self.on, at, &Xform::IDENTITY, part) {
+        match self.motion(part) {
             Some((m, _, n)) => Frame::new(m.point(at), n, m.dir(x)),
             None => Frame::new(at, n, x),
         }
@@ -337,7 +399,17 @@ impl Placed {
         let made = self.feature.made(&asked);
         let made = made.as_ref().as_ref().map_err(Clone::clone)?;
         let to = Xform::from_frames(&Frame::world(), &f);
-        Ok(made.iter().map(|(r, p)| (*r, p.transformed(&to))).collect())
+        // (on a flat face they fit as they are made)
+        let ground = self.curved(part).map(|_| curved::Ground::new(part, &f));
+        let mut out = Vec::with_capacity(made.len());
+        for (role, tool) in made {
+            let tool = match &ground {
+                Some(g) => g.reached(*role, tool)?.transformed(&to),
+                None => tool.transformed(&to),
+            };
+            out.push((*role, tool));
+        }
+        Ok(out)
     }
 
     /// `part` with the feature on it; its new faces are named by the step `place` of the
@@ -422,6 +494,126 @@ pub fn find(name: &str) -> Result<Arc<Feature>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use nurbix_brep::primitives::{cylinder_part, sphere_part};
+    use nurbix_brep::Surface;
+    use nurbix_mesh::tree::Tree;
+
+    fn named(mut part: Part) -> Part {
+        naming::name_base(&mut part);
+        part
+    }
+
+    /// `name` on the curved face of `part` nearest `at`, and the part with it.
+    fn put(name: &str, part: &Part, at: Vec3) -> Result<(Placed, Part), String> {
+        let round = |f: &nurbix_brep::Face| !matches!(f.surface, Surface::Plane(_));
+        let off = |i: usize| {
+            crate::seat::touching(part, i, at).map_or(f64::MAX, |(q, _)| (q - at).length())
+        };
+        let face = (0..part.faces.len())
+            .filter(|i| round(&part.faces[*i]))
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+            .unwrap();
+        let p = Placed::on(find(name).unwrap(), None, part, face, at, None)?;
+        let made = p.apply(part, 1)?;
+        Ok((p, made))
+    }
+
+    fn inside(part: &Part) -> impl Fn(Vec3) -> bool {
+        let (mut mesh, _) = nurbix_brep::tessellate_part(part, &TessParams::for_part(part));
+        mesh.weld(1e-7);
+        assert!(mesh.is_watertight(), "open");
+        let tree = Tree::new(&mesh);
+        move |p| tree.inside(p)
+    }
+
+    #[test]
+    fn a_standoff_on_a_shaft_stands_on_it_all_round() {
+        let shaft = named(cylinder_part(12.0, 60.0));
+        let (c, s) = (40f64.to_radians().cos(), 40f64.to_radians().sin());
+        let out = Vec3::new(c, s, 0.0);
+        let side = Vec3::new(-s, c, 0.0);
+        let (p, made) = put("standoff", &shaft, out * 15.0 + Vec3::new(0.0, 0.0, 30.0)).unwrap();
+        let at = v3(p.at);
+        assert!((at - (out * 12.0 + Vec3::new(0.0, 0.0, 30.0))).length() < 1e-9);
+        assert!((v3(p.on.normal) - out).length() < 1e-9);
+        let within = inside(&made);
+        // under the rim of its foot (3.5 round), where the shaft has fallen away by 0.52
+        for (a, z) in [(3.3, 0.0), (-3.3, 0.0), (2.4, 2.4), (-2.4, -2.4)] {
+            let q = at + side * a + Vec3::new(0.0, 0.0, z) - out * 0.1;
+            assert!(within(q), "a gap at {a}, {z}");
+        }
+        assert!(!within(at + side * 3.8 - out * 0.1));
+        // the bore goes through it, and its face is one of the shaft's own still
+        assert!(!within(at + out * 4.0) && within(at + out * 4.0 + side * 2.5));
+        // the shaft grown and the face with it: the standoff goes out along
+        let more = named(cylinder_part(14.0, 60.0));
+        let made = p.apply(&more, 1).unwrap();
+        let within = inside(&made);
+        assert!(within(out * 21.0 + side * 2.5 + Vec3::new(0.0, 0.0, 30.0)));
+        // moved along, it turns with the face
+        let mut q = p.clone();
+        q.put_at(&shaft, Vec3::new(0.0, 20.0, 10.0));
+        assert!((v3(q.at) - Vec3::new(0.0, 12.0, 10.0)).length() < 1e-9);
+        assert!((v3(q.on.normal) - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-9);
+        assert!(v3(q.x).dot(v3(q.on.normal)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn what_a_curved_face_cannot_carry_is_refused() {
+        // a pipe with a wall of 0.4: the foot would come out inside
+        let pipe = nurbix_brep::boolean(
+            &cylinder_part(12.0, 60.0),
+            &cylinder_part(11.6, 60.0),
+            BoolOp::Subtract,
+        );
+        let pipe = named(pipe.unwrap());
+        let at = Vec3::new(13.0, 0.0, 30.0);
+        let e = put("standoff", &pipe, at).unwrap_err();
+        assert!(e.contains("too thin"), "{e}");
+        // and at the end of a shaft it would stand out over the edge
+        let shaft = named(cylinder_part(12.0, 60.0));
+        let e = put("standoff", &shaft, Vec3::new(13.0, 0.0, 59.0)).unwrap_err();
+        assert!(e.contains("over the edge") || e.contains("too thin"), "{e}");
+        for e in [
+            "it stands out over the edge of the curved face",
+            "the curved face closes over it",
+        ] {
+            assert!(crate::i18n::known().contains(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_cut_opens_out_of_a_hollow() {
+        // the keyhole in the wall of a round hollow: nothing of the wall is left over it
+        let block = nurbix_brep::boolean(
+            &nurbix_brep::primitives::box_part(80.0, 80.0, 60.0),
+            &cylinder_part(20.0, 80.0)
+                .transformed(&Xform::translation(Vec3::new(40.0, 40.0, -10.0))),
+            BoolOp::Subtract,
+        );
+        let block = named(block.unwrap());
+        let at = Vec3::new(58.0, 40.0, 25.0);
+        let (p, made) = put("keyhole", &block, at).unwrap();
+        assert!((v3(p.on.normal) - Vec3::new(-1.0, 0.0, 0.0)).length() < 1e-9);
+        let within = inside(&made);
+        // beside the middle of its round head (4.5), where the wall is 0.4 nearer the axis
+        for y in [-4.0, 0.0, 4.0] {
+            for x in [0.05, -0.3] {
+                assert!(!within(Vec3::new(60.0 + x, 40.0 + y, 25.0)), "{x} {y}");
+            }
+        }
+        // on a ball too, both ways up
+        let ball = named(sphere_part(30.0));
+        for d in [Vec3::new(0.3, 0.5, 0.8), Vec3::new(-0.6, 0.1, -0.7)] {
+            let d = d * (1.0 / d.length());
+            let (_, made) = put("standoff", &ball, d * 30.0).unwrap();
+            assert!(inside(&made)(
+                d * 35.0 + d.cross(Vec3::new(0.0, 1.0, 0.0)) * 2.5
+            ));
+        }
+    }
+
     #[test]
     fn what_the_features_are_for_has_its_turkish() {
         for (name, text) in super::SAMPLES {

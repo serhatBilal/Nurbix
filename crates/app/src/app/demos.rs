@@ -1030,6 +1030,48 @@ impl NurbixApp {
                 app.camera.set_view(-60.0, 30.0);
                 app.fit_view();
             }
+            (_, Some("own-curved")) => {
+                // features on a shaft and on a ball: square to them, down to them all round
+                use crate::model::FaceEdit;
+                use crate::own::{find, Placed};
+                let put = |geom: &Geometry, name: &str, at: Vec3| {
+                    let part = geom.part()?;
+                    let near = |i: &usize| {
+                        let q = crate::seat::touching(&part, *i, at);
+                        q.map_or(f64::MAX, |q| (q.0 - at).length())
+                    };
+                    let face = (0..part.faces.len()).min_by(|a, b| near(a).total_cmp(&near(b)))?;
+                    let p = Placed::on(find(name).ok()?, None, &part, face, at, None).ok()?;
+                    Some(Geometry::FaceEdit {
+                        base: Arc::new(Operand {
+                            geom: geom.clone(),
+                            xf: nurbix_brep::Xform::IDENTITY,
+                        }),
+                        edit: FaceEdit::Placed(Arc::new(p)),
+                    })
+                };
+                let mut shaft = Geometry::Cylinder { r: 14.0, h: 80.0 };
+                for (name, turn, z) in [
+                    ("standoff", 0.0f64, 14.0),
+                    ("standoff", 50.0, 14.0),
+                    ("standoff", 25.0, 34.0),
+                    ("keyhole", 25.0, 58.0),
+                ] {
+                    let (s, c) = turn.to_radians().sin_cos();
+                    let at = Vec3::new(14.0 * c, 14.0 * s, z);
+                    shaft = put(&shaft, name, at).unwrap_or(shaft);
+                }
+                app.add(shaft, [0.0; 3]);
+                let mut ball = Geometry::Sphere { r: 26.0 };
+                for d in [[0.7, 0.1, 0.7], [0.5, 0.8, 0.35], [0.95, -0.2, 0.0]] {
+                    let d = Vec3::new(d[0], d[1], d[2]);
+                    let at = d * (26.0 / d.length());
+                    ball = put(&ball, "standoff", at).unwrap_or(ball);
+                }
+                app.add(ball, [20.0, 70.0, 30.0]);
+                app.camera.set_view(25.0, 25.0);
+                app.fit_view();
+            }
             (_, Some("own")) => {
                 // a plate with two features on it, a third being placed
                 use crate::model::FaceEdit;

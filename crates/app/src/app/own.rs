@@ -92,7 +92,7 @@ impl NurbixApp {
         };
     }
 
-    /// The feature picked goes to the flat face picked, where it was clicked.
+    /// The feature picked goes to the face picked, where it was clicked.
     fn own_seat(&mut self) {
         let (Some(feature), Some((id, face))) = (self.own.feature.clone(), self.selected_face)
         else {
@@ -240,7 +240,7 @@ impl NurbixApp {
                 let Some(f) = own.feature.clone() else {
                     ui.weak(tr(
                         "A project whose bodies are added to a part or cut out of it, with its \
-                         own values: pick one, then a flat face. Edit ▸ Make a feature… makes \
+                         own values: pick one, then a face. Edit ▸ Make a feature… makes \
                          the open project one.",
                     ));
                     return;
@@ -253,7 +253,7 @@ impl NurbixApp {
                     ui.colored_label(ui.visuals().warn_fg_color, said);
                 }
                 let Some(d) = &mut own.draft else {
-                    ui.label(tr("Click a flat face where it is to go."));
+                    ui.label(tr("Click the face where it is to go."));
                     return;
                 };
                 egui::Grid::new("own").num_columns(2).show(ui, |ui| {
@@ -291,7 +291,7 @@ impl NurbixApp {
                     }
                     if d.placed.at != was {
                         let [x, y, z] = d.placed.at;
-                        d.placed.put_at(Vec3::new(x, y, z));
+                        d.placed.put_at(&d.part, Vec3::new(x, y, z));
                     }
                     ui.label(tr("Angle (°)"));
                     let mut turned = d.turned;

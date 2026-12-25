@@ -79,10 +79,24 @@ pub fn face_ref(part: &Part, index: usize) -> Option<FaceRef> {
 /// The outward plane of a flat face.
 fn plane_of(part: &Part, index: usize) -> Option<(Vec3, Vec3)> {
     let f = part.faces.get(index)?;
-    match &f.surface {
-        Surface::Plane(p) => Some((p.o, unit(p.z) * if f.same_sense { 1.0 } else { -1.0 })),
+    let (surface, turned) = f.surface.plain()?;
+    match &*surface {
+        Surface::Plane(p) => Some((
+            p.o,
+            unit(p.z) * if f.same_sense != turned { 1.0 } else { -1.0 },
+        )),
         _ => None,
     }
+}
+
+/// The point of face `index` of `part` nearest to `p`, and the outward normal there: the plane
+/// that touches a curved face, that of a flat one.
+pub fn touching(part: &Part, index: usize, p: Vec3) -> Option<(Vec3, Vec3)> {
+    let f = part.faces.get(index)?;
+    let (u, v) = f.surface.inverse(p, None);
+    let (q, n) = (f.surface.point(u, v), f.surface.normal(u, v));
+    let there = q.length().is_finite() && n.length() > 0.5;
+    there.then(|| (q, unit(n) * if f.same_sense { 1.0 } else { -1.0 }))
 }
 
 /// The flat face `index` of `part` for a sketch to lie on, `to` taking the part's coordinates

@@ -477,13 +477,22 @@ fn recyl(part: &Part, face: usize, grow: f64, shift: Vec3) -> Result<Part, Direc
     valid(part, out)
 }
 
+/// A flat face beside round walls that stand straight up to it, moved by `d` along its normal:
+/// the end of a shaft, the floor of a pocket with round corners. `e` where the walls are not so.
+fn run_on(part: &Part, face: usize, d: f64, e: DirectError) -> Result<Part, DirectError> {
+    if !matches!(e, DirectError::Unsupported(_) | DirectError::Curved) {
+        return Err(e);
+    }
+    valid(part, crate::prism::moved(part, face, d).ok_or(e)?)
+}
+
 /// Face `face` moved by `d` along its outward direction: a planar face with its plane (the
 /// faces round it grow or shrink to meet it), a hole or boss's wall with its radius.
 pub fn offset_face(part: &Part, face: usize, d: f64) -> Result<Part, DirectError> {
     let f = part.faces.get(face).ok_or(DirectError::NoFace)?;
     if let Some(p) = plane_of(f) {
         let planes = HashMap::from([(face, Plane { n: p.n, d: p.d + d })]);
-        return replan(part, &planes, &HashSet::new());
+        return replan(part, &planes, &HashSet::new()).or_else(|e| run_on(part, face, d, e));
     }
     match &f.surface {
         // a wall looking away from its axis grows outwards, a hole's inwards
@@ -896,7 +905,10 @@ pub fn move_faces(part: &Part, faces: &[usize], shift: Vec3) -> Result<Part, Dir
     if planes.is_empty() {
         return Ok(out);
     }
-    replan(&out, &planes, &HashSet::new())
+    replan(&out, &planes, &HashSet::new()).or_else(|e| match faces[..] {
+        [one] => run_on(&out, one, planes[&one].n.dot(shift), e),
+        _ => Err(e),
+    })
 }
 
 /// The planar faces `faces` tilted by `angle` degrees about the lines where they cross the
@@ -1562,6 +1574,12 @@ mod tests {
 
     /// The volume from a fine tessellation (curved faces' chords cost a part in a few hundred
     /// at the usual one), checking the solid closes.
+    /// Its volume by its surfaces, not by triangles.
+    fn exact_volume(p: &Part) -> f64 {
+        let (mesh, tags, _) = crate::tess::tessellate_part_tagged(p, &TessParams::for_part(p));
+        crate::mass_props(p, &mesh, &tags).volume
+    }
+
     fn fine_volume(p: &Part) -> f64 {
         let mut prm = TessParams::for_part(p);
         prm.deflection *= 0.05;
@@ -1680,6 +1698,61 @@ mod tests {
         let back = delete_face(&rounded, strip).expect("taken away");
         assert_eq!(back.faces.len(), half.faces.len());
         assert!((fine_volume(&back) - full).abs() < 1e-3 * full);
+    }
+
+    #[test]
+    fn a_flat_face_beside_round_walls_moves_with_them() {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let pi = std::f64::consts::PI;
+        // the end of a shaft, out and in
+        let cyl = cylinder_part(10.0, 20.0);
+        let top = face_with(&cyl, z, 20.0);
+        for d in [5.0, -7.5] {
+            let out = offset_face(&cyl, top, d).expect("moved");
+            assert_eq!(out.faces.len(), 3, "{d}");
+            let full = exact_volume(&out);
+            assert!(
+                (full / (pi * 100.0 * (20.0 + d)) - 1.0).abs() < 1e-6,
+                "{d}: {full}"
+            );
+        }
+        assert!(offset_face(&cyl, top, -25.0).is_err());
+        // a plate with one round corner and a hole: its top, its hole going along
+        let plate = boolean(
+            &box_part(40.0, 30.0, 8.0),
+            &cylinder_part(5.0, 20.0).transformed(&Xform::translation(Vec3::new(12.0, 12.0, -5.0))),
+            BoolOp::Subtract,
+        )
+        .unwrap();
+        let corner = plate
+            .edges()
+            .iter()
+            .position(|e| {
+                let m = (e.start + e.end) * 0.5;
+                (m - Vec3::new(40.0, 30.0, 4.0)).length() < 1e-9
+            })
+            .unwrap();
+        let plate = fillet_edge(&plate, corner, 6.0, false).unwrap();
+        let area = 40.0 * 30.0 - 36.0 * (1.0 - pi / 4.0) - pi * 25.0;
+        let top = face_with(&plate, z, 8.0);
+        for d in [3.0, -2.0] {
+            let out = offset_face(&plate, top, d).expect("moved");
+            assert_eq!(out.faces.len(), plate.faces.len(), "{d}");
+            let full = exact_volume(&out);
+            assert!(
+                (full / (area * (8.0 + d)) - 1.0).abs() < 1e-6,
+                "{d}: {full}"
+            );
+        }
+        // walls that lean or are rounded over to it are refused as before
+        let rim = cyl
+            .edges()
+            .iter()
+            .position(|e| matches!(e.curve, Curve::Circle { .. }) && e.start.z > 19.0)
+            .unwrap();
+        let soft = fillet_edge(&cyl, rim, 2.0, false).unwrap();
+        let top = face_with(&soft, z, 20.0);
+        assert!(offset_face(&soft, top, 1.0).is_err());
     }
 
     #[test]

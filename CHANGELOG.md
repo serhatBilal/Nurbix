@@ -49,6 +49,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   cylinder, plane and arc of a STEP file as a B-spline. Such a hole now has a diameter and an axis:
   it is called out on drawings, dimensioned, toleranced and mated like any other. Faces turned
   about an axis with any outline take roundness, runout, position and coaxiality.
+- **Own features go on curved faces too**: a standoff on a pipe, a keyhole in a dome. They stand
+  square to the face at the point clicked and reach down to it all round.
+- **A flat face between round walls can be moved**: the end of a shaft, the top of a plate with
+  round corners, the floor of a slot. Only faces between flat walls could be until now.
 - **Assemblies from Parasolid, JT and Rhino files open as components**, nested as in the file, like
   those of STEP files. A screw that is there thirty times is one part with thirty places: change
   one and all change, and the STEP file written from it has the shape once. Blocks of Rhino files,

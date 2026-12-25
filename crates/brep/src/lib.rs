@@ -27,6 +27,7 @@ pub mod occt;
 pub mod pipe;
 pub mod plastic;
 pub mod primitives;
+pub mod prism;
 pub mod profile;
 pub mod recognize;
 pub mod repair;

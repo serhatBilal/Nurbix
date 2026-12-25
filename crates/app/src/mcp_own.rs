@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub(crate) fn tools() -> Vec<Value> {
     let texts = json!({"type": "array", "items": {"type": "string"}});
     vec![
-        json!({"name": "feature", "description": "Features of one's own: a project (.nbx) whose bodies are added to a part or cut out of it where it is placed, with its own values, ready sizes and rules. Without arguments: the features at hand (`standoff`, `keyhole`, `o-ring-groove` and those kept by the user), each with its sizes and values. `place`: one of them (its name, or the path of a .nbx) on the flat face `face` (number from `faces`) of `body`, at the point of the face nearest `at` (default the face's middle), its X along `x`, turned by `angle` degrees; `size` picks a ready size, `values` set others. The feature is a step of the body's history: it follows its face, and placing with `step` (as the answer to placing gives) changes it. `make`: the session's project made a feature: the bodies `add` and `cut`, `about` what it is for; the part's face is the XY plane, Z out of the part, and a parameter called material is given how thick the part is there. `export` to .nbx then keeps it.",
+        json!({"name": "feature", "description": "Features of one's own: a project (.nbx) whose bodies are added to a part or cut out of it where it is placed, with its own values, ready sizes and rules. Without arguments: the features at hand (`standoff`, `keyhole`, `o-ring-groove` and those kept by the user), each with its sizes and values. `place`: one of them (its name, or the path of a .nbx) on the face `face` (number from `faces`) of `body`, at the point of the face nearest `at` (default the face's middle), its X along `x`; on a curved face it stands on the plane that touches it there, carried on to the face under all of its foot, turned by `angle` degrees; `size` picks a ready size, `values` set others. The feature is a step of the body's history: it follows its face, and placing with `step` (as the answer to placing gives) changes it. `make`: the session's project made a feature: the bodies `add` and `cut`, `about` what it is for; the part's face is the XY plane, Z out of the part, and a parameter called material is given how thick the part is there. `export` to .nbx then keeps it.",
         "inputSchema": {"type": "object", "properties": {
             "place": {"type": "string"}, "body": {"type": "string"},
             "face": {"type": "integer"},
@@ -86,7 +86,7 @@ impl Session {
                 let mut p = (**p).clone();
                 p.settle(&part);
                 if let Some(at) = vec3(args.get("at"), "at")? {
-                    p.put_at(to_body.point(at));
+                    p.put_at(&part, to_body.point(at));
                 }
                 if size.is_some() {
                     p.resize(size)?;

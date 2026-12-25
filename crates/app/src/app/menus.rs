@@ -49,7 +49,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::DraftFaces => "planar faces tilted about a neutral plane so the part releases along a pull direction",
         Cmd::DeleteFace => "the hole, pocket, boss, chamfer or round the picked face belongs to taken away",
         Cmd::Boss => "a screw boss standing on the picked face: a post with a hole and ribs, its draft",
-        Cmd::OwnFeature => "a feature of your own, or one that comes with the program (standoff, keyhole, O-ring groove), on the picked flat face with its values",
+        Cmd::OwnFeature => "a feature of your own, or one that comes with the program (standoff, keyhole, O-ring groove), on the picked face with its values",
         Cmd::MakeFeature => "which bodies of the project are added and which cut where it is placed on a part: it can then be placed like the others",
         Cmd::Lip => "a lip raised from, or a groove cut into, the picked rim of a shelled body",
         Cmd::Mirror => "the body's mirror image joined to it, or as a body that follows it: across a main plane, the flat face picked or a reference plane",
