@@ -89,6 +89,9 @@ fn tessellate_part_with(
     let ptr = |e: &Arc<Edge>| Arc::as_ptr(e);
     // per original edge: its deflection and its finer copy
     let mut finer: HashMap<*const Edge, (f64, Arc<Edge>)> = HashMap::new();
+    // edges that leave a corner of a crossed face side by side: no deflection keeps their chords
+    // apart there, the same places on both do
+    let mut twins: Vec<[Arc<Edge>; 2]> = Vec::new();
     let mut changed: HashMap<usize, Face> = HashMap::new();
     // the faces' first meshes, for those meshed again
     let mut first: HashMap<usize, FaceMesh> = HashMap::new();
@@ -105,6 +108,7 @@ fn tessellate_part_with(
                 continue;
             }
             let originals = part.faces[i].loops.iter().flat_map(|l| &l.coedges);
+            let mut here: Vec<Arc<Edge>> = Vec::new();
             for (ce, o) in face.loops.iter().flat_map(|l| &l.coedges).zip(originals) {
                 if ce
                     .edge
@@ -113,7 +117,33 @@ fn tessellate_part_with(
                     .any(|q| at.contains(&bits(q)))
                 {
                     marked.insert(ptr(&o.edge));
+                    here.push(o.edge.clone());
                 }
+            }
+            for (k, a) in here.iter().enumerate() {
+                for b in &here[k + 1..] {
+                    let known = |t: &[Arc<Edge>; 2]| {
+                        t.iter().all(|x| Arc::ptr_eq(x, a) || Arc::ptr_eq(x, b))
+                    };
+                    if !Arc::ptr_eq(a, b)
+                        && !shared_ends(a, b, p.deflection).is_empty()
+                        && !twins.iter().any(known)
+                    {
+                        twins.push([a.clone(), b.clone()]);
+                    }
+                }
+            }
+        }
+        // (a twin with the other)
+        loop {
+            let before = marked.len();
+            for t in &twins {
+                if t.iter().any(|e| marked.contains(&ptr(e))) {
+                    marked.extend(t.iter().map(ptr));
+                }
+            }
+            if marked.len() == before {
+                break;
             }
         }
         if std::env::var_os("NURBIX_TESS_TRACE").is_some() {
@@ -138,11 +168,29 @@ fn tessellate_part_with(
                     .or_insert_with(|| c.edge.clone());
             }
         }
+        let mut drawn: HashMap<*const Edge, (f64, Vec<Vec3>)> = HashMap::new();
         for (k, e) in &originals {
-            let d = finer.get(k).map_or(p.deflection, |f| f.0) / 3.0;
-            let pts = e.polyline(d);
+            let twin = twins.iter().flatten().any(|t| Arc::ptr_eq(t, e));
+            let d = match finer.get(k) {
+                Some((d, _)) => d / 3.0,
+                None if twin => p.deflection,
+                None => p.deflection / 3.0,
+            };
+            drawn.insert(*k, (d, e.polyline(d)));
+        }
+        for [a, b] in &twins {
+            let (Some((da, pa)), Some((db, pb))) = (drawn.get(&ptr(a)), drawn.get(&ptr(b))) else {
+                continue;
+            };
+            let (da, db) = (*da, *db);
+            let [pa, pb] = side_by_side([a, b], [pa.clone(), pb.clone()], da.max(db));
+            drawn.insert(ptr(a), (da, pa));
+            drawn.insert(ptr(b), (db, pb));
+        }
+        for (k, (d, pts)) in drawn {
+            let e = &originals[&k];
             let copy = Edge::new(Curve::Polyline(Arc::new(pts)), e.start, e.end, true);
-            finer.insert(*k, (d, Arc::new(copy)));
+            finer.insert(k, (d, Arc::new(copy)));
         }
         let redo: Vec<usize> = (0..part.faces.len())
             .filter(|&i| {
@@ -237,6 +285,108 @@ fn tessellate_part_with(
     }
     drop_fins(&mut mesh, &mut tags, p.deflection);
     (mesh, tags, report)
+}
+
+/// The ends two edges share and leave in one direction, all but: for each, whether it is the
+/// first's end (not its start), and the second's.
+fn shared_ends(a: &Edge, b: &Edge, deflection: f64) -> Vec<[bool; 2]> {
+    let out = |e: &Edge, end: bool| {
+        let (ta, tb) = e.range();
+        let way = e.curve.tangent(if end { tb } else { ta }) * (tb - ta).signum();
+        let way = if end { way * -1.0 } else { way };
+        (
+            if end { e.end } else { e.start },
+            way * (1.0 / way.length().max(1e-300)),
+        )
+    };
+    let all = [[false, false], [false, true], [true, false], [true, true]];
+    all.into_iter()
+        .filter(|[x, y]| {
+            let ((p, u), (q, v)) = (out(a, *x), out(b, *y));
+            (p - q).length() < 1e-3 * deflection && u.dot(v) > 0.98
+        })
+        .collect()
+}
+
+/// Two edges' points, those near an end both leave side by side put at the same places of both:
+/// chords that begin and end elsewhere would cross there however short they are.
+fn side_by_side(edges: [&Edge; 2], mut points: [Vec<Vec3>; 2], deflection: f64) -> [Vec<Vec3>; 2] {
+    let foot = |k: usize, q: Vec3| edges[k].curve.point(crate::exact::param_on(edges[k], q));
+    for ends in shared_ends(edges[0], edges[1], deflection) {
+        let turn = |points: &mut [Vec<Vec3>; 2]| {
+            for k in 0..2 {
+                if ends[k] {
+                    points[k].reverse();
+                }
+            }
+        };
+        turn(&mut points);
+        // how far the two run nearer each other than their chords could tell
+        let near = |k: usize| {
+            let own = &points[k];
+            let inner = own[1..own.len() - 1].iter();
+            inner
+                .take_while(|q| (foot(1 - k, **q) - **q).length() < 3.0 * deflection)
+                .count()
+        };
+        let near = [near(0), near(1)];
+        // the places, as points of the first with how far along it they lie
+        let from = points[0][0];
+        let mut along = vec![0.0];
+        for w in points[0].windows(2) {
+            along.push(along[along.len() - 1] + (w[1] - w[0]).length());
+        }
+        let far = |q: Vec3| {
+            let on = |i: usize| {
+                let (a, b) = (points[0][i], points[0][i + 1]);
+                let t = ((q - a).dot(b - a) / (b - a).dot(b - a).max(1e-300)).clamp(0.0, 1.0);
+                (
+                    (a + (b - a) * t - q).length(),
+                    along[i] + (along[i + 1] - along[i]) * t,
+                )
+            };
+            (0..points[0].len() - 1)
+                .map(on)
+                .min_by(|x, y| x.0.total_cmp(&y.0))
+                .map_or(0.0, |x| x.1)
+        };
+        let own = points[0][1..=near[0]].iter().copied();
+        let others = points[1][1..=near[1]].iter().map(|q| foot(0, *q));
+        let mut places: Vec<(f64, Vec3)> = own.chain(others).map(|q| (far(q), q)).collect();
+        if places.is_empty() {
+            turn(&mut points);
+            continue;
+        }
+        places.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let last = places[places.len() - 1].0;
+        let least = 0.2 * last / near[0].max(near[1]).max(1) as f64;
+        let mut kept: Vec<Vec3> = Vec::new();
+        let mut at = 0.0;
+        for (s, q) in places {
+            if s - at > least {
+                kept.push(q);
+                at = s;
+            }
+        }
+        let twins = kept.iter().map(|q| foot(1, *q)).collect::<Vec<_>>();
+        for (k, near_end) in [(0, kept), (1, twins)] {
+            let own = &points[k];
+            let Some(end) = near_end.last().copied() else {
+                continue;
+            };
+            // (what goes on after them: not a point hard by the last of them)
+            let mut rest = near[k] + 1;
+            while rest + 1 < own.len() && (own[rest] - end).length() < least {
+                rest += 1;
+            }
+            let mut all = vec![if k == 0 { from } else { own[0] }];
+            all.extend(near_end);
+            all.extend_from_slice(&own[rest..]);
+            points[k] = all;
+        }
+        turn(&mut points);
+    }
+    points
 }
 
 /// The open boundary edges (used by one triangle) of a face's mesh: (triangle, side).

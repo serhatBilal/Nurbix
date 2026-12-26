@@ -1437,6 +1437,13 @@ fn faces_meet(a: &Face, b: &Face, tol: f64, at: Option<&[Vec3]>) -> Vec<SsiCurve
         if !closed {
             run_out(&hits, &mut within, &beside, 0.01 * tr.size);
         }
+        run_on(
+            &hits,
+            &mut within,
+            &beside,
+            [500.0 * tol, 0.02 * tr.size],
+            closed,
+        );
         if within.iter().all(|w| *w) {
             out.extend(tr.finish(&hits, closed, singular));
             continue;
@@ -1519,6 +1526,54 @@ fn run_out(hits: &[Hit], within: &mut [bool], beside: &dyn Fn(&Hit) -> bool, mos
     }
     if last + 1 < n && long(last..n - 1) <= most && hits[last + 1..].iter().all(beside) {
         within[last + 1..].fill(true);
+    }
+}
+
+/// The gaps of a branch that runs beside a face's border, nearer than the border is drawn (a
+/// drill's cut that leaves a corner along an edge there): it comes and goes over the drawn line,
+/// and would fall into bits. A gap no longer than `most`, all of it `beside`, counts as within;
+/// not on a branch that is within for less than `least` (two surfaces that only touch there).
+fn run_on(
+    hits: &[Hit],
+    within: &mut [bool],
+    beside: &dyn Fn(&Hit) -> bool,
+    [least, most]: [f64; 2],
+    closed: bool,
+) {
+    let n = hits.len();
+    let own = hits.windows(2).zip(within.windows(2));
+    let own = own.filter(|(_, w)| w[0] && w[1]);
+    if own.map(|(h, _)| (h[1].p - h[0].p).length()).sum::<f64>() < least {
+        return;
+    }
+    let Some(first) = within.iter().position(|w| *w) else {
+        return;
+    };
+    // (a closed branch's last point is its first again)
+    let count = if closed { n - 1 } else { n };
+    let at = |i: usize| i % count;
+    let mut i = first;
+    let stop = if closed { first + count } else { n };
+    while i < stop {
+        if within[at(i)] {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < stop && !within[at(j)] {
+            j += 1;
+        }
+        let whole = closed || j < n;
+        let long: f64 = (i..j.min(stop))
+            .map(|k| (hits[at(k)].p - hits[at(k - 1)].p).length())
+            .sum();
+        if whole && long <= most && (i..j).all(|k| beside(&hits[at(k)])) {
+            (i..j).for_each(|k| within[at(k)] = true);
+        }
+        i = j;
+    }
+    if closed {
+        within[n - 1] = within[0];
     }
 }
 

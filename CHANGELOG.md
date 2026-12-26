@@ -6,8 +6,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- **Curvature-continuous rounds larger than the rounded corners they run past.** They were refused
+  where an arc's round was made; they now end in a point there and meet above it, as those do.
 
 ### Changed
+
+### Fixed
+- **A drill or a cylinder that comes up to a rounded corner along its border** (a hole as wide as
+  the corner's own rounding, say) cuts exact faces. The result was left with borders of short
+  straight pieces.
+- Two edges that leave a corner of a face side by side are drawn without crossing each other.
 
 ## 0.1.0-beta.8 (2026-12-26)
 

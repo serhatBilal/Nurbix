@@ -350,6 +350,25 @@ impl Work<'_> {
         Ok(v)
     }
 
+    /// The end of the edge `e` between which and `p` the edge lies on the surface `other` as far
+    /// as can be told: a curve that comes up to a corner so nearly along an edge there is cut off
+    /// by it anywhere on that stretch, and it is the corner it ends in.
+    fn runs_to_a_corner(&self, e: &Edge, p: Vec3, other: &Surface) -> Option<Vec3> {
+        let (ta, tb) = e.range();
+        let t = param_on(e, p);
+        let corners = [(ta, e.start), (tb, e.end)].into_iter();
+        let near = corners.filter(|(_, q)| (*q - p).length() < 0.05 * self.size);
+        let on = near.filter(|(s, _)| {
+            (0..=8).all(|k| {
+                let q = e.curve.point(t + (s - t) * k as f64 / 8.0);
+                let (u, v) = other.inverse(q, None);
+                (other.point(u, v) - q).length() < self.tol
+            })
+        });
+        on.min_by(|x, y| (x.1 - p).length().total_cmp(&(y.1 - p).length()))
+            .map(|x| x.1)
+    }
+
     /// The vertex at `p`: the one there already, or a new one.
     fn vertex_at(&mut self, p: Vec3) -> usize {
         let merge = 20.0 * self.tol;
@@ -1072,8 +1091,19 @@ impl Work<'_> {
                 }
             }
             if !c.closed {
+                // (where the curve comes past `q` nearer than the edges are told apart: there,
+                // else at `end` of it)
+                let place_of = |q: Vec3, end: f64| {
+                    let near = (0..n - 1).filter_map(|w| {
+                        let d = c.points[w + 1] - c.points[w];
+                        let t = ((q - c.points[w]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+                        let off = (c.points[w] + d * t - q).length();
+                        (off < lies).then_some((off, w as f64 + t))
+                    });
+                    near.min_by(|x, y| x.0.total_cmp(&y.0)).map_or(end, |x| x.1)
+                };
                 // each end lies on an edge of one of the two faces
-                let mut ends = [0usize; 2];
+                let mut ends = [(0.0, 0usize), ((n - 1) as f64, 0)];
                 for (slot, p) in [c.points[0], c.points[n - 1]].into_iter().enumerate() {
                     // at a vertex there already (where an edge of one solid meets an edge
                     // of the other, another cut's end): that vertex
@@ -1086,7 +1116,7 @@ impl Work<'_> {
                         .filter(|(d, _)| *d < reach)
                         .min_by(|x, y| x.0.total_cmp(&y.0));
                     if let Some((_, v)) = known {
-                        ends[slot] = v;
+                        ends[slot].1 = v;
                         continue;
                     }
                     // else where the nearest edge passes through the other face's surface
@@ -1113,6 +1143,11 @@ impl Work<'_> {
                             break;
                         }
                         let other = if *k == 0 { &fb.surface } else { &fa.surface };
+                        if let Some(corner) = self.runs_to_a_corner(e, p, other) {
+                            ends[slot] = (place_of(corner, ends[slot].0), self.vertex_at(corner));
+                            found = Ok(ends[slot].1);
+                            break;
+                        }
                         found = self.vertex_on(e, p, other);
                         if found.is_ok() {
                             break;
@@ -1128,10 +1163,11 @@ impl Work<'_> {
                     if let (Err(_), Some(tip)) = (&found, cone_tip(p, [fa, fb], reach)) {
                         found = Ok(self.vertex_at(tip));
                     }
-                    ends[slot] = found?;
+                    ends[slot].1 = found?;
                 }
-                marks.insert(0, (0.0, ends[0]));
-                marks.push(((n - 1) as f64, ends[1]));
+                marks.retain(|m| m.0 > ends[0].0 && m.0 < ends[1].0);
+                marks.insert(0, ends[0]);
+                marks.push(ends[1]);
             }
             // the pieces between the vertices
             let mut pieces: Vec<(usize, usize, Vec<Vec3>)> = Vec::new();

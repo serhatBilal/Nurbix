@@ -122,6 +122,16 @@ struct Corner {
     to: [Vec3; 3],
 }
 
+/// The piece round a corner whose own arc is narrower than the round: one border, on the arc's
+/// face, and two sections it shares with the strips beside it, which meet in a tip on the arc's
+/// axis. Above the tip the strips beside it meet each other.
+struct Tip {
+    /// As a strip, its second border one of a strip beside it.
+    strip: Strip,
+    /// The sections, from the border's start to the tip and from its end.
+    sides: [Pass; 2],
+}
+
 struct Rounded {
     /// The part, its strips' surfaces already the new ones where they are found.
     part: Part,
@@ -234,6 +244,65 @@ impl Rounded {
         (off < 0.01 * self.size).then_some(s)
     }
 
+    /// Takes a face made by the rounding for the piece round a corner narrower than the round.
+    fn tip(&self, face: usize, strips: &[Strip]) -> Option<Tip> {
+        let [l] = self.part.faces[face].loops.as_slice() else {
+            return None;
+        };
+        let passes = l.coedges.iter().map(|c| {
+            let on = self.beside.get(&Arc::as_ptr(&c.edge))?;
+            Some(Pass {
+                edge: c.edge.clone(),
+                forward: c.forward,
+                beyond: *on.iter().find(|&&g| g != face)?,
+            })
+        });
+        let mut l = passes.collect::<Option<Vec<_>>>()?;
+        let n = l.len();
+        let made = |p: &Pass| self.made[p.beyond];
+        let first = (0..n).find(|&i| !made(&l[i]) && made(&l[(i + n - 1) % n]))?;
+        l.rotate_left(first);
+        let rail: Vec<Pass> = l.iter().take_while(|p| !made(p)).cloned().collect();
+        let [on, back] = &l[rail.len()..] else {
+            return None;
+        };
+        if !made(on) || !made(back) || on.beyond == back.beyond {
+            return None;
+        }
+        let sides = [back.back(), on.clone()];
+        // the face beyond the other border of the strip beside it
+        let near = |p: Vec3, q: Vec3| (p - q).length() < 1e-6 * self.diag.max(1.0);
+        let from = on.ends().0;
+        let beside = strips.iter().find(|s| s.face == on.beyond)?;
+        let other = [0, 1].into_iter().find_map(|i| {
+            let (rail, other) = (&beside.rails[i], &beside.rails[1 - i]);
+            if near(rail[0].ends().0, from) {
+                return Some(other[0].clone());
+            }
+            near(rail[rail.len() - 1].ends().1, from).then(|| other[other.len() - 1].clone())
+        })?;
+        // the ball's side, and whether it is one of the size asked for
+        let p = {
+            let r = &rail[rail.len() / 2];
+            let (ta, tb) = r.edge.range();
+            r.edge.curve.point(0.5 * (ta + tb))
+        };
+        let n = self.normal(rail[0].beyond, p);
+        let turn = [1.0, -1.0].into_iter().find(|turn| {
+            let c = p - n * (turn * self.size);
+            let (q, m, _) = self.foot(other.beyond, c, None);
+            ((q - c).dot(m) - turn * self.size).abs() + (q - c).cross(m).length() < 0.01 * self.size
+        })?;
+        let strip = Strip {
+            face,
+            rails: [rail, vec![other]],
+            ends: None,
+            radius: self.size,
+            turn,
+        };
+        Some(Tip { strip, sides })
+    }
+
     /// Takes a face made by the rounding for the ball in a corner of three flat faces, one of them
     /// square to the other two.
     fn corner(&self, face: usize) -> Option<Corner> {
@@ -338,6 +407,43 @@ impl Rounded {
             }
         }
         None
+    }
+
+    /// The section of a corner's piece `s` whose ball touches the first face at `p`. The ball's
+    /// centre is past the axis of the arc there, and the arc's nearest place to it the one across.
+    fn over_axis(&self, s: &Strip, p: Vec3, way: Vec3) -> Option<Section> {
+        let near = |r: &&Pass| {
+            let t = crate::exact::param_on(&r.edge, p);
+            (r.edge.curve.point(t) - p).length()
+        };
+        let rail = s.rails[0].iter();
+        let rail = rail.min_by(|a, b| near(a).total_cmp(&near(b)))?;
+        let faces = [rail.beyond, s.rails[1][0].beyond];
+        let (p, n, uv) = self.foot(faces[0], p, None);
+        let centre = p - n * (s.turn * s.radius);
+        let (q, m, wv) = self.foot(faces[1], centre, None);
+        let off = (centre + m * (s.turn * s.radius) - q).length();
+        let travel = n.cross(m);
+        if off > 1e-6 * s.radius || travel.length() < 1e-3 {
+            return None;
+        }
+        let travel = unit(travel) * travel.dot(way).signum();
+        let bend = [(p, n, uv, q), (q, m, wv, p)];
+        let bend = [0, 1].map(|i| {
+            let f = &self.part.faces[faces[i]];
+            let (at, n, (u, v), to) = bend[i];
+            let sense = if f.same_sense { 1.0 } else { -1.0 };
+            let dir = (to - at) - n * (to - at).dot(n);
+            sense * f.surface.normal_curvature(u, v, dir)
+        });
+        Some(Section {
+            centre,
+            travel,
+            at: [p, q],
+            out: [n, m],
+            bend,
+            uv: [uv, wv],
+        })
     }
 
     /// The section of `s` whose ball touches the first face where the border is at `p`, the
@@ -588,20 +694,27 @@ pub fn smooth_rounds(before: &Part, rounded: &Part, size: f64) -> Result<Part, F
         beside,
         made: made_faces(before, rounded, size),
     };
-    let (mut strips, mut corners) = (Vec::new(), Vec::new());
+    let (mut strips, mut corners, mut left) = (Vec::new(), Vec::new(), Vec::new());
     for i in (0..rounded.faces.len()).filter(|&i| of.made[i]) {
         if let Some(c) = of.corner(i) {
             corners.push(c);
         } else if let Some(s) = of.strip(i) {
             strips.push(s);
         } else {
+            left.push(i);
+        }
+    }
+    let mut tips = Vec::with_capacity(left.len());
+    for i in left {
+        let Some(t) = of.tip(i, &strips) else {
             if trace() {
                 eprintln!("fillet: face {i} is no strip between two faces");
             }
             return Err(FilletError::NotSmooth);
-        }
+        };
+        tips.push(t);
     }
-    let out = resurfaced(&mut of, &strips, &corners).ok_or(FilletError::NotSmooth)?;
+    let out = resurfaced(&mut of, &strips, &corners, &tips).ok_or(FilletError::NotSmooth)?;
     if !rim_result_is_sound(&out) && rim_result_is_sound(rounded) {
         if trace() {
             eprintln!("fillet: the curved strips do not close");
@@ -652,7 +765,12 @@ fn same_net(a: &Surface, b: &Surface) -> bool {
     }
 }
 
-fn resurfaced(of: &mut Rounded, strips: &[Strip], corners: &[Corner]) -> Option<Part> {
+fn resurfaced(
+    of: &mut Rounded,
+    strips: &[Strip],
+    corners: &[Corner],
+    tips: &[Tip],
+) -> Option<Part> {
     let (diag, size) = (of.diag, of.size);
     let tol = 1e-7 * diag.max(1.0);
     let defl = (0.002 * size).min(1e-3 * diag);
@@ -792,9 +910,31 @@ fn resurfaced(of: &mut Rounded, strips: &[Strip], corners: &[Corner]) -> Option<
     };
     // the edges between the strips and at their ends
     let mut new: HashMap<*const Edge, Arc<Edge>> = HashMap::new();
+    let mut pointed: Vec<(usize, Surface, bool)> = Vec::with_capacity(tips.len());
+    for t in tips {
+        let Some((surface, outward)) = tipped(of, t, strips, &sheets, (tol, defl), &mut new) else {
+            fail("the strips beside it do not meet over it", &t.strip);
+            return None;
+        };
+        pointed.push((t.strip.face, surface, outward));
+    }
     for (r, sheet) in rolls.iter().zip(&sheets) {
         let Some(ends) = &r.strip.ends else { continue };
         for (end, passes) in ends.iter().enumerate() {
+            // (past a corner's tip: made with that)
+            let there = |p: &Pass| new.get(&Arc::as_ptr(&p.edge));
+            if passes.len() > 1 && passes.iter().all(|p| there(p).is_some()) {
+                let on = |e: &Arc<Edge>| {
+                    let (a, b) = e.range();
+                    let at = |k: usize| e.curve.point(a + (b - a) * k as f64 / 16.0);
+                    (0..=16).all(|k| sheet.off(at(k)) < 1e-3 * size)
+                };
+                if !passes.iter().filter_map(there).all(on) {
+                    fail("a corner's tip does not lie on it", r.strip);
+                    return None;
+                }
+                continue;
+            }
             // (what lies on it there ends it)
             if passes.len() == 1 && lain_on(&passes[0].edge) {
                 continue;
@@ -822,6 +962,10 @@ fn resurfaced(of: &mut Rounded, strips: &[Strip], corners: &[Corner]) -> Option<
                 }
             }
         }
+    }
+    for (face, surface, outward) in pointed {
+        let f = &mut out.faces[face];
+        (f.surface, f.same_sense) = (surface, outward);
     }
     for c in corners {
         let surface = c.surface()?;
@@ -855,6 +999,172 @@ fn resurfaced(of: &mut Rounded, strips: &[Strip], corners: &[Corner]) -> Option<
         }
     }
     Some(out)
+}
+
+/// The surface of a corner's piece that ends in a tip, and whether it faces outward; the edges
+/// round it and the one over it, in which the strips beside it meet, go to `new`.
+fn tipped(
+    of: &Rounded,
+    t: &Tip,
+    strips: &[Strip],
+    sheets: &[Sheet],
+    (tol, defl): (f64, f64),
+    new: &mut HashMap<*const Edge, Arc<Edge>>,
+) -> Option<(Surface, bool)> {
+    let slack = 1e-3 * of.size;
+    let rail = &t.strip.rails[0];
+    let Curve::Circle { frame, .. } = &rail[0].edge.curve else {
+        return None;
+    };
+    let (origin, axis) = (frame.o, unit(frame.z));
+    let way = Line::along(rail, defl);
+    // the sections of it, and the one in the middle turned about the arc's axis into each
+    let sections: Vec<Section> = [0.0, 0.17, 0.5, 0.71, 1.0]
+        .iter()
+        .map(|k| {
+            let (p, along) = way.at(k * way.total());
+            of.over_axis(&t.strip, p, along)
+        })
+        .collect::<Option<_>>()?;
+    let curves: Vec<NurbsCurve> = sections.iter().map(Section::curve).collect::<Option<_>>()?;
+    let turned = |p: Vec3, by: f64| {
+        let q = frame.local(p);
+        let (sin, cos) = by.sin_cos();
+        frame.at(q.x * cos - q.y * sin, q.x * sin + q.y * cos, q.z)
+    };
+    let angle = |b: &Section| {
+        let q = frame.local(b.at[0]);
+        q.y.atan2(q.x)
+    };
+    let (middle, section) = (&sections[2], &curves[2]);
+    let same = sections.iter().zip(&curves).all(|(b, c)| {
+        let by = angle(b) - angle(middle);
+        let all = c.control_points().iter().zip(section.control_points());
+        all.into_iter()
+            .all(|(p, q)| (turned(q.project(), by) - p.project()).length() < 10.0 * tol)
+    });
+    if !same {
+        return None;
+    }
+    // where the section, turned about the arc's axis, comes to it
+    let foot = |p: Vec3| origin + axis * (p - origin).dot(axis);
+    let out = unit(section.point_at(0.0) - foot(section.point_at(0.0)));
+    let off = |w: f64| (section.point_at(w) - origin).dot(out);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    // (as wide as the arc: just at its end, and nothing is left for the strips beside it)
+    let whole = off(hi).abs() <= 1e-6 * of.size;
+    if off(hi) > 0.0 && !whole {
+        return None;
+    }
+    for _ in 0..if whole { 0 } else { 80 } {
+        let mid = 0.5 * (lo + hi);
+        if off(mid) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let (w, tip) = (hi, foot(section.point_at(hi)));
+    if !(whole || (0.02..0.98).contains(&w)) {
+        return None;
+    }
+    // (the seam across from its middle)
+    let ctrl: Vec<Vec3> = (section.control_points().iter())
+        .map(|q| turned(q.project(), std::f64::consts::PI))
+        .collect();
+    let across = NurbsCurve::new_bspline(5, section.knots().to_vec(), &ctrl).ok()?;
+    let part = nurbix_nurbs::ops::sub_curve(&across, 0.0, w);
+    let surface = Surface::Revolution {
+        curve: Arc::new(Curve::Nurbs(Arc::new(part))),
+        origin,
+        axis,
+    };
+    let (u, v) = surface.inverse(section.point_at(0.5 * w), None);
+    let outward = surface.normal(u, v).dot(middle.out[0]) > 0.0;
+    // its two sections, up to the tip
+    for (k, side) in [0, 4].into_iter().zip(&t.sides) {
+        let (b, c) = (&sections[k], curves[k].clone());
+        let from = side.ends().0;
+        if (b.at[0] - from).length() > slack || (c.point_at(w) - tip).length() > 100.0 * tol {
+            return None;
+        }
+        let c = Curve::Nurbs(Arc::new(c));
+        let e = match side.forward {
+            true => Edge::spanning(c, from, tip, 0.0, w),
+            false => Edge::spanning(c, tip, from, w, 0.0),
+        };
+        new.insert(Arc::as_ptr(&side.edge), Arc::new(e));
+    }
+    if whole {
+        return Some((surface, outward));
+    }
+    // where the strips beside it meet over it: the same place of their sections, each somewhere
+    // along its travel
+    let [a, b] = [0, 1].map(|i| strips.iter().position(|s| s.face == t.sides[i].beyond));
+    let (a, b) = (a?, b?);
+    // the edge after the side, whether the strip's sections begin with the side, and its far end
+    let over = |k: usize, side: &Pass| -> Option<(Pass, bool)> {
+        strips[k].ends.as_ref()?.iter().find_map(|passes| {
+            let [x, y] = passes.as_slice() else {
+                return None;
+            };
+            let is = |p: &Pass| Arc::ptr_eq(&p.edge, &side.edge);
+            if is(x) {
+                Some((y.clone(), true))
+            } else {
+                is(y).then(|| (x.back(), false))
+            }
+        })
+    };
+    let ((over_a, first_a), (over_b, first_b)) = (over(a, &t.sides[0])?, over(b, &t.sides[1])?);
+    if !Arc::ptr_eq(&over_a.edge, &over_b.edge) || over_a.beyond != strips[b].face {
+        return None;
+    }
+    let top = over_a.ends().1;
+    let far = |first: bool| if first { 1.0 } else { 0.0 };
+    let ((wa, mut sa), (wb, mut sb)) = (sheets[a].place(tip), sheets[b].place(tip));
+    let along = |sheet: &Sheet, w: f64, s: f64| {
+        let (u, v) = sheet.uv(w, s);
+        let d = sheet.surface.derivs2(u, v);
+        (d[0], if sheet.turned { d[1] } else { d[2] })
+    };
+    let n = 64;
+    let mut pts = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let x = k as f64 / n as f64;
+        let w = (wa + (far(first_a) - wa) * x, wb + (far(first_b) - wb) * x);
+        let mut met = None;
+        for _ in 0..40 {
+            let ((p, d), (q, e)) = (along(&sheets[a], w.0, sa), along(&sheets[b], w.1, sb));
+            let gap = q - p;
+            let (dd, ee, de) = (d.dot(d), e.dot(e), d.dot(e));
+            let det = dd * ee - de * de;
+            if det < 1e-6 * dd * ee {
+                return None;
+            }
+            let (x, y) = (gap.dot(d), gap.dot(e));
+            let (i, j) = ((x * ee - y * de) / det, (x * de - y * dd) / det);
+            (sa, sb) = (sa + i, sb + j);
+            if (d * i).length() + (e * j).length() < 1e-3 * tol {
+                met = (gap.length() < 10.0 * tol).then_some(p);
+                break;
+            }
+        }
+        pts.push(met?);
+    }
+    if (pts[0] - tip).length().max((pts[n] - top).length()) > slack {
+        return None;
+    }
+    (pts[0], pts[n]) = (tip, top);
+    if !over_a.forward {
+        pts.reverse();
+    }
+    let other = plane_of(&pts, 10.0 * tol).unwrap_or_else(|| sheets[b].surface.clone());
+    let (one, size) = (&sheets[a].surface, of.diag.max(1.0));
+    let (curve, (ta, tb)) = ssi::curve_through(&pts, false, one, &other, tol, size);
+    let e = Edge::spanning(curve, pts[0], pts[n], ta, tb);
+    new.insert(Arc::as_ptr(&over_a.edge), Arc::new(e));
+    Some((surface, outward))
 }
 
 /// The line `w` = 0 or 1 of a sheet in place of `edge`, which runs along it.

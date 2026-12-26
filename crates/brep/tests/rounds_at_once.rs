@@ -228,3 +228,75 @@ fn what_cannot_be_made_smooth_is_told() {
     let r = fillet_edges_smooth(&b, &[0], 50.0);
     assert!(matches!(r, Err(FilletError::BadSize)), "{r:?}");
 }
+
+/// A plate 40 by 30 by 12 with its upright corners rounded by 2, its rim rounded by as much and by
+/// more with the walls' curvature running on: past the corners' axes the long pieces meet. Its
+/// volume against the outline moved in slice by slice, as a round along one edge of a box has it;
+/// and a drill as wide as the corners, which comes up to them along their borders, takes out and
+/// leaves what it should.
+#[test]
+fn curvature_runs_on_past_corners_narrower_than_the_round() {
+    let (w, h, high, r) = (40.0, 30.0, 12.0, 2.0);
+    let sharp = box_part(w, h, high);
+    let upright = |e: &Arc<nurbix_brep::Edge>| (e.end.z - e.start.z).abs() > 1.0;
+    let up: Vec<usize> = (0..12).filter(|&i| upright(&sharp.edges()[i])).collect();
+    let plate = fillet_edges(&sharp, &up, r).unwrap();
+    let rim = edges_where(&plate, |v| v.z > high - 1e-9);
+    let area = |l: f64| {
+        (w - 2.0 * l) * (h - 2.0 * l) - 4.0 * f64::max(r - l, 0.0).powi(2) * (1.0 - PI / 4.0)
+    };
+    for size in [1.0, 2.0, 3.0, 5.0] {
+        // how far in from the wall a round is at a depth below the top: the end of one along the
+        // edge of a box
+        let one = edges_where(&sharp, |v| v.y < 1e-9 && v.z > high - 1e-9);
+        let one = fillet_edges_smooth(&sharp, &one, size).unwrap();
+        let ends = one.edges();
+        let end = ends
+            .iter()
+            .find(|e| matches!(e.curve, nurbix_brep::Curve::Nurbs(_)) && e.start.x < 1e-9)
+            .unwrap();
+        let (ta, tb) = end.range();
+        let at = |k: usize| end.curve.point(ta + (tb - ta) * k as f64 / 4000.0);
+        let slice = |k: usize| {
+            let (p, q) = (at(k), at(k + 1));
+            area(0.5 * (p.y + q.y)) * (q.z - p.z).abs()
+        };
+        let want = (0..4000).map(slice).sum::<f64>() + area(0.0) * (high - size);
+
+        let part = fillet_edges_smooth(&plate, &rim, size).unwrap();
+        let ball = fillet_edges(&plate, &rim, size).unwrap();
+        // (the plate's own corners' arcs do kink into its sides: only the borders are asked)
+        let borders = |p: &Part| {
+            let edges = p.edges();
+            let level = |i: usize| (edges[i].start.z - edges[i].end.z).abs() < 1e-9;
+            let joins = continuity::joins(p, 5.0);
+            let all: Vec<_> = joins.iter().filter(|(i, _)| level(*i)).collect();
+            let kink =
+                |j: &continuity::Join| j.report.curvature > 0.02 || j.report.angle_deg > 0.02;
+            (all.len(), all.iter().filter(|(_, j)| kink(j)).count())
+        };
+        assert_eq!(borders(&part), (borders(&ball).0, 0), "{size}");
+        assert!(borders(&part).0 >= 12 && borders(&ball).1 > 0, "{size}");
+        assert_eq!(part.faces.len(), ball.faces.len(), "{size}");
+        let got = volume(&part);
+        assert!(
+            (got - want).abs() < 1e-5 * want,
+            "{size}: {got}, not {want}"
+        );
+        for p in [part, ball] {
+            let drill = moved(cylinder_part(r, 20.0), 0.0, 0.0, -4.0);
+            let [left, out] =
+                [BoolOp::Subtract, BoolOp::Intersect].map(|op| boolean(&p, &drill, op).unwrap());
+            for q in [&left, &out] {
+                let bits =
+                    |e: &Arc<nurbix_brep::Edge>| matches!(e.curve, nurbix_brep::Curve::Polyline(_));
+                assert!(!q.edges().iter().any(bits), "{size}: made of triangles");
+            }
+            let (whole, sum) = (volume(&p), volume(&left) + volume(&out));
+            assert!(
+                (whole - sum).abs() < 1e-5 * whole,
+                "{size}: {sum}, not {whole}"
+            );
+        }
+    }
+}
