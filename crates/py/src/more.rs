@@ -343,7 +343,7 @@ pub fn pipe(path: &PyPath, radius: f64, wall: f64, plane: &str, at: P3) -> PyRes
     let place = placement(plane, at)?;
     nurbix_brep::pipe_local(&path.0, radius, wall)
         .map(|p| PyPart::new(p.transformed(&place)))
-        .map_err(|e| PyRuntimeError::new_err(format!("pipe failed: {e:?}")))
+        .map_err(|e| PyRuntimeError::new_err(format!("pipe failed: {e}")))
 }
 
 /// A faceted part of a mesh's triangles.

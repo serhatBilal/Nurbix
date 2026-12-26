@@ -281,7 +281,7 @@ impl NurbixApp {
                         match t {
                             Some(t) => {
                                 if let Verdict::Unknown(e) = &t.verdict {
-                                    ui.colored_label(ui.visuals().warn_fg_color, e);
+                                    ui.colored_label(ui.visuals().warn_fg_color, crate::i18n::tr_said(e));
                                 } else if !t.seen.is_empty() {
                                     ui.weak(t.seen_text());
                                 }

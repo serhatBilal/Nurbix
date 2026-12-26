@@ -402,7 +402,7 @@ pub(super) fn dims_ui(ui: &mut egui::Ui, setup: &mut Setup, p: &mut Preview) {
                     None => tr("its view shows nothing").to_string(),
                     Some(v) => match placed::measure(v, held, d.way) {
                         Ok(_) => continue,
-                        Err(e) => tr(e).to_string(),
+                        Err(e) => crate::i18n::tr_said(e),
                     },
                 },
             };

@@ -30,7 +30,7 @@ impl std::fmt::Display for ShellError {
                 "only solids bounded by planes, cylinders, spheres and cones (straight or circular edges) can be shelled",
             ),
             ShellError::NoSuchFace => f.write_str("the face to open does not exist"),
-            ShellError::Boolean(e) => write!(f, "cavity boolean failed: {e:?}"),
+            ShellError::Boolean(e) => write!(f, "cavity boolean failed: {e}"),
         }
     }
 }

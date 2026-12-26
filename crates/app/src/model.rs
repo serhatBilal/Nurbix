@@ -408,7 +408,7 @@ impl FaceEdit {
             FaceEdit::Mirror(plane) => {
                 let image = plane.image(part)?;
                 let both = nurbix_brep::boolean(part, &image, nurbix_mesh::csg::BoolOp::Union)
-                    .map_err(|e| format!("{e:?}"))?;
+                    .map_err(|e| e.to_string())?;
                 return Ok(nurbix_brep::unify(&both));
             }
             FaceEdit::Placed(p) => return p.apply(part, 0),

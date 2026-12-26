@@ -190,7 +190,7 @@ fn keep_behind(part: &Part, at: Vec3, normal: Vec3, size: f64) -> Result<Part, S
     };
     let half =
         box_part(size, size, size).transformed(&Xform::from_frames(&Frame::world(), &corner));
-    boolean(part, &half, BoolOp::Intersect).map_err(|e| format!("end cut failed: {e:?}"))
+    boolean(part, &half, BoolOp::Intersect).map_err(|e| format!("end cut failed: {e}"))
 }
 
 /// A member of `section` from `from` to `to`, its section's y towards `up`, ended as `ends`
@@ -219,8 +219,8 @@ pub fn member(
     };
     let (e0, e1) = (extra(&ends[0]), extra(&ends[1]));
     let frame = member_frame(from - dir * e0, dir, up);
-    let mut part = extrude(&section.profile(), &frame, len + e0 + e1)
-        .map_err(|e| format!("section: {e:?}"))?;
+    let mut part =
+        extrude(&section.profile(), &frame, len + e0 + e1).map_err(|e| format!("section: {e}"))?;
     let size = 4.0 * (len + e0 + e1 + 2.0 * reach);
     for e in &ends {
         if let End::Cut { at, normal } = e {

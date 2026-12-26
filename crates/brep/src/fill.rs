@@ -133,7 +133,7 @@ fn patch(
     normal: Vec3,
     tol: f64,
 ) -> Result<Face, FillError> {
-    let s = coons(sides, tol).map_err(|e| FillError::Patch(format!("{e:?}")))?;
+    let s = coons(sides, tol).map_err(|e| FillError::Patch(e.to_string()))?;
     let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
     let own = s
         .normal_at(0.5 * (u0 + u1), 0.5 * (v0 + v1))
@@ -179,7 +179,7 @@ fn corner_patches(h: &Halves, lift: f64, tol: f64) -> Result<Vec<Face>, FillErro
                 vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                 &[*m, p1, p2, centre],
             )
-            .map_err(|e| FillError::Patch(format!("{e:?}")))
+            .map_err(|e| FillError::Patch(e.to_string()))
         })
         .collect::<Result<_, _>>()?;
     let e_rays: Vec<Arc<Edge>> = rays.iter().map(edge_of).collect();
@@ -227,13 +227,13 @@ fn ring_patches(loop_: &[NurbsCurve], lift: f64, tol: f64) -> Result<Vec<Face>, 
         .map(|(v, p)| {
             let p1 = *v + (flat - *v) * 0.25 + normal * (0.5 * lift);
             NurbsCurve::new_bspline(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &[*v, p1, *p])
-                .map_err(|e| FillError::Patch(format!("{e:?}")))
+                .map_err(|e| FillError::Patch(e.to_string()))
         })
         .collect::<Result<_, _>>()?;
     let e_rays: Vec<Arc<Edge>> = rays.iter().map(edge_of).collect();
     let line = |a: Vec3, b: Vec3| {
         NurbsCurve::new_bspline(1, vec![0.0, 0.0, 1.0, 1.0], &[a, b])
-            .map_err(|e| FillError::Patch(format!("{e:?}")))
+            .map_err(|e| FillError::Patch(e.to_string()))
     };
     let sides: Vec<NurbsCurve> = (0..n)
         .map(|i| line(inner_pts[i], inner_pts[(i + 1) % n]))

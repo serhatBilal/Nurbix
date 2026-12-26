@@ -147,7 +147,7 @@ impl NurbixApp {
                             .changed();
                         match (&self.param_error, self.param_values.get(name.as_str())) {
                             (Some((bad, why)), _) if *bad == k => {
-                                ui.colored_label(Color32::LIGHT_RED, why);
+                                ui.colored_label(Color32::LIGHT_RED, crate::i18n::tr_said(why));
                             }
                             (Some((bad, _)), _) if k > *bad => {
                                 ui.weak("—");

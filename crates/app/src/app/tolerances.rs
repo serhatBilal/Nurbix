@@ -410,7 +410,7 @@ impl NurbixApp {
         // (a frame may be waiting for its datum; nothing else is kept that does not hold)
         if let Some(e) = wrong.filter(|_| !matches!(b.callouts[k].says, Says::Frame(_))) {
             b.callouts.truncate(k);
-            self.status = tr(e).into();
+            self.status = crate::i18n::tr_said(e);
             return;
         }
         self.push_undo(before);
@@ -673,7 +673,7 @@ impl NurbixApp {
                                 });
                         });
                         if let Err(e) = callout::check(part, all, Some(k), &c) {
-                            ui.colored_label(pal.warn, tr(e));
+                            ui.colored_label(pal.warn, crate::i18n::tr_said(e));
                         }
                         let gone = callout::gone(part, &c);
                         if gone > 0 && gone < c.on.len() {
@@ -698,7 +698,7 @@ impl NurbixApp {
                         }
                         let mut r = ui.selectable_label(t.picked == Some(k), label);
                         if let Some(e) = bad {
-                            r = r.on_hover_text(tr(e));
+                            r = r.on_hover_text(crate::i18n::tr_said(e));
                         }
                         if r.clicked() {
                             t.picked = (t.picked != Some(k)).then_some(k);

@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 
 #[path = "i18n_tr.rs"]
 pub(crate) mod turkish;
+#[path = "i18n_said.rs"]
+mod turkish_said;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
@@ -58,7 +60,10 @@ pub fn turkish() -> bool {
 
 fn table() -> &'static HashMap<&'static str, &'static str> {
     static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    TABLE.get_or_init(|| turkish::PAIRS.iter().copied().collect())
+    TABLE.get_or_init(|| {
+        let all = turkish::PAIRS.iter().chain(turkish_said::SAID);
+        all.copied().collect()
+    })
 }
 
 /// `text` in the chosen language.
@@ -93,34 +98,104 @@ pub fn tr_lead(text: &str) -> String {
     text.to_string()
 }
 
-/// What went wrong, as the kernel says it, in the chosen language: with the numbers in it.
-pub fn tr_said(said: &str) -> String {
+/// `said` with a place for each number (and, with `names`, for each name in quotes) and what
+/// stood in them.
+fn places_of(said: &str, names: bool) -> (String, Vec<&str>) {
     let mut form = String::with_capacity(said.len());
-    let mut numbers: Vec<&str> = Vec::new();
-    let mut rest = said;
-    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
-        form.push_str(&rest[..at]);
-        form.push_str("{}");
-        rest = &rest[at..];
-        let whole = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-        let mut end = whole(rest);
-        // (a point that ends the sentence is no part of the number)
-        if rest[end..].starts_with('.') && whole(&rest[end + 1..]) > 0 {
-            end += 1 + whole(&rest[end + 1..]);
-        }
-        numbers.push(&rest[..end]);
-        rest = &rest[end..];
+    let mut held = Vec::new();
+    let (mut at, mut before) = (0, ' ');
+    while let Some(c) = said[at..].chars().next() {
+        let rest = &said[at..];
+        // (a quote that opens stands after no letter, one that closes before none)
+        let open = names && c == '\'' && !before.is_alphanumeric();
+        let close = |k: &usize| {
+            let next = rest[k + 1..].chars().next();
+            next.is_none_or(|n| !n.is_alphanumeric() && n != '\'')
+        };
+        let ends = rest.match_indices('\'').map(|(k, _)| k);
+        let long = match ends.filter(|&k| k > 1).find(close).filter(|_| open) {
+            Some(k) => {
+                form.push_str("'{}'");
+                held.push(&rest[1..k]);
+                k + 1
+            }
+            None if c.is_ascii_digit() => {
+                let whole = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+                let mut k = whole(rest);
+                // (a point that ends the sentence is no part of the number)
+                if rest[k..].starts_with('.') && whole(&rest[k + 1..]) > 0 {
+                    k += 1 + whole(&rest[k + 1..]);
+                }
+                if let Some(power) = rest[k..].strip_prefix('e') {
+                    let digits = power.strip_prefix(['-', '+']).unwrap_or(power);
+                    let many = whole(digits);
+                    if many > 0 {
+                        k += 1 + (power.len() - digits.len()) + many;
+                    }
+                }
+                form.push_str("{}");
+                held.push(&rest[..k]);
+                k
+            }
+            None => {
+                form.push(c);
+                c.len_utf8()
+            }
+        };
+        before = rest[..long].chars().next_back().unwrap_or(' ');
+        at += long;
     }
-    form.push_str(rest);
-    let mut out = String::with_capacity(said.len());
-    let mut numbers = numbers.into_iter();
-    for (i, part) in tr(&form).split("{}").enumerate() {
-        if i > 0 {
-            out.push_str(numbers.next().unwrap_or(""));
-        }
-        out.push_str(part);
+    (form, held)
+}
+
+/// The translation of `said` with `tail` behind it, and what stands in its places.
+fn translation<'a>(said: &'a str, tail: &str) -> Option<(&'static str, Vec<&'a str>)> {
+    [false, true].into_iter().find_map(|names| {
+        let (form, held) = places_of(said, names);
+        let form = table().get(format!("{form}{tail}").as_str())?;
+        Some((*form, held))
+    })
+}
+
+/// What went wrong, as the program or its kernel says it, in the chosen language: with the
+/// numbers and names in it, and with what is said after a colon ("fillet failed: edge not
+/// found"). What has no translation stays as it is.
+pub fn tr_said(said: &str) -> String {
+    if !turkish() || !said.contains(' ') {
+        return said.to_string();
     }
-    out
+    if let Some((form, held)) = translation(said, "") {
+        return put(form, &held);
+    }
+    for (at, _) in said.match_indices(": ") {
+        let (head, rest) = (&said[..at], &said[at + 2..]);
+        if let Some((form, mut held)) = translation(head, ": {}") {
+            let rest = tr_said(rest);
+            held.push(&rest);
+            return put(form, &held);
+        }
+        // a step by its name: "draft faces failed: …"
+        let step = head.strip_suffix(" failed").and_then(|step| {
+            let mut letters = step.chars();
+            let first = letters.next()?.to_uppercase().collect::<String>();
+            table().get((first + letters.as_str()).as_str())
+        });
+        if let Some(step) = step {
+            let (step, rest) = (step.to_string(), tr_said(rest));
+            return put(tr("{} failed: {}"), &[&step, &rest]);
+        }
+    }
+    // a name, and what is wrong with it
+    match said.split_once(": ") {
+        Some((name, rest)) => format!("{name}: {}", tr_said(rest)),
+        None => said.to_string(),
+    }
+}
+
+/// `form` with its places filled by `held` as they stand.
+fn put(form: &str, held: &[&str]) -> String {
+    let held: Vec<&dyn Display> = held.iter().map(|h| h as &dyn Display).collect();
+    filled(form, &held, false)
 }
 
 /// A command's name as the command search shows it (`Menu > Item  Key`), each part in the
@@ -155,8 +230,13 @@ pub fn tr_path(label: &str) -> String {
 }
 
 /// `template` with its places filled by `args`: `{}` takes the next one, `{2}` the third,
-/// `{:.3}` or `{0:.3}` with that many decimals; `{{` and `}}` are braces.
+/// `{:.3}` or `{0:.3}` with that many decimals; `{{` and `}}` are braces. An argument that
+/// says what went wrong is said in the chosen language too.
 pub fn fill(template: &str, args: &[&dyn Display]) -> String {
+    filled(template, args, true)
+}
+
+fn filled(template: &str, args: &[&dyn Display], said: bool) -> String {
     let mut out = String::with_capacity(template.len() + 8 * args.len());
     let mut next = 0;
     let mut rest = template;
@@ -184,7 +264,15 @@ pub fn fill(template: &str, args: &[&dyn Display]) -> String {
             .and_then(|d| d.parse::<usize>().ok());
         match (args.get(index), decimals) {
             (Some(a), Some(d)) => out.push_str(&format!("{a:.d$}")),
-            (Some(a), None) => out.push_str(&a.to_string()),
+            (Some(a), None) => {
+                let a = a.to_string();
+                // (a name the user gave begins as it likes: "Wall 3" stays)
+                if said && !a.starts_with(char::is_uppercase) {
+                    out.push_str(&tr_said(&a));
+                } else {
+                    out.push_str(&a);
+                }
+            }
             (None, _) => {}
         }
         rest = &tail[end + 1..];
@@ -237,18 +325,159 @@ pub fn startup_lang(asked: Option<&str>) -> Lang {
 /// The texts that have a translation.
 #[cfg(test)]
 pub fn known() -> std::collections::HashSet<&'static str> {
-    turkish::PAIRS.iter().map(|p| p.0).collect()
+    let all = turkish::PAIRS.iter().chain(turkish_said::SAID);
+    all.map(|p| p.0).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    /// The literal `tail` begins within, up to its closing quote: escapes resolved, lines that
+    /// go on joined.
+    fn literal(tail: &str) -> String {
+        let mut lit = String::new();
+        let mut chars = tail.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => match chars.next() {
+                    Some('\n') => {
+                        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                            chars.next();
+                        }
+                    }
+                    Some('n') => lit.push('\n'),
+                    Some('"') => lit.push('"'),
+                    Some('\\') => lit.push('\\'),
+                    Some(o) => {
+                        lit.push('\\');
+                        lit.push(o);
+                    }
+                    None => {}
+                },
+                c => lit.push(c),
+            }
+        }
+        lit
+    }
+
+    /// Everything the program and its kernel say goes wrong has its Turkish.
+    #[test]
+    fn every_error_has_its_turkish() {
+        const KERNEL: &str = "brep: boolean continuity direct features fill fillet helix loft \
+            mold pipe plastic profile sections sections/along sheet shell surfacing sweep thread \
+            weldment wire; nurbs: construct; step: lib; iges: lib; fea: assembly buckling \
+            contact modal solve stuff thermal; mesh: lib cam cam/adaptive cut2d drill finish \
+            minkowski points relief vcarve";
+        // (what answers a program, not a person, and what a damaged project holds)
+        const LEFT: [&str; 7] = [
+            "mcp", "i18n", "cli.rs", "doc.rs", "demos", "samples", "naming_",
+        ];
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        for part in KERNEL.split(';') {
+            let (name, names) = part.trim().split_once(':').unwrap();
+            let src = crates.join(name).join("src");
+            files.extend(
+                names
+                    .split_whitespace()
+                    .map(|n| src.join(format!("{n}.rs"))),
+            );
+        }
+        let app = crates.join("app/src");
+        let mut todo = vec![app.clone()];
+        while let Some(d) = todo.pop() {
+            for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    todo.push(p);
+                } else if name.ends_with(".rs") && !LEFT.iter().any(|l| name.starts_with(l)) {
+                    files.push(p);
+                }
+            }
+        }
+        let keys = known();
+        let (mut missing, mut seen) = (Vec::new(), 0usize);
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{f:?}: {e}"));
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            let mut found: Vec<&str> = Vec::new();
+            let openers = [
+                "Err(",
+                "ok_or(",
+                "ok_or_else(||",
+                "map_err(|_|",
+                "write_str(",
+                "write!(",
+                "#[error(",
+                "Unsupported(",
+                "Invalid(",
+            ];
+            for opener in openers {
+                for (at, _) in code.match_indices(opener) {
+                    let mut rest = code[at + opener.len()..].trim_start();
+                    for skip in ["f,", "format!("] {
+                        rest = rest.strip_prefix(skip).unwrap_or(rest).trim_start();
+                    }
+                    found.extend(rest.strip_prefix('"'));
+                }
+            }
+            // (how an error is told, arm by arm, and why a body has no solid)
+            for (from, till) in [
+                ("impl std::fmt::Display for ", "\n}\n"),
+                ("pub fn explain_failure", "\n}\n"),
+            ] {
+                for (at, _) in code.match_indices(from) {
+                    let told = &code[at..at + code[at..].find(till).unwrap()];
+                    if from.starts_with("impl") && !told.lines().next().unwrap().contains("Error") {
+                        continue;
+                    }
+                    let arms = told.match_indices("=> \"").map(|(k, a)| k + a.len());
+                    let makes = told.match_indices("format!(\"").map(|(k, a)| k + a.len());
+                    found.extend(arms.chain(makes).map(|k| &told[k..]));
+                }
+            }
+            for tail in found {
+                // each value written in it as the number or the name it will be
+                let mut said = String::new();
+                let lit = literal(tail);
+                let mut rest = lit.as_str();
+                while let Some((head, more)) = rest.split_once('{') {
+                    said.push_str(head);
+                    said.push('1');
+                    rest = more.split_once('}').map_or("", |m| m.1);
+                }
+                said.push_str(rest);
+                if !said.contains(' ') || !said.contains(|c: char| c.is_lowercase()) {
+                    continue;
+                }
+                seen += 1;
+                let forms = [false, true].map(|names| places_of(&said, names).0);
+                // ("draft failed: …": a step by its name)
+                let step = said.starts_with("1 failed: ") || said == "1: 1";
+                if !step && !forms.iter().any(|f| keys.contains(f.as_str())) {
+                    let f = f.strip_prefix(crates).unwrap();
+                    missing.push(format!("{}: {lit}", f.display()));
+                }
+            }
+        }
+        assert!(seen > 300, "only {seen} texts found");
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "no Turkish for:\n{}",
+            missing.join("\n")
+        );
+    }
 
     /// Every text the interface hands to `tr` or `tf!` has its Turkish (a text added without
     /// one shows in English in the Turkish interface).
     #[test]
     fn every_interface_text_has_its_turkish() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let keys: std::collections::HashSet<&str> = turkish::PAIRS.iter().map(|p| p.0).collect();
+        let keys = known();
         let mut files = Vec::new();
         let mut todo = vec![dir];
         while let Some(d) = todo.pop() {
@@ -258,6 +487,7 @@ mod tests {
                     todo.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs")
                     && !p.ends_with("i18n_tr.rs")
+                    && !p.ends_with("i18n_said.rs")
                     && !p.ends_with("i18n.rs")
                 {
                     files.push(p);
@@ -280,30 +510,7 @@ mod tests {
                     if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                         continue;
                     }
-                    // the literal up to its closing quote, escapes and line continuations kept
-                    let mut lit = String::new();
-                    let mut chars = tail.chars().peekable();
-                    while let Some(c) = chars.next() {
-                        match c {
-                            '"' => break,
-                            '\\' => match chars.next() {
-                                Some('\n') => {
-                                    while chars.peek().is_some_and(|c| c.is_whitespace()) {
-                                        chars.next();
-                                    }
-                                }
-                                Some('n') => lit.push('\n'),
-                                Some('"') => lit.push('"'),
-                                Some('\\') => lit.push('\\'),
-                                Some(o) => {
-                                    lit.push('\\');
-                                    lit.push(o);
-                                }
-                                None => {}
-                            },
-                            c => lit.push(c),
-                        }
-                    }
+                    let lit = literal(tail);
                     seen += 1;
                     if lit.chars().any(|c| c.is_alphabetic()) && !keys.contains(lit.as_str()) {
                         missing.push(format!("{}: {lit}", f.display()));
@@ -331,6 +538,30 @@ mod tests {
     }
 
     #[test]
+    fn numbers_and_names_find_their_places() {
+        let of = |s, names| {
+            let (form, held) = places_of(s, names);
+            (form, held.join("|"))
+        };
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            of("line 3 ends at 2.50.", false),
+            two("line {} ends at {}.", "3|2.50")
+        );
+        assert_eq!(of("residual 1.2e-5)", false), two("residual {})", "1.2e-5"));
+        assert_eq!(of("3 edges", false), two("{} edges", "3"));
+        assert_eq!(
+            of("no '9 mm' in the hole's 'rim'", true),
+            two("no '{}' in the hole's '{}'", "9 mm|rim")
+        );
+        assert_eq!(of("missing ')'", false), two("missing ')'", ""));
+        assert_eq!(
+            of("the parts' faces, é'ü", true),
+            two("the parts' faces, é'ü", "")
+        );
+    }
+
+    #[test]
     fn every_translation_keeps_the_places_of_its_text() {
         // a text and its translation take the same values: as many places, the same decimals
         let places = |s: &str| -> Vec<String> {
@@ -349,7 +580,7 @@ mod tests {
             out.sort();
             out
         };
-        for (en, tr) in turkish::PAIRS {
+        for (en, tr) in turkish::PAIRS.iter().chain(turkish_said::SAID) {
             assert!(!tr.is_empty(), "{en}");
             assert_eq!(places(en), places(tr), "{en} / {tr}");
         }
@@ -357,6 +588,7 @@ mod tests {
         let mut once = std::collections::HashSet::new();
         let twice: Vec<&str> = turkish::PAIRS
             .iter()
+            .chain(turkish_said::SAID)
             .map(|p| p.0)
             .filter(|k| !once.insert(*k))
             .collect();
@@ -387,7 +619,36 @@ mod tests {
         assert_eq!(tr_lead("Box"), "Kutu");
         assert_eq!(tr_lead("Cut Cylinder"), "Kes Silindir");
         assert_eq!(tr_lead("Gizmo 3"), "Gizmo 3");
+        // what went wrong: with its numbers and names, and what is said behind a colon
+        for (said, tr) in [
+            ("edge not found", "kenar bulunamadı"),
+            (
+                "previous feature failed: fillet failed: edge not found",
+                "önceki özellik yapılamadı: radyus yapılamadı: kenar bulunamadı",
+            ),
+            (
+                "Lid 2: shell failed: the face to open does not exist",
+                "Lid 2: kabuk yapılamadı: açılacak yüz yok",
+            ),
+            (
+                "line 4: 3 numbers where the first row has 2",
+                "satır 4: ilk satırda 2 sayı varken burada 3 sayı var",
+            ),
+            ("missing ')'", "')' eksik"),
+            (
+                "missing ')' after the arguments of 'sin'",
+                "'sin' işlevinin değerlerinden sonra ')' eksik",
+            ),
+            ("nobody knows this: at all", "nobody knows this: at all"),
+        ] {
+            assert_eq!(tr_said(said), tr);
+        }
+        assert_eq!(
+            tf!("{}: cancelled", "edge not found"),
+            tf!("{}: cancelled", "kenar bulunamadı")
+        );
         set_lang(Lang::En);
+        assert_eq!(tr_said("edge not found"), "edge not found");
         assert_eq!(tr_lead("Fillet 4.000"), "Fillet 4.000");
         assert_eq!(tr_path("File > Save  Ctrl+S"), "File > Save  Ctrl+S");
         assert_eq!(Lang::from_code("tr_TR.UTF-8"), Some(Lang::Tr));

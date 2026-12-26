@@ -201,7 +201,7 @@ fn nurbs_curve(d: &mut Rd) -> R<NurbsCurve> {
         pts.push(p * (1.0 / w));
         wts.push(w);
     }
-    NurbsCurve::new(order - 1, full_knots(&knots), &pts, &wts).map_err(|e| format!("{e:?}"))
+    NurbsCurve::new(order - 1, full_knots(&knots), &pts, &wts).map_err(|e| e.to_string())
 }
 
 /// A plane: its frame and equation.
@@ -251,7 +251,7 @@ fn nurbs_surface(d: &mut Rd) -> R<NurbsSurface> {
         &pts,
         &wts,
     )
-    .map_err(|e| format!("{e:?}"))
+    .map_err(|e| e.to_string())
 }
 
 /// The surface with `u` and `v` swapped (its normal turns round).
@@ -454,7 +454,7 @@ fn sum_surface(c0: &Curve, c1: &Curve, base: Vec3) -> R<Surface> {
         &w,
     )
     .map(Surface::nurbs)
-    .map_err(|e| format!("{e:?}"))
+    .map_err(|e| e.to_string())
 }
 
 /// An array of objects (curves or surfaces): an anonymous chunk of a count and, for each, a
@@ -595,7 +595,7 @@ fn extrusion(d: &mut Rd) -> R<Part> {
     let moved = |c: &NurbsCurve, f: &dyn Fn(Vec3) -> Vec3| -> R<NurbsCurve> {
         let pts: Vec<Vec3> = c.control_points().iter().map(|q| f(q.project())).collect();
         let wts: Vec<f64> = c.control_points().iter().map(|q| q.w).collect();
-        NurbsCurve::new(c.degree(), c.knots().to_vec(), &pts, &wts).map_err(|e| format!("{e:?}"))
+        NurbsCurve::new(c.degree(), c.knots().to_vec(), &pts, &wts).map_err(|e| e.to_string())
     };
     let co = |e: &Arc<Edge>, forward: bool| CoEdge {
         edge: e.clone(),
@@ -649,7 +649,7 @@ fn extrusion(d: &mut Rd) -> R<Part> {
                 &w,
             )
             .map(Surface::nurbs)
-            .map_err(|e| format!("{e:?}"))?
+            .map_err(|e| e.to_string())?
         };
         let (d0, d1) = bottom.domain();
         let (sa, sb) = (bottom.point_at(d0), bottom.point_at(d1));

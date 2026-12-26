@@ -83,8 +83,8 @@ impl std::fmt::Display for SheetError {
             SheetError::Overlap => f.write_str(
                 "the flat pattern overlaps itself (flanges meeting at an inside corner want insets)",
             ),
-            SheetError::Profile(e) => write!(f, "flange: {e:?}"),
-            SheetError::Boolean(e) => write!(f, "joining a flange: {e:?}"),
+            SheetError::Profile(e) => write!(f, "flange: {e}"),
+            SheetError::Boolean(e) => write!(f, "joining a flange: {e}"),
         }
     }
 }

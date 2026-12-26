@@ -503,7 +503,7 @@ impl Rows<'_> {
             ui.label(&b.name);
             ui.weak(tr(b.geom.label()));
             if let Some(e) = &failed {
-                ui.colored_label(crate::ui::palette(ui.ctx()).danger, e);
+                ui.colored_label(crate::ui::palette(ui.ctx()).danger, crate::i18n::tr_said(e));
             }
         });
         resp.context_menu(|ui| self.body_menu(ui, b));

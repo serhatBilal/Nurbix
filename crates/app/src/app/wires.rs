@@ -442,7 +442,7 @@ impl NurbixApp {
                 self.upload_pending = true;
             }
             Err(e) => {
-                self.status = format!("{}: {}", tr(make.label()), tr(&e));
+                self.status = format!("{}: {}", tr(make.label()), crate::i18n::tr_said(&e));
                 self.wire_tool = Some(d);
             }
         }

@@ -376,7 +376,7 @@ fn nurbs_curve(s: &Spline) -> R<NurbsCurve> {
     let (k, idx) = flat(&s.knots, &s.mults, s.degree, s.poles.len(), s.periodic)?;
     let pts: Vec<Vec3> = idx.iter().map(|&i| s.poles[i]).collect();
     let w: Vec<f64> = idx.iter().map(|&i| s.weights[i]).collect();
-    NurbsCurve::new(s.degree, k, &pts, &w).map_err(|e| format!("{e:?}"))
+    NurbsCurve::new(s.degree, k, &pts, &w).map_err(|e| e.to_string())
 }
 
 /// The curve, moved by `x`, with its parameter range `[a, b]` kept where it can be.
@@ -501,7 +501,7 @@ fn to_surface(g: &GSurf) -> R<(Surface, bool)> {
                 }
             }
             let s = NurbsSurface::new(*du, *dv, ku, kv, iu.len(), iv.len(), &pts, &w)
-                .map_err(|e| format!("{e:?}"))?;
+                .map_err(|e| e.to_string())?;
             (Surface::nurbs(s), false)
         }
         GSurf::Trimmed(s) => to_surface(s)?,
@@ -1008,7 +1008,7 @@ pub fn read_brep(text: &str) -> Result<(Vec<Part>, Vec<String>), String> {
 /// of the other visible solids outside bodies (not sketches, datums or features inside a body),
 /// named as the document names them.
 pub fn read_fcstd(bytes: &[u8]) -> Result<Vec<(String, Part)>, String> {
-    let files = nurbix_mesh::read_zip(bytes).map_err(|e| format!("{e:?}"))?;
+    let files = nurbix_mesh::read_zip(bytes).map_err(|e| e.to_string())?;
     let get = |name: &str| {
         files
             .iter()

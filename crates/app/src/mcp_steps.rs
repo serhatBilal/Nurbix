@@ -697,7 +697,7 @@ impl Session {
         }
         let Some(under) = under else {
             let out = nurbix_brep::boolean(&pa, &pb, op);
-            let out = out.map_err(|e| format!("boolean failed: {e:?}"))?;
+            let out = out.map_err(|e| format!("boolean failed: {e}"))?;
             return self.replace(&self.label(i), nurbix_brep::unify(&out));
         };
         let geom = Geometry::Boolean {
@@ -772,7 +772,7 @@ impl Session {
         }
         let t = self.amount(args.get("thickness"), "thickness")?;
         let shell = |part: &Part| {
-            nurbix_brep::shell_body(part, t.v, &open).map_err(|e| format!("shell failed: {e:?}"))
+            nurbix_brep::shell_body(part, t.v, &open).map_err(|e| format!("shell failed: {e}"))
         };
         // (a closed shell no better one could be made in place of, its walls measured)
         let told = |made: Result<Value, String>, part: &Part| {

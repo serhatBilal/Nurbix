@@ -1735,7 +1735,7 @@ impl SketchSession {
                 pal.accent
             };
             let galley = painter.layout(
-                self.status.clone(),
+                crate::i18n::tr_said(&self.status),
                 egui::FontId::proportional(12.5),
                 if bad { pal.danger } else { pal.text },
                 rect.width() * 0.6,
@@ -2685,7 +2685,8 @@ impl SketchSession {
                                     changed |= self.data.sk.constraints()[i] != before;
                                 }
                                 Err(why) => {
-                                    ui.colored_label(Color32::LIGHT_RED, "!").on_hover_text(why);
+                                    ui.colored_label(Color32::LIGHT_RED, "!")
+                                        .on_hover_text(crate::i18n::tr_said(&why));
                                 }
                             }
                         }

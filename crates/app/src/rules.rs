@@ -402,13 +402,17 @@ pub fn look(m: &Model, s: &Settings, cache: &BuiltCache, known: &mut Known) -> V
             };
             let v = match &vars {
                 Ok(vars) => crate::expr::eval_with(&r.holds, vars, &ask),
-                Err((k, e)) => Err(format!("{}: {}", s.parameters[*k].0, tr(e))),
+                Err((k, e)) => Err(format!(
+                    "{}: {}",
+                    s.parameters[*k].0,
+                    crate::i18n::tr_said(e)
+                )),
             };
             Told {
                 verdict: match v {
                     Ok(v) if crate::expr::holds(v) => Verdict::Holds,
                     Ok(_) => Verdict::Broken,
-                    Err(e) => Verdict::Unknown(tr(&e).into()),
+                    Err(e) => Verdict::Unknown(crate::i18n::tr_said(&e)),
                 },
                 seen: seen.into_inner(),
                 spans: spans.into_inner(),

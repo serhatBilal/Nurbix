@@ -521,7 +521,7 @@ impl NurbixApp {
         let thread = match crate::thread::Thread::from_edge(&part, ei, &body.world_xform()) {
             Ok(t) => t,
             Err(e) => {
-                self.status = tf!("Thread: {}", tr(e));
+                self.status = tf!("Thread: {}", crate::i18n::tr_said(e));
                 return;
             }
         };

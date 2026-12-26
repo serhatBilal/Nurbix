@@ -455,7 +455,7 @@ impl SketchSession {
             }
             Err(e) => {
                 self.data.sk = before;
-                self.status = tr(&e).into();
+                self.status = crate::i18n::tr_said(&e);
             }
         }
     }
@@ -1046,10 +1046,11 @@ impl SketchSession {
             }
         }
         let why = match &hints.picked {
-            Some(Err(why)) => tr(why),
+            Some(Err(why)) => crate::i18n::tr_said(why),
             _ => tr(
                 "Ctrl+click two or more edges that join end to end in the 3D view (Select edges)",
-            ),
+            )
+            .to_string(),
         };
         if ui
             .add_enabled(

@@ -71,6 +71,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   the rest: a small one that comes to a point under the draft was just missing. The sketch now stays
   open and says so; a body of an older project that was made so tells it too, instead of being
   shown without them.
+- **What goes wrong is said in Turkish too.** In the Turkish interface some 260 messages of the
+  kernel, the sketcher, the expressions, the analyses and the file readers still came out in
+  English; a few came out as bare code words ("TooCostly") in either language and are sentences now.
 
 ### Added
 - **Dimensions on the isometric view.** Edges, corners and circles are dimensioned there as on the

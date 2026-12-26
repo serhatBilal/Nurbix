@@ -10,7 +10,7 @@ use std::collections::HashMap;
 /// The value of `text`, its names looked up in `vars`.
 pub fn eval(text: &str, vars: &HashMap<String, f64>) -> Result<f64, String> {
     eval_with(text, vars, &|what, _| {
-        Err(format!("{what} is for rules only"))
+        Err(format!("'{what}' is for rules only"))
     })
 }
 
@@ -253,7 +253,7 @@ impl Parser<'_> {
         let mut out = Vec::new();
         loop {
             if self.peek() != Some(b'"') {
-                return Err(format!("{of} takes names in quotes"));
+                return Err(format!("'{of}' takes names in quotes"));
             }
             self.i += 1;
             let start = self.i;
@@ -271,7 +271,7 @@ impl Parser<'_> {
                     self.i += 1;
                     return Ok(out);
                 }
-                _ => return Err(format!("missing ')' after the arguments of {of}")),
+                _ => return Err(format!("missing ')' after the arguments of '{of}'")),
             }
         }
     }
@@ -393,7 +393,7 @@ impl Parser<'_> {
                         args.push(self.either()?);
                     }
                     if self.peek() != Some(b')') {
-                        return Err(format!("missing ')' after the arguments of {name}"));
+                        return Err(format!("missing ')' after the arguments of '{name}'"));
                     }
                     self.i += 1;
                     return call(&name, &args);
@@ -414,11 +414,11 @@ impl Parser<'_> {
 fn call(name: &str, a: &[f64]) -> Result<f64, String> {
     let one = || match a {
         [x] => Ok(*x),
-        _ => Err(format!("{name} takes one value")),
+        _ => Err(format!("'{name}' takes one value")),
     };
     let many = |f: fn(f64, f64) -> f64| match a {
         [first, rest @ ..] if !rest.is_empty() => Ok(rest.iter().fold(*first, |x, y| f(x, *y))),
-        _ => Err(format!("{name} takes two values or more")),
+        _ => Err(format!("'{name}' takes two values or more")),
     };
     Ok(match name {
         "sin" => one()?.to_radians().sin(),

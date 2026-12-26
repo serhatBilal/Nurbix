@@ -220,7 +220,7 @@ impl NurbixApp {
                 self.selected_face = None;
                 self.upload_pending = true;
             }
-            Err(e) => self.status = tr(&e).to_string(),
+            Err(e) => self.status = crate::i18n::tr_said(&e),
         }
     }
 
@@ -597,7 +597,7 @@ impl NurbixApp {
                 }
                 ui.label(tf!("Largest move of the surface: {} mm", crate::expr::show((t.moved * 1e4).round() / 1e4)));
                 if let Some(e) = &t.error {
-                    ui.colored_label(crate::ui::palette(ui.ctx()).danger, tr(e));
+                    ui.colored_label(crate::ui::palette(ui.ctx()).danger, crate::i18n::tr_said(e));
                 }
                 if ui
                     .add_enabled(!t.shaping.moves.is_empty(), egui::Button::new(tr("Put all points back")))

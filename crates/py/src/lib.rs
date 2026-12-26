@@ -53,7 +53,7 @@ fn overlap(py: Python<'_>, a: &PyPart, b: &PyPart) -> PyResult<f64> {
     let common = py
         .allow_threads(move || boolean(&pa, &pb, BoolOp::Intersect))
         .map_err(|e| {
-            PyRuntimeError::new_err(format!("the overlap could not be worked out: {e:?}"))
+            PyRuntimeError::new_err(format!("the overlap could not be worked out: {e}"))
         })?;
     if common.faces.is_empty() {
         return Ok(0.0);
@@ -129,7 +129,7 @@ impl PyPart {
         let (a, b) = (self.part.clone(), other.part.clone());
         py.allow_threads(move || boolean(&a, &b, op).map(|p| nurbix_brep::unify(&p)))
             .map(PyPart::new)
-            .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e:?}")))
+            .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))
     }
 
     fn moved_by(&self, x: &Xform) -> PyPart {
@@ -178,7 +178,7 @@ impl PyPart {
         })
         .map(PyPart::new)
         .map_err(|(edge, e): (usize, nurbix_brep::FilletError)| {
-            PyRuntimeError::new_err(format!("edge {edge}: {e:?}"))
+            PyRuntimeError::new_err(format!("edge {edge}: {e}"))
         })
     }
 }
@@ -275,7 +275,7 @@ impl PyPart {
                     PyValueError::new_err("the diameter, depth and direction must be positive")
                 }
                 HoleError::Misses => PyValueError::new_err("the hole misses the part"),
-                HoleError::Boolean(e) => PyRuntimeError::new_err(format!("the hole failed: {e:?}")),
+                HoleError::Boolean(e) => PyRuntimeError::new_err(format!("the hole failed: {e}")),
             })
     }
 
@@ -479,7 +479,7 @@ impl PyPart {
         let part = self.part.clone();
         py.allow_threads(move || shell_body(&part, thickness, &open))
             .map(PyPart::new)
-            .map_err(|e| PyRuntimeError::new_err(format!("shell failed: {e:?}")))
+            .map_err(|e| PyRuntimeError::new_err(format!("shell failed: {e}")))
     }
 
     /// The volume enclosed (of a closed part).
@@ -770,7 +770,7 @@ impl PyProfile {
         let place = placement(plane, at)?;
         extrude_local(&self.0, depth)
             .map(|p| PyPart::new(p.transformed(&place)))
-            .map_err(|e| PyRuntimeError::new_err(format!("extrude failed: {e:?}")))
+            .map_err(|e| PyRuntimeError::new_err(format!("extrude failed: {e}")))
     }
 
     /// The solid of the profile turned by `angle` degrees about the `axis` of its plane
@@ -786,7 +786,7 @@ impl PyProfile {
         };
         revolve_local(&self.0, axis, angle.to_radians())
             .map(|p| PyPart::new(p.transformed(&place)))
-            .map_err(|e| PyRuntimeError::new_err(format!("revolve failed: {e:?}")))
+            .map_err(|e| PyRuntimeError::new_err(format!("revolve failed: {e}")))
     }
 
     /// A loft straight up from the profile's plane: `depth` high, the top scaled by `scale`
@@ -797,7 +797,7 @@ impl PyProfile {
         let frame = placement(plane, at)?.frame(&nurbix_brep::Frame::world());
         nurbix_brep::tapered_extrude(&self.0, &frame, depth, scale, twist.to_radians())
             .map(PyPart::new)
-            .map_err(|e| PyRuntimeError::new_err(format!("loft failed: {e:?}")))
+            .map_err(|e| PyRuntimeError::new_err(format!("loft failed: {e}")))
     }
 
     /// The profile swept along `path` (both in the plane: the profile drawn about the path's
@@ -815,7 +815,7 @@ impl PyProfile {
         let place = placement(plane, at)?;
         nurbix_brep::sweep::sweep_local_twisted(&path.0, &self.0, twist.to_radians(), end_scale)
             .map(|p| PyPart::new(p.transformed(&place)))
-            .map_err(|e| PyRuntimeError::new_err(format!("sweep failed: {e:?}")))
+            .map_err(|e| PyRuntimeError::new_err(format!("sweep failed: {e}")))
     }
 
     /// A coil: the profile (beside the plane's y axis, x the distance from it) turned `turns`
@@ -826,7 +826,7 @@ impl PyProfile {
         let place = placement(plane, at)?;
         nurbix_brep::helix_sweep_local(&self.0, pitch, turns)
             .map(|p| PyPart::new(p.transformed(&place)))
-            .map_err(|e| PyRuntimeError::new_err(format!("helix failed: {e:?}")))
+            .map_err(|e| PyRuntimeError::new_err(format!("helix failed: {e}")))
     }
 
     /// A hipped roof over the profile: faces sloping at `angle` degrees from every edge.

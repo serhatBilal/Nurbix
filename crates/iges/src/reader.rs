@@ -295,7 +295,7 @@ impl<'a> Reader<'a> {
         } else {
             w
         };
-        let c = NurbsCurve::new(m, knots, &pts, &w).map_err(|err| format!("{err:?}"))?;
+        let c = NurbsCurve::new(m, knots, &pts, &w).map_err(|err| err.to_string())?;
         let (a, b) = c.domain();
         let (v0, v1) = if v1 > v0 {
             (v0.max(a), v1.min(b))
@@ -337,7 +337,7 @@ impl<'a> Reader<'a> {
             knots.extend([ti; 3]);
         }
         knots.extend([t[n]; 4]);
-        NurbsCurve::new_bspline(3, knots, &pts).map_err(|err| format!("{err:?}"))
+        NurbsCurve::new_bspline(3, knots, &pts).map_err(|err| err.to_string())
     }
 
     /// Entity 114: a grid of bicubic patches in power form, as one B-spline surface: its
@@ -398,7 +398,7 @@ impl<'a> Reader<'a> {
         };
         let w = vec![1.0; cu * cv];
         let s = NurbsSurface::new(3, 3, knots(&tu), knots(&tv), cu, cv, &pts, &w)
-            .map_err(|err| format!("{err:?}"))?;
+            .map_err(|err| err.to_string())?;
         // patches that join smoothly (the senders' splines do, to the digits written) are
         // one smooth surface: the knots that only mark their joins come out
         let size = pts.iter().fold((pts[0], pts[0]), |(lo, hi), q| {
@@ -594,7 +594,7 @@ impl<'a> Reader<'a> {
             &[to3(s), to3(p1), to3(t)],
             &[1.0, w, 1.0],
         )
-        .map_err(|err| format!("{err:?}"))?;
+        .map_err(|err| err.to_string())?;
         Ok(vec![Piece {
             curve: Curve::Nurbs(Arc::new(curve)),
             start: to3(s),
@@ -666,7 +666,7 @@ impl<'a> Reader<'a> {
                     w = vec![1.0; nu * nv];
                 }
                 let s = NurbsSurface::new(m1, m2, ku, kv, nu, nv, &pts, &w)
-                    .map_err(|err| format!("{err:?}"))?;
+                    .map_err(|err| err.to_string())?;
                 let (du, dv) = (s.domain_u(), s.domain_v());
                 let dom = [p(e, at), p(e, at + 1), p(e, at + 2), p(e, at + 3)];
                 let domain = match dom {
@@ -847,7 +847,7 @@ impl<'a> Reader<'a> {
                 let (a, b) = crate::nurbs_util::compatible(&c1, &c2)
                     .ok_or("ruled surface between curves that cannot be matched")?;
                 let s = nurbix_nurbs::primitives::make_ruled_surface(&a, &b)
-                    .map_err(|err| format!("{err:?}"))?;
+                    .map_err(|err| err.to_string())?;
                 let s2 = s.clone();
                 Ok(Surf {
                     surface: Surface::nurbs(s),

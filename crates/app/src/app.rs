@@ -205,7 +205,7 @@ fn bindable(
                 ui.weak(format!("= {}", crate::expr::show(*v)));
             }
             Err(e) if !text.trim().is_empty() => {
-                ui.colored_label(Color32::LIGHT_RED, e);
+                ui.colored_label(Color32::LIGHT_RED, crate::i18n::tr_said(e));
             }
             Err(_) => {
                 ui.weak(tr(
@@ -1052,7 +1052,7 @@ impl NurbixApp {
                     self.cache.prune(&self.bodies);
                     for b in &self.bodies {
                         if let Some(e) = self.cache.get(b.id).and_then(|c| c.error.as_ref()) {
-                            self.status = format!("{}: {}", b.name, tr(e));
+                            self.status = format!("{}: {}", b.name, crate::i18n::tr_said(e));
                         }
                     }
                     self.build_rx = None;
@@ -1255,7 +1255,7 @@ impl eframe::App for NurbixApp {
                 if !self.imports.is_empty() {
                     ui.spinner();
                 }
-                ui.label(&self.status);
+                ui.label(crate::i18n::tr_said(&self.status));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let tris: usize = self
                         .bodies

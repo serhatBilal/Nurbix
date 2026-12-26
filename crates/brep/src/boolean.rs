@@ -46,8 +46,12 @@ const CSG_BUDGET: u64 = 100_000_000;
 impl std::fmt::Display for BoolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BoolError::TessellationFailed(w) => write!(f, "operand {w} could not be tessellated"),
-            BoolError::NotClosed(w) => write!(f, "operand {w} is not a closed solid"),
+            BoolError::TessellationFailed("A") => f.write_str("operand A could not be tessellated"),
+            BoolError::TessellationFailed(_) => f.write_str("operand B could not be tessellated"),
+            BoolError::NotClosed("A") => f.write_str("operand A is not a closed solid"),
+            BoolError::NotClosed("B") => f.write_str("operand B is not a closed solid"),
+            BoolError::NotClosed("walls") => f.write_str("the walls do not close"),
+            BoolError::NotClosed(_) => f.write_str("the result is not a closed solid"),
             BoolError::EmptyResult => write!(f, "the boolean result is empty"),
             BoolError::BrokenBoundary => write!(f, "could not rebuild the result boundary"),
             BoolError::Shattered => write!(f, "the cut shatters into slivers"),

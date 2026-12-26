@@ -901,7 +901,10 @@ impl NurbixApp {
                     );
                     track(&r, &mut geom_changed);
                     if let Some(why) = t.problem() {
-                        ui.colored_label(egui::Color32::from_rgb(230, 80, 60), why);
+                        ui.colored_label(
+                            egui::Color32::from_rgb(230, 80, 60),
+                            crate::i18n::tr_said(&why),
+                        );
                     }
                 });
             }

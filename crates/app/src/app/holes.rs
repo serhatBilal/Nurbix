@@ -277,7 +277,7 @@ impl NurbixApp {
                 ));
                 let check = d.spec.check();
                 if let Err(e) = &check {
-                    ui.colored_label(egui::Color32::LIGHT_RED, e);
+                    ui.colored_label(egui::Color32::LIGHT_RED, crate::i18n::tr_said(e));
                 }
                 ui.horizontal_wrapped(|ui| {
                     let verb = if d.edit.is_some() { "Apply" } else { "Drill" };

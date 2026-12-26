@@ -1886,7 +1886,7 @@ pub fn rib_part(
         &start,
         thickness,
     )
-    .map_err(|e| format!("rib: {e:?}"))?;
+    .map_err(|e| format!("rib: {e}"))?;
     part.name = "rib".into();
     Ok(part)
 }

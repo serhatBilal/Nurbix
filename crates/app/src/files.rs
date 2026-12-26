@@ -257,15 +257,11 @@ fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let model = nurbix_3dm::read_3dm(&bytes)?;
     if model.parts.is_empty() && model.meshes.is_empty() {
-        return Err(format!(
-            "no B-Reps, surfaces or meshes in {}{}",
-            path.display(),
-            model
-                .warnings
-                .first()
-                .map(|w| format!(" (first left out: {w})"))
-                .unwrap_or_default()
-        ));
+        let empty = format!("no B-Reps, surfaces or meshes in '{}'", path.display());
+        return Err(match model.warnings.first() {
+            Some(why) => format!("{why}: {empty}"),
+            None => empty,
+        });
     }
     let n = model.parts.len();
     let breps = model.placed.iter().filter(|p| p.0 < n);
@@ -369,7 +365,7 @@ fn import_occt(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
             (named, "OCCT BRep", warnings)
         };
     if named.is_empty() {
-        return Err(format!("no solids in {}", path.display()));
+        return Err(format!("no solids in '{}'", path.display()));
     }
     let n = named.len();
     let bodies = named

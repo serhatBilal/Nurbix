@@ -124,7 +124,7 @@ impl NurbixApp {
                     name
                 );
             }
-            Err(e) => self.status = tr(e).into(),
+            Err(e) => self.status = crate::i18n::tr_said(e),
         }
     }
 
@@ -146,7 +146,7 @@ impl NurbixApp {
         match made {
             Ok(id) => Some(id),
             Err(e) => {
-                self.status = tr(e).into();
+                self.status = crate::i18n::tr_said(e);
                 None
             }
         }
@@ -406,7 +406,7 @@ impl NurbixApp {
         let read = match crate::partfile::read(path, member, &self.own_files()) {
             Ok(r) => r,
             Err(e) => {
-                self.status = tf!("Import failed: {}", tr(&e));
+                self.status = tf!("Import failed: {}", crate::i18n::tr_said(&e));
                 return;
             }
         };
@@ -422,7 +422,7 @@ impl NurbixApp {
             app.settle_components();
             app.pick_component(comp);
             app.status = match (done, app.bodies.assembly.comp(comp)) {
-                (Err(e), _) => tr(e).into(),
+                (Err(e), _) => crate::i18n::tr_said(e),
                 (_, Some(c)) => tf!("It is {} now", c.name),
                 _ => String::new(),
             };
@@ -434,7 +434,7 @@ impl NurbixApp {
         let read = match crate::partfile::read(path, member, &self.own_files()) {
             Ok(r) => r,
             Err(e) => {
-                self.status = tf!("Import failed: {}", tr(&e));
+                self.status = tf!("Import failed: {}", crate::i18n::tr_said(&e));
                 return;
             }
         };
@@ -454,7 +454,7 @@ impl NurbixApp {
             let comp = match made {
                 Ok(comp) => comp,
                 Err(e) => {
-                    app.status = tr(e).into();
+                    app.status = crate::i18n::tr_said(e);
                     return;
                 }
             };
@@ -511,7 +511,7 @@ impl NurbixApp {
         let read = match crate::partfile::read(path, None, &self.own_files()) {
             Ok(r) => r,
             Err(e) => {
-                self.status = tf!("Save failed: {}", tr(&e));
+                self.status = tf!("Save failed: {}", crate::i18n::tr_said(&e));
                 return;
             }
         };
@@ -637,9 +637,13 @@ impl NurbixApp {
                     );
                 }
                 Note::Failed(name, e) => {
-                    self.status = tf!("The file of {} cannot be read: {}", name, tr(e));
+                    self.status = tf!(
+                        "The file of {} cannot be read: {}",
+                        name,
+                        crate::i18n::tr_said(e)
+                    );
                 }
-                Note::Within(e) => self.status = tr(e).into(),
+                Note::Within(e) => self.status = crate::i18n::tr_said(e),
                 _ => {}
             }
         }

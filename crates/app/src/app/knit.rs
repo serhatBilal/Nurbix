@@ -253,7 +253,7 @@ impl NurbixApp {
                         app.status += &format!(" · {}", told(&said));
                     }
                 }
-                Err(e) => app.status = format!("{}: {}", tr("Knit"), tr(&e)),
+                Err(e) => app.status = format!("{}: {}", tr("Knit"), crate::i18n::tr_said(&e)),
             })
         });
     }

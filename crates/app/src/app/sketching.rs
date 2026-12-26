@@ -513,7 +513,7 @@ impl NurbixApp {
             };
             let tried = onto.map(|(part, at)| crate::seat::solid(&data, op, &at, &part));
             if let Some(Err(e)) = tried {
-                self.status = tf!("Sketch: {}", tr(&e));
+                self.status = tf!("Sketch: {}", crate::i18n::tr_said(&e));
                 session.data = data;
                 self.sketch = Some(session);
                 return;
@@ -647,7 +647,7 @@ impl NurbixApp {
             None => Err(tr("This body has no B-Rep faces").to_string()),
         };
         if let Err(e) = tried {
-            self.status = tf!("Rib: {}", tr(&e));
+            self.status = tf!("Rib: {}", crate::i18n::tr_said(&e));
             self.sketch = Some(session);
             return;
         }

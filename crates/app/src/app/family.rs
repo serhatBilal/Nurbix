@@ -306,7 +306,7 @@ impl NurbixApp {
             let member = &self.settings.configurations[*k].name;
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("{member} · {name}: {}", tr(why)),
+                format!("{member} · {name}: {}", crate::i18n::tr_said(why)),
             );
         } else {
             ui.weak(tr(
@@ -395,7 +395,7 @@ impl NurbixApp {
                         let value = worked.as_ref().ok().and_then(|v| v.get(name));
                         match (bad, value) {
                             (Some((_, why)), _) => {
-                                r.on_hover_text(tr(why));
+                                r.on_hover_text(crate::i18n::tr_said(why));
                             }
                             (_, Some(v)) if text.trim().parse::<f64>().is_err() => {
                                 r.on_hover_text(format!("= {}", crate::expr::show(*v)));

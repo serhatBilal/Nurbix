@@ -134,7 +134,7 @@ impl NurbixApp {
                 });
                 self.own.said = None;
             }
-            Err(e) => self.own.said = Some(tr(&e).into()),
+            Err(e) => self.own.said = Some(crate::i18n::tr_said(&e)),
         }
         self.upload_pending = true;
     }

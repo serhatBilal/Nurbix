@@ -613,7 +613,7 @@ impl NurbixApp {
                     )),
                 );
             }
-            Err(e) => self.status = tf!("Match failed: {}", tr(&e)),
+            Err(e) => self.status = tf!("Match failed: {}", crate::i18n::tr_said(&e)),
         }
     }
 

@@ -183,7 +183,7 @@ pub fn mold(part: &Part, pull: Vec3, at: f64, margin: f64) -> Result<Mold, Strin
             .transformed(&Xform::translation(Vec3::new(b_lo.x, b_lo.y, z0)))
     };
     let cut = |half: &Part| -> Result<Part, String> {
-        boolean(half, &local, BoolOp::Subtract).map_err(|e| format!("boolean failed: {e:?}"))
+        boolean(half, &local, BoolOp::Subtract).map_err(|e| format!("boolean failed: {e}"))
     };
     let upper = cut(&block(at, b_hi.z))?;
     let lower = cut(&block(b_lo.z, at))?;

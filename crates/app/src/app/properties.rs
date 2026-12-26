@@ -41,7 +41,10 @@ impl NurbixApp {
             return;
         }
         if let Some(why) = mate_problem(&self.bodies, id) {
-            ui.colored_label(egui::Color32::LIGHT_RED, tf!("Mate problem: {}", tr(why)));
+            ui.colored_label(
+                egui::Color32::LIGHT_RED,
+                tf!("Mate problem: {}", crate::i18n::tr_said(why)),
+            );
         }
         let mut stop_motion = false;
         let mut released = None;
