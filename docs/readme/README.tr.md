@@ -74,7 +74,7 @@
 - **Yeniden kullanım ve denetim:** tek tablodan parça aileleri, çalışırken izlenen kurallar (en ince duvar, boşluk, kütle), kendi özelliklerinizi her parçaya yerleştirme.
 - **CAM:** 2.5B kaba ve ince işleme, 3 eksen ince işleme, delme, 2B kesim ve V-oyma; ham parça simülasyonu; GRBL, LinuxCNC, Mach3, Fanuc ve Haas için G-kodu.
 - **Analiz:** tetrahedral ağ üzerinde doğrusal statik, modal, burkulma ve ısı transferi analizi (yapışık montajlar dahil); ölçme, kesit, zebra ve eğim analizi.
-- **Dosyalar:** STEP (AP203/AP214/AP242, montaj, renk, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF ve DWG R14–R2018 (2B), STL, OBJ, 3MF okuma; STEP, IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazma; kendi `.nbx` proje dosyası.
+- **Dosyalar:** STEP (AP203/AP214/AP242, montaj, renk, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF ve DWG R14–R2018 (2B), STL, OBJ, 3MF okuma; STEP, IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazma; kendi `.nbx` proje dosyası. Mesh'ler kesin yüzeyli katılara geri çevrilir.
 
 ## Derleme ve çalıştırma
 [`rust-toolchain.toml`](../../rust-toolchain.toml) içindeki Rust sürümü (rustup kendisi kurar) ve Vulkan, Metal ya da DirectX 12 destekli bir ekran kartı gerekir.

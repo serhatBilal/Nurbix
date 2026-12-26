@@ -74,7 +74,7 @@
 - **재사용과 검사:** 하나의 표로 만드는 부품 패밀리, 작업 중 감시되는 규칙(최소 벽 두께, 간격, 질량), 어떤 부품에도 배치할 수 있는 사용자 피처.
 - **CAM:** 2.5축 황삭과 정삭, 3축 정삭, 드릴링, 2D 절단, V 조각; 소재 시뮬레이션; GRBL, LinuxCNC, Mach3, Fanuc, Haas용 G 코드.
 - **해석:** 사면체 메시 기반 선형 정적, 모드, 좌굴, 열전달 해석(접착 어셈블리 포함); 측정, 단면, 제브라, 구배 해석.
-- **파일:** 읽기 — STEP(AP203/AP214/AP242, 어셈블리, 색상, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF 및 DWG R14–R2018(2D), STL, OBJ, 3MF; 쓰기 — STEP, IGES, STL, OBJ, 3MF, glTF, 3D PDF; 기본 `.nbx` 프로젝트.
+- **파일:** 읽기 — STEP(AP203/AP214/AP242, 어셈블리, 색상, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF 및 DWG R14–R2018(2D), STL, OBJ, 3MF; 쓰기 — STEP, IGES, STL, OBJ, 3MF, glTF, 3D PDF; 기본 `.nbx` 프로젝트. 메시는 정확한 면을 가진 솔리드로 되돌릴 수 있습니다.
 
 ## 빌드와 실행
 [`rust-toolchain.toml`](../../rust-toolchain.toml)에 지정된 Rust 툴체인(rustup이 자동 설치)과 Vulkan, Metal 또는 DirectX 12를 지원하는 GPU가 필요합니다.

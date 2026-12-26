@@ -74,7 +74,7 @@ Die [Tutorials](../tutorials/en.md) (Englisch) führen vom leeren Fenster zum fe
 - **Wiederverwenden und prüfen:** Teilefamilien aus einer Tabelle, Regeln, die während der Arbeit überwacht werden (dünnste Wand, Abstand, Masse), und eigene Features, die sich auf jedes Teil setzen lassen.
 - **CAM:** 2,5D-Schruppen und -Schlichten, 3-Achs-Schlichten, Bohren, 2D-Schneiden und V-Gravur; Rohteilsimulation; G-Code für GRBL, LinuxCNC, Mach3, Fanuc und Haas.
 - **Analyse:** lineare Statik, Modal-, Knick- und Wärmeleitungsanalyse auf Tetraedernetzen, auch für verklebte Baugruppen; Messen, Schnitte, Zebrastreifen und Formschrägenanalyse.
-- **Dateien:** liest STEP (AP203/AP214/AP242, Baugruppen, Farben, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF und DWG R14–R2018 (2D), STL, OBJ, 3MF; schreibt STEP, IGES, STL, OBJ, 3MF, glTF und 3D-PDF; eigene `.nbx`-Projekte.
+- **Dateien:** liest STEP (AP203/AP214/AP242, Baugruppen, Farben, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF und DWG R14–R2018 (2D), STL, OBJ, 3MF; schreibt STEP, IGES, STL, OBJ, 3MF, glTF und 3D-PDF; eigene `.nbx`-Projekte. Netze werden in Volumenkörper mit exakten Flächen zurückverwandelt.
 
 ## Bauen und starten
 Nötig sind die in [`rust-toolchain.toml`](../../rust-toolchain.toml) festgelegte Rust-Toolchain (rustup installiert sie selbst) und eine GPU mit Vulkan, Metal oder DirectX 12.

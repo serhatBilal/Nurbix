@@ -74,7 +74,7 @@ Les [tutoriels](../tutorials/en.md) (en anglais) vous mènent d'une fenêtre vid
 - **Réutiliser et vérifier :** familles de pièces à partir d'un seul tableau, règles surveillées pendant le travail (paroi la plus mince, jeu, masse), et fonctions personnelles à placer sur n'importe quelle pièce.
 - **FAO :** ébauche et finition 2,5D, finition 3 axes, perçage, découpe 2D et gravure en V ; simulation du brut ; G-code pour GRBL, LinuxCNC, Mach3, Fanuc et Haas.
 - **Analyse :** statique linéaire, analyse modale, flambement et thermique sur maillages tétraédriques, y compris d'assemblages collés ; mesures, coupes, zébrures et analyse de dépouille.
-- **Fichiers :** lecture de STEP (AP203/AP214/AP242, assemblages, couleurs, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF et DWG R14–R2018 (2D), STL, OBJ, 3MF ; écriture de STEP, IGES, STL, OBJ, 3MF, glTF et PDF 3D ; projets natifs `.nbx`.
+- **Fichiers :** lecture de STEP (AP203/AP214/AP242, assemblages, couleurs, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF et DWG R14–R2018 (2D), STL, OBJ, 3MF ; écriture de STEP, IGES, STL, OBJ, 3MF, glTF et PDF 3D ; projets natifs `.nbx`. Les maillages sont reconvertis en solides à faces exactes.
 
 ## Compiler et lancer
 Il faut la chaîne d'outils Rust fixée dans [`rust-toolchain.toml`](../../rust-toolchain.toml) (rustup l'installe tout seul) et un GPU compatible Vulkan, Metal ou DirectX 12.

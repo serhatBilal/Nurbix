@@ -5,6 +5,49 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ## Unreleased
 
+### Added
+
+### Changed
+
+## 0.1.0-beta.8 (2026-12-26)
+
+Meshes come back as solids, and rounding, bevelling and hollowing hold up on far more shapes. An STL
+or OBJ becomes the part it was made from, with true cylinders, cones, balls and rings; assemblies of
+Parasolid, JT and Rhino files open as components; the isometric view of a drawing takes dimensions;
+own features go on curved faces; and the messages of what went wrong are all there in Turkish.
+
+### Added
+- **Dimensions on the isometric view.** Edges, corners and circles are dimensioned there as on the
+  other views. The value is the true length, diameter or angle, drawn in the plane of the model it
+  lies in.
+- **Holes and faces given in free form are known for what they are.** Some systems write every
+  cylinder, plane and arc of a STEP file as a B-spline. Such a hole now has a diameter and an axis:
+  it is called out on drawings, dimensioned, toleranced and mated like any other. Faces turned
+  about an axis with any outline take roundness, runout, position and coaxiality.
+- **Own features go on curved faces too**: a standoff on a pipe, a keyhole in a dome. They stand
+  square to the face at the point clicked and reach down to it all round.
+- **Rounds and bevels larger than the rounded corners they run past.** A 3 mm round or bevel along
+  the top of a plate whose corners are rounded by 2 mm was refused. The corner's piece now ends in a
+  point, and above it the sides' pieces meet in an exact mitre. So too for the rim and the floor of
+  a pocket and the foot of a boss, with slanted walls, and between lines and arcs. Such parts are
+  hollowed with exact walls.
+- **A flat face between round walls can be moved**: the end of a shaft, the top of a plate with
+  round corners, the floor of a slot. Only faces between flat walls could be until now.
+- **Assemblies from Parasolid, JT and Rhino files open as components**, nested as in the file, like
+  those of STEP files. A screw that is there thirty times is one part with thirty places: change
+  one and all change, and the STEP file written from it has the shape once. Blocks of Rhino files,
+  which were left out, are read, mirrored, scaled and nested ones too.
+
+### Changed
+- **Mesh to solid finds the part behind the mesh.** Planes, cylinders, cones, balls and rings come
+  back from an STL, OBJ, 3MF or JT mesh as exact faces far more often, however coarse or fine it is:
+  rounds, chamfers, countersinks, bent tubes and faces cut into pieces by others. They meet in true
+  circles, lines and curves instead of polylines, so a hole read from an STL can be rounded or
+  measured like one drawn here. On our 187 test parts, meshed and turned back, 96 % of the curved
+  area comes back as the surface it was, against 73 % before, and every one of them closes.
+- A free-form region of a mesh becomes one face instead of hundreds of flat ones, and drilling or
+  joining such a solid away from that face keeps all its other faces exact.
+
 ### Fixed
 - **Outlines with sharp corners among rounded ones are rounded whole.** Rounding or bevelling the
   top of a plate with one sharp corner and three rounded ones, of a D, a lens or a keyhole, or the
@@ -74,38 +117,6 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **What goes wrong is said in Turkish too.** In the Turkish interface some 260 messages of the
   kernel, the sketcher, the expressions, the analyses and the file readers still came out in
   English; a few came out as bare code words ("TooCostly") in either language and are sentences now.
-
-### Added
-- **Dimensions on the isometric view.** Edges, corners and circles are dimensioned there as on the
-  other views. The value is the true length, diameter or angle, drawn in the plane of the model it
-  lies in.
-- **Holes and faces given in free form are known for what they are.** Some systems write every
-  cylinder, plane and arc of a STEP file as a B-spline. Such a hole now has a diameter and an axis:
-  it is called out on drawings, dimensioned, toleranced and mated like any other. Faces turned
-  about an axis with any outline take roundness, runout, position and coaxiality.
-- **Own features go on curved faces too**: a standoff on a pipe, a keyhole in a dome. They stand
-  square to the face at the point clicked and reach down to it all round.
-- **Rounds and bevels larger than the rounded corners they run past.** A 3 mm round or bevel along
-  the top of a plate whose corners are rounded by 2 mm was refused. The corner's piece now ends in a
-  point, and above it the sides' pieces meet in an exact mitre. So too for the rim and the floor of
-  a pocket and the foot of a boss, with slanted walls, and between lines and arcs. Such parts are
-  hollowed with exact walls.
-- **A flat face between round walls can be moved**: the end of a shaft, the top of a plate with
-  round corners, the floor of a slot. Only faces between flat walls could be until now.
-- **Assemblies from Parasolid, JT and Rhino files open as components**, nested as in the file, like
-  those of STEP files. A screw that is there thirty times is one part with thirty places: change
-  one and all change, and the STEP file written from it has the shape once. Blocks of Rhino files,
-  which were left out, are read, mirrored, scaled and nested ones too.
-
-### Changed
-- **Mesh to solid finds the part behind the mesh.** Planes, cylinders, cones, balls and rings come
-  back from an STL, OBJ, 3MF or JT mesh as exact faces far more often, however coarse or fine it is:
-  rounds, chamfers, countersinks, bent tubes and faces cut into pieces by others. They meet in true
-  circles, lines and curves instead of polylines, so a hole read from an STL can be rounded or
-  measured like one drawn here. On our 187 test parts, meshed and turned back, 96 % of the curved
-  area comes back as the surface it was, against 73 % before, and every one of them closes.
-- A free-form region of a mesh becomes one face instead of hundreds of flat ones, and drilling or
-  joining such a solid away from that face keeps all its other faces exact.
 
 ## 0.1.0-beta.7 (2026-12-25)
 

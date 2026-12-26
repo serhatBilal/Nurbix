@@ -74,7 +74,7 @@
 - **复用与检查：** 由一张表格生成的零件族、工作时持续监视的规则（最小壁厚、间隙、质量），以及可放到任何零件上的自定义特征。
 - **CAM：** 2.5 轴粗加工和精加工、3 轴精加工、钻孔、二维切割和 V 形雕刻；毛坯仿真；为 GRBL、LinuxCNC、Mach3、Fanuc 和 Haas 生成 G 代码。
 - **分析：** 基于四面体网格的线性静力、模态、屈曲和传热有限元分析（包括粘合装配）；测量、剖切、斑马纹和拔模分析。
-- **文件：** 读取 STEP（AP203/AP214/AP242，装配、颜色、PMI）、IGES、Parasolid XT、JT 9/10、Rhino `.3dm`、DXF 和 DWG R14–R2018（二维）、STL、OBJ、3MF；写出 STEP、IGES、STL、OBJ、3MF、glTF 和 3D PDF；原生 `.nbx` 项目文件。
+- **文件：** 读取 STEP（AP203/AP214/AP242，装配、颜色、PMI）、IGES、Parasolid XT、JT 9/10、Rhino `.3dm`、DXF 和 DWG R14–R2018（二维）、STL、OBJ、3MF；写出 STEP、IGES、STL、OBJ、3MF、glTF 和 3D PDF；原生 `.nbx` 项目文件。网格可还原为具有精确曲面的实体。
 
 ## 构建与运行
 需要 [`rust-toolchain.toml`](../../rust-toolchain.toml) 中指定的 Rust 工具链（rustup 会自动安装），以及支持 Vulkan、Metal 或 DirectX 12 的显卡。

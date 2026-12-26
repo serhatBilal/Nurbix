@@ -74,7 +74,7 @@ I [tutorial](../tutorials/en.md) (in inglese) portano da una finestra vuota a un
 - **Riutilizzare e verificare:** famiglie di parti da un'unica tabella, regole controllate mentre si lavora (parete più sottile, gioco, massa) e funzioni proprie da mettere su qualsiasi pezzo.
 - **CAM:** sgrossatura e finitura 2,5D, finitura a 3 assi, foratura, taglio 2D e incisione a V; simulazione del grezzo; G-code per GRBL, LinuxCNC, Mach3, Fanuc e Haas.
 - **Analisi:** statica lineare, modale, instabilità e trasmissione del calore su mesh tetraedriche, anche di assiemi incollati; misure, sezioni, zebra e analisi dello sformo.
-- **File:** legge STEP (AP203/AP214/AP242, assiemi, colori, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; scrive STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; progetti nativi `.nbx`.
+- **File:** legge STEP (AP203/AP214/AP242, assiemi, colori, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; scrive STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; progetti nativi `.nbx`. Le mesh vengono riconvertite in solidi con facce esatte.
 
 ## Compilare ed eseguire
 Servono la versione di Rust fissata in [`rust-toolchain.toml`](../../rust-toolchain.toml) (rustup la installa da sé) e una GPU con Vulkan, Metal o DirectX 12.

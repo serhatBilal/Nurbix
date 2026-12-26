@@ -74,7 +74,7 @@ Os [tutoriais](../tutorials/en.md) (em inglês) levam de uma janela vazia a uma 
 - **Reutilizar e verificar:** famílias de peças a partir de uma única tabela, regras vigiadas durante o trabalho (parede mais fina, folga, massa) e recursos próprios que podem ser colocados em qualquer peça.
 - **CAM:** desbaste e acabamento 2,5D, acabamento em 3 eixos, furação, corte 2D e gravação em V; simulação do bloco; código G para GRBL, LinuxCNC, Mach3, Fanuc e Haas.
 - **Análise:** estática linear, modal, flambagem e transferência de calor em malhas de tetraedros, também de montagens coladas; medição, cortes, zebra e análise de ângulo de saída.
-- **Arquivos:** lê STEP (AP203/AP214/AP242, montagens, cores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; grava STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; projetos nativos `.nbx`.
+- **Arquivos:** lê STEP (AP203/AP214/AP242, montagens, cores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; grava STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; projetos nativos `.nbx`. As malhas são convertidas de volta em sólidos com faces exatas.
 
 ## Compilar e executar
 É preciso a versão do Rust fixada em [`rust-toolchain.toml`](../../rust-toolchain.toml) (o rustup a instala sozinho) e uma GPU com Vulkan, Metal ou DirectX 12.

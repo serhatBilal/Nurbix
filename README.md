@@ -76,7 +76,7 @@ The [tutorials](docs/tutorials/en.md) take you from an empty window to a finishe
 - **Reuse and checks:** families of parts from one table, rules watched while you work (thinnest wall, gap, mass), and features of your own to place on any part.
 - **CAM:** 2.5D roughing and finishing, 3-axis finishing, drilling, 2D cutting and V-carving; stock simulation; G-code for GRBL, LinuxCNC, Mach3, Fanuc and Haas.
 - **Analysis:** linear static, modal, buckling and heat-transfer FEA on tetrahedral meshes, also of bonded assemblies; measuring, sections, zebra stripes, curvature combs, the continuity of joins and draft analysis.
-- **Files:** STEP (AP203/AP214/AP242, assemblies, colours, PMI and saved views), IGES, Parasolid XT (`.x_t`, `.x_b`), JT 9/10, Rhino `.3dm`, DXF and DWG R14–R2018 (2D), STL, OBJ, 3MF in; STEP, IGES, STL, OBJ, 3MF, glTF (`.glb`) and 3D PDF out; native `.nbx` projects.
+- **Files:** STEP (AP203/AP214/AP242, assemblies, colours, PMI and saved views), IGES, Parasolid XT (`.x_t`, `.x_b`), JT 9/10, Rhino `.3dm`, DXF and DWG R14–R2018 (2D), STL, OBJ, 3MF in; STEP, IGES, STL, OBJ, 3MF, glTF (`.glb`) and 3D PDF out; native `.nbx` projects. Meshes are turned back into solids with exact faces.
 
 ## Build and run
 Nurbix needs the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs it by itself) and a GPU with Vulkan, Metal or DirectX 12.

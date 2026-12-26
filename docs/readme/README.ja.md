@@ -74,7 +74,7 @@
 - **再利用とチェック：** 1 つの表から作る部品ファミリ、作業中に監視されるルール（最小肉厚、すき間、質量）、どの部品にも配置できる自作フィーチャ。
 - **CAM：** 2.5 軸の荒加工と仕上げ、3 軸仕上げ、穴あけ、2D 切断、V 彫り。素材シミュレーション。GRBL、LinuxCNC、Mach3、Fanuc、Haas 向け G コード。
 - **解析：** 四面体メッシュによる線形静解析、モード解析、座屈解析、伝熱解析（接着アセンブリも可）。計測、断面、ゼブラ、抜き勾配解析。
-- **ファイル：** 読み込み —— STEP（AP203/AP214/AP242、アセンブリ、色、PMI）、IGES、Parasolid XT、JT 9/10、Rhino `.3dm`、DXF と DWG R14–R2018（2D）、STL、OBJ、3MF。書き出し —— STEP、IGES、STL、OBJ、3MF、glTF、3D PDF。ネイティブの `.nbx` プロジェクト。
+- **ファイル：** 読み込み —— STEP（AP203/AP214/AP242、アセンブリ、色、PMI）、IGES、Parasolid XT、JT 9/10、Rhino `.3dm`、DXF と DWG R14–R2018（2D）、STL、OBJ、3MF。書き出し —— STEP、IGES、STL、OBJ、3MF、glTF、3D PDF。ネイティブの `.nbx` プロジェクト。メッシュは正確な面を持つソリッドに戻せます。
 
 ## ビルドと実行
 [`rust-toolchain.toml`](../../rust-toolchain.toml) で指定された Rust ツールチェーン（rustup が自動でインストール）と、Vulkan・Metal・DirectX 12 対応の GPU が必要です。
