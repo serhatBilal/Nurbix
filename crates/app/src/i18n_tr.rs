@@ -1298,6 +1298,10 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("Sketch from section", "Kesitten sketch"),
     ("Sketch from section: edit the outlines, then Finish", "Kesitten sketch: çevritleri düzenleyin, sonra Bitir'e basın"),
     ("Sketch has no closed region{}", "Sketch'te kapalı bölge yok{}"),
+    (
+        "This cannot be made of every region of the sketch: change its values or the outlines",
+        "Bu işlem çizimin her bölgesine uygulanamıyor: değerlerini ya da ana hatları değiştirin",
+    ),
     ("Sketch on face (boss)…", "Yüzde sketch (çıkıntı)…"),
     ("Sketch on face (cut)…", "Yüzde sketch (kesme)…"),
     ("Sketch on face: draw a closed profile, pick Cut or Boss, then Finish", "Yüzde sketch: kapalı bir profil çizin, Kes ya da Çıkıntı seçin, sonra Bitir'e basın"),

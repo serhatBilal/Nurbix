@@ -993,100 +993,70 @@ pub fn sweep_profile_edges(
     )
 }
 
+/// The solid of every region of the sketch, all of them in one part; none where one of them
+/// cannot be made: a solid some of whose outlines are left out is not what was drawn.
+fn every(data: &SketchData, name: &str, make: impl Fn(&Profile) -> Option<Part>) -> Option<Part> {
+    let (profs, _) = profiles(&data.sk);
+    let parts: Vec<Part> = profs.iter().map(make).collect::<Option<_>>()?;
+    let faces: Vec<_> = parts.into_iter().flat_map(|part| part.faces).collect();
+    (!faces.is_empty()).then(|| Part {
+        name: name.into(),
+        faces,
+        ..Default::default()
+    })
+}
+
 pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
     match op {
         SketchOp::Extrude { depth } => extrude_sketch(data, depth),
         // made with the body it stands on (rib_part), never alone
         SketchOp::Rib { .. } => None,
         SketchOp::Helix { pitch, turns } => {
-            let (profs, _) = profiles(&data.sk);
             let plane = data.plane.frame();
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| nurbix_brep::helix_sweep(p, &plane, pitch, turns).ok())
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch helix".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch helix", |p| {
+                nurbix_brep::helix_sweep(p, &plane, pitch, turns).ok()
             })
         }
         SketchOp::Sweep { twist, scale, .. } if !data.edge_path.is_empty() => {
-            let (profs, _) = profiles(&data.sk);
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| sweep_profile_edges(data, p, twist, scale).ok())
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch sweep".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch sweep", |p| {
+                sweep_profile_edges(data, p, twist, scale).ok()
             })
         }
         SketchOp::Sweep { twist, scale, .. } if !data.path3.is_empty() => {
-            let (profs, _) = profiles(&data.sk);
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| sweep_profile3(data, p, twist, scale).ok())
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch sweep".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch sweep", |p| {
+                sweep_profile3(data, p, twist, scale).ok()
             })
         }
         SketchOp::Sweep { twist, scale, .. } if spline_path(&data.sk).is_some() => {
             let (pts, guide) = spline_path(&data.sk)?;
             let start = [pts[0].x, pts[0].y];
-            let (profs, _) = profiles(&data.sk);
             let to_plane =
                 nurbix_brep::Xform::from_frames(&nurbix_brep::Frame::world(), &data.plane.frame());
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| {
-                    let p = p.translated([-start[0], -start[1]]);
-                    let part = match &guide {
-                        Some(g) => nurbix_brep::sweep_guided(&pts, g, &p).ok()?,
-                        None => nurbix_brep::sweep_polyline3(&pts, &p, twist.to_radians(), scale)
-                            .ok()?,
-                    };
-                    Some(part.transformed(&to_plane))
-                })
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch sweep".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch sweep", |p| {
+                let p = p.translated([-start[0], -start[1]]);
+                let part = match &guide {
+                    Some(g) => nurbix_brep::sweep_guided(&pts, g, &p).ok()?,
+                    None => {
+                        nurbix_brep::sweep_polyline3(&pts, &p, twist.to_radians(), scale).ok()?
+                    }
+                };
+                Some(part.transformed(&to_plane))
             })
         }
         SketchOp::Sweep { twist, scale, rise } => {
             let path = open_path(&data.sk)?;
             let start = path[0].start();
-            let (profs, _) = profiles(&data.sk);
             let plane = data.plane.frame();
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| {
-                    sweep_profile(
-                        &path,
-                        &p.translated([-start[0], -start[1]]),
-                        &plane,
-                        twist,
-                        scale,
-                        rise,
-                    )
-                    .ok()
-                })
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch sweep".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch sweep", |p| {
+                sweep_profile(
+                    &path,
+                    &p.translated([-start[0], -start[1]]),
+                    &plane,
+                    twist,
+                    scale,
+                    rise,
+                )
+                .ok()
             })
         }
         SketchOp::Curves => {
@@ -1094,12 +1064,10 @@ pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
             (!edges.is_empty()).then(|| nurbix_brep::wire::wire_part(edges, "curves"))
         }
         SketchOp::Flat => {
-            let (profs, _) = profiles(&data.sk);
             let plane = data.plane.frame();
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| nurbix_brep::sections::flat_face(p, &plane).ok())
-                .collect();
+            let (profs, _) = profiles(&data.sk);
+            let flat = |p: &Profile| nurbix_brep::sections::flat_face(p, &plane).ok();
+            let faces = profs.iter().map(flat).collect::<Option<Vec<_>>>()?;
             (!faces.is_empty()).then(|| Part {
                 name: "sketch".into(),
                 faces,
@@ -1107,50 +1075,26 @@ pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
             })
         }
         SketchOp::Roof { angle } => {
-            let (profs, _) = profiles(&data.sk);
             let to_plane =
                 nurbix_brep::Xform::from_frames(&nurbix_brep::Frame::world(), &data.plane.frame());
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| {
-                    let outer = p.outer.polyline_points();
-                    let holes: Vec<Vec<[f64; 2]>> =
-                        p.holes.iter().map(|h| h.polyline_points()).collect();
-                    let mesh = nurbix_mesh::skeleton::roof(&outer, &holes, angle)?;
-                    let size = mesh
-                        .bounds()
-                        .map_or(1.0, |(lo, hi)| (hi - lo).length())
-                        .max(1e-9);
-                    let (part, _) = nurbix_brep::mesh_to_brep(
-                        &mesh.vertices,
-                        &mesh.triangles,
-                        "roof",
-                        1e-7 * size,
-                    );
-                    Some(part.transformed(&to_plane))
-                })
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch roof".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch roof", |p| {
+                let outer = p.outer.polyline_points();
+                let holes: Vec<Vec<[f64; 2]>> =
+                    p.holes.iter().map(|h| h.polyline_points()).collect();
+                let mesh = nurbix_mesh::skeleton::roof(&outer, &holes, angle)?;
+                let size = mesh
+                    .bounds()
+                    .map_or(1.0, |(lo, hi)| (hi - lo).length())
+                    .max(1e-9);
+                let (part, _) =
+                    nurbix_brep::mesh_to_brep(&mesh.vertices, &mesh.triangles, "roof", 1e-7 * size);
+                Some(part.transformed(&to_plane))
             })
         }
         SketchOp::Draft { depth, angle } => {
-            let (profs, _) = profiles(&data.sk);
             let plane = data.plane.frame();
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| {
-                    nurbix_brep::draft_extrude(p, &plane, depth, angle.to_radians()).ok()
-                })
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch draft".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch draft", |p| {
+                nurbix_brep::draft_extrude(p, &plane, depth, angle.to_radians()).ok()
             })
         }
         SketchOp::Pipe { radius, wall } => {
@@ -1167,17 +1111,9 @@ pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
             })
         }
         SketchOp::Shell { depth, wall, floor } => {
-            let (profs, _) = profiles(&data.sk);
             let plane = data.plane.frame();
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| nurbix_brep::shell_extrude(p, &plane, depth, wall, floor).ok())
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch shell".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch shell", |p| {
+                nurbix_brep::shell_extrude(p, &plane, depth, wall, floor).ok()
             })
         }
         SketchOp::Loft {
@@ -1185,33 +1121,15 @@ pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
             scale,
             twist,
         } => {
-            let (profs, _) = profiles(&data.sk);
             let plane = data.plane.frame();
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| {
-                    nurbix_brep::tapered_extrude(p, &plane, depth, scale, twist.to_radians()).ok()
-                })
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch loft".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch loft", |p| {
+                nurbix_brep::tapered_extrude(p, &plane, depth, scale, twist.to_radians()).ok()
             })
         }
         SketchOp::Revolve { axis, angle } => {
-            let (profs, _) = profiles(&data.sk);
             let plane = data.plane.frame();
-            let faces: Vec<_> = profs
-                .iter()
-                .filter_map(|p| revolve(p, &plane, axis, angle.to_radians()).ok())
-                .flat_map(|part| part.faces)
-                .collect();
-            (!faces.is_empty()).then(|| Part {
-                name: "sketch revolution".into(),
-                faces,
-                ..Default::default()
+            every(data, "sketch revolution", |p| {
+                revolve(p, &plane, axis, angle.to_radians()).ok()
             })
         }
     }
@@ -1974,22 +1892,11 @@ pub fn rib_part(
 }
 
 pub fn extrude_sketch(data: &SketchData, depth: f64) -> Option<Part> {
-    let (profs, _) = profiles(&data.sk);
     let mut plane = data.plane.frame();
     if data.end == crate::seat::End::Symmetric {
         plane.o = plane.o - plane.z * (0.5 * depth);
     }
-    let mut faces = Vec::new();
-    for p in &profs {
-        if let Ok(part) = extrude(p, &plane, depth) {
-            faces.extend(part.faces);
-        }
-    }
-    (!faces.is_empty()).then(|| Part {
-        name: "sketch extrusion".into(),
-        faces,
-        ..Default::default()
-    })
+    every(data, "sketch extrusion", |p| extrude(p, &plane, depth).ok())
 }
 
 /// Standard sections for weldments (millimetres; nominal sizes, drawn without their rolling
@@ -3066,6 +2973,35 @@ mod tests {
         let spur = d.sk.add_point(10.0, -5.0);
         d.sk.add_line(nurbix_solver::Pt(1), spur);
         assert!(open_path(&d.sk).is_none());
+    }
+
+    #[test]
+    fn no_outline_of_a_sketch_is_left_out() {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        rect(&mut d.sk, 0.0, 0.0, 30.0, 30.0);
+        let steep = SketchOp::Draft {
+            depth: 10.0,
+            angle: 20.0,
+        };
+        let faces = |d: &SketchData, op| build_sketch(d, op).map(|p| p.faces.len());
+        assert_eq!(faces(&d, steep), Some(6));
+        // (this one comes to a point 5.5 up)
+        rect(&mut d.sk, 40.0, 0.0, 44.0, 4.0);
+        assert_eq!(faces(&d, steep), None);
+        let mild = SketchOp::Draft {
+            depth: 10.0,
+            angle: 5.0,
+        };
+        assert_eq!(faces(&d, mild), Some(12));
+        assert_eq!(faces(&d, SketchOp::Extrude { depth: 10.0 }), Some(12));
+        // (walls of 3 fill the small one)
+        let shell = |wall| SketchOp::Shell {
+            depth: 10.0,
+            wall,
+            floor: 1.0,
+        };
+        assert_eq!(faces(&d, shell(3.0)), None);
+        assert_eq!(faces(&d, shell(1.0)), Some(22));
     }
 
     #[test]

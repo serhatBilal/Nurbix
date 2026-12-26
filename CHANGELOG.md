@@ -66,6 +66,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Below an edge that a file gives a little off its own faces, a shell's edge could run to and fro
   over itself. It now goes straight on, on both faces.
 - An outline that runs back over itself no longer sends the triangulation round for ever.
+- **No outline of a sketch is left out in silence.** Extruding with a draft, revolving, shelling,
+  lofting and the like made what they could of a sketch with several outlines and said nothing of
+  the rest: a small one that comes to a point under the draft was just missing. The sketch now stays
+  open and says so; a body of an older project that was made so tells it too, instead of being
+  shown without them.
 
 ### Added
 - **Dimensions on the isometric view.** Edges, corners and circles are dimensioned there as on the

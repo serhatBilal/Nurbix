@@ -3153,6 +3153,10 @@ pub fn explain_failure(geom: &Geometry) -> String {
                 "boolean failed (the operands may only touch or coincide)".to_string()
             }
         }
+        Geometry::Sketch { data, .. } if crate::sketch::profiles(&data.sk).0.len() > 1 => {
+            "the sketch does not produce a solid of every region: change its values or the outlines"
+                .to_string()
+        }
         Geometry::Sketch { .. } => "the sketch does not produce a solid".to_string(),
         _ => "no solid".to_string(),
     }

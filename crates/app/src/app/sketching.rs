@@ -455,6 +455,14 @@ impl NurbixApp {
             );
             self.sketch = Some(session);
             return;
+        } else if crate::sketch::build_sketch(&session.data, op).is_none() {
+            // (never made of some of them, the others left out)
+            self.status = tr(
+                "This cannot be made of every region of the sketch: change its values or the outlines",
+            )
+            .into();
+            self.sketch = Some(session);
+            return;
         }
         let before = self.bodies.clone();
         let mut data = session.data.clone();
