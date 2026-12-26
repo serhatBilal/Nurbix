@@ -611,21 +611,24 @@ impl Offsetable {
                     d: -s * t,
                 };
                 let (hu, hv) = ((hi[0] - lo[0]) * 1e-4, (hi[1] - lo[1]) * 1e-4);
-                for i in 0..=10 {
-                    for j in 0..=10 {
-                        let u = lo[0] + (hi[0] - lo[0]) * i as f64 / 10.0;
-                        let v = lo[1] + (hi[1] - lo[1]) * j as f64 / 10.0;
-                        let n = surface.normal(u, v);
-                        let area = |sf: &Surface| {
-                            let su = sf.point(u + hu, v) - sf.point(u, v);
-                            let sv = sf.point(u, v + hv) - sf.point(u, v);
-                            su.cross(sv).dot(n)
-                        };
-                        let base_area = area(surface);
-                        if base_area.abs() > 1e-18 && area(&off) / base_area < 0.05 {
-                            return None;
-                        }
-                    }
+                let areas = |i: i32, j: i32| {
+                    let u = lo[0] + (hi[0] - lo[0]) * f64::from(i) / 10.0;
+                    let v = lo[1] + (hi[1] - lo[1]) * f64::from(j) / 10.0;
+                    let n = surface.normal(u, v);
+                    [surface, &off].map(|sf| {
+                        let su = sf.point(u + hu, v) - sf.point(u, v);
+                        let sv = sf.point(u, v + hv) - sf.point(u, v);
+                        su.cross(sv).dot(n)
+                    })
+                };
+                let all: Vec<[f64; 2]> = (0..=10)
+                    .flat_map(|i| (0..=10).map(move |j| (i, j)))
+                    .map(|(i, j)| areas(i, j))
+                    .collect();
+                // (a side that is a single point has no area to tell by)
+                let least = all.iter().fold(0.0f64, |a, x| a.max(x[0].abs())) * 1e-4;
+                if (all.iter()).any(|[own, off]| own.abs() > least && off / own < 0.05) {
+                    return None;
                 }
                 off
             }

@@ -200,10 +200,27 @@ fn sphere_by_revolution_and_normals() {
             assert!((n.dot(p).abs() - 1.0).abs() < 1e-9, "normal radial");
         }
     }
-    assert!(s.normal_at(0.3, 0.0).is_none()); // pole
-                                              // partial arc
+    // (at the poles, single points of the surface: the way it faces beside them)
+    for (v, z) in [(0.0, -1.0), (1.0, 1.0)] {
+        for u in [0.0, 0.3, 0.8] {
+            let n = s.normal_at(u, v).unwrap();
+            assert!((n - Vec3::new(0.0, 0.0, z)).length() < 1e-9, "{n:?}");
+        }
+    }
+    // partial arc
     let q = make_revolved_surface(&prof, Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 1.0).unwrap();
     assert!((q.point_at(1.0, 0.5) - Vec3::new(1.0f64.cos(), 1.0f64.sin(), 0.0)).length() < 1e-12);
+}
+
+/// Where a surface runs through a point and turns over there, it faces no way.
+#[test]
+fn a_pinch_inside_a_surface_has_no_normal() {
+    let points = [(0.0, 0.25), (0.0, -0.25), (1.0, -0.25), (1.0, 0.25)];
+    let points = points.map(|(x, y)| Vec3::new(x, y, 0.0));
+    let ends = vec![0.0, 0.0, 1.0, 1.0];
+    let bow = NurbsSurface::new(1, 1, ends.clone(), ends, 2, 2, &points, &[1.0; 4]).unwrap();
+    let up = |u: f64| bow.normal_at(u, 0.3).map(|n| n.z);
+    assert_eq!([up(0.2), up(0.5), up(0.8)], [Some(-1.0), None, Some(1.0)]);
 }
 
 #[test]

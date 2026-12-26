@@ -55,6 +55,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   made another way or refused; up to 2 % was let through.
 - The triangles booleans fall back on follow a round that runs from mitre to mitre. They cut
   straight across it, which left gaps at the mitres.
+- **More real parts are hollowed with even walls.** Of the solids of the NIST test parts and of a fan
+  of free-form blades, eight came out with a wall uneven somewhere at 0.2 % of their size, now one.
+  What stood in the way: corner patches that only come close to a ball or a ring and lean a third of
+  a degree along their borders; such patches with a side that is a single point; borders that are
+  ellipses, or that come in several pieces; two halves of a bent pipe; and holes that leave a sliver
+  of an edge beside a corner. Most of these shells are made several times faster too.
+- A B-spline patch with a pointed side faces the right way at that point too: moved outwards or
+  inwards, its tip was off by up to the distance it was moved.
+- Below an edge that a file gives a little off its own faces, a shell's edge could run to and fro
+  over itself. It now goes straight on, on both faces.
+- An outline that runs back over itself no longer sends the triangulation round for ever.
 
 ### Added
 - **Dimensions on the isometric view.** Edges, corners and circles are dimensioned there as on the

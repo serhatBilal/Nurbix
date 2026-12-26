@@ -898,7 +898,17 @@ pub(crate) fn curve_through(
         fit.or_else(|| interpolate_curve(pts, 3.min(pts.len() - 1)).ok())
             .map(|c| Curve::Nurbs(Arc::new(c)))
     };
-    let curve = match conic(points, a, b, tol.max(1e-9 * size)) {
+    let fine = tol.max(1e-9 * size);
+    let brought = |pts: &[Vec3]| brought_onto(pts, a, b, tol, size);
+    let (known, points) = match conic(points, a, b, fine) {
+        Some(c) => (Some(c), points.to_vec()),
+        None => match brought(points) {
+            Some(pts) => (conic(&pts, a, b, fine), pts),
+            None => (None, points.to_vec()),
+        },
+    };
+    let points = points.as_slice();
+    let curve = match known {
         Some(c) => Some(c),
         None => {
             // A spline passes within `tol` of the points, but between them nothing holds it:
@@ -960,6 +970,35 @@ pub(crate) fn curve_through(
     .unwrap_or_else(|| Curve::Polyline(Arc::new(points.to_vec())));
     let range = covered(&curve, points, closed);
     (curve, range)
+}
+
+/// Points in order along the meeting of the surfaces `a` and `b`, those that lie off it (below a
+/// file's edge that strays from its own faces) brought onto it: no smooth curve runs through
+/// them and lies on the surfaces between them too. The ends stay. `None` where all lie on it, or
+/// where some would come to lie past the next.
+fn brought_onto(pts: &[Vec3], a: &Surface, b: &Surface, tol: f64, size: f64) -> Option<Vec<Vec3>> {
+    let limit = (4.0 * tol).max(1e-9 * size);
+    let mut feet = (None, None);
+    let mut off = |q: Vec3| {
+        let ((u, v), (s, t)) = (a.inverse(q, feet.0), b.inverse(q, feet.1));
+        feet = (Some((u, v)), Some((s, t)));
+        (a.point(u, v) - q)
+            .length()
+            .max((b.point(s, t) - q).length())
+    };
+    let mut out = pts.to_vec();
+    let mut any = false;
+    for q in &mut out[1..pts.len() - 1] {
+        if off(*q) > limit {
+            *q = onto_both(*q, a, b, tol)?;
+            any = true;
+        }
+    }
+    let steps = out.windows(2).zip(pts.windows(2));
+    let on = steps.fold(true, |on, (n, o)| {
+        on && (n[1] - n[0]).dot(o[1] - o[0]) > 0.0
+    });
+    (any && on).then_some(out)
 }
 
 /// The stretch of `curve` that points in order along it cover: its parameters rise along them.
@@ -2179,5 +2218,51 @@ mod tests {
             }
         }
         assert!(missed.is_empty(), "{} missed: {missed:?}", missed.len());
+    }
+
+    /// A file's border can stray from its faces towards its ends (a twentieth of a millimetre
+    /// on a ball of 7 mm): the curve below it goes where the moved surfaces meet, and forward.
+    #[test]
+    fn a_curve_through_points_off_the_surfaces_does_not_turn_back() {
+        let r = 6.9;
+        let ball = Surface::Sphere {
+            frame: world(Vec3::ZERO, X, Y),
+            radius: r,
+        };
+        // (the plane x = 0, but given in free form)
+        let (lo, hi) = (-10.0, 10.0);
+        let corners = [(lo, lo), (lo, hi), (hi, lo), (hi, hi)];
+        let corners = corners.map(|(y, z)| Vec3::new(0.0, y, z));
+        let ends = vec![0.0, 0.0, 1.0, 1.0];
+        let wall =
+            nurbix_nurbs::NurbsSurface::new(1, 1, ends.clone(), ends, 2, 2, &corners, &[1.0; 4]);
+        let wall = Surface::nurbs(wall.unwrap());
+        let points: Vec<Vec3> = (0..=128)
+            .map(|k| {
+                let x = f64::from(k) / 128.0;
+                let (sin, cos) = (0.5 * PI * x).sin_cos();
+                let bump = |d: f64| if d < 0.15 { (PI * d / 0.15).sin() } else { 0.0 };
+                let r = r - 0.05 * bump(x).max(bump(1.0 - x));
+                Vec3::new(0.0, r * cos, r * sin)
+            })
+            .collect();
+        let tol = 2e-3;
+        let (curve, (t0, t1)) = curve_through(&points, false, &ball, &wall, tol, 100.0);
+        let at = |k: i32| curve.point(t0 + (t1 - t0) * f64::from(k) / 500.0);
+        let mut turned = 0.0;
+        for k in 0..500 {
+            let (p, q) = (at(k), at(k + 1));
+            assert!((p.length() - r).abs() < 4.0 * tol, "{p:?}");
+            let step = q.z.atan2(q.y) - p.z.atan2(p.y);
+            assert!(step > 0.0, "back at {p:?}");
+            turned += step;
+        }
+        assert!((turned - 0.5 * PI).abs() < 1e-6);
+        assert!(
+            (at(0) - points[0])
+                .length()
+                .max((at(500) - points[128]).length())
+                < 1e-6
+        );
     }
 }

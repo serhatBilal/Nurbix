@@ -230,11 +230,36 @@ impl NurbsSurface {
         skl
     }
 
-    /// Unit surface normal `Su × Sv` at `(u, v)`; `None` at degenerate points (poles).
+    /// Unit surface normal `Su × Sv` at `(u, v)`; on a side that is a single point (a pole) what
+    /// it comes to beside it. `None` where there is none.
     pub fn normal_at(&self, u: f64, v: f64) -> Option<Vec3> {
+        let one = |n: Vec3, least: f64| {
+            let len = n.length();
+            (len > least).then(|| n / len)
+        };
+        let ((u0, u1), (v0, v1)) = (self.domain_u(), self.domain_v());
         let d = self.partials(u, v, 1);
-        let n = d[1][0].cross(d[0][1]);
-        let len = n.length();
-        (len > 1e-14).then(|| n / len)
+        let (su, sv) = (d[1][0], d[0][1]);
+        let (along_u, along_v) = (su.length() * (u1 - u0), sv.length() * (v1 - v0));
+        // (only a side has all of the surface on its one hand)
+        let side = |x: f64, lo: f64, hi: f64| (x - lo).min(hi - x) <= 1e-6 * (hi - lo);
+        let on_side = match along_v < along_u {
+            true => side(u, u0, u1),
+            false => side(v, v0, v1),
+        };
+        // (points that coincide but for rounding lie in no direction from each other)
+        if !on_side || along_u.min(along_v) > 1e-9 * along_u.max(along_v) {
+            return one(su.cross(sv), 1e-14);
+        }
+        let suv = self.partials(u, v, 2)[1][1];
+        let twist = suv.length() * (u1 - u0) * (v1 - v0);
+        if twist < 1e-9 * along_u.max(along_v) {
+            return None;
+        }
+        let way = |x: f64, lo: f64, hi: f64| if x - lo < hi - x { 1.0 } else { -1.0 };
+        match along_v < along_u {
+            true => one(su.cross(suv) * way(u, u0, u1), 1e-14),
+            false => one(suv.cross(sv) * way(v, v0, v1), 1e-14),
+        }
     }
 }

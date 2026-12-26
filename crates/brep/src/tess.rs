@@ -1167,7 +1167,8 @@ pub(crate) fn well_placed(face: &Face) -> Option<Face> {
 
 /// Points where one parameter of the surface loses its meaning, with that parameter (0: `u`,
 /// 1: `v`): the poles of a sphere, the apex of a cone, the axis points of a spindle torus, the
-/// ends on the axis of a curve revolved, the sides of a B-spline patch collapsed to a point.
+/// ends on the axis of a curve revolved, the sides of a B-spline patch (or of one moved)
+/// collapsed to a point.
 pub(crate) fn poles(surface: &Surface) -> Vec<(Vec3, usize)> {
     match surface {
         Surface::Sphere { frame, radius } => {
@@ -1230,6 +1231,34 @@ pub(crate) fn poles(surface: &Surface) -> Vec<(Vec3, usize)> {
             for j in [0, nv - 1] {
                 if (1..nu).all(|i| (at(i, j) - at(0, j)).length() <= tol) {
                     out.push((at(0, j), 0));
+                }
+            }
+            out
+        }
+        // (a patch's side that is a point stays one where the patch is smooth there)
+        Surface::Offset { base, .. } => {
+            let Surface::Nurbs(n) = base.as_ref() else {
+                return Vec::new();
+            };
+            let (us, vs) = (n.domain_u(), n.domain_v());
+            let [a, b] = [(us.0, vs.0), (us.1, vs.1)].map(|(u, v)| base.point(u, v));
+            let tol = 1e-7 * (a - b).length();
+            let mut out = Vec::new();
+            for (q, axis) in poles(base) {
+                let (ends, (lo, hi)) = if axis == 1 { (us, vs) } else { (vs, us) };
+                for end in [ends.0, ends.1] {
+                    let side = |of: &Surface, x: f64| match (axis, lo + (hi - lo) * x) {
+                        (1, v) => of.point(end, v),
+                        (_, u) => of.point(u, end),
+                    };
+                    let one = side(surface, 0.5);
+                    let point = |x: &f64| {
+                        (side(base, *x) - q).length() <= tol
+                            && (side(surface, *x) - one).length() <= tol
+                    };
+                    if [0.0, 0.25, 0.75, 1.0].iter().all(point) {
+                        out.push((one, axis));
+                    }
                 }
             }
             out
@@ -2506,7 +2535,7 @@ pub(crate) fn tessellate_face_uv(
     p: &TessParams,
 ) -> Result<(TriMesh, Vec<Uv>), &'static str> {
     if let Some(turned) = well_placed(face) {
-        let (mesh, _) = tessellate_face_metric(&turned, p, true)?;
+        let (mesh, _) = tessellate_face_metric(&turned, p, true, true)?;
         let uvs = mesh
             .vertices
             .iter()
@@ -2514,14 +2543,50 @@ pub(crate) fn tessellate_face_uv(
             .collect();
         return Ok((mesh, uvs));
     }
-    tessellate_face_metric(face, p, true)
+    tessellate_face_metric(face, p, true, true)
 }
 
-/// [`tessellate_face_uv`]; `square` lets the CDT see stretched lattice cells as squares.
+/// A closed boundary without what of it runs back over itself (a border that goes to and fro
+/// along a line, as far as the numbers tell): points where it turns straight back go. A slit
+/// walked there and back, through the same points, stays.
+fn run_on(poly: &mut Poly, scale: &dyn Fn(Uv) -> [f64; 2]) {
+    let mut at: Vec<[f64; 2]> = poly.uv.iter().map(|q| scale(*q)).collect();
+    let wide = |k: usize| {
+        let all = at.iter().map(|q| q[k]);
+        all.clone().fold(f64::MIN, f64::max) - all.fold(f64::MAX, f64::min)
+    };
+    let little = 1e-9 * wide(0).hypot(wide(1));
+    let mut k = 0;
+    // (how many in a row are known to stay)
+    let mut stay = 0;
+    while at.len() > 3 && stay < at.len() {
+        let n = at.len();
+        let (p, q, r) = (at[(k + n - 1) % n], at[k], at[(k + 1) % n]);
+        let (a, b) = ([q[0] - p[0], q[1] - p[1]], [r[0] - q[0], r[1] - q[1]]);
+        let (la, lb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
+        let flat = (1e-7 * la * lb).max(little * la.max(lb));
+        let back = a[0] * b[0] + a[1] * b[1] < 0.0 && (a[0] * b[1] - a[1] * b[0]).abs() <= flat;
+        if back && p != r {
+            at.remove(k);
+            poly.uv.remove(k);
+            poly.p3.remove(k);
+            // (the one before may turn back now)
+            k = (k + n - 2) % (n - 1);
+            stay = 0;
+        } else {
+            k = (k + 1) % n;
+            stay += 1;
+        }
+    }
+}
+
+/// [`tessellate_face_uv`]; `square` lets the CDT see stretched lattice cells as squares, `whole`
+/// takes the boundary as it is, also where it runs back over itself (see `run_on`).
 fn tessellate_face_metric(
     face: &Face,
     p: &TessParams,
     square: bool,
+    whole: bool,
 ) -> Result<(TriMesh, Vec<Uv>), &'static str> {
     let surface = &face.surface;
     if let Surface::Mesh(m) = surface {
@@ -2551,7 +2616,7 @@ fn tessellate_face_metric(
         }
         return Ok((mesh, uvs));
     }
-    let polys = boundary_polygons(face, p).ok_or("unsupported boundary topology")?;
+    let mut polys = boundary_polygons(face, p).ok_or("unsupported boundary topology")?;
 
     // UV bounding box and metric scale (so the CDT sees roughly isometric coordinates).
     let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
@@ -2672,6 +2737,9 @@ fn tessellate_face_metric(
     let snap = |x: f64| if x.abs() < 1e-14 { 0.0 } else { x };
     let scale = |(u, v): Uv| [snap(u * ku), snap(v * kv)];
 
+    if !whole {
+        polys.iter_mut().for_each(|poly| run_on(poly, &scale));
+    }
     let scaled: Vec<Vec<[f64; 2]>> = polys
         .iter()
         .map(|poly| poly.uv.iter().map(|&q| scale(q)).collect())
@@ -2715,6 +2783,21 @@ fn tessellate_face_metric(
                 let key = (a.index().min(b.index()), a.index().max(b.index()));
                 *uses.entry(key).or_default() += 1;
             } else if a != b && !squared {
+                // (one that runs back over itself: where the two cross means nothing, and the
+                // splitting may go round for ever)
+                let [pa, pb] = [a, b].map(|h| cdt.vertex(h).position());
+                let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
+                let back = |e: spade::handles::DirectedEdgeHandle<'_, _, _, _, _>| {
+                    let [q, r]: [Point2<f64>; 2] = e.positions();
+                    let (ex, ey) = (r.x - q.x, r.y - q.y);
+                    (dx * ey - dy * ex).abs() <= 1e-7 * dx.hypot(dy) * ex.hypot(ey)
+                };
+                if (cdt.get_conflicting_edges_between_vertices(a, b)).any(back) {
+                    return match whole {
+                        true => tessellate_face_metric(face, p, square, false),
+                        false => Err("a boundary that runs back over itself"),
+                    };
+                }
                 CROSSED.with(|c| c.set(true));
                 if std::env::var_os("NURBIX_TESS_TRACE").is_some() {
                     let (pa, pb) = (cdt.vertex(a).position(), cdt.vertex(b).position());
@@ -2746,7 +2829,7 @@ fn tessellate_face_metric(
             } else if a != b && squared {
                 // squeezed that much, two segments of an intricate boundary are taken to
                 // cross: the face is met in true proportions instead
-                return tessellate_face_metric(face, p, false);
+                return tessellate_face_metric(face, p, false, whole);
             }
         }
     }
@@ -3562,6 +3645,101 @@ mod tests {
                 let (u, v) = face.surface.inverse(q, None);
                 assert!(outline_contains(face, &outline, q), "{q:?} ({u}, {v})");
             }
+        }
+    }
+
+    #[test]
+    fn an_outline_run_on_goes_forward_and_keeps_its_slits() {
+        let uv = [
+            (0.0, 0.0),
+            (3.0, 1e-12),
+            (2.0, 0.0),
+            (2.5, -1e-12),
+            (1.0, 1e-12),
+            (6.0, 0.0),
+            // (past the corner, and back to it)
+            (11.0, 0.0),
+            (10.0, 0.0),
+            // (a slit from the side: there and back through the same points)
+            (10.0, 5.0),
+            (7.0, 5.0),
+            (5.0, 5.0),
+            (7.0, 5.0),
+            (10.0, 5.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ];
+        let mut poly = Poly {
+            p3: vec![None; uv.len()],
+            uv: uv.to_vec(),
+        };
+        run_on(&mut poly, &|(u, v)| [u, v]);
+        assert_eq!(poly.uv.len(), poly.p3.len());
+        let below: Vec<f64> = (poly.uv.iter().filter(|q| q.1 < 1.0).map(|q| q.0)).collect();
+        assert!(below.windows(2).all(|w| w[1] > w[0]), "{below:?}");
+        assert_eq!([below[0], below[below.len() - 1]], [0.0, 10.0]);
+        assert_eq!(poly.uv[below.len()..], uv[8..]);
+    }
+
+    /// A border that runs to and fro over itself (it looks straight): the triangulation could go
+    /// round in it for ever. The face is what lies inside, each part of it once.
+    #[test]
+    fn a_boundary_that_runs_back_over_itself_is_run_through_once() {
+        use crate::geom::Frame;
+        use crate::topo::{CoEdge, Loop};
+        for (mut seed, aside) in (0..40u64).flat_map(|k| [(k, 7e-10), (k, 1e-12)]) {
+            let mut noise = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 40) as f64 / (1u64 << 24) as f64 - 0.5
+            };
+            let mut below: Vec<Vec3> = (1..86)
+                .map(|k| {
+                    let x = 10.8 * f64::from(k) / 86.0 + 0.3 * noise();
+                    Vec3::new(x, aside * noise(), 0.0)
+                })
+                .collect();
+            below.insert(0, Vec3::ZERO);
+            below.push(Vec3::new(10.8, 0.0, 0.0));
+            let (a, b) = (below[0], below[86]);
+            let (c, d) = (Vec3::new(10.8, 65.0, 0.0), Vec3::new(0.0, 65.0, 0.0));
+            let side = |p: Vec3, q: Vec3| {
+                let dir = (q - p) / (q - p).length();
+                Edge::new(Curve::Line { o: p, dir }, p, q, true)
+            };
+            let zigzag = Edge::spanning(Curve::Polyline(Arc::new(below)), a, b, 0.0, 86.0);
+            let coedge = |edge: Edge| CoEdge {
+                edge: Arc::new(edge),
+                forward: true,
+            };
+            let around = [zigzag, side(b, c), side(c, d), side(d, a)];
+            let frame = Frame::new(
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            );
+            let face = Face {
+                surface: Surface::Plane(frame),
+                same_sense: true,
+                loops: vec![Loop {
+                    coedges: around.map(coedge).to_vec(),
+                }],
+            };
+            let mut part = Part::default();
+            part.faces.push(face);
+            let fine = TessParams {
+                deflection: 1e-3,
+                max_angle: 0.15,
+                refine: true,
+            };
+            let (mesh, report) = tessellate_part(&part, &fine);
+            assert_eq!(report.failures, []);
+            let area = |k| {
+                let [a, b, c] = mesh.triangle_vertices(k);
+                0.5 * (b - a).cross(c - a).z
+            };
+            let areas: Vec<f64> = (0..mesh.triangles.len()).map(area).collect();
+            assert!(areas.iter().all(|a| *a > -1e-9));
+            assert!((areas.iter().sum::<f64>() - 10.8 * 65.0).abs() < 1e-6);
         }
     }
 }
