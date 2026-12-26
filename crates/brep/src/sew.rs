@@ -87,7 +87,7 @@ fn inside(e: &Edge, p: Vec3, tol: f64) -> Option<f64> {
 
 /// The pieces of `e` between the points `cuts` (curve parameters with their points, in the
 /// order they lie along the edge).
-fn pieces(e: &Edge, cuts: &[(f64, Vec3)]) -> Vec<Arc<Edge>> {
+pub(crate) fn pieces(e: &Edge, cuts: &[(f64, Vec3)]) -> Vec<Arc<Edge>> {
     let (ta, tb) = e.range();
     let mut stops = vec![(ta, e.start)];
     stops.extend_from_slice(cuts);

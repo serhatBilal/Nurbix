@@ -5,6 +5,7 @@ pub mod boolean;
 pub mod circles;
 pub mod clearance;
 pub mod continuity;
+mod crease;
 pub mod cutaway;
 pub mod deviation;
 pub mod direct;

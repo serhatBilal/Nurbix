@@ -24,7 +24,7 @@
 
 use crate::boolean::{boolean, BoolError};
 use crate::exact::{param_on, regions, turned};
-use crate::geom::{Curve, Frame, Surface};
+use crate::geom::{Curve, Frame, NurbsPatch, Surface};
 use crate::naming::same_surface;
 use crate::round_shell::{outward, unit, RoundShellError};
 use crate::shell::{is_sound, Offsetable};
@@ -256,6 +256,17 @@ struct Cell {
 /// The cells of a sheet each way.
 const CELLS: usize = 24;
 
+/// A face's surface moved in, for its sheet.
+struct Moved {
+    surface: Surface,
+    /// How far off its places are told; `None`: as the face's.
+    dist: Option<Offsetable>,
+    /// How much of a free-form one to use, where that is not all.
+    over: Option<[f64; 4]>,
+    /// Where it comes together in a point.
+    point: Option<Vec3>,
+}
+
 /// The moved surface of one face, or of several that come to lie on one surface.
 struct Sheet {
     dist: Offsetable,
@@ -271,6 +282,8 @@ struct Sheet {
     range: [f64; 4],
     /// The box the cavity's faces on it lie in, where it is known.
     about: Option<Bound>,
+    /// Where a free-form one is drawn together in a point, the borders beside it met there.
+    point: Option<Vec3>,
 }
 
 impl Sheet {
@@ -300,7 +313,7 @@ impl Sheet {
                 let high = (minor * minor - major * major).sqrt();
                 Some(frame.o + frame.z * high.copysign(frame.local(p).z))
             }
-            _ => None,
+            _ => self.point,
         }
     }
 
@@ -436,6 +449,207 @@ impl Sheet {
             _ => true,
         }
     }
+}
+
+/// A face's surface moved in by `t`; `None` where the face vanishes.
+fn moved_in(f: &Face, dist: &Offsetable, t: f64, size: f64) -> Option<Moved> {
+    let whole = |surface: Surface| Moved {
+        surface,
+        dist: None,
+        over: None,
+        point: None,
+    };
+    let Offsetable::Nurbs { surface, s } = dist else {
+        return dist.moved(f, t).map(whole);
+    };
+    let Surface::Nurbs(n) = surface else {
+        return dist.moved(f, t).map(whole);
+    };
+    let tip = drawn_in(surface, n, s * t, size);
+    if tip.is_none() {
+        if let Some(s) = dist.moved(f, t) {
+            return Some(whole(s));
+        }
+    }
+    let ((u0, u1), (v0, v1)) = (n.domain_u(), n.domain_v());
+    let mut over = [u0, u1, v0, v1];
+    if let Some((from, v, _)) = tip {
+        (over[2], over[3]) = (f64::min(from, v), f64::max(from, v));
+    }
+    let off = Surface::Offset {
+        base: Arc::new(surface.clone()),
+        d: -s * t,
+    };
+    let own = placed_over(f)?;
+    let short = going_on(surface, &off, own, over)?;
+    if short == over {
+        return Some(Moved {
+            surface: off,
+            dist: None,
+            over: Some(over),
+            point: tip.map(|x| x.2),
+        });
+    }
+    // (cut there: past it the surface comes back, and lies as far off on the wrong side)
+    let mut cut = short;
+    if let Some((from, v, _)) = tip {
+        // (but all of the face's own tip, past the moved one's)
+        let end = if v > from { v1 } else { v0 };
+        if short[2] == v || short[3] == v {
+            (cut[2], cut[3]) = (short[2].min(end), short[3].max(end));
+        }
+    }
+    let part = nurbix_nurbs::ops::sub_surface(n, cut)?;
+    let part = Surface::nurbs(part);
+    Some(Moved {
+        surface: Surface::Offset {
+            base: Arc::new(part.clone()),
+            d: -s * t,
+        },
+        dist: Some(Offsetable::Nurbs {
+            surface: part,
+            s: *s,
+        }),
+        over: Some(short),
+        point: tip
+            .filter(|x| short[2] == x.1 || short[3] == x.1)
+            .map(|x| x.2),
+    })
+}
+
+/// Whether a face moved in by `t` turns back across its border `e`: it bends more tightly there.
+fn turns_back(dist: &Offsetable, e: &Edge, t: f64) -> bool {
+    let (ta, tb) = e.range();
+    let m = 0.5 * (ta + tb);
+    let (p, along) = (e.curve.point(m), unit(e.curve.tangent(m)));
+    let foot = |p: Vec3| {
+        let (d, n) = dist.eval(p);
+        (p - n * d, n)
+    };
+    let (p, n) = foot(p);
+    let (q, k) = foot(p + along.cross(n) * (1e-3 * t));
+    let way = q - p;
+    (way - (k - n) * t).dot(way) < 0.03 * way.dot(way)
+}
+
+/// The box of its surface's parameters a face lies in.
+fn placed_over(f: &Face) -> Option<[f64; 4]> {
+    let mut r = [f64::MAX, f64::MIN, f64::MAX, f64::MIN];
+    let mut hint = None;
+    for q in f.loops.iter().flat_map(|l| l.polyline(1e-2)) {
+        let (u, v) = f.surface.inverse(q, hint);
+        hint = Some((u, v));
+        r = [r[0].min(u), r[1].max(u), r[2].min(v), r[3].max(v)];
+    }
+    (r[1] > r[0] && r[3] > r[2]).then_some(r)
+}
+
+/// How much of `over` the parallel surface `off` of `own` goes on over without turning back, for a
+/// face that lies in `face`: all of it, or from one of the face's sides up to where it does (the
+/// half of a round that bends more tightly than the wall is thick there). `None` where it turns
+/// back otherwise.
+fn going_on(own: &Surface, off: &Surface, face: [f64; 4], over: [f64; 4]) -> Option<[f64; 4]> {
+    const STEPS: usize = 40;
+    let mut kept = over;
+    for (a, b, in_u) in [(0, 1, true), (2, 3, false)] {
+        let (c, d) = if in_u { (2, 3) } else { (0, 1) };
+        // (across where the face is)
+        let y = 0.5 * (face[c].max(over[c]) + face[d].min(over[d]));
+        let (lo, hi) = (over[a], over[b]);
+        let step = 1e-4 * (hi - lo);
+        let on = |x: f64| {
+            let (x0, x1) = ((x - step).max(lo), (x + step).min(hi));
+            let way = |s: &Surface| match in_u {
+                true => s.point(x1, y) - s.point(x0, y),
+                false => s.point(y, x1) - s.point(y, x0),
+            };
+            let w = way(own);
+            way(off).dot(w) > 0.03 * w.dot(w)
+        };
+        let (f0, f1) = (face[a].max(lo), face[b].min(hi));
+        let at = |k: usize| f0 + (f1 - f0) * k as f64 / STEPS as f64;
+        let all: Vec<bool> = (0..=STEPS).map(|k| on(at(k))).collect();
+        let edge = |mut on_at: f64, mut back: f64| {
+            for _ in 0..50 {
+                let mid = 0.5 * (on_at + back);
+                if on(mid) {
+                    on_at = mid;
+                } else {
+                    back = mid;
+                }
+            }
+            on_at
+        };
+        // (past the face it goes on as far as it does)
+        let past = |from: f64, to: f64| {
+            let place = |k: usize| from + (to - from) * k as f64 / STEPS as f64;
+            match (1..=STEPS).find(|k| !on(place(*k))) {
+                Some(k) => edge(place(k - 1), place(k)),
+                None => to,
+            }
+        };
+        let turns = all.iter().position(|x| !x);
+        match (all[0], all[STEPS], turns) {
+            (_, _, None) => (kept[a], kept[b]) = (past(f0, lo), past(f1, hi)),
+            (true, false, Some(k)) if all[k..].iter().all(|x| !x) => {
+                (kept[a], kept[b]) = (past(f0, lo), edge(at(k - 1), at(k)));
+            }
+            (false, true, Some(_)) => {
+                let k = all.iter().position(|x| *x)?;
+                if !all[k..].iter().all(|x| *x) {
+                    return None;
+                }
+                (kept[a], kept[b]) = (edge(at(k), at(k - 1)), past(f1, hi));
+            }
+            _ => return None,
+        }
+    }
+    Some(kept)
+}
+
+/// Where the parallel surface, `t` in from it, of a patch that ends in a point (a corner's round
+/// wider than the corner, turned about the corner's axis) comes together in a point itself, before
+/// the patch does: from which `v` up to which, and the point. Past that it lies across the axis,
+/// where nothing of it is wanted.
+fn drawn_in(own: &Surface, n: &NurbsPatch, t: f64, size: f64) -> Option<(f64, f64, Vec3)> {
+    let ((u0, u1), (v0, v1)) = (n.domain_u(), n.domain_v());
+    let across = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0].map(|k| u0 + (u1 - u0) * k);
+    let wide = |s: &Surface, v: f64| {
+        let all = across.map(|u| s.point(u, v));
+        let wide = all.iter().map(|p| (*p - all[0]).length());
+        wide.fold(0.0, f64::max)
+    };
+    let (from, to) = match (wide(own, v0), wide(own, v1)) {
+        (a, b) if b < 1e-9 * size && a > 1e-6 * size => (v0, v1),
+        (a, b) if a < 1e-9 * size && b > 1e-6 * size => (v1, v0),
+        _ => return None,
+    };
+    let off = Surface::Offset {
+        base: Arc::new(own.clone()),
+        d: -t,
+    };
+    // (told by two of its lines that lie well apart: it may go nearly all the way round)
+    let apart = |u: &f64| (own.point(*u, from) - own.point(across[0], from)).length();
+    let other = across
+        .into_iter()
+        .max_by(|a, b| apart(a).total_cmp(&apart(b)))?;
+    let chord = |v: f64| off.point(other, v) - off.point(across[0], v);
+    let way = chord(from);
+    // (hard by the point itself there is no normal)
+    let (mut lo, mut hi) = (from, to - 1e-6 * (to - from));
+    if chord(hi).dot(way) > 0.0 {
+        return None;
+    }
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        if chord(mid).dot(way) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let v = 0.5 * (lo + hi);
+    (wide(&off, v) < 1e-8 * size).then(|| (from, v, off.point(across[2], v)))
 }
 
 /// The curve in which two sheets touch, those of two faces that go on smoothly in each other: a
@@ -737,9 +951,24 @@ fn taken_on(f: &Face, past: f64) -> Option<Face> {
                 Curve::Nurbs(n) => n.domain(),
                 _ => (v0, v1),
             };
-            let c = curve.nurbs_between(lo, hi)?;
-            // (round by as much more as `past` is out at the curve)
             let out = |p: Vec3| ((p - *origin) - *axis * (p - *origin).dot(*axis)).length();
+            // (its curve goes on, but not across the axis)
+            let swept = Surface::Extrusion {
+                curve: curve.clone(),
+                dir: *axis,
+            };
+            let long = match swept.run_on(past) {
+                Some(Surface::Extrusion { curve, .. }) => curve,
+                _ => curve.clone(),
+            };
+            let (a, b) = match &*long {
+                Curve::Nurbs(n) => n.domain(),
+                _ => (lo, hi),
+            };
+            let ends = |x: f64| out(curve.point(x)) < 1e-9 * past;
+            let c =
+                long.nurbs_between(if ends(lo) { lo } else { a }, if ends(hi) { hi } else { b })?;
+            // (round by as much more as `past` is out at the curve)
             let far = (0..=8).map(|k| out(curve.point(v0 + (v1 - v0) * k as f64 / 8.0)));
             let more = past / far.fold(0.0, f64::max).max(past);
             let more = more.min(0.45 * (TAU - (u1 - u0))).max(0.0);
@@ -770,7 +999,11 @@ fn taken_on(f: &Face, past: f64) -> Option<Face> {
                 &points,
                 &weights,
             );
-            Surface::nurbs(s.ok()?)
+            // (what more it took on round the axis would soon lie on itself)
+            return Some(Face {
+                surface: Surface::nurbs(s.ok()?),
+                ..f.clone()
+            });
         }
         _ => return None,
     };
@@ -820,7 +1053,7 @@ pub fn shell_loose(part: &Part, t: f64, open: &[usize]) -> Made<Part> {
         return Err(RoundShellError::TooThick);
     }
     let (clean, open) = merged(part, open);
-    let made = Trim::new(&eased(clean, t), t, &open, 3.0, Corners::Sharp, true)?.shell(part);
+    let made = Trim::new(&eased(clean, t, &open), t, &open, 3.0, Corners::Sharp, true)?.shell(part);
     if let (Err(e), true) = (&made, traced()) {
         eprintln!("shell_loose: {e:?}");
     }
@@ -839,9 +1072,10 @@ pub fn shell_one_way(part: &Part, t: f64, open: &[usize], loose: bool) -> Result
 
 /// `part` with the faces that all but go on in each other doing so, and the free-form ones taken
 /// on past their borders by as much as walls `t` thick may need.
-fn eased(part: Part, t: f64) -> Part {
+fn eased(part: Part, t: f64, open: &[usize]) -> Part {
     let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
     let mut eased = squared_up(&part, (0.1 * t).max(2e-4 * size));
+    crate::crease::creased(&mut eased, t, open);
     for f in &mut eased.faces {
         if let Some(g) = taken_on(f, 3.0 * t) {
             *f = g;
@@ -876,7 +1110,7 @@ pub fn walls_right(
 ) -> Option<bool> {
     let (mut clean, open) = merged(part, open);
     if loose {
-        clean = eased(clean, t);
+        clean = eased(clean, t, &open);
     }
     let trim = Trim::new(&clean, t, &open, 3.0, Corners::Sharp, loose).ok()?;
     let params = TessParams {
@@ -1466,6 +1700,7 @@ fn square_sheet(sheets: &mut Vec<Sheet>, at: Vec3, out: Vec3, far: f64, size: f6
         faces: Vec::new(),
         range: [-far, far, -far, far],
         about: None,
+        point: None,
     });
 }
 
@@ -1637,7 +1872,27 @@ impl<'a> Trim<'a> {
             let on = |b: &Border| b.bend == Bend::Smooth && !own[b.across].open;
             let level = own[fi].open && own[fi].borders.iter().any(on);
             own[fi].level = level;
-            own[fi].gone = !own[fi].open && own[fi].dist.moved(f, t).is_none();
+            own[fi].gone = !own[fi].open && moved_in(f, &own[fi].dist, t, size).is_none();
+        }
+        if soft {
+            // (where two kept faces go on smoothly in each other but bend more tightly than the
+            // wall is thick, their moved ones do not: they cross)
+            let turned: Vec<(usize, usize)> = (0..own.len())
+                .filter(|f| !own[*f].gone && !own[*f].open)
+                .flat_map(|f| (0..own[f].borders.len()).map(move |k| (f, k)))
+                .filter(|(f, k)| {
+                    let b = &own[*f].borders[*k];
+                    let other = &own[b.across];
+                    let both = [&own[*f], other];
+                    b.bend == Bend::Smooth
+                        && !other.gone
+                        && !other.open
+                        && both.iter().all(|o| turns_back(&o.dist, &b.edge, t))
+                })
+                .collect();
+            for (f, k) in turned {
+                own[f].borders[k].bend = Bend::Sharp;
+            }
         }
         let (mut hollows, mut rims) = (Vec::new(), Vec::new());
         let mut corners: Vec<(Vec3, Vec<usize>)> = Vec::new();
@@ -1679,9 +1934,10 @@ impl<'a> Trim<'a> {
             let is_open = own[fi].open;
             let depth = if is_open { 0.0 } else { t };
             // (none where the face vanishes as it is moved: all behind it is wall)
-            let Some(surface) = own[fi].dist.moved(f, depth) else {
+            let Some(moved) = moved_in(f, &own[fi].dist, depth, size) else {
                 continue;
             };
+            let surface = moved.surface;
             let past = reach * t;
             let on = (0..tags.len())
                 .filter(|k| tags[*k] as usize == fi)
@@ -1732,11 +1988,11 @@ impl<'a> Trim<'a> {
                         false => [0.0, TAU, 1e-3 - tip, tip - 1e-3],
                     }
                 }
-                // (a strip: as far as it is given)
+                // (a strip: as far as it is given, or to where it runs together in a point)
                 Surface::Offset { base, .. } => match &**base {
                     Surface::Nurbs(n) => {
                         let ((u0, u1), (v0, v1)) = (n.domain_u(), n.domain_v());
-                        [u0, u1, v0, v1]
+                        moved.over.unwrap_or([u0, u1, v0, v1])
                     }
                     _ => return no("a face of a kind not moved"),
                 },
@@ -1772,7 +2028,7 @@ impl<'a> Trim<'a> {
                 continue;
             }
             sheets.push(Sheet {
-                dist: Offsetable::of(f).unwrap(),
+                dist: moved.dist.or_else(|| Offsetable::of(f)).unwrap(),
                 depth,
                 surface,
                 same_sense: f.same_sense,
@@ -1781,6 +2037,7 @@ impl<'a> Trim<'a> {
                 faces: vec![fi],
                 range,
                 about: None,
+                point: moved.point,
             });
         }
         // An open face that goes on smoothly in a kept one (a floor cut in two): the wall under
@@ -1829,6 +2086,7 @@ impl<'a> Trim<'a> {
                     faces: Vec::new(),
                     range,
                     about: None,
+                    point: None,
                 });
             }
         }
@@ -1985,13 +2243,27 @@ impl<'a> Trim<'a> {
         if soft {
             for s in &seams {
                 let n = s.points.len();
-                for p in s.points.iter().skip(n / 4).take(n / 2) {
+                let far = |p: &Vec3| {
                     let off = s.on.map(|k| sheets[k].at(*p).0.abs());
                     // (where a moved round has folded over itself there is no seam to be on)
-                    let off = Some(off[0].max(off[1])).filter(|off| *off < 0.02 * t);
-                    for k in s.on {
-                        slack[k] = slack[k].max(off.unwrap_or(0.0));
-                    }
+                    Some(off[0].max(off[1])).filter(|off| *off < 0.02 * t)
+                };
+                let most = |points: &[Vec3]| points.iter().filter_map(far).fold(0.0, f64::max);
+                // (nor is there one past the point a sheet comes together in)
+                let tip = s.on.iter().find_map(|k| sheets[*k].point);
+                let end = tip.and_then(|at| {
+                    let d = |k: &usize| (s.points[*k] - at).length();
+                    let k = (0..n).min_by(|a, b| d(a).total_cmp(&d(b)))?;
+                    (d(&k) < 0.1 * t).then_some(k)
+                });
+                let (lo, hi) = (n / 4, n / 4 + n / 2);
+                let off = match end {
+                    Some(k) if k <= lo => most(&s.points[(k + 1).max(lo)..hi.max(k + 1)]),
+                    Some(k) if k < hi => most(&s.points[lo..k]).min(most(&s.points[k + 1..hi])),
+                    _ => most(&s.points[lo..hi]),
+                };
+                for k in s.on {
+                    slack[k] = slack[k].max(off);
                 }
             }
         }
@@ -2128,6 +2400,7 @@ impl<'a> Trim<'a> {
             faces: Vec::new(),
             range,
             about: None,
+            point: None,
         });
         self.sheets.len() - 1
     }
@@ -2484,6 +2757,7 @@ impl<'a> Trim<'a> {
             faces: Vec::new(),
             range: [u0, u1, v0, v1],
             about: None,
+            point: None,
         });
         Some((h, seams))
     }
@@ -4232,6 +4506,12 @@ impl<'a> Trim<'a> {
             let tipped = match &self.sheets[h].surface {
                 Surface::Cone { .. } => true,
                 Surface::Torus { major, minor, .. } => minor > major,
+                // (what was followed past a free-form one's can come back beside it)
+                _ if self.sheets[h].point.is_some() => {
+                    let off = |p: &Vec3| self.sheets[h].at(*p).0.abs() > 0.01 * self.t;
+                    let some = [pts[0], pts[(n - 1) / 2], pts[n / 2], pts[n - 1]];
+                    return some.iter().any(|p| off(p) || !self.reaches(h, *p));
+                }
                 _ => false,
             };
             tipped && !self.reaches(h, pts[(n - 1) / 2] + (pts[n / 2] - pts[(n - 1) / 2]) * 0.5)
@@ -5253,7 +5533,10 @@ impl<'a> Trim<'a> {
                     let o = &self.sheets[k];
                     k != h && o.at(p).0.abs() < 0.1 * self.t && self.reaches(k, p)
                 };
-                if (0..self.sheets.len()).any(passes)
+                // (as right beside the point its own comes together in: across it the wall is)
+                let at_tip = s.point.is_some_and(|q| (q - p).length() < 0.1 * self.t);
+                if at_tip
+                    || (0..self.sheets.len()).any(passes)
                     || self.near(p, self.t - tol)
                     || self.opened(f, p, q)
                     || !self.hollow(p - n * room)?

@@ -10,6 +10,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   where an arc's round was made; they now end in a point there and meet above it, as those do.
 
 ### Changed
+- **Solids with curvature-continuous rounds are hollowed with even walls and exact faces** also
+  where the rounds run past corners narrower than they are, and where they are only a little larger
+  than the wall is thick: such a round bends more tightly in its middle than the wall allows, and
+  the cavity now has an edge there. Many of these came out with uneven walls or were refused.
 
 ### Fixed
 - **A drill or a cylinder that comes up to a rounded corner along its border** (a hole as wide as

@@ -300,3 +300,59 @@ fn curvature_runs_on_past_corners_narrower_than_the_round() {
         }
     }
 }
+
+/// The solids with such rounds are hollowed with even walls and exact faces: the moved rounds of the
+/// corners come together in points of their own.
+#[test]
+fn curvature_continuous_rounds_past_narrow_corners_are_hollowed() {
+    let (w, h, high, r) = (40.0, 30.0, 12.0, 2.0);
+    let sharp = box_part(w, h, high);
+    let upright = |e: &Arc<nurbix_brep::Edge>| (e.end.z - e.start.z).abs() > 1.0;
+    let up: Vec<usize> = (0..12).filter(|&i| upright(&sharp.edges()[i])).collect();
+    let plate = fillet_edges(&sharp, &up, r).unwrap();
+    let rim = edges_where(&plate, |v| v.z > high - 1e-9);
+    let area = |l: f64| {
+        (w - 2.0 * l) * (h - 2.0 * l) - 4.0 * f64::max(r - l, 0.0).powi(2) * (1.0 - PI / 4.0)
+    };
+    // (the last one bends more tightly in its middle than the wall is thick: an edge inside)
+    for (size, t) in [(2.0, 0.6), (3.0, 0.6), (5.0, 0.6), (0.8, 0.6)] {
+        // the cavity in slices: at each height it is as far in as the furthest of the round's
+        // tangents, moved in by the wall, is there
+        let one = edges_where(&sharp, |v| v.y < 1e-9 && v.z > high - 1e-9);
+        let one = fillet_edges_smooth(&sharp, &one, size).unwrap();
+        let ends = one.edges();
+        let end = ends
+            .iter()
+            .find(|e| matches!(e.curve, nurbix_brep::Curve::Nurbs(_)) && e.start.x < 1e-9)
+            .unwrap();
+        let (ta, tb) = end.range();
+        let tangents: Vec<[f64; 3]> = (1..1000)
+            .map(|k| {
+                let x = ta + (tb - ta) * k as f64 / 1000.0;
+                let (p, d) = (end.curve.point(x), end.curve.tangent(x));
+                let n = [d.z.abs() / d.length(), d.y.abs() / d.length()];
+                [p.y + n[0] * t, p.z - n[1] * t, n[1] / n[0]]
+            })
+            .filter(|l| l[2] < 1e6)
+            .collect();
+        let slices = 4000;
+        let thin = (high - 2.0 * t) / slices as f64;
+        let slice = |k: usize| {
+            let z = t + thin * (k as f64 + 0.5);
+            let far = tangents.iter().map(|l| l[0] + (z - l[1]) * l[2]);
+            area(far.fold(t, f64::max)) * thin
+        };
+        let hollow = (0..slices).map(slice).sum::<f64>();
+
+        let part = fillet_edges_smooth(&plate, &rim, size).unwrap();
+        let shell = nurbix_brep::shell_body(&part, t, &[]).unwrap();
+        assert!(!nurbix_brep::shell_is_uneven(&part, t, &[]), "{size}");
+        let bits = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Mesh(_));
+        assert!(!shell.faces.iter().any(bits), "{size}: made of triangles");
+        let got = volume(&part) - volume(&shell);
+        assert!(
+            (got - hollow).abs() < 1e-4 * hollow,
+            "{size}: {got}, not {hollow}"
+        );
+    }
+}

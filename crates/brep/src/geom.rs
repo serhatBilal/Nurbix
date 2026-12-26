@@ -104,6 +104,9 @@ pub struct NurbsPatch {
     /// The points of the coarse grid that seeds a global closest-point search, evaluated the
     /// first time one is needed (and shared with the clones: they are of the same surface).
     grid: Arc<std::sync::OnceLock<SeedGrid>>,
+    /// Which of its sides are drawn together in a point (the first and last `u`, the first and
+    /// last `v`), once that was asked.
+    points: Arc<std::sync::OnceLock<[bool; 4]>>,
     /// What it really is, once it was asked (shared with the clones).
     pub(crate) form: Arc<std::sync::OnceLock<crate::recognize::form::Form>>,
 }
@@ -239,6 +242,7 @@ impl NurbsPatch {
             hull: (lo, hi),
             boxes: Default::default(),
             grid: Default::default(),
+            points: Default::default(),
             form: Default::default(),
         }
     }
@@ -250,6 +254,75 @@ impl NurbsPatch {
 
     pub fn closed(&self) -> (bool, bool) {
         (self.closed_u, self.closed_v)
+    }
+
+    /// Which of its sides are drawn together in a point: the first and last `u`, the first and
+    /// last `v`.
+    fn points(&self) -> &[bool; 4] {
+        self.points.get_or_init(|| {
+            let ((u0, u1), (v0, v1)) = (self.surf.domain_u(), self.surf.domain_v());
+            let tiny = 1e-9 * (self.hull.1 - self.hull.0).length();
+            let one = |at: &dyn Fn(f64) -> Vec3| {
+                let a = at(0.0);
+                (1..=5).all(|k| (at(f64::from(k) / 5.0) - a).length() < tiny)
+            };
+            [
+                one(&|x| self.surf.point_at(u0, v0 + (v1 - v0) * x)),
+                one(&|x| self.surf.point_at(u1, v0 + (v1 - v0) * x)),
+                one(&|x| self.surf.point_at(u0 + (u1 - u0) * x, v0)),
+                one(&|x| self.surf.point_at(u0 + (u1 - u0) * x, v1)),
+            ]
+        })
+    }
+
+    /// The parameters of the same point on a side drawn together in one, on the line that leaves
+    /// it most nearly towards `p`; `None` where `(u, v)` lies on no such side.
+    fn turned_to(&self, p: Vec3, (u, v): (f64, f64)) -> Option<(f64, f64)> {
+        const LINES: usize = 32;
+        let ((u0, u1), (v0, v1)) = (self.surf.domain_u(), self.surf.domain_v());
+        let beside = |x: f64, end: f64, span: f64| (x - end).abs() < 1e-12 * span;
+        let on = [
+            beside(u, u0, u1 - u0),
+            beside(u, u1, u1 - u0),
+            beside(v, v0, v1 - v0),
+            beside(v, v1, v1 - v0),
+        ];
+        let side = (0..4).find(|k| on[*k] && self.points()[*k])?;
+        let way = if side % 2 == 0 { 1.0 } else { -1.0 };
+        let line = |k: usize| {
+            let x = k as f64 / LINES as f64;
+            let at = match side < 2 {
+                true => (u, v0 + (v1 - v0) * x),
+                false => (u0 + (u1 - u0) * x, v),
+            };
+            let d = self.surf.partials(at.0, at.1, 1);
+            let out = if side < 2 { d[1][0] } else { d[0][1] } * way;
+            let towards = (p - d[0][0]).dot(out) / out.length().max(1e-300);
+            (towards, at)
+        };
+        let best = (0..=LINES).map(line).max_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(best.1)
+    }
+
+    /// The parameters (the first and last `u`, the first and last `v`) with `margin` of the
+    /// domain more on every open side. None is past a side drawn together in a point: what the
+    /// polynomials go on to there lies across it, turned over.
+    fn over(&self, margin: f64) -> [f64; 4] {
+        let ((u0, u1), (v0, v1)) = (self.surf.domain_u(), self.surf.domain_v());
+        if margin <= 0.0 {
+            return [u0, u1, v0, v1];
+        }
+        let points = self.points();
+        let more = |k: usize, closed: bool, span: f64| match closed || points[k] {
+            true => 0.0,
+            false => margin * span,
+        };
+        [
+            u0 - more(0, self.closed_u, u1 - u0),
+            u1 + more(1, self.closed_u, u1 - u0),
+            v0 - more(2, self.closed_v, v1 - v0),
+            v1 + more(3, self.closed_v, v1 - v0),
+        ]
     }
 
     pub fn wrap(&self, u: f64, v: f64) -> (f64, f64) {
@@ -1341,15 +1414,12 @@ fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: 
     let s: &NurbsSurface = patch;
     let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
     let (cu, cv) = patch.closed();
-    let (mu, mv) = (
-        if cu { 0.0 } else { margin * (u1 - u0) },
-        if cv { 0.0 } else { margin * (v1 - v0) },
-    );
-    let (lo_u, hi_u, lo_v, hi_v) = (u0 - mu, u1 + mu, v0 - mv, v1 + mv);
+    let [lo_u, hi_u, lo_v, hi_v] = patch.over(margin);
     let (mut u, mut v) = start;
     // (steps told by the slopes alone shrink by as much as `p` lies off the surface in its radii:
     // where they do so slowly the way it bends is taken into account too)
     let (mut bends, mut last) = (false, f64::MAX);
+    let mut turned = false;
     let mut d = s.partials(u, v, 1);
     let tiny = 1e-14 * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()));
     for _ in 0..40 {
@@ -1367,6 +1437,15 @@ fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: 
             false => (a, b, c, det),
         };
         let flat = det.abs() < 1e-18;
+        // (from a side that is a single point: along the line that leaves it towards `p`)
+        if flat && !turned {
+            turned = true;
+            if let Some(at) = patch.turned_to(p, (u, v)) {
+                (u, v) = at;
+                d = s.partials(u, v, if bends { 2 } else { 1 });
+                continue;
+            }
+        }
         let (mut du, mut dv) = if flat {
             // one parameter moves nothing here (a collapsed row: a pole, the point a strip
             // closes in): a step along the other alone leads off it, and the search goes on
@@ -1437,12 +1516,7 @@ fn nurbs_surface_inverse_in(
 ) -> (f64, f64) {
     let s: &NurbsSurface = patch;
     let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
-    let (cu, cv) = patch.closed();
-    let (mu, mv) = (
-        if cu { 0.0 } else { margin * (u1 - u0) },
-        if cv { 0.0 } else { margin * (v1 - v0) },
-    );
-    let (lo_u, hi_u, lo_v, hi_v) = (u0 - mu, u1 + mu, v0 - mv, v1 + mv);
+    let [lo_u, hi_u, lo_v, hi_v] = patch.over(margin);
     let newton = |start: (f64, f64)| nurbs_surface_newton(patch, p, start, margin);
     if let Some((hu, hv)) = hint {
         let (u, v) = newton((hu.clamp(lo_u, hi_u), hv.clamp(lo_v, hi_v)));

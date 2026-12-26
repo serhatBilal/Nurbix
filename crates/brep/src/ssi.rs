@@ -338,6 +338,54 @@ fn distance_to(pts: &[Vec3], q: Vec3) -> f64 {
         .fold(f64::MAX, f64::min)
 }
 
+/// Open branches that run over each other for a stretch, the one ending and the other beginning on
+/// it, made one (followed from two points, where the surfaces all but touch each stopped short).
+/// `near`: how near counts as on it; `least`: the least such stretch.
+fn joined(mut curves: Vec<Branch>, near: f64, least: f64) -> Vec<Branch> {
+    let line = |b: &Branch| -> Vec<Vec3> { b.0.iter().map(|h| h.p).collect() };
+    // how much of `x` at its start is left before `y` begins, the rest of it all on `y`
+    let before = |x: &[Vec3], y: &[Vec3]| -> Option<usize> {
+        let on = x.iter().rev().take_while(|p| distance_to(y, **p) <= near);
+        let kept = x.len() - on.count();
+        let over: f64 = (x[kept..].windows(2).map(|w| (w[1] - w[0]).length())).sum();
+        // (there and not further on, from where it would run back)
+        let begins = || kept > 0 && distance_to(&x[kept - 1..=kept], y[0]) <= near;
+        (over > least && begins()).then_some(kept)
+    };
+    let pair = |curves: &[Branch]| -> Option<(usize, usize, Branch)> {
+        for i in 0..curves.len() {
+            for j in (0..curves.len()).filter(|j| *j != i) {
+                let (a, b) = (&curves[i], &curves[j]);
+                if a.1 || b.1 {
+                    continue;
+                }
+                for (back_a, back_b) in [(false, false), (false, true), (true, false)] {
+                    let turned = |c: &Branch, back: bool| {
+                        let mut c = c.clone();
+                        if back {
+                            c.0.reverse();
+                        }
+                        c
+                    };
+                    let (mut x, y) = (turned(a, back_a), turned(b, back_b));
+                    let Some(kept) = before(&line(&x), &line(&y)) else {
+                        continue;
+                    };
+                    x.0.truncate(kept);
+                    x.0.extend(y.0);
+                    return Some((i, j, (x.0, false, x.2 || y.2)));
+                }
+            }
+        }
+        None
+    };
+    while let Some((i, j, one)) = pair(&curves) {
+        curves[i] = one;
+        curves.remove(j);
+    }
+    curves
+}
+
 /// The planes the crossing of two curved surfaces may lie in: square to the axis where both
 /// turn about one, for two cylinders of one radius whose axes meet, the two planes that
 /// halve the angles between them (where the pipes cross in ellipses), and for two cylinders
@@ -835,7 +883,11 @@ impl Tracer<'_> {
             lines.push(line);
             curves.push((hits, closed, singular));
         }
-        curves
+        joined(
+            curves,
+            8.0 * tol + 1e-9 * size,
+            (1e-4 * size).max(100.0 * tol),
+        )
     }
 
     /// The curve of a run of traced points.
@@ -1532,7 +1584,8 @@ fn run_out(hits: &[Hit], within: &mut [bool], beside: &dyn Fn(&Hit) -> bool, mos
 /// The gaps of a branch that runs beside a face's border, nearer than the border is drawn (a
 /// drill's cut that leaves a corner along an edge there): it comes and goes over the drawn line,
 /// and would fall into bits. A gap no longer than `most`, all of it `beside`, counts as within;
-/// not on a branch that is within for less than `least` (two surfaces that only touch there).
+/// not on a branch that comes from elsewhere and is within for less than `least` (two surfaces that
+/// only touch there).
 fn run_on(
     hits: &[Hit],
     within: &mut [bool],
@@ -1543,7 +1596,8 @@ fn run_on(
     let n = hits.len();
     let own = hits.windows(2).zip(within.windows(2));
     let own = own.filter(|(_, w)| w[0] && w[1]);
-    if own.map(|(h, _)| (h[1].p - h[0].p).length()).sum::<f64>() < least {
+    let own: f64 = own.map(|(h, _)| (h[1].p - h[0].p).length()).sum();
+    if own < least && (0..n).any(|k| !within[k] && !beside(&hits[k])) {
         return;
     }
     let Some(first) = within.iter().position(|w| *w) else {

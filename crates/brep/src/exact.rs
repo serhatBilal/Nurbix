@@ -1165,6 +1165,24 @@ impl Work<'_> {
                     }
                     ends[slot].1 = found?;
                 }
+                // (one that goes out along an edge from the corner the edge ends in, and is told
+                // apart from it nowhere: both its ends are that corner)
+                if ends[0].1 == ends[1].1 {
+                    let corner = self.vertices[ends[0].1];
+                    let mut edges = [fa, fb].into_iter().flat_map(|f| &f.loops);
+                    let beside = |e: &Edge| {
+                        let ends = [e.start, e.end].into_iter();
+                        let mut off = ends.map(|q| (q - corner).length());
+                        !e.is_degenerate()
+                            && off.any(|d| d < 20.0 * self.tol)
+                            && c.points
+                                .iter()
+                                .all(|p| (e.curve.point(param_on(e, *p)) - *p).length() < self.tol)
+                    };
+                    if edges.any(|l| l.coedges.iter().any(|ce| beside(&ce.edge))) {
+                        continue;
+                    }
+                }
                 marks.retain(|m| m.0 > ends[0].0 && m.0 < ends[1].0);
                 marks.insert(0, ends[0]);
                 marks.push(ends[1]);
@@ -1292,9 +1310,21 @@ impl Work<'_> {
                 if from == to && pts.len() < 7 {
                     // (on an open curve, a stretch from a vertex back to it within reach of
                     // it: where the curve left an edge lying on the other face just at its
-                    // end, the vertex put there and the curve's end are one; nothing between)
+                    // end, the vertex put there and the curve's end are one; nothing between.
+                    // Nor where it goes out along an edge that ends there and no further)
                     let reach = 50.0 * self.tol;
-                    if !c.closed && pts.iter().all(|p| (*p - pa).length() < reach) {
+                    let beside = |e: &Arc<Edge>| {
+                        let ends = [e.start, e.end].into_iter();
+                        let mut ends = ends.map(|q| (q - pa).length());
+                        !e.is_degenerate()
+                            && ends.any(|d| d < 20.0 * self.tol)
+                            && inner.iter().all(|p| on_edge(e, *p))
+                    };
+                    let mut edges = [fa, fb].into_iter().flat_map(|f| &f.loops);
+                    if !c.closed
+                        && (pts.iter().all(|p| (*p - pa).length() < reach)
+                            || edges.any(|l| l.coedges.iter().any(|ce| beside(&ce.edge))))
+                    {
                         continue;
                     }
                     if std::env::var_os("NURBIX_EXACT_DEBUG").is_some() {
@@ -2870,12 +2900,25 @@ fn run_on_over_edges(work: &Work, pairs: &[(usize, usize)], traced: &mut [Vec<ss
                 // (one that runs along a curve already there, if only for a stretch, is that curve
                 // followed further: along an edge it was cut off at, say)
                 let known = |p: &Vec3| traced[m].iter().any(|t| comes_by(t, *p));
-                let along = |w: &[Vec3]| {
-                    (w[1] - w[0]).length() > near && known(&w[0]) && known(&w[1]) && {
-                        known(&((w[0] + w[1]) * 0.5))
-                    }
+                let mut long = 0.0;
+                let mut along = |w: &[Vec3]| {
+                    let on = known(&w[0]) && known(&w[1]) && known(&((w[0] + w[1]) * 0.5));
+                    long = if on {
+                        long + (w[1] - w[0]).length()
+                    } else {
+                        0.0
+                    };
+                    long > near
                 };
-                if !c.points.windows(2).any(along) && !c.points.iter().all(known) {
+                // (as is one that has all of that curve on it)
+                let longer = |t: &ssi::SsiCurve| {
+                    let far = t.points.iter().map(|p| (*p - t.points[0]).length());
+                    far.fold(0.0, f64::max) > near && t.points.iter().all(|p| comes_by(&c, *p))
+                };
+                if !c.points.windows(2).any(&mut along)
+                    && !c.points.iter().all(known)
+                    && !traced[m].iter().any(longer)
+                {
                     if !c.closed && !c.singular {
                         fresh.extend(ends.map(|p| (m, p)));
                     }

@@ -135,6 +135,34 @@ pub fn sub_curve(c: &NurbsCurve, a: f64, b: f64) -> NurbsCurve {
     try_cut().unwrap_or_else(|| c.clone())
 }
 
+/// The part of `s` over `[u0, u1]` and `[v0, v1]`, clamped.
+pub fn sub_surface(s: &NurbsSurface, [u0, u1, v0, v1]: [f64; 4]) -> Option<NurbsSurface> {
+    let (pu, pv) = s.degrees();
+    let nv = s.control_points().len() / (s.knots_u().len() - pu - 1);
+    let part = |p: usize, knots: &[f64], points: Vec<Vec4>, a: f64, b: f64| {
+        let c = NurbsCurve::from_homogeneous(p, knots.to_vec(), points).ok()?;
+        let c = sub_curve(&c, a, b);
+        (c.domain() == (a, b)).then_some(c)
+    };
+    let rows = s.control_points().chunks(nv);
+    let rows: Vec<NurbsCurve> = rows
+        .map(|row| part(pv, s.knots_v(), row.to_vec(), v0, v1))
+        .collect::<Option<_>>()?;
+    let wide = rows[0].control_points().len();
+    let columns: Vec<NurbsCurve> = (0..wide)
+        .map(|j| {
+            let column = rows.iter().map(|r| r.control_points()[j]).collect();
+            part(pu, s.knots_u(), column, u0, u1)
+        })
+        .collect::<Option<_>>()?;
+    let long = columns[0].control_points().len();
+    let net = (0..long)
+        .flat_map(|i| columns.iter().map(move |c| c.control_points()[i]))
+        .collect();
+    let knots = (columns[0].knots().to_vec(), rows[0].knots().to_vec());
+    NurbsSurface::from_homogeneous((pu, pv), knots, (long, wide), net).ok()
+}
+
 /// `c` run backwards over the mirrored parameter range.
 pub fn reversed(c: &NurbsCurve) -> NurbsCurve {
     let k = c.knots();
