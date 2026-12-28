@@ -2123,12 +2123,22 @@ pub(crate) fn regions(
         same_sense: f.same_sense,
         loops: kept.into_iter().map(|coedges| Loop { coedges }).collect(),
     };
+    // (laid out finer where a ring is so small that nothing is seen of it)
+    let sorted = sorted_rings(&face, 1e-3 * size, size);
+    sorted
+        .or_else(|| sorted_rings(&face, 1e-5 * size, size))
+        .ok_or(unfit)
+}
+
+/// The rings of a face, those on one connected set of its triangles together; `None` where a
+/// ring is not found in them.
+fn sorted_rings(face: &Face, deflection: f64, size: f64) -> Option<Vec<Vec<Loop>>> {
     let params = TessParams {
-        deflection: 1e-3 * size,
+        deflection,
         max_angle: 0.3,
         refine: false,
     };
-    let mut mesh = crate::tess::try_tessellate_face(&face, &params).map_err(|_| unfit)?;
+    let mut mesh = crate::tess::try_tessellate_face(face, &params).ok()?;
     mesh.weld(1e-9 * size);
     let mut group: Vec<u32> = (0..mesh.vertices.len() as u32).collect();
     fn find(g: &mut [u32], mut x: u32) -> u32 {
@@ -2147,26 +2157,21 @@ pub(crate) fn regions(
     let used: std::collections::HashSet<u32> = mesh.triangles.iter().flatten().copied().collect();
     // each ring by a point of it that is a corner of the triangles: an end of an edge
     let mut pieces: Vec<(u32, Vec<Loop>)> = Vec::new();
-    for l in face.loops {
-        let ce = l
-            .coedges
-            .iter()
-            .find(|ce| !ce.edge.is_degenerate())
-            .ok_or(unfit)?;
+    for l in &face.loops {
+        let ce = l.coedges.iter().find(|ce| !ce.edge.is_degenerate())?;
         let p = ce.edge.start;
         let nearest = used
             .iter()
             .map(|v| (*v, (mesh.vertices[*v as usize] - p).length()))
             .min_by(|x, y| x.1.total_cmp(&y.1))
-            .filter(|(_, d)| *d < 1e-6 * size)
-            .ok_or(unfit)?;
+            .filter(|(_, d)| *d < 1e-6 * size)?;
         let g = find(&mut group, nearest.0);
         match pieces.iter_mut().find(|(k, _)| *k == g) {
-            Some((_, loops)) => loops.push(l),
-            None => pieces.push((g, vec![l])),
+            Some((_, loops)) => loops.push(l.clone()),
+            None => pieces.push((g, vec![l.clone()])),
         }
     }
-    Ok(pieces.into_iter().map(|(_, loops)| loops).collect())
+    Some(pieces.into_iter().map(|(_, loops)| loops).collect())
 }
 
 /// A ring without its spurs: an edge walked out and straight back (where the other solid

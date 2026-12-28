@@ -15,6 +15,7 @@ fn main() {
     };
     let (part, shell) = (read(&a[1], a[2].parse().unwrap()), read(&a[3], 0));
     let t: f64 = a[4].parse().unwrap();
+    assert!(t > 0.0, "the thickness is a length, not a fraction: {t}");
     let n: usize = a.get(5).map_or(400_000, |s| s.parse().unwrap());
     let fine = TessParams {
         deflection: 5e-3 * t,

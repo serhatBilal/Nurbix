@@ -14,12 +14,21 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   where the rounds run past corners narrower than they are, and where they are only a little larger
   than the wall is thick: such a round bends more tightly in its middle than the wall allows, and
   the cavity now has an edge there. Many of these came out with uneven walls or were refused.
+- **More imported parts are hollowed with even walls where the wall is thicker than their rounds.**
+  A round given in free form that turns about a corner of a post comes together in the wall, but
+  only nearly in a point; the faces beside it now meet there. So do strips that the wall uses up
+  exactly, and edges that lie almost one on the other. On the NIST test parts 31 shells that were
+  refused, or came out in triangles, are now made with exact faces (180 of them, at eight walls).
 
 ### Fixed
 - **A drill or a cylinder that comes up to a rounded corner along its border** (a hole as wide as
   the corner's own rounding, say) cuts exact faces. The result was left with borders of short
   straight pieces.
 - Two edges that leave a corner of a face side by side are drawn without crossing each other.
+- The nearest place on a free-form face is also found from a point about three of its radii away.
+  The search went to and fro over it there and could stop short.
+- A sliver of a face no wider than one chord, and a corner where one edge ends a hair past the
+  next, are drawn and exported without a gap.
 
 ## 0.1.0-beta.8 (2026-12-26)
 

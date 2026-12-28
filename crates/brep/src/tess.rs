@@ -55,7 +55,7 @@ type FaceMesh = (Result<TriMesh, &'static str>, bool);
 
 /// Like [`tessellate_part`], also returning the index of the source face of every triangle.
 pub fn tessellate_part_tagged(part: &Part, p: &TessParams) -> (TriMesh, Vec<u32>, TessReport) {
-    tessellate_part_with(part, p, false)
+    tessellate_part_with(part, p, [false; 2])
 }
 
 /// Like [`tessellate_part_tagged`], the faces' meshes also mended where they meet at
@@ -63,22 +63,33 @@ pub fn tessellate_part_tagged(part: &Part, p: &TessParams) -> (TriMesh, Vec<u32>
 /// a construction by its tessellation (shells, booleans, repairs) take the faces as they mesh
 /// alone, unmended.
 pub fn tessellate_part_healed(part: &Part, p: &TessParams) -> (TriMesh, Vec<u32>, TessReport) {
-    tessellate_part_with(part, p, true)
+    tessellate_part_with(part, p, [true; 2])
+}
+
+/// Like [`tessellate_part_tagged`], but what its faces are a hair off at a corner is laid as it
+/// is: an edge that ends to the wrong side of the next one, a face no more than a chord wide.
+/// Elsewhere such a face tells of a construction that went wrong: this is for one that is
+/// checked in other ways too.
+pub(crate) fn tessellate_part_laid(part: &Part, p: &TessParams) -> (TriMesh, Vec<u32>, TessReport) {
+    tessellate_part_with(part, p, [true, false])
 }
 
 fn tessellate_part_with(
     part: &Part,
     p: &TessParams,
-    heal: bool,
+    [laid, heal]: [bool; 2],
 ) -> (TriMesh, Vec<u32>, TessReport) {
     use rayon::prelude::*;
     use std::collections::{HashMap, HashSet};
-    let mesh_face = |f: &Face| -> FaceMesh {
+    let mesh_with = |f: &Face, as_is: bool| -> FaceMesh {
         CROSSED.with(|c| c.set(false));
+        AS_IS.with(|c| c.set(as_is));
         let r = nurbix_nurbs::work::catch(|| try_tessellate_face(f, p))
             .unwrap_or(Err("triangulation failed"));
+        AS_IS.with(|c| c.set(false));
         (r, CROSSED.with(|c| c.get()))
     };
+    let mesh_face = |f: &Face| mesh_with(f, false);
     let mut results: Vec<FaceMesh> = part.faces.par_iter().map(mesh_face).collect();
     // A face whose boundary crosses itself in its parameters (a hole a sliver wide, its sides
     // nearer each other than their chords' sag): the edges crossing are sampled finer, a third
@@ -219,28 +230,28 @@ fn tessellate_part_with(
             first.entry(i).or_insert(was);
         }
     }
+    let open = |meshes: Vec<&FaceMesh>| {
+        let diag = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+        let mut m = TriMesh::default();
+        for t in meshes.iter().filter_map(|r| r.0.as_ref().ok()) {
+            m.append(t);
+        }
+        m.weld(1e-6 * diag);
+        let mut dir: HashSet<(u32, u32)> = HashSet::new();
+        for t in &m.triangles {
+            for k in 0..3 {
+                dir.insert((t[k], t[(k + 1) % 3]));
+            }
+        }
+        let failed = meshes.iter().filter(|r| r.0.is_err()).count();
+        (
+            failed,
+            dir.iter().filter(|(a, b)| !dir.contains(&(*b, *a))).count(),
+        )
+    };
     // finer edges that left the faces along them less closed (crossings of the face's
     // own, not of the chords' sag, that splitting meets as well): the first meshes are kept
     if !first.is_empty() {
-        let diag = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
-        let open = |meshes: Vec<&FaceMesh>| {
-            let mut m = TriMesh::default();
-            for t in meshes.iter().filter_map(|r| r.0.as_ref().ok()) {
-                m.append(t);
-            }
-            m.weld(1e-6 * diag);
-            let mut dir: HashSet<(u32, u32)> = HashSet::new();
-            for t in &m.triangles {
-                for k in 0..3 {
-                    dir.insert((t[k], t[(k + 1) % 3]));
-                }
-            }
-            let failed = meshes.iter().filter(|r| r.0.is_err()).count();
-            (
-                failed,
-                dir.iter().filter(|(a, b)| !dir.contains(&(*b, *a))).count(),
-            )
-        };
         let now = open(first.keys().map(|&i| &results[i]).collect());
         let before = open(first.values().collect());
         if std::env::var_os("NURBIX_TESS_TRACE").is_some() {
@@ -252,7 +263,29 @@ fn tessellate_part_with(
         if now > before {
             for (i, r) in first {
                 results[i] = r;
+                changed.remove(&i);
             }
+        }
+    }
+    // a boundary that crosses itself however fine it is drawn (an edge that ends a hair to the
+    // wrong side of the next one), a face no more than a chord wide: laid as they are, where
+    // that closes better
+    let off = |r: &FaceMesh| r.1 || (r.0.as_ref()).map_or(true, |m| m.triangles.is_empty());
+    let still = (0..results.len()).filter(|&i| laid && off(&results[i]));
+    let still: Vec<usize> = still.collect();
+    if !still.is_empty() {
+        let before = open(results.iter().collect());
+        let again: Vec<FaceMesh> = (still.par_iter())
+            .map(|i| mesh_with(changed.get(i).unwrap_or(&part.faces[*i]), true))
+            .collect();
+        let swap = |results: &mut Vec<FaceMesh>, new: Vec<FaceMesh>| -> Vec<FaceMesh> {
+            let new = still.iter().zip(new);
+            new.map(|(i, r)| std::mem::replace(&mut results[*i], r))
+                .collect()
+        };
+        let was = swap(&mut results, again);
+        if open(results.iter().collect()) >= before {
+            swap(&mut results, was);
         }
     }
     if heal {
@@ -781,6 +814,8 @@ thread_local! {
     /// Set when a face's boundary segments crossed one another as they went into its
     /// triangulation (see [`tessellate_part_tagged`]).
     static CROSSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set where a face a hair off at a corner is laid as it is (see [`tessellate_part_laid`]).
+    static AS_IS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The 3D points at the ends of a face's boundary segments that cross one another in its
@@ -2730,6 +2765,102 @@ fn run_on(poly: &mut Poly, scale: &dyn Fn(Uv) -> [f64; 2]) {
     }
 }
 
+/// A corner of a boundary that two edges come to a little off the surface was placed on it from
+/// either: where the edges cross before they get to the two places it is taken as one.
+fn corners_once(poly: &mut Poly, scale: &dyn Fn(Uv) -> [f64; 2]) {
+    let mut k = 0;
+    while k < poly.uv.len() && poly.uv.len() > 4 {
+        let n = poly.uv.len();
+        let [p, a, b, q] = [n - 1, 0, 1, 2].map(|i| (k + i) % n);
+        k += 1;
+        if poly.p3[a].is_none() || poly.p3[a] != poly.p3[b] || poly.uv[a] == poly.uv[b] {
+            continue;
+        }
+        let [p, sa, sb, q] = [p, a, b, q].map(|i| scale(poly.uv[i]));
+        if cross([p, sa], [sb, q]) {
+            let ((ua, va), (ub, vb)) = (poly.uv[a], poly.uv[b]);
+            poly.uv[a] = (0.5 * (ua + ub), 0.5 * (va + vb));
+            poly.uv.remove(b);
+            poly.p3.remove(b);
+        }
+    }
+}
+
+/// A face so slight that its chords all lie in line in the parameters, if it is one: they need not
+/// in space (a sliver of a cylinder on an arc of its circle), and the faces across have them, so
+/// it is laid as a fan of triangles over them.
+fn lined_up(face: &Face, poly: &Poly, by: (f64, f64)) -> Option<(TriMesh, Vec<Uv>)> {
+    let n = poly.uv.len();
+    let at = |i: usize| {
+        let (q, o) = (poly.uv[i % n], poly.uv[0]);
+        [(q.0 - o.0) * by.0, (q.1 - o.1) * by.1]
+    };
+    let part = |i: usize| at(i)[0] * at(i + 1)[1] - at(i)[1] * at(i + 1)[0];
+    let long = (0..n).map(|i| at(i)[0].hypot(at(i)[1]));
+    let long = long.fold(0.0, f64::max);
+    if n < 3 || (0..n).map(part).sum::<f64>().abs() > 1e-9 * long * long {
+        return None;
+    }
+    let sign = if face.same_sense { 1.0 } else { -1.0 };
+    let mut mesh = TriMesh::default();
+    for (&(u, v), p) in poly.uv.iter().zip(&poly.p3) {
+        mesh.vertices
+            .push(p.unwrap_or_else(|| face.surface.point(u, v)));
+        mesh.normals.push(face.surface.normal(u, v) * sign);
+    }
+    mesh.triangles = (1..n as u32 - 1).map(|i| [0, i, i + 1]).collect();
+    Some((mesh, poly.uv.clone()))
+}
+
+/// Whether two segments of the plane cross.
+fn cross(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
+    let side = |[o, p]: [[f64; 2]; 2], q: [f64; 2]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    side(a, b[0]) * side(a, b[1]) < 0.0 && side(b, a[0]) * side(b, a[1]) < 0.0
+}
+
+/// Where a boundary crosses itself beside a corner (an edge that ends a hair to the wrong side
+/// of the next one), the triangle turned over there, cut off: the faces across have all of its
+/// sides, so it is laid as it is. No deeper than `little`.
+fn turned_over(
+    poly: &mut Poly,
+    scale: &dyn Fn(Uv) -> [f64; 2],
+    point: &dyn Fn(Uv) -> Vec3,
+    little: f64,
+) -> Vec<[(Uv, Vec3); 3]> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < poly.uv.len() && poly.uv.len() > 4 {
+        let n = poly.uv.len();
+        let four = [0, 1, 2, 3].map(|i| (k + i) % n);
+        k += 1;
+        let [a, b, c, d] = four.map(|i| scale(poly.uv[i]));
+        if !cross([a, b], [c, d]) {
+            continue;
+        }
+        let at = four.map(|i| (poly.uv[i], poly.p3[i].unwrap_or_else(|| point(poly.uv[i]))));
+        let deep = |[p, q, r]: [usize; 3]| {
+            let [p, q, r] = [p, q, r].map(|i| at[i].1);
+            let long = (q - p).length().max((r - q).length()).max((p - r).length());
+            (q - p).cross(r - p).length() / long.max(1e-300)
+        };
+        let (first, last) = ([0, 1, 2], [1, 2, 3]);
+        let ear = if deep(first) < deep(last) {
+            first
+        } else {
+            last
+        };
+        if deep(ear) < little {
+            out.push(ear.map(|i| at[i]));
+            poly.uv.remove(four[ear[1]]);
+            poly.p3.remove(four[ear[1]]);
+            k = 0;
+        }
+    }
+    out
+}
+
 /// [`tessellate_face_uv`]; `square` lets the CDT see stretched lattice cells as squares, `whole`
 /// takes the boundary as it is, also where it runs back over itself (see `run_on`).
 fn tessellate_face_metric(
@@ -2766,6 +2897,15 @@ fn tessellate_face_metric(
         }
         return Ok((mesh, uvs));
     }
+    // (between two edges so short that one chord does for either there is nothing: the faces
+    // across share that chord)
+    let as_is = AS_IS.with(|c| c.get());
+    if let [l] = face.loops.as_slice() {
+        let chord = |c: &crate::topo::CoEdge| c.edge.polyline(p.deflection).len() == 2;
+        if as_is && l.coedges.len() == 2 && l.coedges.iter().all(chord) {
+            return Ok((TriMesh::default(), Vec::new()));
+        }
+    }
     let mut polys = boundary_polygons(face, p).ok_or("unsupported boundary topology")?;
 
     // UV bounding box and metric scale (so the CDT sees roughly isometric coordinates).
@@ -2781,6 +2921,11 @@ fn tessellate_face_metric(
     let m0 = surface.point(mid.0, mid.1);
     let su = ((surface.point(mid.0 + h, mid.1) - m0).length() / h).max(1e-9);
     let sv = ((surface.point(mid.0, mid.1 + h) - m0).length() / h).max(1e-9);
+    if let ([poly], true) = (polys.as_slice(), as_is) {
+        if let Some(fan) = lined_up(face, poly, (su, sv)) {
+            return Ok(fan);
+        }
+    }
 
     // The interior lattice (curved faces): `(nu, nv)` cells of `(cu, cv)`.
     let mut lattice = None;
@@ -2887,6 +3032,23 @@ fn tessellate_face_metric(
     let snap = |x: f64| if x.abs() < 1e-14 { 0.0 } else { x };
     let scale = |(u, v): Uv| [snap(u * ku), snap(v * kv)];
 
+    polys.iter_mut().for_each(|poly| corners_once(poly, &scale));
+    let forwards = {
+        let area = |poly: &Poly| -> f64 {
+            let n = poly.uv.len();
+            let at = |i: usize| scale(poly.uv[i % n]);
+            let part = |i: usize| at(i)[0] * at(i + 1)[1] - at(i)[1] * at(i + 1)[0];
+            (0..n).map(part).sum()
+        };
+        let areas = polys.iter().map(area);
+        let most = areas.fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
+        (most > 0.0) == face.same_sense
+    };
+    let point = |(u, v): Uv| surface.point(u, v);
+    let crossing = polys.iter_mut().filter(|_| as_is);
+    let ears: Vec<[(Uv, Vec3); 3]> = crossing
+        .flat_map(|poly| turned_over(poly, &scale, &point, 0.2 * p.deflection))
+        .collect();
     if !whole {
         polys.iter_mut().for_each(|poly| run_on(poly, &scale));
     }
@@ -3128,6 +3290,18 @@ fn tessellate_face_metric(
             tri.swap(1, 2);
         }
         mesh.triangles.push(tri);
+    }
+    for ear in ears {
+        let first = mesh.vertices.len() as u32;
+        for ((u, v), p) in ear {
+            mesh.vertices.push(p);
+            mesh.normals.push(surface.normal(u, v) * sign);
+            uvs.push((u, v));
+        }
+        mesh.triangles.push(match forwards {
+            true => [first, first + 1, first + 2],
+            false => [first, first + 2, first + 1],
+        });
     }
     // two triangles on the same three points of space, facing opposite ways, are a fold (two
     // copies of a pole meeting one point inside): together they cover nothing
@@ -3829,6 +4003,73 @@ mod tests {
         assert!(below.windows(2).all(|w| w[1] > w[0]), "{below:?}");
         assert_eq!([below[0], below[below.len() - 1]], [0.0, 10.0]);
         assert_eq!(poly.uv[below.len()..], uv[8..]);
+    }
+
+    /// What is left of a cylinder below its cap by a cut that all but touches it there: no more
+    /// than two chords wide, all in line in the parameters though not in space.
+    #[test]
+    fn a_sliver_all_in_line_in_its_parameters_closes_with_the_faces_across() {
+        use crate::geom::Frame;
+        use crate::topo::{CoEdge, Loop};
+        let (r, half) = (10.0, 0.6_f64);
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(Vec3::ZERO, up, x);
+        let ends = [-half, half].map(|a| Vec3::new(r * a.cos(), r * a.sin(), 0.0));
+        let far = ends[0].x;
+        // (the cut: a plane through the chord that leans down to `deep` where it is widest)
+        for deep in [1e-3, 1e-5] {
+            let below: Vec<Vec3> = (0..=40)
+                .map(|k| {
+                    let a = half * (f64::from(k) / 20.0 - 1.0);
+                    let out = r * a.cos();
+                    Vec3::new(out, r * a.sin(), -deep * (out - far) / (r - far))
+                })
+                .collect();
+            let circle = Curve::Circle { frame, radius: r };
+            let rim = Arc::new(Edge::spanning(circle, ends[0], ends[1], -half, half));
+            let lower = Curve::Polyline(Arc::new(below));
+            let lower = Arc::new(Edge::spanning(lower, ends[0], ends[1], 0.0, 40.0));
+            let (o, dir) = (ends[0], Vec3::new(0.0, 1.0, 0.0));
+            let chord = Arc::new(Edge::new(Curve::Line { o, dir }, ends[0], ends[1], true));
+            let face = |surface: Surface, same_sense: bool, by: [(&Arc<Edge>, bool); 2]| Face {
+                surface,
+                same_sense,
+                loops: vec![Loop {
+                    coedges: by
+                        .map(|(edge, forward)| CoEdge {
+                            edge: edge.clone(),
+                            forward,
+                        })
+                        .to_vec(),
+                }],
+            };
+            let side = Surface::Cylinder { frame, radius: r };
+            let lean = Vec3::new(-deep, 0.0, -(r - far));
+            let slope = Surface::Plane(Frame::new(ends[0], lean, dir));
+            let part = Part {
+                faces: vec![
+                    face(side, true, [(&lower, true), (&rim, false)]),
+                    face(Surface::Plane(frame), true, [(&rim, true), (&chord, false)]),
+                    face(slope, true, [(&chord, true), (&lower, false)]),
+                ],
+                ..Default::default()
+            };
+            for deflection in [3.0, 1.0, 0.3, 0.03] {
+                let p = TessParams {
+                    deflection,
+                    max_angle: 2.0,
+                    refine: false,
+                };
+                let (mut mesh, _, rep) = tessellate_part_laid(&part, &p);
+                assert_eq!(
+                    rep.failed_faces, 0,
+                    "{deep} {deflection}: {:?}",
+                    rep.failures
+                );
+                mesh.weld(1e-9);
+                assert!(mesh.is_watertight(), "{deep} deep, by {deflection}");
+            }
+        }
     }
 
     /// A border that runs to and fro over itself (it looks straight): the triangulation could go

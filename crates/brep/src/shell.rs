@@ -1988,7 +1988,18 @@ fn shell_told(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled, Sh
 /// its size apart are one to whatever reads it).
 pub(crate) fn is_sound(part: &Part) -> bool {
     let params = crate::tess::TessParams::for_part(part);
-    let (mesh, report) = crate::tess::tessellate_part(part, &params);
+    closes(crate::tess::tessellate_part_tagged(part, &params))
+}
+
+/// [`is_sound`] for a construction whose faces are checked in other ways too: what is a hair off
+/// at a corner does not count (see [`crate::tess::tessellate_part_laid`]).
+pub(crate) fn is_sound_as_laid(part: &Part) -> bool {
+    let params = crate::tess::TessParams::for_part(part);
+    closes(crate::tess::tessellate_part_laid(part, &params))
+}
+
+fn closes(laid: (nurbix_mesh::TriMesh, Vec<u32>, crate::tess::TessReport)) -> bool {
+    let (mesh, _, report) = laid;
     let size = mesh.bounds().map_or(1.0, |(a, b)| (b - a).length());
     report.failed_faces == 0
         && [1e-7, 1e-6].iter().all(|w| {

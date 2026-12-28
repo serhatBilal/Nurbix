@@ -1422,7 +1422,7 @@ fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: 
     let mut turned = false;
     let mut d = s.partials(u, v, 1);
     let tiny = 1e-14 * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()));
-    for _ in 0..40 {
+    for round in 0..40 {
         let (su, sv, r) = (d[1][0], d[0][1], d[0][0] - p);
         let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let det = a * c - b * b;
@@ -1492,8 +1492,10 @@ fn nurbs_surface_newton(patch: &NurbsPatch, p: Vec3, start: (f64, f64), margin: 
         if step < 1e-14 || step < 1e-11 && step > 0.3 * last {
             break;
         }
-        // (once near: a step from afar can lead elsewhere)
-        if !bends && step < 1e-2 && step > 1e-3 * last {
+        // (once near: a step from afar can lead elsewhere; or where the steps go to and fro
+        // over the place, as long each time: the surface bends towards `p` more than it lies off)
+        let to_and_fro = round > 5 && step > 0.5 * last;
+        if !bends && (step < 1e-2 && step > 1e-3 * last || to_and_fro) {
             bends = true;
             d = s.partials(u, v, 2);
         }
@@ -2222,6 +2224,32 @@ mod tests {
         };
         let p = circ.point(1.1);
         assert!((circ.inverse(p) - 1.1).abs() < 1e-12);
+    }
+
+    /// A patch that bends towards a point about as far off it as three of its radii: steps told by
+    /// the slopes alone go to and fro over the nearest place there and come no nearer.
+    #[test]
+    fn a_search_that_goes_to_and_fro_still_ends_in_the_nearest_place() {
+        let bow = 0.5523;
+        let arc = [(1.0, 0.0), (1.0, bow), (bow, 1.0), (0.0, 1.0)];
+        let net: Vec<Vec3> = (0..4)
+            .flat_map(|k| arc.map(|(x, y)| Vec3::new(x, y, f64::from(k))))
+            .collect();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let s = nurbix_nurbs::NurbsSurface::new(3, 3, knots.clone(), knots, 4, 4, &net, &[1.0; 16]);
+        let s = Surface::nurbs(s.unwrap());
+        for (k, off) in (0..40).flat_map(|k| [2.8, 2.9, 2.95, 3.0, 3.1, 3.5].map(|o| (k, o))) {
+            let (u, v) = (0.4, 0.05 + 0.9 * f64::from(k) / 39.0);
+            let q = s.point(u, v);
+            let n = s.normal(u, v);
+            let out = n * n.dot(Vec3::new(q.x, q.y, 0.0)).signum();
+            let p = q + out * off;
+            for hint in [None, Some((0.5, 0.5)), Some((0.5, 0.1))] {
+                let (a, b) = s.inverse(p, hint);
+                let miss = (s.point(a, b) - q).length();
+                assert!(miss < 1e-9, "{v} {off} {hint:?}: {miss:e}");
+            }
+        }
     }
 
     #[test]
