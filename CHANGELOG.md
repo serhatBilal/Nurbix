@@ -19,6 +19,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   only nearly in a point; the faces beside it now meet there. So do strips that the wall uses up
   exactly, and edges that lie almost one on the other. On the NIST test parts 31 shells that were
   refused, or came out in triangles, are now made with exact faces (180 of them, at eight walls).
+- **Imported parts are hollowed exactly with a face open too.** Below an open face that goes on
+  smoothly in the round beside it the walls now end square at the opening, also where such rounds
+  meet at a corner, where a rounded edge runs along the opening, or where a bead goes round it.
+  With each of their six largest flat faces open in turn, and walls of half a percent of their
+  size, the NIST test parts gave 24 exact shells and now give 88, of the 108 with room for the wall.
+- **An opening is made straight in the open face**, without cutting the whole solid with its
+  cavity. Ventilator with its hub open, walls 0.23 mm thick, now has exact faces all through.
 
 ### Fixed
 - **A drill or a cylinder that comes up to a rounded corner along its border** (a hole as wide as

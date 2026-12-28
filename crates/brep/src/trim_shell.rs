@@ -2101,8 +2101,13 @@ impl<'a> Trim<'a> {
         }
         // An open face that goes on smoothly in a kept one (a floor cut in two): the wall under
         // that one ends square to it, right below the open face's outline.
+        let mut fences: HashMap<usize, usize> = HashMap::new();
         for h in (0..own.len()).filter(|h| own[*h].level) {
             for b in &own[h].borders {
+                // (needed only where the next face's wall is to end)
+                if soft && b.bend != Bend::Smooth {
+                    continue;
+                }
                 let Some(surface) = fence(
                     &b.edge,
                     own[h].dist.eval(b.edge.start).1,
@@ -2112,8 +2117,9 @@ impl<'a> Trim<'a> {
                     return no("an open face with a border that cannot be moved down");
                 };
                 let (lo, hi) = (-(1.0 + reach) * t, (1.0 + reach) * t);
-                let known = (sheets.iter_mut()).find(|s| same_surface(&s.surface, &surface, size));
-                if let Some(s) = known {
+                let known = (sheets.iter()).position(|s| same_surface(&s.surface, &surface, size));
+                fences.insert(Arc::as_ptr(&b.edge) as usize, known.unwrap_or(sheets.len()));
+                if let Some(s) = known.map(|k| &mut sheets[k]) {
                     s.both = true;
                     s.open = true;
                     s.reach_to(&[b.edge.start, b.edge.end], hi);
@@ -2170,12 +2176,8 @@ impl<'a> Trim<'a> {
                         if x.cross(y).length() > 1e-6 {
                             continue;
                         }
-                        let on = |e: &Edge| {
-                            let of = fence(e, o.dist.eval(e.start).1, size, (1.0 + reach) * t)?;
-                            let mut all = sheets.iter();
-                            all.position(|s| same_surface(&s.surface, &of, size))
-                        };
-                        let (Some(i), Some(j)) = (on(&a.edge), on(&b.edge)) else {
+                        let on = |b: &Border| fences.get(&(Arc::as_ptr(&b.edge) as usize)).copied();
+                        let (Some(i), Some(j)) = (on(a), on(b)) else {
                             continue;
                         };
                         if i == j {
@@ -2917,6 +2919,13 @@ impl<'a> Trim<'a> {
                 }
             }
             let foot = self.own[k].nearest(b, s).1;
+            // (no farther from their edge than the wall's inner side meets the opening's plane: a
+            // face that bends back over it, a bead round a plate, has walls below the plane again)
+            let lean = [k, h].map(|f| self.own[f].dist.eval(foot).1);
+            let lean = lean[0].cross(lean[1]).length().max(1e-3);
+            if (s - foot).length() > 2.0 * self.t / lean {
+                return false;
+            }
             let ends = [b.edge.start, b.edge.end];
             let whole = (ends[0] - ends[1]).length() < tiny;
             // (the kept faces the opening ends at close by: `s` in front of all of them)
@@ -3079,7 +3088,10 @@ impl<'a> Trim<'a> {
                 && side.is_none_or(|d| d <= 0.0)
                 && !self.opened(k, s, q)
                 && (!self.under(k, s) || self.straight_on(k, s, far))
-                && !(side.is_none() && (self.ends_on(k, q, s, far) || self.ends_beside(k, s, q)))
+                && !(side.is_none()
+                    && (self.ends_on(k, q, s, far)
+                        || self.ends_beside(k, s, q)
+                        || self.ends_across(s, q, far)))
         })
     }
 
@@ -3122,6 +3134,52 @@ impl<'a> Trim<'a> {
                         && !self.straight_on(b.across, s, far)
                 })
             }
+        })
+    }
+
+    /// Whether the wall of the face `k` ends short of `s`, which lies below an open face, though
+    /// `q` of it is near: seen from above, the way from `s` to `q` leaves that one across a border
+    /// where the next face goes on smoothly. The walls beyond end square there.
+    fn ends_across(&self, s: Vec3, q: Vec3, far: f64) -> bool {
+        const STEPS: usize = 8;
+        self.own.iter().any(|open| {
+            if !open.level || open.bound.off(s) > far || !self.below(open, s) {
+                return false;
+            }
+            let foot = |p: Vec3| {
+                let (d, n) = open.dist.eval(p);
+                p - n * d
+            };
+            let (from, to) = (foot(s), foot(q));
+            // (`q` may lie right on that border)
+            let way = to - from;
+            let long = way.length() + 4e-3 * self.t;
+            let at = |x: f64| from + unit(way) * (long * x);
+            let inside = |x: f64| lies_in(&open.placed, &open.outline, at(x));
+            let mut steps = (1..=STEPS).map(|k| k as f64 / STEPS as f64);
+            let Some(mut past) = steps.find(|x| !inside(*x)) else {
+                return false;
+            };
+            let mut on = past - 1.0 / STEPS as f64;
+            for _ in 0..24 {
+                let mid = 0.5 * (on + past);
+                if inside(mid) {
+                    on = mid;
+                } else {
+                    past = mid;
+                }
+            }
+            let left = at(on);
+            let Some((_, (least, ..))) = open.closest(left) else {
+                return false;
+            };
+            // (at a corner by either of the two)
+            open.borders.iter().any(|b| {
+                b.bend == Bend::Smooth
+                    && !self.own[b.across].open
+                    && open.nearest(b, left).0 < least + 1e-3 * self.t
+                    && !self.straight_on(b.across, s, far)
+            })
         })
     }
 
@@ -3563,11 +3621,20 @@ impl<'a> Trim<'a> {
             self.own[*f].borders.iter().any(|b| {
                 let open = &self.own[b.across];
                 let own = |o: &&Border| Arc::ptr_eq(&o.edge, &b.edge);
-                let close = |v: Vec3| (v - q).length() < self.t;
+                let close = |far: f64| {
+                    let mut ends = [b.edge.start, b.edge.end].into_iter();
+                    ends.any(|v| (v - q).length() < far)
+                };
+                // (how far a circle's inside goes is known past its ends too)
+                let round = matches!(b.edge.curve, Curve::Circle { .. });
                 b.bend == Bend::Smooth
                     && open.level
-                    && (close(b.edge.start) || close(b.edge.end))
                     && open.dist.eval(s).0 < 0.0
+                    && close(if self.soft && round {
+                        3.0 * self.t
+                    } else {
+                        self.t
+                    })
                     && (open.borders.iter().find(own)).is_some_and(|b| open.past(b, s) > 0.0)
             })
         })
@@ -4213,6 +4280,27 @@ impl<'a> Trim<'a> {
             .collect()
     }
 
+    /// Whether the place `p` on both of two sheets lies nearer than `far` to a kept face, in its
+    /// wall. Right on an opening's rim, where walls end square, that is asked a hair below it,
+    /// and to both sides of what stands square below its border.
+    fn buried(&self, on: [usize; 2], p: Vec3, far: f64) -> bool {
+        let mut beside = vec![p];
+        for h in on {
+            let sheet = &self.sheets[h];
+            if !sheet.open {
+                continue;
+            }
+            let off = sheet.at(p).1 * (1e-3 * self.t);
+            for k in 0..beside.len() {
+                if sheet.faces.is_empty() {
+                    beside.push(beside[k] + off);
+                }
+                beside[k] = beside[k] - off;
+            }
+        }
+        beside.into_iter().all(|p| self.near(p, far))
+    }
+
     /// The stretches of a curve of the sheets `i` and `j` that lie where the cavity can have
     /// faces on both.
     fn about_both(&self, i: usize, j: usize, mut meet: Meet) -> Vec<Meet> {
@@ -4223,7 +4311,7 @@ impl<'a> Trim<'a> {
             boxes.iter().flatten().all(|b| b.off(*p) <= spare)
                 && (!self.soft || seam || [i, j].into_iter().all(|h| self.reaches(h, *p)))
                 // (nor in another wall)
-                && !(self.soft && self.near(*p, 0.9 * self.t))
+                && !(self.soft && self.buried([i, j], *p, 0.9 * self.t))
         };
         let mut near: Vec<bool> = meet.points.iter().map(inside).collect();
         if self.soft && !near.iter().all(|n| *n) {
@@ -4672,7 +4760,8 @@ impl<'a> Trim<'a> {
             return Ok(None);
         }
         // (inside another wall there is no edge)
-        if self.soft && self.near(p, self.t - (0.01 * self.t).max(8.0 * self.loose)) {
+        let deep = self.t - (0.01 * self.t).max(8.0 * self.loose);
+        if self.soft && self.buried([i, j], p, deep) {
             return Ok(None);
         }
         let little = (0.02 * self.t).min(0.25 * room);
@@ -4742,7 +4831,24 @@ impl<'a> Trim<'a> {
             }
         }
         if !with.is_empty() {
-            return self.shared([i, j], &with, p, along, room);
+            let told = self.shared([i, j], &with, p, along, room);
+            if !self.soft || told.is_ok() {
+                return told;
+            }
+            // (where two of them bend away from each other right along themselves nothing is told:
+            // elsewhere on the curve they part)
+            let mut others = [0.2, 0.4, 0.6, 0.8].into_iter().filter_map(|f| {
+                let x = f * (n - 1) as f64;
+                let k = (x.floor() as usize).min(n - 2);
+                let p = self.onto(pts[k] + (pts[k + 1] - pts[k]) * (x - k as f64), &on)?;
+                let near = self.sheets.iter().enumerate().filter(|(h, _)| {
+                    *h != i && *h != j && !with.contains(h) && self.reaches(*h, p)
+                });
+                let room = near.fold(f64::MAX, |r, (_, s)| r.min(s.at(p).0.abs()));
+                self.shared([i, j], &with, p, pts[k + 1] - pts[k], room)
+                    .ok()
+            });
+            return others.next().map_or(told, Ok);
         }
         if on[1] >= self.sheets.len() {
             return self.touching([i, j], p, along, room);
@@ -5613,6 +5719,9 @@ impl<'a> Trim<'a> {
             return no("a cavity that does not close");
         }
         if self.own.iter().any(|f| f.open) {
+            if let Some(shell) = self.mouths(part, &cavity).filter(sound) {
+                return Ok(shell);
+            }
             let shell = boolean(part, &cavity, BoolOp::Subtract)
                 .map(|s| crate::unify::unify(&s))
                 .map_err(RoundShellError::Boolean)?;
@@ -5624,6 +5733,83 @@ impl<'a> Trim<'a> {
         let mut shell = part.clone();
         shell.faces.extend(cavity.faces.into_iter().map(turned));
         Ok(shell)
+    }
+
+    /// `part` less its `cavity` where this comes out of it only in the middle of flat faces left
+    /// open, wall all round: its faces there become holes in those, and nothing else is cut.
+    fn mouths(&self, part: &Part, cavity: &Part) -> Option<Part> {
+        let along = |ce: &CoEdge| -> Vec<Vec3> {
+            let (ta, tb) = ce.edge.range();
+            let at = |k: u32| ce.edge.curve.point(ta + (tb - ta) * f64::from(k) / 16.0);
+            (0..=16).map(at).collect()
+        };
+        let borders = |f: &Face| -> Vec<Vec3> {
+            let edges = f.loops.iter().flat_map(|l| &l.coedges);
+            edges.flat_map(along).collect()
+        };
+        let flat = |f: &Face| match &f.surface {
+            Surface::Plane(p) => Some((p.o, p.z * if f.same_sense { 1.0 } else { -1.0 })),
+            _ => None,
+        };
+        let tiny = 1e-7 * self.size;
+        let one = |a: (Vec3, Vec3), b: (Vec3, Vec3)| {
+            (a.1 - b.1).length() < 1e-7 && (a.0 - b.0).dot(b.1).abs() < tiny
+        };
+        let mut openings = Vec::new();
+        for own in self.own.iter().filter(|f| f.open) {
+            openings.push(flat(&own.placed)?);
+        }
+        let mut shell = part.clone();
+        // (what is cut out of each of the solid's faces, all told by it as it was)
+        let mut cut: Vec<Vec<&Face>> = vec![Vec::new(); part.faces.len()];
+        for face in &cavity.faces {
+            let mouth = flat(face).filter(|m| openings.iter().any(|o| one(*m, *o)));
+            let Some(mouth) = mouth else {
+                shell.faces.push(turned(face.clone()));
+                continue;
+            };
+            let edge = borders(face);
+            let own = face_outline(face, 1e-5 * self.size)?;
+            let within = |g: &Face| {
+                let outline = face_outline(g, 1e-5 * self.size)?;
+                let inside = edge.iter().filter(|p| lies_in(g, &outline, **p)).count();
+                let apart = g.loops.iter().flat_map(|l| &l.coedges).all(|ce| {
+                    let near = |p: &Vec3| ce.edge.curve.point(param_on(&ce.edge, *p));
+                    edge.iter().all(|p| (near(p) - *p).length() > 0.05 * self.t)
+                });
+                let clear = || !borders(g).iter().any(|p| lies_in(face, &own, *p));
+                match inside {
+                    0 => Some(false),
+                    n if n == edge.len() && apart && clear() => Some(true),
+                    _ => None,
+                }
+            };
+            let mut found = None;
+            for (k, g) in part.faces.iter().enumerate() {
+                if flat(g).is_some_and(|g| one(g, mouth)) && within(g)? {
+                    found = Some(k);
+                }
+            }
+            cut[found?].push(face);
+        }
+        for (k, mouths) in cut.into_iter().enumerate() {
+            if mouths.is_empty() {
+                continue;
+            }
+            let whole = part.faces[k].clone();
+            let turned = mouths.into_iter().flat_map(|m| turned(m.clone()).loops);
+            let rings = whole.loops.iter().cloned().chain(turned);
+            let rings = rings.map(|l| l.coedges).collect();
+            let pieces = regions(&whole, rings, self.size).ok()?;
+            let pieces = pieces.into_iter().map(|loops| Face {
+                loops,
+                ..whole.clone()
+            });
+            let mut pieces = pieces.collect::<Vec<Face>>().into_iter();
+            shell.faces[k] = pieces.next()?;
+            shell.faces.extend(pieces);
+        }
+        Some(shell)
     }
 
     /// Two edges one on the other with nothing of their sheet left between them (a strip as wide
@@ -5842,6 +6028,71 @@ mod tests {
             out[1] += usize::from(deep > most && off < -0.01 * t);
         }
         out
+    }
+
+    /// The free-form way makes of `body`, hollowed `t` thick with the flat face that looks up at
+    /// `at` open, what the way for exact faces does.
+    fn opened_alike(body: &Part, t: f64, at: Vec3, way: Vec3) {
+        let open = (0..body.faces.len())
+            .filter(|f| matches!(body.faces[*f].surface, Surface::Plane(_)))
+            .find(|f| {
+                let dist = Offsetable::of(&body.faces[*f]).unwrap().eval(at);
+                dist.0.abs() < 1e-9 && dist.1.dot(way) > 0.99
+            });
+        let open = [open.unwrap()];
+        let shells = [shell_loose, shell_trimmed].map(|made| made(body, t, &open).unwrap());
+        for (shell, loose) in shells.iter().zip([true, false]) {
+            let right = walls_right(body, t, &open, shell, 1e-3, loose);
+            assert_eq!(right, Some(true), "loose {loose}");
+        }
+        let [a, b] = shells.map(|s| {
+            let (mesh, _) = crate::tess::tessellate_part(&s, &TessParams::for_part(&s));
+            assert!(crate::shell::is_sound(&s));
+            mesh.signed_volume()
+        });
+        assert!((a - b).abs() < 2e-3 * b, "{a} {b}");
+    }
+
+    #[test]
+    fn walls_beside_a_rounded_edge_end_square_at_an_opening() {
+        // the side between two rounded edges of a block
+        let block = at(box_part(40.0, 30.0, 20.0), -20.0, -15.0, 0.0);
+        let upright =
+            |e: &Arc<Edge>| (e.start - e.end).cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-9;
+        let edges = block.edges();
+        let picked: Vec<usize> = (0..edges.len()).filter(|k| upright(&edges[*k])).collect();
+        let body = crate::fillet::fillet_edges(&block, &picked, 4.0).unwrap();
+        let out = Vec3::new(0.0, -1.0, 0.0);
+        opened_alike(&body, 2.0, Vec3::new(0.0, -15.0, 10.0), out);
+    }
+
+    #[test]
+    fn walls_of_foot_rounds_that_meet_at_a_mitre_end_square_at_an_opening() {
+        // a boss with six sides on a plate, its foot rounded, the plate's top open
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let plate = at(box_part(70.0, 60.0, 9.0), -35.0, -30.0, 0.0);
+        let frame = Frame::new(up * 5.0, up, Vec3::new(1.0, 0.0, 0.0));
+        let six = crate::profile::Profile::polygon(6, 14.0);
+        let boss = crate::profile::extrude(&six, &frame, 20.0);
+        let body = boolean(&plate, &boss.unwrap(), BoolOp::Union).unwrap();
+        let foot = |e: &Arc<Edge>| {
+            let on = |p: Vec3| (p.z - 9.0).abs() < 1e-9 && p.x.hypot(p.y) < 14.1;
+            on(e.start) && on(e.end)
+        };
+        let edges = body.edges();
+        let picked: Vec<usize> = (0..edges.len()).filter(|k| foot(&edges[*k])).collect();
+        assert_eq!(picked.len(), 6);
+        let body = crate::fillet::fillet_edges(&body, &picked, 3.0).unwrap();
+        opened_alike(&body, 1.5, Vec3::new(30.0, 0.0, 9.0), up);
+    }
+
+    #[test]
+    fn a_bead_round_an_open_plate_keeps_its_wall_all_round() {
+        let plate = at(cylinder_part(30.0, 2.0), 0.0, 0.0, -1.0);
+        let bead = crate::primitives::torus_part(30.0, 3.5);
+        let body = boolean(&plate, &bead, BoolOp::Union).unwrap();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        opened_alike(&body, 0.8, up, up);
     }
 
     #[test]
