@@ -4,7 +4,7 @@ use crate::geom::{Curve, Frame, Surface};
 use crate::profile::{Loop2, Profile, ProfileError, Seg2, P2};
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_nurbs::primitives::{make_arc, make_ruled_surface};
-use nurbix_nurbs::{NurbsCurve, Vec3};
+use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3};
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
@@ -141,6 +141,74 @@ fn kind_matches(a: &Seg2, b: &Seg2) -> bool {
     }
 }
 
+/// The plane, cylinder or cone the ruled surface `side` between two segments is (that of a side
+/// drafted or scaled without a twist), and whether it faces the same way; `None` where it is none.
+fn known_side(
+    side: &NurbsSurface,
+    (a, fa): (&Seg2, &Frame),
+    (b, fb): (&Seg2, &Frame),
+) -> Option<(Surface, bool)> {
+    let unit = |v: Vec3| (v.length() > 1e-300).then(|| v * (1.0 / v.length()));
+    let ((u0, u1), (v0, v1)) = (side.domain_u(), side.domain_v());
+    let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+    let (mid, d) = (side.point_at(u, v), side.partials(u, v, 1));
+    let normal = unit(d[1][0].cross(d[0][1]))?;
+    let at = |f: &Frame, p: P2| f.at(p[0], p[1], 0.0);
+    let surface = match (a, b) {
+        (Seg2::Line { a: p, b: q }, Seg2::Line { a: r, b: s }) => {
+            let corners = [at(fa, *p), at(fa, *q), at(fb, *r), at(fb, *s)];
+            let size = corners.iter().map(|c| (*c - mid).length()).sum::<f64>();
+            let off = |c: &Vec3| (*c - mid).dot(normal).abs();
+            if corners.iter().any(|c| off(c) > 1e-10 * size) {
+                return None;
+            }
+            let along = [corners[1] - corners[0], corners[3] - corners[2]];
+            let longer = along[0].length() >= along[1].length();
+            Surface::Plane(Frame::new(corners[0], normal, along[!longer as usize]))
+        }
+        (
+            Seg2::Arc { center, r, a0, a1 },
+            Seg2::Arc {
+                center: c,
+                r: rho,
+                a0: b0,
+                ..
+            },
+        ) => {
+            let (o, to) = (at(fa, *center), at(fb, *c));
+            let high = (to - o).dot(fa.z);
+            let size = high + r.max(*rho);
+            let way = |f: &Frame, t: f64| f.x * t.cos() + f.y * t.sin();
+            let turned = (way(fa, *a0) - way(fb, *b0)).length() + fa.z.cross(fb.z).length();
+            if (to - o - fa.z * high).length() > 1e-10 * size || turned > 1e-10 {
+                return None;
+            }
+            // (its seam away from an arc, on the edge a full circle is closed at)
+            let whole = (a1 - a0).abs() > std::f64::consts::TAU - 1e-9;
+            let x = way(fa, if whole { *a0 } else { 0.5 * (a0 + a1) });
+            if (r - rho).abs() < 1e-10 * size {
+                let frame = Frame::new(o, fa.z, x);
+                Surface::Cylinder { frame, radius: *r }
+            } else {
+                // (it widens along its axis)
+                let (o, z, radius) = match rho > r {
+                    true => (o, fa.z, *r),
+                    false => (to, -fa.z, *rho),
+                };
+                Surface::Cone {
+                    frame: Frame::new(o, z, x),
+                    radius,
+                    semi_angle: ((rho - r).abs() / high).atan(),
+                }
+            }
+        }
+        _ => return None,
+    };
+    let (u, v) = surface.inverse(mid, None);
+    let along = surface.normal(u, v).dot(normal) > 0.0;
+    Some((surface, along))
+}
+
 /// Ruled loft from `a` drawn on frame `fa` to `b` drawn on frame `fb`. The profiles must have the
 /// same loops and segment kinds; segment `i` of one is joined to segment `i` of the other.
 pub fn loft(a: &Profile, fa: &Frame, b: &Profile, fb: &Frame) -> Result<Part, LoftError> {
@@ -186,9 +254,11 @@ pub fn loft(a: &Profile, fa: &Frame, b: &Profile, fb: &Frame) -> Result<Part, Lo
                 co(&eb[i], false),
                 co(&rung[i], false),
             ];
+            let known = known_side(&surf, (&x.segs[i], fa), (&y.segs[i], fb));
+            let (surface, along) = known.unwrap_or_else(|| (Surface::nurbs(surf), true));
             faces.push(Face {
-                surface: Surface::nurbs(surf),
-                same_sense: same,
+                surface,
+                same_sense: same == along,
                 loops: vec![Loop { coedges }],
             });
         }
@@ -390,6 +460,57 @@ mod tests {
         let want = 4.0 / 3.0 * (100.0 + big * big + 10.0 * big);
         assert!((volume(&out).0 - want).abs() < 1e-6);
         assert!(draft_extrude(&p, &Frame::world(), 10.0, 1.2).is_err());
+    }
+
+    /// Drafted and scaled sides are planes and cones, twisted ones are not.
+    #[test]
+    fn sides_without_a_twist_are_planes_and_cones() {
+        let outer = Profile::rounded_rectangle(20.0, 14.0, 3.0);
+        let with_hole = outer.with_circular_hole([10.0, 7.0], 2.0);
+        let count = |p: &Part| {
+            let of = |k: fn(&Surface) -> bool| p.faces.iter().filter(|f| k(&f.surface)).count();
+            [
+                of(|s| matches!(s, Surface::Plane(_))),
+                of(|s| matches!(s, Surface::Cone { .. })),
+                of(|s| matches!(s, Surface::Cylinder { .. })),
+                of(|s| matches!(s, Surface::Nurbs(_))),
+            ]
+        };
+        let at = Frame::new(
+            Vec3::new(3.0, -2.0, 1.0),
+            Vec3::new(0.3, -0.5, 0.8),
+            Vec3::new(1.0, 0.2, 0.1),
+        );
+        // (frustums: a third of the height times both areas and what lies between them)
+        let area = |w: f64, h: f64, r: f64| w * h - (4.0 - std::f64::consts::PI) * r * r;
+        for angle in [0.1f64, -0.1] {
+            for depth in [6.0, -6.0] {
+                let part = draft_extrude(&with_hole, &at, depth, angle).unwrap();
+                assert_eq!(count(&part), [6, 5, 0, 0]);
+                let by = 6.0 * angle.tan();
+                let slice = |t: f64| {
+                    let d = by * t;
+                    let hole = std::f64::consts::PI * (2.0 + d).powi(2);
+                    area(20.0 - 2.0 * d, 14.0 - 2.0 * d, 3.0 - d) - hole
+                };
+                let want = (slice(0.0) + 4.0 * slice(0.5) + slice(1.0)) * 6.0 / 6.0;
+                let (v, closed) = volume(&part);
+                assert!(closed && (v - want).abs() < 2e-3 * want, "{v} for {want}");
+                for f in &part.faces {
+                    for c in f.loops.iter().flat_map(|l| &l.coedges) {
+                        for p in c.edge.polyline(0.01) {
+                            let (u, v) = f.surface.inverse(p, None);
+                            assert!((f.surface.point(u, v) - p).length() < 1e-9);
+                        }
+                    }
+                }
+            }
+        }
+        let scaled = |scale: f64, twist: f64| tapered_extrude(&with_hole, &at, 5.0, scale, twist);
+        assert_eq!(count(&scaled(1.0, 0.0).unwrap()), [6, 0, 5, 0]);
+        // (the scale moves the axes of the arcs: only a hole about the middle would be a cone)
+        assert_eq!(count(&scaled(0.8, 0.0).unwrap()), [6, 0, 0, 5]);
+        assert_eq!(count(&scaled(1.0, 0.3).unwrap()), [2, 0, 0, 9]);
     }
 
     /// Outlines whose lines run on in arcs and arcs in one another, drafted in and out: where

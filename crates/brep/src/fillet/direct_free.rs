@@ -32,7 +32,7 @@
 //! concave one); else `None` and the cutter is tried.
 
 use super::free::stations;
-use super::{diag_of, faces_of, rim_result_is_sound};
+use super::{diag_of, faces_of};
 use crate::geom::{Curve, Frame, Surface};
 use crate::ssi;
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
@@ -1151,9 +1151,10 @@ pub(super) fn linked(part: &Part, picked: &[usize], r: f64) -> Option<Part> {
                             && !lies_on(&c.edge, &f.surface, near)
                     })
                 };
-                let sound = links.caps.is_empty() && !out.faces.iter().any(beside);
-                let sound = sound && rim_result_is_sound(&out);
-                (sound && super::check::within_the_ball(part, &out, &set, r)).then_some(out)
+                let whole = links.caps.is_empty() && !out.faces.iter().any(beside);
+                let out = whole.then_some(out)?;
+                let out = super::used_up::settled(part, out)?;
+                super::check::within_the_ball(part, &out, &set, r).then_some(out)
             })
     })
 }
@@ -2335,10 +2336,12 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
         uses.values().all(|u| *u == [1, 1]).then_some(()),
         "edges not used once each way"
     );
-    need!(
-        (!band.alone || rim_result_is_sound(&out)).then_some(()),
-        "result does not tessellate closed"
-    );
+    if band.alone {
+        out = need!(
+            super::used_up::settled(part, out),
+            "result does not tessellate closed"
+        );
+    }
     out.name = part.name.clone();
     out.color = part.color;
     Some(out)

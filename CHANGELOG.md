@@ -36,6 +36,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   millimetre off their faces, on the cone not closed. Blades with round ends are rounded across the
   rim of a hub too, and blades with corners across a rim where the hub turns by as little as
   eighteen degrees.
+- **Rounds and bevels that use up a whole face.** Both rims of a wall rounded by half its thickness,
+  a step as high as the rounds at its foot and its top, a slot's floor or a key's top rounded by half
+  its width, a post that comes to a point: the rounds now meet in one edge and the face between them
+  is gone, whichever comes first, also where a wall is that thin along one stretch only. The floor
+  of a slot and the top of a key were refused; a wall came out open along its top where its corners
+  were round, and with a spike in each corner where they were sharp and its rims were rounded one
+  after the other.
+- **The sides of a drafted extrusion are planes and cones**, and those of a scaled one planes; they
+  were free-form faces of the same shape. They are exported to STEP as what they are, and rounds
+  along them are true cylinders and rings.
 - **Slopes and low pads at an opening.** A side that slopes away from the open
   face keeps its wall up to the opening past a round between the two that is smaller than the wall;
   a pad on the open face lower than the wall is thick ends its wall square below the opening. Both

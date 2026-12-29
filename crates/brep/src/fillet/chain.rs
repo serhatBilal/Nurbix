@@ -1595,9 +1595,10 @@ struct Mitre {
     /// share. There both go on straight, each in a piece of its own, from the section square to
     /// it to the mitre.
     straight_on: Option<usize>,
-    /// The third edge of the corner, and what is left of it.
+    /// The third edge of the corner, and what is left of it (nothing, where the mitre ends in
+    /// that edge's other end).
     third: Arc<Edge>,
-    rest: Arc<Edge>,
+    rest: Option<Arc<Edge>>,
 }
 
 impl Mitre {
@@ -1655,10 +1656,7 @@ impl Mitre {
         };
         let (from, to) = (points[0], points[n]);
         let deep = if common == 0 { to } else { from };
-        let rest = match &third.curve {
-            Curve::Line { .. } => trimmed(third, v, deep, false, tol)?,
-            _ => cut_back(third, v, deep, tol)??,
-        };
+        let rest = cut_back(third, v, deep, tol)?;
         let own = |k: usize| -> Surface {
             let (_, _, ts, te) = pc.ends(k);
             let t = if k == after { ts } else { te };
@@ -1789,6 +1787,28 @@ fn gap(a: &[Vec3], b: &[Vec3]) -> f64 {
         }
     }
     best
+}
+
+/// How near the points of `e` come to the `edges`.
+pub(super) fn nearest(e: &Edge, edges: &[Arc<Edge>], fine: f64) -> f64 {
+    let line = e.polyline(fine);
+    let points = line
+        .windows(2)
+        .flat_map(|w| (0..=8).map(|i| w[0] + (w[1] - w[0]) * (i as f64 / 8.0)));
+    let lines: Vec<Vec<Vec3>> = edges.iter().map(|x| x.polyline(fine)).collect();
+    let to = |p: Vec3, w: &[Vec3]| {
+        let d = w[1] - w[0];
+        let t = ((p - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+        (w[0] + d * t - p).length()
+    };
+    let to = &to;
+    points
+        .flat_map(|p| {
+            lines
+                .iter()
+                .flat_map(move |l| l.windows(2).map(move |w| to(p, w)))
+        })
+        .fold(f64::MAX, f64::min)
 }
 
 /// A vertex of a [`PlaneChain`] as one or both of its edges there see it.
@@ -2109,8 +2129,18 @@ fn chain_direct(
     for k in 0..m {
         let (_, _, ts, _) = pc.ends(k);
         let (a, b) = (&pts[from[k]], &pts[to[k]]);
-        if pc.arc(k).is_none() && (0..2).any(|i| (b[i] - a[i]).dot(ts) < 1e-6 * diag) {
-            return None;
+        if pc.arc(k).is_none() {
+            for i in 0..2 {
+                if (b[i] - a[i]).length() < 10.0 * tol {
+                    // (but where the mitres at both its ends meet in one point)
+                    tip[k][i] = Some(a[i]);
+                } else if (b[i] - a[i]).dot(ts) < 1e-6 * diag {
+                    return None;
+                }
+            }
+            if tip[k].iter().all(|t| t.is_some()) {
+                return None;
+            }
         }
         // (an arc is cut back at a corner, or taken on there)
         let cut = |j: usize| meets(j).is_some() || vert[j].spent.is_some();
@@ -2135,6 +2165,7 @@ fn chain_direct(
     }
     // seams and end edges, shortened (or taken on)
     let mut cuts: Vec<(Arc<Edge>, Arc<Edge>)> = Vec::new();
+    let mut gone: Vec<Arc<Edge>> = Vec::new();
     for (j, here) in others.iter().enumerate() {
         // where a face goes on round the end's corner (the slab about the foot of a tower) its
         // edge with the end face lies the other way, and is taken on to the contact
@@ -2142,9 +2173,20 @@ fn chain_direct(
         for (e, role) in here {
             let (v, to) = (vert[j].v, pts[j][*role]);
             // (one between both ends of the chain is changed at each)
-            match cuts.iter_mut().find(|(old, _)| Arc::ptr_eq(old, e)) {
-                Some((_, new)) => *new = trimmed(new, v, to, longer, tol)?,
-                None => cuts.push((e.clone(), trimmed(e, v, to, longer, tol)?)),
+            let known = cuts.iter().position(|(old, _)| Arc::ptr_eq(old, e));
+            let now = known.map_or(e, |k| &cuts[k].1);
+            if (far_end(now, v) - to).length() < 10.0 * tol {
+                // (nothing is left of it)
+                if let Some(k) = known {
+                    cuts.remove(k);
+                }
+                gone.push(e.clone());
+                continue;
+            }
+            let new = trimmed(now, v, to, longer, tol)?;
+            match known {
+                Some(k) => cuts[k].1 = new,
+                None => cuts.push((e.clone(), new)),
             }
         }
     }
@@ -2154,10 +2196,11 @@ fn chain_direct(
             // (one between two of its vertices)
             return None;
         }
-        cuts.push((third.clone(), rest.clone()));
+        match rest {
+            Some(rest) => cuts.push((third.clone(), rest.clone())),
+            None => gone.push(third.clone()),
+        }
     }
-
-    let mut gone: Vec<Arc<Edge>> = Vec::new();
     for (e, rest) in under.iter().flatten().flat_map(|u| &u.cuts) {
         if cuts.iter().any(|(old, _)| Arc::ptr_eq(old, e)) {
             // (one between both ends)
@@ -2289,6 +2332,7 @@ fn chain_direct(
         }
     }
     let beside = under.iter().flatten().filter_map(|u| u.beside.as_ref());
+    let mut uses_up = false;
     let mut faces_seen = chain_faces.clone();
     faces_seen.sort_unstable();
     faces_seen.dedup();
@@ -2301,6 +2345,20 @@ fn chain_direct(
                     || gone.iter().any(|x| Arc::ptr_eq(x, e))
                     || beside.clone().any(|x| Arc::ptr_eq(x, e))
                 {
+                    continue;
+                }
+                // (one the contact lies along: nothing is left of the face between the two)
+                let touched = (contact.iter().enumerate()).any(|(i, side)| {
+                    let own = |k: usize| pc.roles[k][i].0 == f;
+                    let own = (side.iter().enumerate()).filter(|(k, _)| own(*k));
+                    let mut own = own.filter_map(|(_, c)| c.as_ref());
+                    own.any(|c| super::used_up::lies_along(c, e, tol))
+                });
+                if touched {
+                    if nearest(e, &pc.edges, fine) < reach - 3.0 * fine {
+                        return None;
+                    }
+                    uses_up = true;
                     continue;
                 }
                 let ends = short.iter().filter(|s| s.0 == f);
@@ -2543,6 +2601,9 @@ fn chain_direct(
         out.faces
             .push(made(straight(sec[*j], x.t), sec[*j], x.v, contacts, ends));
     }
+    // 5. where nothing is left of a face between the contact and another edge of it
+    let (out, met) = super::used_up::without_used_up(part, out)?;
+    (met || !uses_up).then_some(())?;
     rim_result_is_sound(&out).then_some(out)
 }
 
@@ -2848,7 +2909,9 @@ fn fillet_chain_at(
     if size <= 0.0 || !size.is_finite() {
         return Err(FilletError::BadSize);
     }
-    // circles written as NURBS made circles again (edge indices stay)
+    // flat faces and circles written as NURBS made planes and circles again (edge indices stay)
+    let planed = crate::circles::exact_planes(part);
+    let part = planed.as_ref().unwrap_or(part);
     let circled = crate::circles::exact_circles(part);
     let part = circled.as_ref().unwrap_or(part);
     let chain = tangent_chain(part, edge);
@@ -2932,7 +2995,7 @@ fn fillet_chain_at(
         }
         None => None,
     };
-    if let Some(out) = strips.filter(rim_result_is_sound) {
+    if let Some(out) = strips.and_then(|s| super::used_up::settled(part, s)) {
         // (where the chain comes back to a sharp corner its two ends cross, which one family of
         // strips tells only so well)
         let off = super::direct_free::strayed(part, &out);

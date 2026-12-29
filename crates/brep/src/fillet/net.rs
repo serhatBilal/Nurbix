@@ -670,10 +670,10 @@ impl Net<'_> {
     }
 
     /// An edge that stays, with its ends cut short.
-    fn stays(&self, i: usize) -> Option<Arc<Edge>> {
+    fn stays(&self, i: usize) -> Option<Option<Arc<Edge>>> {
         let e = &self.all[i];
         let Some(at) = self.short.get(&i) else {
-            return Some(e.clone());
+            return Some(Some(e.clone()));
         };
         let (ta, tb) = e.range();
         let to = |p: Option<Vec3>, t: f64, own: Vec3| match p {
@@ -685,9 +685,12 @@ impl Net<'_> {
         };
         let ((a, start), (b, end)) = (to(at[0], ta, e.start), to(at[1], tb, e.end));
         let left = (b - a) / (tb - ta);
-        let long = (end - start).length() > 10.0 * self.tol;
-        (left > 0.0 && left < 1.0 + 1e-9 && long)
-            .then(|| Arc::new(Edge::spanning(e.curve.clone(), start, end, a, b)))
+        if (end - start).length() < 10.0 * self.tol && left.abs() < 0.5 {
+            // (nothing, unless a round ends across a face there)
+            return self.across.is_empty().then_some(None);
+        }
+        (left > 0.0 && left < 1.0 + 1e-9)
+            .then(|| Some(Arc::new(Edge::spanning(e.curve.clone(), start, end, a, b))))
     }
 
     /// The round's own surface.
@@ -739,7 +742,7 @@ impl Net<'_> {
                 false => [Border::Point, Border::Point],
             });
         }
-        let mut stays: HashMap<*const Edge, Arc<Edge>> = HashMap::new();
+        let mut stays: HashMap<*const Edge, Option<Arc<Edge>>> = HashMap::new();
         for &i in self.short.keys() {
             stays.insert(Arc::as_ptr(&self.all[i]), self.stays(i)?);
         }
@@ -810,9 +813,12 @@ impl Net<'_> {
                                 Border::Point => continue,
                             }
                         }
-                        None => (stays.get(&Arc::as_ptr(&c.edge)))
-                            .unwrap_or(&c.edge)
-                            .clone(),
+                        None => match stays.get(&Arc::as_ptr(&c.edge)) {
+                            None => c.edge.clone(),
+                            Some(Some(left)) => left.clone(),
+                            // (nothing: the edges beside it meet there)
+                            Some(None) => continue,
+                        },
                     };
                     let end = if c.forward { edge.end } else { edge.start };
                     let was = if c.forward { c.edge.end } else { c.edge.start };
@@ -1132,9 +1138,10 @@ fn together(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
     };
     let given = net.picks[..picked.len()].iter();
     let edges: Vec<Arc<Edge>> = given.map(|p| p.edge.clone()).collect();
-    let good = net.clear(&out)
-        && rim_result_is_sound(&out)
-        && free::cutter_served(part, &out, &edges, size, false);
+    let clear = net.clear(&out);
+    let (out, _) = super::used_up::without_used_up(part, out)?;
+    let good =
+        clear && rim_result_is_sound(&out) && free::cutter_served(part, &out, &edges, size, false);
     if trace() {
         let how = if good {
             "rounded together"

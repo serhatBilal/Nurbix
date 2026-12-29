@@ -22,6 +22,7 @@ mod rim_arc;
 mod shrink;
 mod smooth;
 mod strip;
+mod used_up;
 
 pub use smooth::smooth_rounds;
 
@@ -2531,6 +2532,9 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         done.color = part.color;
         return Ok(done);
     }
+    // (one alone has nothing to meet)
+    let good =
+        |p: &Part| picked.len() < 2 || check::as_the_ball_rolls(part, p, &picked, size, false);
     let (done, left) = chain::outlines(part, &picked, size, false);
     if left.len() < picked.len() {
         let left: Vec<usize> = (left.iter())
@@ -2538,7 +2542,8 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
             .collect();
         return match left.is_empty() {
             true => Ok(done),
-            false => fillet_edges(&done, &left, size),
+            false => fillet_edges(&done, &left, size)
+                .or_else(|e| rim_after_rim(part, &picked, size, false, &good).ok_or(e)),
         };
     }
     let tol = 1e-7 * diag_of(part);
@@ -2673,9 +2678,6 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         out.name = part.name.clone();
         out.color = part.color;
     }
-    // (one alone has nothing to meet)
-    let good =
-        |p: &Part| picked.len() < 2 || check::as_the_ball_rolls(part, p, &picked, size, false);
     let in_turn = one_by_one(part, out.clone(), &rest, size, false, &good);
     let meshed = |p: &Part| {
         let of = p.faces.iter();
@@ -2700,10 +2702,74 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         let rest: Vec<usize> = (rest.into_iter()).filter(|i| !lone.contains(i)).collect();
         let made = one_by_one(part, p, &rest, size, false, &good);
         if in_turn.is_err() || (made.as_ref()).is_ok_and(|p| meshed(p) <= meshed(part)) {
-            return made.or(in_turn);
+            let made = made.or(in_turn);
+            return made.or_else(|e| rim_after_rim(part, &picked, size, false, &good).ok_or(e));
         }
     }
-    in_turn
+    in_turn.or_else(|e| rim_after_rim(part, &picked, size, false, &good).ok_or(e))
+}
+
+/// The edges `picked` of `part`, two outlines that do not touch each other, rounded or bevelled
+/// one after the other, either first: rounds that use up what lies between them (both rims of a
+/// wall whose corners are sharp inside) may come out in one order only. `None` where they do in
+/// neither, or are no such edges.
+fn rim_after_rim(
+    part: &Part,
+    picked: &[usize],
+    size: f64,
+    chamfer: bool,
+    good: &dyn Fn(&Part) -> bool,
+) -> Option<Part> {
+    let all = part.edges();
+    let tol = 1e-6 * diag_of(part);
+    let meet = |a: usize, b: usize| {
+        let ends = |i: usize| [all[i].start, all[i].end];
+        let near = |v: Vec3| ends(b).iter().any(|w| (*w - v).length() < tol);
+        a == b || ends(a).into_iter().any(near)
+    };
+    let mut rims: Vec<Vec<usize>> = Vec::new();
+    for &i in picked {
+        let mut own = tangent_chain(part, i);
+        let (with, others): (Vec<_>, Vec<_>) =
+            (rims.into_iter()).partition(|r| r.iter().any(|&a| own.iter().any(|&b| meet(a, b))));
+        own.extend(with.into_iter().flatten());
+        own.sort_unstable();
+        own.dedup();
+        rims = others;
+        rims.push(own);
+    }
+    let chain = |p: &Part, own: &[usize]| tangent_chain(p, own[0]).len() >= own.len();
+    let [one, other] = &rims[..] else {
+        return None;
+    };
+    if chain(part, one) && chain(part, other) {
+        return None;
+    }
+    // (rounds that do not come near each other are the same in any order)
+    let edges = |rim: &[usize]| rim.iter().map(|&i| all[i].clone()).collect::<Vec<_>>();
+    let other = edges(other);
+    let mut far = one
+        .iter()
+        .map(|&i| chain::nearest(&all[i], &other, 0.01 * size));
+    if far.all(|d| d > 2.5 * size) {
+        return None;
+    }
+    let step = |p: Part, rim: &Vec<usize>| -> Option<Part> {
+        let own = rim.iter().map(|&i| remains(&p, &all[i]));
+        let own: Vec<usize> = own.collect::<Option<_>>()?;
+        let made = match (chain(&p, &own), chamfer) {
+            (true, _) => fillet_chain(&p, own[0], size, chamfer),
+            (_, true) => chamfer_edges(&p, &own, size),
+            (_, false) => fillet_edges(&p, &own, size),
+        };
+        made.ok()
+    };
+    let out = [[0, 1], [1, 0]].into_iter().find_map(|order| {
+        let first = step(part.clone(), &rims[order[0]])?;
+        step(first, &rims[order[1]]).filter(good)
+    })?;
+    made_by("rims one after another");
+    Some(out)
 }
 
 /// Bevel the edges `edges` of `part` (indices into [`Part::edges`]) by `size` as one feature, each
@@ -2744,10 +2810,11 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
         left.sort_unstable();
         one_by_one(part, done, &left, size, true, &good)
     };
-    match with_last(&on_rims) {
+    let done = match with_last(&on_rims) {
         Err(_) if !on_rims.is_empty() => with_last(&[]),
         done => done,
-    }
+    };
+    done.or_else(|e| rim_after_rim(part, &picked, size, true, &good).ok_or(e))
 }
 
 /// Those of the edges `picked` of `part` that end in a corner of a plane face whose whole outline
@@ -3393,24 +3460,22 @@ fn fillet_with_retries(
             edges.iter().filter(points).count()
         };
         let done = free::lone_strips(part, edge_index, size, across);
-        let done = done.filter(|d| given(d) <= given(part) && rim_result_is_sound(d));
+        let done = done.filter(|d| given(d) <= given(part));
+        let done = done.and_then(|d| used_up::settled(part, d));
         if let Some(done) = done {
             made_by("an edge's strips");
             return Ok(done);
         }
     }
     if size_end.is_none() && !chamfer {
-        if let Some(done) = free::closed_rim_fillet(part, edge_index, size) {
-            if rim_result_is_sound(&done) {
-                made_by("a closed rim's rolling ball");
-                return Ok(done);
-            }
+        let settled = |done: Part| used_up::settled(part, done);
+        if let Some(done) = free::closed_rim_fillet(part, edge_index, size).and_then(settled) {
+            made_by("a closed rim's rolling ball");
+            return Ok(done);
         }
-        if let Some(done) = free::open_edge_fillet(part, edge_index, size) {
-            if rim_result_is_sound(&done) {
-                made_by("an open edge's rolling ball");
-                return Ok(done);
-            }
+        if let Some(done) = free::open_edge_fillet(part, edge_index, size).and_then(settled) {
+            made_by("an open edge's rolling ball");
+            return Ok(done);
         }
         if points {
             let alone = || chain::tangent_chain(part, edge_index).len() == 1;
