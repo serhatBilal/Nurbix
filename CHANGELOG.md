@@ -6,9 +6,20 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+
+### Changed
+
+## 0.1.0-beta.9 (2026-12-29)
+
+Rounding, bevelling and hollowing hold up on far more parts. All edges of most common parts are
+rounded or bevelled in one step; blades, bosses and keys are rounded at the foot on many more
+surfaces; rounds may use up a whole face; and more imported solids are hollowed with exact faces and
+even walls, with a face open too. More of what cannot be made right is refused, where it came out
+with splinters or gaps.
+
+### Added
 - **Curvature-continuous rounds larger than the rounded corners they run past.** They were refused
   where an arc's round was made; they now end in a point there and meet above it, as those do.
-
 - **A body that is there in triangles only says so, and why.** Where a joined, cut or crossed body
   could not be made with exact faces, its triangles stood in without a word. The reason is now told
   in the status line, in the model tree and in the properties, and to tools that drive the program;
@@ -17,20 +28,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   side, a cylinder as wide as its block. It was "could not rebuild the result boundary".
 
 ### Changed
-- **Solids with curvature-continuous rounds are hollowed with even walls and exact faces** also
-  where the rounds run past corners narrower than they are, and where they are only a little larger
-  than the wall is thick: such a round bends more tightly in its middle than the wall allows, and
-  the cavity now has an edge there. Many of these came out with uneven walls or were refused.
-- **More imported parts are hollowed with even walls where the wall is thicker than their rounds.**
-  A round given in free form that turns about a corner of a post comes together in the wall, but
-  only nearly in a point; the faces beside it now meet there. So do strips that the wall uses up
-  exactly, and edges that lie almost one on the other. On the NIST test parts 31 shells that were
-  refused, or came out in triangles, are now made with exact faces (180 of them, at eight walls).
-- **Imported parts are hollowed exactly with a face open too.** Below an open face that goes on
-  smoothly in the round beside it the walls now end square at the opening, also where such rounds
-  meet at a corner, where a rounded edge runs along the opening, or where a bead goes round it.
-  With each of their six largest flat faces open in turn, and walls of half a percent of their
-  size, the NIST test parts gave 24 exact shells and now give 88, of the 108 with room for the wall.
+- **All edges of a part rounded in one step, on more parts.** Thirty common parts (brackets, a
+  flange, shafts, a pulley, a link, a lever, boxes with ribs and bosses) were rounded and bevelled
+  whole, by their outer and inner edges and by pairs. Edges the part is hollow in are now filled
+  first and the others run on round what fills them: every edge of a bracket with a gusset is
+  rounded in about a second, without the spurs that stood in its inner corners. A round along an arc
+  and one along the straight edge at its end meet in the line their surfaces cross in.
+- **The feet of steps, bars and arms that run round corners.** Where a bar runs into a round eye
+  (the arm of a lever, the web of a link) all the edges between them are rounded or bevelled at
+  once: over the top first, then up the sides. So is a step that goes round the upright edge of
+  another. All edges of a block with two steps and of a link are bevelled in one step now, and those
+  of a shaft with a keyway at more sizes; they were refused.
 - **The foot of a boss or a blade is rounded all round its corners, whatever it stands on.** The
   rounds of its sides now go on past the corner and meet there in a clean mitre, one face for each
   edge: twisted blades on a plate, rectangular bosses and keys on a round shaft, blades that reach
@@ -50,30 +58,33 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   of a slot and the top of a key were refused; a wall came out open along its top where its corners
   were round, and with a spike in each corner where they were sharp and its rims were rounded one
   after the other.
-- **All edges of a part rounded in one step, on more parts.** Thirty common parts (brackets, a
-  flange, shafts, a pulley, a link, a lever, boxes with ribs and bosses) were rounded and bevelled
-  whole, by their outer and inner edges and by pairs. Edges the part is hollow in are now filled
-  first and the others run on round what fills them: every edge of a bracket with a gusset is
-  rounded in about a second, without the spurs that stood in its inner corners. A round along an arc
-  and one along the straight edge at its end meet in the line their surfaces cross in.
-- **The feet of steps, bars and arms that run round corners.** Where a bar runs into a round eye
-  (the arm of a lever, the web of a link) all the edges between them are rounded or bevelled at
-  once: over the top first, then up the sides. So is a step that goes round the upright edge of
-  another. All edges of a block with two steps and of a link are bevelled in one step now, and those
-  of a shaft with a keyway at more sizes; they were refused.
-- **The sides of a drafted extrusion are planes and cones**, and those of a scaled one planes; they
-  were free-form faces of the same shape. They are exported to STEP as what they are, and rounds
-  along them are true cylinders and rings.
-- **Slopes and low pads at an opening.** A side that slopes away from the open
-  face keeps its wall up to the opening past a round between the two that is smaller than the wall;
-  a pad on the open face lower than the wall is thick ends its wall square below the opening. Both
-  were refused or came out in triangles.
+- **Imported parts are hollowed exactly with a face open too.** Below an open face that goes on
+  smoothly in the round beside it the walls now end square at the opening, also where such rounds
+  meet at a corner, where a rounded edge runs along the opening, or where a bead goes round it.
+  With each of their six largest flat faces open in turn, and walls of half a percent of their
+  size, the NIST test parts gave 24 exact shells and now give 88, of the 108 with room for the wall.
+- **More imported parts are hollowed with even walls where the wall is thicker than their rounds.**
+  A round given in free form that turns about a corner of a post comes together in the wall, but
+  only nearly in a point; the faces beside it now meet there. So do strips that the wall uses up
+  exactly, and edges that lie almost one on the other. On the NIST test parts 31 shells that were
+  refused, or came out in triangles, are now made with exact faces (180 of them, at eight walls).
 - **Free-form rounds that a wall all but uses up** (a blade's foot of radius 1 at a wall of 0.95)
   no longer keep a solid from being hollowed exactly, nor do walls hardly thicker than the gaps
   between a file's own faces. Ventilator, closed, has exact faces all through at every wall tried
   from 0.04 to 1.6 mm; it was refused at 0.05 mm and between 0.75 and 0.95 mm.
+- **Solids with curvature-continuous rounds are hollowed with even walls and exact faces** also
+  where the rounds run past corners narrower than they are, and where they are only a little larger
+  than the wall is thick: such a round bends more tightly in its middle than the wall allows, and
+  the cavity now has an edge there. Many of these came out with uneven walls or were refused.
+- **Slopes and low pads at an opening.** A side that slopes away from the open
+  face keeps its wall up to the opening past a round between the two that is smaller than the wall;
+  a pad on the open face lower than the wall is thick ends its wall square below the opening. Both
+  were refused or came out in triangles.
 - **An opening is made straight in the open face**, without cutting the whole solid with its
   cavity. Ventilator with its hub open, walls 0.23 mm thick, now has exact faces all through.
+- **The sides of a drafted extrusion are planes and cones**, and those of a scaled one planes; they
+  were free-form faces of the same shape. They are exported to STEP as what they are, and rounds
+  along them are true cylinders and rings.
 
 ### Fixed
 - **Small ledges and splinters where a hollow edge is rounded together with a rim at its end.** The
