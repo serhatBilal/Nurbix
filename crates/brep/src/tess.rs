@@ -3,6 +3,7 @@
 //! (plus interior Steiner points on curved surfaces) and lifted back to 3D.
 
 use crate::geom::{Curve, Surface};
+use crate::outline::Outline;
 use crate::topo::{Edge, Face, Part};
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -51,7 +52,7 @@ pub fn tessellate_part(part: &Part, p: &TessParams) -> (TriMesh, TessReport) {
 }
 
 /// A face's mesh, and whether its boundary crossed itself on the way.
-type FaceMesh = (Result<TriMesh, &'static str>, bool);
+pub(crate) type FaceMesh = (Result<TriMesh, &'static str>, bool);
 
 /// Like [`tessellate_part`], also returning the index of the source face of every triangle.
 pub fn tessellate_part_tagged(part: &Part, p: &TessParams) -> (TriMesh, Vec<u32>, TessReport) {
@@ -82,12 +83,14 @@ fn tessellate_part_with(
     use rayon::prelude::*;
     use std::collections::{HashMap, HashSet};
     let mesh_with = |f: &Face, as_is: bool| -> FaceMesh {
-        CROSSED.with(|c| c.set(false));
-        AS_IS.with(|c| c.set(as_is));
-        let r = nurbix_nurbs::work::catch(|| try_tessellate_face(f, p))
-            .unwrap_or(Err("triangulation failed"));
-        AS_IS.with(|c| c.set(false));
-        (r, CROSSED.with(|c| c.get()))
+        crate::drawn::drawn(f, (*p, as_is), || {
+            CROSSED.with(|c| c.set(false));
+            AS_IS.with(|c| c.set(as_is));
+            let r = nurbix_nurbs::work::catch(|| try_tessellate_face(f, p))
+                .unwrap_or(Err("triangulation failed"));
+            AS_IS.with(|c| c.set(false));
+            (r, CROSSED.with(|c| c.get()))
+        })
     };
     let mesh_face = |f: &Face| mesh_with(f, false);
     let mut results: Vec<FaceMesh> = part.faces.par_iter().map(mesh_face).collect();
@@ -2459,65 +2462,28 @@ pub(crate) fn loop_uv_area(face: &Face, l: &crate::topo::Loop, deflection: f64) 
 
 /// A face's boundary laid out in its surface's parameters as for tessellation (with
 /// `deflection`), for [`outline_contains`]; `None` where it cannot be laid out.
-pub(crate) fn face_outline(face: &Face, deflection: f64) -> Option<Vec<Vec<[f64; 2]>>> {
+pub(crate) fn face_outline(face: &Face, deflection: f64) -> Option<Outline> {
     let p = TessParams {
         deflection,
         max_angle: 0.2,
         refine: false,
     };
-    Some(
-        boundary_polygons(face, &p)?
-            .into_iter()
-            .map(|poly| poly.uv.iter().map(|&(u, v)| [u, v]).collect())
-            .collect(),
-    )
+    let loops: Vec<Vec<[f64; 2]>> = boundary_polygons(face, &p)?
+        .into_iter()
+        .map(|poly| poly.uv.iter().map(|&(u, v)| [u, v]).collect())
+        .collect();
+    Some(loops.into())
 }
 
 /// Whether the point `q` of a face's surface lies within its [`face_outline`] (a period
 /// either way).
-pub(crate) fn outline_contains(face: &Face, outline: &[Vec<[f64; 2]>], q: Vec3) -> bool {
-    let (u, v) = face.surface.inverse(q, None);
-    let shifts = |period: Option<f64>| match period {
-        Some(t) => vec![0.0, -t, t, -2.0 * t, 2.0 * t],
-        None => vec![0.0],
-    };
-    let (su, sv) = (
-        shifts(face.surface.period_u()),
-        shifts(face.surface.period_v()),
-    );
-    let inside = |u: f64, v: f64| {
-        su.iter()
-            .any(|du| sv.iter().any(|dv| point_in_polys(outline, u + du, v + dv)))
-    };
-    // (a point on the seam a band's outline is cut open along, which is no edge of the face,
-    // counts as on whichever side: nudged across it, where the outline spans the period)
-    let nudge = |period: Option<f64>, axis: usize| match period {
-        Some(t) => {
-            let (lo, hi) = outline
-                .iter()
-                .flatten()
-                .fold((f64::MAX, f64::MIN), |(lo, hi), q| {
-                    (lo.min(q[axis]), hi.max(q[axis]))
-                });
-            if hi - lo >= t * (1.0 - 1e-9) {
-                vec![0.0, -1e-9 * t, 1e-9 * t]
-            } else {
-                vec![0.0]
-            }
-        }
-        None => vec![0.0],
-    };
-    let (nu, nv) = (
-        nudge(face.surface.period_u(), 0),
-        nudge(face.surface.period_v(), 1),
-    );
-    nu.iter()
-        .any(|du| nv.iter().any(|dv| inside(u + du, v + dv)))
+pub(crate) fn outline_contains(face: &Face, outline: &Outline, q: Vec3) -> bool {
+    outline.contains(face, q)
 }
 
 /// Whether the parameters `u`, `v`, laid out as a face's [`face_outline`] is, lie within that.
-pub(crate) fn outline_holds(outline: &[Vec<[f64; 2]>], u: f64, v: f64) -> bool {
-    point_in_polys(outline, u, v)
+pub(crate) fn outline_holds(outline: &Outline, u: f64, v: f64) -> bool {
+    outline.holds(u, v)
 }
 
 fn point_in_polys(polys: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {

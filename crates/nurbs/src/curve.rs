@@ -1,6 +1,6 @@
 //! NURBS curves (The NURBS Book, Chapters 3–5).
 
-use crate::basis::{basis_funs, ders_basis_funs, find_span, small_basis, SMALL};
+use crate::basis::{basis_funs, ders_basis_funs, find_span, small_basis, small_ders, SMALL};
 use crate::math::{binomial, Vec3, Vec4};
 use crate::Error;
 
@@ -105,6 +105,13 @@ impl NurbsCurve {
 
     /// A3.2 / A4.2 — point and derivatives up to order `d`; `result[k]` is C^(k)(u).
     pub fn derivs_at(&self, u: f64, d: usize) -> Vec<Vec3> {
+        if d <= 2 && self.degree <= SMALL {
+            return self.few_derivs(u, d)[..=d].to_vec();
+        }
+        self.derivs_any(u, d)
+    }
+
+    fn derivs_any(&self, u: f64, d: usize) -> Vec<Vec3> {
         let p = self.degree;
         let du = d.min(p);
         let span = find_span(self.n(), p, u, &self.knots);
@@ -116,6 +123,44 @@ impl NurbsCurve {
             }
         }
         unweighted(&cw)
+    }
+
+    /// The point and the first two derivatives (zero past the degree).
+    pub fn two_derivs_at(&self, u: f64) -> [Vec3; 3] {
+        if self.degree <= SMALL {
+            return self.few_derivs(u, 2);
+        }
+        let d = self.derivs_any(u, 2);
+        [d[0], d[1], d[2]]
+    }
+
+    /// The point and the first derivative.
+    pub fn tangent_at(&self, u: f64) -> [Vec3; 2] {
+        if self.degree <= SMALL {
+            let [point, first, _] = self.few_derivs(u, 1);
+            return [point, first];
+        }
+        let d = self.derivs_any(u, 1);
+        [d[0], d[1]]
+    }
+
+    /// [`NurbsCurve::derivs_any`] up to the second derivative without a memory allocation (for
+    /// degrees up to [`SMALL`]; those past `d` are zero): the same sums in the same order, so
+    /// the same numbers.
+    fn few_derivs(&self, u: f64, d: usize) -> [Vec3; 3] {
+        let p = self.degree;
+        let du = d.min(p);
+        let span = find_span(self.n(), p, u, &self.knots);
+        let nders = small_ders(span, u, p, du, &self.knots);
+        let mut cw = [Vec4::ZERO; 3];
+        for (row, sum) in nders.iter().zip(&mut cw).take(du + 1) {
+            for (j, x) in row[..=p].iter().enumerate() {
+                *sum += self.ctrl[span - p + j] * *x;
+            }
+        }
+        let mut out = unweighted_two(cw);
+        out.iter_mut().skip(d + 1).for_each(|x| *x = Vec3::ZERO);
+        out
     }
 
     /// A3.3 — control points of the derivative curves up to order `d` (at most the degree):
@@ -318,6 +363,15 @@ impl NurbsCurve {
     }
 }
 
+/// [`unweighted`] of the point and the first two derivatives.
+fn unweighted_two(cw: [Vec4; 3]) -> [Vec3; 3] {
+    let w = cw[0].w;
+    let point = cw[0].xyz() / w;
+    let first = (cw[1].xyz() - point * cw[1].w) / w;
+    let second = (cw[2].xyz() - first * (2.0 * cw[1].w) - point * cw[2].w) / w;
+    [point, first, second]
+}
+
 /// A4.2's last step: the Cartesian derivatives of a curve from those of its homogeneous form
 /// (`cw[k]` = C_w^(k)), the weight function's contribution removed.
 fn unweighted(cw: &[Vec4]) -> Vec<Vec3> {
@@ -330,4 +384,32 @@ fn unweighted(cw: &[Vec4]) -> Vec<Vec3> {
         ck.push(v / cw[0].w);
     }
     ck
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_derivatives_without_allocation_are_the_same_numbers() {
+        for degree in 1..=11usize {
+            let n = degree + 4;
+            let point =
+                |i: usize| Vec3::new(i as f64, (1.7 * i as f64).sin(), 0.3 * (i * i) as f64);
+            let points: Vec<Vec3> = (0..n).map(point).collect();
+            let weights: Vec<f64> = (0..n).map(|i| 1.0 + 0.4 * (i as f64).cos()).collect();
+            let mut knots = vec![0.0; degree + 1];
+            knots.extend([0.2, 0.55, 0.7]);
+            knots.extend(vec![1.0; degree + 1]);
+            let c = NurbsCurve::new(degree, knots, &points, &weights).unwrap();
+            for k in 0..=40 {
+                let u = k as f64 / 40.0;
+                assert_eq!(
+                    c.derivs_at(u, 2),
+                    c.two_derivs_at(u),
+                    "degree {degree} at {u}"
+                );
+            }
+        }
+    }
 }

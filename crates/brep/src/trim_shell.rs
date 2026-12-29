@@ -26,6 +26,7 @@ use crate::boolean::{boolean, BoolError};
 use crate::exact::{param_on, regions, turned};
 use crate::geom::{Curve, Frame, NurbsPatch, Surface};
 use crate::naming::same_surface;
+use crate::outline::Outline;
 use crate::round_shell::{outward, unit, RoundShellError};
 use crate::shell::{is_sound, is_sound_as_laid, Offsetable};
 use crate::ssi;
@@ -54,7 +55,7 @@ fn traced() -> bool {
 }
 
 /// Whether `q`, a point of the face's surface or of what that would go on in, lies on the face.
-fn lies_in(face: &Face, outline: &[Vec<[f64; 2]>], q: Vec3) -> bool {
+fn lies_in(face: &Face, outline: &Outline, q: Vec3) -> bool {
     if matches!(face.surface, Surface::Nurbs(_) | Surface::Offset { .. }) {
         // (the nearest point of a surface that ends short of it is on that one's border)
         let (u, v) = face.surface.inverse(q, None);
@@ -140,7 +141,7 @@ struct Own {
     dist: Offsetable,
     /// The face as its outline is laid out, and the outline.
     placed: Face,
-    outline: Vec<Vec<[f64; 2]>>,
+    outline: Outline,
     borders: Vec<Border>,
     open: bool,
     /// Whether nothing is left of it as it is moved: a round no larger than the wall.
@@ -771,7 +772,7 @@ type Taken = (bool, bool);
 type Walked = (bool, bool);
 
 /// A face of the cavity: its sheet, the face as its outline is laid out, and the outline.
-type Laid = (usize, Face, Vec<Vec<[f64; 2]>>);
+type Laid = (usize, Face, Outline);
 
 /// An edge of the solid, with the faces it lies between.
 struct Between {

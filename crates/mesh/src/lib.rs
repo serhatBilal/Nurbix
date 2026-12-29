@@ -34,6 +34,7 @@ pub mod timing;
 pub mod tree;
 pub mod u3d;
 pub mod vcarve;
+pub mod weld;
 mod xml;
 mod zip;
 pub use zip::read_zip;

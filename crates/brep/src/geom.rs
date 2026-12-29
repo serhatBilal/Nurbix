@@ -10,7 +10,6 @@
 use nurbix_nurbs::{NurbsCurve, NurbsSurface, Vec3};
 use std::cell::RefCell;
 use std::f64::consts::TAU;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// Right-handed orthonormal frame.
@@ -194,6 +193,11 @@ impl std::fmt::Debug for NurbsPatch {
 }
 
 impl NurbsPatch {
+    /// Where its surface lies in memory: patches of one address are of one surface.
+    pub(crate) fn address(&self) -> usize {
+        Arc::as_ptr(&self.surf) as usize
+    }
+
     /// The underlying NURBS surface.
     pub fn inner(&self) -> &NurbsSurface {
         &self.surf
@@ -1207,13 +1211,12 @@ impl Surface {
                 let turn_of = |e0: Vec3| axis.dot(e0.cross(ep)).atan2(e0.dot(ep));
                 let curve = Projector::new(curve);
                 let far = {
-                    let pts: Vec<Vec3> = if curve.seeds.is_empty() {
-                        [0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0]
+                    let pts: Vec<Vec3> = match &curve.seeds {
+                        Some(seeds) => seeds.points.clone(),
+                        None => [0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0]
                             .iter()
                             .map(|t| curve.point(*t))
-                            .collect()
-                    } else {
-                        curve.seeds.iter().map(|s| s.1).collect()
+                            .collect(),
                     };
                     pts.into_iter()
                         .map(radial)
@@ -1388,7 +1391,7 @@ fn ruling_near(c: &Curve, dir: Vec3, p: Vec3, margin: f64) -> f64 {
             });
             let seen = NurbsCurve::from_homogeneous(n.degree(), n.knots().to_vec(), ctrl.collect());
             let c = seen.as_ref().unwrap_or(n);
-            nurbs_curve_inverse_in(c, flat(p), &nurbs_curve_seeds(c), margin)
+            nurbs_curve_inverse_in(c, flat(p), &CurveSeeds::new(c), margin)
         }
         Curve::Circle { .. } | Curve::Ellipse { .. } => c.inverse(p),
     }
@@ -1751,7 +1754,7 @@ impl Curve {
                 frame.x * (-radius * t.sin()) + frame.y * (radius * t.cos())
             }
             Curve::Ellipse { frame, a, b } => frame.x * (-a * t.sin()) + frame.y * (b * t.cos()),
-            Curve::Nurbs(c) => c.derivs_at(t, 1)[1],
+            Curve::Nurbs(c) => c.tangent_at(t)[1],
             Curve::Polyline(p) => {
                 let i = (t.floor().max(0.0) as usize).min(p.len() - 2);
                 p[i + 1] - p[i]
@@ -1765,7 +1768,7 @@ impl Curve {
             Curve::Line { .. } | Curve::Polyline(_) => Vec3::ZERO,
             Curve::Circle { frame, radius } => (frame.x * t.cos() + frame.y * t.sin()) * -*radius,
             Curve::Ellipse { frame, a, b } => frame.x * (-a * t.cos()) + frame.y * (-b * t.sin()),
-            Curve::Nurbs(c) => c.derivs_at(t, 2)[2],
+            Curve::Nurbs(c) => c.two_derivs_at(t)[2],
         }
     }
 
@@ -1816,80 +1819,177 @@ fn nurbs_curve_inverse(c: &Arc<NurbsCurve>, p: Vec3) -> f64 {
     nurbs_curve_inverse_from(c, p, &kept_seeds(c))
 }
 
-/// The samples of a curve, with its parameters there.
-type Seeds = Rc<[(f64, Vec3)]>;
-
-/// [`nurbs_curve_seeds`], kept for the curves last asked for by this thread: one is searched for
-/// the points nearest to many others, one after the other.
-fn kept_seeds(c: &Arc<NurbsCurve>) -> Seeds {
-    const KEPT: usize = 256;
-    /// (a curve of more control points has its samples made anew: they would take much room)
-    const MOST: usize = 64;
-    type Kept = Vec<Option<(Arc<NurbsCurve>, Seeds)>>;
-    thread_local! {
-        static SEEDS: RefCell<Kept> = const { RefCell::new(Vec::new()) };
-    }
-    if c.control_points().len() > MOST {
-        return nurbs_curve_seeds(c).into();
-    }
-    // (a curve kept here stays alive, so its address is no other one's)
-    let at = (Arc::as_ptr(c) as usize >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
-    let at = at >> (usize::BITS - KEPT.ilog2());
-    SEEDS.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if kept.is_empty() {
-            kept.resize_with(KEPT, || None);
-        }
-        if let Some((of, seeds)) = &kept[at] {
-            if Arc::ptr_eq(of, c) {
-                return seeds.clone();
-            }
-        }
-        let seeds: Seeds = nurbs_curve_seeds(c).into();
-        kept[at] = Some((c.clone(), seeds.clone()));
-        seeds
-    })
+/// The samples of a NURBS curve that seed a closest-point search on it, evenly over its domain:
+/// in runs, so that the nearest is found without looking at each (the curves two surfaces meet
+/// in have hundreds of control points, and sixteen times as many samples).
+struct CurveSeeds {
+    domain: (f64, f64),
+    points: Vec<Vec3>,
+    /// A ball round each [`CurveSeeds::RUN`] samples that follow each other.
+    runs: Vec<(Vec3, f64)>,
 }
 
-/// The samples of a NURBS curve that seed a closest-point search on it.
-fn nurbs_curve_seeds(c: &NurbsCurve) -> Vec<(f64, Vec3)> {
-    let (a, b) = c.domain();
-    let n = 16 * c.control_points().len();
-    (0..=n)
-        .map(|i| {
-            let t = a + (b - a) * i as f64 / n as f64;
-            (t, c.point_at(t))
-        })
-        .collect()
+impl CurveSeeds {
+    const RUN: usize = 32;
+
+    fn new(c: &NurbsCurve) -> CurveSeeds {
+        let domain = c.domain();
+        let mut out = CurveSeeds {
+            domain,
+            points: Vec::new(),
+            runs: Vec::new(),
+        };
+        let n = 16 * c.control_points().len();
+        out.points = (0..=n).map(|i| c.point_at(out.at(i, n))).collect();
+        let ball = |run: &[Vec3]| {
+            let sum = run.iter().fold(Vec3::ZERO, |s, q| s + *q);
+            let middle = sum * (1.0 / run.len() as f64);
+            let off = |q: &Vec3| (*q - middle).length();
+            (middle, run.iter().map(off).fold(0.0, f64::max))
+        };
+        out.runs = out.points.chunks(Self::RUN).map(ball).collect();
+        out
+    }
+
+    /// The parameter of sample `i`, `n` the last one.
+    fn at(&self, i: usize, n: usize) -> f64 {
+        let (a, b) = self.domain;
+        a + (b - a) * i as f64 / n as f64
+    }
+
+    /// The parameter of the sample nearest to `p` (of several as near, the first).
+    fn nearest(&self, p: Vec3) -> Option<f64> {
+        let mut best = (f64::MAX, usize::MAX);
+        let mut look = |k: usize| {
+            let first = k * Self::RUN;
+            let last = (first + Self::RUN).min(self.points.len());
+            for (i, q) in self.points[first..last].iter().enumerate() {
+                best = match ((*q - p).length(), first + i) {
+                    new if new < best => new,
+                    _ => best,
+                };
+            }
+            best.0
+        };
+        // (rounding must not hide one)
+        let least = |(middle, radius): &(Vec3, f64)| {
+            let d = (*middle - p).length();
+            d - radius - 1e-12 * (d + radius)
+        };
+        match self.runs.len() {
+            0 => {}
+            1 => {
+                look(0);
+            }
+            _ => {
+                let far: Vec<f64> = self.runs.iter().map(least).collect();
+                let first = (0..far.len()).min_by(|a, b| far[*a].total_cmp(&far[*b]))?;
+                let mut near = look(first);
+                for (k, least) in far.iter().enumerate() {
+                    if k != first && *least <= near {
+                        near = look(k);
+                    }
+                }
+            }
+        }
+        (best.0 < f64::MAX).then(|| self.at(best.1, self.points.len() - 1))
+    }
+
+    /// Whether the curve ends where it begins.
+    fn closed(&self) -> bool {
+        match (self.points.first(), self.points.last()) {
+            (Some(s), Some(e)) => (*s - *e).length() <= 1e-9 * (1.0 + s.length()),
+            _ => false,
+        }
+    }
+}
+
+/// Curves and their samples, each at the place its address leads to, and how many samples in all.
+#[derive(Default)]
+struct KeptSeeds {
+    slots: Vec<Option<(Arc<NurbsCurve>, Arc<CurveSeeds>)>>,
+    samples: usize,
+}
+
+impl KeptSeeds {
+    fn get(&self, c: &Arc<NurbsCurve>, at: usize) -> Option<Arc<CurveSeeds>> {
+        // (a curve kept here stays alive, so its address is no other one's)
+        match self.slots.get(at % self.slots.len().max(1)) {
+            Some(Some((of, seeds))) if Arc::ptr_eq(of, c) => Some(seeds.clone()),
+            _ => None,
+        }
+    }
+
+    /// Keeps them, in one of `slots` places and with at most `most` samples in all.
+    fn put(
+        &mut self,
+        (c, seeds): (&Arc<NurbsCurve>, &Arc<CurveSeeds>),
+        at: usize,
+        slots: usize,
+        most: usize,
+    ) {
+        let new = seeds.points.len();
+        if new > most {
+            return;
+        }
+        if self.slots.is_empty() || self.samples + new > most {
+            self.slots.clear();
+            self.slots.resize_with(slots, || None);
+            self.samples = 0;
+        }
+        let old = self.slots[at % slots].replace((c.clone(), seeds.clone()));
+        self.samples += new;
+        self.samples -= old.map_or(0, |(_, s)| s.points.len());
+    }
+}
+
+/// The [`CurveSeeds`] of a curve, kept for the curves last asked for: one is searched for the
+/// points nearest to many others, one after the other, and by several threads. (Each has a few
+/// at hand, so that they do not wait for each other.)
+fn kept_seeds(c: &Arc<NurbsCurve>) -> Arc<CurveSeeds> {
+    // (samples of 24 bytes: some 2 MB a thread, 50 MB for all)
+    const OWN: (usize, usize) = (256, 80_000);
+    const ALL: (usize, usize) = (4096, 2_000_000);
+    thread_local! {
+        static SEEDS: RefCell<KeptSeeds> = RefCell::new(KeptSeeds::default());
+    }
+    static SHARED: std::sync::RwLock<Option<KeptSeeds>> = std::sync::RwLock::new(None);
+    let at = (Arc::as_ptr(c) as usize >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize);
+    let at = at >> (usize::BITS / 2);
+    if let Some(seeds) = SEEDS.with(|own| own.borrow().get(c, at)) {
+        return seeds;
+    }
+    let known = {
+        let shared = SHARED.read().unwrap_or_else(|e| e.into_inner());
+        shared.as_ref().and_then(|s| s.get(c, at))
+    };
+    let seeds = known.unwrap_or_else(|| {
+        let seeds = Arc::new(CurveSeeds::new(c));
+        let mut shared = SHARED.write().unwrap_or_else(|e| e.into_inner());
+        let shared = shared.get_or_insert_with(KeptSeeds::default);
+        shared.put((c, &seeds), at, ALL.0, ALL.1);
+        seeds
+    });
+    SEEDS.with(|own| own.borrow_mut().put((c, &seeds), at, OWN.0, OWN.1));
+    seeds
 }
 
 /// Closest point on a NURBS curve, by Newton from the nearest of its `seeds`.
-fn nurbs_curve_inverse_from(c: &NurbsCurve, p: Vec3, seeds: &[(f64, Vec3)]) -> f64 {
+fn nurbs_curve_inverse_from(c: &NurbsCurve, p: Vec3, seeds: &CurveSeeds) -> f64 {
     nurbs_curve_inverse_in(c, p, seeds, 0.0)
 }
 
 /// [`nurbs_curve_inverse_from`] on the curve continued past its ends (its end spans) by
 /// `margin` of its domain.
-fn nurbs_curve_inverse_in(c: &NurbsCurve, p: Vec3, seeds: &[(f64, Vec3)], margin: f64) -> f64 {
+fn nurbs_curve_inverse_in(c: &NurbsCurve, p: Vec3, seeds: &CurveSeeds, margin: f64) -> f64 {
     let (a0, b0) = c.domain();
     let (a, b) = (a0 - margin * (b0 - a0), b0 + margin * (b0 - a0));
-    let mut best = (f64::MAX, a);
-    for &(t, q) in seeds {
-        let d = (q - p).length();
-        if d < best.0 {
-            best = (d, t);
-        }
-    }
     // a closed curve goes on past its end from its start (the nearest sample may be the
     // start when the point lies just before the end)
-    let closed = margin == 0.0
-        && match (seeds.first(), seeds.last()) {
-            (Some((_, s)), Some((_, e))) => (*s - *e).length() <= 1e-9 * (1.0 + s.length()),
-            _ => false,
-        };
-    let mut t = best.1;
+    let closed = margin == 0.0 && seeds.closed();
+    let mut t = seeds.nearest(p).unwrap_or(a);
     for _ in 0..40 {
-        let d = c.derivs_at(t, 2);
+        let d = c.two_derivs_at(t);
         let r = d[0] - p;
         let den = d[1].dot(d[1]) + r.dot(d[2]);
         if den.abs() < 1e-18 {
@@ -1916,7 +2016,7 @@ fn nurbs_curve_inverse_in(c: &NurbsCurve, p: Vec3, seeds: &[(f64, Vec3)], margin
 /// and again until the parameters settle): a NURBS curve's seeds are evaluated once.
 struct Projector<'a> {
     curve: &'a Curve,
-    seeds: Vec<(f64, Vec3)>,
+    seeds: Option<CurveSeeds>,
 }
 
 impl std::ops::Deref for Projector<'_> {
@@ -1930,16 +2030,16 @@ impl std::ops::Deref for Projector<'_> {
 impl<'a> Projector<'a> {
     fn new(curve: &'a Curve) -> Self {
         let seeds = match curve {
-            Curve::Nurbs(c) => nurbs_curve_seeds(c),
-            _ => Vec::new(),
+            Curve::Nurbs(c) => Some(CurveSeeds::new(c)),
+            _ => None,
         };
         Self { curve, seeds }
     }
 
     fn inverse(&self, p: Vec3) -> f64 {
-        match self.curve {
-            Curve::Nurbs(c) => nurbs_curve_inverse_from(c, p, &self.seeds),
-            other => other.inverse(p),
+        match (self.curve, &self.seeds) {
+            (Curve::Nurbs(c), Some(seeds)) => nurbs_curve_inverse_from(c, p, seeds),
+            (other, _) => other.inverse(p),
         }
     }
 }
@@ -1947,6 +2047,38 @@ impl<'a> Projector<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nearest sample of a curve is the one that looking at every one finds (of several as
+    /// near, the first), and no point of the run it is in is passed over.
+    #[test]
+    fn the_nearest_sample_of_a_curve_is_found_by_its_runs() {
+        let at = |k: usize| {
+            let t = 0.21 * k as f64;
+            Vec3::new((3.0 + t.sin()) * t.cos(), 3.0 * t.sin(), 0.1 * t)
+        };
+        for n in [4, 30, 400] {
+            let pts: Vec<Vec3> = (0..n).map(at).collect();
+            let c = nurbix_nurbs::fit::interpolate_curve(&pts, 3).unwrap();
+            let seeds = CurveSeeds::new(&c);
+            let last = seeds.points.len() - 1;
+            let (a, b) = c.domain();
+            for k in 0..300 {
+                let p = match k % 3 {
+                    0 => pts[k % n],
+                    1 => at(k) * 1.1 + Vec3::new(0.3, -0.2, 0.1),
+                    _ => Vec3::new(0.0, 0.0, 0.02 * k as f64),
+                };
+                let mut best = (f64::MAX, a);
+                for (i, q) in seeds.points.iter().enumerate() {
+                    let d = (*q - p).length();
+                    if d < best.0 {
+                        best = (d, a + (b - a) * i as f64 / last as f64);
+                    }
+                }
+                assert_eq!(seeds.nearest(p), Some(best.1), "{n} {k}");
+            }
+        }
+    }
 
     /// The nearest point of a swept surface, also where the curve swept runs aslant to the
     /// sweep: the line there from any point off the surface is square to it.

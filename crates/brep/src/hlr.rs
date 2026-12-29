@@ -23,6 +23,7 @@
 //! MIT or Apache-2.0).
 
 use crate::geom::{Curve, Frame, Surface};
+use crate::outline::Outline;
 use crate::tess::{face_outline, outline_contains, tessellate_part_tagged, TessParams};
 use crate::topo::Part;
 use nurbix_mesh::drawing::{mesh_silhouettes, CircArc, Kind, Line, View, ViewSpec};
@@ -44,7 +45,7 @@ pub enum HlrBody<'a> {
 
 /// One face's outline in its surface's parameters and its triangles.
 struct FaceData {
-    outline: Option<Vec<Vec<[f64; 2]>>>,
+    outline: Option<Outline>,
     tris: Vec<[Vec3; 3]>,
 }
 

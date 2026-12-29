@@ -5,6 +5,7 @@ use crate::assembly::Model;
 use crate::files::{self, PALETTE};
 use crate::model::{refresh_cache, Body, BuiltCache, Pmi};
 use nurbix_mesh::threemf;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -530,6 +531,14 @@ fn info(args: &[String]) -> Result<String, String> {
         let names: Vec<&str> = family.iter().map(|c| c.name.as_str()).collect();
         rows.push(("family", names.join(", ")));
     }
+    // (each body's volume is kept once it is known: all of them worked out at once)
+    let shown: Vec<_> = (loaded.bodies.iter())
+        .filter_map(|b| loaded.cache.get(b.id))
+        .filter(|built| !built.mesh.triangles.is_empty())
+        .collect();
+    shown.par_iter().for_each(|built| {
+        built.measures();
+    });
     let (mut brep, mut meshes, mut tris, mut closed) = (0, 0, 0, 0);
     let mut open: Vec<&str> = Vec::new();
     let mut parts: HashSet<*const nurbix_brep::Part> = HashSet::new();

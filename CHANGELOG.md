@@ -8,6 +8,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ### Added
 
 ### Changed
+- **Opening, rounding, bevelling and hollowing are faster.** Reading a file and measuring what is in
+  it takes 1.7 s instead of 9.0 for a buggy's front suspension, 1.5 s instead of 4.5 for a cast
+  housing and 1.2 s instead of 2.3 for an industrial robot; rounding the edges of the NIST test part
+  FTC-10 one after another takes 1.7 s instead of 6.2, and hollowing CTC-04 0.7 s instead of 1.2.
+  Faces that a step leaves as they were are not meshed again each time the result is checked or
+  shown, the points a B-spline edge is searched by are worked out once for all threads, and welding,
+  the check whether a body is closed and the question whether a point is on a face look at far fewer
+  places. The results are the same.
 - **All edges of a lever and of a shaft with a flat are bevelled in one step.** Where a bevelled
   outline runs past a hollow upright edge that is bevelled too, it goes on over what fills that edge;
   a corner lifted off by such a fill is no longer taken for one that was left sharp. Bevels round a

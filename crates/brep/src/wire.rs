@@ -804,7 +804,7 @@ fn iso_spans(
     let look = held.clamp(lo + 1e-7 * (hi - lo), hi - 1e-7 * (hi - lo));
     let turn = |q: &[f64; 2]| if along_u { (q[0], q[1]) } else { (q[1], q[0]) };
     let mut cuts: Vec<f64> = Vec::new();
-    for l in &outline {
+    for l in outline.iter() {
         for k in 0..l.len() {
             let ((s, a), (t, b)) = (turn(&l[k]), turn(&l[(k + 1) % l.len()]));
             if (a > look) != (b > look) {

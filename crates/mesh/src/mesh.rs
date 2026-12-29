@@ -1,3 +1,4 @@
+use crate::weld::{QuickMap, Welder};
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
 
@@ -386,40 +387,9 @@ impl TriMesh {
     /// Neighbouring grid cells are searched, so coincident points are always merged
     /// even when they straddle a cell boundary. Normals are dropped.
     pub fn weld(&mut self, tol: f64) {
-        let cell = |v: Vec3| {
-            (
-                (v.x / tol).floor() as i64,
-                (v.y / tol).floor() as i64,
-                (v.z / tol).floor() as i64,
-            )
-        };
-        let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
-        let mut verts: Vec<Vec3> = Vec::new();
-        let remap: Vec<u32> = self
-            .vertices
-            .iter()
-            .map(|&v| {
-                let (cx, cy, cz) = cell(v);
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            if let Some(list) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
-                                if let Some(&i) =
-                                    list.iter().find(|&&i| verts[i as usize].distance(v) <= tol)
-                                {
-                                    return i;
-                                }
-                            }
-                        }
-                    }
-                }
-                verts.push(v);
-                let i = (verts.len() - 1) as u32;
-                grid.entry((cx, cy, cz)).or_default().push(i);
-                i
-            })
-            .collect();
-        self.vertices = verts;
+        let mut welder = Welder::new(tol);
+        let remap: Vec<u32> = self.vertices.iter().map(|v| welder.place(*v)).collect();
+        self.vertices = welder.into_points();
         self.normals.clear();
         self.triangles = self
             .triangles
@@ -461,7 +431,7 @@ impl TriMesh {
     /// Edge-manifold, closed check: every undirected edge used by exactly two
     /// triangles with opposite orientation. Meshes must be welded first.
     pub fn is_watertight(&self) -> bool {
-        let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
+        let mut edges: QuickMap<(u32, u32), i32> = QuickMap::default();
         for t in &self.triangles {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
@@ -494,7 +464,7 @@ impl TriMesh {
         w.weld(weld_tol);
         let cos_limit = angle_deg.to_radians().cos();
         let normals: Vec<Option<Vec3>> = (0..w.triangles.len()).map(|t| w.face_normal(t)).collect();
-        let mut adj: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        let mut adj: QuickMap<(u32, u32), Vec<u32>> = QuickMap::default();
         for (ti, t) in w.triangles.iter().enumerate() {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);

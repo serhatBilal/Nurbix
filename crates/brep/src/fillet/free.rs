@@ -9,6 +9,7 @@ use super::{
     clip_half_space, clip_near, diag_of, faces_of, third_face_normal, Cutter, FilletError,
 };
 use crate::geom::{Curve, Frame, Surface};
+use crate::outline;
 use crate::profile::{revolve, Loop2, Profile, ProfileAxis, Seg2};
 use crate::topo::{CoEdge, Edge, Face, Loop, Part};
 use nurbix_nurbs::fit::{interpolate_curve, interpolate_surface};
@@ -1072,7 +1073,7 @@ pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64, chamfer: bool
     let diag = diag_of(part);
     let st = stations(edge, 9, diag);
     let mut hints = [None, None];
-    let mut outlines: HashMap<usize, Option<Vec<Vec<[f64; 2]>>>> = HashMap::new();
+    let mut outlines: HashMap<usize, Option<outline::Outline>> = HashMap::new();
     let (mut placed, mut off) = (0, [0, 0]);
     for &(e, t) in &st[1..st.len() - 1] {
         let Ok((o, _)) = section_at(
@@ -1395,7 +1396,7 @@ fn strays(part: &Part, edges: &[Arc<Edge>], ends: &[OpenEnd], size: f64, chamfer
     let diag = diag_of(part);
     let fine = (diag * 5e-4).min(0.01 * size);
     let slack = 0.03 * size;
-    let mut outlines: HashMap<usize, Option<Vec<Vec<[f64; 2]>>>> = HashMap::new();
+    let mut outlines: HashMap<usize, Option<outline::Outline>> = HashMap::new();
     let mut solid: Option<nurbix_mesh::tree::Tree> = None;
     for edge in edges {
         let uses = faces_of(part, edge);
@@ -1422,7 +1423,7 @@ fn strays(part: &Part, edges: &[Arc<Edge>], ends: &[OpenEnd], size: f64, chamfer
                 let outline = outlines
                     .entry(fi)
                     .or_insert_with(|| crate::tess::face_outline(face, fine));
-                let on = |o: &Vec<Vec<[f64; 2]>>| crate::tess::outline_contains(face, o, q);
+                let on = |o: &outline::Outline| crate::tess::outline_contains(face, o, q);
                 if outline.as_ref().is_none_or(on) {
                     continue;
                 }
@@ -1469,7 +1470,7 @@ fn touches_inside(
     q: Vec3,
     size: f64,
     diag: f64,
-    outlines: &mut HashMap<usize, Option<Vec<Vec<[f64; 2]>>>>,
+    outlines: &mut HashMap<usize, Option<outline::Outline>>,
 ) -> bool {
     let mut on = |gi: usize| {
         let g = &part.faces[gi];

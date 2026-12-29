@@ -2,6 +2,7 @@
 //! which faces are near (a triangle on a rounded face lies beside it by as much as the
 //! tolerances asked about).
 
+use crate::outline::Outline;
 use crate::tess::{face_outline, outline_contains, tessellate_part_tagged, well_placed};
 use crate::topo::{Edge, Face, Part};
 use crate::{Surface, TessParams};
@@ -14,14 +15,14 @@ use std::sync::{Arc, OnceLock};
 /// A face as it is asked about: laid out well, with its outline in its parameters.
 pub(crate) struct Laid {
     face: Face,
-    outline: Option<Vec<Vec<[f64; 2]>>>,
+    outline: Option<Outline>,
     edges: Vec<Arc<Edge>>,
     /// The tip of the cone it lies on, where it goes all round that.
     tip: Option<Vec3>,
 }
 
 /// The tip of the cone a face lies on, where that goes all round it.
-fn round_tip(face: &Face, outline: &[Vec<[f64; 2]>]) -> Option<Vec3> {
+fn round_tip(face: &Face, outline: &Outline) -> Option<Vec3> {
     let Surface::Cone {
         frame,
         radius,

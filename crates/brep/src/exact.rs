@@ -192,7 +192,7 @@ struct Sub {
 type Seam = (Arc<Edge>, usize, f64, f64);
 
 /// A face's boundary laid out in its surface's parameters.
-type Outline = Vec<Vec<[f64; 2]>>;
+use crate::outline::Outline;
 
 /// The faces of a solid an edge of it lies in, and whether each walks it forwards.
 type Uses = HashMap<Key, Vec<(usize, bool)>>;

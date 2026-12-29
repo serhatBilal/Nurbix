@@ -22,6 +22,9 @@
 
 use crate::tess::{face_outline, outline_contains};
 use crate::topo::Part;
+use nurbix_mesh::weld::{QuickMap, Welder};
+use nurbix_mesh::TriMesh;
+use rayon::prelude::*;
 
 /// `part` with the faces whose sense disagrees with their loops turned, and how many.
 pub fn orient_faces(part: &Part) -> (Part, usize) {
@@ -85,21 +88,24 @@ pub fn repair_orientation(part: &Part) -> Option<(Part, usize)> {
     // so the steps are tried from where each leaves off, the first that closes kept: the
     // loops, the shared edges and the open edges; the shared edges and the open edges; the
     // open edges alone
-    let starts = [
-        orient_consistently(&orient_faces(part).0).0,
-        orient_consistently(part).0,
-        part.clone(),
+    let starts: [fn(&Part) -> Part; 3] = [
+        |p| orient_consistently(&orient_faces(p).0).0,
+        |p| orient_consistently(p).0,
+        Part::clone,
     ];
-    for mut b in starts {
-        if !closes(&b) && turn_open_faces(&mut b) > 0 {
+    let tried = |start: fn(&Part) -> Part| -> Option<(Part, usize)> {
+        let mut b = start(part);
+        let mut shut = closes(&b);
+        if !shut && turn_open_faces(&mut b) > 0 {
             outward(&mut b);
+            // (as it was it does not close: that need not be asked again)
+            shut = turned(&b) > 0 && closes(&b);
         }
         let n = turned(&b);
-        if n > 0 && closes(&b) {
-            return Some((b, n));
-        }
-    }
-    None
+        (n > 0 && shut).then_some((b, n))
+    };
+    // (all at once, the first of them that closes taken)
+    starts.into_par_iter().find_map_first(tried)
 }
 
 /// The boundary of face `f` as points along its loops, each with the way its loop runs there.
@@ -345,43 +351,82 @@ fn outward(part: &mut Part) -> bool {
     true
 }
 
-/// The directed edges of the faces' triangles (welded together) that have no reverse, in all
-/// and by face.
-fn open_edges(meshes: &[nurbix_mesh::TriMesh], tol: f64) -> (usize, Vec<usize>) {
-    use std::collections::HashMap;
-    let mut all = nurbix_mesh::TriMesh::default();
-    let mut tags = Vec::new();
-    for (i, m) in meshes.iter().enumerate() {
-        let base = all.vertices.len() as u32;
-        all.vertices.extend_from_slice(&m.vertices);
+/// The directed edges of the faces' triangles (welded together) and how many of them have no
+/// reverse, kept up as single faces change: asking it of all the triangles again for each
+/// change took most of the time a file with open bodies needs to open.
+struct OpenEdges {
+    welder: Welder,
+    /// Each face's edges, and how often each edge is there in all.
+    of: Vec<Vec<(u32, u32)>>,
+    many: QuickMap<(u32, u32), usize>,
+    open: usize,
+}
+
+impl OpenEdges {
+    fn new(meshes: &[TriMesh], tol: f64) -> OpenEdges {
+        let mut out = OpenEdges {
+            welder: Welder::new(tol),
+            of: vec![Vec::new(); meshes.len()],
+            many: QuickMap::default(),
+            open: 0,
+        };
+        for (i, m) in meshes.iter().enumerate() {
+            out.put(i, m);
+        }
+        out
+    }
+
+    /// How many of the edges `e` and its reverse are open, being there as often as that.
+    fn odd(a: usize, b: usize) -> usize {
+        if a == b {
+            0
+        } else {
+            a + b
+        }
+    }
+
+    /// One more of the edge `e`, or one less.
+    fn count(&mut self, e: (u32, u32), more: bool) {
+        let back = self.many.get(&(e.1, e.0)).copied().unwrap_or(0);
+        let own = self.many.entry(e).or_default();
+        self.open -= Self::odd(*own, back);
+        *own = if more { *own + 1 } else { *own - 1 };
+        self.open += Self::odd(*own, back);
+    }
+
+    /// Face `i` drawn as `m`; its edges before.
+    fn put(&mut self, i: usize, m: &TriMesh) -> Vec<(u32, u32)> {
+        let map: Vec<u32> = m.vertices.iter().map(|v| self.welder.place(*v)).collect();
+        let mut edges = Vec::with_capacity(3 * m.triangles.len());
         for t in &m.triangles {
-            all.triangles.push([t[0] + base, t[1] + base, t[2] + base]);
-            tags.push(i);
+            let t = t.map(|k| map[k as usize]);
+            let around = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+            edges.extend(around.into_iter().filter(|e| e.0 != e.1));
         }
+        self.put_edges(i, edges)
     }
-    let map = weld_map(&all.vertices, tol);
-    let mut dir: HashMap<(u32, u32), usize> = HashMap::new();
-    let mut owner = Vec::new();
-    for (ti, t) in all.triangles.iter().enumerate() {
-        let t = [map[t[0] as usize], map[t[1] as usize], map[t[2] as usize]];
-        for k in 0..3 {
-            let e = (t[k], t[(k + 1) % 3]);
-            if e.0 != e.1 {
-                *dir.entry(e).or_default() += 1;
-                owner.push((e, tags[ti]));
-            }
+
+    fn put_edges(&mut self, i: usize, edges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+        let old = std::mem::replace(&mut self.of[i], edges);
+        for e in &old {
+            self.count(*e, false);
         }
-    }
-    let mut by_face = vec![0; meshes.len()];
-    let mut total = 0;
-    for (e, f) in owner {
-        let back = dir.get(&(e.1, e.0)).copied().unwrap_or(0);
-        if back != dir[&e] {
-            by_face[f] += 1;
-            total += 1;
+        for k in 0..self.of[i].len() {
+            self.count(self.of[i][k], true);
         }
+        old
     }
-    (total, by_face)
+
+    /// The faces with open edges, the one with the most first.
+    fn worst(&self) -> Vec<usize> {
+        let open = |e: &&(u32, u32)| self.many[*e] != self.many.get(&(e.1, e.0)).map_or(0, |n| *n);
+        let mut all: Vec<(usize, usize)> = (self.of.iter().enumerate())
+            .map(|(i, edges)| (edges.iter().filter(open).count(), i))
+            .filter(|x| x.0 > 0)
+            .collect();
+        all.sort_by_key(|x| std::cmp::Reverse(x.0));
+        all.into_iter().map(|x| x.1).collect()
+    }
 }
 
 /// Turn a face: its sense, and with `whole` its loops too.
@@ -397,44 +442,6 @@ fn turn(f: &mut crate::topo::Face, whole: bool) {
     }
 }
 
-/// For each point the index of the first point within `tol` of it.
-fn weld_map(points: &[nurbix_nurbs::Vec3], tol: f64) -> Vec<u32> {
-    use std::collections::HashMap;
-    let cell = |v: nurbix_nurbs::Vec3| {
-        (
-            (v.x / tol).floor() as i64,
-            (v.y / tol).floor() as i64,
-            (v.z / tol).floor() as i64,
-        )
-    };
-    let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
-    let mut map = Vec::with_capacity(points.len());
-    for (i, &v) in points.iter().enumerate() {
-        let c = cell(v);
-        let mut found = None;
-        'look: for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(list) = grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)) {
-                        if let Some(&j) = list
-                            .iter()
-                            .find(|&&j| (points[j as usize] - v).length() <= tol)
-                        {
-                            found = Some(j);
-                            break 'look;
-                        }
-                    }
-                }
-            }
-        }
-        map.push(found.unwrap_or_else(|| {
-            grid.entry(c).or_default().push(i as u32);
-            i as u32
-        }));
-    }
-    map
-}
-
 /// Faces next to edges the triangles leave open, turned one at a time where that leaves fewer
 /// open edges (for faces whose loops do not tell their sense, such as a half ball bounded by
 /// its equator alone); how many were turned.
@@ -442,22 +449,20 @@ fn turn_open_faces(part: &mut Part) -> usize {
     let p = crate::tess::TessParams::for_part(part);
     let diag = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
     let tol = 1e-6 * diag;
-    let Some(mut meshes) = part
+    let Some(meshes) = part
         .faces
-        .iter()
+        .par_iter()
         .map(|f| crate::tess::tessellate_face(f, &p))
         .collect::<Option<Vec<_>>>()
     else {
         return 0;
     };
-    let (mut open, mut by_face) = open_edges(&meshes, tol);
+    let mut edges = OpenEdges::new(&meshes, tol);
     let mut turned = 0;
     let mut tries = 0;
-    while open > 0 && tries < 32 {
-        let mut order: Vec<usize> = (0..meshes.len()).filter(|i| by_face[*i] > 0).collect();
-        order.sort_by_key(|i| std::cmp::Reverse(by_face[*i]));
+    while edges.open > 0 && tries < 32 {
         let mut better = false;
-        'faces: for i in order.into_iter().take(8) {
+        'faces: for i in edges.worst().into_iter().take(8) {
             // its sense alone, or the face turned whole (sense and loops)
             for whole in [false, true] {
                 tries += 1;
@@ -467,15 +472,15 @@ fn turn_open_faces(part: &mut Part) -> usize {
                     part.faces[i] = before;
                     continue;
                 };
-                let old = std::mem::replace(&mut meshes[i], m);
-                let (o, b) = open_edges(&meshes, tol);
-                if o < open {
-                    (open, by_face) = (o, b);
+                let (open, places) = (edges.open, edges.welder.points().len());
+                let old = edges.put(i, &m);
+                if edges.open < open {
                     turned += 1;
                     better = true;
                     break 'faces;
                 }
-                meshes[i] = old;
+                edges.put_edges(i, old);
+                edges.welder.back_to(places);
                 part.faces[i] = before;
             }
         }

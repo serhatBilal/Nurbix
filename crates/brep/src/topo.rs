@@ -511,12 +511,12 @@ impl Part {
         if self.faces.is_empty() {
             return self.wires.clone();
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = nurbix_mesh::weld::QuickMap::default();
         let mut out = Vec::new();
         for f in &self.faces {
             for l in &f.loops {
                 for ce in &l.coedges {
-                    if seen.insert(Arc::as_ptr(&ce.edge)) {
+                    if seen.insert(Arc::as_ptr(&ce.edge), ()).is_none() {
                         out.push(ce.edge.clone());
                     }
                 }
