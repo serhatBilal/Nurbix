@@ -2912,6 +2912,53 @@ fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
     first
 }
 
+/// The edges `lone` of `part` in the order in which their rounds can end on each other: where
+/// two of them meet at a corner whose third edge stays as it is, the one that reaches farther
+/// along that edge first. (The other then ends on its round; the other way round that one would
+/// have to end on the round and on the face beside it.) In the order given where nothing is
+/// told, or where each would have to be before the next all round.
+fn farthest_first(part: &Part, lone: &[usize], size: f64) -> Vec<usize> {
+    let all = part.edges();
+    let tol = 1e-7 * diag_of(part);
+    let at = |i: usize, v: Vec3| {
+        [all[i].start, all[i].end]
+            .iter()
+            .any(|w| (*w - v).length() < tol)
+    };
+    let faces = |i: usize| faces_of(part, &all[i]).into_iter().map(|(f, _)| f);
+    let mut before: Vec<(usize, usize)> = Vec::new();
+    for &i in lone {
+        for v in [all[i].start, all[i].end] {
+            let here: Vec<usize> = (0..all.len()).filter(|&k| at(k, v)).collect();
+            let others = here.iter().copied().filter(|&k| k != i);
+            let [j, k] = others.collect::<Vec<_>>()[..] else {
+                continue;
+            };
+            let (j, side) = if lone.contains(&j) { (j, k) } else { (k, j) };
+            if !lone.contains(&j) || lone.contains(&side) {
+                continue;
+            }
+            let reach = |i: usize| {
+                let f = faces(i).find(|&f| faces(side).any(|g| g == f))?;
+                direct_free::reach_along(part, &all[i], &all[side], f, v, size)
+            };
+            if let (Some(a), Some(b)) = (reach(i), reach(j)) {
+                if a > b + 1e-6 * size {
+                    before.push((i, j));
+                }
+            }
+        }
+    }
+    let mut left = lone.to_vec();
+    let mut order = Vec::new();
+    while !left.is_empty() {
+        let free = |j: &usize| !before.iter().any(|(a, b)| b == j && left.contains(a));
+        let next = left.iter().position(free).unwrap_or(0);
+        order.push(left.remove(next));
+    }
+    order
+}
+
 /// Whether the solid stands out in the edge (and is not hollow there).
 fn sticks_out(part: &Part, edge: &Arc<Edge>) -> bool {
     let [(f, along), (g, _)] = faces_of(part, edge)[..] else {
@@ -2976,25 +3023,60 @@ fn one_by_one(
         }
         (every, true)
     });
+    let lone = match chamfer {
+        true => lone,
+        false => farthest_first(part, &lone, size),
+    };
     let [first, lone] = [first, lone].map(|edges| (edges, false));
     // (a round that must follow a curved face at one end cannot meet others in mitres at the
     // other: it goes first, and they meet it)
     let (mut curved, flat): (Vec<usize>, Vec<usize>) =
         (lone.0.iter()).partition(|&&i| ends_on_a_curved_face(part, &all[i]));
     curved.extend(flat);
+    if !chamfer {
+        curved = farthest_first(part, &curved, size);
+    }
     let curved = (curved, false);
+    let meets_another = |i: usize| {
+        let tol = 1e-7 * diag_of(part);
+        let ends = |i: usize| [all[i].start, all[i].end];
+        let near = |v: &Vec3, w: &Vec3| (*v - *w).length() < tol;
+        let shares = |k: usize| ends(i).iter().any(|v| ends(k).iter().any(|w| near(v, w)));
+        picked.iter().any(|&k| k != i && shares(k))
+    };
     let step = |on: &Part, &(i, whole): &(usize, bool)| -> Result<Part, FilletError> {
         let mut out = on.clone();
+        let plain = matches!(all[i].curve, Curve::Line { .. } | Curve::Circle { .. });
+        let meets = !whole && meets_another(i);
+        let free = !plain && meets;
+        let closing = if meets {
+            Closing::Mitre
+        } else {
+            Closing::Point
+        };
         // (cut in two by a round across it, it is there twice; cut to nothing, or taken with
         // its chain, not at all)
         for _ in 0..4 {
             let Some(i) = remains(&out, &all[i]) else {
                 break;
             };
-            out = match (whole, chain::whole_stretch(&out, i)) {
-                (true, _) => chain::fillet_chain(&out, i, size, chamfer)?,
-                (_, Some((out, i))) => fillet_edge(&out, i, size, chamfer)?,
-                (_, None) => fillet_edge(&out, i, size, chamfer)?,
+            if whole {
+                out = chain::fillet_chain(&out, i, size, chamfer)?;
+                continue;
+            }
+            let (on, i) = chain::whole_stretch(&out, i).unwrap_or((out, i));
+            // (where others end on this round it goes on past the corner: a line's and an arc's
+            // always do, a strip's own surface stops there)
+            let direct = || {
+                let made = direct_free::free_direct(&on, i, size, false, true);
+                let made = made.filter(rim_result_is_sound)?;
+                made_by("the edit between any faces");
+                Some(made)
+            };
+            let direct = (free && !chamfer).then(direct).flatten();
+            out = match direct {
+                Some(made) => made,
+                None => fillet_with_retries(&on, i, size, None, chamfer, closing)?,
             };
         }
         // (cut short by an earlier round, it may have ended there: it goes on to where the edge
@@ -3193,7 +3275,14 @@ pub fn fillet_edge_var(
     size_end: f64,
     chamfer: bool,
 ) -> Result<Part, FilletError> {
-    fillet_with_retries(part, edge_index, size, Some(size_end), chamfer, false)
+    fillet_with_retries(
+        part,
+        edge_index,
+        size,
+        Some(size_end),
+        chamfer,
+        Closing::Never,
+    )
 }
 
 /// Whether an edited part tessellates into a closed solid (checked before it replaces the
@@ -3228,19 +3317,30 @@ fn cut_result_is_sound(part: &Part) -> bool {
     rep.failed_faces == 0 && m.is_watertight() && m.signed_volume() > 0.0
 }
 
+/// Whether a round may close in a point at an end (see [`free::pointed_edge_fillet`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Closing {
+    /// Not that of an edge of a chain rounded edge after edge (the ball would shrink to nothing
+    /// at every vertex of the chain).
+    Never,
+    /// That of an edge alone in its tangent chain.
+    Point,
+    /// So may that of an edge that meets others to be rounded with it, but it ends on their
+    /// rounds in a mitre where it can.
+    Mitre,
+}
+
 /// Run the cutter boolean, retrying with other clearances when the first attempt degenerates
-/// (boundary that cannot be rebuilt, operand not closed, tessellation trouble). With `points`,
-/// an edge alone in its tangent chain may close in a point at an end (see
-/// [`free::pointed_edge_fillet`]); an edge of a chain rounded edge after edge must not (the
-/// ball would shrink to nothing at every vertex of the chain).
+/// (boundary that cannot be rebuilt, operand not closed, tessellation trouble).
 fn fillet_with_retries(
     part: &Part,
     edge_index: usize,
     size: f64,
     size_end: Option<f64>,
     chamfer: bool,
-    points: bool,
+    closing: Closing,
 ) -> Result<Part, FilletError> {
+    let points = closing != Closing::Never;
     // circles written as NURBS made circles again: the exact rim edits know them
     let circled = crate::circles::exact_circles(part);
     let part = circled.as_ref().unwrap_or(part);
@@ -3306,6 +3406,13 @@ fn fillet_with_retries(
             let alone = || chain::tangent_chain(part, edge_index).len() == 1;
             if let Some(done) = free::pointed_edge_fillet(part, edge_index, size, &alone) {
                 if rim_result_is_sound(&done) {
+                    // (it closes in a point beside an earlier round, too)
+                    let whole = || direct_free::free_direct(part, edge_index, size, false, true);
+                    let whole = (closing == Closing::Mitre).then(whole).flatten();
+                    if let Some(whole) = whole.filter(rim_result_is_sound) {
+                        made_by("the edit between any faces");
+                        return Ok(whole);
+                    }
                     made_by("a pointed edge's rolling ball");
                     return Ok(done);
                 }
@@ -3483,7 +3590,7 @@ pub fn fillet_edge(
     size: f64,
     chamfer: bool,
 ) -> Result<Part, FilletError> {
-    fillet_with_retries(part, edge_index, size, None, chamfer, true)
+    fillet_with_retries(part, edge_index, size, None, chamfer, Closing::Point)
 }
 
 /// [`fillet_edge`] for an edge of a tangent chain rounded edge after edge: its ends stay
@@ -3494,7 +3601,7 @@ pub(crate) fn fillet_chain_link(
     size: f64,
     chamfer: bool,
 ) -> Result<Part, FilletError> {
-    fillet_with_retries(part, edge_index, size, None, chamfer, false)
+    fillet_with_retries(part, edge_index, size, None, chamfer, Closing::Never)
 }
 
 #[cfg(test)]

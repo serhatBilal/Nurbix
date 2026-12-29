@@ -24,6 +24,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   meet at a corner, where a rounded edge runs along the opening, or where a bead goes round it.
   With each of their six largest flat faces open in turn, and walls of half a percent of their
   size, the NIST test parts gave 24 exact shells and now give 88, of the 108 with room for the wall.
+- **The foot of a boss or a blade is rounded all round its corners, whatever it stands on.** The
+  rounds of its sides now go on past the corner and meet there in a clean mitre, one face for each
+  edge: twisted blades on a plate, rectangular bosses and keys on a round shaft, blades that reach
+  over the rim of a hub. So far only flat sides on a flat face came out like that; a boss on a shaft
+  got twenty small faces, twisted blades with corners were refused.
 - **Slopes and low pads at an opening.** A side that slopes away from the open
   face keeps its wall up to the opening past a round between the two that is smaller than the wall;
   a pad on the open face lower than the wall is thick ends its wall square below the opening. Both

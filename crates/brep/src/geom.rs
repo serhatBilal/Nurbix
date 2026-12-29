@@ -494,6 +494,11 @@ impl Surface {
     /// high degree soon curls up out there, back over the surface itself). `None` where it has no
     /// such side (an elementary surface goes on by itself, a closed one comes round).
     pub fn run_on(&self, d: f64) -> Option<Surface> {
+        self.run_on_within(d, 0.2)
+    }
+
+    /// [`Surface::run_on`], by no more than the share `most` of the surface.
+    pub fn run_on_within(&self, d: f64, most: f64) -> Option<Surface> {
         // the part of the way up to where a direction seen at the border has turned too far, or
         // the parameters run much slower or faster than there
         let steady = |at: &dyn Fn(f64) -> Vec<Vec3>| -> f64 {
@@ -516,7 +521,7 @@ impl Surface {
                 return None;
             }
             let (a, b) = n.domain();
-            let by = |t: f64| (d / c.tangent(t).length().max(1e-300)).min(0.2 * (b - a));
+            let by = |t: f64| (d / c.tangent(t).length().max(1e-300)).min(most * (b - a));
             let far = [by(a), by(b)];
             let long = nurbix_nurbs::ops::run_on_curve(n, far)?;
             let on = [(a, -far[0]), (b, far[1])]
@@ -543,7 +548,7 @@ impl Surface {
                     if wide < 1e-9 * d || slow <= 0.0 {
                         return 0.0;
                     }
-                    (d / slow).min(0.2 * span)
+                    (d / slow).min(most * span)
                 };
                 let along_u = |u: f64| {
                     let at = |x: f64| {
@@ -623,7 +628,7 @@ impl Surface {
                 axis: *axis,
             }),
             Surface::Offset { base, d: off } => Some(Surface::Offset {
-                base: Arc::new(base.run_on(d)?),
+                base: Arc::new(base.run_on_within(d, most)?),
                 d: *off,
             }),
             _ => None,

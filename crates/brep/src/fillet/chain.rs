@@ -661,6 +661,11 @@ fn leaves_straight(face: &Face, p: Vec3, d: Vec3, diag: f64) -> bool {
 /// The part with stretches of the chain on one line or circle, between the same two faces and
 /// parted by a vertex nothing else meets at, made one edge each; and the chain's edges in it.
 pub(super) fn joined_stretches(part: &Part, chain: &[Arc<Edge>]) -> Option<(Part, Vec<Arc<Edge>>)> {
+    joined_of(part, chain, false)
+}
+
+/// [`joined_stretches`], and with `free` those of one free curve too.
+fn joined_of(part: &Part, chain: &[Arc<Edge>], free: bool) -> Option<(Part, Vec<Arc<Edge>>)> {
     let tol = 1e-7 * diag_of(part).max(1.0);
     let mut out = part.clone();
     let mut chain = chain.to_vec();
@@ -672,7 +677,8 @@ pub(super) fn joined_stretches(part: &Part, chain: &[Arc<Edge>]) -> Option<(Part
                 break;
             }
             let (a, b) = (chain[k].clone(), chain[next].clone());
-            let Some((whole, v)) = one_stretch(&a, &b, tol) else {
+            let freely = || free.then(|| one_free_stretch(&out, &a, &b, tol)).flatten();
+            let Some((whole, v)) = one_stretch(&a, &b, tol).or_else(freely) else {
                 continue;
             };
             let faces = |e: &Arc<Edge>| {
@@ -725,7 +731,7 @@ pub(super) fn whole_stretch(part: &Part, edge: usize) -> Option<(Part, usize)> {
     let all = part.edges();
     let (p, _) = edge_middle(&all[edge], 1e-4 * diag_of(part));
     let edges: Vec<Arc<Edge>> = chain.iter().map(|&i| all[i].clone()).collect();
-    let (out, joined) = joined_stretches(&merged_planes(part, &edges), &edges)?;
+    let (out, joined) = joined_of(&merged_planes(part, &edges), &edges, true)?;
     let own = joined.iter().find(|e| {
         let line = e.polyline(1e-4 * diag_of(part));
         let near = |w: &[Vec3]| {
@@ -784,6 +790,56 @@ fn one_stretch(a: &Edge, b: &Edge, tol: f64) -> Option<(Edge, Vec3)> {
         }
         _ => None,
     }
+}
+
+/// [`one_stretch`] for two pieces of the curve two faces meet in, one of them free-form at
+/// least: what an earlier round has added to an edge where its face went on past a corner.
+fn one_free_stretch(part: &Part, a: &Arc<Edge>, b: &Arc<Edge>, tol: f64) -> Option<(Edge, Vec3)> {
+    if ![a, b].iter().any(|e| matches!(e.curve, Curve::Nurbs(_))) {
+        return None;
+    }
+    let near = |p: Vec3, q: Vec3| (p - q).length() < tol;
+    let ends = [(a.end, true), (a.start, false)];
+    let (v, ahead) = *(ends.iter()).find(|(v, _)| near(*v, b.start) || near(*v, b.end))?;
+    let uses = faces_of(part, a);
+    let [(f, _), (g, _)] = uses.as_slice() else {
+        return None;
+    };
+    let surfaces = [*f, *g].map(|k| &part.faces[k].surface);
+    let run = |e: &Edge, forward: bool| -> Vec<Vec3> {
+        let (ta, tb) = e.range();
+        let (from, to) = if forward { (ta, tb) } else { (tb, ta) };
+        let at = |k: usize| e.curve.point(from + (to - from) * k as f64 / 48.0);
+        (0..=48).map(at).collect()
+    };
+    let (first, second) = (run(a, ahead), run(b, near(v, b.start)));
+    // (the ways the two leave the vertex they share)
+    let leaves = |e: &Edge| {
+        let (ta, tb) = e.range();
+        let at_start = near(v, e.start);
+        let way = e.curve.tangent(if at_start { ta } else { tb });
+        unit(way) * if at_start == (tb > ta) { 1.0 } else { -1.0 }
+    };
+    let (back, onward) = (leaves(a), leaves(b));
+    if back.cross(onward).length() > 1e-3 || back.dot(onward) > 0.0 {
+        return None;
+    }
+    let points: Vec<Vec3> = first
+        .into_iter()
+        .chain(second.into_iter().skip(1))
+        .collect();
+    let size = diag_of(part).max(1.0);
+    let (curve, range) =
+        crate::ssi::curve_through(&points, false, surfaces[0], surfaces[1], tol, size);
+    let whole = Edge::spanning(curve, points[0], points[96], range.0, range.1);
+    let on_both = (0..=64).all(|k| {
+        let p = (whole.curve).point(range.0 + (range.1 - range.0) * k as f64 / 64.0);
+        surfaces.iter().all(|s| {
+            let (u, v) = s.inverse(p, None);
+            (s.point(u, v) - p).length() < 10.0 * tol
+        })
+    });
+    on_both.then_some((whole, v))
 }
 
 /// The chain as one of [`PlaneChain`]'s kind: lines and arcs in one plane (or a straight run),
