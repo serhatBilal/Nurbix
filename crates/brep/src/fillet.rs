@@ -2517,6 +2517,9 @@ pub fn sharp_edges_of(part: &Part, face: usize) -> Vec<usize> {
 /// rounded is the inner box grown by a ball). The other edges are then rounded one after
 /// another, each with the edges running on smoothly from it ([`crate::fillet_ref_chain`]).
 pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    if let Some(made) = in_halves(part, edges, |p, e| fillet_edges(p, e, size)) {
+        return made;
+    }
     let edges = &sharp_of(part, edges)[..];
     let whole = in_whole_sides(part, edges);
     let (part, edges) = match &whole {
@@ -2526,6 +2529,7 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
     plainest(part, edges, size, false, || {
         rounded_at_once(part, edges, size)
     })
+    .and_then(|made| none_left(part, edges, made))
 }
 
 /// [`fillet_edges`] as one feature, whatever the edges are.
@@ -2966,6 +2970,9 @@ fn rim_after_rim(
 /// with the edges running on smoothly from it. What one of them cuts another short by, the other
 /// goes on through, so that the order does not matter.
 pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    if let Some(made) = in_halves(part, edges, |p, e| chamfer_edges(p, e, size)) {
+        return made;
+    }
     let edges = &sharp_of(part, edges)[..];
     let whole = in_whole_sides(part, edges);
     let (part, edges) = match &whole {
@@ -2975,6 +2982,7 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
     plainest(part, edges, size, true, || {
         bevelled_at_once(part, edges, size)
     })
+    .and_then(|made| none_left(part, edges, made))
 }
 
 /// The edges `edges` of `part` rounded or bevelled as `at_once` does it, or in two goes
@@ -3806,6 +3814,50 @@ fn sharp_of(part: &Part, edges: &[usize]) -> Vec<usize> {
     edges.iter().copied().filter(|&i| !smooth(i)).collect()
 }
 
+/// `made`, if none of the edges `picked` of `part` is still there as it was: a step that leaves
+/// one out says so.
+fn none_left(part: &Part, picked: &[usize], made: Part) -> Result<Part, FilletError> {
+    let (all, now) = (part.edges(), made.edges());
+    let still = |i: &usize| (all.get(*i)).is_some_and(|e| now.iter().any(|x| Arc::ptr_eq(x, e)));
+    match picked.iter().any(still) {
+        true => Err(FilletError::NotStraight),
+        false => Ok(made),
+    }
+}
+
+/// What `make` gives with the edges `picked` that are one closed free-form curve (the mouth of a
+/// hole in a round wall, as other programs write it) in two halves each; `None` where none are.
+fn in_halves(
+    part: &Part,
+    picked: &[usize],
+    make: impl Fn(&Part, &[usize]) -> Result<Part, FilletError>,
+) -> Option<Result<Part, FilletError>> {
+    let (halved, halves) = part.rings_halved();
+    let all = part.edges();
+    let of = |i: &usize| {
+        halves
+            .iter()
+            .find(|h| all.get(*i).is_some_and(|e| Arc::ptr_eq(e, &h.0)))
+    };
+    if !picked.iter().any(|i| of(i).is_some()) {
+        return None;
+    }
+    let now = halved.edges();
+    let place = |e: &Arc<Edge>| now.iter().position(|x| Arc::ptr_eq(x, e));
+    let mut own = Vec::new();
+    for i in picked {
+        match (of(i), all.get(*i)) {
+            (Some((_, two)), _) => own.extend(two.iter().filter_map(place)),
+            (None, Some(e)) => own.extend(place(e)),
+            (None, None) => return Some(Err(FilletError::NoSuchEdge)),
+        }
+    }
+    Some(make(&halved, &own).map(|mut made| {
+        crate::topo::rings_whole(&mut made.faces, &halves);
+        made
+    }))
+}
+
 /// `part` with the flat faces in pieces about the ends of the edges `picked` made whole (a boolean
 /// parts a side along another solid's top: there an edge's end is no corner like any other), and
 /// those edges' places in it; `None` where none are.
@@ -4182,6 +4234,49 @@ mod tests {
     use crate::tess::{tessellate_part, TessParams};
     use crate::xform::Xform;
     use std::f64::consts::PI;
+
+    #[test]
+    fn the_mouth_of_a_hole_in_a_round_wall_given_as_one_curve_is_rounded() {
+        // a rod drilled through crosswise
+        let rod = crate::primitives::cylinder_part(10.0, 40.0);
+        let turn = Xform::rotation_about(Vec3::new(1.0, 0.0, 0.0), 0.5 * PI);
+        let drill = crate::primitives::cylinder_part(3.0, 40.0)
+            .transformed(&turn)
+            .transformed(&Xform::translation(Vec3::new(0.0, 20.0, 20.0)));
+        let halves = boolean(&rod, &drill, BoolOp::Subtract).unwrap();
+        let (whole, rings) = crate::topo::with_whole_rings(&halves);
+        assert_eq!(rings, 2);
+        let volume = |p: &Part| tessellate_part(p, &fine(p)).0.signed_volume();
+        let was = volume(&halves);
+        for make in [fillet_edges, chamfer_edges] {
+            let cut = [&halves, &whole].map(|p| {
+                let free = |e: &Arc<Edge>| matches!(e.curve, Curve::Nurbs(_));
+                let edges = p.edges();
+                let mouths: Vec<usize> = (0..edges.len()).filter(|k| free(&edges[*k])).collect();
+                let made = make(p, &mouths, 0.5).unwrap();
+                assert!(made.edges().iter().all(|e| !e.is_degenerate()));
+                assert!(crate::shell::is_sound(&made));
+                was - volume(&made)
+            });
+            assert!(
+                cut[0] > 0.5 && (cut[0] - cut[1]).abs() < 0.02 * cut[0],
+                "{cut:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_that_leaves_an_edge_as_it_was_is_none() {
+        let block = box_part(10.0, 20.0, 30.0);
+        let one = fillet_edges(&block, &[0], 1.0).unwrap();
+        assert!(none_left(&block, &[0], one.clone()).is_ok());
+        assert!(none_left(&block, &[0], block.clone()).is_err());
+        let edges = block.edges();
+        let now = one.edges();
+        let still = |k: &usize| now.iter().any(|e| Arc::ptr_eq(e, &edges[*k]));
+        let other = (1..edges.len()).find(still).expect("edges far off stay");
+        assert!(none_left(&block, &[0, other], one).is_err());
+    }
 
     /// Fine tessellation: volume differences of a few percent of a fillet need a tight mesh.
     pub(super) fn fine(p: &Part) -> TessParams {

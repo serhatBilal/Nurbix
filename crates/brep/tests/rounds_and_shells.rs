@@ -2103,10 +2103,11 @@ fn shells_of_rounded_solids_are_exact() {
 /// ridge and their rims rounded, so that many faces go on smoothly in each other at one corner
 /// (120, 234), a boss with a round rim on a higher one's side (221), a round as large as the wall
 /// beside a cone (12), a foot round that stops beside a cone (134), a dimple's rim round between
-/// a cone and the dimple (302), a web exactly twice as thick as the wall (448).
+/// a cone and the dimple (302), a cone that breaks into a shallow pocket beside a round (330), a web
+/// exactly twice as thick as the wall (448).
 #[test]
 fn shells_of_solids_with_rounded_chains_are_exact() {
-    let seeds = [12, 120, 134, 221, 234, 302, 448];
+    let seeds = [12, 120, 134, 221, 234, 302, 330, 448];
     let found: Vec<Found> = seeds.into_par_iter().map(|s| chained(s, 1.0)).collect();
     for (f, seed) in found.iter().zip(seeds) {
         assert_eq!(f.done, 2, "{seed}: {:?}", f.refused);

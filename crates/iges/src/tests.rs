@@ -657,3 +657,48 @@ fn a_whole_surface_closed_on_itself_is_read_as_two_halves() {
         mesh.surface_area()
     );
 }
+
+/// A hole whose mouth is one closed free-form curve, as many programs write it, is a hole in the
+/// file too.
+#[test]
+fn a_hole_with_one_closed_free_form_edge_is_written() {
+    use nurbix_brep::{CoEdge, Curve, Edge, Face, Frame, Loop, Surface};
+    let ring = |r: f64| -> Loop {
+        let at = |k: usize| {
+            let a = std::f64::consts::TAU * (k % 64) as f64 / 64.0;
+            Vec3::new(r * a.cos(), 0.7 * r * a.sin(), 0.0)
+        };
+        let points: Vec<Vec3> = (0..=64).map(at).collect();
+        let curve = nurbix_nurbs::fit::interpolate_curve(&points, 3).unwrap();
+        let (ta, tb) = curve.domain();
+        let edge = Edge::spanning(Curve::Nurbs(curve.into()), points[0], points[0], ta, tb);
+        assert!(!edge.is_degenerate());
+        Loop {
+            coedges: vec![CoEdge {
+                edge: Arc::new(edge),
+                forward: r > 5.0,
+            }],
+        }
+    };
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let face = Face {
+        surface: Surface::Plane(Frame::new(Vec3::ZERO, up, Vec3::new(1.0, 0.0, 0.0))),
+        same_sense: true,
+        loops: vec![ring(10.0), ring(4.0)],
+    };
+    let part = Part {
+        faces: vec![face],
+        ..Default::default()
+    };
+    let area = |p: &Part| {
+        tessellate_part(p, &TessParams::for_part(p))
+            .0
+            .surface_area()
+    };
+    let whole = std::f64::consts::PI * 0.7 * (100.0 - 16.0);
+    assert!((area(&part) - whole).abs() < 0.02 * whole);
+    let (text, _) = write_iges(&[part], "ring");
+    let read = read_iges(&text).unwrap();
+    let back: f64 = read.parts.iter().map(area).sum();
+    assert!((back - whole).abs() < 0.02 * whole, "{back} for {whole}");
+}

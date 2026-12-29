@@ -13,6 +13,15 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   a corner lifted off by such a fill is no longer taken for one that was left sharp. Bevels round a
   keyway come out alike in all four of its corners, without the splinters one of them had, and many
   edges of both kinds at once take about a third of the time.
+- **More imported parts are hollowed with a face open.** The rounded foot of a ramp that runs out in
+  a point on the open face, engraved letters with one stroke close beside another, an outline whose
+  lines and arcs meet at a hair's angle, and the round mouth of a hole that comes in two halves no
+  longer stop it. Of the six largest flat faces of each NIST test file, ten more can be opened at a wall
+  of 1 % of the part's size.
+- **The mouth of a hole in a round wall is rounded and bevelled in imported parts too.** Many programs
+  write such an edge as one closed curve. It was taken for a point: the step said it was done and
+  changed nothing, and an IGES file left the hole's outline out. A step that leaves a picked edge as
+  it was is now refused.
 - **A fine mesh of a bevelled shaft is closed.** At some finenesses, where the border of a face ran a
   hair past a corner and came back, a strip of triangles along it was left out, and an STL file or a
   check that fine found the body open.

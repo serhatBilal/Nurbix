@@ -183,7 +183,20 @@ impl Edge {
 
     pub fn is_degenerate(&self) -> bool {
         self.ta == self.tb
-            || (self.start - self.end).length() < 1e-12 && self.curve.period().is_none()
+            || (self.start - self.end).length() < 1e-12
+                && self.curve.period().is_none()
+                && !self.is_ring()
+    }
+
+    /// Whether it is one closed free-form curve: it begins and ends in one point, with no period
+    /// to tell the way between, and is away from there on it.
+    pub(crate) fn is_ring(&self) -> bool {
+        let (ta, tb) = (self.ta, self.tb);
+        let away = |x: f64| (self.curve.point(ta + (tb - ta) * x) - self.start).length() > 1e-9;
+        ta != tb
+            && (self.start - self.end).length() < 1e-12
+            && self.curve.period().is_none()
+            && (away(0.25) || away(0.5))
     }
 
     /// Points from `start` to `end`; chord error at most `defl`. Deterministic, so
@@ -410,25 +423,53 @@ pub(crate) fn rings_whole(faces: &mut [Face], halves: &[Halved]) {
     }
 }
 
+/// The part with every pair of free-form edges that make one closed curve as that one curve (the
+/// mouth of a hole in a round wall as other programs write it), and how many those are.
+#[cfg(test)]
+pub(crate) fn with_whole_rings(part: &Part) -> (Part, usize) {
+    let free = |e: &&Arc<Edge>| matches!(e.curve, Curve::Nurbs(_));
+    let same = |a: Vec3, b: Vec3| (a - b).length() < 1e-9;
+    let edges = part.edges();
+    let mut halves: Vec<Halved> = Vec::new();
+    for (k, a) in edges.iter().enumerate().filter(|(_, e)| free(e)) {
+        for b in edges[k + 1..].iter().filter(free) {
+            if !(same(a.end, b.start) && same(b.end, a.start)) {
+                continue;
+            }
+            let mut points = Vec::new();
+            for e in [a, b] {
+                let (ta, tb) = e.range();
+                let at = |k: usize| e.curve.point(ta + (tb - ta) * k as f64 / 48.0);
+                points.extend((0..48).map(at));
+            }
+            points.push(points[0]);
+            let curve = nurbix_nurbs::fit::interpolate_curve(&points, 3).unwrap();
+            let (ta, tb) = curve.domain();
+            let whole = Edge::spanning(Curve::Nurbs(curve.into()), a.start, a.start, ta, tb);
+            halves.push((Arc::new(whole), [a.clone(), b.clone()]));
+        }
+    }
+    let mut out = part.clone();
+    rings_whole(&mut out.faces, &halves);
+    (out, halves.len())
+}
+
 impl Part {
     /// Whether it is curves alone.
     pub fn is_wire(&self) -> bool {
         self.faces.is_empty() && !self.wires.is_empty()
     }
 
-    /// The part with every edge that is one closed free-form curve in two halves (such an edge
-    /// begins and ends in one point with no period to tell the way between: it is taken for a
-    /// point otherwise), and those edges with their halves.
+    /// The part with every edge that is one closed free-form curve in two halves (see
+    /// [`Edge::is_ring`]: where edges meet end to end such a one has none), and those edges with
+    /// their halves.
     pub(crate) fn rings_halved(&self) -> (std::borrow::Cow<'_, Part>, Vec<Halved>) {
         let mut halves: Vec<Halved> = Vec::new();
         for e in self.edges() {
-            let (ta, tb) = e.range();
-            let mid = 0.5 * (ta + tb);
-            let p = e.curve.point(mid);
-            let away = [e.curve.point(0.5 * (ta + mid)), p]
-                .iter()
-                .any(|q| (*q - e.start).length() > 1e-9);
-            if ta != tb && e.is_degenerate() && away {
+            if e.is_ring() {
+                let (ta, tb) = e.range();
+                let mid = 0.5 * (ta + tb);
+                let p = e.curve.point(mid);
                 let first = Edge::spanning(e.curve.clone(), e.start, p, ta, mid);
                 let second = Edge::spanning(e.curve.clone(), p, e.end, mid, tb);
                 halves.push((e, [Arc::new(first), Arc::new(second)]));
