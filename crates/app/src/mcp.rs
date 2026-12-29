@@ -218,6 +218,14 @@ fn tools() -> Value {
             "path": {"type": "string"}, "sheet": {"type": "string", "description": "an .html file"},
             "anyway": {"type": "boolean", "description": "write it in spite of warnings"},
             "remove": {"type": "boolean", "description": "take the job out of the project"}}), &[])},
+        {"name": "turning", "description": "A shaft, bush or other round part made on a lathe: a job kept in the project with the bar, one or two clampings (the second turned end for end), lathe tools and operations (face, drill, rough, finish, groove, thread, part-off; outside and in the bore). The axis is found from the part's round faces, threads from the threads cut into it. `suggest` makes the whole job; the answer ends with it as JSON, to be changed and given back as `job` (Z0 is the finished face, Z negative towards the chuck; speeds in m/min, feeds in mm a turn). Every operation is worked out from the material the ones before it left and checked against the part and the chuck. Returns times, what is left and warnings; `path` writes the G-code, `sheet` a page for the machine's operator. Check every program before running a machine.",
+         "inputSchema": schema(json!({"suggest": {"type": "boolean"},
+            "job": {"type": "object", "description": "the job, in the shape a call returns it (without it, the project's)"},
+            "body": body, "bar": {"type": "number", "description": "the bar's diameter (default: the next common size)"},
+            "controller": {"type": "string", "enum": ["fanuc", "haas", "linuxcnc"]},
+            "path": {"type": "string"}, "sheet": {"type": "string", "description": "an .html file"},
+            "anyway": {"type": "boolean", "description": "write it in spite of warnings"},
+            "remove": {"type": "boolean", "description": "take the job out of the project"}}), &[])},
         {"name": "cam", "description": "Toolpaths for bodies (default all, machined from above, +Z) written as G-code to `path`: rough (2.5D pockets and outlines, flat end mill), finish (3-axis ball-end raster) or drill (the round holes reachable from above). Check every program before running a machine.",
          "inputSchema": schema(json!({"operation": {"type": "string", "enum": ["rough", "finish", "drill"]},
             "path": {"type": "string"}, "bodies": {"type": "array", "items": body},
@@ -268,6 +276,7 @@ fn tools() -> Value {
                 | "drawing"
                 | "cam"
                 | "machining"
+                | "turning"
                 | "take_apart"
                 | "release"
         );
@@ -278,7 +287,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "deviation" | "relief"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "deviation" | "relief"
             ),
         });
     }
@@ -620,6 +629,7 @@ impl Session {
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),
             "machining" => self.machining(args),
+            "turning" => self.turning(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),
             "deviation" => self.deviation(args),
             "relief" => self.relief(args),

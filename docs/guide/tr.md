@@ -104,6 +104,7 @@ Eşlemeler, dört çubuk mekanizmasında olduğu gibi kapalı bir döngü kurabi
 
 ## CAM
 - **CAM ▸ İşleme işi…** parçayı kütükten bitmiş hâline getirir. **İşlem öner** düğmesine basın: parçayı üstten ve alttan bağlar, kütüphanenizden takım seçer ve her şeyi hesaplar. Kırmızı satırlar neyin nerede çarpacağını söyler. **▶** kesimi oynatır, **G-code kaydet…** programı, **Ayar sayfası…** tezgâh operatörü için bir sayfa yazar. Aşağıdaki komutlar tek tek takım yolu yapar.
+- **CAM ▸ Tornalama…** çubuktan tornada mil ve burç yapar. **İşi öner** düğmesi çubuğu, bir ya da iki bağlamayı ve işlemleri seçer: alın, delme, kaba, finiş, kanal, diş ve kesme.
 - Cepler ve dış hatlar için **CAM ▸ 2,5 eksen kaba işleme…** ve **2,5 eksen bitirme…**; eğri yüzeyler için **3 eksen bitirme…**; **Delme…** delikleri kendisi bulur.
 - Freze, lazer, plazma ve bıçak için **CAM ▸ 2B kesim…**; gravür için **V-oyma…**.
 - **CAM ▸ Takım kütüphanesi…** takımlarınızı saklar; **Stok simülasyonu…** sanal bir bloğu keser, kalan malzemeyi ve varsa oyukları gösterir.

@@ -376,6 +376,92 @@ impl NurbixApp {
                 app.open_jobs();
                 app.job_demo(d);
             }
+            (_, Some(d)) if d == "lathe" || d.starts_with("lathe-") => {
+                // a shaft with a thread, a run-out groove, a collar and a bore in its end, turned
+                // from bar: "lathe-back" its second clamping, "lathe-part" against the finished
+                // part, "lathe-op" one operation, "lathe-play" part of the way through
+                use nurbix_brep::{Loop2, Profile, ProfileAxis, Seg2};
+                // (counter-clockwise: along the axis, up at the far end, back over the top)
+                let outline = [
+                    [0.0, 0.0],
+                    [66.5, 0.0],
+                    [70.0, 6.0],
+                    [100.0, 6.0],
+                    [100.0, 11.5],
+                    [99.0, 12.5],
+                    [65.0, 12.5],
+                    [65.0, 18.0],
+                    [55.0, 18.0],
+                    [55.0, 14.5],
+                    [53.0, 12.5],
+                    [29.0, 12.5],
+                    [28.0, 11.5],
+                    [28.0, 8.0],
+                    [24.0, 8.0],
+                    [24.0, 10.0],
+                    [1.5, 10.0],
+                    [0.0, 8.5],
+                ];
+                let n = outline.len();
+                let segs = (0..n).map(|i| match i {
+                    9 => Seg2::Arc {
+                        center: [53.0, 14.5],
+                        r: 2.0,
+                        a0: 0.0,
+                        a1: -0.5 * std::f64::consts::PI,
+                    },
+                    _ => Seg2::Line {
+                        a: outline[i],
+                        b: outline[(i + 1) % n],
+                    },
+                });
+                let profile = Profile {
+                    outer: Loop2 {
+                        segs: segs.collect(),
+                    },
+                    holes: Vec::new(),
+                };
+                let made = nurbix_brep::revolve(
+                    &profile,
+                    &nurbix_brep::Frame::world(),
+                    ProfileAxis::X,
+                    std::f64::consts::TAU,
+                );
+                match made {
+                    Ok(p) => {
+                        let shaft = Geometry::Brep(Arc::new(p));
+                        let thread = crate::thread::Thread {
+                            start: [0.0; 3],
+                            dir: [1.0, 0.0, 0.0],
+                            x: [0.0, 1.0, 0.0],
+                            radius: 10.0,
+                            major: 20.0,
+                            pitch: 2.5,
+                            length: 25.0,
+                            external: true,
+                            height: 24.0,
+                        };
+                        let of = |geom| {
+                            Arc::new(crate::model::Operand {
+                                geom,
+                                xf: nurbix_brep::Xform::IDENTITY,
+                            })
+                        };
+                        app.add(
+                            Geometry::Boolean {
+                                a: of(shaft),
+                                b: of(Geometry::Thread(thread)),
+                                op: nurbix_mesh::csg::BoolOp::Subtract,
+                            },
+                            [0.0; 3],
+                        );
+                        app.fit_view();
+                        app.work.inline = true;
+                        app.lathe_demo(d);
+                    }
+                    Err(e) => app.status = e.to_string(),
+                }
+            }
             (_, Some("minkowski")) => {
                 // a plate rounded all over by a ball
                 let plate = app.add(

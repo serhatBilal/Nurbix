@@ -104,6 +104,7 @@ Mates may close a loop, as in a four-bar linkage: change the **Turn** of its cra
 
 ## CAM
 - **CAM ▸ Machining job…** takes a part from its blank to the finished shape. Press **Suggest operations**: it sets the part up from above and from below, picks tools from your library and works everything out. Red lines say what would collide and where. **▶** plays the cutting, **Save G-code…** writes the program, **Setup sheet…** a page for the machine's operator. The commands below make single toolpaths.
+- **CAM ▸ Turning…** makes shafts and bushes on a lathe from bar. **Suggest the job** chooses the bar, one or two clampings and the operations: facing, drilling, roughing, finishing, grooves, threads and parting off.
 - **CAM ▸ 2.5D roughing…** and **2.5D finishing…** for pockets and outlines; **3-axis finishing…** for curved surfaces; **Drilling…** finds the holes.
 - **CAM ▸ 2D cutting…** for routers, lasers, plasma and knives; **V-carve…** for engraving.
 - **CAM ▸ Tool library…** keeps your tools; **Simulate stock…** cuts a virtual block and shows what is left and any gouges.

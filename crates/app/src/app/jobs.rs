@@ -124,6 +124,7 @@ impl NurbixApp {
     /// The job's window opened; a project without a job gets an empty one with its first setup.
     pub(super) fn open_jobs(&mut self) {
         self.jobs.open = true;
+        self.lathe.open = false;
         if self.settings.machining.is_none() {
             let mut job = Job::default();
             job.setups

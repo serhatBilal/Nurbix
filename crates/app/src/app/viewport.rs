@@ -336,9 +336,12 @@ impl NurbixApp {
                 .tol_faces()
                 .or_else(|| self.selected_face.map(|(id, f)| (id, vec![f])));
             let mut shown = self.shown_bodies();
-            if let Some((_, _, false)) = self.job_drawn() {
+            if let Some((_, _, false)) = self.job_drawn().or_else(|| self.lathe_drawn()) {
                 // the material stands in for the bodies it is cut into
-                let ids = self.job_parts();
+                let ids = match self.lathe_part() {
+                    Some(id) => vec![id],
+                    None => self.job_parts(),
+                };
                 (shown.to_mut().iter_mut())
                     .filter(|b| ids.contains(&b.id))
                     .for_each(|b| b.visible = false);
@@ -402,7 +405,7 @@ impl NurbixApp {
                     color,
                 );
             }
-            if let Some((material, lines, _)) = self.job_drawn() {
+            if let Some((material, lines, _)) = self.job_drawn().or_else(|| self.lathe_drawn()) {
                 if let Some(m) = material {
                     let k = scene.tris.len() as u32;
                     scene.tris.extend_from_slice(&m.tris);

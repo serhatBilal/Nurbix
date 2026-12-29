@@ -42,6 +42,7 @@ pub enum Icon {
     Fea,
     Deviation,
     Roughing,
+    Turning,
     Finishing,
     Drilling,
     Cut2d,
@@ -534,6 +535,26 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             thin_line(&[(0.38, 0.46), (0.62, 0.56)]);
             line(&[(0.10, 0.82), (0.90, 0.82)]);
             line(&[(0.10, 0.70), (0.30, 0.70), (0.30, 0.82)]);
+        }
+        Icon::Turning => {
+            // a stepped shaft in a chuck, and the tool at it
+            line(&[
+                (0.10, 0.10),
+                (0.10, 0.78),
+                (0.24, 0.78),
+                (0.24, 0.10),
+                (0.10, 0.10),
+            ]);
+            line(&[(0.24, 0.26), (0.56, 0.26), (0.56, 0.34), (0.88, 0.34)]);
+            line(&[
+                (0.24, 0.62),
+                (0.56, 0.62),
+                (0.56, 0.54),
+                (0.88, 0.54),
+                (0.88, 0.34),
+            ]);
+            thin_line(&[(0.04, 0.44), (0.96, 0.44)]);
+            closed(&[(0.60, 0.60), (0.80, 0.70), (0.68, 0.90)]);
         }
         Icon::Finishing => {
             line(&[(0.40, 0.10), (0.40, 0.48)]);
@@ -1099,7 +1120,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 133] = [
+pub const ALL: [Icon; 134] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1136,6 +1157,7 @@ pub const ALL: [Icon; 133] = [
     Icon::Fea,
     Icon::Deviation,
     Icon::Roughing,
+    Icon::Turning,
     Icon::Finishing,
     Icon::Drilling,
     Icon::Cut2d,

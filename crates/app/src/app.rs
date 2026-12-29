@@ -32,6 +32,7 @@ mod holes;
 mod inspector;
 mod jobs;
 mod knit;
+mod lathes;
 mod loft;
 mod mates;
 mod menus;
@@ -536,6 +537,8 @@ pub struct NurbixApp {
     tools: tools::ToolLibrary,
     /// The machining job's window and what was worked out of it.
     jobs: jobs::JobState,
+    /// The turning job's.
+    lathe: lathes::LatheState,
     /// The Minkowski sum window: the body and the convex body.
     minkowski_dialog: Option<(Option<u64>, Option<u64>)>,
     gview: gview::GcodeView,
@@ -804,6 +807,7 @@ impl NurbixApp {
             relief: Box::default(),
             tools: tools::ToolLibrary::default(),
             jobs: Default::default(),
+            lathe: Default::default(),
             minkowski_dialog: None,
             gview: gview::GcodeView::default(),
             continuity_dialog: None,
@@ -924,6 +928,7 @@ impl NurbixApp {
         // (what the step itself does to the drawing is part of it)
         params.drawing = self.drawing_rest.clone();
         params.machining = self.jobs.rest.clone();
+        params.turning = self.lathe.rest.clone();
         self.drawing_stepped = true;
         self.dirty = true;
         self.edits += 1;
@@ -945,18 +950,20 @@ impl NurbixApp {
         if std::mem::take(&mut self.drawing_stepped) {
             self.drawing_rest = self.settings.drawing.clone();
             self.jobs.rest = self.settings.machining.clone();
+            self.lathe.rest = self.settings.turning.clone();
             return;
         }
-        if (self.settings.drawing == self.drawing_rest && self.settings.machining == self.jobs.rest)
-            || ctx.input(|i| i.pointer.any_down())
-            || ctx.memory(|m| m.focused().is_some())
-        {
+        let same = self.settings.drawing == self.drawing_rest
+            && self.settings.machining == self.jobs.rest
+            && self.settings.turning == self.lathe.rest;
+        if same || ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
         self.push_undo_with(self.bodies.clone(), self.settings.clone());
         self.drawing_stepped = false;
         self.drawing_rest = self.settings.drawing.clone();
         self.jobs.rest = self.settings.machining.clone();
+        self.lathe.rest = self.settings.turning.clone();
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
@@ -970,6 +977,7 @@ impl NurbixApp {
         );
         self.drawing_rest = self.settings.drawing.clone();
         self.jobs.rest = self.settings.machining.clone();
+        self.lathe.rest = self.settings.turning.clone();
         self.evaluate_parameters();
         self.upload_pending = true;
         was
@@ -1368,6 +1376,8 @@ impl eframe::App for NurbixApp {
         self.sim_dialog_ui(ctx);
         self.job_tick(ctx);
         self.job_ui(ctx);
+        self.lathe_tick(ctx);
+        self.lathe_ui(ctx);
         self.motion_study_ui(ctx);
         self.revisions_ui(ctx);
         self.plugins_ui(ctx);

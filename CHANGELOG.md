@@ -16,6 +16,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   work turned by hand or by rotary axes (A, B, A + C, B + C), and as a sheet for the machine's
   operator. Suggest operations fills an empty job from the tool library. Also as `nurbix machine` on the command
   line and as the `machining` tool for assistants.
+- **Turning.** CAM ▸ Turning makes a shaft or a bush on a lathe from bar, in one or two clampings, the second
+  turned end for end: facing, roughing, finishing, grooves, threads, drilling and boring, parting off. The
+  axis is found from the part's round faces. Every operation works on what the ones before it left and
+  is checked at once against the part, the chuck and what the tool can reach; the material is shown with
+  a quarter cut away and can be watched coming off. Suggest the job fills in the bar, the clampings,
+  the tools and the operations. G-code for Fanuc, Haas and LinuxCNC, a setup sheet, `nurbix turn` on the
+  command line and the `turning` tool for assistants.
 - **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
 
 ### Changed

@@ -61,6 +61,8 @@ impl NurbixApp {
                 self.drawing_rest = self.settings.drawing.clone();
                 self.jobs = Default::default();
                 self.jobs.rest = self.settings.machining.clone();
+                self.lathe = Default::default();
+                self.lathe.rest = self.settings.turning.clone();
                 self.param_values.clear();
                 self.next_id = bodies.last_id() + 1;
                 self.next_rev = rev + bodies.len() as u64 + 1;

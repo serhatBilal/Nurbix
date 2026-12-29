@@ -113,6 +113,7 @@ pub(super) enum Cmd {
     OpenGcode,
     ToolLibrary,
     MachiningJob,
+    Turning,
     SaveJob,
     Settings,
     ToggleTheme,
@@ -511,6 +512,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::MachiningJob,
         "CAM > Machining job…",
         "cam işi sıkma bağlama operasyon kütük setup",
+    ),
+    (
+        Cmd::Turning,
+        "CAM > Turning…",
+        "torna tornalama mil ayna çubuk diş kanal lathe",
     ),
     (
         Cmd::ToolLibrary,
@@ -1174,6 +1180,7 @@ impl NurbixApp {
             }
             Cmd::ToolLibrary => self.tools.open = true,
             Cmd::MachiningJob => self.open_jobs(),
+            Cmd::Turning => self.open_lathe(),
             Cmd::SaveJob => self.save_job(),
             Cmd::Settings => self.settings_open = true,
             Cmd::ToggleTree => self.tree_open = !self.tree_open,

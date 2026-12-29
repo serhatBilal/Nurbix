@@ -30,11 +30,15 @@ mod links;
 
 mod job;
 mod job_show;
+mod lathe;
+mod lathe_show;
+mod lathe_tools;
 mod law;
 mod mating;
 mod mcp;
 mod mcp_family;
 mod mcp_job;
+mod mcp_lathe;
 mod mcp_more;
 mod mcp_own;
 mod mcp_parts;

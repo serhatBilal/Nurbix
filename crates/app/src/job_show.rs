@@ -11,10 +11,10 @@ use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
 
 /// The colours of the material: raw or cut, left over the part, cut into it.
-const PLAIN: [f32; 3] = [0.62, 0.66, 0.70];
-const MADE: [f32; 3] = [0.36, 0.72, 0.45];
-const LEFT: [f32; 3] = [0.95, 0.72, 0.25];
-const GOUGED: [f32; 3] = [0.95, 0.22, 0.18];
+pub const PLAIN: [f32; 3] = [0.62, 0.66, 0.70];
+pub const MADE: [f32; 3] = [0.36, 0.72, 0.45];
+pub const LEFT: [f32; 3] = [0.95, 0.72, 0.25];
+pub const GOUGED: [f32; 3] = [0.95, 0.22, 0.18];
 
 /// Material as triangles in the world.
 #[derive(Default)]
@@ -25,7 +25,11 @@ pub struct Solid {
 
 impl Solid {
     fn quad(&mut self, side: &Side, q: [[f64; 3]; 4], color: [f32; 3]) {
-        let p = q.map(|q| side.from(Vec3::new(q[0], q[1], q[2])));
+        self.face(q.map(|q| side.from(Vec3::new(q[0], q[1], q[2]))), color);
+    }
+
+    /// Four corners in the world.
+    pub fn face(&mut self, p: [Vec3; 4], color: [f32; 3]) {
         let n = (p[2] - p[0]).cross(p[3] - p[1]);
         let l = n.length();
         if l <= 1e-12 {

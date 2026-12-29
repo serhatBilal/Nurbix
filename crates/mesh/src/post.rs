@@ -342,15 +342,15 @@ impl Default for Post {
 /// GRBL's line buffer.
 pub const GRBL_LINE: usize = 80;
 
-struct Out<'a> {
-    post: &'a Post,
-    text: String,
-    n: u32,
+pub(crate) struct Out<'a> {
+    pub(crate) post: &'a Post,
+    pub(crate) text: String,
+    pub(crate) n: u32,
 }
 
 impl Out<'_> {
     /// A program line, numbered if asked.
-    fn line(&mut self, s: &str) {
+    pub(crate) fn line(&mut self, s: &str) {
         if self.post.line_numbers {
             self.n = if self.n >= 99990 { 10 } else { self.n + 10 };
             self.text.push_str(&format!("N{} ", self.n));
@@ -360,12 +360,12 @@ impl Out<'_> {
     }
 
     /// A line outside the numbering (`%`, the `O` line).
-    fn bare(&mut self, s: &str) {
+    pub(crate) fn bare(&mut self, s: &str) {
         self.text.push_str(s);
         self.text.push('\n');
     }
 
-    fn number(&self, v: f64) -> String {
+    pub(crate) fn number(&self, v: f64) -> String {
         if self.post.dialect.fanuc_like() {
             decimal(v)
         } else {
@@ -373,7 +373,7 @@ impl Out<'_> {
         }
     }
 
-    fn comment(&self, text: &str) -> String {
+    pub(crate) fn comment(&self, text: &str) -> String {
         let text: String = text
             .chars()
             .map(|c| match c {
@@ -399,7 +399,7 @@ impl Out<'_> {
     }
 
     /// `G0`/`G1` as the dialect spells them.
-    fn word(&self, g: u8) -> String {
+    pub(crate) fn word(&self, g: u8) -> String {
         if self.post.dialect.fanuc_like() {
             format!("G0{g}")
         } else {

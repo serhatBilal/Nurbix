@@ -263,7 +263,7 @@ pub fn default_library() -> Vec<ToolDef> {
 }
 
 /// Where the library is kept: the user's configuration folder.
-fn library_path() -> Option<std::path::PathBuf> {
+pub(crate) fn library_path() -> Option<std::path::PathBuf> {
     let base = if let Some(d) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
         std::path::PathBuf::from(d)
     } else {

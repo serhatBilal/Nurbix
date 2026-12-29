@@ -29,6 +29,8 @@ usage:
   nurbix machine <project.nbx> <output.nc>
                                    the project's machining job worked out, checked and written
                                    as G-code; fails when an operation runs into something
+  nurbix turn <project.nbx> <output.nc>
+                                   the same for its turning job
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -62,6 +64,7 @@ pub fn is_command(first: &str) -> bool {
             | "convert"
             | "check"
             | "machine"
+            | "turn"
             | "info"
             | "mcp"
     )
@@ -84,6 +87,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "convert" => convert(rest),
         "check" => check(rest),
         "machine" => machine(rest),
+        "turn" => turn(rest),
         "info" => info(rest),
         "mcp" => {
             let stdin = std::io::stdin();
@@ -116,9 +120,9 @@ fn extension(path: &Path) -> String {
 }
 
 /// The bodies of a file, built, with their PMI and what the reader said of the file.
-struct Loaded {
-    bodies: Model,
-    cache: BuiltCache,
+pub(crate) struct Loaded {
+    pub(crate) bodies: Model,
+    pub(crate) cache: BuiltCache,
     pmi: Pmi,
     /// A project's settings (the defaults for other files).
     settings: crate::doc::Settings,
@@ -139,7 +143,7 @@ impl Loaded {
     }
 }
 
-fn load(path: &Path) -> Result<Loaded, String> {
+pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
     let (bodies, pmi, settings, facts) = if extension(path) == "nbx" {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (mut bodies, mut settings) = crate::doc::load_project(&text, 1)?;
@@ -544,6 +548,25 @@ fn machine(args: &[String]) -> Result<String, String> {
         return Err(format!("{file}: not written\n{}", said.join("\n")));
     }
     said.extend(crate::job::write_files(job, &planned, Path::new(output))?);
+    Ok(said.join("\n"))
+}
+
+/// The turning job of a project as G-code.
+fn turn(args: &[String]) -> Result<String, String> {
+    use crate::lathe::{plan, report, sound, write_files, Input};
+    let [file, output] = args else {
+        return Err("usage: nurbix turn <project.nbx> <output.nc>".into());
+    };
+    let loaded = load(Path::new(file))?;
+    let job = (loaded.settings.turning.as_ref())
+        .ok_or_else(|| format!("{file}: there is no turning job in it"))?;
+    let input = Input::of(job, &loaded.bodies, &loaded.cache)?;
+    let planned = plan(job, &input)?;
+    let mut said = report(job, &input, &planned);
+    if !sound(&planned) {
+        return Err(format!("{file}: not written\n{}", said.join("\n")));
+    }
+    said.extend(write_files(job, &planned, Path::new(output))?);
     Ok(said.join("\n"))
 }
 
