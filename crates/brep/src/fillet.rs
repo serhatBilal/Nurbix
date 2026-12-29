@@ -16,6 +16,7 @@ mod chain;
 mod check;
 mod direct_free;
 mod free;
+mod mitre;
 mod net;
 mod plain;
 mod rim_arc;
@@ -1876,6 +1877,11 @@ fn past_the_end(
         if leaving.dot(out) < smooth {
             continue;
         }
+        // (no edge of the solid: it parts one flat side of a wall that goes on there)
+        let flat = |(f, _): (usize, bool)| matches!(part.faces[f].surface, Surface::Plane(_));
+        if faces_of(part, &e).into_iter().all(flat) && lies_smooth(part, &e) {
+            return Past::Solid;
+        }
         let mut line = e.polyline(0.01 * deep);
         if !from_start {
             line.reverse();
@@ -2506,6 +2512,16 @@ pub fn sharp_edges_of(part: &Part, face: usize) -> Vec<usize> {
 /// rounded is the inner box grown by a ball). The other edges are then rounded one after
 /// another, each with the edges running on smoothly from it ([`crate::fillet_ref_chain`]).
 pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    let whole = in_whole_sides(part, edges);
+    let (part, edges) = match &whole {
+        Some((p, own)) => (p, &own[..]),
+        None => (part, edges),
+    };
+    rounded_at_once(part, edges, size).or_else(|e| in_two_goes(part, edges, size, false).ok_or(e))
+}
+
+/// [`fillet_edges`] as one feature, whatever the edges are.
+fn rounded_at_once(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
     use crate::primitives::sphere_part;
     use crate::xform::Xform;
     if size <= 0.0 || !size.is_finite() {
@@ -2535,6 +2551,12 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
     // (one alone has nothing to meet)
     let good =
         |p: &Part| picked.len() < 2 || check::as_the_ball_rolls(part, p, &picked, size, false);
+    if let Some(mut done) = hollow_first(part, &picked, size).filter(&good) {
+        made_by("those that are hollow, then those that stand out, each at once");
+        done.name = part.name.clone();
+        done.color = part.color;
+        return Ok(done);
+    }
     let (done, left) = chain::outlines(part, &picked, size, false);
     if left.len() < picked.len() {
         let left: Vec<usize> = (left.iter())
@@ -2542,8 +2564,7 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
             .collect();
         return match left.is_empty() {
             true => Ok(done),
-            false => fillet_edges(&done, &left, size)
-                .or_else(|e| rim_after_rim(part, &picked, size, false, &good).ok_or(e)),
+            false => rounded_at_once(&done, &left, size),
         };
     }
     let tol = 1e-7 * diag_of(part);
@@ -2635,8 +2656,11 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         // stays sharp, their mitre ends in a point at the corner, which the coarse triangles
         // of a boolean's operand fold over; the exact boolean takes the part as drawn)
         let edges: Vec<Arc<Edge>> = lone.iter().map(|&i| all[i].clone()).collect();
-        (rim_result_is_sound(&cur) && free::cutter_served(part, &cur, &edges, size, false))
-            .then_some(cur)
+        let close = (1.5 * loose(part)).max(4e-3 * size);
+        (rim_result_is_sound(&cur)
+            && loose(&cur) <= close
+            && free::cutter_served(part, &cur, &edges, size, false))
+        .then_some(cur)
     };
     let mut out = part.clone();
     if !wedges.is_empty() {
@@ -2702,11 +2726,82 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         let rest: Vec<usize> = (rest.into_iter()).filter(|i| !lone.contains(i)).collect();
         let made = one_by_one(part, p, &rest, size, false, &good);
         if in_turn.is_err() || (made.as_ref()).is_ok_and(|p| meshed(p) <= meshed(part)) {
-            let made = made.or(in_turn);
-            return made.or_else(|e| rim_after_rim(part, &picked, size, false, &good).ok_or(e));
+            return made.or(in_turn);
         }
     }
-    in_turn.or_else(|e| rim_after_rim(part, &picked, size, false, &good).ok_or(e))
+    in_turn
+}
+
+/// The edges `edges` of `part` rounded or bevelled in two goes where they cannot be at once: one
+/// rim after the other ([`rim_after_rim`]), or those the solid stands out in and those it is
+/// hollow in, either first. `None` where it can be neither way, or takes what it should not.
+fn in_two_goes(part: &Part, edges: &[usize], size: f64, chamfer: bool) -> Option<Part> {
+    let all = part.edges();
+    if !(size > 0.0 && size.is_finite()) || edges.iter().any(|&i| i >= all.len()) {
+        return None;
+    }
+    let mut picked: Vec<usize> = edges.to_vec();
+    picked.sort_unstable();
+    picked.dedup();
+    picked.retain(|&i| !lies_smooth(part, &all[i]));
+    let good = |p: &Part| check::as_the_ball_rolls(part, p, &picked, size, chamfer);
+    if let Some(made) = rim_after_rim(part, &picked, size, chamfer, &good) {
+        return Some(made);
+    }
+    let (out, hollow): (Vec<usize>, Vec<usize>) =
+        (picked.iter()).partition(|&&i| sticks_out(part, &all[i]));
+    if out.is_empty() || hollow.is_empty() {
+        return None;
+    }
+    let mut asked: Vec<usize> = picked
+        .iter()
+        .flat_map(|&i| tangent_chain(part, i))
+        .collect();
+    asked.sort_unstable();
+    let tol = 1e-7 * diag_of(part).max(1.0);
+    let step = |p: &Part, own: &[usize]| -> Option<Part> {
+        // (one that is gone was used up by a round of the others)
+        let own: Vec<usize> = own.iter().filter_map(|&i| remains(p, &all[i])).collect();
+        // (round the end of an edge done before they can run on into one nobody asked for)
+        let now = p.edges();
+        let chained = own.iter().flat_map(|&i| tangent_chain(p, i));
+        let strays = |k: usize| {
+            let old = (0..all.len()).filter(|i| asked.binary_search(i).is_err());
+            let mut old = old.filter(|&i| used_up::lies_along(&all[i], &now[k], tol));
+            old.next().is_some()
+        };
+        if chained.into_iter().any(strays) {
+            return None;
+        }
+        match chamfer {
+            true => chamfer_edges(p, &own, size).ok(),
+            false => fillet_edges(p, &own, size).ok(),
+        }
+    };
+    let made = [[&out, &hollow], [&hollow, &out]]
+        .into_iter()
+        .find_map(|[first, then]| step(&step(part, first)?, then).filter(&good))?;
+    made_by("those that stand out and those that are hollow one after the other");
+    Some(made)
+}
+
+/// The edges `picked` of `part` rounded in two goes, those the solid is hollow in first, each with
+/// one edit of the solid ([`net::rounds`]): the others run on round the ends of what those have
+/// filled in. `None` where they are of one kind, or do not meet, or cannot be made so.
+fn hollow_first(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
+    let all = part.edges();
+    let tol = 1e-7 * diag_of(part);
+    let (out, hollow): (Vec<usize>, Vec<usize>) =
+        (picked.iter()).partition(|&&i| sticks_out(part, &all[i]));
+    let ends = |i: usize| [all[i].start, all[i].end];
+    let near = |v: Vec3, i: usize| ends(i).iter().any(|w| (*w - v).length() < tol);
+    let meets = |i: &usize| ends(*i).iter().any(|v| hollow.iter().any(|&k| near(*v, k)));
+    if hollow.len() < 2 || out.len() < 2 || !out.iter().any(meets) {
+        return None;
+    }
+    let filled = net::rounds(part, &hollow, size)?;
+    let left = out.iter().map(|&i| remains(&filled, &all[i]));
+    net::rounds(&filled, &left.collect::<Option<Vec<_>>>()?, size)
 }
 
 /// The edges `picked` of `part`, two outlines that do not touch each other, rounded or bevelled
@@ -2776,6 +2871,16 @@ fn rim_after_rim(
 /// with the edges running on smoothly from it. What one of them cuts another short by, the other
 /// goes on through, so that the order does not matter.
 pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    let whole = in_whole_sides(part, edges);
+    let (part, edges) = match &whole {
+        Some((p, own)) => (p, &own[..]),
+        None => (part, edges),
+    };
+    bevelled_at_once(part, edges, size).or_else(|e| in_two_goes(part, edges, size, true).ok_or(e))
+}
+
+/// [`chamfer_edges`] as one feature, whatever the edges are.
+fn bevelled_at_once(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
     if size <= 0.0 || !size.is_finite() {
         return Err(FilletError::BadSize);
     }
@@ -2788,7 +2893,7 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
     }
     picked.retain(|&i| !lies_smooth(part, &all[i]));
     if let Some((turned, picks)) = odd_corners_bevelled(part, &picked, size) {
-        return chamfer_edges(&turned, &picks, size);
+        return bevelled_at_once(&turned, &picks, size);
     }
     let good =
         |p: &Part| picked.len() < 2 || check::as_the_ball_rolls(part, p, &picked, size, true);
@@ -2810,11 +2915,10 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
         left.sort_unstable();
         one_by_one(part, done, &left, size, true, &good)
     };
-    let done = match with_last(&on_rims) {
+    match with_last(&on_rims) {
         Err(_) if !on_rims.is_empty() => with_last(&[]),
         done => done,
-    };
-    done.or_else(|e| rim_after_rim(part, &picked, size, true, &good).ok_or(e))
+    }
 }
 
 /// Those of the edges `picked` of `part` that end in a corner of a plane face whose whole outline
@@ -2956,8 +3060,11 @@ fn odd_one(part: &Part, here: &[usize]) -> Option<usize> {
 /// Of the edges `picked` of `part` those to be rounded before the others: at every corner where
 /// three of them (and nothing else) meet, one. Its round lets the other two run on smoothly into
 /// each other round the corner. It is the one that turns the other way than those two (the
-/// upright edge in a pocket's corner); where all three turn alike, any one.
-fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
+/// upright edge in a pocket's corner); where all three turn alike, one that stands square on a flat
+/// face the other two lie in (they make a flat chain then), or any one. Told with them are those
+/// that stand so but run on round their other end's corner: with the edge they run on into they
+/// go before the two.
+fn firsts(part: &Part, picked: &[usize]) -> (Vec<usize>, Vec<usize>) {
     let corners = picked_corners(part, picked);
     let mut first: Vec<usize> = Vec::new();
     let mut alike = Vec::new();
@@ -2969,6 +3076,7 @@ fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
     }
     // (one that leads to a corner that has none yet either serves both; one that leads to a
     // corner that has would give that corner two)
+    let mut before = Vec::new();
     for here in &alike {
         if here.iter().any(|i| first.contains(i)) {
             continue;
@@ -2976,17 +3084,41 @@ fn firsts(part: &Part, picked: &[usize]) -> Vec<usize> {
         let rank = |i: usize| {
             let other = corners.iter().map(|c| &c.1).filter(|c| c != here);
             let mut other = other.filter(|c| c.contains(&i));
-            match other.next() {
+            let far = match other.next() {
                 Some(c) if c.iter().any(|i| first.contains(i)) => 2,
                 Some(c) if alike.contains(&c) => 0,
                 _ => 1,
-            }
+            };
+            (far == 2, !stands_square(part, i, here), far)
         };
-        first.extend(here.iter().copied().min_by_key(|&i| rank(i)));
+        let square = here.iter().copied().find(|&i| !rank(i).1);
+        match square.filter(|&i| rank(i).0) {
+            Some(i) => before.push(i),
+            None => first.extend(here.iter().copied().min_by_key(|&i| rank(i))),
+        }
     }
     first.sort_unstable();
     first.dedup();
-    first
+    (first, before)
+}
+
+/// Whether the edge `i`, one of the three `here` that meet in a corner, is a line square to a flat
+/// face the other two lie in.
+fn stands_square(part: &Part, i: usize, here: &[usize]) -> bool {
+    let all = part.edges();
+    let Curve::Line { dir, .. } = all[i].curve else {
+        return false;
+    };
+    let on = |k: usize| faces_of(part, &all[k]).into_iter().map(|(f, _)| f);
+    let mut others = here.iter().copied().filter(|&k| k != i);
+    let (Some(j), Some(k)) = (others.next(), others.next()) else {
+        return false;
+    };
+    let shared = on(j).find(|&f| on(k).any(|g| g == f));
+    shared.is_some_and(|f| match &part.faces[f].surface {
+        Surface::Plane(w) => w.z.cross(dir).length() < 1e-6 * dir.length(),
+        _ => false,
+    })
 }
 
 /// The edges `lone` of `part` in the order in which their rounds can end on each other: where
@@ -3068,8 +3200,8 @@ fn one_by_one(
     good: &dyn Fn(&Part) -> bool,
 ) -> Result<Part, FilletError> {
     let all = part.edges();
-    let first = match chamfer {
-        true => Vec::new(),
+    let (first, before) = match chamfer {
+        true => (Vec::new(), Vec::new()),
         false => firsts(part, picked),
     };
     // (the other edges of those corners run on round them then)
@@ -3084,8 +3216,9 @@ fn one_by_one(
         })
     };
     let rest = picked.iter().copied().filter(|i| !first.contains(i));
-    let (chained, lone): (Vec<usize>, Vec<usize>) =
+    let (mut chained, lone): (Vec<usize>, Vec<usize>) =
         rest.partition(|&i| chain::tangent_chain(part, i).len() > 1 || round_a_corner(i));
+    chained.sort_by_key(|i| !before.contains(i));
     let (links, first): (Vec<usize>, Vec<usize>) =
         (first.iter()).partition(|&&i| chain::tangent_chain(part, i).len() > 1);
     // (of a chain any edge stands for it all: another may be gone with a neighbour's round)
@@ -3172,6 +3305,16 @@ fn one_by_one(
         let steps = [&links, &first].into_iter().chain(then);
         let steps = steps.flat_map(|(edges, whole)| edges.iter().map(|&i| (i, *whole)));
         let steps: Vec<(usize, bool)> = steps.collect();
+        if !orders.contains(&steps) {
+            orders.push(steps);
+        }
+    }
+    // (a few that run round each other's corners: the others first, too)
+    if !chamfer && (2..=6).contains(&lone.0.len()) {
+        let turned = lone.0.iter().rev().map(|&i| (i, false));
+        let steps = [&links, &first, &chained].into_iter();
+        let steps = steps.flat_map(|(edges, whole)| edges.iter().map(|&i| (i, *whole)));
+        let steps: Vec<(usize, bool)> = steps.chain(turned).collect();
         if !orders.contains(&steps) {
             orders.push(steps);
         }
@@ -3382,6 +3525,12 @@ fn apart(part: &Part, face: usize) -> f64 {
     .fold(0.0, f64::max)
 }
 
+/// [`apart`], the most of any face's.
+fn loose(part: &Part) -> f64 {
+    let faces = 0..part.faces.len();
+    faces.map(|f| apart(part, f)).fold(0.0, f64::max)
+}
+
 /// Whether a cutter boolean's result closes up: tessellated coarse, as booleans see their
 /// operands (whether the faces meet does not hang on refining inside them).
 fn cut_result_is_sound(part: &Part) -> bool {
@@ -3407,6 +3556,33 @@ enum Closing {
     Mitre,
 }
 
+/// `part` with the flat faces in pieces about the ends of the edges `picked` made whole (a boolean
+/// parts a side along another solid's top: there an edge's end is no corner like any other), and
+/// those edges' places in it; `None` where none are.
+fn in_whole_sides(part: &Part, picked: &[usize]) -> Option<(Part, Vec<usize>)> {
+    let all = part.edges();
+    let tol = 1e-7 * diag_of(part);
+    let own: Vec<&Arc<Edge>> = picked.iter().map(|&i| all.get(i)).collect::<Option<_>>()?;
+    let near = |v: Vec3| {
+        own.iter()
+            .any(|e| (v - e.start).length() < tol || (v - e.end).length() < tol)
+    };
+    let parts_a_side = |(i, e): (usize, &Arc<Edge>)| {
+        (near(e.start) || near(e.end)) && !picked.contains(&i) && lies_smooth(part, e)
+    };
+    if !all.iter().enumerate().any(parts_a_side) {
+        return None;
+    }
+    let (whole, own) = net::made_whole(part, picked);
+    if whole.faces.len() == part.faces.len() {
+        return None;
+    }
+    let now = whole.edges();
+    let place = |e: &Arc<Edge>| now.iter().position(|x| Arc::ptr_eq(x, e));
+    let at: Vec<usize> = own.iter().map(place).collect::<Option<_>>()?;
+    Some((whole, at))
+}
+
 /// Run the cutter boolean, retrying with other clearances when the first attempt degenerates
 /// (boundary that cannot be rebuilt, operand not closed, tessellation trouble).
 fn fillet_with_retries(
@@ -3421,6 +3597,11 @@ fn fillet_with_retries(
     // circles written as NURBS made circles again: the exact rim edits know them
     let circled = crate::circles::exact_circles(part);
     let part = circled.as_ref().unwrap_or(part);
+    let whole = in_whole_sides(part, &[edge_index]);
+    let (part, edge_index) = match &whole {
+        Some((p, own)) => (p, own[0]),
+        None => (part, edge_index),
+    };
     // circular rims are edited exactly, without a boolean
     if size_end.is_none() {
         if let Some(done) = direct_circular_fillet(part, edge_index, size, chamfer) {
@@ -3565,7 +3746,6 @@ fn fillet_with_retries(
     // the two are tangent to in one point: where the boolean trips on it, it ends flat)
     // (and an end of an edge can come out beside its faces where the cutter just passes another
     // edge: the next clearance mostly serves better, and the closest of all is taken)
-    let loose = |p: &Part| (0..p.faces.len()).map(|f| apart(p, f)).fold(0.0, f64::max);
     let mut close = None;
     let (mut least, mut best) = (f64::MAX, None::<(f64, Part)>);
     let ways: &[Ends] = match points {

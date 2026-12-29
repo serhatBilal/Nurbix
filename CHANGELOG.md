@@ -50,6 +50,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   of a slot and the top of a key were refused; a wall came out open along its top where its corners
   were round, and with a spike in each corner where they were sharp and its rims were rounded one
   after the other.
+- **All edges of a part rounded in one step, on more parts.** Thirty common parts (brackets, a
+  flange, shafts, a pulley, a link, a lever, boxes with ribs and bosses) were rounded and bevelled
+  whole, by their outer and inner edges and by pairs. Edges the part is hollow in are now filled
+  first and the others run on round what fills them: every edge of a bracket with a gusset is
+  rounded in about a second, without the spurs that stood in its inner corners. A round along an arc
+  and one along the straight edge at its end meet in the line their surfaces cross in.
 - **The sides of a drafted extrusion are planes and cones**, and those of a scaled one planes; they
   were free-form faces of the same shape. They are exported to STEP as what they are, and rounds
   along them are true cylinders and rings.
@@ -70,6 +76,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   straight pieces.
 - **Shelling with the floor of a recess open** opens it also where the recess is shallower than the
   wall is thick. The floor stayed closed from inside, and the shell was told to have uneven walls.
+- **The same part gives the same round however it is given.** An edge whose flat side goes on in
+  another piece of the same plane (as a union of blocks leaves it) was rounded or bevelled right
+  through the next step; it ends where the edge does. A part with such sides in one piece, or
+  turned at a slant, now comes out alike.
+- **Several rounds or bevels at a corner where one fills in and another takes off** are checked more
+  closely. A fill left hanging over a cut, or ended in a step, a corner that stayed sharp, and a
+  round that ran on into an edge nobody had picked were let through now and then; they are now made
+  in an order that comes out right, or refused.
 - Two edges that leave a corner of a face side by side are drawn without crossing each other.
 - The nearest place on a free-form face is also found from a point about three of its radii away.
   The search went to and fro over it there and could stop short.

@@ -510,7 +510,7 @@ pub(super) fn reach_along(
 }
 
 /// The direction in which the side edge `e` leaves the corner `v`.
-fn leaving(e: &Edge, v: Vec3) -> Vec3 {
+pub(super) fn leaving(e: &Edge, v: Vec3) -> Vec3 {
     let t = unit(e.curve.tangent(e.curve.inverse(v)));
     let (a, b) = e.range();
     let from_start = (e.start - v).length() < (e.end - v).length();
@@ -521,10 +521,33 @@ fn leaving(e: &Edge, v: Vec3) -> Vec3 {
     }
 }
 
-/// Whether face `fi` goes on round the corner `v`: its side edge leaves to the other side of
-/// the edge than the face lies on (`into`).
-pub(super) fn goes_round(side: &Edge, v: Vec3, into: Vec3) -> bool {
-    leaving(side, v).dot(into) < -1e-3
+/// Whether a face goes on round the corner `v` of the edge `edge`: its side edge leaves to the
+/// other side of the edge than the face lies on (`into`).
+pub(super) fn goes_round(side: &Edge, edge: &Edge, v: Vec3, into: Vec3) -> bool {
+    let way = leaving(side, v);
+    let d = way.dot(into);
+    let back = way.dot(leaving(edge, v)) > 0.99;
+    if d.abs() > 0.02 && !back {
+        return d < 0.0;
+    }
+    // (square to it at first, as an earlier round's own end is, or back along the edge, the face
+    // coming to a point between the two: where it goes then)
+    let (a, b) = side.range();
+    let from_start = (side.start - v).length() < (side.end - v).length();
+    let on = |t: f64| {
+        side.curve.point(if from_start {
+            a + (b - a) * t
+        } else {
+            b - (b - a) * t
+        })
+    };
+    let (from, to) = (on(0.0), on(0.1));
+    let gone = to - from;
+    if back {
+        let by = edge.curve.point(param_in(edge, to));
+        return (to - by).dot(into) < -1e-6 * gone.length();
+    }
+    gone.dot(into) < -1e-3 * gone.length()
 }
 
 /// The side edge `now`, its end at the corner `v` taken on as far as `longer` goes there.
@@ -1095,7 +1118,12 @@ pub(super) fn linked(part: &Part, picked: &[usize], r: f64) -> Option<Part> {
         return None;
     }
     let order = super::farthest_first(part, &set, r);
-    let edges: Vec<Arc<Edge>> = order.iter().map(|&i| all[i].clone()).collect();
+    let tiny = 1e-7 * diag_of(part).max(1.0);
+    let (still, order): (Vec<usize>, Vec<usize>) =
+        (order.into_iter()).partition(|&i| stands_still(part, &all[i], r, tiny));
+    let moving = order.len();
+    let order = order.iter().chain(&still);
+    let edges: Vec<Arc<Edge>> = order.map(|&i| all[i].clone()).collect();
     let near = 1e-6 * diag_of(part).max(1.0);
     if super::trace() {
         eprintln!("linked: {} edges", edges.len());
@@ -1116,7 +1144,7 @@ pub(super) fn linked(part: &Part, picked: &[usize], r: f64) -> Option<Part> {
                     todo: edges.clone(),
                     caps: Vec::new(),
                 };
-                for e in &edges {
+                for (k, e) in edges.iter().enumerate() {
                     links.todo.retain(|t| !Arc::ptr_eq(t, e));
                     if super::trace() {
                         eprintln!(
@@ -1128,6 +1156,10 @@ pub(super) fn linked(part: &Part, picked: &[usize], r: f64) -> Option<Part> {
                     let Some(i) = super::remains(&out, e) else {
                         continue;
                     };
+                    if k >= moving {
+                        out = stood(&out, e, r, &mut links, tiny)?;
+                        continue;
+                    }
                     let whole = super::chain::whole_stretch(&out, i);
                     let (on, i) = whole.unwrap_or((out, i));
                     let how = (ext * r, carried);
@@ -1152,11 +1184,161 @@ pub(super) fn linked(part: &Part, picked: &[usize], r: f64) -> Option<Part> {
                     })
                 };
                 let whole = links.caps.is_empty() && !out.faces.iter().any(beside);
-                let out = whole.then_some(out)?;
-                let out = super::used_up::settled(part, out)?;
-                super::check::within_the_ball(part, &out, &set, r).then_some(out)
+                let told = |why: &str| {
+                    if super::trace() {
+                        eprintln!("linked: {why}");
+                    }
+                };
+                if !whole {
+                    told(match links.caps.is_empty() {
+                        true => "an edge beside its face",
+                        false => "an end left open",
+                    });
+                    return None;
+                }
+                let Some(out) = super::used_up::settled(part, out) else {
+                    told("not sound");
+                    return None;
+                };
+                if !super::check::within_the_ball(part, &out, &set, r) {
+                    told("takes what the ball cannot reach");
+                    return None;
+                }
+                Some(out)
             })
     })
+}
+
+/// Whether the ball of the radius `r` stands still along the edge `e` of `part`: along the arc in
+/// which a round of its own radius, already there, meets a face square to it.
+fn stands_still(part: &Part, e: &Arc<Edge>, r: f64, tol: f64) -> bool {
+    let [(f, with), (g, along)] = faces_of(part, e)[..] else {
+        return false;
+    };
+    let (a, b) = e.range();
+    let mut hints = [None, None];
+    let mut at = |k: f64| {
+        let t = a + (b - a) * k;
+        let way = unit(e.curve.tangent(t)) * (b - a).signum();
+        let p = e.curve.point(t);
+        ball(part, [f, g], p, way, [with, along], r, 1e-2, &mut hints).map(|b| b.0)
+    };
+    let (Some(from), Some(mid), Some(to)) = (at(0.0), at(0.5), at(1.0)) else {
+        return false;
+    };
+    (mid - from).length().max((to - from).length()) < tol && (e.end - e.start).length() > 10.0 * tol
+}
+
+/// The edge `e` of `part`, along which the ball stands still ([`stands_still`]), rounded between
+/// the two links of its chain that end at it already: the ball's own surface takes the place of
+/// their caps.
+fn stood(part: &Part, e: &Arc<Edge>, r: f64, links: &mut Links, tol: f64) -> Option<Part> {
+    let convex = super::sticks_out(part, e);
+    let cap = |v: Vec3| {
+        links
+            .caps
+            .iter()
+            .find(|c| (c.v - v).length() < tol)
+            .cloned()
+    };
+    let caps = [cap(e.start)?, cap(e.end)?];
+    let c = caps[0].centre;
+    if (caps[1].centre - c).length() > tol {
+        return None;
+    }
+    let is_side = |x: &Arc<Edge>| {
+        caps.iter()
+            .flat_map(|c| &c.sides)
+            .any(|s| Arc::ptr_eq(s, x))
+    };
+    let ends = |c: &CoEdge| match c.forward {
+        true => (c.edge.start, c.edge.end),
+        false => (c.edge.end, c.edge.start),
+    };
+    let mut out = part.clone();
+    // (the caps go, and leave the ball's borders with their rounds)
+    let mut ring: Vec<CoEdge> = Vec::new();
+    for cap in &caps {
+        let at = out.faces.iter().position(|f| {
+            let mut on = f.loops.iter().flat_map(|l| &l.coedges);
+            f.loops.len() == 1
+                && on.clone().count() == 3
+                && on.any(|c| Arc::ptr_eq(&c.edge, &cap.arc))
+                && on.any(|c| is_side(&c.edge))
+        })?;
+        let mut own = out.faces[at].loops[0].coedges.iter();
+        ring.push(own.find(|c| Arc::ptr_eq(&c.edge, &cap.arc))?.clone());
+        out.faces.remove(at);
+    }
+    // the two faces along the edge end where the ball touches them: in a point, or its arc
+    for f in &mut out.faces {
+        for l in &mut f.loops {
+            let n = l.coedges.len();
+            let Some(at) = l.coedges.iter().position(|c| Arc::ptr_eq(&c.edge, e)) else {
+                continue;
+            };
+            let (before, after) = ((at + n - 1) % n, (at + 1) % n);
+            let sides = [&l.coedges[before], &l.coedges[after]];
+            if n < 4 || !sides.iter().all(|c| is_side(&c.edge)) {
+                return None;
+            }
+            let (from, to) = (ends(sides[0]).0, ends(sides[1]).1);
+            let arc = match (to - from).length() < tol {
+                true => None,
+                false => {
+                    let (x, y) = (from - c, to - c);
+                    let frame = Frame::new(c, x.cross(y), x);
+                    let radius = r;
+                    let arc = Edge::new(Curve::Circle { frame, radius }, from, to, true);
+                    let (a, b) = arc.range();
+                    let mid = arc.curve.point(0.5 * (a + b));
+                    let (u, v) = f.surface.inverse(mid, None);
+                    if (f.surface.point(u, v) - mid).length() > tol {
+                        return None;
+                    }
+                    Some(Arc::new(arc))
+                }
+            };
+            let mut coedges: Vec<CoEdge> = (0..n - 3)
+                .map(|k| l.coedges[(after + 1 + k) % n].clone())
+                .collect();
+            if let Some(edge) = arc {
+                let one = |forward| CoEdge {
+                    edge: edge.clone(),
+                    forward,
+                };
+                coedges.push(one(true));
+                ring.push(one(false));
+            }
+            l.coedges = coedges;
+        }
+    }
+    let mut left = ring.split_off(1);
+    while !left.is_empty() {
+        let to = ends(&ring[ring.len() - 1]).1;
+        let next = left.iter().position(|c| (ends(c).0 - to).length() < tol)?;
+        ring.push(left.remove(next));
+    }
+    let middle = ring.iter().fold(Vec3::ZERO, |s, e| s + ends(e).0 - c);
+    let z = (ends(&ring[0]).0 - c).cross(middle);
+    out.faces.push(Face {
+        surface: Surface::Sphere {
+            frame: Frame::new(c, z, middle),
+            radius: r,
+        },
+        same_sense: convex,
+        loops: vec![Loop { coedges: ring }],
+    });
+    if !out.face_colors.is_empty() {
+        out.face_colors.resize(out.faces.len(), None);
+    }
+    links
+        .caps
+        .retain(|c| !caps.iter().any(|x| Arc::ptr_eq(&x.arc, &c.arc)));
+    if super::trace() {
+        eprintln!("linked: the ball stands at {c:.3?}");
+    }
+    Some(out)
 }
 
 /// Round the edge `edge_index` of `part` with radius `r`, or chamfer it `r` wide on both
@@ -1538,7 +1720,7 @@ fn free_direct_by(
                 let (f, fw) = [(f1, fw1), (f2, fw2)][side];
                 let (_, n) = foot(part, f, v, &mut None);
                 let into = unit(n.cross(if fw { t } else { t * -1.0 }));
-                if goes_round(&sides[side][0], v, into) {
+                if goes_round(&sides[side][0], &edge, v, into) {
                     // (along its border an earlier round touches the face: no crossing to find
                     // there, but the border itself goes on)
                     if let Some(x) =

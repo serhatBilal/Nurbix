@@ -1,0 +1,357 @@
+//! Rounds and bevels of typical parts that must come out alike however the part is given: with a
+//! flat side in the pieces a boolean leaves or in one, square to the axes or turned at a slant.
+//! And what they must come out as, where that is known.
+
+use nurbix_brep::primitives::{box_part, cylinder_part};
+use nurbix_brep::profile::{Loop2, Seg2};
+use nurbix_brep::{
+    boolean, chamfer_edges, extrude, fillet_edges, revolve, tessellate_part, unify, FilletError,
+    Frame, Part, Profile, ProfileAxis, TessParams, Xform,
+};
+use nurbix_mesh::csg::BoolOp;
+use nurbix_nurbs::Vec3;
+use std::f64::consts::PI;
+
+/// What a round of radius 1 takes along a square edge of length 1.
+const K: f64 = 1.0 - PI / 4.0;
+
+fn v(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn block(at: [f64; 3], size: [f64; 3]) -> Part {
+    let [w, d, h] = size;
+    box_part(w, d, h).transformed(&Xform::translation(v(at[0], at[1], at[2])))
+}
+
+fn rod(at: [f64; 3], radius: f64, height: f64) -> Part {
+    cylinder_part(radius, height).transformed(&Xform::translation(v(at[0], at[1], at[2])))
+}
+
+fn with(a: Part, b: &Part) -> Part {
+    boolean(&a, b, BoolOp::Union).unwrap()
+}
+
+fn without(a: Part, b: &Part) -> Part {
+    boolean(&a, b, BoolOp::Subtract).unwrap()
+}
+
+fn outline(points: &[[f64; 2]]) -> Profile {
+    let next = |i: usize| points[(i + 1) % points.len()];
+    let segs = (0..points.len()).map(|i| Seg2::Line {
+        a: points[i],
+        b: next(i),
+    });
+    Profile {
+        outer: Loop2 {
+            segs: segs.collect(),
+        },
+        holes: vec![],
+    }
+}
+
+/// The outline `points` (x and z) as deep as `depth` from `y` on.
+fn standing(points: &[[f64; 2]], y: f64, depth: f64) -> Part {
+    let at = Frame::new(v(0.0, y, 0.0), v(0.0, -1.0, 0.0), v(1.0, 0.0, 0.0));
+    extrude(&outline(points), &at, -depth).unwrap()
+}
+
+fn stepped_block() -> Part {
+    let two = with(
+        block([0.0; 3], [40.0, 30.0, 10.0]),
+        &block([0.0, 0.0, 10.0], [26.0, 30.0, 8.0]),
+    );
+    with(two, &block([0.0, 0.0, 18.0], [14.0, 16.0, 8.0]))
+}
+
+/// A bracket with a thin gusset in its corner.
+fn bracket() -> Part {
+    let ell = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 6.0],
+        [6.0, 6.0],
+        [6.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let gusset = standing(&[[6.0, 6.0], [24.0, 6.0], [6.0, 24.0]], 13.0, 4.0);
+    with(standing(&ell, 0.0, 30.0), &gusset)
+}
+
+/// Half a ring of 15 to 25 and 8 high.
+fn half_ring() -> Part {
+    let section = outline(&[[15.0, 0.0], [25.0, 0.0], [25.0, 8.0], [15.0, 8.0]]);
+    let at = Frame::new(Vec3::ZERO, v(0.0, -1.0, 0.0), v(1.0, 0.0, 0.0));
+    revolve(&section, &at, ProfileAxis::Y, PI).unwrap()
+}
+
+/// Two eyes and a bar between them.
+fn link() -> Part {
+    let eyes = with(rod([0.0; 3], 10.0, 10.0), &rod([40.0, 0.0, 0.0], 7.0, 10.0));
+    let whole = with(eyes, &block([0.0, -4.0, 2.0], [40.0, 8.0, 6.0]));
+    let one = without(whole, &rod([0.0; 3], 5.0, 10.0));
+    without(one, &rod([40.0, 0.0, 0.0], 3.5, 10.0))
+}
+
+fn dovetail() -> Part {
+    let section = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [28.0, 10.0],
+        [32.0, 18.0],
+        [8.0, 18.0],
+        [12.0, 10.0],
+        [0.0, 10.0],
+    ];
+    standing(&section, 0.0, 30.0)
+}
+
+fn shaft_with_a_flat() -> Part {
+    let flat = block([-12.0, 7.0, 25.0], [24.0, 6.0, 16.0]);
+    without(cylinder_part(10.0, 40.0), &flat)
+}
+
+/// The edge through `at`, which is nearer its middle than any other's.
+fn edge(part: &Part, at: Vec3) -> usize {
+    let off = |i: &usize| {
+        let e = &part.edges()[*i];
+        let (a, b) = e.range();
+        (e.curve.point(0.5 * (a + b)) - at).length()
+    };
+    let found = (0..part.edges().len()).min_by(|a, b| off(a).total_cmp(&off(b)));
+    let found = found.unwrap();
+    assert!(off(&found) < 1e-6, "no edge's middle at {at:?}");
+    found
+}
+
+fn volume(part: &Part) -> f64 {
+    let of = |deflection: f64| {
+        let fine = TessParams {
+            deflection,
+            max_angle: 8.0 * deflection.sqrt(),
+            refine: true,
+        };
+        let (mut mesh, report) = tessellate_part(part, &fine);
+        assert_eq!(report.failed_faces, 0);
+        mesh.weld(1e-6);
+        assert!(mesh.is_watertight(), "closed solid");
+        mesh.signed_volume()
+    };
+    let (rough, fine) = (of(4e-4), of(1e-4));
+    fine + (fine - rough) / 3.0
+}
+
+/// How far the faces' own edges lie beside them, at the most.
+fn loose(part: &Part) -> f64 {
+    let mut off: f64 = 0.0;
+    for f in &part.faces {
+        for c in f.loops.iter().flat_map(|l| &l.coedges) {
+            let (a, b) = c.edge.range();
+            for k in 0..=16 {
+                let p = c.edge.curve.point(a + (b - a) * k as f64 / 16.0);
+                let (s, t) = f.surface.inverse(p, None);
+                off = off.max((f.surface.point(s, t) - p).length());
+            }
+        }
+    }
+    off
+}
+
+/// What rounding (or bevelling) the edges with their middles at `at` adds to the part's volume:
+/// the same for the part as it is, with its split sides made one, and turned at a slant.
+fn added(part: &Part, at: &[[f64; 3]], size: f64, bevel: bool) -> Result<f64, FilletError> {
+    let slant = Xform::rotation_about(v(0.36, 0.48, 0.8), 0.7)
+        .then(&Xform::translation(v(13.0, -7.0, 5.0)));
+    let given = [
+        (part.clone(), Xform::IDENTITY),
+        (unify(part), Xform::IDENTITY),
+        (part.transformed(&slant), slant),
+    ];
+    let mut each = given.iter().map(|(p, x)| {
+        let place = |q: &[f64; 3]| edge(p, x.point(v(q[0], q[1], q[2])));
+        let picked: Vec<usize> = at.iter().map(place).collect();
+        let made = match bevel {
+            true => chamfer_edges(p, &picked, size),
+            false => fillet_edges(p, &picked, size),
+        }?;
+        assert!(loose(&made) < 1e-3 * size, "{at:?}: {}", loose(&made));
+        Ok(volume(&made) - volume(p))
+    });
+    let first = each.next().unwrap();
+    for other in each {
+        match (&first, &other) {
+            (Ok(a), Ok(b)) => {
+                let near = 2e-3 * (size * size).max(a.abs());
+                assert!((a - b).abs() < near, "{at:?}: {a} and {b}");
+            }
+            (Err(_), Err(_)) => {}
+            _ => panic!("{at:?}: {first:?} and {other:?}"),
+        }
+    }
+    first
+}
+
+fn near(a: f64, b: f64, tol: f64) {
+    assert!((a - b).abs() < tol, "{a} and not {b}");
+}
+
+/// The front of the block is in three pieces, one over the other: an edge along the top of one
+/// ends where the next goes on in the same plane, and its bevel ends there too.
+#[test]
+fn an_edge_ends_where_its_flat_side_goes_on_in_another_piece() {
+    let part = stepped_block();
+    assert!(unify(&part).faces.len() < part.faces.len());
+    // (the middle of the edge, how long it is)
+    let edges = [
+        ([20.0, 0.0, 18.0], 12.0),
+        ([0.0, 23.0, 18.0], 14.0),
+        ([26.0, 30.0, 14.0], 8.0),
+        ([14.0, 0.0, 22.0], 8.0),
+        ([0.0, 16.0, 22.0], 8.0),
+    ];
+    for (at, long) in edges {
+        for size in [0.5, 1.0, 2.0] {
+            let taken = |k: f64| -k * size * size * long;
+            near(added(&part, &[at], size, true).unwrap(), taken(0.5), 1e-4);
+            near(added(&part, &[at], size, false).unwrap(), taken(K), 1e-2);
+        }
+    }
+    // the foot of the upper step with the step's own corner
+    for at in [[14.0, 8.0, 18.0], [7.0, 16.0, 18.0]] {
+        let corner = if at[0] > 10.0 {
+            [14.0, 0.0, 22.0]
+        } else {
+            [0.0, 16.0, 22.0]
+        };
+        added(&part, &[at, corner], 1.0, true).unwrap();
+        added(&part, &[at, corner], 1.0, false).unwrap();
+    }
+}
+
+/// A round along an arc and one along the straight edge that stands on its end, the third edge
+/// of the corner left sharp: they meet in the line their tubes cross in.
+#[test]
+fn a_round_along_an_arc_meets_one_along_a_straight_edge() {
+    let part = half_ring();
+    let top = [0.0, 25.0, 8.0];
+    let foot = [0.0, 25.0, 0.0];
+    let ends = [[-25.0, 0.0, 4.0], [25.0, 0.0, 4.0]];
+    for (size, taken) in [(0.5, -4.6289), (1.0, -18.452)] {
+        for rim in [top, foot] {
+            for end in ends {
+                let one = added(&part, &[rim, end], size, false).unwrap();
+                near(one, taken, 2e-3 * taken.abs());
+            }
+        }
+        // (the inner wall's too)
+        for rim in [[0.0, 15.0, 8.0], [0.0, 15.0, 0.0]] {
+            added(&part, &[rim, [-15.0, 0.0, 4.0]], size, false).unwrap();
+        }
+    }
+    // the borders lie on their faces as closely as anywhere
+    let picked = [
+        edge(&part, v(0.0, 25.0, 8.0)),
+        edge(&part, v(25.0, 0.0, 4.0)),
+    ];
+    let made = fillet_edges(&part, &picked, 0.5).unwrap();
+    assert_eq!(made.faces.len(), part.faces.len() + 2);
+    assert!(loose(&made) < 1e-5, "{}", loose(&made));
+}
+
+/// A round that fills in and one that takes off, at one corner: what the one has filled in does
+/// not hang over what the other takes, nor is it cut open there.
+#[test]
+fn no_fill_hangs_over_a_cut() {
+    let part = dovetail();
+    // the foot of the slanting wall, and the front edges of the floor beside it and of the wall
+    let foot = [28.0, 15.0, 10.0];
+    for size in [0.5, 1.0] {
+        for front in [[34.0, 0.0, 10.0], [34.0, 30.0, 10.0], [30.0, 0.0, 14.0]] {
+            added(&part, &[foot, front], size, false).unwrap();
+        }
+    }
+    // a ledge that runs out to nothing at both ends, narrower there than the rounds of its rim
+    // and of its foot: refused, whichever way the part lies
+    let shaft = shaft_with_a_flat();
+    for size in [0.5, 1.0] {
+        let both = [[0.0, 10.0, 25.0], [0.0, 7.0, 25.0]];
+        assert!(added(&shaft, &both, size, false).is_err());
+    }
+}
+
+/// The upright foot of a bar beside a round eye and its top's: the one runs on up along the
+/// other's own round.
+#[test]
+fn a_foot_runs_on_along_another_one() {
+    let part = link();
+    let x = 84f64.sqrt();
+    for size in [0.5, 1.0] {
+        let two = added(&part, &[[x, -4.0, 5.0], [10.0, 0.0, 8.0]], size, false);
+        let other = added(&part, &[[x, 4.0, 5.0], [10.0, 0.0, 2.0]], size, false);
+        near(two.unwrap(), other.unwrap(), 1e-2 * size * size);
+    }
+    // a hollow one with the edge that runs along the bar's top: the foot goes on down over that
+    // round and ends back along the third edge of the corner, whichever way the part lies
+    let along = 0.5 * (x + 40.0 - 33f64.sqrt());
+    for side in [-4.0, 4.0] {
+        let two = added(&part, &[[10.0, 0.0, 8.0], [along, side, 8.0]], 1.0, false);
+        near(two.unwrap(), -3.528, 5e-3);
+    }
+}
+
+/// The foot of a hole's wall and the rim of a deeper hole in its floor, which cuts that foot: the
+/// foot runs on over the rim's round, and nothing is left open between the two.
+#[test]
+fn a_foot_runs_on_over_the_rim_that_cuts_it() {
+    let block = block([-16.0, -28.0, 0.0], [32.0, 57.0, 29.0]);
+    let wide = without(block, &rod([-1.5, -3.5, 14.0], 6.0, 20.0));
+    let part = without(wide, &rod([-4.0, 3.0, 8.0], 3.0, 30.0));
+    // (an arc about `c` in the wide hole's floor whose middle lies as `fits` tells)
+    let all = part.edges();
+    let arc = |c: [f64; 2], r: f64, fits: &dyn Fn(Vec3) -> bool| {
+        let mut middles = all.iter().map(|e| {
+            let (a, b) = e.range();
+            e.curve.point(0.5 * (a + b))
+        });
+        let on = |p: &Vec3| {
+            let off = (p.x - c[0]).hypot(p.y - c[1]) - r;
+            (p.z - 14.0).abs() < 1e-6 && off.abs() < 1e-6 && fits(*p)
+        };
+        let p = middles.find(on).expect("an arc there");
+        [p.x, p.y, p.z]
+    };
+    let foot = arc([-1.5, -3.5], 6.0, &|p| p.y < -3.6 || p.x > 0.0);
+    let rim = arc([-4.0, 3.0], 3.0, &|p| p.y < 3.0);
+    for size in [0.3, 0.5] {
+        let by = added(&part, &[foot, rim], size, false).unwrap();
+        assert!(by > 0.0, "{by}");
+    }
+}
+
+/// Every edge of a bracket with a gusset: the hollow ones go round into each other, and the
+/// outer ones round their ends. Nothing stands out in the bracket's inner corners.
+#[test]
+fn every_edge_of_a_bracket_is_rounded() {
+    let part = unify(&bracket());
+    let all: Vec<usize> = (0..part.edges().len()).collect();
+    for size in [0.5, 1.0, 2.0] {
+        let made = fillet_edges(&part, &all, size).unwrap();
+        assert!(loose(&made) < 1e-3 * size);
+        // (what the edges take goes with the square of the size, what their corners do with its
+        // third power)
+        let taken = -82.0015 * size.powi(2) + 2.2280 * size.powi(3);
+        near(volume(&made) - volume(&part), taken, 1e-3 * size * size);
+        // (the inner corners' ends: a ball that rolls along them leaves nothing there)
+        for y in [0.0, 30.0] {
+            let corner = v(6.0, y, 6.0);
+            let far = |f: &nurbix_brep::Face| {
+                let at = f.loops.iter().flat_map(|l| &l.coedges);
+                at.map(|c| (c.edge.start - corner).length())
+                    .fold(f64::MAX, f64::min)
+            };
+            let nearest = made.faces.iter().map(far).fold(f64::MAX, f64::min);
+            assert!(nearest > 0.9 * size, "{nearest}");
+        }
+    }
+}

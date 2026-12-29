@@ -317,7 +317,7 @@ pub(super) fn rim_arc(
     {
         for k in 0..2 {
             spots[j][k] = match end {
-                End::Corner(third, sides) if goes_round(&sides[k][0], v, into(k, t)) => {
+                End::Corner(third, sides) if goes_round(&sides[k][0], edge, v, into(k, t)) => {
                     let outward = if j == 0 { ta - tb } else { tb - ta };
                     let (p, s) = need!(
                         round_corner(k, *third, t, outward.signum()),

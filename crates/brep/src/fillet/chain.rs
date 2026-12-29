@@ -179,9 +179,10 @@ fn chain_of(part: &Part, edge: usize, kinks: bool) -> Vec<usize> {
             && nc.dot(d).abs() < 0.2)
             .then_some((j, out_at_end))
     };
-    // a closed edge is a chain of its own, and an edge between smoothly meeting faces none
-    let flat = |n: Option<[Vec3; 2]>| n.is_none_or(|n| n[0].dot(n[1]) > smooth);
-    if closed(edge) || flat(normals(edge, edges[edge].start)) {
+    // a closed edge is a chain of its own, and an edge between smoothly meeting faces none (one
+    // that runs out into such a face, as where two rounds of other edges meet, is of its chain)
+    let flat = |v: Vec3| normals(edge, v).is_none_or(|n| n[0].dot(n[1]) > smooth);
+    if closed(edge) || flat(edges[edge].start) && flat(edges[edge].end) {
         return vec![edge];
     }
     let mut ahead = Vec::new();
@@ -213,7 +214,7 @@ fn chain_of(part: &Part, edge: usize, kinks: bool) -> Vec<usize> {
 
 /// `part` with every planar face along `chain` merged with the faces of the same plane it shares
 /// edges with (a boolean leaves the tops of two united blocks as two faces), so that the faces
-/// along a chain are whole.
+/// along a chain are whole. Two of different colours stay two.
 pub(super) fn merged_planes(part: &Part, chain: &[Arc<Edge>]) -> Part {
     let tol = 1e-7 * diag_of(part).max(1.0);
     let plane_of = |f: &Face| match &f.surface {
@@ -245,6 +246,10 @@ pub(super) fn merged_planes(part: &Part, chain: &[Arc<Edge>]) -> Part {
                 if na.dot(nb) < 1.0 - 1e-12 || na.dot(ob - oa).abs() > tol {
                     continue;
                 }
+                let colour = |k: usize| out.face_colors.get(k).copied().flatten();
+                if colour(a) != colour(b) {
+                    continue;
+                }
                 let shared: Vec<Arc<Edge>> = out.faces[b]
                     .loops
                     .iter()
@@ -259,6 +264,12 @@ pub(super) fn merged_planes(part: &Part, chain: &[Arc<Edge>]) -> Part {
                     Some(face) => {
                         out.faces[a] = face;
                         out.faces.remove(b);
+                        if b < out.face_colors.len() {
+                            out.face_colors.remove(b);
+                        }
+                        if b < out.names.len() {
+                            out.names.remove(b);
+                        }
                         refused.clear();
                         continue 'merge;
                     }

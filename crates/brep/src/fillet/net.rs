@@ -4,8 +4,8 @@
 //! smoothly, two rounds meet in a mitre, one alone ends in the face it runs up to.
 
 use super::{
-    chain, diag_of, faces_of, free, lies_smooth, remains, rim_result_is_sound, shrink, trace,
-    FilletError,
+    chain, diag_of, faces_of, free, lies_smooth, mitre, remains, rim_result_is_sound, shrink,
+    trace, FilletError,
 };
 use crate::geom::{unwrap_near, Curve, Frame, Surface};
 use crate::ssi;
@@ -475,14 +475,14 @@ impl Net<'_> {
                 } else {
                     // a mitre: in the plane of the balls' centre and where both end
                     let [g] = more else { return None };
-                    if !(flat(a.0) && flat(b.0)) {
+                    let walls = [self.picks[a.0].faces[1 - i], self.picks[b.0].faces[1 - j]];
+                    if walls[0] == walls[1] {
                         return None;
                     }
-                    let walls = [self.picks[a.0].faces[1 - i], self.picks[b.0].faces[1 - j]];
-                    if walls[0] == walls[1]
+                    if !(flat(a.0) && flat(b.0))
                         || [one, walls[0], walls[1]].iter().any(|f| !self.is_flat(*f))
                     {
-                        return None;
+                        return self.curved_mitre(v, [(a, i), (b, j)], walls, *g);
                     }
                     let [m, n] = walls.map(|f| self.normal(f, v));
                     let top = self.normal(one, v);
@@ -591,6 +591,70 @@ impl Net<'_> {
                 self.across.push((cap, v, e));
             }
             _ => return None,
+        }
+        Some(())
+    }
+
+    /// Two rounds that meet in a mitre at `v`, one of them along an arc or beside a round wall:
+    /// `at` are the picks (and which end of theirs it is) with the place of the face they share
+    /// among theirs, `walls` their other faces, `g` the edge between those.
+    fn curved_mitre(
+        &mut self,
+        v: Vec3,
+        at: [((usize, usize), usize); 2],
+        walls: [usize; 2],
+        g: usize,
+    ) -> Option<()> {
+        let tube = |((k, end), i): ((usize, usize), usize)| {
+            let p = &self.picks[k];
+            let way = self.place(p, end as f64).1;
+            let (q, c) = self.touch(p, v, way)?;
+            let away = if end == 0 { way } else { -way };
+            mitre::Tube::new(c, [q[i], q[1 - i]], away, &p.edge.curve)
+        };
+        let tubes = [tube(at[0])?, tube(at[1])?];
+        // the one that ends first, on its own wall; the other goes on over that wall to the edge
+        let (n, met) = [0, 1].into_iter().find_map(|n| {
+            let met = mitre::meeting(&tubes[n], &tubes[1 - n], self.tol)?;
+            Some((n, met))
+        })?;
+        let (one, other) = (&tubes[n], &tubes[1 - n]);
+        let (p, q) = (met[0], met[met.len() - 1]);
+        let wall = self.surface(walls[n]);
+        let over = mitre::over(other, wall, q, self.tol)?;
+        let w = over[over.len() - 1];
+        let curve = |pts: &[Vec3], a: &Surface, b: &Surface| {
+            let (curve, (s, t)) = ssi::curve_through(pts, false, a, b, 0.1 * self.tol, self.size);
+            Arc::new(Edge::spanning(curve, pts[0], pts[pts.len() - 1], s, t))
+        };
+        let (a, b) = (one.surface(), other.surface());
+        let far = (q - w).length();
+        let (mut met, mut rest) = (met, None);
+        if far < self.tol {
+            // (both reach the edge between the walls in one place)
+            let last = met.len() - 1;
+            met[last] = w;
+        } else if far < 20.0 * self.tol {
+            return None;
+        } else {
+            rest = Some(curve(&over, wall, &b));
+        }
+        let first = curve(&met, &a, &b);
+        self.cut(g, v, w)?;
+        let short = (met[met.len() - 1], vec![first.clone()]);
+        let mut long = (w, vec![first]);
+        if let Some(rest) = rest {
+            self.across.push((walls[n], v, rest.clone()));
+            long.1.push(rest);
+        }
+        for (m, (q, mut e)) in [(n, short), (1 - n, long)] {
+            let ((k, end), i) = at[m];
+            self.ends[k][end] = Some(if i == 0 {
+                ([p, q], e)
+            } else {
+                e.reverse();
+                ([q, p], e)
+            });
         }
         Some(())
     }
@@ -1155,7 +1219,7 @@ fn together(part: &Part, picked: &[usize], size: f64) -> Option<Part> {
 
 /// `part` and its edges `picked` with the faces and edges made whole there that a boolean has
 /// left in pieces (the tops of two united blocks, up to the ends of an edge between them).
-fn made_whole(part: &Part, picked: &[usize]) -> (Part, Vec<Arc<Edge>>) {
+pub(super) fn made_whole(part: &Part, picked: &[usize]) -> (Part, Vec<Arc<Edge>>) {
     let all = part.edges();
     let tol = 1e-7 * diag_of(part).max(1.0);
     let edges: Vec<Arc<Edge>> = picked.iter().map(|&i| all[i].clone()).collect();

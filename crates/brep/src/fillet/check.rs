@@ -4,8 +4,10 @@
 
 use super::{
     chain::{fillet_chain, tangent_chain},
+    direct_free::leaving,
     trace,
 };
+use crate::geom::{Curve, Surface};
 use crate::tess::{tessellate_part, TessParams};
 use crate::topo::{Edge, Face, Part};
 use nurbix_mesh::tree::Tree;
@@ -84,6 +86,24 @@ pub(super) fn as_the_ball_rolls(
         }
         return false;
     }
+    if (picked.par_iter()).any(|&i| overhangs(part, &old, &new, &edges[i], size)) {
+        if trace() {
+            eprintln!("fillet: what one round fills in hangs over what another takes off");
+        }
+        return false;
+    }
+    if step_left(part, made, picked, size) {
+        if trace() {
+            eprintln!("fillet: what one round fills in ends in a step");
+        }
+        return false;
+    }
+    if corner_left(part, &new, picked, size) {
+        if trace() {
+            eprintln!("fillet: a corner all of whose edges are rounded is there still");
+        }
+        return false;
+    }
     // (every one of them is held in memory whole)
     if picked.len() * count > 3_000_000 {
         return true;
@@ -99,20 +119,47 @@ pub(super) fn as_the_ball_rolls(
         .filter_map(|c| Some((c, fillet_chain(part, c[0], size, chamfer).ok()?)))
         .map(|(c, p)| (c, tree(&p)))
         .collect();
-    let found = (picked.par_iter())
+    let found: Vec<Changed> = (picked.par_iter())
         .map(|&i| {
             let near = |c: &[usize]| (c.iter()).any(|&k| apart(&edges[i], &edges[k]) < 8.0 * size);
             let near = alone.iter().filter(|(c, _)| near(c)).map(|(_, t)| t);
-            missed(&old, &new, &near.collect::<Vec<_>>(), &edges[i], size)
+            Changed::beside(&edges[i], &old, &new, &near.collect::<Vec<_>>(), size)
         })
-        .reduce(|| [false; 3], |a, b| [0, 1, 2].map(|k| a[k] || b[k]));
-    let [less, more, left] = found;
-    // (fills and cuts take from each other where they meet)
-    let good = !left || (less && more);
-    if !good && trace() {
-        eprintln!("fillet: several rounds leave what one of them alone takes");
+        .collect();
+    // (a fill and a cut take from each other where they meet; along a blunt edge a fill is too
+    // thin for places in it to be found, and the edge tells where it is)
+    let lines: Vec<(bool, Vec<Vec3>)> = (picked.iter())
+        .map(|&i| {
+            (
+                super::sticks_out(part, &edges[i]),
+                edges[i].polyline(0.05 * size),
+            )
+        })
+        .collect();
+    let by_line = |p: Vec3, line: &[Vec3]| {
+        line.windows(2).any(|w| {
+            let d = w[1] - w[0];
+            let t = ((p - w[0]).dot(d) / d.dot(d).max(1e-300)).clamp(0.0, 1.0);
+            (w[0] + d * t - p).length() < size
+        })
+    };
+    let meets = |p: Vec3, was: bool| {
+        let mut places = found.iter().flat_map(|f| &f.places);
+        places.any(|(q, w)| *w != was && (*q - p).length() < 2.5 * size)
+            || lines.iter().any(|(out, l)| *out != was && by_line(p, l))
+    };
+    let left = (found.iter().flat_map(|f| &f.kept)).any(|(p, was)| !meets(*p, *was));
+    // (what a bevel may take is told by those alone, where every one of them can be made)
+    let strayed = chamfer && alone.len() == chains.len() && found.iter().any(|f| f.strayed);
+    if trace() && (left || strayed) {
+        let how = if left {
+            "leave what one of them alone takes"
+        } else {
+            "take what none of them does"
+        };
+        eprintln!("fillet: several rounds {how}");
     }
-    good
+    !(left || strayed)
 }
 
 /// Whether `made`, `part` with the edges `picked` rounded, leaves all that a ball of that radius
@@ -127,80 +174,228 @@ pub(super) fn within_the_ball(part: &Part, made: &Part, picked: &[usize], size: 
     (picked.par_iter()).all(|&i| !overdone(part, &old, &new, &edges[i], size))
 }
 
-/// Whether beside `edge` any of the rounds in `alone` takes material off, whether any fills in,
-/// and whether some place one of them changes is in `new` still as in `old`.
-fn missed(old: &Tree, new: &Tree, alone: &[&Tree], edge: &Edge, size: f64) -> [bool; 3] {
-    let (a, b) = edge.range();
-    let mut spread = Spread(0);
-    let (mut less, mut more, mut left) = (false, false, false);
-    // (every other place close to one of its ends, where the rounds meet)
-    let line = edge.polyline(0.1 * size);
-    let long: f64 = line.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-    let close = (2.0 * size / long.max(1e-300)).min(1.0);
-    for k in 0..3000 {
-        let t = spread.at(7);
-        let (t, reach) = match k % 6 {
-            0 => (t * close, 1.5),
-            1 => (1.0 - t * close, 1.5),
-            2 => (0.3 * t * close, 0.6),
-            3 => (1.0 - 0.3 * t * close, 0.6),
-            _ => (t, 1.5),
-        };
-        let v = spread.ball() * (reach * size);
-        let p = edge.curve.point(a + (b - a) * t) + v;
-        let far = |t: &Tree| off(t, p) > 0.03 * size;
-        let was = old.inside(p);
-        if !alone.iter().any(|t| t.inside(p) != was) {
-            continue;
-        }
-        if !far(old) || !far(new) || !alone.iter().all(|t| far(t)) {
-            continue;
-        }
-        less |= was;
-        more |= !was;
-        left |= new.inside(p) == was;
-    }
-    [less, more, left]
+/// Whether a corner of `part` all of whose edges are `picked`, none of them nearly flat or sharp,
+/// is on the skin of `new` still, with a face of the part as it was there.
+fn corner_left(part: &Part, new: &Tree, picked: &[usize], size: f64) -> bool {
+    let edges = part.edges();
+    let tol = 1e-7 * super::diag_of(part);
+    let normal = |f: usize, p: Vec3| {
+        let face = &part.faces[f];
+        let (u, v) = face.surface.inverse(p, None);
+        face.surface.normal(u, v)
+    };
+    // (a round's skin may pass by the corner too, but goes off the face at once)
+    let still = |f: usize, v: Vec3, here: &[usize]| {
+        let own = |k: &&usize| super::faces_of(part, &edges[**k]).iter().any(|x| x.0 == f);
+        let ways = here.iter().filter(own).map(|&k| leaving(&edges[k], v));
+        let into = ways.fold(Vec3::ZERO, |a, b| a + b);
+        let surface = &part.faces[f].surface;
+        into.length() > 1e-3
+            && [0.1, 0.2].iter().all(|d| {
+                let p = v + into * (d * size / into.length());
+                let (s, t) = surface.inverse(p, None);
+                off(new, surface.point(s, t)) < 0.02 * size
+            })
+    };
+    picked.iter().any(|&i| {
+        [edges[i].start, edges[i].end].into_iter().any(|v| {
+            let at = |e: &Edge| (e.start - v).length() < tol || (e.end - v).length() < tol;
+            let here: Vec<usize> = (0..edges.len()).filter(|&k| at(&edges[k])).collect();
+            let plain = |k: &usize| match super::faces_of(part, &edges[*k])[..] {
+                [(f, _), (g, _)] => normal(f, v).dot(normal(g, v)).abs() < 0.75,
+                _ => false,
+            };
+            here.len() > 2
+                && here.iter().all(|k| picked.contains(k) && plain(k))
+                && off(new, v) < 0.04 * size
+                && (0..part.faces.len()).any(|f| still(f, v, &here))
+        })
+    })
 }
 
-/// Whether the ball of radius `size` that rolls along `edge`, at the edge's point `q` (going
-/// along `t` there), touches both of the edge's faces themselves, and nothing holds it off. Near
+/// Whether what fills in one of the straight edges `picked`, along which `part` is hollow, ends
+/// in a flat face of `made` square to it before the edge does: the others have been made as if
+/// it was not there, and it as if they went on.
+fn step_left(part: &Part, made: &Part, picked: &[usize], size: f64) -> bool {
+    let edges = part.edges();
+    let tol = 1e-6 * super::diag_of(part);
+    let hollow = picked.iter().map(|&i| &edges[i]);
+    let hollow =
+        hollow.filter(|e| matches!(e.curve, Curve::Line { .. }) && !super::sticks_out(part, e));
+    hollow.into_iter().any(|e| {
+        let long = (e.end - e.start).length();
+        let way = (e.end - e.start) / long;
+        made.faces.iter().any(|f| {
+            let Surface::Plane(frame) = &f.surface else {
+                return false;
+            };
+            let at = (frame.o - e.start).dot(way);
+            if frame.z.dot(way).abs() < 1.0 - 1e-9 || at < tol || at > long - tol {
+                return false;
+            }
+            let q = e.start + way * at;
+            let mut ends = f.loops.iter().flat_map(|l| &l.coedges);
+            ends.any(|c| (c.edge.start - q).length() < 0.02 * size)
+        })
+    })
+}
+
+/// Whether by an end of `edge` some place of a face beside it, a face of `old` still, has the solid
+/// `new` over it and nothing under it: one round has filled in what stood on what another has
+/// then taken off.
+fn overhangs(part: &Part, old: &Tree, new: &Tree, edge: &Edge, size: f64) -> bool {
+    let (a, b) = edge.range();
+    let line = edge.polyline(0.1 * size);
+    let long: f64 = line.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let by_the_ends = (0..12).flat_map(|k| {
+        let t = ((k as f64 + 0.5) * size / 6.0 / long.max(1e-300)).min(0.5);
+        [t, 1.0 - t]
+    });
+    let places: Vec<f64> = by_the_ends.collect();
+    let beside = |f: &&Face| {
+        let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
+        rims.any(|c| std::ptr::eq(&*c.edge, edge))
+    };
+    part.faces.iter().filter(beside).any(|f| {
+        places.iter().any(|t| {
+            let t = a + (b - a) * t;
+            let (q, way) = (edge.curve.point(t), edge.curve.tangent(t));
+            let on = |p: Vec3| {
+                let (u, v) = f.surface.inverse(p, None);
+                let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+                (f.surface.point(u, v), n)
+            };
+            let into = on(q).1.cross(way);
+            let into = into * (size / 6.0 / into.length().max(1e-300));
+            (-9..9).any(|k| {
+                let (p, n) = on(q + into * (k as f64 + 0.5));
+                // (a cutter reaches a tenth of the size through the face, into what is there)
+                let by = [0.04, 0.16].map(|h| n * (h * size));
+                // (right at a skin, another face's too, the meshes tell nothing)
+                let clear = |p: Vec3| [old, new].iter().all(|t| off(t, p) > 0.025 * size);
+                let gone = |p: Vec3| old.inside(p) && !new.inside(p) && clear(p);
+                let filled = |p: Vec3| !old.inside(p) && new.inside(p) && clear(p);
+                by.iter().any(|d| gone(p - *d)) && by.iter().any(|d| filled(p + *d))
+            })
+        })
+    })
+}
+
+/// What is beside an edge where each round is made alone, and in the solid with all of them.
+struct Changed {
+    /// Places some round alone changes, and whether they were in the solid.
+    places: Vec<(Vec3, bool)>,
+    /// Those of them that are as they were with all of them.
+    kept: Vec<(Vec3, bool)>,
+    /// Whether some place none of them changes is not, away from the edge's ends.
+    strayed: bool,
+}
+
+impl Changed {
+    fn beside(edge: &Edge, old: &Tree, new: &Tree, alone: &[&Tree], size: f64) -> Changed {
+        let (a, b) = edge.range();
+        let mut spread = Spread(0);
+        let mut found = Changed {
+            places: Vec::new(),
+            kept: Vec::new(),
+            strayed: false,
+        };
+        // (every other place close to one of its ends, where the rounds meet)
+        let line = edge.polyline(0.1 * size);
+        let long: f64 = line.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let close = (2.0 * size / long.max(1e-300)).min(1.0);
+        for k in 0..3000 {
+            let t = spread.at(7);
+            let (t, reach) = match k % 6 {
+                0 => (t * close, 1.5),
+                1 => (1.0 - t * close, 1.5),
+                2 => (0.3 * t * close, 0.6),
+                3 => (1.0 - 0.3 * t * close, 0.6),
+                _ => (t, 1.5),
+            };
+            let v = spread.ball() * (reach * size);
+            let p = edge.curve.point(a + (b - a) * t) + v;
+            let far = |t: &Tree| off(t, p) > 0.03 * size;
+            let was = old.inside(p);
+            let changed = alone.iter().any(|t| t.inside(p) != was);
+            let kept = new.inside(p) == was;
+            if !changed && kept || !far(old) || !alone.iter().all(|t| far(t)) {
+                continue;
+            }
+            if changed {
+                found.places.push((p, was));
+            }
+            if changed != kept || !far(new) {
+                continue;
+            }
+            if kept {
+                found.kept.push((p, was));
+            } else {
+                let ends = [edge.start, edge.end];
+                found.strayed |= ends.iter().all(|v| (p - *v).length() > 3.0 * size);
+            }
+        }
+        found
+    }
+}
+
+/// The middle of the ball of radius `size` that rolls along `edge`, at the edge's point `q`
+/// (going along `t` there), if it touches both of the edge's faces themselves, and nothing holds
+/// it off; it is in the solid (where it stands out along the edge) or outside, as `inside` tells. Near
 /// an end that runs out on a face narrower than the round it touches one of them only, or where
 /// that face would go on: the round has its section there too, as anywhere.
-fn held(part: &Part, solid: &Tree, edge: &Edge, size: f64, q: Vec3, t: Vec3) -> bool {
+fn held(
+    part: &Part,
+    solid: &Tree,
+    edge: &Edge,
+    size: f64,
+    on: (Vec3, Vec3),
+    inside: bool,
+) -> Option<Vec3> {
+    let (q, t) = on;
     let beside = |f: &&Face| {
         let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
         rims.any(|c| std::ptr::eq(&*c.edge, edge))
     };
     let [f, g] = part.faces.iter().filter(beside).collect::<Vec<_>>()[..] else {
-        return false;
+        return None;
     };
     let foot = |f: &Face, p: Vec3| {
         let (u, v) = f.surface.inverse(p, None);
         let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
         (f.surface.point(u, v), n)
     };
-    [-1.0, 1.0].into_iter().any(|side| {
-        // (from the edge's point: the place in its plane as far from both faces, in or out)
-        let mut c = q;
-        for _ in 0..30 {
-            let ((a, n), (b, m)) = (foot(f, c), foot(g, c));
-            let det = n.cross(m).dot(t);
-            if det.abs() < 1e-6 {
-                return false;
-            }
-            let (x, y, z) = (
-                side * size - (c - a).dot(n),
-                side * size - (c - b).dot(m),
-                (q - c).dot(t),
-            );
-            c += (m.cross(t) * x + t.cross(n) * y + n.cross(m) * z) / det;
+    let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
+    let with = rims.any(|c| std::ptr::eq(&*c.edge, edge) && c.forward);
+    let stands_out = foot(f, q).1.cross(foot(g, q).1).dot(t) > 0.0;
+    if (stands_out == with) != inside {
+        return None;
+    }
+    let side = if inside { -1.0 } else { 1.0 };
+    // (from the edge's point: the place in its plane as far from both faces, in or out)
+    let mut c = q;
+    for _ in 0..30 {
+        let ((a, n), (b, m)) = (foot(f, c), foot(g, c));
+        let det = n.cross(m).dot(t);
+        if det.abs() < 1e-6 {
+            return None;
         }
-        let feet = [foot(f, c).0, foot(g, c).0];
-        solid.inside(c) == (side < 0.0)
-            && off(solid, c) > 0.97 * size
-            && feet.iter().all(|p| off(solid, *p) < 0.02 * size)
-    })
+        let (x, y, z) = (
+            side * size - (c - a).dot(n),
+            side * size - (c - b).dot(m),
+            (q - c).dot(t),
+        );
+        let step = (m.cross(t) * x + t.cross(n) * y + n.cross(m) * z) / det;
+        c += step;
+        if step.length() < 1e-9 * size {
+            break;
+        }
+    }
+    let feet = [foot(f, c).0, foot(g, c).0];
+    let stands = solid.inside(c) == inside
+        && off(solid, c) > 0.97 * size
+        && feet.iter().all(|p| off(solid, *p) < 0.02 * size);
+    stands.then_some(c)
 }
 
 /// Whether `new`, `old` with rounds of radius `size`, has changed some place by the edge `edge`
@@ -226,9 +421,18 @@ fn overdone(part: &Part, old: &Tree, new: &Tree, edge: &Edge, size: f64) -> bool
         let away = |q: Vec3| ends.iter().all(|e| (q - *e).length() > 0.02 * size);
         closed || nearest(c).is_some_and(|(_, q, _)| away(q))
     };
-    for _ in 0..1500 {
+    // (most places close to one of its ends, where the rounds meet)
+    let long: f64 = line.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let close = (2.0 * size / long.max(1e-300)).min(1.0);
+    for k in 0..6000 {
         let v = spread.ball() * (1.5 * size);
-        let t = (1.2 * spread.at(7) - 0.1).clamp(0.0, 1.0);
+        let t = 1.2 * spread.at(7) - 0.1;
+        let t = match k % 4 {
+            0 => t,
+            1 => 1.0 - t * close,
+            _ => t * close,
+        };
+        let t = (if k % 8 == 2 { 1.0 - t } else { t }).clamp(0.0, 1.0);
         let p = edge.curve.point(a + (b - a) * t) + v;
         let inside = old.inside(p);
         // (right at a face the meshes tell nothing)
@@ -236,9 +440,28 @@ fn overdone(part: &Part, old: &Tree, new: &Tree, edge: &Edge, size: f64) -> bool
         if inside == new.inside(p) || !far(old) || !far(new) {
             continue;
         }
-        // a ball round `p` as clear of the solid's faces as can be
-        let fits = (0..12).any(|_| {
-            let mut c = p + spread.ball() * (0.9 * size);
+        let Some((_, q, along)) = nearest(p) else {
+            continue;
+        };
+        let Some(ball) = held(part, old, edge, size, (q, along), inside) else {
+            continue;
+        };
+        // (by an end two that fill in may meet in a mitre past an outer corner, and leave a
+        // little less free there than the ball that rolls round it)
+        let by_an_end = [edge.start, edge.end]
+            .iter()
+            .any(|e| !closed && (q - *e).length() < 0.6 * size);
+        let reach = size * if by_an_end && !inside { 0.85 } else { 0.95 };
+        // that ball itself, or another one round `p` as clear of the solid's faces as can be
+        // that rolls by the same place of the edge (where two rounds meet in a mitre past an
+        // outer corner, the ball rolling round it reaches what neither leaves free)
+        let by_it = |c: Vec3| {
+            let foot = nearest(c).map(|(_, f, _)| (f - q).length());
+            foot.is_some_and(|d| d < 0.25 * size)
+        };
+        let reached = |c: Vec3| old.inside(c) == inside && beside(c) && by_it(c);
+        let fits = |_| {
+            let mut c = p + spread.ball() * (0.95 * reach);
             if old.inside(c) != inside {
                 return false;
             }
@@ -247,17 +470,17 @@ fn overdone(part: &Part, old: &Tree, new: &Tree, edge: &Edge, size: f64) -> bool
                     return false;
                 };
                 if d > 0.99 * size {
-                    return old.inside(c) == inside && beside(c);
+                    return reached(c);
                 }
                 c += (c - q) * (0.3 * size / (1.0 + 0.1 * k as f64) / d.max(1e-9));
                 let off = c - p;
-                if off.length() > 0.95 * size {
-                    c = p + off * (0.95 * size / off.length());
+                if off.length() > reach {
+                    c = p + off * (reach / off.length());
                 }
             }
             false
-        });
-        if fits && nearest(p).is_some_and(|(_, q, t)| held(part, old, edge, size, q, t)) {
+        };
+        if (reached(ball) && (ball - p).length() < reach) || (0..12).any(fits) {
             return true;
         }
     }

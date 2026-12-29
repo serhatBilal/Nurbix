@@ -57,6 +57,41 @@ fn shared(a: &Edge, b: &Edge, tol: f64) -> Vec<[f64; 2]> {
             }
             out
         }
+        // (a rolled ball's border on a line or a circle, told by points: good to a little less)
+        (Curve::Line { .. } | Curve::Circle { .. }, Curve::Nurbs(_)) => {
+            let near = |p: Vec3| (a.curve.point(a.curve.inverse(p)) - p).length() < 10.0 * tol;
+            let (sa, sb) = b.range();
+            let at: Vec<Vec3> = (0..=8)
+                .map(|i| b.curve.point(sa + (sb - sa) * i as f64 / 8.0))
+                .collect();
+            if !at.iter().all(|&p| near(p)) {
+                return Vec::new();
+            }
+            let turn = a.curve.period();
+            let mut run: Vec<f64> = Vec::with_capacity(at.len());
+            for &p in &at {
+                let t = a.curve.inverse(p);
+                let from = run.last().copied().unwrap_or(0.5 * (lo + hi));
+                run.push(turn.map_or(t, |per| unwrap_near(t, from, per)));
+            }
+            // (one way along it, all the way)
+            let way = (run[8] - run[0]).signum();
+            if run.windows(2).any(|w| (w[1] - w[0]) * way <= 0.0) {
+                return Vec::new();
+            }
+            let (from, to) = (run[0].min(run[8]), run[0].max(run[8]));
+            let turns: &[f64] = match turn {
+                Some(_) => &[-1.0, 0.0, 1.0],
+                None => &[0.0],
+            };
+            let per = turn.unwrap_or(0.0);
+            (turns.iter())
+                .map(|k| [lo.max(from + k * per), hi.min(to + k * per)])
+                .filter(|&[s, t]| {
+                    t > s && (a.curve.point(t) - a.curve.point(s)).length() > 100.0 * tol
+                })
+                .collect()
+        }
         _ => {
             // (a free curve is a rolled ball's border, good to a little less)
             let near = |p: Vec3, q: Vec3| (p - q).length() < 10.0 * tol;
@@ -75,7 +110,15 @@ fn shared(a: &Edge, b: &Edge, tol: f64) -> Vec<[f64; 2]> {
 
 /// Whether `a` and `b` lie along each other on some stretch.
 pub(super) fn lies_along(a: &Edge, b: &Edge, tol: f64) -> bool {
-    !shared(a, b, tol).is_empty()
+    match plainer_first(a, b) {
+        true => !shared(a, b, tol).is_empty(),
+        false => !shared(b, a, tol).is_empty(),
+    }
+}
+
+/// Whether `a` tells better than `b` what they share: a line or a circle beside a free curve.
+fn plainer_first(a: &Edge, b: &Edge) -> bool {
+    !matches!(a.curve, Curve::Nurbs(_)) || matches!(b.curve, Curve::Nurbs(_))
 }
 
 /// Whether two edges that lie along each other run the same way.
@@ -157,6 +200,10 @@ pub(super) fn without_used_up(was: &Part, mut made: Part) -> Option<(Part, bool)
         let mut met = false;
         for i in 0..edges.len() {
             for j in i + 1..edges.len() {
+                let (i, j) = match plainer_first(&edges[i], &edges[j]) {
+                    true => (i, j),
+                    false => (j, i),
+                };
                 let (a, b) = (&edges[i], &edges[j]);
                 if !new.contains(&Arc::as_ptr(a)) && !new.contains(&Arc::as_ptr(b)) {
                     continue;
@@ -206,7 +253,10 @@ pub(super) fn without_used_up(was: &Part, mut made: Part) -> Option<(Part, bool)
         let mut same: Vec<(Arc<Edge>, Arc<Edge>, bool)> = Vec::new();
         for i in 0..edges.len() {
             for j in i + 1..edges.len() {
-                let (a, b) = (&edges[i], &edges[j]);
+                let (a, b) = match plainer_first(&edges[i], &edges[j]) {
+                    true => (&edges[i], &edges[j]),
+                    false => (&edges[j], &edges[i]),
+                };
                 let either = new.contains(&Arc::as_ptr(a)) || new.contains(&Arc::as_ptr(b));
                 if !either || shared(a, b, tol).is_empty() {
                     continue;
