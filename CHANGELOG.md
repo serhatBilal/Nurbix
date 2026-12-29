@@ -28,6 +28,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   face keeps its wall up to the opening past a round between the two that is smaller than the wall;
   a pad on the open face lower than the wall is thick ends its wall square below the opening. Both
   were refused or came out in triangles.
+- **Free-form rounds that a wall all but uses up** (a blade's foot of radius 1 at a wall of 0.95)
+  no longer keep a solid from being hollowed exactly, nor do walls hardly thicker than the gaps
+  between a file's own faces. Ventilator, closed, has exact faces all through at every wall tried
+  from 0.04 to 1.6 mm; it was refused at 0.05 mm and between 0.75 and 0.95 mm.
 - **An opening is made straight in the open face**, without cutting the whole solid with its
   cavity. Ventilator with its hub open, walls 0.23 mm thick, now has exact faces all through.
 

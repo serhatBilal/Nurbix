@@ -4085,19 +4085,21 @@ impl<'a> Trim<'a> {
                 add(true, at(*f, true, s));
             }
         }
+        // (what one of them asks for can take it away from another: all are asked where it lies)
+        let short = |x: Vec3, (f, itself, sign, room): &(usize, bool, f64, f64)| {
+            let (_, d, n) = at(*f, *itself, x);
+            (room - d * sign, n * *sign)
+        };
         let mut x = q;
         for _ in 0..400 {
-            let mut good = true;
-            for (f, itself, sign, room) in &sides {
-                let (_, d, n) = at(*f, *itself, x);
-                let short = room - d * sign;
-                if short > 0.0 {
-                    x += n * (sign * short);
-                    good &= short < 0.5 * room;
-                }
-            }
-            if good {
+            if sides.iter().all(|side| short(x, side).0 < 0.5 * side.3) {
                 return Some(x);
+            }
+            for side in &sides {
+                let (left, way) = short(x, side);
+                if left > 0.0 {
+                    x += way * left;
+                }
             }
         }
         None
@@ -4681,8 +4683,22 @@ impl<'a> Trim<'a> {
                 let k = (x.floor() as usize).min(pts.len() - 2);
                 let way = pts[k + 1] - pts[k];
                 let p = pts[k] + way * (x - k as f64);
-                // (where the two all but touch, the way on to both can lead far along them)
-                let close = |q: &Vec3| (*q - p).length() < 0.5 * way.length();
+                // (where the two all but touch, the way on to both can lead far along them; and
+                // where they cross themselves, over to the other branch: no farther off the chord
+                // than the curve can bend away from it)
+                let turn = |k: usize, l: usize| {
+                    let next = pts.get(l + 1).map(|q| *q - pts[l]);
+                    let from = pts[k + 1] - pts[k];
+                    next.map_or(0.0, |to| {
+                        from.cross(to).length() / (from.length() * to.length())
+                    })
+                };
+                let bent = match self.soft && pts.len() > 8 {
+                    true => turn(k.max(1) - 1, k.max(1)).max(turn(k, k + 1)),
+                    false => 1.0,
+                };
+                let far = (0.02 + bent).min(0.5) * way.length();
+                let close = |q: &Vec3| (*q - p).length() < far;
                 self.onto(p, &[a, b]).filter(close).unwrap_or(p)
             };
             let mut root = |mut lo: f64, mut hi: f64, below: bool| {
@@ -4966,6 +4982,9 @@ impl<'a> Trim<'a> {
         if self.soft && on[1] >= self.sheets.len() {
             let seam = &self.seams[on[1] - self.sheets.len()];
             if let Some((way, sure)) = self.way_off(seam, p) {
+                // (the edge it lies below can lie that far off its faces in the file)
+                let loose = 2.0 * self.loose_of(&[i, j]);
+                let little = little.max(loose.min(0.1 * self.t).min(0.25 * room));
                 let rests = self.rests([i, j], seam.on[0], way, p, along, little)?;
                 if sure || rests.is_none() {
                     return Ok(rests);
@@ -5012,10 +5031,43 @@ impl<'a> Trim<'a> {
         // the ways that change the distance to one of the two alone
         let ways = [(a - b * c) * (1.0 / sine2), (b - a * c) * (1.0 / sine2)];
         let little = little * sine2.sqrt();
-        let cell = |x: bool, y: bool| {
-            let sign = |w: bool| if w { little } else { -little };
-            self.hollow(p + ways[0] * sign(x) + ways[1] * sign(y))
+        // (where the two cross at a small angle these lie far enough along for a round that is
+        // almost used up to bend away from them, or to come back: as far off both sheets as
+        // they lie, or closer to the curve)
+        let four = |little: f64| -> Option<[Vec3; 4]> {
+            let mut out = [p; 4];
+            for (k, s) in out.iter_mut().enumerate() {
+                let by = [k / 2, k % 2].map(|w| if w == 1 { little } else { -little });
+                let far = ways[0] * by[0] + ways[1] * by[1];
+                *s = p + far;
+                let mut left = [f64::MAX; 2];
+                for _ in 0..4 {
+                    left = [0, 1].map(|k| by[k] - self.sheets[[i, j][k]].at(*s).0);
+                    if left.iter().all(|d| d.abs() < 0.2 * little) {
+                        break;
+                    }
+                    *s += ways[0] * left[0] + ways[1] * left[1];
+                }
+                let there = left.iter().all(|d| d.abs() < 0.2 * little);
+                if !there || (*s - p).length() > 2.0 * far.length() {
+                    return None;
+                }
+            }
+            Some(out)
         };
+        let least = 1e-8 * self.size;
+        let found = [1.0, 0.25, 0.06, 0.015]
+            .into_iter()
+            .map(|part| part * little);
+        let spots = found
+            .filter(|little| *little > least)
+            .find_map(four)
+            .unwrap_or_else(|| {
+                let on = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)];
+                on.map(|(x, y)| p + (ways[0] * x + ways[1] * y) * little)
+            });
+        let spot = |x: bool, y: bool| spots[2 * usize::from(x) + usize::from(y)];
+        let cell = |x: bool, y: bool| self.hollow(spot(x, y));
         // [towards i's wall][towards j's wall]
         let cells = [
             [cell(false, false)?, cell(false, true)?],
@@ -5217,6 +5269,19 @@ impl<'a> Trim<'a> {
         Ok(Some(on.map(walked)))
     }
 
+    /// The radius sheet `h` bends with at its place `p` going the way `aside`, or the least one it
+    /// has anywhere: a free-form round that is almost used up bends as closely as a small tube.
+    fn bends(&self, h: usize, p: Vec3, aside: Vec3) -> f64 {
+        let sheet = &self.sheets[h];
+        let least = sheet.bent();
+        if !self.soft || least < f64::MAX || matches!(sheet.surface, Surface::Plane(_)) {
+            return least;
+        }
+        let step = 1e-3 * self.t;
+        let [n, m] = [-step, step].map(|x| sheet.at(p + aside * x).1);
+        2.0 * step / (n - m).length().max(1e-9)
+    }
+
     /// How far aside of the place `p` of a seam its two sheets can be told apart by: up to `most`
     /// where no other sheet passes between (those square to the seam do not, however close by
     /// they cross it), else `least`.
@@ -5260,7 +5325,7 @@ impl<'a> Trim<'a> {
         let aside = unit(along.cross(ns[0]));
         // (as far aside as the sheets bend apart by enough to tell what lies between them)
         let part = if self.soft { 0.8 } else { 0.3 };
-        let bent = |far: f64| (on.iter()).fold(far, |f, h| f.min(part * self.sheets[*h].bent()));
+        let bent = |far: f64| (on.iter()).fold(far, |f, h| f.min(part * self.bends(*h, p, aside)));
         let far = bent((0.2 * self.t).min(0.4 * room));
         let far = match self.soft {
             true => self.aside(on, p, aside, bent(0.2 * self.t), far),
@@ -6334,6 +6399,62 @@ mod tests {
                 assert_eq!(wrong_places(&body, &shell, t, 2.2 * t), [0, 0], "walls {t}");
             }
         }
+    }
+
+    #[test]
+    fn a_point_like_another_lies_to_all_the_faces_as_that_does() {
+        use crate::profile::{extrude, Loop2, Profile, Seg2};
+        // a shallow groove that runs out in the top of a block: its two sides and the top meet
+        // at small angles, and what brings a point to one of them can take it off another
+        let block = at(box_part(60.0, 40.0, 14.0), -20.0, -20.0, -14.0);
+        let way = unit(Vec3::new(1.0, 0.2, -0.12));
+        let side = unit(Vec3::new(-0.2, 1.0, 0.0));
+        let up = way.cross(side);
+        let corners = [[0.0, 0.0], [16.0, 6.0], [-20.0, 6.0]];
+        let segs = (0..3).map(|k| Seg2::Line {
+            a: corners[k],
+            b: corners[(k + 1) % 3],
+        });
+        let outer = Loop2 {
+            segs: segs.collect(),
+        };
+        let tool = Profile {
+            outer,
+            holes: Vec::new(),
+        };
+        let frame = Frame::new(way * -40.0, way, side);
+        assert!(frame.y.dot(up) > 0.9, "{frame:?}");
+        let tool = extrude(&tool, &frame, 140.0).unwrap();
+        let body = boolean(&block, &tool, BoolOp::Subtract).unwrap();
+        let t = 1.0;
+        let trim = Trim::new(&body, t, &[], 3.0, Corners::Sharp, true).unwrap();
+        let (mut asked, mut found) = (0, 0);
+        for (k, e) in trim.hollows.iter().enumerate() {
+            for n in 0..2000 {
+                // (all round the edge's corner at the top, and up to two walls behind it)
+                let [a, b, c] = [2.0, 3.0, 5.0].map(|base: f64| (n as f64 / base.sqrt()).fract());
+                let s = Vec3::new(4.0 * a - 2.0, 4.0 * b - 2.0, -2.0 * c);
+                // (right beside the sheet of the one or the other)
+                let (off, way) = trim.past(e.on[n % 2], s);
+                let s = s + way * (1e-3 * t - off);
+                let q = e.edge.curve.point(param_on(&e.edge, s));
+                if (q - s).length() > trim.hollows[k].far {
+                    continue;
+                }
+                let faces = trim.about(q, e.on, (q - s).length() + t);
+                asked += 1;
+                let Some(x) = trim.likewise(s, q, e.on, &faces, 0.05 * t) else {
+                    continue;
+                };
+                found += 1;
+                for f in &faces {
+                    let d = trim.own[*f].dist.eval(x).0;
+                    let off = trim.off(*f, s);
+                    assert!(d * off > 0.0, "face {f}: {s:?} lies {off}, {x:?} {d}");
+                }
+            }
+        }
+        assert!(asked > 200 && found > asked / 2, "{found} of {asked}");
     }
 
     /// A drilled hole with a pointed end: the wall behind its tip is as pointed.
