@@ -946,8 +946,9 @@ impl Session {
                     true => format!("open surface, area {:.3} mm2", c.area * wx.s.powi(2)),
                     false => format!("volume {:.3} mm3", c.volume * wx.s.powi(3)),
                 };
+                let note = c.note.as_ref().map_or(String::new(), |e| format!(" ({e})"));
                 format!(
-                    "{name}: {faces} faces, {holds}, bounds {:?} to {:?}",
+                    "{name}: {faces} faces, {holds}, bounds {:?} to {:?}{note}",
                     [round(lo.x), round(lo.y), round(lo.z)],
                     [round(hi.x), round(hi.y), round(hi.z)],
                 )

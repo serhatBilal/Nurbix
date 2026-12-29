@@ -9,6 +9,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Curvature-continuous rounds larger than the rounded corners they run past.** They were refused
   where an arc's round was made; they now end in a point there and meet above it, as those do.
 
+- **A body that is there in triangles only says so, and why.** Where a joined, cut or crossed body
+  could not be made with exact faces, its triangles stood in without a word. The reason is now told
+  in the status line, in the model tree and in the properties, and to tools that drive the program;
+  a feature on top that fails for it tells it too.
+- **A cut that would leave a wall of no thickness is told as that**: a hole that comes right up to a
+  side, a cylinder as wide as its block. It was "could not rebuild the result boundary".
+
 ### Changed
 - **Solids with curvature-continuous rounds are hollowed with even walls and exact faces** also
   where the rounds run past corners narrower than they are, and where they are only a little larger

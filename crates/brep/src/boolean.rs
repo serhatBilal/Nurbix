@@ -7,6 +7,7 @@
 //! a closed B-Rep (accurate to the tessellation deflection along the new intersection edges).
 #![allow(clippy::needless_range_loop)]
 
+mod contact;
 mod settle;
 
 use crate::geom::{Curve, Frame, Surface};
@@ -29,6 +30,9 @@ pub enum BoolError {
     EmptyResult,
     /// The reconstructed boundary could not be assembled into closed loops.
     BrokenBoundary,
+    /// The solids touch along a line where the result would have no thickness (a hole that
+    /// comes right up to a side): no solid.
+    NoThickness,
     /// The cut shattered into slivers (faces of the two operands nearly in each other's
     /// planes, split by them again and again).
     Shattered,
@@ -54,6 +58,9 @@ impl std::fmt::Display for BoolError {
             BoolError::NotClosed(_) => f.write_str("the result is not a closed solid"),
             BoolError::EmptyResult => write!(f, "the boolean result is empty"),
             BoolError::BrokenBoundary => write!(f, "could not rebuild the result boundary"),
+            BoolError::NoThickness => f.write_str(
+                "the solids touch along a line where nothing would be left between them: move one a little or change its size",
+            ),
             BoolError::Shattered => write!(f, "the cut shatters into slivers"),
             BoolError::TooCostly => write!(f, "the boolean is too costly for these meshes"),
         }
@@ -412,7 +419,12 @@ fn boolean_with(
             }
         }
     }
-    mesh_boolean(a, b, op, allow_open, effort)
+    mesh_boolean(a, b, op, allow_open, effort).map_err(|e| match e {
+        BoolError::BrokenBoundary if contact::leaves_no_thickness(a, b, op) => {
+            BoolError::NoThickness
+        }
+        e => e,
+    })
 }
 
 /// When the two solids' insides are apart (they touch at most), the boolean: the union both

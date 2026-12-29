@@ -1051,7 +1051,8 @@ impl NurbixApp {
                     }
                     self.cache.prune(&self.bodies);
                     for b in &self.bodies {
-                        if let Some(e) = self.cache.get(b.id).and_then(|c| c.error.as_ref()) {
+                        let built = self.cache.get(b.id);
+                        if let Some(e) = built.and_then(|c| c.error.as_ref().or(c.note.as_ref())) {
                             self.status = format!("{}: {}", b.name, crate::i18n::tr_said(e));
                         }
                     }

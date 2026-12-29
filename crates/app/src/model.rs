@@ -2973,6 +2973,8 @@ pub struct Built {
     pub vertex_colors: Option<Vec<[f32; 3]>>,
     /// Why the body has no solid, when its construction chain failed.
     pub error: Option<String>,
+    /// Why a body whose features have exact faces is there in triangles only.
+    pub note: Option<String>,
     measured: std::sync::OnceLock<Measures>,
     measuring: std::sync::atomic::AtomicBool,
 }
@@ -3066,10 +3068,24 @@ impl Built {
             face_ranges: Vec::new(),
             vertex_colors: None,
             error: None,
+            note: None,
             measured: Default::default(),
             measuring: Default::default(),
         }
     }
+}
+
+/// Why the boolean of `a` and `b` has no exact faces: `None` where one of the two has none
+/// itself (a mesh), or it is made.
+fn boolean_failure(
+    a: &Arc<Operand>,
+    b: &Arc<Operand>,
+    op: nurbix_mesh::csg::BoolOp,
+) -> Option<String> {
+    let a = evaluated(a)?.transformed(&a.xf);
+    let b = tool_part(b, &b.xf, &a).ok()?;
+    let e = nurbix_brep::boolean(&a, &b, op).err()?;
+    Some(format!("boolean failed: {e}"))
 }
 
 /// Why `geom` yields no solid, for the failing link of a fillet / boolean / sketch chain.
@@ -3130,7 +3146,7 @@ pub fn explain_failure(geom: &Geometry) -> String {
             Err(e) => format!("{} failed: {e}", make.label().to_lowercase()),
             Ok(_) => "no solid".to_string(),
         },
-        Geometry::Boolean { a, b, .. } if made_on_body(&b.geom) => match evaluated(a) {
+        Geometry::Boolean { a, b, op } if made_on_body(&b.geom) => match evaluated(a) {
             None => format!("previous feature failed: {}", explain_failure(&a.geom)),
             Some(part) => match tool_part(b, &b.xf, &part.transformed(&a.xf)) {
                 Err(e) => {
@@ -3139,18 +3155,20 @@ pub fn explain_failure(geom: &Geometry) -> String {
                         if std::mem::discriminant(op) == std::mem::discriminant(&rib));
                     format!("{} failed: {e}", if rib { "rib" } else { "sketch" })
                 }
-                Ok(_) => {
+                Ok(_) => boolean_failure(a, b, *op).unwrap_or_else(|| {
                     "boolean failed (the operands may only touch or coincide)".to_string()
-                }
+                }),
             },
         },
-        Geometry::Boolean { a, b, .. } => {
+        Geometry::Boolean { a, b, op } => {
             if evaluated(a).is_none() {
                 format!("first operand failed: {}", explain_failure(&a.geom))
             } else if evaluated(b).is_none() {
                 format!("second operand failed: {}", explain_failure(&b.geom))
             } else {
-                "boolean failed (the operands may only touch or coincide)".to_string()
+                boolean_failure(a, b, *op).unwrap_or_else(|| {
+                    "boolean failed (the operands may only touch or coincide)".to_string()
+                })
             }
         }
         Geometry::Sketch { data, .. } if crate::sketch::profiles(&data.sk).0.len() > 1 => {
@@ -3189,7 +3207,14 @@ pub fn build(geom: &Geometry) -> Built {
             .map_or(1.0, |(lo, hi)| (hi - lo).length())
             .max(1e-9);
         let edges = mesh.crease_edges(30.0, diag * 1e-7);
-        return finish(mesh, edges, false, 0);
+        let mut built = finish(mesh, edges, false, 0);
+        // (two solids with exact faces: the triangles stand in, and that is told)
+        let why = boolean_failure(a, &b, *op);
+        match built.mesh.triangles.is_empty() {
+            true => built.error = why,
+            false => built.note = why.map(|e| format!("made of triangles only: {e}")),
+        }
+        return built;
     }
     let (mesh, edges, flat, failed) = match part {
         Some(part) => {
@@ -3292,6 +3317,7 @@ fn finish_colored(
         face_ranges: Vec::new(),
         vertex_colors,
         error: None,
+        note: None,
         measured: Default::default(),
         measuring: Default::default(),
         mesh: Arc::new(mesh),
@@ -7094,6 +7120,32 @@ mod tests {
         );
         let faces = |g: &Geometry| g.part().unwrap().faces.len();
         assert_eq!(faces(&rounded(true)), part.faces.len() + 8);
+    }
+
+    /// A hole that comes right up to a side leaves a wall of no thickness: the body is there in
+    /// triangles, and says why; a hole beside it has exact faces and nothing to say.
+    #[test]
+    fn a_body_in_triangles_only_says_why() {
+        let holed = |x: f64| {
+            let of = |geom, xf| Arc::new(Operand { geom, xf });
+            let (sx, sy, sz) = (20.0, 14.0, 10.0);
+            Geometry::Boolean {
+                a: of(Geometry::Box { sx, sy, sz }, Xform::IDENTITY),
+                b: of(
+                    Geometry::Cylinder { r: 3.0, h: 10.0 },
+                    Xform::translation(Vec3::new(x, 7.0, 0.0)),
+                ),
+                op: nurbix_mesh::csg::BoolOp::Subtract,
+            }
+        };
+        let thin = build(&holed(3.0));
+        let note = thin.note.expect("told");
+        assert!(thin.part.is_none() && !thin.mesh.triangles.is_empty());
+        assert!(note.starts_with("made of triangles only: "), "{note}");
+        assert!(note.contains("touch along a line"), "{note}");
+        assert!(!crate::i18n::tr_said(&note).is_empty());
+        let beside = build(&holed(5.0));
+        assert!(beside.part.is_some() && beside.note.is_none());
     }
 
     #[test]

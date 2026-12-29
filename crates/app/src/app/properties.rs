@@ -481,6 +481,9 @@ impl NurbixApp {
                 });
         }
         ui.weak(tf!("Triangles {}", built.mesh.triangles.len()));
+        if let Some(e) = &built.note {
+            ui.colored_label(Color32::from_rgb(230, 160, 60), crate::i18n::tr_said(e));
+        }
         if built.failed_faces > 0 {
             ui.colored_label(
                 Color32::from_rgb(230, 160, 60),

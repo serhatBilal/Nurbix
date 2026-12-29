@@ -466,7 +466,9 @@ impl Rows<'_> {
             b.geom,
             crate::model::Geometry::Mesh(_) | crate::model::Geometry::Box { .. }
         );
-        let failed = self.app.cache.get(b.id).and_then(|c| c.error.clone());
+        let built = self.app.cache.get(b.id);
+        let failed = built.and_then(|c| c.error.clone());
+        let note = built.and_then(|c| c.note.clone());
         let signs: &[Icon] = if b.has_mates() { &[Icon::Mate] } else { &[] };
         let hit = row(
             ui,
@@ -504,6 +506,9 @@ impl Rows<'_> {
             ui.weak(tr(b.geom.label()));
             if let Some(e) = &failed {
                 ui.colored_label(crate::ui::palette(ui.ctx()).danger, crate::i18n::tr_said(e));
+            }
+            if let Some(e) = &note {
+                ui.weak(crate::i18n::tr_said(e));
             }
         });
         resp.context_menu(|ui| self.body_menu(ui, b));
