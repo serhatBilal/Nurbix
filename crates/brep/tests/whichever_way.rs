@@ -5,8 +5,8 @@
 use nurbix_brep::primitives::{box_part, cylinder_part};
 use nurbix_brep::profile::{Loop2, Seg2};
 use nurbix_brep::{
-    boolean, chamfer_edges, extrude, fillet_edges, revolve, tessellate_part, unify, FilletError,
-    Frame, Part, Profile, ProfileAxis, TessParams, Xform,
+    boolean, chamfer_edges, extrude, fillet_edges, revolve, tessellate_part, unify, Curve, Edge,
+    FilletError, Frame, Part, Profile, ProfileAxis, TessParams, Xform,
 };
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
@@ -326,6 +326,66 @@ fn a_foot_runs_on_over_the_rim_that_cuts_it() {
     for size in [0.3, 0.5] {
         let by = added(&part, &[foot, rim], size, false).unwrap();
         assert!(by > 0.0, "{by}");
+    }
+}
+
+/// The foot of a bar where it runs into round eyes, up one side, over its top and down the other
+/// (or all round it): the round over the top goes first, and those at the sides end on it.
+#[test]
+fn the_foot_of_a_bar_on_a_round_eye_is_rounded_over_its_corners() {
+    // a lever: its arm grows narrower from the one eye to the other
+    let sides = [[0.0, -8.0], [45.0, -5.0], [45.0, 5.0], [0.0, 8.0]];
+    let up = Frame::new(Vec3::ZERO, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let arm = extrude(&outline(&sides), &up, 6.0).unwrap();
+    let eyes = with(rod([0.0; 3], 10.0, 16.0), &rod([45.0, 0.0, 0.0], 6.0, 8.0));
+    let lever = without(with(eyes, &arm), &rod([0.0; 3], 5.0, 16.0));
+    // (the upright edges at the eyes, and the arcs between them, not the whole circles)
+    let foot = |part: &Part, low: f64| -> Vec<usize> {
+        let all = part.edges();
+        let on = |e: &Edge| {
+            let (a, b) = e.range();
+            let d = e.end - e.start;
+            let upright = d.x.hypot(d.y) < 1e-9;
+            let arc = matches!(e.curve, Curve::Circle { .. });
+            let above = e.curve.point(0.5 * (a + b)).z > low;
+            d.length() > 1e-9 && above && (upright || arc)
+        };
+        (0..all.len()).filter(|&i| on(&all[i])).collect()
+    };
+    for (part, low, count) in [(&lever, 0.5, 6), (&link(), 1.0, 8)] {
+        let foot = foot(part, low);
+        assert_eq!(foot.len(), count);
+        for size in [0.5, 1.0] {
+            for bevel in [false, true] {
+                let made = match bevel {
+                    true => chamfer_edges(part, &foot, size),
+                    false => fillet_edges(part, &foot, size),
+                };
+                let made = made.unwrap_or_else(|e| panic!("{size} {bevel}: {e:?}"));
+                assert_eq!(made.faces.len(), part.faces.len() + count);
+                assert!(loose(&made) < 1e-4, "{}", loose(&made));
+                assert!(volume(&made) > volume(part));
+            }
+        }
+    }
+}
+
+/// Every edge of a block with two steps bevelled, the seams the union has left on its sides picked
+/// with them: the upright edge of the upper step first, then the feet that run round it, then the
+/// rims, which run round the ends of those.
+#[test]
+fn every_edge_of_a_block_with_steps_is_bevelled() {
+    let part = stepped_block();
+    let all: Vec<usize> = (0..part.edges().len()).collect();
+    let made = |size: f64| {
+        let made = chamfer_edges(&part, &all, size).unwrap();
+        assert!(loose(&made) < 1e-9);
+        volume(&made) - volume(&part)
+    };
+    for size in [0.5f64, 1.0, 2.0] {
+        // (444 of edges that stand out, 60 of hollow ones, and what their corners take less)
+        let taken = -0.5 * (444.0 - 60.0) * size.powi(2) + 9.800252 * size.powi(3);
+        near(made(size), taken, 1e-4 * size * size);
     }
 }
 

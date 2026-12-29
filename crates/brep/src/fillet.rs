@@ -2512,6 +2512,7 @@ pub fn sharp_edges_of(part: &Part, face: usize) -> Vec<usize> {
 /// rounded is the inner box grown by a ball). The other edges are then rounded one after
 /// another, each with the edges running on smoothly from it ([`crate::fillet_ref_chain`]).
 pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    let edges = &sharp_of(part, edges)[..];
     let whole = in_whole_sides(part, edges);
     let (part, edges) = match &whole {
         Some((p, own)) => (p, &own[..]),
@@ -2871,6 +2872,7 @@ fn rim_after_rim(
 /// with the edges running on smoothly from it. What one of them cuts another short by, the other
 /// goes on through, so that the order does not matter.
 pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, FilletError> {
+    let edges = &sharp_of(part, edges)[..];
     let whole = in_whole_sides(part, edges);
     let (part, edges) = match &whole {
         Some((p, own)) => (p, &own[..]),
@@ -2983,15 +2985,34 @@ fn odd_corners_bevelled(part: &Part, picked: &[usize], size: f64) -> Option<(Par
     let odd: Vec<(Vec3, usize, Vec<usize>)> = (corners.into_iter())
         .filter_map(|(v, here)| odd_one(part, &here).map(|i| (v, i, here)))
         .collect();
+    // (one that runs into a corner another is the odd one of comes after that: a boss's foot
+    // after the upright edge it runs round)
+    let after = |i: usize| (odd.iter()).any(|(_, k, here)| *k != i && here.contains(&i));
+    let free: Vec<usize> = odd.iter().map(|o| o.1).filter(|&i| !after(i)).collect();
+    let mut odd = odd;
+    odd.retain(|o| free.is_empty() || free.contains(&o.1));
     if odd.is_empty() {
         return None;
     }
+    let tol = 1e-6 * diag_of(part);
     let mut first: Vec<usize> = odd.iter().map(|o| o.1).collect();
+    // (with those that join two of them round such an edge's bevel)
+    let ends = |i: usize| [all[i].start, all[i].end];
+    let joins = |i: usize| {
+        let near = |v: Vec3, k: usize| ends(k).iter().any(|w| (*w - v).length() < tol);
+        let alike = |k: usize| sticks_out(part, &all[k]) == sticks_out(part, &all[i]);
+        let at = |v: Vec3| first.iter().any(|&k| k != i && near(v, k) && alike(k));
+        ends(i).into_iter().all(at)
+    };
+    let joining: Vec<usize> = (picked.iter().copied())
+        .filter(|&i| !first.contains(&i) && joins(i))
+        .collect();
+    first.extend(joining);
     first.sort_unstable();
     first.dedup();
-    let out = one_by_one(part, part.clone(), &first, size, true, &|_| true).ok()?;
+    let (done, left) = chain::outlines(part, &first, size, true);
+    let out = one_by_one(part, done, &left, size, true, &|_| true).ok()?;
     let now = out.edges();
-    let tol = 1e-6 * diag_of(part);
     let rest = picked.iter().filter(|i| !first.contains(i));
     let mut picks: Vec<usize> = rest
         .map(|&i| remains(&out, &all[i]))
@@ -3309,14 +3330,36 @@ fn one_by_one(
             orders.push(steps);
         }
     }
-    // (a few that run round each other's corners: the others first, too)
-    if !chamfer && (2..=6).contains(&lone.0.len()) {
-        let turned = lone.0.iter().rev().map(|&i| (i, false));
-        let steps = [&links, &first, &chained].into_iter();
-        let steps = steps.flat_map(|(edges, whole)| edges.iter().map(|&i| (i, *whole)));
-        let steps: Vec<(usize, bool)> = steps.chain(turned).collect();
-        if !orders.contains(&steps) {
-            orders.push(steps);
+    // (a few that run round each other's corners: the others first, too, and those in the middle,
+    // which the ones on both their sides end on then)
+    if (2..=8).contains(&lone.0.len()) {
+        let tol = 1e-7 * diag_of(part);
+        let ends = |i: usize| [all[i].start, all[i].end];
+        let near = |a: Vec3, b: usize| ends(b).iter().any(|w| (*w - a).length() < tol);
+        let met = |i: usize| {
+            let by = |v: &Vec3| lone.0.iter().any(|&k| k != i && near(*v, k));
+            ends(i).iter().filter(|v| by(v)).count()
+        };
+        let turned: Vec<usize> = lone.0.iter().rev().copied().collect();
+        let mut inmost = lone.0.clone();
+        let bent = |i: usize| !matches!(all[i].curve, Curve::Line { .. });
+        inmost.sort_by_key(|&i| std::cmp::Reverse((met(i), bent(i))));
+        // (every other one of a row, then those between)
+        let mut apart: Vec<usize> = Vec::new();
+        for &i in &inmost {
+            if !(ends(i).iter()).any(|v| apart.iter().any(|&k| near(*v, k))) {
+                apart.push(i);
+            }
+        }
+        inmost.sort_by_key(|i| !apart.contains(i));
+        for then in [turned, inmost] {
+            let steps = [&links, &first, &chained].into_iter();
+            let steps = steps.flat_map(|(edges, whole)| edges.iter().map(|&i| (i, *whole)));
+            let then = then.into_iter().map(|i| (i, false));
+            let steps: Vec<(usize, bool)> = steps.chain(then).collect();
+            if !orders.contains(&steps) {
+                orders.push(steps);
+            }
         }
     }
     let mut last = None;
@@ -3554,6 +3597,14 @@ enum Closing {
     /// So may that of an edge that meets others to be rounded with it, but it ends on their
     /// rounds in a mitre where it can.
     Mitre,
+}
+
+/// Those of `edges` at which two faces meet at an angle: the others only part a side in pieces
+/// (picked with everything else), and there is nothing to round.
+fn sharp_of(part: &Part, edges: &[usize]) -> Vec<usize> {
+    let all = part.edges();
+    let smooth = |i: usize| all.get(i).is_some_and(|e| lies_smooth(part, e));
+    edges.iter().copied().filter(|&i| !smooth(i)).collect()
 }
 
 /// `part` with the flat faces in pieces about the ends of the edges `picked` made whole (a boolean

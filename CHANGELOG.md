@@ -56,6 +56,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   first and the others run on round what fills them: every edge of a bracket with a gusset is
   rounded in about a second, without the spurs that stood in its inner corners. A round along an arc
   and one along the straight edge at its end meet in the line their surfaces cross in.
+- **The feet of steps, bars and arms that run round corners.** Where a bar runs into a round eye
+  (the arm of a lever, the web of a link) all the edges between them are rounded or bevelled at
+  once: over the top first, then up the sides. So is a step that goes round the upright edge of
+  another. All edges of a block with two steps and of a link are bevelled in one step now, and those
+  of a shaft with a keyway at more sizes; they were refused.
 - **The sides of a drafted extrusion are planes and cones**, and those of a scaled one planes; they
   were free-form faces of the same shape. They are exported to STEP as what they are, and rounds
   along them are true cylinders and rings.
@@ -71,6 +76,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   cavity. Ventilator with its hub open, walls 0.23 mm thick, now has exact faces all through.
 
 ### Fixed
+- **All edges picked, with the lines in them that only part a flat side in pieces** (as a joined
+  body has them): these no longer change what the rounds and bevels of the others come to. A bevel
+  could end in a sharp point at such a line.
 - **A drill or a cylinder that comes up to a rounded corner along its border** (a hole as wide as
   the corner's own rounding, say) cuts exact faces. The result was left with borders of short
   straight pieces.

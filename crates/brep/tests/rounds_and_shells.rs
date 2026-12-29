@@ -817,10 +817,13 @@ impl Found {
         // (where the rims of a pocket meet, what is taken lies in a mitre beyond both)
         let mitred = |p: Vec3| {
             let out = |e: &Edge| {
-                let ends = [(e.start, e.end), (e.end, e.start)];
-                let mut out = ends
-                    .into_iter()
-                    .map(|(v, w)| (v, (v - w) / (v - w).length()));
+                // (the way the edge itself ends, not the way from its other end: it may be bent)
+                let (a, b) = e.range();
+                let ends = [(a, -1.0), (b, 1.0)];
+                let mut out = ends.into_iter().map(|(t, to)| {
+                    let d = e.curve.tangent(t) * to;
+                    (e.curve.point(t), d / d.length())
+                });
                 out.find(|(v, d)| (p - *v).dot(*d) > 0.0 && (p - *v).length() < 3.0 * size)
             };
             let over = picks.iter().filter_map(|&e| out(&edges[e]));
