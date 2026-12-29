@@ -198,7 +198,7 @@ fn stamp(b: &crate::model::Body) -> u64 {
 
 impl NurbixApp {
     /// The bodies `ids` as they stand, to see later whether they changed.
-    fn state_of(&self, ids: &[u64]) -> Vec<(u64, u64)> {
+    pub(super) fn state_of(&self, ids: &[u64]) -> Vec<(u64, u64)> {
         self.bodies
             .iter()
             .filter(|b| ids.contains(&b.id))

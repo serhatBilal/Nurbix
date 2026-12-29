@@ -343,6 +343,39 @@ impl NurbixApp {
                 }
                 app.cam_generate();
             }
+            (_, Some(d)) if d == "job" || d.starts_with("job-") => {
+                // a plate with a bowl, a round pocket and holes, a pocket under it, machined out
+                // of its blank from both sides: "job-part" against the finished part, "job-under"
+                // its second setup, "job-play" half way through
+                use nurbix_brep::{
+                    primitives::{box_part, cylinder_part, sphere_part},
+                    Xform,
+                };
+                let at = |p: nurbix_brep::Part, x: f64, y: f64, z: f64| {
+                    p.transformed(&Xform::translation(Vec3::new(x, y, z)))
+                };
+                let mut cuts = vec![
+                    at(sphere_part(24.0), 28.0, 30.0, 40.0),
+                    at(cylinder_part(14.0, 20.0), 74.0, 30.0, 13.0),
+                    at(box_part(60.0, 24.0, 6.0), 20.0, 18.0, -1.0),
+                ];
+                for (x, y) in [(8.0, 8.0), (92.0, 8.0), (92.0, 52.0), (8.0, 52.0)] {
+                    cuts.push(at(cylinder_part(3.4, 40.0), x, y, -5.0));
+                }
+                let mut plate = box_part(100.0, 60.0, 25.0);
+                for c in cuts {
+                    if let Ok(p) =
+                        nurbix_brep::boolean(&plate, &c, nurbix_mesh::csg::BoolOp::Subtract)
+                    {
+                        plate = p;
+                    }
+                }
+                app.add(Geometry::Brep(Arc::new(plate)), [0.0; 3]);
+                app.fit_view();
+                app.work.inline = true;
+                app.open_jobs();
+                app.job_demo(d);
+            }
             (_, Some("minkowski")) => {
                 // a plate rounded all over by a ball
                 let plate = app.add(
@@ -361,7 +394,7 @@ impl NurbixApp {
                 // the tool library, its 6 mm end mill put into the 2.5D window
                 app.demo_boolean();
                 app.tools.open = true;
-                app.tools.tools = Some(tools::default_library());
+                app.tools.tools = Some(crate::tooling::default_library());
             }
             (_, Some("chain")) => app.demo_chain(),
             (_, Some("keyway")) => app.demo_keyway(),

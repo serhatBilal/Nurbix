@@ -26,6 +26,9 @@ usage:
   nurbix check <project.nbx> [--members]
                                    the project's rules (of every member of its family); fails when
                                    one is broken
+  nurbix machine <project.nbx> <output.nc>
+                                   the project's machining job worked out, checked and written
+                                   as G-code; fails when an operation runs into something
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -52,7 +55,15 @@ pub fn version() -> String {
 pub fn is_command(first: &str) -> bool {
     matches!(
         first,
-        "-h" | "--help" | "help" | "-V" | "--version" | "convert" | "check" | "info" | "mcp"
+        "-h" | "--help"
+            | "help"
+            | "-V"
+            | "--version"
+            | "convert"
+            | "check"
+            | "machine"
+            | "info"
+            | "mcp"
     )
 }
 
@@ -72,6 +83,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         )),
         "convert" => convert(rest),
         "check" => check(rest),
+        "machine" => machine(rest),
         "info" => info(rest),
         "mcp" => {
             let stdin = std::io::stdin();
@@ -515,6 +527,24 @@ fn num(x: f64) -> String {
     } else {
         s.into()
     }
+}
+
+/// The machining job of a project as G-code (a file for each setup, where the job asks for it).
+fn machine(args: &[String]) -> Result<String, String> {
+    let [file, output] = args else {
+        return Err("usage: nurbix machine <project.nbx> <output.nc>".into());
+    };
+    let loaded = load(Path::new(file))?;
+    let job = (loaded.settings.machining.as_ref())
+        .ok_or_else(|| format!("{file}: there is no machining job in it"))?;
+    let input = crate::job::Input::of(job, &loaded.bodies, &loaded.cache)?;
+    let planned = crate::job::plan(job, &input, &Default::default())?;
+    let mut said = crate::job::report(job, &planned);
+    if !crate::job::sound(&planned) {
+        return Err(format!("{file}: not written\n{}", said.join("\n")));
+    }
+    said.extend(crate::job::write_files(job, &planned, Path::new(output))?);
+    Ok(said.join("\n"))
 }
 
 fn info(args: &[String]) -> Result<String, String> {

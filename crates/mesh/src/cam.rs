@@ -5,11 +5,15 @@
 //! ending with a pass that follows the part. Written as G-code.
 
 mod adaptive;
+mod blank;
 pub use adaptive::adaptive;
+pub(crate) use blank::stretches;
+pub use blank::{face, rough_blank, Blank};
 
 use crate::post::{write, Move, Post, Program};
 use crate::TriMesh;
 use nurbix_nurbs::Vec3;
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
@@ -64,6 +68,9 @@ pub struct Pass {
     pub paths: Vec<Vec<[f64; 2]>>,
     pub linked: Vec<bool>,
     pub open: Vec<bool>,
+    /// How far down the way to the start of path `i` is known to be free of material (missing:
+    /// not known).
+    pub free: Vec<f64>,
 }
 
 impl Pass {
@@ -85,6 +92,19 @@ pub struct Toolpath {
     pub rest_after: Option<f64>,
     /// Wall and floor finishing (no allowance) instead of roughing.
     pub finishing: bool,
+}
+
+impl Toolpath {
+    /// The tool, `diameter` wide, comes down at rapid to just over what stands in `now` at each
+    /// path's start, and goes from path to path above all of it.
+    pub fn mind(&mut self, now: &crate::stock::Stock, diameter: f64) {
+        for pass in &mut self.passes {
+            pass.free = (pass.paths.iter())
+                .map(|p| now.highest(p[0][0], p[0][1], 0.5 * diameter) + now.blur)
+                .collect();
+        }
+        self.top = now.z.iter().copied().fold(self.top, f64::max);
+    }
 }
 
 pub(crate) struct Grid {
@@ -190,29 +210,41 @@ fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], zz: &mut [f64]) {
 pub(crate) fn distance(blocked: &[bool], g: &Grid) -> Vec<f64> {
     nurbix_nurbs::work::checkpoint();
     let big = 1e20;
-    let mut d: Vec<f64> = blocked.iter().map(|&b| if b { 0.0 } else { big }).collect();
-    let n = g.nx.max(g.ny);
-    let (mut f, mut out, mut v, mut zz) = (
-        vec![0.0; n],
-        vec![0.0; n],
-        vec![0usize; n],
-        vec![0.0; n + 1],
+    let (nx, ny) = (g.nx, g.ny);
+    if nx * ny == 0 {
+        return Vec::new();
+    }
+    // (a line's values, and what its envelope needs)
+    let room = |n: usize| (vec![0.0; n], vec![0usize; n], vec![0.0; n + 1]);
+    // along the rows, then along the columns (kept one after the other)
+    let mut d = vec![0.0; nx * ny];
+    d.par_chunks_mut(nx)
+        .zip(blocked.par_chunks(nx))
+        .for_each_init(
+            || room(nx),
+            |(f, v, zz), (row, blocked)| {
+                for (f, &b) in f.iter_mut().zip(blocked) {
+                    *f = if b { 0.0 } else { big };
+                }
+                edt_1d(f, row, v, zz);
+            },
+        );
+    let mut turned = vec![0.0; nx * ny];
+    turned.par_chunks_mut(ny).enumerate().for_each_init(
+        || room(ny),
+        |(f, v, zz), (i, column)| {
+            for (j, f) in f.iter_mut().enumerate() {
+                *f = d[j * nx + i];
+            }
+            edt_1d(f, column, v, zz);
+        },
     );
-    for j in 0..g.ny {
-        f[..g.nx].copy_from_slice(&d[j * g.nx..(j + 1) * g.nx]);
-        edt_1d(&f[..g.nx], &mut out[..g.nx], &mut v, &mut zz);
-        d[j * g.nx..(j + 1) * g.nx].copy_from_slice(&out[..g.nx]);
-    }
-    for i in 0..g.nx {
-        for j in 0..g.ny {
-            f[j] = d[j * g.nx + i];
+    d.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
+        for (i, d) in row.iter_mut().enumerate() {
+            *d = turned[i * ny + j].sqrt() * g.cell;
         }
-        edt_1d(&f[..g.ny], &mut out[..g.ny], &mut v, &mut zz);
-        for j in 0..g.ny {
-            d[j * g.nx + i] = out[j];
-        }
-    }
-    d.iter().map(|x| x.sqrt() * g.cell).collect()
+    });
+    d
 }
 
 /// Closed contours of `field` at `level` (marching squares on cell centres; the field must be
@@ -370,6 +402,9 @@ struct Stock {
     hi: Vec3,
     s_lo: [f64; 2],
     s_hi: [f64; 2],
+    /// Where cutting starts and where it ends.
+    top: f64,
+    low: f64,
     g: Grid,
 }
 
@@ -378,6 +413,40 @@ impl Stock {
         let (lo, hi) = mesh.bounds().ok_or("nothing to machine")?;
         let s_lo = [lo.x - prm.stock_margin, lo.y - prm.stock_margin];
         let s_hi = [hi.x + prm.stock_margin, hi.y + prm.stock_margin];
+        // (the last depth a hair over the bottom, whose own section would be empty)
+        let low = lo.z + (hi - lo).length().max(1e-9) * 1e-6;
+        Ok(Stock::on((lo, hi), (s_lo, s_hi), (hi.z, low), fine, wide))
+    }
+
+    /// The same of the material `blank`, whatever its outline, down to its bottom.
+    fn of(
+        mesh: &TriMesh,
+        prm: &CamParams,
+        fine: f64,
+        wide: f64,
+        blank: &Blank,
+    ) -> Result<Stock, String> {
+        let (lo, hi) = mesh.bounds().ok_or("nothing to machine")?;
+        let s = blank.now;
+        let far = [s.nx as f64 * s.cell, s.ny as f64 * s.cell];
+        let s_lo = [lo.x.min(s.lo[0]), lo.y.min(s.lo[1])];
+        let s_hi = [hi.x.max(s.lo[0] + far[0]), hi.y.max(s.lo[1] + far[1])];
+        let least = (hi - lo).length().max(1e-9) * 1e-6;
+        let low = blank.bottom.map_or(lo.z + least, |b| b.max(s.bottom));
+        let top = s.z.iter().copied().fold(f64::MIN, f64::max);
+        if top <= low + 0.01 * prm.stepdown {
+            return Err("nothing is left to cut above the lowest depth".into());
+        }
+        Ok(Stock::on((lo, hi), (s_lo, s_hi), (top, low), fine, wide))
+    }
+
+    fn on(
+        (lo, hi): (Vec3, Vec3),
+        (s_lo, s_hi): ([f64; 2], [f64; 2]),
+        (top, low): (f64, f64),
+        fine: f64,
+        wide: f64,
+    ) -> Stock {
         let extent = (s_hi[0] - s_lo[0]).max(s_hi[1] - s_lo[1]) + 2.0 * wide;
         let cell = (extent / 1000.0).min(fine / 4.0).max(extent / 4000.0);
         let pad = wide + cell;
@@ -387,13 +456,15 @@ impl Stock {
             nx: ((s_hi[0] - s_lo[0] + 2.0 * pad) / cell).ceil() as usize + 1,
             ny: ((s_hi[1] - s_lo[1] + 2.0 * pad) / cell).ceil() as usize + 1,
         };
-        Ok(Stock {
+        Stock {
             lo,
             hi,
             s_lo,
             s_hi,
+            top,
+            low,
             g,
-        })
+        }
     }
 
     /// How far beyond the stock's outline the space the tool keeps off starts, for a tool of
@@ -440,12 +511,12 @@ impl Stock {
     fn depths(&self, stepdown: f64) -> Vec<f64> {
         let size = (self.hi - self.lo).length().max(1e-9);
         let mut levels = Vec::new();
-        let mut z = self.hi.z - stepdown;
-        while z > self.lo.z + size * 1e-9 {
+        let mut z = self.top - stepdown;
+        while z > self.low - size * 1e-6 + size * 1e-9 {
             levels.push(z);
             z -= stepdown;
         }
-        levels.push(self.lo.z + size * 1e-6);
+        levels.push(self.low);
         levels
     }
 
@@ -480,7 +551,7 @@ impl Material {
     fn new(st: &Stock, stepdown: f64) -> Material {
         Material {
             mask: vec![false; st.g.nx * st.g.ny],
-            above: st.hi.z,
+            above: st.hi.z.max(st.top),
             stepdown,
         }
     }
@@ -624,7 +695,7 @@ pub fn rough(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
 }
 
 /// Mark the cells whose centres lie in the triangles `tris` (seen from above).
-fn fill_triangles(tris: &[[Vec3; 3]], g: &Grid, mask: &mut [bool]) {
+pub(crate) fn fill_triangles(tris: &[[Vec3; 3]], g: &Grid, mask: &mut [bool]) {
     for t in tris {
         let (x0, x1) = (
             t.iter().map(|v| v.x).fold(f64::MAX, f64::min),
@@ -670,13 +741,32 @@ pub fn finish_walls_floors(
     walls: bool,
     floors: bool,
 ) -> Result<Toolpath, String> {
+    walls_floors_to(mesh, prm, walls, floors, None)
+}
+
+/// [`finish_walls_floors`] no deeper than `bottom` (`None`: the part's bottom).
+pub fn walls_floors_to(
+    mesh: &TriMesh,
+    prm: &CamParams,
+    walls: bool,
+    floors: bool,
+    bottom: Option<f64>,
+) -> Result<Toolpath, String> {
     let r = check(prm)?;
     if !walls && !floors {
         return Err("nothing to finish: neither walls nor floors".into());
     }
     let keep = r;
     let b = Stock::reach(prm, r, keep);
-    let st = Stock::new(mesh, prm, r, b)?;
+    let mut st = Stock::new(mesh, prm, r, b)?;
+    if let Some(bottom) = bottom {
+        if bottom >= st.top {
+            return Err("nothing to finish above the lowest depth".into());
+        }
+        // (deeper than the part: its walls run through)
+        st.low = bottom;
+    }
+    let st = st;
     let border = st.border(b);
     let size = (st.hi - st.lo).length().max(1e-9);
     let eps = size * 1e-6;
@@ -686,7 +776,11 @@ pub fn finish_walls_floors(
         let v = mesh.triangle_vertices(t);
         let n = (v[1] - v[0]).cross(v[2] - v[0]);
         let l = n.length();
-        if l <= 0.0 || n.z / l < 1.0 - 1e-6 || v[0].z > st.hi.z - 10.0 * eps {
+        let depth = v[0].z;
+        if l <= 0.0 || n.z / l < 1.0 - 1e-6 || depth > st.hi.z - 10.0 * eps {
+            continue;
+        }
+        if depth < st.low - 10.0 * eps {
             continue;
         }
         match flat.iter_mut().find(|f| (f.0 - v[0].z).abs() < 10.0 * eps) {
@@ -958,6 +1052,43 @@ pub fn program(tp: &Toolpath, prm: &CamParams, title: &str) -> Program {
             let open = pass.is_open(i);
             if linked {
                 moves.push(cut(start, true));
+            } else if let Some(&free) = pass.free.get(i) {
+                // down at rapid to just over what is there, then along the path or straight
+                let over = free.max(pass.z) + RAMP_GAP;
+                let ramp = (ramp(p, over, pass.z, prm))
+                    .filter(|_| !open && free > pass.z && !tp.finishing);
+                let at = ramp.as_ref().map_or(start, |r| r[0].0);
+                moves.push(up.clone());
+                moves.push(Move::Rapid {
+                    x: Some(at[0]),
+                    y: Some(at[1]),
+                    z: None,
+                });
+                moves.push(Move::Rapid {
+                    x: None,
+                    y: None,
+                    z: Some(over.min(safe)),
+                });
+                match ramp {
+                    Some(ramp) => {
+                        for (i, (q, z)) in ramp.iter().enumerate().skip(1) {
+                            moves.push(Move::Cut {
+                                x: Some(q[0]),
+                                y: Some(q[1]),
+                                z: Some(*z),
+                                feed: prm.plunge_feed,
+                                restate: i == 1,
+                            });
+                        }
+                    }
+                    None => moves.push(Move::Cut {
+                        x: None,
+                        y: None,
+                        z: Some(pass.z),
+                        feed: prm.plunge_feed,
+                        restate: true,
+                    }),
+                }
             } else if let Some(ramp) = ramp(p, above + RAMP_GAP, pass.z, prm)
                 // an open path starts in the air beyond the stock: straight down there
                 .filter(|_| !open)

@@ -543,16 +543,281 @@ pub struct Finish {
     pub cut_length: f64,
     /// For rest finishing, the larger tool that finished before.
     pub rest_after: Option<(Cutter, f64)>,
+    /// How far down the way to the start of each path is known to be free of material
+    /// (missing: not known).
+    pub free: Vec<f64>,
+}
+
+impl Finish {
+    /// The tool, `diameter` wide, comes down at rapid to just over what stands in `now` at each
+    /// path's start, and goes from path to path above all of it.
+    pub fn mind(&mut self, now: &crate::stock::Stock, diameter: f64) {
+        let start = |p: &Vec<Vec3>| p.first().copied().unwrap_or(Vec3::ZERO);
+        self.free = (self.paths.iter().map(start))
+            .map(|q| now.highest(q.x, q.y, 0.5 * diameter) + now.blur)
+            .collect();
+        self.top = now.z.iter().copied().fold(self.top, f64::max);
+    }
+}
+
+/// How far a finish goes: how deep, and over which faces.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Within<'a> {
+    /// The tool's tip stays at or above this.
+    pub bottom: Option<f64>,
+    /// Only over these triangles of the part (the tool's radius past them).
+    pub over: Option<&'a [[Vec3; 3]]>,
+    /// Only over what slopes between these angles (degrees; 0 lies flat, 90 stands).
+    pub slope: Option<(f64, f64)>,
+}
+
+impl Within<'_> {
+    /// The triangles meant, if not the whole part.
+    fn triangles(&self, mesh: &TriMesh) -> Option<Vec<[Vec3; 3]>> {
+        if self.over.is_none() && self.slope.is_none() {
+            return None;
+        }
+        let all: Vec<[Vec3; 3]> = match self.over {
+            Some(t) => t.to_vec(),
+            None => (0..mesh.triangles.len())
+                .map(|t| mesh.triangle_vertices(t))
+                .collect(),
+        };
+        let (a, b) = self.slope.unwrap_or((0.0, 90.0));
+        let meant = |t: &[Vec3; 3]| {
+            let n = (t[1] - t[0]).cross(t[2] - t[0]);
+            let l = n.length();
+            // (one that looks down is not reached from above)
+            l > 0.0 && n.z > -1e-9 * l && {
+                let slope = (n.z / l).clamp(-1.0, 1.0).acos().to_degrees();
+                slope >= a - 1e-6 && slope <= b + 1e-6
+            }
+        };
+        Some(all.into_iter().filter(meant).collect())
+    }
+}
+
+/// Cells of a grid the tool's axis may stand over.
+struct Area {
+    g: Grid,
+    on: Vec<bool>,
+}
+
+impl Area {
+    /// What `on` marks, grown by `by`.
+    fn grown(g: Grid, on: &[bool], by: f64) -> Area {
+        let near = crate::cam::distance(on, &g);
+        Area {
+            on: near.iter().map(|d| *d <= by).collect(),
+            g,
+        }
+    }
+
+    /// Over `tris`, and `r` round them.
+    fn over(tris: &[[Vec3; 3]], r: f64, step: f64) -> Result<Area, String> {
+        let xy = |k: usize| tris.iter().flatten().map(move |p| [p.x, p.y][k]);
+        if tris.is_empty() {
+            return Err("none of the faces is reached from above".into());
+        }
+        let low = |k: usize| xy(k).fold(f64::MAX, f64::min);
+        let high = |k: usize| xy(k).fold(f64::MIN, f64::max);
+        let (lo, hi) = ([low(0), low(1)], [high(0), high(1)]);
+        let wide = (hi[0] - lo[0]).max(hi[1] - lo[1]) + 2.0 * r;
+        let cell = (r / 4.0).min(step).max(wide / 3000.0).max(1e-3);
+        let reach = r + 3.0 * cell;
+        let g = Grid {
+            lo: [lo[0] - reach, lo[1] - reach],
+            cell,
+            nx: ((hi[0] - lo[0] + 2.0 * reach) / cell).ceil() as usize + 1,
+            ny: ((hi[1] - lo[1] + 2.0 * reach) / cell).ceil() as usize + 1,
+        };
+        let mut on = vec![false; g.nx * g.ny];
+        crate::cam::fill_triangles(tris, &g, &mut on);
+        // (a wall, or a sliver between two rows of cells, covers none: its edges do)
+        for t in tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let n = (((b - a).length() / cell).ceil() as usize).max(1);
+                for s in 0..=n {
+                    let q = a + (b - a) * (s as f64 / n as f64);
+                    if let Some(k) = Area::cell(&g, q.x, q.y) {
+                        on[k] = true;
+                    }
+                }
+            }
+        }
+        Ok(Area::grown(g, &on, r))
+    }
+
+    fn cell(g: &Grid, x: f64, y: f64) -> Option<usize> {
+        let i = ((x - g.lo[0]) / g.cell - 0.5).round();
+        let j = ((y - g.lo[1]) / g.cell - 0.5).round();
+        (i >= 0.0 && j >= 0.0 && (i as usize) < g.nx && (j as usize) < g.ny)
+            .then(|| j as usize * g.nx + i as usize)
+    }
+
+    fn holds(&self, x: f64, y: f64) -> bool {
+        Area::cell(&self.g, x, y).is_some_and(|k| self.on[k])
+    }
+}
+
+/// The raster lines of `p` where `area` lets the tool stand, between `lo` and `hi` in the
+/// plane: each run a path of its own.
+fn runs_over(
+    dc: &DropCutter,
+    p: &FinishParams,
+    area: &Area,
+    (lo, hi): ([f64; 2], [f64; 2]),
+) -> Vec<Vec<Vec3>> {
+    let tol = 0.5 * p.tolerance;
+    let ds = (0.5 * p.tool_diameter / 8.0)
+        .min(p.stepover)
+        .clamp(1e-3, 1.0);
+    let along_x = p.strategy != Strategy::RasterY;
+    let (a0, a1, b0, b1) = if along_x {
+        (lo[0], hi[0], lo[1], hi[1])
+    } else {
+        (lo[1], hi[1], lo[0], hi[0])
+    };
+    let lines = ((b1 - b0) / p.stepover).ceil() as usize + 1;
+    let n = (((a1 - a0) / ds).ceil() as usize + 1).max(2);
+    let runs: Vec<Vec<Vec<Vec3>>> = (0..lines)
+        .into_par_iter()
+        .map(|k| {
+            let b = (b0 + k as f64 * p.stepover).min(b1);
+            let mut out = Vec::new();
+            let mut run: Vec<Vec3> = Vec::new();
+            for i in 0..n {
+                let a = a0 + (a1 - a0) * i as f64 / (n - 1) as f64;
+                let (x, y) = if along_x { (a, b) } else { (b, a) };
+                if area.holds(x, y) {
+                    run.push(Vec3::new(x, y, dc.height(x, y)));
+                } else if !run.is_empty() {
+                    out.push(std::mem::take(&mut run));
+                }
+            }
+            if !run.is_empty() {
+                out.push(run);
+            }
+            let mut paths: Vec<Vec<Vec3>> = out
+                .into_iter()
+                .filter(|r| r.len() >= 2)
+                .map(|r| simplify3(&refined(dc, &r, tol), tol))
+                .collect();
+            // every other line the other way
+            if k % 2 == 1 {
+                paths.reverse();
+                for p in &mut paths {
+                    p.reverse();
+                }
+            }
+            paths
+        })
+        .collect();
+    joined(dc, runs, (p.stepover, Some(area)), (ds, tol), true)
+}
+
+/// Paths in rows (lines side by side, or levels one under the other) run one into the next
+/// where an end of the next row's lies near: the tool then stays on the part instead of going up
+/// and down again. The way between them is dropped onto the part, no longer than three rows are
+/// apart, or two of the tool's radii where all of it is over `area`. `turn`: a path may be run
+/// the other way round.
+fn joined(
+    dc: &DropCutter,
+    rows: Vec<Vec<Vec<Vec3>>>,
+    (apart, area): (f64, Option<&Area>),
+    (ds, tol): (f64, f64),
+    turn: bool,
+) -> Vec<Vec<Vec3>> {
+    let far = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
+    let link = |a: Vec3, b: Vec3| -> Option<Vec<Vec3>> {
+        let long = far(a, b);
+        if long > (3.0 * apart).max(2.0 * dc.r) {
+            return None;
+        }
+        let m = ((long / ds).ceil() as usize).max(1);
+        let way: Vec<Vec3> = (0..=m)
+            .map(|k| a + (b - a) * (k as f64 / m as f64))
+            .collect();
+        let over = |q: &Vec3| area.is_none_or(|area| area.holds(q.x, q.y));
+        if long > 3.0 * apart && !way.iter().all(over) {
+            return None;
+        }
+        let mut way: Vec<Vec3> = (way.iter())
+            .map(|q| Vec3::new(q.x, q.y, dc.height(q.x, q.y)))
+            .collect();
+        (way[0], way[m]) = (a, b);
+        let way = refined(dc, &way, tol);
+        Some(way[1..way.len() - 1].to_vec())
+    };
+    let mut rows: Vec<Vec<Option<Vec<Vec3>>>> = (rows.into_iter())
+        .map(|r| r.into_iter().filter(|p| p.len() >= 2).map(Some).collect())
+        .collect();
+    let mut out = Vec::new();
+    for first in 0..rows.len() {
+        for i in 0..rows[first].len() {
+            let Some(mut path) = rows[first][i].take() else {
+                continue;
+            };
+            for row in rows.iter_mut().skip(first + 1) {
+                let at = path[path.len() - 1];
+                // the nearest place to go on: an end, or any point of a closed path
+                let mut best: Option<(f64, usize, usize)> = None;
+                for (i, p) in row.iter().enumerate() {
+                    let Some(p) = p else { continue };
+                    let last = p.len() - 1;
+                    let starts = match (p[0] == p[last], turn) {
+                        (true, _) => 0..last,
+                        (false, _) => 0..1,
+                    };
+                    for k in starts.chain((turn && p[0] != p[last]).then_some(last)) {
+                        let d = far(at, p[k]);
+                        if best.is_none_or(|b| d < b.0) {
+                            best = Some((d, i, k));
+                        }
+                    }
+                }
+                let Some((_, i, k)) = best else { break };
+                let Some(p) = &row[i] else { break };
+                let Some(way) = link(at, p[k]) else { break };
+                let Some(mut p) = row[i].take() else { break };
+                if p[0] == p[p.len() - 1] {
+                    p.pop();
+                    p.rotate_left(k);
+                    p.push(p[0]);
+                } else if k > 0 {
+                    p.reverse();
+                }
+                path.extend(way);
+                path.extend(p);
+            }
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Finishing paths over `mesh` (z up) with the given tool and strategy.
 pub fn finish(mesh: &TriMesh, p: &FinishParams) -> Result<Finish, String> {
+    finish_within(mesh, p, &Within::default())
+}
+
+/// [`finish`], only as deep and over the faces `within` says.
+pub fn finish_within(mesh: &TriMesh, p: &FinishParams, within: &Within) -> Result<Finish, String> {
     let (lo, hi) = mesh.bounds().ok_or("nothing to machine")?;
     let r = 0.5 * p.tool_diameter;
     if r <= 0.0 || p.stepover <= 0.0 || p.tolerance <= 0.0 {
         return Err("tool diameter, stepover and tolerance must be positive".into());
     }
-    let dc = DropCutter::new(mesh, p.cutter, r).with_corner(p.corner);
+    let mut dc = DropCutter::new(mesh, p.cutter, r).with_corner(p.corner);
+    if let Some(bottom) = within.bottom {
+        dc.floor = dc.floor.max(bottom);
+    }
+    let dc = dc;
+    let area = match within.triangles(mesh) {
+        Some(tris) => Some(Area::over(&tris, r, 0.5 * p.stepover)?),
+        None => None,
+    };
     let (x0, x1) = (lo.x - p.margin, hi.x + p.margin);
     let (y0, y1) = (lo.y - p.margin, hi.y + p.margin);
     // half the tolerance for sampling, half for dropping the points not needed
@@ -561,6 +826,10 @@ pub fn finish(mesh: &TriMesh, p: &FinishParams) -> Result<Finish, String> {
     let ds = (r / 8.0).min(p.stepover).clamp(1e-3, 1.0);
     let mut paths: Vec<Vec<Vec3>> = Vec::new();
     match p.strategy {
+        Strategy::RasterX | Strategy::RasterY if area.is_some() => {
+            let area = area.as_ref().ok_or("nothing to machine")?;
+            paths = runs_over(&dc, p, area, ([x0, y0], [x1, y1]));
+        }
         Strategy::RasterX | Strategy::RasterY => {
             let along_x = p.strategy == Strategy::RasterX;
             let (a0, a1, b0, b1) = if along_x {
@@ -677,7 +946,18 @@ pub fn finish(mesh: &TriMesh, p: &FinishParams) -> Result<Finish, String> {
                             );
                         }
                         let kept = simplify(&dense, tol);
-                        if kept.len() >= 3 {
+                        if let (Some(area), true) = (&area, kept.len() >= 3) {
+                            let near = |q: [f64; 2]| area.holds(q[0], q[1]);
+                            for (run, open) in crate::cam::stretches(&kept, near, 0.25 * r, 2.0 * r)
+                            {
+                                let lift = |q: &[f64; 2]| Vec3::new(q[0], q[1], z);
+                                let mut path: Vec<Vec3> = run.iter().map(lift).collect();
+                                if !open {
+                                    path.push(path[0]);
+                                }
+                                out.push(path);
+                            }
+                        } else if kept.len() >= 3 {
                             let mut path: Vec<Vec3> =
                                 kept.iter().map(|q| Vec3::new(q[0], q[1], z)).collect();
                             path.push(path[0]);
@@ -687,8 +967,11 @@ pub fn finish(mesh: &TriMesh, p: &FinishParams) -> Result<Finish, String> {
                     out
                 })
                 .collect();
-            paths.extend(per_level.into_iter().flatten());
+            paths = joined(&dc, per_level, (p.z_step, area.as_ref()), (ds, tol), false);
         }
+    }
+    if paths.is_empty() {
+        return Err("nothing to finish there that the tool reaches".into());
     }
     let top = paths.iter().flatten().map(|q| q.z).fold(dc.floor, f64::max);
     let cut_length = paths
@@ -700,6 +983,7 @@ pub fn finish(mesh: &TriMesh, p: &FinishParams) -> Result<Finish, String> {
         top,
         cut_length,
         rest_after: None,
+        free: Vec::new(),
     })
 }
 
@@ -805,65 +1089,12 @@ pub fn rest_finish(
         return Err("no rest material: the larger tool reached everywhere this one does".into());
     }
     // the rest grown by this tool's radius, so the passes run into and out of it
-    let near: Vec<bool> = crate::cam::distance(&rest, &g)
-        .iter()
-        .map(|d| *d <= r)
-        .collect();
-    let inside = |x: f64, y: f64| {
-        let i = ((x - g.lo[0]) / cell - 0.5).round();
-        let j = ((y - g.lo[1]) / cell - 0.5).round();
-        i >= 0.0
-            && j >= 0.0
-            && (i as usize) < g.nx
-            && (j as usize) < g.ny
-            && near[j as usize * g.nx + i as usize]
-    };
-    let tol = 0.5 * p.tolerance;
-    let ds = (r / 8.0).min(p.stepover).clamp(1e-3, 1.0);
-    let along_x = p.strategy != Strategy::RasterY;
-    let (x0, x1) = (lo.x - p.margin, hi.x + p.margin);
-    let (y0, y1) = (lo.y - p.margin, hi.y + p.margin);
-    let (a0, a1, b0, b1) = if along_x {
-        (x0, x1, y0, y1)
-    } else {
-        (y0, y1, x0, x1)
-    };
-    let lines = ((b1 - b0) / p.stepover).ceil() as usize + 1;
-    let n = ((a1 - a0) / ds).ceil() as usize + 1;
-    let runs: Vec<Vec<Vec<Vec3>>> = (0..lines)
-        .into_par_iter()
-        .map(|k| {
-            let b = (b0 + k as f64 * p.stepover).min(b1);
-            let mut out = Vec::new();
-            let mut run: Vec<Vec3> = Vec::new();
-            for i in 0..n {
-                let a = a0 + (a1 - a0) * i as f64 / (n - 1) as f64;
-                let (x, y) = if along_x { (a, b) } else { (b, a) };
-                if inside(x, y) {
-                    run.push(Vec3::new(x, y, dc.height(x, y)));
-                } else if !run.is_empty() {
-                    out.push(std::mem::take(&mut run));
-                }
-            }
-            if !run.is_empty() {
-                out.push(run);
-            }
-            let mut paths: Vec<Vec<Vec3>> = out
-                .into_iter()
-                .filter(|r| r.len() >= 2)
-                .map(|r| simplify3(&refined(&dc, &r, tol), tol))
-                .collect();
-            // every other line the other way
-            if k % 2 == 1 {
-                paths.reverse();
-                for p in &mut paths {
-                    p.reverse();
-                }
-            }
-            paths
-        })
-        .collect();
-    let paths: Vec<Vec<Vec3>> = runs.into_iter().flatten().collect();
+    let area = Area::grown(g, &rest, r);
+    let (from, to) = (
+        [lo.x - p.margin, lo.y - p.margin],
+        [hi.x + p.margin, hi.y + p.margin],
+    );
+    let paths = runs_over(&dc, p, &area, (from, to));
     let top = paths.iter().flatten().map(|q| q.z).fold(dc.floor, f64::max);
     let cut_length = paths
         .iter()
@@ -874,6 +1105,7 @@ pub fn rest_finish(
         top,
         cut_length,
         rest_after: Some(prev),
+        free: Vec::new(),
     })
 }
 
@@ -906,13 +1138,21 @@ pub fn program(f: &Finish, p: &FinishParams, title: &str) -> Program {
         z: Some(safe),
     };
     let mut moves = vec![up.clone()];
-    for path in &f.paths {
+    for (k, path) in f.paths.iter().enumerate() {
         let Some(first) = path.first() else { continue };
         moves.push(Move::Rapid {
             x: Some(first.x),
             y: Some(first.y),
             z: None,
         });
+        if let Some(free) = f.free.get(k) {
+            let over = free.max(first.z) + crate::cam::RAMP_GAP;
+            moves.push(Move::Rapid {
+                x: None,
+                y: None,
+                z: Some(over.min(safe)),
+            });
+        }
         moves.push(Move::Cut {
             x: None,
             y: None,
@@ -960,6 +1200,80 @@ mod tests {
             normals: Vec::new(),
             triangles: vec![[0, 1, 2], [0, 2, 3]],
         }
+    }
+
+    #[test]
+    fn a_finish_keeps_to_its_faces_its_slopes_and_its_depth() {
+        // half a ball of 10 on a plate at its middle height
+        let mut m = sphere(10.0, 48);
+        let base = m.vertices.len() as u32;
+        let far = 25.0;
+        m.vertices.extend([
+            Vec3::new(-far, -far, 0.0),
+            Vec3::new(far, -far, 0.0),
+            Vec3::new(far, far, 0.0),
+            Vec3::new(-far, far, 0.0),
+        ]);
+        m.triangles.push([base, base + 1, base + 2]);
+        m.triangles.push([base, base + 2, base + 3]);
+        let p = FinishParams {
+            cutter: Cutter::Ball,
+            tool_diameter: 4.0,
+            stepover: 0.5,
+            tolerance: 0.02,
+            margin: 0.0,
+            strategy: Strategy::RasterX,
+            ..FinishParams::default()
+        };
+        let points = |w: &Within| -> Vec<Vec3> {
+            let f = finish_within(&m, &p, w).unwrap();
+            f.paths.into_iter().flatten().collect()
+        };
+        let all = points(&Within {
+            bottom: Some(0.0),
+            ..Within::default()
+        });
+        assert!(all.iter().any(|q| q.x < -22.0) && all.iter().all(|q| q.z >= -1e-9));
+        // only the ball: nowhere far out on the plate
+        let ball: Vec<[Vec3; 3]> = (0..m.triangles.len() - 2)
+            .map(|t| m.triangle_vertices(t))
+            .collect();
+        let over = points(&Within {
+            bottom: Some(0.0),
+            over: Some(&ball),
+            slope: None,
+        });
+        let out = |q: &Vec3| q.x.hypot(q.y);
+        assert!(
+            !over.is_empty() && over.iter().all(|q| out(q) < 12.8),
+            "{:?}",
+            over.iter().map(out).fold(0.0, f64::max)
+        );
+        assert!(over.iter().any(|q| out(q) < 1.0));
+        // only its flat crown: nothing where it is steeper, nor the plate... which is flat too
+        let crown = points(&Within {
+            bottom: Some(0.0),
+            over: Some(&ball),
+            slope: Some((0.0, 30.0)),
+        });
+        // (30 degrees are 5 mm from its axis; the tool's middle goes its radius on)
+        assert!(crown.iter().all(|q| out(q) < 8.5) && crown.iter().any(|q| out(q) > 4.0));
+        // nothing below a depth
+        let shallow = points(&Within {
+            bottom: Some(6.0),
+            ..Within::default()
+        });
+        assert!(shallow.iter().all(|q| q.z >= 6.0 - 1e-9));
+        // nothing slopes so: said, not an empty path
+        let none = finish_within(
+            &square(0.0),
+            &p,
+            &Within {
+                slope: Some((40.0, 50.0)),
+                ..Within::default()
+            },
+        );
+        assert!(none.is_err());
     }
 
     #[test]
@@ -1193,9 +1507,15 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(water.paths.len() >= 5, "{} levels", water.paths.len());
+        // the levels run one into the next, the tool never going up between them
+        assert_eq!(water.paths.len(), 1);
+        let mut levels: Vec<f64> = water.paths[0].iter().map(|q| q.z).collect();
+        levels.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        let whole = |z: f64| water.paths[0].iter().filter(|q| q.z == z).count() > 8;
+        levels.retain(|z| whole(*z));
+        assert!(levels.len() >= 5, "{levels:?}");
         for path in &water.paths {
-            for q in path {
+            for q in path.iter().filter(|q| levels.contains(&q.z)) {
                 // where the ball rests on the dome its centre is R + r from the sphere's
                 // centre; lower levels lie on the drop beside it, R + r out
                 let horizontal = q.x.hypot(q.y);
@@ -1254,13 +1574,9 @@ mod thin_tests {
             dx.hypot(dy)
         };
         let mut levels = std::collections::BTreeSet::new();
-        for path in &f.paths {
-            let z = path[0].z;
-            if !(2.5..11.9).contains(&z) {
-                continue;
-            }
-            levels.insert((z * 1000.0).round() as i64);
-            for q in path {
+        for q in f.paths.iter().flatten() {
+            if (2.5..11.9).contains(&q.z) {
+                levels.insert((q.z * 1000.0).round() as i64);
                 assert!((to_fin(q) - 3.0).abs() < 0.01, "{q:?}: {}", to_fin(q));
             }
         }
@@ -1298,7 +1614,14 @@ mod rest_tests {
         };
         let f = rest_finish(&part, &p, (Cutter::Ball, 8.0)).unwrap();
         assert_eq!(f.rest_after, Some((Cutter::Ball, 8.0)));
-        assert!(f.paths.len() >= 25, "{} paths", f.paths.len());
+        // its lines run one into the next along the corner
+        assert!(f.paths.len() <= 5, "{} paths", f.paths.len());
+        let mut lines: Vec<i64> = (f.paths.iter().flatten())
+            .map(|q| (q.y * 1000.0).round() as i64)
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        assert!(lines.len() >= 25, "{lines:?}");
         let dc = DropCutter::new(&part, Cutter::Ball, 1.0);
         let mut outside = 0;
         for path in &f.paths {

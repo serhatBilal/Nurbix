@@ -83,6 +83,16 @@ pub enum Move {
         spindle: f64,
         note: String,
     },
+    /// The work's next side: the tool goes home, `turn` says what the rotary axes turn to
+    /// (their letters and degrees), a `stop` waits for the work to be turned by hand, and what
+    /// follows counts from work offset number `offset` (0 is `G54`, 5 is `G59`). The spindle
+    /// stands; what follows switches it on.
+    Side {
+        offset: u32,
+        turn: Vec<(char, f64)>,
+        stop: bool,
+        note: String,
+    },
 }
 
 /// Programs run one after another in one file, each with its tool: (tool number, what the
@@ -116,6 +126,11 @@ pub enum Cycle {
     Dwell(f64),
     /// `G83`: this deep at a time, out to the retract plane after each peck.
     Peck(f64),
+    /// A right-hand thread tapped, this far per turn: the feed is the spindle's speed times
+    /// that. `G84` (after `M29` on Fanuc), `G33.1` on LinuxCNC. GRBL cannot: left out there.
+    Tap(f64),
+    /// `G85`: in and out at the feed (reaming, boring).
+    Bore,
 }
 
 /// A toolpath ready for a post-processor: metric, absolute, the tool from above.
@@ -126,6 +141,106 @@ pub struct Program {
     /// Spindle speed (rpm, clockwise).
     pub spindle: f64,
     pub moves: Vec<Move>,
+}
+
+impl Program {
+    /// The program turned by `angle` (radians) about its Z and then moved by `by`: the same
+    /// cuts counted from another zero.
+    pub fn moved(&self, angle: f64, by: [f64; 3]) -> Program {
+        let (s, c) = angle.sin_cos();
+        let at = |x: f64, y: f64| [x * c - y * s + by[0], x * s + y * c + by[1]];
+        // (a move that leaves out an axis needs both once turned)
+        let mut pos = [None::<f64>; 2];
+        let mut plane = |x: Option<f64>, y: Option<f64>| {
+            if x.is_none() && y.is_none() {
+                return (None, None);
+            }
+            pos = [x.or(pos[0]), y.or(pos[1])];
+            match pos {
+                [Some(x), Some(y)] => {
+                    let q = at(x, y);
+                    (Some(q[0]), Some(q[1]))
+                }
+                _ if s == 0.0 => (x.map(|x| x + by[0]), y.map(|y| y + by[1])),
+                _ => (None, None),
+            }
+        };
+        let up = |z: f64| z + by[2];
+        let moves = self.moves.iter().map(|m| match m.clone() {
+            Move::Rapid { x, y, z } => {
+                let (x, y) = plane(x, y);
+                let z = z.map(up);
+                Move::Rapid { x, y, z }
+            }
+            Move::Cut {
+                x,
+                y,
+                z,
+                feed,
+                restate,
+            } => {
+                let (x, y) = plane(x, y);
+                let z = z.map(up);
+                Move::Cut {
+                    x,
+                    y,
+                    z,
+                    feed,
+                    restate,
+                }
+            }
+            Move::Arc {
+                x,
+                y,
+                z,
+                cx,
+                cy,
+                ccw,
+                feed,
+            } => {
+                plane(Some(x), Some(y));
+                let ([x, y], [cx, cy]) = (at(x, y), at(cx, cy));
+                Move::Arc {
+                    x,
+                    y,
+                    z: up(z),
+                    cx,
+                    cy,
+                    ccw,
+                    feed,
+                }
+            }
+            Move::Drill {
+                x,
+                y,
+                bottom,
+                retract,
+                feed,
+                cycle,
+            } => {
+                plane(Some(x), Some(y));
+                let [x, y] = at(x, y);
+                Move::Drill {
+                    x,
+                    y,
+                    bottom: up(bottom),
+                    retract: up(retract),
+                    feed,
+                    cycle,
+                }
+            }
+            Move::Probe { z, feed, set_z } => Move::Probe {
+                z: up(z),
+                feed,
+                set_z: up(set_z),
+            },
+            other => other,
+        });
+        Program {
+            moves: moves.collect(),
+            ..self.clone()
+        }
+    }
 }
 
 /// The controller a program is written for.
@@ -355,9 +470,15 @@ struct State {
     z: Option<f64>,
     /// The tool whose length offset comes in with the next move.
     offset_due: Option<u32>,
+    /// The tool in the spindle.
+    tool: Option<u32>,
     /// The canned cycle in force: its bottom, retract plane, feed and kind.
     cycle: Option<(f64, f64, f64, Cycle)>,
     tools: usize,
+    /// The spindle's speed last asked for.
+    rpm: f64,
+    /// The coolant was shut off for the work to be turned: on again with the spindle.
+    dry: bool,
 }
 
 impl Out<'_> {
@@ -394,22 +515,31 @@ impl Out<'_> {
 
     fn rapid(&mut self, st: &mut State, x: Option<f64>, y: Option<f64>, z: Option<f64>) {
         let axes = self.axes(x, y, z);
-        if axes.is_empty() {
+        let d = self.post.dialect;
+        // (to where the tool is already: no move)
+        let there = |to: Option<f64>, at: Option<f64>| match (to, at) {
+            (None, _) => true,
+            (Some(to), Some(at)) => self.number(to) == self.number(at),
+            _ => false,
+        };
+        let stays = there(x, st.x) && there(y, st.y) && there(z, st.z);
+        if axes.is_empty() || stays && d != Dialect::Plain {
             return;
         }
         self.end_cycle(st);
-        let d = self.post.dialect;
         let mut line = String::new();
         if d == Dialect::Plain || st.mode != Some(0) {
             line.push_str(&self.word(0));
             line.push(' ');
         }
         if let Some(t) = st.offset_due.take() {
-            // the length offset comes in with the first move along Z, or by itself before a
-            // first move that has none
+            // the length offset comes in with the first move along Z
             if z.is_some() && x.is_none() && y.is_none() {
                 line.push_str(&self.offset(t));
                 line.push(' ');
+            } else if z.is_none() {
+                // (over the work first: the offset waits for the way down)
+                st.offset_due = Some(t);
             } else {
                 let o = self.offset(t);
                 self.line(&o);
@@ -518,7 +648,7 @@ impl Out<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// A hole as plain moves (GRBL): down to the retract plane, the cycle, back up to where
+    /// A hole as plain moves (GRBL; LinuxCNC's tapping): down to the retract plane, the cycle, back up to where
     /// the tool started.
     fn drill_moves(
         &mut self,
@@ -531,9 +661,24 @@ impl Out<'_> {
         c: Cycle,
     ) {
         let start = st.z.unwrap_or(r).max(r);
+        if let (Cycle::Tap(_), Dialect::Grbl) = (c, self.post.dialect) {
+            let line = self.comment("not tapped: this controller cannot turn the spindle back");
+            self.line(&line);
+            return;
+        }
         self.rapid(st, Some(x), Some(y), None);
         self.rapid(st, None, None, Some(r));
         match c {
+            Cycle::Tap(pitch) => {
+                let line = format!("G33.1 Z{} K{}", self.number(bottom), num(pitch));
+                self.line(&line);
+                // (it ends where it began)
+                st.mode = None;
+            }
+            Cycle::Bore => {
+                self.cut(st, None, None, Some(bottom), f, false);
+                self.cut(st, None, None, Some(r), f, false);
+            }
             Cycle::Drill => self.cut(st, None, None, Some(bottom), f, false),
             Cycle::Dwell(s) => {
                 self.cut(st, None, None, Some(bottom), f, false);
@@ -584,7 +729,12 @@ impl Out<'_> {
             return;
         }
         let d = self.post.dialect;
+        if let (Cycle::Tap(_), Dialect::Fanuc) = (c, d) {
+            self.line(&format!("M29 S{}", st.rpm.round().max(0.0) as u64));
+        }
         let (g, extra) = match c {
+            Cycle::Tap(_) => (84, String::new()),
+            Cycle::Bore => (85, String::new()),
             Cycle::Drill => (81, String::new()),
             Cycle::Dwell(s) => (
                 82,
@@ -661,7 +811,10 @@ pub fn write(prog: &Program, post: &Post) -> String {
         Dialect::Fanuc => "G21 G90 G17 G94 G40 G49 G80 G54",
         Dialect::Haas => "G00 G17 G21 G40 G49 G80 G90 G94 G54",
     });
-    let mut st = State::default();
+    let mut st = State {
+        rpm: prog.spindle,
+        ..State::default()
+    };
     // a program with tool changes of its own takes its first tool from them
     if !prog.moves.iter().any(|m| matches!(m, Move::Tool { .. })) {
         let t = post.tool;
@@ -680,6 +833,7 @@ pub fn write(prog: &Program, post: &Post) -> String {
             o.spindle(prog.spindle);
         }
         st.offset_due = d.changes_tools().then_some(t);
+        st.tool = Some(t);
     }
     for m in &prog.moves {
         match m {
@@ -696,8 +850,48 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 ccw,
                 feed,
             } => o.arc(&mut st, *x, *y, *z, [*cx, *cy], *ccw, *feed),
+            Move::Side {
+                offset,
+                turn,
+                stop,
+                note,
+            } => {
+                o.end_cycle(&mut st);
+                if post.coolant && st.tools > 0 {
+                    o.line(if fanuc { "M09" } else { "M9" });
+                    st.dry = true;
+                }
+                if st.tools > 0 {
+                    o.line(if fanuc { "M05" } else { "M5" });
+                }
+                match d {
+                    Dialect::Fanuc | Dialect::Haas => {
+                        o.line("G91 G28 Z0.");
+                        o.line("G90");
+                    }
+                    Dialect::LinuxCnc | Dialect::Mach3 => o.line("G53 G0 Z0"),
+                    Dialect::Plain | Dialect::Grbl => {}
+                }
+                let line = o.comment(note);
+                o.line(&line);
+                if *stop {
+                    o.line(if fanuc { "M00" } else { "M0" });
+                }
+                o.line(&format!("G{}", 54 + offset.min(&5)));
+                if !turn.is_empty() {
+                    let axes = turn.iter().map(|(c, v)| format!(" {c}{}", o.number(*v)));
+                    let line = format!("{}{}", o.word(0), axes.collect::<String>());
+                    o.line(&line);
+                }
+                // where the tool is counts anew, its length too
+                (st.mode, st.x, st.y, st.z) = (None, None, None, None);
+                st.offset_due = st.tool.filter(|_| d.changes_tools());
+            }
             Move::Spindle { on, rpm, laser } => {
                 o.end_cycle(&mut st);
+                if *on {
+                    st.rpm = *rpm;
+                }
                 if !*on {
                     o.line(if fanuc { "M05" } else { "M5" });
                 } else if fanuc {
@@ -709,6 +903,9 @@ pub fn write(prog: &Program, post: &Post) -> String {
                         "M3"
                     };
                     o.line(&format!("{m} S{}", num(*rpm)));
+                }
+                if *on && std::mem::take(&mut st.dry) {
+                    o.line(if fanuc { "M08" } else { "M8" });
                 }
             }
             Move::Dwell(seconds) => {
@@ -755,7 +952,9 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 feed,
                 cycle,
             } => {
-                if d == Dialect::Grbl {
+                let synchronised = matches!(cycle, Cycle::Tap(_)) && d == Dialect::LinuxCnc;
+                if d == Dialect::Grbl || synchronised {
+                    o.end_cycle(&mut st);
                     o.drill_moves(&mut st, *x, *y, *bottom, *retract, *feed, *cycle);
                 } else {
                     o.drill_cycle(&mut st, *x, *y, *bottom, *retract, *feed, *cycle);
@@ -769,9 +968,10 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 o.end_cycle(&mut st);
                 let first = st.tools == 0;
                 st.tools += 1;
+                st.tool = Some(*number);
                 let line = o.comment(note);
                 o.line(&line);
-                if !first && post.coolant {
+                if !first && post.coolant && !std::mem::take(&mut st.dry) {
                     o.line(if fanuc { "M09" } else { "M9" });
                 }
                 if d.changes_tools() {
@@ -790,7 +990,9 @@ pub fn write(prog: &Program, post: &Post) -> String {
                     o.line("M0");
                 }
                 o.spindle(*spindle);
-                st.mode = None;
+                st.rpm = *spindle;
+                // (the change leaves the tool elsewhere)
+                (st.mode, st.x, st.y, st.z) = (None, None, None, None);
             }
         }
         // where the tool is in the plane (arcs start from there)
@@ -807,6 +1009,7 @@ pub fn write(prog: &Program, post: &Post) -> String {
             | Move::Tool { .. }
             | Move::Spindle { .. }
             | Move::Dwell(_)
+            | Move::Side { .. }
             | Move::Probe { .. } => {}
         }
     }
@@ -828,6 +1031,186 @@ pub fn write(prog: &Program, post: &Post) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    fn at(dialect: Dialect) -> Post {
+        Post {
+            dialect,
+            arc_tolerance: 0.0,
+            ..Post::default()
+        }
+    }
+
+    #[test]
+    fn taps_and_reamers_go_by_their_own_cycles() {
+        let hole = |cycle: Cycle| Program {
+            notes: vec!["holes".into()],
+            spindle: 500.0,
+            moves: vec![
+                Move::Rapid {
+                    x: Some(5.0),
+                    y: Some(6.0),
+                    z: Some(20.0),
+                },
+                Move::Drill {
+                    x: 5.0,
+                    y: 6.0,
+                    bottom: -12.0,
+                    retract: 2.0,
+                    feed: 625.0,
+                    cycle,
+                },
+            ],
+        };
+        let (tap, bore) = (hole(Cycle::Tap(1.25)), hole(Cycle::Bore));
+        let fanuc = write(&tap, &at(Dialect::Fanuc));
+        assert!(
+            fanuc.contains("M29 S500\nG98 G84 X5. Y6. Z-12. R2. F625."),
+            "{fanuc}"
+        );
+        let haas = write(&tap, &at(Dialect::Haas));
+        assert!(haas.contains("G98 G84 ") && !haas.contains("M29"), "{haas}");
+        // LinuxCNC follows the spindle down and back by the pitch
+        let linux = write(&tap, &at(Dialect::LinuxCnc));
+        assert!(
+            linux.contains("G33.1 Z-12 K1.25") && !linux.contains("G84"),
+            "{linux}"
+        );
+        // GRBL does not turn the spindle with the feed: nothing is tapped, and it says so
+        let grbl = write(&tap, &at(Dialect::Grbl));
+        assert!(!grbl.contains("Z-12") && grbl.contains('('), "{grbl}");
+        for d in [Dialect::Fanuc, Dialect::Haas, Dialect::LinuxCnc] {
+            let text = write(&bore, &at(d));
+            assert!(text.contains("G85 X5"), "{text}");
+        }
+        // out of a reamed hole at the feed too, where there is no cycle for it
+        let plain = write(&bore, &at(Dialect::Grbl));
+        assert!(
+            plain.contains("G1 Z-12 F625\nG1 Z2") || plain.contains("G1 Z-12 F625\nZ2"),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn the_work_turned_to_its_next_side_starts_afresh() {
+        let cut = |x: f64| {
+            vec![
+                Move::Rapid {
+                    x: Some(x),
+                    y: Some(0.0),
+                    z: None,
+                },
+                Move::Rapid {
+                    x: None,
+                    y: None,
+                    z: Some(5.0),
+                },
+                Move::Cut {
+                    x: None,
+                    y: None,
+                    z: Some(-1.0),
+                    feed: 100.0,
+                    restate: false,
+                },
+            ]
+        };
+        let mut moves = vec![Move::Tool {
+            number: 4,
+            spindle: 9000.0,
+            note: "D6".into(),
+        }];
+        moves.extend(cut(1.0));
+        moves.push(Move::Side {
+            offset: 1,
+            turn: vec![('A', 90.0)],
+            stop: true,
+            note: "Front".into(),
+        });
+        moves.push(Move::Spindle {
+            on: true,
+            rpm: 9000.0,
+            laser: false,
+        });
+        moves.extend(cut(1.0));
+        let prog = Program {
+            notes: vec!["two sides".into()],
+            spindle: 0.0,
+            moves,
+        };
+        for (d, home, turn, length) in [
+            (Dialect::Fanuc, "G91 G28 Z0.", "A90.", "G43 H04 Z5."),
+            (Dialect::Haas, "G91 G28 Z0.", "A90.", "G43 H04 Z5."),
+            (Dialect::LinuxCnc, "G53 G0 Z0", "A90", "G43 H4 Z5"),
+        ] {
+            let text = write(&prog, &at(d)).to_uppercase();
+            let side = &text[text.find("FRONT").unwrap()..];
+            let before = &text[..text.find("FRONT").unwrap()];
+            assert!(before.trim_end().contains(home), "{d:?} {text}");
+            let order = ["M0", "G55", turn, "S9000", "X1", length];
+            let mut from = 0;
+            for w in order {
+                let k = side[from..].find(w);
+                assert!(k.is_some(), "{d:?}: {w} after the turn in {side}");
+                from += k.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_is_counted_from_another_zero() {
+        let prog = Program {
+            notes: Vec::new(),
+            spindle: 1000.0,
+            moves: vec![
+                Move::Rapid {
+                    x: Some(10.0),
+                    y: Some(0.0),
+                    z: Some(5.0),
+                },
+                Move::Cut {
+                    x: None,
+                    y: Some(4.0),
+                    z: None,
+                    feed: 100.0,
+                    restate: false,
+                },
+                Move::Arc {
+                    x: 14.0,
+                    y: 4.0,
+                    z: 5.0,
+                    cx: 12.0,
+                    cy: 4.0,
+                    ccw: true,
+                    feed: 100.0,
+                },
+                Move::Drill {
+                    x: 1.0,
+                    y: 2.0,
+                    bottom: -3.0,
+                    retract: 1.0,
+                    feed: 50.0,
+                    cycle: Cycle::Drill,
+                },
+            ],
+        };
+        let m = prog
+            .moved(std::f64::consts::FRAC_PI_2, [100.0, 0.0, 7.0])
+            .moves;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // x to y, y to -x
+        assert!(
+            matches!(m[0], Move::Rapid { x: Some(x), y: Some(y), z: Some(z) }
+            if near(x, 100.0) && near(y, 10.0) && near(z, 12.0))
+        );
+        // an axis left out is needed once turned
+        assert!(
+            matches!(m[1], Move::Cut { x: Some(x), y: Some(y), z: None, .. }
+            if near(x, 96.0) && near(y, 10.0))
+        );
+        assert!(matches!(m[2], Move::Arc { x, y, z, cx, cy, ccw: true, .. }
+            if near(x, 96.0) && near(y, 14.0) && near(z, 12.0) && near(cx, 96.0) && near(cy, 12.0)));
+        assert!(matches!(m[3], Move::Drill { x, y, bottom, retract, .. }
+            if near(x, 98.0) && near(y, 1.0) && near(bottom, 4.0) && near(retract, 8.0)));
+    }
 
     #[test]
     fn joined_programs_change_tools_between_them() {
@@ -1079,7 +1462,7 @@ mod tests {
             if words.iter().any(|&(c, v)| c == 'G' && v == 28.0) {
                 continue;
             }
-            let mut moved = false;
+            let (mut moved, from) = (false, pos);
             for &(c, v) in &words {
                 match c {
                     'G' if v == 0.0 || v == 1.0 => mode = v as u32,
@@ -1090,7 +1473,8 @@ mod tests {
                     _ => {}
                 }
             }
-            if moved {
+            // (a rapid move to where the tool is already may be left out)
+            if moved && (mode == 1 || pos != from) {
                 out.push((mode == 0, pos, (mode == 1).then_some(feed)));
             }
         }

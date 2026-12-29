@@ -35,6 +35,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::NetPoints => "a face pulled into shape by its control points; its edges keep position, tangent plane or curvature",
         Cmd::Knit => "surface bodies sewn where their edges meet, the gaps between them healed and small holes closed: a solid when they close a volume",
         Cmd::OpenGcode => "Read a program back (any CAM system's): preview, report, time, stock",
+        Cmd::MachiningJob => "the whole way from the blank to the part: setups, tools and operations, worked out together, checked, played move by move and saved as G-code",
         Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
         Cmd::SaveJob => "the 2.5D paths, the 3-axis finish and the drilling made so far in one program, changing tools between them",
         Cmd::SimulateStock => "the paths made so far cut a block of stock: material left, gouges, rapids through stock, cuts above the flutes",
@@ -394,6 +395,7 @@ impl NurbixApp {
                 self.items(
                     ui,
                     &[
+                        Cmd::MachiningJob,
                         Cmd::ToolLibrary,
                         Cmd::SimulateStock,
                         Cmd::SaveJob,

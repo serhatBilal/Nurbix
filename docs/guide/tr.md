@@ -103,6 +103,7 @@ Eşlemeler, dört çubuk mekanizmasında olduğu gibi kapalı bir döngü kurabi
 **Dosya ▸ Teknik resim dışa aktar (PDF / SVG / DXF)…** teknik resmi modelin yerinde açar, ayarları sağdaki panelde durur: ölçülü ön, üst, yan ve izometrik görünüşler, antet, kesitler (kademeli ve açılı da), detay ve yardımcı görünüşler, GD&T. Toleranslar orada girilir ve projeyle saklanır. Teknik resim PDF, SVG ya da DXF olarak kaydedilir.
 
 ## CAM
+- **CAM ▸ İşleme işi…** parçayı kütükten bitmiş hâline getirir. **İşlem öner** düğmesine basın: parçayı üstten ve alttan bağlar, kütüphanenizden takım seçer ve her şeyi hesaplar. Kırmızı satırlar neyin nerede çarpacağını söyler. **▶** kesimi oynatır, **G-code kaydet…** programı, **Ayar sayfası…** tezgâh operatörü için bir sayfa yazar. Aşağıdaki komutlar tek tek takım yolu yapar.
 - Cepler ve dış hatlar için **CAM ▸ 2,5 eksen kaba işleme…** ve **2,5 eksen bitirme…**; eğri yüzeyler için **3 eksen bitirme…**; **Delme…** delikleri kendisi bulur.
 - Freze, lazer, plazma ve bıçak için **CAM ▸ 2B kesim…**; gravür için **V-oyma…**.
 - **CAM ▸ Takım kütüphanesi…** takımlarınızı saklar; **Stok simülasyonu…** sanal bir bloğu keser, kalan malzemeyi ve varsa oyukları gösterir.

@@ -75,6 +75,7 @@ pub fn fit(prog: &Program, tol: f64) -> Program {
             }
             Move::Arc { x, y, z, .. } => pos = [x, y, z],
             Move::Note(_) | Move::Tool { .. } | Move::Spindle { .. } | Move::Dwell(_) => {}
+            Move::Side { .. } => pos = [f64::NAN; 3],
             // the height is counted anew from where the probe stopped
             Move::Probe { set_z, .. } => pos[2] = set_z,
         }

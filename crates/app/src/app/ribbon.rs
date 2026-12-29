@@ -282,6 +282,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                 (
                     "Job",
                     vec![
+                        (Run(Cmd::MachiningJob), Icon::Roughing, "Machining job"),
                         (Run(Cmd::ToolLibrary), Icon::Tools, "Tools"),
                         (Run(Cmd::SimulateStock), Icon::Simulate, "Simulate"),
                         (Run(Cmd::SaveJob), Icon::Gcode, "Save job"),

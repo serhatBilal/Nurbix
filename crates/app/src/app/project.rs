@@ -59,6 +59,8 @@ impl NurbixApp {
                 }
                 self.settings = settings;
                 self.drawing_rest = self.settings.drawing.clone();
+                self.jobs = Default::default();
+                self.jobs.rest = self.settings.machining.clone();
                 self.param_values.clear();
                 self.next_id = bodies.last_id() + 1;
                 self.next_rev = rev + bodies.len() as u64 + 1;

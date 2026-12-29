@@ -112,6 +112,7 @@ pub(super) enum Cmd {
     VCarve,
     OpenGcode,
     ToolLibrary,
+    MachiningJob,
     SaveJob,
     Settings,
     ToggleTheme,
@@ -506,6 +507,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (Cmd::VCarve, "CAM > V-carve…", "v oyma gravür yazı"),
     (Cmd::OpenGcode, "CAM > Open G-code…", "g-code oku görüntüle"),
+    (
+        Cmd::MachiningJob,
+        "CAM > Machining job…",
+        "cam işi sıkma bağlama operasyon kütük setup",
+    ),
     (
         Cmd::ToolLibrary,
         "CAM > Tool library…",
@@ -1167,6 +1173,7 @@ impl NurbixApp {
                 self.gcode_open_file();
             }
             Cmd::ToolLibrary => self.tools.open = true,
+            Cmd::MachiningJob => self.open_jobs(),
             Cmd::SaveJob => self.save_job(),
             Cmd::Settings => self.settings_open = true,
             Cmd::ToggleTree => self.tree_open = !self.tree_open,

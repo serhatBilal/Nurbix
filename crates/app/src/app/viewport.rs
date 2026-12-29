@@ -335,8 +335,16 @@ impl NurbixApp {
             let faces = self
                 .tol_faces()
                 .or_else(|| self.selected_face.map(|(id, f)| (id, vec![f])));
+            let mut shown = self.shown_bodies();
+            if let Some((_, _, false)) = self.job_drawn() {
+                // the material stands in for the bodies it is cut into
+                let ids = self.job_parts();
+                (shown.to_mut().iter_mut())
+                    .filter(|b| ids.contains(&b.id))
+                    .for_each(|b| b.visible = false);
+            }
             let mut scene = assemble_scene(
-                &self.shown_bodies(),
+                &shown,
                 &self.cache,
                 &self.picked_bodies(),
                 picked.as_ref().map(|(id, v)| (*id, v.as_slice())),
@@ -393,6 +401,14 @@ impl NurbixApp {
                     &lifted(mesh),
                     color,
                 );
+            }
+            if let Some((material, lines, _)) = self.job_drawn() {
+                if let Some(m) = material {
+                    let k = scene.tris.len() as u32;
+                    scene.tris.extend_from_slice(&m.tris);
+                    scene.indices.extend(m.indices.iter().map(|i| i + k));
+                }
+                scene.ref_lines.extend_from_slice(lines);
             }
             // reference planes, axes and points, sized to the model
             let (size, mid) = world_bounds(&self.bodies, &self.cache, true)

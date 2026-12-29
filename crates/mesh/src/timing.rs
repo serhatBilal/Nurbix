@@ -205,6 +205,11 @@ pub fn estimate(prog: &Program, lim: &Limits) -> Timing {
                     _ => go(&mut run, &mut pos, [x, y, bottom], false, feed),
                 }
                 t.at_feed += (retract - bottom).abs() / (feed / 60.0).max(1e-9);
+                if let Cycle::Tap(_) | Cycle::Bore = cycle {
+                    // out as slowly as in
+                    go(&mut run, &mut pos, [x, y, retract], false, feed);
+                    t.at_feed += (retract - bottom).abs() / (feed / 60.0).max(1e-9);
+                }
                 if let Cycle::Dwell(s) = cycle {
                     flush(&mut run, &mut t);
                     t.waiting += s;
@@ -229,6 +234,11 @@ pub fn estimate(prog: &Program, lim: &Limits) -> Timing {
                 t.tool_changes += lim.tool_change;
             }
             Move::Spindle { .. } => flush(&mut run, &mut t),
+            // (how long the work takes to be turned is not told; where the tool is is not known)
+            Move::Side { .. } => {
+                flush(&mut run, &mut t);
+                pos = [f64::NAN; 3];
+            }
             Move::Note(_) => {}
         }
     }

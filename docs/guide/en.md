@@ -103,6 +103,7 @@ Mates may close a loop, as in a four-bar linkage: change the **Turn** of its cra
 **File ▸ Export drawing (PDF / SVG / DXF)…** opens the drawing in place of the model, its settings in the panel on the right: front, top, side and isometric views with dimensions, a title block, sections (also stepped and aligned), detail and auxiliary views, and GD&T. Tolerances are set there and kept with the project. Save the drawing as PDF, SVG or DXF.
 
 ## CAM
+- **CAM ▸ Machining job…** takes a part from its blank to the finished shape. Press **Suggest operations**: it sets the part up from above and from below, picks tools from your library and works everything out. Red lines say what would collide and where. **▶** plays the cutting, **Save G-code…** writes the program, **Setup sheet…** a page for the machine's operator. The commands below make single toolpaths.
 - **CAM ▸ 2.5D roughing…** and **2.5D finishing…** for pockets and outlines; **3-axis finishing…** for curved surfaces; **Drilling…** finds the holes.
 - **CAM ▸ 2D cutting…** for routers, lasers, plasma and knives; **V-carve…** for engraving.
 - **CAM ▸ Tool library…** keeps your tools; **Simulate stock…** cuts a virtual block and shows what is left and any gouges.

@@ -30,6 +30,7 @@ mod gview;
 mod help;
 mod holes;
 mod inspector;
+mod jobs;
 mod knit;
 mod loft;
 mod mates;
@@ -533,6 +534,8 @@ pub struct NurbixApp {
     deviation: Box<deviation::DeviationState>,
     relief: Box<relief::ReliefState>,
     tools: tools::ToolLibrary,
+    /// The machining job's window and what was worked out of it.
+    jobs: jobs::JobState,
     /// The Minkowski sum window: the body and the convex body.
     minkowski_dialog: Option<(Option<u64>, Option<u64>)>,
     gview: gview::GcodeView,
@@ -800,6 +803,7 @@ impl NurbixApp {
             deviation: Box::default(),
             relief: Box::default(),
             tools: tools::ToolLibrary::default(),
+            jobs: Default::default(),
             minkowski_dialog: None,
             gview: gview::GcodeView::default(),
             continuity_dialog: None,
@@ -919,6 +923,7 @@ impl NurbixApp {
     fn push_undo_with(&mut self, before: Model, mut params: ParamState) {
         // (what the step itself does to the drawing is part of it)
         params.drawing = self.drawing_rest.clone();
+        params.machining = self.jobs.rest.clone();
         self.drawing_stepped = true;
         self.dirty = true;
         self.edits += 1;
@@ -934,14 +939,15 @@ impl NurbixApp {
         self.settings.clone()
     }
 
-    /// Changes of the drawing alone become an undo step, once a drag is let go and a field
-    /// left.
+    /// Changes of the drawing or the machining job alone become an undo step, once a drag is
+    /// let go and a field left.
     fn drawing_step(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.drawing_stepped) {
             self.drawing_rest = self.settings.drawing.clone();
+            self.jobs.rest = self.settings.machining.clone();
             return;
         }
-        if self.settings.drawing == self.drawing_rest
+        if (self.settings.drawing == self.drawing_rest && self.settings.machining == self.jobs.rest)
             || ctx.input(|i| i.pointer.any_down())
             || ctx.memory(|m| m.focused().is_some())
         {
@@ -950,6 +956,7 @@ impl NurbixApp {
         self.push_undo_with(self.bodies.clone(), self.settings.clone());
         self.drawing_stepped = false;
         self.drawing_rest = self.settings.drawing.clone();
+        self.jobs.rest = self.settings.machining.clone();
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
@@ -962,6 +969,7 @@ impl NurbixApp {
             std::mem::replace(&mut self.settings, settings),
         );
         self.drawing_rest = self.settings.drawing.clone();
+        self.jobs.rest = self.settings.machining.clone();
         self.evaluate_parameters();
         self.upload_pending = true;
         was
@@ -1358,6 +1366,8 @@ impl eframe::App for NurbixApp {
         self.vcarve_dialog_ui(ctx);
         self.gcode_dialog_ui(ctx);
         self.sim_dialog_ui(ctx);
+        self.job_tick(ctx);
+        self.job_ui(ctx);
         self.motion_study_ui(ctx);
         self.revisions_ui(ctx);
         self.plugins_ui(ctx);

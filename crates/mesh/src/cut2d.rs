@@ -1027,6 +1027,7 @@ mod tests {
                 shape: Shape::Flat,
                 diameter: 6.0,
                 flute: 0.0,
+                ..Tool::default()
             },
         );
         let h = |x: f64, y: f64| sim.stock.height(x, y).unwrap();

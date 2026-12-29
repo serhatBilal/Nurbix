@@ -25,6 +25,7 @@ pub mod post;
 pub mod relief;
 pub mod render;
 pub mod repair;
+pub mod setup;
 pub mod shapes;
 pub mod skeleton;
 pub mod stock;

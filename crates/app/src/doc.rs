@@ -1223,6 +1223,8 @@ struct FileDto {
     rules: Vec<crate::rules::Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     feature: Option<crate::own::Recipe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machining: Option<crate::job::Job>,
 }
 
 /// A reference plane (`a` origin, `b` normal, `c` x), axis (`a` point, `b` direction) or
@@ -2058,6 +2060,8 @@ pub struct Settings {
     pub rules: Vec<crate::rules::Rule>,
     /// What makes the project a feature to place on parts.
     pub feature: Option<crate::own::Recipe>,
+    /// How its parts are machined.
+    pub machining: Option<crate::job::Job>,
 }
 
 /// A configuration of the project: parameters with other expressions, and features left out
@@ -3221,6 +3225,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         active: settings.active,
         rules: settings.rules.clone(),
         feature: settings.feature.clone(),
+        machining: settings.machining.clone(),
     };
     serde_json::to_string(&dto).expect("document serialises")
 }
@@ -3284,6 +3289,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         configurations: dto.configurations,
         rules: dto.rules,
         feature: dto.feature,
+        machining: dto.machining,
     };
     let mut settings = settings;
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();

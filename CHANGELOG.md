@@ -6,8 +6,23 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- **A machining job: from the blank to the part, in as many setups as it takes.** CAM ▸ Machining job
+  keeps with the project what is machined out of what (a block, a round bar or a drawn casting), what
+  holds it, the sides the tool comes from with their zeros, the tools and the operations: facing,
+  adaptive roughing, walls and floors, surfaces, drilling, reaming and tapping. Every operation is
+  worked out from the material the ones before it left, whatever side they came from, and run on it
+  at once: the window says where a tool or its holder would hit the part, the material or a clamp,
+  how long it all takes and what is left. It can be watched move by move, and saved as G-code with the
+  work turned by hand or by rotary axes (A, B, A + C, B + C), and as a sheet for the machine's
+  operator. Suggest operations fills an empty job from the tool library. Also as `nurbix machine` on the command
+  line and as the `machining` tool for assistants.
+- **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
 
 ### Changed
+- **3-axis finishing no longer goes up and down at the end of every line or level** where the next one
+  begins close by: it goes on over the part. A bowl 41 mm wide is finished with one plunge.
+- **The simulation makes a whole move at once** instead of step by step: a job is checked several times
+  faster, and what a move cuts is exact to the cell.
 - **Opening, rounding, bevelling and hollowing are faster.** Reading a file and measuring what is in
   it takes 1.7 s instead of 9.0 for a buggy's front suspension, 1.5 s instead of 4.5 for a cast
   housing and 1.2 s instead of 2.3 for an industrial robot; rounding the edges of the NIST test part

@@ -15,6 +15,7 @@
 //! The idea is FreeCAD's adaptive clearing (libarea's Adaptive2d, which tracks the cleared area
 //! as polygons); here the cleared area is a grid, written for Nurbix.
 
+use super::blank::{self, Blank, Now};
 use super::{
     add_pass, clear_move, contours, path_length, simplify, CamParams, Grid, Material, Pass, Stock,
     Toolpath,
@@ -59,34 +60,6 @@ impl Depth<'_> {
         j * g.nx + i
     }
 
-    /// The coarse cells within `rad` of the segment `a b`: `f` called with each one's index.
-    fn capsule(&self, a: [f64; 2], b: [f64; 2], rad: f64, mut f: impl FnMut(usize)) {
-        let g = &self.cg;
-        let (x0, x1) = (a[0].min(b[0]) - rad, a[0].max(b[0]) + rad);
-        let (y0, y1) = (a[1].min(b[1]) - rad, a[1].max(b[1]) + rad);
-        let ix = |x: f64| ((x - g.lo[0]) / g.cell - 0.5).clamp(0.0, g.nx as f64 - 1.0);
-        let iy = |y: f64| ((y - g.lo[1]) / g.cell - 0.5).clamp(0.0, g.ny as f64 - 1.0);
-        let (i0, i1) = (ix(x0).floor() as usize, ix(x1).ceil() as usize);
-        let (j0, j1) = (iy(y0).floor() as usize, iy(y1).ceil() as usize);
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let dd = d[0] * d[0] + d[1] * d[1];
-        let r2 = rad * rad;
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let c = g.center(i, j);
-                let t = if dd > 0.0 {
-                    (((c[0] - a[0]) * d[0] + (c[1] - a[1]) * d[1]) / dd).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let (ex, ey) = (c[0] - a[0] - d[0] * t, c[1] - a[1] - d[1] * t);
-                if ex * ex + ey * ey <= r2 {
-                    f(j * g.nx + i);
-                }
-            }
-        }
-    }
-
     /// The radius within which a cell's centre lies for the whole cell to be under a tool of
     /// radius `rad`: only cells cut all over count as cut, so no sliver is left standing
     /// between passes for being half under the tool.
@@ -97,14 +70,15 @@ impl Depth<'_> {
     /// The area (in cells) the tool newly cuts going from `a` to `b`.
     fn engagement(&self, a: [f64; 2], b: [f64; 2]) -> usize {
         let mut n = 0;
-        self.capsule(a, b, self.whole(self.r), |k| n += !self.cleared[k] as usize);
+        self.cg
+            .capsule(a, b, self.whole(self.r), |k| n += !self.cleared[k] as usize);
         n
     }
 
     /// The tool's body swept from `a` to `b` (radius `rad`) marked cut.
     fn cut(&mut self, a: [f64; 2], b: [f64; 2], rad: f64) {
         let mut ks = Vec::new();
-        self.capsule(a, b, self.whole(rad), |k| ks.push(k));
+        self.cg.capsule(a, b, self.whole(rad), |k| ks.push(k));
         for k in ks {
             self.cleared[k] = true;
         }
@@ -171,7 +145,7 @@ impl Depth<'_> {
 /// An open polyline simplified within `tol` (Douglas–Peucker), its ends kept. Distances are
 /// to the chord's segment, not its line: a path that runs out and back along one line keeps
 /// the point it turns at.
-fn simplify_open(p: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
+pub(super) fn simplify_open(p: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
     fn rec(p: &[[f64; 2]], a: usize, b: usize, tol: f64, keep: &mut [bool]) {
         let (pa, pb) = (p[a], p[b]);
         let (dx, dy) = (pb[0] - pa[0], pb[1] - pa[1]);
@@ -212,6 +186,15 @@ fn rotate(v: [f64; 2], a: f64) -> [f64; 2] {
 /// Adaptive roughing paths for `mesh` (a closed part, z up, the tool coming from above); see
 /// the module notes.
 pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
+    adaptive_in(mesh, prm, None)
+}
+
+/// [`adaptive`], out of the material `blank` where it is given.
+pub(super) fn adaptive_in(
+    mesh: &TriMesh,
+    prm: &CamParams,
+    blank: Option<&Blank>,
+) -> Result<Toolpath, String> {
     let r = super::check(prm)?;
     let keep = r + prm.allowance.max(0.0);
     // room beyond the stock for the tool to stand clear of it, to start from the air; the
@@ -220,11 +203,16 @@ pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
     let b = reach + 2.0 * r + keep;
     let (lo, hi) = mesh.bounds().ok_or("nothing to machine")?;
     let extent = (hi.x - lo.x).max(hi.y - lo.y) + 2.0 * (prm.stock_margin + reach);
-    let st = Stock::new(mesh, prm, r.min(4.0 * extent / 1000.0), b)?;
+    let fine = r.min(4.0 * extent / 1000.0);
+    let st = match blank {
+        Some(blank) => Stock::of(mesh, prm, fine, b, blank)?,
+        None => Stock::new(mesh, prm, fine, b)?,
+    };
     let border = st.border(b);
+    let mut now = blank.map(|b| Now::new(b, &st.g, prm.stepdown));
     let mut material = Material::new(&st, prm.stepdown);
     let mut tp = Toolpath {
-        top: st.hi.z,
+        top: st.top,
         ..Toolpath::default()
     };
     let g = &st.g;
@@ -238,7 +226,13 @@ pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
     };
     let cell2 = cc * cc;
     let ae = 2.0 * r * prm.stepover;
-    for z in st.depths(prm.stepdown) {
+    let levels = match blank {
+        Some(_) => blank::levels(mesh, &st, prm),
+        None => (st.depths(prm.stepdown).into_iter())
+            .map(|z| (z, None))
+            .collect(),
+    };
+    for (z, floor) in levels {
         material.down_to(mesh, &st, z);
         let field = st.clearance(&material.mask, &border);
         // what is to be cut: within the stock, off the part by the allowance, and within the
@@ -247,10 +241,28 @@ pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
         // (the distance to the nearest cell the tool may stand in)
         let to_stand = super::distance(&stand, g);
         let fine = |k: usize| st.cell_of(cg.center(k % cg.nx, k / cg.nx));
+        // (of a blank: what of it stands at this depth)
+        let rest = match &now {
+            Some(now) => {
+                let at = (&material.mask[..], &stand[..], r);
+                match blank::rest_at(now, g, (z, &floor), at) {
+                    None => continue,
+                    rest => rest,
+                }
+            }
+            None => None,
+        };
+        let outside = |p: [f64; 2]| match &rest {
+            Some(rest) => rest.off[st.cell_of(p)],
+            None => st.outside(p),
+        };
         let cleared: Vec<bool> = (0..cg.nx * cg.ny)
             .map(|k| {
                 let f = fine(k);
-                !(st.inside(f) && !material.mask[f] && to_stand[f] <= r)
+                match &rest {
+                    Some(rest) => !rest.cells[f],
+                    None => !(st.inside(f) && !material.mask[f] && to_stand[f] <= r),
+                }
             })
             .collect();
         let mut d = Depth {
@@ -269,7 +281,7 @@ pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
         let least = ((0.02 * target).ceil() as usize).max(1);
         // where the tool stands clear of the stock
         let air: Vec<usize> = (0..cg.nx * cg.ny)
-            .filter(|&k| stand[fine(k)] && st.outside(cg.center(k % cg.nx, k / cg.nx)) >= r)
+            .filter(|&k| stand[fine(k)] && outside(cg.center(k % cg.nx, k / cg.nx)) >= r)
             .collect();
         let mut guard = 0usize;
         let limit = 50 * d.cleared.len() / (target.max(1.0) as usize) + 100_000;
@@ -376,6 +388,28 @@ pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
                 open.pop();
             }
         }
+        if let (Some(now), Some(rest)) = (&mut now, &rest) {
+            // what is there comes off path by path, the passes along the part last
+            let mut pass = Pass {
+                z,
+                ..Pass::default()
+            };
+            let mut at = None;
+            let with = (g, r, prm);
+            for ((p, l), o) in paths.into_iter().zip(linked).zip(open) {
+                let end = if o { p[p.len() - 1] } else { p[0] };
+                blank::push(&mut pass, &mut tp, now, with, at, p, o, l);
+                at = Some(end);
+            }
+            if !pass.paths.is_empty() {
+                tp.passes.push(pass);
+            }
+            let walls = blank::walls(&d.field, g, keep, rest, (&st, r));
+            blank::lay(&mut tp, now, with, (z, 2.0 * ae), walls, |a, c| {
+                clear_move(&st, &d.field, keep, a, c)
+            });
+            continue;
+        }
         // the pass along the part, as offset roughing ends
         let mut walls: Vec<Vec<[f64; 2]>> = contours(&d.field, g, keep)
             .into_iter()
@@ -437,7 +471,10 @@ pub fn adaptive(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
         }
     }
     if tp.passes.is_empty() {
-        return Err("the tool fits nowhere around the part".into());
+        return Err(match blank {
+            Some(_) => "nothing to cut here that the tool reaches".into(),
+            None => "the tool fits nowhere around the part".into(),
+        });
     }
     Ok(tp)
 }

@@ -22,7 +22,7 @@ pub struct Hole {
     pub through: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum CycleKind {
     /// `G81`.
     #[default]
@@ -31,6 +31,10 @@ pub enum CycleKind {
     Dwell,
     /// `G83`: peck drilling.
     Peck,
+    /// `G84`: a right-hand thread of this many millimetres a turn is cut by a tap.
+    Tap(f64),
+    /// `G85`: a reamer or a boring bar, in and out at the feed.
+    Bore,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,11 +226,15 @@ pub fn program(
         CycleKind::Drill => Cycle::Drill,
         CycleKind::Dwell => Cycle::Dwell(p.dwell.max(0.0)),
         CycleKind::Peck => Cycle::Peck(p.peck),
+        CycleKind::Tap(pitch) => Cycle::Tap(pitch),
+        CycleKind::Bore => Cycle::Bore,
     };
     let what = match p.cycle {
         CycleKind::Drill => "G81".to_string(),
         CycleKind::Dwell => format!("G82, dwell {} s", num(p.dwell)),
         CycleKind::Peck => format!("G83, peck {} mm", num(p.peck)),
+        CycleKind::Tap(pitch) => format!("G84, {} mm a turn", num(pitch)),
+        CycleKind::Bore => "G85".to_string(),
     };
     let groups = groups(holes, p);
     // the initial level clears the part and every retract plane

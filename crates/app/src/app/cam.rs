@@ -614,7 +614,7 @@ impl NurbixApp {
                 match p.cycle {
                     CycleKind::Dwell => row(ui, "Dwell (s)", &mut p.dwell, 0.05, 60.0),
                     CycleKind::Peck => row(ui, "Peck depth (mm)", &mut p.peck, 0.1, 50.0),
-                    CycleKind::Drill => {}
+                    CycleKind::Drill | CycleKind::Tap(_) | CycleKind::Bore => {}
                 }
                 row(ui, "Retract above the hole (mm)", &mut p.retract, 0.1, 50.0);
                 row(ui, "Clearance (mm)", &mut p.clearance, 0.5, 200.0);
@@ -777,6 +777,7 @@ impl NurbixApp {
             shape,
             diameter: d,
             flute: flute(d),
+            ..Tool::default()
         };
         let mut runs: Vec<SimRun> = Vec::new();
         if let Some(tp) = &self.cam.paths {
@@ -818,7 +819,7 @@ impl NurbixApp {
                         let drill = Tool {
                             shape: Shape::Point(p.point_angle),
                             diameter: g.diameter,
-                            flute: 0.0,
+                            ..Tool::default()
                         };
                         (g.tool, drill)
                     })
@@ -847,7 +848,7 @@ impl NurbixApp {
                 Tool {
                     shape: Shape::Point(p.angle),
                     diameter: 2.0 * p.max_depth * (0.5 * p.angle.to_radians()).tan() + 1.0,
-                    flute: 0.0,
+                    ..Tool::default()
                 },
             ));
         }

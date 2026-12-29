@@ -208,6 +208,16 @@ fn tools() -> Value {
          "inputSchema": schema(json!({"body": body,
             "material": {"type": "string", "enum": ["steel", "stainless steel", "aluminium", "copper", "brass", "titanium", "abs"]},
             "density": {"type": "number", "description": "g/cm3"}}), &["body"])},
+        {"name": "machining", "description": "The whole way from a blank to the part: a job kept in the project, with setups (sides the tool comes from), tools and operations (face, rough, walls, surface, holes), each worked out from the material the ones before it left and checked against the part, the holder and what holds the work. With `suggest`, setups without operations are filled from the tool library (none yet: from the top and the bottom); the answer ends with the job as JSON, to be changed and given back as `job`. Returns times, what is left on the part and warnings; `path` writes the G-code, `sheet` a page for the machine's operator. Check every program before running a machine.",
+         "inputSchema": schema(json!({"suggest": {"type": "boolean"},
+            "job": {"type": "object", "description": "the job, in the shape a call returns it (without it, the project's)"},
+            "parts": {"type": "array", "items": body, "description": "what to make (default: every visible body)"},
+            "holding": {"type": "array", "items": body, "description": "vice jaws and clamps to keep off"},
+            "blank_body": {"type": "string", "description": "a body to cut from, in place of the job's block or bar"},
+            "controller": {"type": "string", "enum": ["plain", "grbl", "linuxcnc", "mach3", "fanuc", "haas"]},
+            "path": {"type": "string"}, "sheet": {"type": "string", "description": "an .html file"},
+            "anyway": {"type": "boolean", "description": "write it in spite of warnings"},
+            "remove": {"type": "boolean", "description": "take the job out of the project"}}), &[])},
         {"name": "cam", "description": "Toolpaths for bodies (default all, machined from above, +Z) written as G-code to `path`: rough (2.5D pockets and outlines, flat end mill), finish (3-axis ball-end raster) or drill (the round holes reachable from above). Check every program before running a machine.",
          "inputSchema": schema(json!({"operation": {"type": "string", "enum": ["rough", "finish", "drill"]},
             "path": {"type": "string"}, "bodies": {"type": "array", "items": body},
@@ -252,7 +262,14 @@ fn tools() -> Value {
         let read_only = READ_ONLY.contains(&name.as_str());
         let destructive = matches!(
             name.as_str(),
-            "delete" | "boolean" | "export" | "drawing" | "cam" | "take_apart" | "release"
+            "delete"
+                | "boolean"
+                | "export"
+                | "drawing"
+                | "cam"
+                | "machining"
+                | "take_apart"
+                | "release"
         );
         t["annotations"] = json!({
             "title": title(&name),
@@ -261,7 +278,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "deviation" | "relief"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "deviation" | "relief"
             ),
         });
     }
@@ -543,7 +560,7 @@ impl Session {
         out
     }
 
-    fn run(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+    pub(crate) fn run(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "open" => self.open(Path::new(string(args, "path")?)),
             "list" => Ok(self.list()),
@@ -602,6 +619,7 @@ impl Session {
             "exchange" => self.exchange(args),
             "drawing" => self.drawing(args),
             "cam" => self.cam(args),
+            "machining" => self.machining(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),
             "deviation" => self.deviation(args),
             "relief" => self.relief(args),
