@@ -98,7 +98,7 @@ pub(super) fn as_the_ball_rolls(
         }
         return false;
     }
-    if corner_left(part, &new, picked, size) {
+    if corner_left(part, (&old, &new), picked, size) {
         if trace() {
             eprintln!("fillet: a corner all of whose edges are rounded is there still");
         }
@@ -253,8 +253,8 @@ pub(super) fn within_the_ball(part: &Part, made: &Part, picked: &[usize], size: 
 }
 
 /// Whether a corner of `part` all of whose edges are `picked`, none of them nearly flat or sharp,
-/// is on the skin of `new` still, with a face of the part as it was there.
-fn corner_left(part: &Part, new: &Tree, picked: &[usize], size: f64) -> bool {
+/// is on the skin of `new` still, with a face of the part (whose skin is `old`) as it was there.
+fn corner_left(part: &Part, (old, new): (&Tree, &Tree), picked: &[usize], size: f64) -> bool {
     let edges = part.edges();
     let tol = 1e-7 * super::diag_of(part);
     let normal = |f: usize, p: Vec3| {
@@ -262,7 +262,8 @@ fn corner_left(part: &Part, new: &Tree, picked: &[usize], size: f64) -> bool {
         let (u, v) = face.surface.inverse(p, None);
         face.surface.normal(u, v)
     };
-    // (a round's skin may pass by the corner too, but goes off the face at once)
+    // (a round's skin may pass by the corner too, but goes off the face at once. A face that turns
+    // in at the corner has none of itself between its edges there, but what fills a hollow edge)
     let still = |f: usize, v: Vec3, here: &[usize]| {
         let own = |k: &&usize| super::faces_of(part, &edges[**k]).iter().any(|x| x.0 == f);
         let ways = here.iter().filter(own).map(|&k| leaving(&edges[k], v));
@@ -272,7 +273,8 @@ fn corner_left(part: &Part, new: &Tree, picked: &[usize], size: f64) -> bool {
             && [0.1, 0.2].iter().all(|d| {
                 let p = v + into * (d * size / into.length());
                 let (s, t) = surface.inverse(p, None);
-                off(new, surface.point(s, t)) < 0.02 * size
+                let p = surface.point(s, t);
+                off(old, p) < 0.02 * size && off(new, p) < 0.02 * size
             })
     };
     picked.iter().any(|&i| {

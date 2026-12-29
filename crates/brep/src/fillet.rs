@@ -2523,7 +2523,9 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         Some((p, own)) => (p, &own[..]),
         None => (part, edges),
     };
-    plainest(part, edges, size, false, rounded_at_once(part, edges, size))
+    plainest(part, edges, size, false, || {
+        rounded_at_once(part, edges, size)
+    })
 }
 
 /// [`fillet_edges`] as one feature, whatever the edges are.
@@ -2754,8 +2756,9 @@ fn rounded_at_once(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fill
 
 /// The edges `edges` of `part` rounded or bevelled in two goes where they cannot be at once: one
 /// rim after the other ([`rim_after_rim`]), or those the solid stands out in and those it is
-/// hollow in, either first. `None` where it can be neither way, or takes what it should not.
-fn in_two_goes(part: &Part, edges: &[usize], size: f64, chamfer: bool) -> Option<Part> {
+/// hollow in, either first. `None` where it can be neither way, or takes what it should not. With
+/// it whether it is clean as made: bevels whose border goes on over what the hollow ones fill in.
+fn in_two_goes(part: &Part, edges: &[usize], size: f64, chamfer: bool) -> Option<(Part, bool)> {
     let all = part.edges();
     if !(size > 0.0 && size.is_finite()) || edges.iter().any(|&i| i >= all.len()) {
         return None;
@@ -2766,7 +2769,7 @@ fn in_two_goes(part: &Part, edges: &[usize], size: f64, chamfer: bool) -> Option
     picked.retain(|&i| !lies_smooth(part, &all[i]));
     let good = |p: &Part| check::as_the_ball_rolls(part, p, &picked, size, chamfer);
     if let Some(made) = rim_after_rim(part, &picked, size, chamfer, &good) {
-        return Some(made);
+        return Some((made, false));
     }
     let (out, hollow): (Vec<usize>, Vec<usize>) =
         (picked.iter()).partition(|&&i| sticks_out(part, &all[i]));
@@ -2778,10 +2781,21 @@ fn in_two_goes(part: &Part, edges: &[usize], size: f64, chamfer: bool) -> Option
         .flat_map(|&i| tangent_chain(part, i))
         .collect();
     asked.sort_unstable();
+    asked.dedup();
     let tol = 1e-7 * diag_of(part).max(1.0);
-    let step = |p: &Part, own: &[usize]| -> Option<Part> {
+    let step = |p: &Part, own: &[usize], over: bool| -> Option<Part> {
         // (one that is gone was used up by a round of the others)
-        let own: Vec<usize> = own.iter().filter_map(|&i| remains(p, &all[i])).collect();
+        let left: Vec<(usize, usize)> = (own.iter())
+            .filter_map(|&i| Some((i, remains(p, &all[i])?)))
+            .collect();
+        let mut own: Vec<usize> = left.iter().map(|k| k.1).collect();
+        if over {
+            let between = filled_between(part, p, &left);
+            if between.is_empty() {
+                return None;
+            }
+            own.extend(between);
+        }
         // (round the end of an edge done before they can run on into one nobody asked for)
         let now = p.edges();
         let chained = own.iter().flat_map(|&i| tangent_chain(p, i));
@@ -2798,14 +2812,72 @@ fn in_two_goes(part: &Part, edges: &[usize], size: f64, chamfer: bool) -> Option
             false => fillet_edges(p, &own, size).ok(),
         }
     };
-    // (both ways may do, one of them with chips where the cutters of the second go met the first:
-    // the plainer one)
-    let made = [[&out, &hollow], [&hollow, &out]]
-        .into_iter()
-        .filter_map(|[first, then]| step(&step(part, first)?, then).filter(&good))
-        .min_by_key(|p| p.faces.len())?;
+    let filled = step(part, &hollow, false);
+    let plainly = part.faces.len() + asked.len();
+    // (a bevel's border goes on over what fills the hollow edges between two others, where it can)
+    let over = (filled.as_ref().filter(|_| chamfer)).and_then(|p| step(p, &out, true));
+    let over = over.filter(&good);
+    let clean = over.is_some();
+    let made = over.or_else(|| {
+        // (both ways may do, one of them with chips where the cutters of the second go met the
+        // first: the plainer one)
+        let before = (filled.as_ref())
+            .and_then(|p| step(p, &out, false))
+            .filter(&good);
+        if chamfer && (before.as_ref()).is_some_and(|p| p.faces.len() <= plainly) {
+            return before;
+        }
+        let after = step(part, &out, false).and_then(|p| step(&p, &hollow, false));
+        ([after.filter(&good), before].into_iter().flatten()).min_by_key(plain)
+    })?;
     made_by("those that stand out and those that are hollow one after the other");
-    Some(made)
+    Some((made, clean))
+}
+
+/// What the plainer of two solids has less of: faces, then edges.
+fn plain(part: &Part) -> (usize, usize) {
+    (part.faces.len(), part.edges().len())
+}
+
+/// The edges of `filled`, `part` with hollow edges bevelled, that join two of the edges `left`
+/// (each as it was in `part` and as it is now) where they met: the border of a flat face both run
+/// along goes on over what fills the hollow edge between them.
+fn filled_between(part: &Part, filled: &Part, left: &[(usize, usize)]) -> Vec<usize> {
+    let (was, now) = (part.edges(), filled.edges());
+    let tol = 1e-6 * diag_of(part);
+    let ends = |e: &Edge| [e.start, e.end];
+    let one_of = |v: Vec3, e: &Edge| ends(e).iter().any(|w| (*w - v).length() < tol);
+    let mut found = Vec::new();
+    for (n, &(a, a_now)) in left.iter().enumerate() {
+        for &(b, b_now) in &left[n + 1..] {
+            let met = ends(&was[a]).into_iter().any(|v| one_of(v, &was[b]));
+            if !met
+                || ends(&now[a_now])
+                    .into_iter()
+                    .any(|v| one_of(v, &now[b_now]))
+            {
+                continue;
+            }
+            let joins = |e: &Edge| {
+                let [s, t] = ends(e);
+                (one_of(s, &now[a_now]) && one_of(t, &now[b_now]))
+                    || (one_of(s, &now[b_now]) && one_of(t, &now[a_now]))
+            };
+            let own = |k: &usize| left.iter().any(|l| l.1 == *k);
+            let flat = |e: &Arc<Edge>| -> Vec<usize> {
+                let mut of: Vec<usize> = faces_of(filled, e).iter().map(|x| x.0).collect();
+                of.retain(|&f| matches!(filled.faces[f].surface, Surface::Plane(_)));
+                of
+            };
+            let on_both = |f: &usize| [a_now, b_now].iter().all(|&k| flat(&now[k]).contains(f));
+            let between =
+                |k: &usize| !own(k) && joins(&now[*k]) && flat(&now[*k]).iter().any(on_both);
+            found.extend((0..now.len()).filter(between));
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// The edges `picked` of `part` rounded in two goes, those the solid is hollow in first, each with
@@ -2900,40 +2972,61 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
         Some((p, own)) => (p, &own[..]),
         None => (part, edges),
     };
-    plainest(part, edges, size, true, bevelled_at_once(part, edges, size))
+    plainest(part, edges, size, true, || {
+        bevelled_at_once(part, edges, size)
+    })
 }
 
-/// `made`, the edges `edges` of `part` rounded or bevelled at once, or what comes of it in two goes
-/// ([`in_two_goes`]) where it could not be, or where some of them are hollow, some stand out and
-/// there are more new faces than edges: chips, it may be, where the one kind cuts into the other.
+/// The edges `edges` of `part` rounded or bevelled as `at_once` does it, or in two goes
+/// ([`in_two_goes`]) where it cannot, or where some of them are hollow, some stand out and there
+/// are more new faces than edges: chips, it may be, where the one kind cuts into the other.
+/// Many bevels of both kinds are tried in two goes first, which is the shorter way.
 fn plainest(
     part: &Part,
     edges: &[usize],
     size: f64,
     chamfer: bool,
-    made: Result<Part, FilletError>,
+    at_once: impl FnOnce() -> Result<Part, FilletError>,
 ) -> Result<Part, FilletError> {
     let two = || in_two_goes(part, edges, size, chamfer);
-    let done = match made {
+    let all = part.edges();
+    let known = edges.iter().all(|&i| i < all.len());
+    let some = (edges.iter())
+        .filter(|&&i| known && sticks_out(part, &all[i]))
+        .count();
+    let mixed = known && some > 0 && some < edges.len();
+    // (a face for each edge and those that run on from it)
+    let faces = match mixed {
+        true => {
+            let mut of: Vec<usize> = Vec::new();
+            for &i in edges {
+                of.extend(tangent_chain(part, i));
+            }
+            of.sort_unstable();
+            of.dedup();
+            part.faces.len() + of.len()
+        }
+        false => usize::MAX,
+    };
+    let first = (chamfer && mixed && edges.len() > 3).then(two);
+    if let Some(Some((made, clean))) = &first {
+        if *clean || made.faces.len() <= faces {
+            return Ok(made.clone());
+        }
+    }
+    let two = || first.unwrap_or_else(two).map(|p| p.0);
+    let done = match at_once() {
         Ok(done) => done,
         Err(e) => return two().ok_or(e),
     };
-    let all = part.edges();
-    let count = || {
-        let mut of: Vec<usize> = Vec::new();
-        for &i in edges {
-            of.extend(tangent_chain(part, i));
-        }
-        of.sort_unstable();
-        of.dedup();
-        of.len()
-    };
-    let out = |i: &&usize| sticks_out(part, &all[**i]);
-    let some = edges.iter().filter(out).count();
-    if some == 0 || some == edges.len() || done.faces.len() <= part.faces.len() + count() {
+    if !mixed || done.faces.len() <= faces {
         return Ok(done);
     }
-    let plainer = two().filter(|p| p.faces.len() < done.faces.len());
+    // (of two bevels with as many faces the one with fewer edges: a chip has more of them)
+    let plainer = two().filter(|p| match chamfer {
+        true => plain(p) < plain(&done),
+        false => p.faces.len() < done.faces.len(),
+    });
     Ok(plainer.unwrap_or(done))
 }
 
@@ -3435,6 +3528,7 @@ fn one_by_one(
     // the order tried before, and the solid after each of its steps up to the one that failed:
     // what the next one begins with alike is not made again
     let mut before: (&[(usize, bool)], Vec<Part>) = (&[], Vec::new());
+    let mut plainest: Option<Part> = None;
     for steps in &orders {
         // (many edges take long: another order for them only where their rounds run together)
         if picked.len() > 24 && !matches!(last, None | Some(FilletError::RunTogether)) {
@@ -3453,19 +3547,27 @@ fn one_by_one(
             done.map(|p| made.push(p)).err()
         });
         let Some(e) = failed else {
-            let done = made.last().unwrap_or(&out);
-            if good(done) {
-                return Ok(made.pop().unwrap_or(out));
+            let done = made.pop().unwrap_or_else(|| out.clone());
+            let faces = done.faces.len();
+            if plainest.as_ref().is_some_and(|p| p.faces.len() <= faces) {
+                // (no better than what there is)
+            } else if good(&done) {
+                // (one face for each: nothing plainer to be had. With more of them, a few edges
+                // may come out plainer in another order)
+                if faces <= out.faces.len() + steps.len() || lone.0.len() > 8 {
+                    return Ok(done);
+                }
+                plainest = Some(done);
+            } else {
+                last = Some(FilletError::RunTogether);
             }
-            last = Some(FilletError::RunTogether);
-            made.pop();
             before = (steps, made);
             continue;
         };
         last = last.or(Some(e));
         before = (steps, made);
     }
-    Err(last.unwrap_or(FilletError::Degenerate))
+    plainest.ok_or(last.unwrap_or(FilletError::Degenerate))
 }
 
 /// Whether the round (or the chamfer) of the edge `i` of `part`, in `done` with others, takes off

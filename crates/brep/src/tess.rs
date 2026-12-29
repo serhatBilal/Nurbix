@@ -3087,13 +3087,25 @@ fn tessellate_face_metric(
         for i in 0..handles.len() {
             let (a, b) = (handles[i], handles[(i + 1) % handles.len()]);
             if a != b && cdt.exists_constraint(a, b) {
-                // a slit walked back along itself
+                // a slit walked back along itself (one not counted is a piece of a segment that a
+                // later point has parted)
                 let key = (a.index().min(b.index()), a.index().max(b.index()));
-                *uses.entry(key).or_default() += 1;
+                *uses.entry(key).or_insert(1) += 1;
             } else if a != b && cdt.can_add_constraint(a, b) {
                 cdt.add_constraint(a, b);
-                let key = (a.index().min(b.index()), a.index().max(b.index()));
-                *uses.entry(key).or_default() += 1;
+                if cdt.exists_constraint(a, b) {
+                    let key = (a.index().min(b.index()), a.index().max(b.index()));
+                    *uses.entry(key).or_default() += 1;
+                    continue;
+                }
+                // it runs right through points already in (a corner whose two edges end a hair
+                // apart, the one's end on the other): piece by piece, for one of them may be
+                // walked back along
+                for e in cdt.add_constraint_and_split(a, b, |q| q) {
+                    let e = cdt.directed_edge(e);
+                    let (x, y) = (e.from().fix().index(), e.to().fix().index());
+                    *uses.entry((x.min(y), x.max(y))).or_default() += 1;
+                }
             } else if a != b && !squared {
                 // (one that runs back over itself: where the two cross means nothing, and the
                 // splitting may go round for ever)
@@ -3126,12 +3138,37 @@ fn tessellate_face_metric(
                 // than the numbers tell apart): split both where they cross, rather than leave
                 // the boundary open and its region spilling out
                 let before = cdt.num_vertices();
+                let parted: Vec<_> = (cdt.get_conflicting_edges_between_vertices(a, b))
+                    .map(|e| [e.from().fix(), e.to().fix()])
+                    .collect();
                 let pieces = cdt.add_constraint_and_split(a, b, |q| q);
                 for k in before..cdt.num_vertices() {
                     let q = cdt
                         .vertex(spade::handles::FixedVertexHandle::from_index(k))
                         .position();
                     info.push(((q.x / ku, q.y / kv), None));
+                }
+                // (those it parted count on in their pieces. One of them may be in already: a
+                // corner whose two edges end a hair apart, the outline going there and back)
+                let mut on: Vec<_> = (pieces.iter())
+                    .map(|e| cdt.directed_edge(*e).to().fix())
+                    .collect();
+                on.push(a);
+                for [x, y] in parted
+                    .into_iter()
+                    .filter(|c| !cdt.exists_constraint(c[0], c[1]))
+                {
+                    let both = |m: &spade::handles::FixedVertexHandle| {
+                        cdt.exists_constraint(x, *m) && cdt.exists_constraint(*m, y)
+                    };
+                    let Some(m) = on.iter().copied().find(both) else {
+                        continue;
+                    };
+                    let key = |i: usize, j: usize| (i.min(j), i.max(j));
+                    let count = uses.remove(&key(x.index(), y.index())).unwrap_or(1);
+                    for end in [x, y] {
+                        *uses.entry(key(end.index(), m.index())).or_default() += count;
+                    }
                 }
                 for e in pieces {
                     let e = cdt.directed_edge(e);

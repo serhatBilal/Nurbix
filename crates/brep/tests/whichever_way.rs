@@ -113,6 +113,15 @@ fn shaft_with_a_flat() -> Part {
     without(cylinder_part(10.0, 40.0), &flat)
 }
 
+/// Two bosses of unlike height with an arm between them that narrows from the one to the other,
+/// and a bore in the greater.
+fn lever() -> Part {
+    let bosses = with(cylinder_part(10.0, 16.0), &rod([45.0, 0.0, 0.0], 6.0, 8.0));
+    let arm = outline(&[[0.0, -8.0], [45.0, -5.0], [45.0, 5.0], [0.0, 8.0]]);
+    let arm = extrude(&arm, &Frame::world(), 6.0).unwrap();
+    without(with(bosses, &arm), &cylinder_part(5.0, 16.0))
+}
+
 /// The edge through `at`, which is nearer its middle than any other's.
 fn edge(part: &Part, at: Vec3) -> usize {
     let off = |i: &usize| {
@@ -551,5 +560,106 @@ fn a_round_that_grazes_a_boss_is_no_open_solid() {
         for size in [1.0005, 1.001, 1.002, 1.004, 1.01] {
             assert!(make(size).as_ref().map_or(true, whole), "{bevel} {size}");
         }
+    }
+}
+
+#[test]
+fn every_edge_of_a_shaft_with_a_flat_is_bevelled() {
+    // (the step the flat ends in is hollow at its foot: what fills it lifts the corners at its
+    // ends off the flat, and they are no corners left sharp for that)
+    let part = shaft_with_a_flat();
+    let slant = Xform::rotation_about(v(0.36, 0.48, 0.8), 0.7);
+    let every: Vec<usize> = (0..part.edges().len()).collect();
+    for size in [0.3, 1.0] {
+        let made = chamfer_edges(&part, &every, size).unwrap();
+        assert_eq!(made.faces.len(), 12, "size {size}");
+        assert!(loose(&made) < 1e-5, "size {size}");
+        let turned = chamfer_edges(&part.transformed(&slant), &every, size).unwrap();
+        near(volume(&turned), volume(&made), 1e-3);
+        // the rim at the foot, all round: the cone it takes
+        let foot: Vec<usize> = (every.iter().copied())
+            .filter(|&i| part.edges()[i].start.z < 1e-9)
+            .collect();
+        let others: Vec<usize> = every
+            .iter()
+            .copied()
+            .filter(|i| !foot.contains(i))
+            .collect();
+        let without_it = chamfer_edges(&part, &others, size).unwrap();
+        let cone = PI * size * size * (10.0 - size / 3.0);
+        near(volume(&without_it) - volume(&made), cone, 1e-3);
+    }
+}
+
+#[test]
+fn a_bevelled_outline_goes_on_over_what_fills_its_hollow_corners() {
+    let part = lever();
+    let every: Vec<usize> = (0..part.edges().len()).collect();
+    let size = 0.5;
+    let made = chamfer_edges(&part, &every, size).unwrap();
+    assert_eq!(made.faces.len(), 29);
+    // nowhere does the foot reach the walls it had (by the size, but in the hollow corners, where
+    // what fills them stands a little before them)
+    let old = part.edges();
+    let foot: Vec<_> = (old.iter())
+        .filter(|e| e.start.z.abs() < 1e-9 && e.end.z.abs() < 1e-9)
+        .collect();
+    let beside = |q: Vec3| {
+        let near = foot.iter().map(|e| {
+            let (a, b) = e.range();
+            let t = e.curve.inverse(q).clamp(a.min(b), a.max(b));
+            (e.curve.point(t) - q).length()
+        });
+        near.fold(f64::MAX, f64::min)
+    };
+    for e in made.edges() {
+        let (a, b) = e.range();
+        for k in 0..=8 {
+            let q = e.curve.point(a + (b - a) * k as f64 / 8.0);
+            assert!(q.z > 1e-6 || beside(q) > 0.6 * size, "{q:?}");
+        }
+    }
+    // the same from the other side
+    let over = Xform::rotation_about(v(1.0, 0.0, 0.0), PI);
+    let turned = chamfer_edges(&part.transformed(&over), &every, size).unwrap();
+    near(volume(&turned), volume(&made), 1e-3);
+}
+
+#[test]
+fn a_bevelled_shaft_has_a_closed_mesh_however_fine() {
+    // (a border runs a hair past a corner of the round side and comes back there: at some
+    // finenesses inside and outside changed places along it)
+    let part = shaft_with_a_flat();
+    let s = 51.0f64.sqrt();
+    let picked = [
+        between(&part, [10.0, 0.0, 40.0], [s, 7.0, 40.0]),
+        between(&part, [-s, 7.0, 40.0], [s, 7.0, 40.0]),
+        edge(&part, v(0.0, 10.0, 25.0)),
+        edge(&part, v(s, 7.0, 32.5)),
+    ];
+    let made = chamfer_edges(&part, &picked, 0.5).unwrap();
+    let as_shown = TessParams::for_part(&made);
+    let by = |k: f64| TessParams {
+        deflection: k * as_shown.deflection,
+        ..as_shown
+    };
+    let finest = TessParams {
+        deflection: 1e-3,
+        max_angle: 0.05,
+        refine: true,
+    };
+    for fine in [
+        by(1.0),
+        by(0.1),
+        by(0.03),
+        by(0.015),
+        by(0.012),
+        by(0.01),
+        finest,
+    ] {
+        let (mut mesh, report) = tessellate_part(&made, &fine);
+        assert_eq!(report.failed_faces, 0);
+        mesh.weld(1e-5);
+        assert!(mesh.is_watertight(), "deflection {}", fine.deflection);
     }
 }

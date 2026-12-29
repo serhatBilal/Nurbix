@@ -8,6 +8,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ### Added
 
 ### Changed
+- **All edges of a lever and of a shaft with a flat are bevelled in one step.** Where a bevelled
+  outline runs past a hollow upright edge that is bevelled too, it goes on over what fills that edge;
+  a corner lifted off by such a fill is no longer taken for one that was left sharp. Bevels round a
+  keyway come out alike in all four of its corners, without the splinters one of them had, and many
+  edges of both kinds at once take about a third of the time.
+- **A fine mesh of a bevelled shaft is closed.** At some finenesses, where the border of a face ran a
+  hair past a corner and came back, a strip of triangles along it was left out, and an STL file or a
+  check that fine found the body open.
 
 ## 0.1.0-beta.9 (2026-12-29)
 
