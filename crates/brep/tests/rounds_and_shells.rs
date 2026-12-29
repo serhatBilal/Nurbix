@@ -642,8 +642,16 @@ fn held(part: &Part, solid: &Tree, edge: &Edge, size: f64, q: Vec3, t: Vec3) -> 
 
 /// Places by the edge `edge` of `part` that `round`, the same with that edge rounded by `size`,
 /// has changed though a ball of that radius reaches them: such a ball inside the solid holds what
-/// it touches, and one outside keeps what it touches free. By the meshes alone.
-fn overdone(part: &Part, round: &Part, edge: &Edge, size: f64, seed: u64) -> Vec<String> {
+/// it touches, and one outside keeps what it touches free. By the meshes alone, but where `known`
+/// says that a place is changed rightly.
+fn overdone(
+    part: &Part,
+    round: &Part,
+    edge: &Edge,
+    size: f64,
+    seed: u64,
+    known: &dyn Fn(Vec3) -> bool,
+) -> Vec<String> {
     let mut fine = nurbix_brep::TessParams::for_part(part);
     fine.deflection = fine.deflection.min(0.01 * size);
     let mesh = |p: &Part| nurbix_brep::tessellate_part(p, &fine).0;
@@ -717,7 +725,7 @@ fn overdone(part: &Part, round: &Part, edge: &Edge, size: f64, seed: u64) -> Vec
             let (_, q, t) = near.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
             held(part, &old, edge, size, q, t)
         };
-        if fits && along() {
+        if fits && along() && !known(p) {
             let what = if inside { "cut away" } else { "filled in" };
             out.push(format!("{p:?} is {what}, and a ball reaches it"));
         }
@@ -857,8 +865,15 @@ impl Found {
             }
         }
         if !chamfer {
-            let each = picks.iter().map(|e| &edges[*e]);
-            off.extend(each.flat_map(|e| overdone(part, &made, e, size, seed)));
+            // (what the round of another edge alone takes or fills in is right there too: a ball
+            // on a rim leans over it, and reaches further into a hollow corner at the rim's end)
+            for (k, &e) in picks.iter().enumerate() {
+                let known = |p: Vec3| {
+                    let mut others = alone.iter().enumerate().filter(|(j, _)| *j != k);
+                    others.any(|(_, t)| t.inside(p) != old.inside(p))
+                };
+                off.extend(overdone(part, &made, &edges[e], size, seed, &known));
+            }
         }
         if let Some(first) = off.first() {
             if std::env::var_os("NURBIX_FILLET_TRACE").is_some() {
@@ -1292,7 +1307,9 @@ fn tries(seed: u64, scale: f64, part: &Part, name: &str, chain: bool) -> Found {
                                     misbevelled(part, &p, &picked, size, seed)
                                 }
                                 false => (along.iter())
-                                    .flat_map(|e| overdone(part, &p, &edges[*e], size, seed))
+                                    .flat_map(|e| {
+                                        overdone(part, &p, &edges[*e], size, seed, &|_| false)
+                                    })
                                     .collect(),
                             };
                             if let Some(first) = off.first() {
@@ -2642,7 +2659,7 @@ fn a_rim_over_a_cut_in_its_wall_is_not_rounded_across_it() {
     }
     for r in [0.99, 1.0, 1.1, 1.5, 2.0] {
         if let Ok(out) = fillet_edge(&part, rim, r, false) {
-            let off = overdone(&part, &out, &part.edges()[rim], r, 7);
+            let off = overdone(&part, &out, &part.edges()[rim], r, 7, &|_| false);
             assert!(measure(&out).is_ok() && off.is_empty(), "{r}: {off:?}");
         }
     }

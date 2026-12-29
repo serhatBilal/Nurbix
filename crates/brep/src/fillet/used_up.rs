@@ -363,10 +363,70 @@ pub(super) fn without_used_up(was: &Part, mut made: Part) -> Option<(Part, bool)
     Some((made, any))
 }
 
-/// [`without_used_up`], where the result closes up.
+/// [`without_used_up`], where the result closes up and no border of a round crosses another edge
+/// of its face.
 pub(super) fn settled(was: &Part, made: Part) -> Option<Part> {
     let (made, _) = without_used_up(was, made)?;
-    super::rim_result_is_sound(&made).then_some(made)
+    (!rims_cross(was, &made) && super::rim_result_is_sound(&made)).then_some(made)
+}
+
+/// Whether an edge of a flat face of `made` that `was` did not have crosses another edge of that
+/// face: the round reaches past what bounds the face there (the foot of a boss close by), by less
+/// than a mesh shows.
+pub(super) fn rims_cross(was: &Part, made: &Part) -> bool {
+    let old: HashSet<*const Edge> = was.edges().iter().map(Arc::as_ptr).collect();
+    let fine = 2e-7 * diag_of(was);
+    made.faces.iter().any(|f| {
+        let Surface::Plane(frame) = &f.surface else {
+            return false;
+        };
+        let edges: Vec<&Arc<Edge>> = (f.loops.iter())
+            .flat_map(|l| l.coedges.iter().map(|c| &c.edge))
+            .collect();
+        let new: Vec<bool> = (edges.iter())
+            .map(|e| !old.contains(&Arc::as_ptr(e)))
+            .collect();
+        if !new.contains(&true) {
+            return false;
+        }
+        let near = |a: Vec3, b: Vec3| (a - b).length() < 100.0 * fine;
+        let meet = |a: &Edge, b: &Edge| {
+            [a.start, a.end]
+                .iter()
+                .any(|p| near(*p, b.start) || near(*p, b.end))
+        };
+        let boxes: Vec<(Vec3, Vec3)> = edges.iter().map(|e| e.extent()).collect();
+        let clear = |a: usize, b: usize| {
+            let ((la, ha), (lb, hb)) = (boxes[a], boxes[b]);
+            let gap = |l: f64, h: f64, m: f64, k: f64| l > k + fine || m > h + fine;
+            gap(la.x, ha.x, lb.x, hb.x)
+                || gap(la.y, ha.y, lb.y, hb.y)
+                || gap(la.z, ha.z, lb.z, hb.z)
+        };
+        let flat = |e: &Edge| -> Vec<[f64; 2]> {
+            let line = e.polyline(fine);
+            let flat = line.iter().map(|p| frame.local(*p));
+            flat.map(|q| [q.x, q.y]).collect()
+        };
+        let mut lines: HashMap<usize, Vec<[f64; 2]>> = HashMap::new();
+        for a in (0..edges.len()).filter(|&a| new[a]) {
+            for b in (0..edges.len()).filter(|&b| b != a && !(new[b] && b < a)) {
+                if Arc::ptr_eq(edges[a], edges[b]) || meet(edges[a], edges[b]) || clear(a, b) {
+                    continue;
+                }
+                for k in [a, b] {
+                    lines.entry(k).or_insert_with(|| flat(edges[k]));
+                }
+                if super::net::crossing(&lines[&a], &lines[&b], 1.5 * fine) {
+                    if super::trace() {
+                        eprintln!("fillet: a round's border crosses another edge of its face");
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    })
 }
 
 /// The loops left of a face, those of each piece of it for itself: a loop round a piece, and

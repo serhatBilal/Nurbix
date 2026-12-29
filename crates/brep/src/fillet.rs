@@ -1469,9 +1469,10 @@ fn edge_cutter_opts(
             return margin;
         }
         match third_face_normal(part, v, d, [*f1, *f2]) {
-            Some(n3) if n3.dot(d).abs() < 1.0 - 1e-6 && n3.dot(outward) > 1e-6 => {
+            // (one that leans back over the edge too: what is under it is cut as far as its plane)
+            Some(n3) if n3.dot(d).abs() < 1.0 - 1e-6 && n3.dot(outward).abs() > 1e-6 => {
                 let side = (n3 - d * n3.dot(d)).length();
-                (margin + reach * side / n3.dot(outward)).clamp(margin, 20.0 * big)
+                (margin + reach * side / n3.dot(outward).abs()).clamp(margin, 20.0 * big)
             }
             _ => margin,
         }
@@ -1770,6 +1771,10 @@ fn curved_profile(
         holes: vec![],
     })
 }
+
+/// How much of a cutter's hidden sides (see [`check::cutter_shows`]) may show at most: a corner
+/// where its flat end meets a curved face, and no strip along it.
+const SHOWS: f64 = 0.05;
 
 /// Whether what the fillets try is told (NURBIX_FILLET_TRACE set).
 fn trace() -> bool {
@@ -2518,7 +2523,7 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
         Some((p, own)) => (p, &own[..]),
         None => (part, edges),
     };
-    rounded_at_once(part, edges, size).or_else(|e| in_two_goes(part, edges, size, false).ok_or(e))
+    plainest(part, edges, size, false, rounded_at_once(part, edges, size))
 }
 
 /// [`fillet_edges`] as one feature, whatever the edges are.
@@ -2653,6 +2658,12 @@ fn rounded_at_once(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fill
                 cur = boolean(&cur, &c.part, op).ok()?;
             }
         }
+        let shows = |(c, &k): (&Cutter, &usize)| {
+            check::cutter_shows(part, (&all[k], &c.part, c.add), &cur, size) > SHOWS
+        };
+        if cutters.iter().zip(&lone).any(shows) {
+            return None;
+        }
         // (closed as the program draws it: where two rounds meet at a corner whose third edge
         // stays sharp, their mitre ends in a point at the corner, which the coarse triangles
         // of a boolean's operand fold over; the exact boolean takes the part as drawn)
@@ -2676,19 +2687,27 @@ fn rounded_at_once(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fill
         for factor in [1.0, 1.004, 0.996, 1.012, 0.988] {
             let spin =
                 Xform::rotation_about(Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt()), 0.37);
-            let attempt = (|| -> Result<Part, BoolError> {
+            let attempt = (|| -> Result<Part, FilletError> {
                 let mut cur = part.clone();
                 for (c, wedge) in &wedges {
                     let ball = sphere_part(size * factor)
                         .transformed(&spin)
                         .transformed(&Xform::translation(*c));
-                    let corner = boolean(wedge, &ball, BoolOp::Subtract)?;
-                    cur = boolean(&cur, &corner, BoolOp::Subtract)?;
+                    let corner =
+                        boolean(wedge, &ball, BoolOp::Subtract).map_err(FilletError::Boolean)?;
+                    cur = boolean(&cur, &corner, BoolOp::Subtract).map_err(FilletError::Boolean)?;
                 }
                 for prism in &prisms {
-                    cur = boolean(&cur, prism, BoolOp::Subtract)?;
+                    cur = boolean(&cur, prism, BoolOp::Subtract).map_err(FilletError::Boolean)?;
                 }
-                Ok(cur)
+                // (what one leaves the next may take)
+                let shows = |(prism, &k): (&Part, &usize)| {
+                    check::cutter_shows(part, (&all[k], prism, false), &cur, size) > SHOWS
+                };
+                if prisms.iter().zip(&at_corners).any(shows) {
+                    return Err(FilletError::RunTogether);
+                }
+                Ok(ends_made_whole(part, cur))
             })();
             match attempt {
                 Ok(p) if cut_result_is_sound(&p) => {
@@ -2696,7 +2715,7 @@ fn rounded_at_once(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fill
                     break;
                 }
                 Ok(_) => last = FilletError::Degenerate,
-                Err(e) => last = FilletError::Boolean(e),
+                Err(e) => last = e,
             }
         }
         out = done.ok_or(last)?;
@@ -2779,9 +2798,12 @@ fn in_two_goes(part: &Part, edges: &[usize], size: f64, chamfer: bool) -> Option
             false => fillet_edges(p, &own, size).ok(),
         }
     };
+    // (both ways may do, one of them with chips where the cutters of the second go met the first:
+    // the plainer one)
     let made = [[&out, &hollow], [&hollow, &out]]
         .into_iter()
-        .find_map(|[first, then]| step(&step(part, first)?, then).filter(&good))?;
+        .filter_map(|[first, then]| step(&step(part, first)?, then).filter(&good))
+        .min_by_key(|p| p.faces.len())?;
     made_by("those that stand out and those that are hollow one after the other");
     Some(made)
 }
@@ -2878,7 +2900,41 @@ pub fn chamfer_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fi
         Some((p, own)) => (p, &own[..]),
         None => (part, edges),
     };
-    bevelled_at_once(part, edges, size).or_else(|e| in_two_goes(part, edges, size, true).ok_or(e))
+    plainest(part, edges, size, true, bevelled_at_once(part, edges, size))
+}
+
+/// `made`, the edges `edges` of `part` rounded or bevelled at once, or what comes of it in two goes
+/// ([`in_two_goes`]) where it could not be, or where some of them are hollow, some stand out and
+/// there are more new faces than edges: chips, it may be, where the one kind cuts into the other.
+fn plainest(
+    part: &Part,
+    edges: &[usize],
+    size: f64,
+    chamfer: bool,
+    made: Result<Part, FilletError>,
+) -> Result<Part, FilletError> {
+    let two = || in_two_goes(part, edges, size, chamfer);
+    let done = match made {
+        Ok(done) => done,
+        Err(e) => return two().ok_or(e),
+    };
+    let all = part.edges();
+    let count = || {
+        let mut of: Vec<usize> = Vec::new();
+        for &i in edges {
+            of.extend(tangent_chain(part, i));
+        }
+        of.sort_unstable();
+        of.dedup();
+        of.len()
+    };
+    let out = |i: &&usize| sticks_out(part, &all[**i]);
+    let some = edges.iter().filter(out).count();
+    if some == 0 || some == edges.len() || done.faces.len() <= part.faces.len() + count() {
+        return Ok(done);
+    }
+    let plainer = two().filter(|p| p.faces.len() < done.faces.len());
+    Ok(plainer.unwrap_or(done))
 }
 
 /// [`chamfer_edges`] as one feature, whatever the edges are.
@@ -3255,7 +3311,12 @@ fn one_by_one(
         (every, true)
     });
     let lone = match chamfer {
-        true => lone,
+        // (what fills in a hollow edge first: the bevels of the rims at its ends cut it off)
+        true => {
+            let (out, hollow): (Vec<usize>, Vec<usize>) =
+                (lone.into_iter()).partition(|&i| sticks_out(part, &all[i]));
+            [hollow, out].concat()
+        }
         false => farthest_first(part, &lone, size),
     };
     let [first, lone] = [first, lone].map(|edges| (edges, false));
@@ -3268,12 +3329,16 @@ fn one_by_one(
         curved = farthest_first(part, &curved, size);
     }
     let curved = (curved, false);
-    let meets_another = |i: usize| {
+    let shares = |i: usize, k: usize| {
         let tol = 1e-7 * diag_of(part);
         let ends = |i: usize| [all[i].start, all[i].end];
         let near = |v: &Vec3, w: &Vec3| (*v - *w).length() < tol;
-        let shares = |k: usize| ends(i).iter().any(|v| ends(k).iter().any(|w| near(v, w)));
-        picked.iter().any(|&k| k != i && shares(k))
+        ends(i).iter().any(|v| ends(k).iter().any(|w| near(v, w)))
+    };
+    let meets_another = |i: usize| picked.iter().any(|&k| k != i && shares(i, k));
+    let by_a_hollow = |i: usize| {
+        let mut others = picked.iter().filter(|&&k| k != i && shares(i, k));
+        sticks_out(part, &all[i]) && others.any(|&k| !sticks_out(part, &all[k]))
     };
     let step = |on: &Part, &(i, whole): &(usize, bool)| -> Result<Part, FilletError> {
         let mut out = on.clone();
@@ -3285,6 +3350,9 @@ fn one_by_one(
         } else {
             Closing::Point
         };
+        // (it stops where it runs on round what another has filled in)
+        let filled = !chamfer && by_a_hollow(i);
+        let mut stops = false;
         // (cut in two by a round across it, it is there twice; cut to nothing, or taken with
         // its chain, not at all)
         for _ in 0..4 {
@@ -3296,6 +3364,7 @@ fn one_by_one(
                 continue;
             }
             let (on, i) = chain::whole_stretch(&out, i).unwrap_or((out, i));
+            stops |= filled && runs_on_beside(&on, i);
             // (where others end on this round it goes on past the corner: a line's and an arc's
             // always do, a strip's own surface stops there)
             let direct = || {
@@ -3312,7 +3381,7 @@ fn one_by_one(
         }
         // (cut short by an earlier round, it may have ended there: it goes on to where the edge
         // of the part as given ended)
-        if !whole && !reaches_its_ends(part, &out, i, size, chamfer) {
+        if !whole && !stops && !reaches_its_ends(part, &out, i, size, chamfer) {
             if let Some(better) = with_first_cutter(part, on, i, size, chamfer) {
                 made_by("a cutter along the edge as it was");
                 return Ok(better);
@@ -3435,6 +3504,10 @@ fn with_first_cutter(part: &Part, on: &Part, i: usize, size: f64, chamfer: bool)
                 false => BoolOp::Subtract,
             };
             let mut out = boolean(on, &cutter.part, op).ok()?;
+            if check::cutter_shows(on, (&own[0], &cutter.part, cutter.add), &out, size) > SHOWS {
+                return None;
+            }
+            out = ends_made_whole(on, out);
             out.name = part.name.clone();
             out.color = part.color;
             let good = rim_result_is_sound(&out)
@@ -3481,23 +3554,28 @@ fn remains(part: &Part, edge: &Edge) -> Option<usize> {
     let tol = 1e-6 * diag_of(part);
     let (a, b) = edge.range();
     let all = part.edges();
-    [0.5, 0.3, 0.7, 0.1, 0.9].iter().find_map(|k| {
+    let on = |e: &Edge, k: f64| {
         let t = a + (b - a) * k;
         let (p, way) = (edge.curve.point(t), edge.curve.tangent(t));
         // (an edge that only ends there goes another way)
         let along = |d: Vec3| way.cross(d).length() < 1e-3 * way.length() * d.length();
+        let (c, d) = e.range();
+        let (c, d) = (c.min(d), c.max(d));
+        let t = e.curve.inverse(p);
+        let within = [t, t + std::f64::consts::TAU, t - std::f64::consts::TAU];
+        let round = matches!(e.curve, Curve::Circle { .. } | Curve::Ellipse { .. });
+        let within = within[..if round { 3 } else { 1 }].iter();
+        let slack = 1e-9 * (d - c).abs();
+        within.copied().any(|t| t > c - slack && t < d + slack)
+            && (e.curve.point(t) - p).length() < tol
+            && along(e.curve.tangent(t))
+    };
+    [0.5, 0.3, 0.7, 0.1, 0.9].iter().find_map(|&k| {
         all.iter().position(|e| {
-            let (c, d) = e.range();
-            let (c, d) = (c.min(d), c.max(d));
-            let t = e.curve.inverse(p);
-            let within = [t, t + std::f64::consts::TAU, t - std::f64::consts::TAU];
-            let round = matches!(e.curve, Curve::Circle { .. } | Curve::Ellipse { .. });
-            let within = within[..if round { 3 } else { 1 }].iter();
-            let slack = 1e-9 * (d - c).abs();
-            within.copied().any(|t| t > c - slack && t < d + slack)
-                && (e.curve.point(t) - p).length() < tol
-                && !e.is_degenerate()
-                && along(e.curve.tangent(t))
+            // (nor is it one that leaves it smoothly right there)
+            !e.is_degenerate()
+                && on(e, k)
+                && (on(e, k + 2e-3) || on(e, k - 2e-3))
                 && !lies_smooth(part, e)
         })
     })
@@ -3574,6 +3652,25 @@ fn loose(part: &Part) -> f64 {
     faces.map(|f| apart(part, f)).fold(0.0, f64::max)
 }
 
+/// How far the edges of `done` that `part` did not have run beside their faces at most, by a few
+/// places on each.
+fn astray(part: &Part, done: &Part) -> f64 {
+    let old: Vec<*const Edge> = part.edges().iter().map(Arc::as_ptr).collect();
+    let mut most = 0.0f64;
+    for f in &done.faces {
+        let rims = f.loops.iter().flat_map(|l| &l.coedges);
+        for c in rims.filter(|c| !old.contains(&Arc::as_ptr(&c.edge))) {
+            let (a, b) = c.edge.range();
+            for k in 0..=8 {
+                let p = c.edge.curve.point(a + (b - a) * k as f64 / 8.0);
+                let (u, v) = f.surface.inverse(p, None);
+                most = most.max((f.surface.point(u, v) - p).length());
+            }
+        }
+    }
+    most
+}
+
 /// Whether a cutter boolean's result closes up: tessellated coarse, as booleans see their
 /// operands (whether the faces meet does not hang on refining inside them).
 fn cut_result_is_sound(part: &Part) -> bool {
@@ -3632,6 +3729,46 @@ fn in_whole_sides(part: &Part, picked: &[usize]) -> Option<(Part, Vec<usize>)> {
     let place = |e: &Arc<Edge>| now.iter().position(|x| Arc::ptr_eq(x, e));
     let at: Vec<usize> = own.iter().map(place).collect::<Option<_>>()?;
     Some((whole, at))
+}
+
+/// `out`, which is `part` after a cutter, with the flat ends of what fills in a hollow edge made one
+/// with the faces of the part they lie in (a stretch of a rim left between the two would be taken
+/// for one that can still be rounded), and the edges the cutter's own corners have parted whole.
+fn ends_made_whole(part: &Part, out: Part) -> Part {
+    let tol = 1e-7 * diag_of(part);
+    let was = part.edges();
+    let alike = |a: &Edge, b: &Edge| {
+        let near = |v: Vec3, w: Vec3| (v - w).length() < tol;
+        near(a.start, b.start) && near(a.end, b.end) || near(a.start, b.end) && near(a.end, b.start)
+    };
+    let new = |e: &Arc<Edge>| !was.iter().any(|w| alike(w, e));
+    let seams: Vec<Arc<Edge>> = (out.edges().into_iter())
+        .filter(|e| new(e) && lies_smooth(&out, e))
+        .collect();
+    let mut whole = match seams.is_empty() {
+        true => out.clone(),
+        false => chain::merged_planes(&out, &seams),
+    };
+    // (and the rims about them, which the cutter's own corners have parted)
+    let rims: Vec<Arc<Edge>> = whole.edges().into_iter().filter(new).collect();
+    if let Some((joined, _)) = chain::joined_stretches(&whole, &rims) {
+        whole = joined;
+    }
+    let fewer = whole.edges().len() < out.edges().len();
+    match fewer && rim_result_is_sound(&whole) && loose(&whole) <= loose(&out).max(tol) {
+        true => whole,
+        false => out,
+    }
+}
+
+/// Whether the edge `i` of `part` runs on smoothly at an end into another, one of its faces giving
+/// way there to one it is smooth with: a rim that an earlier round has filled in the corner of.
+fn runs_on_beside(part: &Part, i: usize) -> bool {
+    let tol = 1e-5 * diag_of(part).max(1.0);
+    part.edges().get(i).is_some_and(|e| {
+        let on = |v: Vec3| direct_free::onward(part, e, v, tol).is_some();
+        on(e.start) || on(e.end)
+    })
 }
 
 /// Run the cutter boolean, retrying with other clearances when the first attempt degenerates
@@ -3700,7 +3837,9 @@ fn fillet_with_retries(
         }
     }
     if size_end.is_none() && !chamfer {
-        let settled = |done: Part| used_up::settled(part, done);
+        // (one whose border runs beside its faces is no round: see the cutters below)
+        let near = |done: &Part| astray(part, done) <= (1.5 * loose(part)).max(4e-3 * size);
+        let settled = |done: Part| used_up::settled(part, done).filter(near);
         if let Some(done) = free::closed_rim_fillet(part, edge_index, size).and_then(settled) {
             made_by("a closed rim's rolling ball");
             return Ok(done);
@@ -3776,7 +3915,11 @@ fn fillet_with_retries(
         _ => Ok(()),
     };
     // (and where a cutter would do harm: beside a corner the faces go on round, say)
-    let first = fragile || curved || round_end || round_side && chamfer || serves.is_err();
+    // (nor does its overhang where the edge runs on smoothly beside another face: it would go on
+    // into what an earlier round has filled in there)
+    let runs_on = size_end.is_none() && !chamfer && runs_on_beside(part, edge_index);
+    let first =
+        fragile || curved || round_end || runs_on || round_side && chamfer || serves.is_err();
     if first && size_end.is_none() {
         // (an edge rounded alone closes its round at smooth ends; a chain's link runs on)
         if let Some(done) = direct_free::free_direct(part, edge_index, size, chamfer, points) {
@@ -3799,6 +3942,7 @@ fn fillet_with_retries(
     // edge: the next clearance mostly serves better, and the closest of all is taken)
     let mut close = None;
     let (mut least, mut best) = (f64::MAX, None::<(f64, Part)>);
+    let mut chipped = None::<(f64, Part)>;
     let ways: &[Ends] = match points {
         true => &[Ends::Through, Ends::Flat],
         false => &[Ends::Chain],
@@ -3815,7 +3959,7 @@ fn fillet_with_retries(
         {
             Ok(cutter) => cutter,
             // (one before it did)
-            Err(_) if best.is_some() => break,
+            Err(_) if best.is_some() || chipped.is_some() => break,
             Err(e) => return Err(e),
         };
         let op = if cutter.add {
@@ -3831,6 +3975,7 @@ fn fillet_with_retries(
             Ok(mut out)
                 if cut_result_is_sound(&out)
                     && rim_result_is_sound(&out)
+                    && !used_up::rims_cross(part, &out)
                     && (size_end.is_some()
                         || free::cutter_served(part, &out, &own, size, chamfer)) =>
             {
@@ -3839,10 +3984,28 @@ fn fillet_with_retries(
                 } else {
                     "a cutter"
                 });
+                out = ends_made_whole(part, out);
                 out.name = part.name.clone();
                 out.color = part.color;
                 let off = loose(&out);
                 let close = *close.get_or_insert_with(|| (1.5 * loose(part)).max(1e-4 * size));
+                // (in a part whose edges lie this far beside their faces a strip as wide may show
+                // all along, by no fault of the cutter)
+                if size_end.is_none() && close < 0.02 * size {
+                    let of = (&*own[0], &cutter.part, cutter.add);
+                    let shown = check::cutter_shows(part, of, &out, size);
+                    if shown > SHOWS || shown > 0.0 && off > close.max(4e-3 * size) {
+                        last = FilletError::RunTogether;
+                        continue;
+                    }
+                    if shown > 0.0 {
+                        // (a corner of it at a curved end: another way may leave none)
+                        if chipped.as_ref().is_none_or(|(s, _)| shown < *s) {
+                            chipped = Some((shown, out));
+                        }
+                        continue;
+                    }
+                }
                 if off <= close {
                     return Ok(out);
                 }
@@ -3874,7 +4037,7 @@ fn fillet_with_retries(
             }
         }
     }
-    if let Some((_, out)) = best {
+    if let Some((_, out)) = best.or(chipped) {
         return Ok(out);
     }
     // a line (or an arc) between faces that keep one section along it, ending on planes: the

@@ -7,10 +7,10 @@ use super::{
     direct_free::leaving,
     trace,
 };
-use crate::geom::{Curve, Surface};
-use crate::tess::{tessellate_part, TessParams};
+use crate::geom::Surface;
+use crate::tess::{tessellate_face, tessellate_part, tessellate_part_tagged, TessParams};
 use crate::topo::{Edge, Face, Part};
-use nurbix_mesh::tree::Tree;
+use nurbix_mesh::{tree::Tree, TriMesh};
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
 
@@ -162,6 +162,84 @@ pub(super) fn as_the_ball_rolls(
     !(left || strayed)
 }
 
+/// How much of the sides of `edge`'s cutter `tool` that only make it reach well into the solid `on` (or,
+/// where it takes off, well out of it) is on the skin of `out`, what the boolean of the two has
+/// given, as a part of the round's size squared: an earlier round had taken off there what the
+/// cutter counts on. (Next to nothing is none.)
+pub(super) fn cutter_shows(
+    on: &Part,
+    (edge, tool, add): (&Edge, &Part, bool),
+    out: &Part,
+    size: f64,
+) -> f64 {
+    let mut fine = TessParams::for_part(on);
+    fine.deflection = fine.deflection.min(0.02 * size);
+    let old: Vec<*const Edge> = on.edges().iter().map(std::sync::Arc::as_ptr).collect();
+    let is_new = |f: &&Face| {
+        let mut rims = f.loops.iter().flat_map(|l| &l.coedges);
+        rims.any(|c| !old.contains(&std::sync::Arc::as_ptr(&c.edge)))
+    };
+    let new: Vec<&Face> = out.faces.iter().filter(is_new).collect();
+    let (skin, of, _) = tessellate_part_tagged(tool, &fine);
+    let was = Tree::new(&tessellate_part(on, &fine).0);
+    // the middles of a mesh's triangles, and how large those are
+    let middles = |m: &TriMesh| -> Vec<(Vec3, f64)> {
+        let three = m
+            .triangles
+            .iter()
+            .map(|t| t.map(|k| m.vertices[k as usize]));
+        let mid = |[a, b, c]: [Vec3; 3]| ((a + b + c) / 3.0, 0.5 * (b - a).cross(c - a).length());
+        three.map(mid).collect()
+    };
+    // which of its faces lie on the wrong side of the solid's skin to be left on it
+    let mut sides = vec![0.0; tool.faces.len()];
+    for ((p, area), &f) in middles(&skin).into_iter().zip(&of) {
+        if off(&was, p) > 5e-3 * size {
+            let hidden = was.inside(p) == add;
+            sides[f as usize] += if hidden { area } else { -area };
+        }
+    }
+    // (its flat ends are meant to be seen)
+    for (f, side) in tool.faces.iter().zip(&mut sides) {
+        let Surface::Plane(at) = &f.surface else {
+            continue;
+        };
+        let square = |t: f64| {
+            let way = edge.curve.tangent(t);
+            way.dot(at.z).abs() > 0.3 * way.length() * at.z.length()
+        };
+        let (a, b) = edge.range();
+        if square(a) || square(b) {
+            *side = 0.0;
+        }
+    }
+    let tool = Tree::new(&skin);
+    let mut shown = 0.0;
+    for f in new {
+        let Some(mesh) = tessellate_face(f, &fine) else {
+            continue;
+        };
+        for (p, area) in middles(&mesh) {
+            let near = tool.near(p, 0.01 * size, 0.012 * size);
+            let on_it = near.first().is_some_and(|n| n.0 < 2e-3 * size);
+            if on_it
+                && near.iter().all(|n| sides[of[n.1] as usize] > 0.0)
+                && off(&was, p) > 0.01 * size
+            {
+                shown += area;
+            }
+        }
+    }
+    let shown = shown / (size * size);
+    if shown < 1e-3 {
+        return 0.0;
+    }
+    if trace() {
+        eprintln!("fillet: hidden sides of a cutter show, {shown:.2e} of the size squared");
+    }
+    shown
+}
+
 /// Whether `made`, `part` with the edges `picked` rounded, leaves all that a ball of that radius
 /// rolling along them does not reach (the first half of [`as_the_ball_rolls`]).
 pub(super) fn within_the_ball(part: &Part, made: &Part, picked: &[usize], size: f64) -> bool {
@@ -213,29 +291,56 @@ fn corner_left(part: &Part, new: &Tree, picked: &[usize], size: f64) -> bool {
     })
 }
 
-/// Whether what fills in one of the straight edges `picked`, along which `part` is hollow, ends
-/// in a flat face of `made` square to it before the edge does: the others have been made as if
-/// it was not there, and it as if they went on.
+/// Whether what fills in one of the edges `picked`, along which `part` is hollow, ends in a flat
+/// face of `made` square to it before the edge does, one the part has not had: the others have been
+/// made as if it was not there, and it as if they went on.
 fn step_left(part: &Part, made: &Part, picked: &[usize], size: f64) -> bool {
     let edges = part.edges();
     let tol = 1e-6 * super::diag_of(part);
+    let flat = |f: &Face| match &f.surface {
+        Surface::Plane(at) => Some((at.o, at.z / at.z.length())),
+        _ => None,
+    };
+    let had: Vec<(Vec3, Vec3)> = part.faces.iter().filter_map(flat).collect();
+    let new = |(o, z): (Vec3, Vec3)| {
+        let same =
+            |(p, n): &(Vec3, Vec3)| z.cross(*n).length() < 1e-6 && (o - *p).dot(z).abs() < tol;
+        !had.iter().any(same)
+    };
+    let steps: Vec<(Vec3, Vec3, Vec<Vec3>)> = (made.faces.iter())
+        .filter_map(|f| Some((f, flat(f).filter(|at| new(*at))?)))
+        .map(|(f, (o, z))| {
+            let corners = f.loops.iter().flat_map(|l| &l.coedges);
+            (o, z, corners.map(|c| c.edge.start).collect())
+        })
+        .collect();
     let hollow = picked.iter().map(|&i| &edges[i]);
-    let hollow =
-        hollow.filter(|e| matches!(e.curve, Curve::Line { .. }) && !super::sticks_out(part, e));
+    let hollow = hollow.filter(|e| !super::sticks_out(part, e));
     hollow.into_iter().any(|e| {
-        let long = (e.end - e.start).length();
-        let way = (e.end - e.start) / long;
-        made.faces.iter().any(|f| {
-            let Surface::Plane(frame) = &f.surface else {
-                return false;
-            };
-            let at = (frame.o - e.start).dot(way);
-            if frame.z.dot(way).abs() < 1.0 - 1e-9 || at < tol || at > long - tol {
-                return false;
-            }
-            let q = e.start + way * at;
-            let mut ends = f.loops.iter().flat_map(|l| &l.coedges);
-            ends.any(|c| (c.edge.start - q).length() < 0.02 * size)
+        let (a, b) = e.range();
+        let at = |k: usize| a + (b - a) * k as f64 / 32.0;
+        steps.iter().any(|(o, z, corners)| {
+            let over = |t: f64| (e.curve.point(t) - *o).dot(*z);
+            (0..32).any(|k| {
+                let (mut t, mut u) = (at(k), at(k + 1));
+                let from = over(t);
+                if from * over(u) > 0.0 {
+                    return false;
+                }
+                for _ in 0..50 {
+                    let mid = 0.5 * (t + u);
+                    if over(mid) * from > 0.0 {
+                        t = mid;
+                    } else {
+                        u = mid;
+                    }
+                }
+                let (q, way) = (e.curve.point(t), e.curve.tangent(t));
+                let inside = [e.start, e.end].iter().all(|v| (q - *v).length() > tol);
+                inside
+                    && way.cross(*z).length() < 1e-6 * way.length()
+                    && corners.iter().all(|c| (*c - q).length() < 2.0 * size)
+            })
         })
     })
 }

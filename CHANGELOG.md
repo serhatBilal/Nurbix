@@ -76,6 +76,19 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   cavity. Ventilator with its hub open, walls 0.23 mm thick, now has exact faces all through.
 
 ### Fixed
+- **Small ledges and splinters where a hollow edge is rounded together with a rim at its end.** The
+  rim now runs on round what fills the hollow edge in, and where only that one rim was picked its
+  round ends there in one flat cap; it had left strips a tenth of the size wide. Where a round ends
+  under a slope (the side of a dovetail) it goes on as far as the slope's plane, and no longer stops
+  short of it in a step. What cannot be made without such strips is refused.
+- **A bevel that would turn over is refused.** Where two faces lie almost in one plane at the edge
+  and one of them curves the other way (the round end of a tab), a wide bevel cut into the solid
+  where it should have filled in, or left a loose lid on its top. A smaller one is made as before.
+- **A round or a bevel that just reaches past the foot of a boss close by** no longer gives a solid
+  whose borders cross there, by less than the mesh shows.
+- **Filling in one hollow edge no longer parts the faces and edges it ends on**: its flat ends are
+  one with the faces they lie in. The foot of a lever's arm rounded at one corner gave three new
+  faces and now gives one.
 - **All edges picked, with the lines in them that only part a flat side in pieces** (as a joined
   body has them): these no longer change what the rounds and bevels of the others come to. A bevel
   could end in a sharp point at such a line.

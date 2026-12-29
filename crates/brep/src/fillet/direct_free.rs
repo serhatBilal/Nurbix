@@ -243,6 +243,18 @@ pub(super) fn bevel(
         }
         q[k] = x;
     }
+    // (faces almost in one plane at the edge that curve the other way before `w`: the line between
+    // the two places runs on the wrong side of the edge, or of a face where it leaves it, and
+    // would fill in what is to be taken off)
+    let mid = q[0] + q[1] - e * 2.0;
+    let mut wrong = (mid.dot(n1 + n2) < 0.0) != convex;
+    for (k, to) in [(0, q[1] - q[0]), (1, q[0] - q[1])] {
+        let (_, n) = foot(part, faces[k], q[k], &mut hints[k]);
+        wrong |= (to.dot(n) < 0.0) != convex;
+    }
+    if into[0].dot(into[1]) < 0.0 && wrong {
+        return None;
+    }
     Some((q[0] + q[1] - e, q, convex))
 }
 
@@ -840,6 +852,8 @@ pub(super) enum End {
 pub(super) struct Stop {
     centre: Vec3,
     touches: [Vec3; 2],
+    /// Whether nothing is to be rounded after it: its cap is there to stay.
+    stays: bool,
 }
 
 /// Where the round of a chain's link stopped at a joint of the chain.
@@ -956,6 +970,7 @@ fn joint_at(
         let stop = Stop {
             centre: cap.centre,
             touches: [ends[a], ends[b]],
+            stays: false,
         };
         let cap = Cap {
             turned,
@@ -987,7 +1002,14 @@ fn joint_at(
         return lost("no ball");
     };
     match (same, &others[..]) {
-        ([true, true], []) => Joint::At(End::Joint(Stop { centre, touches }, None)),
+        ([true, true], []) => Joint::At(End::Joint(
+            Stop {
+                centre,
+                touches,
+                stays: false,
+            },
+            None,
+        )),
         ([true, false] | [false, true], [seam]) => {
             let k = same[0] as usize;
             let reach = if convex { -r } else { r };
@@ -1012,7 +1034,11 @@ fn joint_at(
                         break;
                     }
                     let touches = if k == 0 { [p, q] } else { [q, p] };
-                    let stop = Stop { centre, touches };
+                    let stop = Stop {
+                        centre,
+                        touches,
+                        stays: false,
+                    };
                     return Joint::At(End::Joint(stop, Some((k, (*seam).clone()))));
                 }
                 let step = -g1 * (w1 - w0) / (g1 - g0);
@@ -1029,6 +1055,48 @@ fn joint_at(
             others.len()
         )),
     }
+}
+
+/// The edge that `edge` runs on into at its end `v`, where one of its two faces gives way there to
+/// another it is smooth with, along one more edge.
+pub(super) fn onward(part: &Part, edge: &Arc<Edge>, v: Vec3, tol: f64) -> Option<Arc<Edge>> {
+    let touches = |e: &Arc<Edge>| (e.start - v).length() < tol || (e.end - v).length() < tol;
+    let here = part.edges().into_iter();
+    let here = here.filter(|e| !Arc::ptr_eq(e, edge) && !e.is_degenerate() && touches(e));
+    let on = leaving(edge, v) * -1.0;
+    let (next, seam): (Vec<_>, Vec<_>) = here.partition(|e| on.dot(leaving(e, v)) > 1.0 - 1e-6);
+    let ([next], [seam]) = (&next[..], &seam[..]) else {
+        return None;
+    };
+    (super::lies_smooth(part, seam) && !super::lies_smooth(part, next)).then(|| next.clone())
+}
+
+/// The end `v` of an edge rounded alone that runs on there beside another face ([`onward`]): the
+/// round stops in a flat cap square to it, one corner of which lies on the edge between the two
+/// faces. `None` where that edge leaves askew.
+fn at_a_seam(
+    part: &Part,
+    link: (&Arc<Edge>, [usize; 2], [bool; 2]),
+    v: Vec3,
+    r: f64,
+    tol: f64,
+) -> Option<End> {
+    let links = Links {
+        todo: vec![onward(part, link.0, v, tol)?],
+        caps: Vec::new(),
+    };
+    let Joint::At(End::Joint(stop, Some(seam))) = joint_at(part, link, v, r, &links, tol) else {
+        return None;
+    };
+    let [p, q] = stop.touches.map(|p| p - stop.centre);
+    let n = p.cross(q);
+    let flat = (v - stop.centre).dot(n).abs() < tol * n.length();
+    let straight = matches!(seam.1.curve, Curve::Line { .. });
+    let stop = Stop {
+        stays: true,
+        ..stop
+    };
+    (flat && straight).then_some(End::Joint(stop, Some(seam)))
 }
 
 /// `n` places along the edge as [`stations`], but from and to where the ball stands at the stops
@@ -1505,7 +1573,12 @@ fn free_direct_by(
         match joint {
             Some(Joint::At(end)) => Some(end),
             Some(Joint::Lost) => None,
-            Some(Joint::None) | None => end_kind(part, v, [f1, f2], &edge, 10.0 * tol, smooth_ends),
+            Some(Joint::None) | None => end_kind(part, v, [f1, f2], &edge, 10.0 * tol, smooth_ends)
+                .or_else(|| {
+                    let link = (&edge, [f1, f2], [fw1, fw2]);
+                    let alone = smooth_ends && !chamfer && links.is_none();
+                    alone.then(|| at_a_seam(part, link, v, r, 10.0 * tol))?
+                }),
         }
     };
     let end0 = need!(
@@ -2123,6 +2196,23 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
             (foot(part, f, p, &mut hint).0 - p).length() < tol
         })
     };
+    // a cap's side from the round to the edge's end `v`: straight where the face is (across a
+    // cylinder or a cone's axis plane), else where the cap's plane, square to `n`, meets it
+    let cap_side = |f: usize, q: Vec3, v: Vec3, n: Vec3| -> Option<Arc<Edge>> {
+        if on_face(f, q, v) {
+            let line = Curve::Line { o: q, dir: v - q };
+            return Some(Arc::new(Edge::new(line, q, v, true)));
+        }
+        if (q - v).dot(n).abs() > tol {
+            return None;
+        }
+        let pts = traced(part, [Some(f), None], n, q, v, tol)?;
+        let cap = Surface::Plane(crate::geom::Frame::new(v, n, unit(q - v)));
+        let of = &part.faces[f].surface;
+        let size = diag_of(part).max(1.0);
+        let (curve, range) = ssi::curve_through(&pts, false, of, &cap, tol, size);
+        Some(Arc::new(Edge::spanning(curve, q, v, range.0, range.1)))
+    };
     for (j, (end, v, qa, qb)) in [
         (end0, v0, k1e.start, k2e.start),
         (end1, v1, k1e.end, k2e.end),
@@ -2185,11 +2275,20 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
                 gone.extend(cap.sides.iter().cloned());
                 filled.push(cap.arc.clone());
             }
-            End::Joint(_, seam) => {
+            End::Joint(stop, seam) => {
                 let mut two = [qa, qb].map(|q| {
                     let line = Curve::Line { o: q, dir: v - q };
                     Arc::new(Edge::new(line, q, v, true))
                 });
+                // (one that stays lies on the faces)
+                if stop.stays {
+                    let n = [t0, tn][j];
+                    for (k, (f, q)) in [(f1, qa), (f2, qb)].into_iter().enumerate() {
+                        if seam.as_ref().is_none_or(|s| s.0 != k) {
+                            two[k] = need!(cap_side(f, q, v, n), "a cap side off its face");
+                        }
+                    }
+                }
                 if let Some((k, seam)) = seam {
                     let q = [qa, qb][*k];
                     let whole = current(&cut, seam);
@@ -2214,27 +2313,9 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
                     ((qa - v).length() > tol && (qb - v).length() > tol).then_some(()),
                     "a cap side of no length"
                 );
-                // straight where the face is (across a cylinder or a cone's axis plane), else
-                // where the cap's plane meets it
-                let n = [t0, tn][j];
-                let side = |f: usize, q: Vec3| -> Option<Arc<Edge>> {
-                    if on_face(f, q, v) {
-                        let line = Curve::Line { o: q, dir: v - q };
-                        return Some(Arc::new(Edge::new(line, q, v, true)));
-                    }
-                    if (q - v).dot(n).abs() > tol {
-                        return None;
-                    }
-                    let pts = traced(part, [Some(f), None], n, q, v, tol)?;
-                    let cap = Surface::Plane(crate::geom::Frame::new(v, n, unit(q - v)));
-                    let of = &part.faces[f].surface;
-                    let size = diag_of(part).max(1.0);
-                    let (curve, range) = ssi::curve_through(&pts, false, of, &cap, tol, size);
-                    Some(Arc::new(Edge::spanning(curve, q, v, range.0, range.1)))
-                };
                 caps[j] = Some([
-                    need!(side(f1, qa), "a cap side off its face"),
-                    need!(side(f2, qb), "a cap side off its face"),
+                    need!(cap_side(f1, qa, v, [t0, tn][j]), "a cap side off its face"),
+                    need!(cap_side(f2, qb, v, [t0, tn][j]), "a cap side off its face"),
                 ]);
             }
         }

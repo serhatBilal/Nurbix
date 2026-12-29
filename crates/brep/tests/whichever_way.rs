@@ -11,6 +11,7 @@ use nurbix_brep::{
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// What a round of radius 1 takes along a square edge of length 1.
 const K: f64 = 1.0 - PI / 4.0;
@@ -412,6 +413,143 @@ fn every_edge_of_a_bracket_is_rounded() {
             };
             let nearest = made.faces.iter().map(far).fold(f64::MAX, f64::min);
             assert!(nearest > 0.9 * size, "{nearest}");
+        }
+    }
+}
+
+/// The edge of `part` that runs between two places.
+fn between(part: &Part, a: [f64; 3], b: [f64; 3]) -> usize {
+    let near = |p: Vec3, q: [f64; 3]| (p - v(q[0], q[1], q[2])).length() < 1e-3;
+    let all = part.edges();
+    let mut at = all
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| near(e.start, a) && near(e.end, b) || near(e.start, b) && near(e.end, a));
+    at.next().unwrap().0
+}
+
+/// A hollow upright edge and one of the two rims at its foot: what fills the first in has the rim
+/// run on round it, and the rim's round ends there in a flat cap, one more face. No side of a
+/// cutter is left on the skin, and no edge is parted where a cutter had a corner.
+#[test]
+fn a_rim_beside_a_filled_corner_ends_in_one_flat_cap() {
+    let fork = without(
+        block([0.0; 3], [40.0, 24.0, 20.0]),
+        &block([15.0, 7.0, -1.0], [30.0, 10.0, 22.0]),
+    );
+    let foot = [15.0, 7.0, 0.0];
+    let hollow = between(&fork, foot, [15.0, 7.0, 20.0]);
+    let short = between(&fork, foot, [15.0, 17.0, 0.0]);
+    let long = between(&fork, foot, [40.0, 7.0, 0.0]);
+    for rim in [short, long] {
+        for size in [0.5, 1.0, 2.0] {
+            let made = fillet_edges(&fork, &[hollow, rim], size).unwrap();
+            assert_eq!(made.faces.len(), fork.faces.len() + 3, "{size}");
+            assert!(loose(&made) < 1e-4);
+            let length = if rim == short { 10.0 } else { 25.0 };
+            // (the rim's round stops where the filling begins)
+            let k = K * size * size;
+            let taken = k * (20.0 - (length - size));
+            let off = volume(&made) - volume(&fork) - taken;
+            assert!(off.abs() < 0.02 * size.powi(3), "{size}: {off}");
+        }
+    }
+}
+
+/// A round along an edge that ends at a slope leaning back over it goes on under the slope as far
+/// as that one's plane, in one step with the two others at its other end as alone.
+#[test]
+fn a_round_that_ends_under_a_slope_reaches_it() {
+    let tail = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [28.0, 10.0],
+        [32.0, 18.0],
+        [8.0, 18.0],
+        [12.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let part = standing(&tail, 0.0, 30.0);
+    let corner = [40.0, 30.0, 10.0];
+    let three = [[40.0, 30.0, 0.0], [40.0, 0.0, 10.0], [28.0, 30.0, 10.0]];
+    let picks = three.map(|to| between(&part, corner, to));
+    let made = fillet_edges(&part, &picks, 1.0).unwrap();
+    // (three rounds and the ball between them)
+    assert_eq!(made.faces.len(), part.faces.len() + 4);
+    let short = |e: &Arc<Edge>| (e.end - e.start).length() < 0.5;
+    assert!(!made.edges().iter().any(short));
+}
+
+/// A tab whose round end bulges a little past its flat sides: the edge between the two is hollow,
+/// by a few degrees. A small bevel fills it in; a wide one, whose line between the two faces runs
+/// inside the solid, is refused, and cuts nothing off.
+#[test]
+fn a_bevel_that_would_turn_over_is_refused() {
+    let (r, over) = (1.41f64, 4.7f64.to_radians());
+    let high = 2.0 * r * over.cos();
+    let line = |a: [f64; 2], b: [f64; 2]| Seg2::Line { a, b };
+    let end = Seg2::Arc {
+        center: [-r * over.sin(), 0.5 * high],
+        r,
+        a0: 0.5 * PI - over,
+        a1: 1.5 * PI + over,
+    };
+    let segs = vec![
+        line([0.0, 0.0], [15.0, 0.0]),
+        line([15.0, 0.0], [15.0, high]),
+        line([15.0, high], [0.0, high]),
+        end,
+    ];
+    let outline = Profile {
+        outer: Loop2 { segs },
+        holes: vec![],
+    };
+    let flat = Frame::new(v(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let tab = extrude(&outline, &flat, 1.3).unwrap();
+    let edge = between(&tab, [0.0; 3], [0.0, 0.0, 1.3]);
+    for size in [0.1, 0.5, 1.0] {
+        let why = chamfer_edges(&tab, &[edge], size);
+        assert!(why.is_err(), "{size}");
+    }
+    let made = chamfer_edges(&tab, &[edge], 0.05).unwrap();
+    assert_eq!(made.faces.len(), tab.faces.len() + 1);
+    let more = volume(&made) - volume(&tab);
+    assert!(more > 1e-5 && more < 2e-4, "{more}");
+}
+
+/// A hole whose rim's round just reaches past the foot of a boss close by, by less than a mesh
+/// shows: refused, or cut off by the boss, but never a solid whose borders cross.
+#[test]
+fn a_round_that_grazes_a_boss_is_no_open_solid() {
+    let plate = block([0.0; 3], [40.0, 40.0, 10.0]);
+    let part = without(
+        with(plate, &rod([20.0, 12.0, 10.0], 4.0, 5.0)),
+        &rod([20.0, 20.0, -1.0], 3.0, 12.0),
+    );
+    // (a wall of just one between the two)
+    let rim = |e: &Arc<Edge>| match &e.curve {
+        Curve::Circle { frame, radius } => {
+            (frame.o - v(20.0, 20.0, 10.0)).length() < 1e-6 && *radius < 3.5
+        }
+        _ => false,
+    };
+    let rim = part.edges().iter().position(rim).unwrap();
+    let whole = |p: &Part| {
+        let mut fine = TessParams::for_part(p);
+        fine.deflection = 1e-3;
+        let (mut mesh, told) = tessellate_part(p, &fine);
+        mesh.weld(1e-6);
+        told.failed_faces == 0 && mesh.is_watertight()
+    };
+    for bevel in [false, true] {
+        let make = |size: f64| match bevel {
+            true => chamfer_edges(&part, &[rim], size),
+            false => fillet_edges(&part, &[rim], size),
+        };
+        assert!(whole(&make(0.99).unwrap()), "{bevel}");
+        for size in [1.0005, 1.001, 1.002, 1.004, 1.01] {
+            assert!(make(size).as_ref().map_or(true, whole), "{bevel} {size}");
         }
     }
 }

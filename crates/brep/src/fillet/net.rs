@@ -1142,8 +1142,14 @@ pub(super) fn crossing(a: &[[f64; 2]], b: &[[f64; 2]], tol: f64) -> bool {
         ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])) / l
     };
     let apart = |x: f64, y: f64| x > tol && y < -tol || x < -tol && y > tol;
-    a.windows(2).any(|e| {
-        b.windows(2).any(|f| {
+    // (only what lies within the bounds of the other can)
+    let within = |e: &&[[f64; 2]], t: [f64; 4]| {
+        let e = bounds(e);
+        e[0] <= t[2] && t[0] <= e[2] && e[1] <= t[3] && t[1] <= e[3]
+    };
+    let of_b: Vec<&[[f64; 2]]> = b.windows(2).filter(|f| within(f, s)).collect();
+    a.windows(2).filter(|e| within(e, t)).any(|e| {
+        of_b.iter().any(|f| {
             apart(side(e[0], e[1], f[0]), side(e[0], e[1], f[1]))
                 && apart(side(f[0], f[1], e[0]), side(f[0], f[1], e[1]))
         })
