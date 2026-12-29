@@ -24,6 +24,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   meet at a corner, where a rounded edge runs along the opening, or where a bead goes round it.
   With each of their six largest flat faces open in turn, and walls of half a percent of their
   size, the NIST test parts gave 24 exact shells and now give 88, of the 108 with room for the wall.
+- **Slopes and low pads at an opening.** A side that slopes away from the open
+  face keeps its wall up to the opening past a round between the two that is smaller than the wall;
+  a pad on the open face lower than the wall is thick ends its wall square below the opening. Both
+  were refused or came out in triangles.
 - **An opening is made straight in the open face**, without cutting the whole solid with its
   cavity. Ventilator with its hub open, walls 0.23 mm thick, now has exact faces all through.
 
@@ -31,6 +35,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **A drill or a cylinder that comes up to a rounded corner along its border** (a hole as wide as
   the corner's own rounding, say) cuts exact faces. The result was left with borders of short
   straight pieces.
+- **Shelling with the floor of a recess open** opens it also where the recess is shallower than the
+  wall is thick. The floor stayed closed from inside, and the shell was told to have uneven walls.
 - Two edges that leave a corner of a face side by side are drawn without crossing each other.
 - The nearest place on a free-form face is also found from a point about three of its radii away.
   The search went to and fro over it there and could stop short.
