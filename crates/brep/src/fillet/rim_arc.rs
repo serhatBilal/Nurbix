@@ -342,7 +342,7 @@ pub(super) fn rim_arc(
                     }
                     need!(found, "a contact circle misses a side edge")
                 }
-                End::Smooth => (at(section.feet[k], t), t),
+                _ => (at(section.feet[k], t), t),
             };
         }
     }
@@ -506,6 +506,7 @@ pub(super) fn rim_arc(
             out: (at(m, mid), radial * n[0] + axis * n[1]),
             convex: section.sec.convex,
             tol,
+            alone: true,
         },
     )
 }

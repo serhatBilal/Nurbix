@@ -21,6 +21,12 @@
 //! arc and the two faces (their lines in the section's plane: a plane's, or a cylinder's or
 //! cone's along its axis). A link of a tangent chain leaves such an end to the cutter.
 //!
+//! A chain can also be rounded link after link ([`linked`]), where its links end at sharp corners
+//! on one another as lone edges do (a blade's sharp tail): at a joint, where the edge runs on
+//! smoothly though a face may give way to the next, the round stops at the ball that touches the
+//! seam between those two. A cap closes the solid there until the next link goes on from the
+//! same ball.
+//!
 //! The result is taken only when every edge is used once each way, it tessellates closed and
 //! the round lies on its side of both faces (in the solid on a convex edge, outside it on a
 //! concave one); else `None` and the cutter is tried.
@@ -297,6 +303,33 @@ pub(super) fn trimmed(e: &Arc<Edge>, v: Vec3, q: Vec3, tol: f64) -> Option<Arc<E
     Some(Arc::new(piece))
 }
 
+/// The parameters at which two curves meet, from the places nearest `from`: found along their
+/// tangents, so at a slight angle too (where going from the one to the nearest place of the other
+/// and back hardly comes on).
+fn meeting(c: &Curve, d: &Curve, from: Vec3, tol: f64) -> Option<(f64, f64)> {
+    let within = |c: &Curve, t: f64| match c {
+        Curve::Nurbs(n) => t.clamp(n.domain().0, n.domain().1),
+        _ => t,
+    };
+    let (mut s, mut t) = (c.inverse(from), d.inverse(from));
+    for _ in 0..50 {
+        let gap = d.point(t) - c.point(s);
+        if gap.length() < 1e-2 * tol {
+            return Some((s, t));
+        }
+        let (a, b) = (c.tangent(s), d.tangent(t));
+        let (aa, bb, ab) = (a.dot(a), b.dot(b), a.dot(b));
+        let det = aa * bb - ab * ab;
+        if det <= 1e-6 * aa * bb {
+            return None;
+        }
+        let (ga, gb) = (gap.dot(a), gap.dot(b));
+        s = within(c, s + (ga * bb - gb * ab) / det);
+        t = within(d, t + (ga * ab - gb * aa) / det);
+    }
+    None
+}
+
 /// Where the curve `c` crosses the edge `e` (both on one face), from `guess`: the edge's point
 /// there and the curve's parameter.
 fn crossing(c: &Curve, e: &Edge, guess: Vec3, tol: f64, loose: f64) -> Option<(Vec3, f64)> {
@@ -317,15 +350,21 @@ fn crossing(c: &Curve, e: &Edge, guess: Vec3, tol: f64, loose: f64) -> Option<(V
         None
     };
     // (beside the middle of an arc its nearest point may be the wrong end: from along it then)
-    from(guess).or_else(|| {
-        let (a, b) = e.range();
-        let along = (0..=8).map(|k| e.curve.point(a + (b - a) * k as f64 / 8.0));
-        let found = along.filter_map(from);
-        found.min_by(|x, y| {
-            let far = |x: &(Vec3, f64)| (x.0 - guess).length();
-            far(x).total_cmp(&far(y))
+    from(guess)
+        .or_else(|| {
+            let (a, b) = e.range();
+            let along = (0..=8).map(|k| e.curve.point(a + (b - a) * k as f64 / 8.0));
+            let found = along.filter_map(from);
+            found.min_by(|x, y| {
+                let far = |x: &(Vec3, f64)| (x.0 - guess).length();
+                far(x).total_cmp(&far(y))
+            })
         })
-    })
+        .or_else(|| {
+            let (s, t) = meeting(c, &e.curve, guess, tol)?;
+            let x = e.curve.point(t);
+            ((e.curve.point(param_in(e, x)) - x).length() < tol).then_some((x, s))
+        })
 }
 
 /// The faces at an end `v` of the edge besides its two: the third face, and its edges with
@@ -453,7 +492,11 @@ pub(super) fn reach_along(
     for _ in 0..30 {
         let (_, q, _) = ball(part, [f1, f2], on, t, [fw1, fw2], r, 2e-2, &mut hints)?;
         let q = q[(f == f2) as usize];
-        let near = side.curve.point(param_in(side, q));
+        // (past its end too, where it is but a piece of a circle or a line)
+        let near = side.curve.point(match side.curve {
+            Curve::Line { .. } | Curve::Circle { .. } => side.curve.inverse(q),
+            _ => param_in(side, q),
+        });
         let step = (near - q).dot(t);
         if step.abs() < 1e-9 * r {
             return Some((near - v).length());
@@ -629,12 +672,17 @@ fn on_its_border(
         turn.map_or(t, |turn| t + ((near - t) / turn).round() * turn)
     };
     let mut x = q;
-    let (s, t) = (0..60).find_map(|_| {
+    let found = (0..60).find_map(|_| {
         let s = c.inverse(x);
         let p = c.point(s);
         let t = param(p);
         let last = std::mem::replace(&mut x, side.curve.point(t));
         ((x - last).length() < 1e-3 * tol && (x - p).length() < tol).then_some((s, t))
+    });
+    let (s, t) = found.or_else(|| {
+        let (s, t) = meeting(c, &side.curve, x, tol)?;
+        x = side.curve.point(t);
+        Some((s, param(x)))
     })?;
     let past = if from_start { a - t } else { t - b } * (b - a);
     if past <= 0.0
@@ -755,6 +803,41 @@ pub(super) enum End {
     /// The edge runs on smoothly into the next edge between the same two faces (a rim split
     /// in pieces): the round stops square to the edge there.
     Smooth,
+    /// The edge runs on smoothly into one that is to be rounded after it ([`linked`]): the
+    /// round stops at the ball `Stop`, in a cap that is none of the solid's faces and goes when
+    /// the next round comes. Where one of the two faces gives way to another there, on the side
+    /// told, it is the ball that touches both in the edge between them.
+    Joint(Stop, Option<(usize, Arc<Edge>)>),
+    /// The same with the next edge rounded already: its cap goes.
+    Capped(Stop, Cap),
+}
+
+/// A ball and where it touches the two faces.
+#[derive(Clone, Copy)]
+pub(super) struct Stop {
+    centre: Vec3,
+    touches: [Vec3; 2],
+}
+
+/// Where the round of a chain's link stopped at a joint of the chain.
+#[derive(Clone)]
+pub(super) struct Cap {
+    /// The joint, and the ball's centre there.
+    v: Vec3,
+    centre: Vec3,
+    /// The round's last section, and from the start and the end of it an edge to the joint each.
+    arc: Arc<Edge>,
+    sides: [Arc<Edge>; 2],
+    /// Whether the arc runs from the second face to the first of the link that comes to it.
+    turned: bool,
+}
+
+/// What a link of a chain is told of the others: which edges are still to be rounded, and the
+/// caps at the joints of those that are.
+#[derive(Clone, Default)]
+struct Links {
+    todo: Vec<Arc<Edge>>,
+    caps: Vec<Cap>,
 }
 
 /// What the end `v` of `edge` (between `faces`) is: see [`End`] (a smooth end only with
@@ -811,11 +894,275 @@ pub(super) fn end_kind(
     (along(edge).dot(along(next)).abs() > 1.0 - 1e-6).then_some(End::Smooth)
 }
 
+/// What an end of a chain's link is, as far as the chain goes.
+enum Joint {
+    At(End),
+    /// A joint, but none that a ball rolls over.
+    Lost,
+    /// The chain does not go on there.
+    None,
+}
+
+/// What the end `v` of a link (its edge, faces and which way they use it) is by what is known of
+/// the others.
+fn joint_at(
+    part: &Part,
+    (edge, faces, fw): (&Arc<Edge>, [usize; 2], [bool; 2]),
+    v: Vec3,
+    r: f64,
+    links: &Links,
+    tol: f64,
+) -> Joint {
+    let lost = |why: &str| {
+        if super::trace() {
+            eprintln!("joint at {v:.3?}: {why}");
+        }
+        Joint::Lost
+    };
+    let uses = |f: usize, e: &Arc<Edge>| {
+        let mut on = part.faces[f].loops.iter().flat_map(|l| &l.coedges);
+        on.any(|c| Arc::ptr_eq(&c.edge, e))
+    };
+    if let Some(cap) = links.caps.iter().find(|c| (c.v - v).length() < tol) {
+        let turned = uses(faces[1], &cap.sides[0]);
+        let (a, b) = (turned as usize, !turned as usize);
+        if !uses(faces[0], &cap.sides[a]) || !uses(faces[1], &cap.sides[b]) {
+            return lost("its cap borders other faces");
+        }
+        let ends = [cap.arc.start, cap.arc.end];
+        let stop = Stop {
+            centre: cap.centre,
+            touches: [ends[a], ends[b]],
+        };
+        let cap = Cap {
+            turned,
+            ..cap.clone()
+        };
+        return Joint::At(End::Capped(stop, cap));
+    }
+    let touches = |e: &Arc<Edge>| (e.start - v).length() < tol || (e.end - v).length() < tol;
+    let onward = leaving(edge, v) * -1.0;
+    let waits = |e: &&Arc<Edge>| touches(e) && onward.dot(leaving(e, v)) > 1.0 - 1e-5;
+    if !links.todo.iter().any(|e| waits(&e)) {
+        return Joint::None;
+    }
+    // (that edge as it is by now: one it was made one with may have come to it)
+    let all = part.edges();
+    let here = all.iter().filter(|e| !e.is_degenerate() && touches(e));
+    let others: Vec<&Arc<Edge>> = here.filter(|e| !Arc::ptr_eq(e, edge)).collect();
+    let Some(next) = others.iter().copied().find(waits) else {
+        return lost("the next edge is gone");
+    };
+    let others: Vec<&Arc<Edge>> = (others.into_iter())
+        .filter(|e| !Arc::ptr_eq(e, next))
+        .collect();
+    let same = faces.map(|f| uses(f, next));
+    let (a, b) = edge.range();
+    let t = unit(edge.curve.tangent(edge.curve.inverse(v))) * (b - a).signum();
+    let mut hints = [None, None];
+    let Some((centre, touches, convex)) = ball(part, faces, v, t, fw, r, 1e-2, &mut hints) else {
+        return lost("no ball");
+    };
+    match (same, &others[..]) {
+        ([true, true], []) => Joint::At(End::Joint(Stop { centre, touches }, None)),
+        ([true, false] | [false, true], [seam]) => {
+            let k = same[0] as usize;
+            let reach = if convex { -r } else { r };
+            // the ball that touches the face giving way right on that edge, and how far it is
+            // from touching the other
+            let mut hints = [None, None];
+            let mut at = |w: f64| {
+                let p = seam.curve.point(w);
+                let (_, n) = foot(part, faces[k], p, &mut hints[0]);
+                let c = p + n * reach;
+                let (q, m) = foot(part, faces[1 - k], c, &mut hints[1]);
+                ((c - q).dot(m) - reach, c, p, q)
+            };
+            let (lo, hi) = seam.range();
+            let mut w0 = param_in(seam, touches[k]);
+            let mut w1 = w0 + 1e-3 * if w0 - lo < hi - w0 { hi - lo } else { lo - hi };
+            let mut g0 = at(w0).0;
+            for _ in 0..60 {
+                let (g1, centre, p, q) = at(w1);
+                if g1.abs() < 1e-11 * r.max(1.0) {
+                    if (w1 - lo) * (w1 - hi) >= 0.0 {
+                        break;
+                    }
+                    let touches = if k == 0 { [p, q] } else { [q, p] };
+                    let stop = Stop { centre, touches };
+                    return Joint::At(End::Joint(stop, Some((k, (*seam).clone()))));
+                }
+                let step = -g1 * (w1 - w0) / (g1 - g0);
+                (w0, g0) = (w1, g1);
+                w1 += step;
+                if !w1.is_finite() {
+                    break;
+                }
+            }
+            lost("no ball touches the edge between the faces")
+        }
+        _ => lost(&format!(
+            "faces go on {same:?}, {} edges besides",
+            others.len()
+        )),
+    }
+}
+
+/// `n` places along the edge as [`stations`], but from and to where the ball stands at the stops
+/// (before the edge's end, or past it along its tangent).
+fn stations_between(
+    edge: &Edge,
+    n: usize,
+    diag: f64,
+    stops: [Option<Stop>; 2],
+) -> Option<Vec<(Vec3, Vec3)>> {
+    let fine = stations(edge, 401, diag);
+    let mut far = vec![0.0];
+    for w in fine.windows(2) {
+        far.push(far[far.len() - 1] + (w[1].0 - w[0].0).length());
+    }
+    let total = far[400];
+    let at = |s: f64| -> (Vec3, Vec3) {
+        if s <= 0.0 || s >= total {
+            let (k, past) = if s <= 0.0 { (0, s) } else { (400, s - total) };
+            return (fine[k].0 + fine[k].1 * past, fine[k].1);
+        }
+        let k = far.partition_point(|x| *x < s).clamp(1, 400);
+        let x = (s - far[k - 1]) / (far[k] - far[k - 1]).max(1e-300);
+        let p = fine[k - 1].0 + (fine[k].0 - fine[k - 1].0) * x;
+        let t = edge.curve.inverse(p);
+        let way = unit(edge.curve.tangent(t));
+        let way = if way.dot(fine[k].1) < 0.0 {
+            way * -1.0
+        } else {
+            way
+        };
+        (edge.curve.point(t), way)
+    };
+    // (by the secant method: round a tight nose a big ball's centre moves far faster along the
+    // tangent than the place on the edge does)
+    let end = |s: f64, stop: Option<Stop>| -> Option<f64> {
+        let Some(stop) = stop else {
+            return Some(s);
+        };
+        let r = (stop.centre - stop.touches[0]).length();
+        let most = (0.45 * total).max(r);
+        let ahead = |s: f64| {
+            let (p, t) = at(s);
+            (stop.centre - p).dot(t)
+        };
+        let step = 1e-3 * total;
+        let (mut s0, mut s1) = (s - step, s + step);
+        let (mut g0, mut g1) = (ahead(s0), ahead(s1));
+        for _ in 0..30 {
+            if g1.abs() < 1e-12 * diag || g1 == g0 {
+                break;
+            }
+            let next = s1 - g1 * (s1 - s0) / (g1 - g0);
+            (s0, g0) = (s1, g1);
+            s1 = next.clamp(s - most, s + most);
+            g1 = ahead(s1);
+        }
+        (g1.abs() < 1e-6 * r).then_some(s1)
+    };
+    let (a, b) = (end(0.0, stops[0])?, end(total, stops[1])?);
+    if b - a <= 0.0 {
+        return None;
+    }
+    let place = |i: usize| at(a + (b - a) * i as f64 / (n - 1) as f64);
+    Some((0..n).map(place).collect())
+}
+
+/// The edges `picked` of `part`, each with those that run on smoothly from it, rounded with
+/// radius `r` one after another on the faces themselves: a link of a chain stops at the joint,
+/// where the next goes on from the same ball, and at a corner the round that comes later ends on
+/// the one before. `None` where any of them cannot be made so or the result is not sound.
+pub(super) fn linked(part: &Part, picked: &[usize], r: f64) -> Option<Part> {
+    if !(r > 0.0 && r.is_finite()) {
+        return None;
+    }
+    let all = part.edges();
+    let mut set: Vec<usize> = Vec::new();
+    for &i in picked {
+        for k in super::chain::tangent_chain(part, i) {
+            if !set.contains(&k) {
+                set.push(k);
+            }
+        }
+    }
+    // (with nothing to round along one of them there is no round to run on)
+    if (set.iter()).any(|&i| super::remains(part, &all[i]).is_none()) {
+        return None;
+    }
+    let order = super::farthest_first(part, &set, r);
+    let edges: Vec<Arc<Edge>> = order.iter().map(|&i| all[i].clone()).collect();
+    let near = 1e-6 * diag_of(part).max(1.0);
+    if super::trace() {
+        eprintln!("linked: {} edges", edges.len());
+    }
+    let ends: Vec<Vec3> = edges.iter().flat_map(|e| [e.start, e.end]).collect();
+    [0.0, 0.5, 1.0].iter().find_map(|&most| {
+        let (from, faces) = match most > 0.0 {
+            true => widened(part, &ends, 4.0 * r, most)?,
+            false => (part.clone(), Vec::new()),
+        };
+        // (far past a corner where the faces an end stands on hardly turn: the rounds meet there
+        // where the first has been taken on to the next face)
+        [(4.0, false), (4.0, true), (1.5, true), (12.0, true)]
+            .iter()
+            .find_map(|&(ext, carried)| {
+                let mut out = from.clone();
+                let mut links = Links {
+                    todo: edges.clone(),
+                    caps: Vec::new(),
+                };
+                for e in &edges {
+                    links.todo.retain(|t| !Arc::ptr_eq(t, e));
+                    if super::trace() {
+                        eprintln!(
+                            "linked: {:.3?} -> {:.3?}, taken on by {most}",
+                            e.start, e.end
+                        );
+                    }
+                    // (one that is gone was made one with an edge before it)
+                    let Some(i) = super::remains(&out, e) else {
+                        continue;
+                    };
+                    let whole = super::chain::whole_stretch(&out, i);
+                    let (on, i) = whole.unwrap_or((out, i));
+                    let how = (ext * r, carried);
+                    out = free_direct_by(&on, i, r, false, true, how, Some(&mut links))?;
+                }
+                for &k in &faces {
+                    let old = &part.faces[k].surface;
+                    // (planes made one on the way leave fewer faces)
+                    let Some(f) = out.faces.get_mut(k) else {
+                        continue;
+                    };
+                    let mut on = f.loops.iter().flat_map(|l| &l.coedges);
+                    if on.all(|c| lies_on(&c.edge, old, near)) {
+                        f.surface = old.clone();
+                    }
+                }
+                let beside = |f: &Face| {
+                    let mut on = f.loops.iter().flat_map(|l| &l.coedges);
+                    on.any(|c| {
+                        !all.iter().any(|e| Arc::ptr_eq(e, &c.edge))
+                            && !lies_on(&c.edge, &f.surface, near)
+                    })
+                };
+                let sound = links.caps.is_empty() && !out.faces.iter().any(beside);
+                let sound = sound && rim_result_is_sound(&out);
+                (sound && super::check::within_the_ball(part, &out, &set, r)).then_some(out)
+            })
+    })
+}
+
 /// Round the edge `edge_index` of `part` with radius `r`, or chamfer it `r` wide on both
-/// faces, by editing its faces (see the module). `None` where this does not apply or the result is not sound. With `smooth_ends`
-/// an end where the edge runs on smoothly into the next is closed by a flat cap (an edge
-/// rounded alone); without, such an end is left to the cutter (a link of a tangent chain,
-/// whose round runs on into the next link's).
+/// faces, by editing its faces (see the module). `None` where this does not apply or the result
+/// is not sound. With `smooth_ends` an end where the edge runs on smoothly into the next is
+/// closed by a flat cap (an edge rounded alone); without, such an end is left to the cutter (a
+/// link of a tangent chain, whose round runs on into the next link's).
 pub(super) fn free_direct(
     part: &Part,
     edge_index: usize,
@@ -837,7 +1184,15 @@ pub(super) fn free_direct(
     };
     let made = |part: &Part| {
         ways.iter().find_map(|&(ext, carried)| {
-            free_direct_by(part, edge_index, r, chamfer, smooth_ends, ext * r, carried)
+            free_direct_by(
+                part,
+                edge_index,
+                r,
+                chamfer,
+                smooth_ends,
+                (ext * r, carried),
+                None,
+            )
         })
     };
     let near = 1e-6 * diag_of(part).max(1.0);
@@ -856,7 +1211,7 @@ pub(super) fn free_direct(
         return done;
     }
     let taken_on = |&most: &f64| {
-        let (wide, faces) = widened(part, &edge, 4.0 * r, most)?;
+        let (wide, faces) = widened(part, &[edge.start, edge.end], 4.0 * r, most)?;
         let mut out = made(&wide)?;
         for k in faces {
             let old = &part.faces[k].surface;
@@ -871,12 +1226,12 @@ pub(super) fn free_direct(
     [0.5, 1.0].iter().find_map(taken_on).or(done)
 }
 
-/// `part` with the faces the edge lies between, and those it ends at, taken on past their
-/// surfaces' borders by about `far` where they end (and by no more than the share `most` of what
-/// they are long); and which those are.
-fn widened(part: &Part, edge: &Arc<Edge>, far: f64, most: f64) -> Option<(Part, Vec<usize>)> {
+/// `part` with the faces that reach the places `ends` taken on past their surfaces' borders by
+/// about `far` where they end (and by no more than the share `most` of what they are long); and
+/// which those are.
+fn widened(part: &Part, ends: &[Vec3], far: f64, most: f64) -> Option<(Part, Vec<usize>)> {
     let tiny = 1e-9 * diag_of(part);
-    let at_end = |v: Vec3| (v - edge.start).length() < tiny || (v - edge.end).length() < tiny;
+    let at_end = |v: Vec3| ends.iter().any(|w| (v - *w).length() < tiny);
     let near = |f: &Face| {
         let mut on = f.loops.iter().flat_map(|l| &l.coedges);
         on.any(|c| at_end(c.edge.start) || at_end(c.edge.end))
@@ -890,6 +1245,31 @@ fn widened(part: &Part, edge: &Arc<Edge>, far: f64, most: f64) -> Option<(Part, 
         }
     }
     (!faces.is_empty()).then_some((out, faces))
+}
+
+/// How far the edges of `made` that `part` does not have lie off their faces.
+pub(super) fn strayed(part: &Part, made: &Part) -> f64 {
+    use rayon::prelude::*;
+    let old: std::collections::HashSet<*const Edge> =
+        part.edges().iter().map(Arc::as_ptr).collect();
+    let uses = made
+        .faces
+        .iter()
+        .flat_map(|f| f.loops.iter().map(move |l| (f, l)));
+    let new: Vec<(&Face, &Arc<Edge>)> = uses
+        .flat_map(|(f, l)| l.coedges.iter().map(move |c| (f, &c.edge)))
+        .filter(|(_, e)| !old.contains(&Arc::as_ptr(e)))
+        .collect();
+    let off = |(f, e): &(&Face, &Arc<Edge>)| {
+        let (a, b) = e.range();
+        let at = |k: usize| {
+            let p = e.curve.point(a + (b - a) * k as f64 / 16.0);
+            let (u, v) = f.surface.inverse(p, None);
+            (f.surface.point(u, v) - p).length()
+        };
+        (0..=16).map(at).fold(0.0, f64::max)
+    };
+    new.par_iter().map(off).reduce(|| 0.0, f64::max)
 }
 
 /// Whether the edge lies on the surface as far as that one goes.
@@ -912,8 +1292,8 @@ fn free_direct_by(
     r: f64,
     chamfer: bool,
     smooth_ends: bool,
-    ext: f64,
-    carried: bool,
+    (ext, carried): (f64, bool),
+    links: Option<&mut Links>,
 ) -> Option<Part> {
     let edges = part.edges();
     let edge = edges.get(edge_index)?.clone();
@@ -934,14 +1314,29 @@ fn free_direct_by(
         return None;
     }
     let (v0, v1) = (edge.start, edge.end);
+    let end_at = |v: Vec3| -> Option<End> {
+        let joint = links.as_deref().map(|links| {
+            let link = (&edge, [f1, f2], [fw1, fw2]);
+            joint_at(part, link, v, r, links, 10.0 * tol)
+        });
+        match joint {
+            Some(Joint::At(end)) => Some(end),
+            Some(Joint::Lost) => None,
+            Some(Joint::None) | None => end_kind(part, v, [f1, f2], &edge, 10.0 * tol, smooth_ends),
+        }
+    };
     let end0 = need!(
-        end_kind(part, v0, [f1, f2], &edge, 10.0 * tol, smooth_ends),
+        end_at(v0),
         "start is no corner of three faces, nor a smooth run on"
     );
     let end1 = need!(
-        end_kind(part, v1, [f1, f2], &edge, 10.0 * tol, smooth_ends),
+        end_at(v1),
         "end is no corner of three faces, nor a smooth run on"
     );
+    let stops = [&end0, &end1].map(|e| match e {
+        End::Joint(stop, _) | End::Capped(stop, _) => Some(*stop),
+        End::Corner(..) | End::Smooth => None,
+    });
 
     // stations: along the edge, and a little past each end along its tangent there
     let len = (v1 - v0).length();
@@ -989,7 +1384,13 @@ fn free_direct_by(
                 .iter()
                 .map(|f| run_on(v0, t0 * -1.0, f * ext, t0)),
         );
-        points.extend(stations(&edge, n, diag));
+        points.extend(match stops {
+            [None, None] => stations(&edge, n, diag),
+            _ => need!(
+                stations_between(&edge, n, diag, stops),
+                "no place on the edge for the ball at a joint"
+            ),
+        });
         points.extend(
             past[..post]
                 .iter()
@@ -1000,6 +1401,12 @@ fn free_direct_by(
         let mut balls = Vec::with_capacity(points.len());
         let mut convex = None;
         for (k, &(e, t)) in points.iter().enumerate() {
+            // (at a joint the ball is known)
+            let stop = [(pre, stops[0]), (points.len() - 1 - post, stops[1])];
+            if let Some(stop) = stop.iter().find_map(|(at, stop)| stop.filter(|_| *at == k)) {
+                balls.push((stop.centre, stop.touches));
+                continue;
+            }
             // past the edge's ends a B-spline face is taken on by its tangent plane at its border,
             // where the solve settles less tightly; those stations only shape what the end faces
             // cut away
@@ -1112,7 +1519,7 @@ fn free_direct_by(
     // edges (in imported parts)
     let thirds = [&end0, &end1].into_iter().filter_map(|e| match e {
         End::Corner(third, _) => Some(*third),
-        End::Smooth => None,
+        End::Smooth | End::Joint(..) | End::Capped(..) => None,
     });
     let gaps = thirds.chain([f1, f2]).map(|f| super::apart(part, f));
     let loose = (2.0 * gaps.fold(0.0, f64::max))
@@ -1163,7 +1570,7 @@ fn free_direct_by(
                         g1 = gap(s1);
                     }
                     let p = c.point(s1);
-                    if g1.abs() >= 1e-3 * tol || (p - v).length() > 5.0 * r {
+                    if g1.abs() >= 1e-3 * tol || (p - v).length() > (5.0 * r).max(ext) {
                         return None;
                     }
                     let reach = taken_on(part, [f, *third], &sides[side][0], v, p, tol)?;
@@ -1191,7 +1598,7 @@ fn free_direct_by(
                 }
                 x
             }
-            End::Smooth => {
+            End::Smooth | End::Joint(..) | End::Capped(..) => {
                 let s = c.inverse(q);
                 ((c.point(s) - q).length() < tol).then_some((q, s, Reach::On(0)))
             }
@@ -1273,6 +1680,11 @@ fn free_direct_by(
     // (an arc from face 1's corner to face 2's, as the round's border there)
     let end_edge = |end: &End, k: usize, from: Vec3, to: Vec3, sa: f64, sb: f64| match end {
         End::Corner(face, _) => end_curve(*face, from, to, sa, sb),
+        End::Capped(_, cap) => Some(cap.arc.clone()),
+        End::Joint(..) => {
+            let arc = Curve::Nurbs(Arc::new(sections[k].clone()));
+            Some(Arc::new(Edge::spanning(arc, from, to, 0.0, 1.0)))
+        }
         End::Smooth => {
             let (v, t) = points[k];
             let square = Surface::Plane(Frame::new(v, t, from - v));
@@ -1326,6 +1738,7 @@ fn free_direct_by(
             ),
             convex,
             tol,
+            alone: links.is_none(),
         },
     )?;
     // On the round's side: at every station on the edge the middle of the arc lies in the
@@ -1359,6 +1772,35 @@ fn free_direct_by(
             if pre > 0 { "corner" } else { "smooth" },
             if post > 0 { "corner" } else { "smooth" }
         );
+    }
+    if let Some(links) = links {
+        for (end, v, arc) in [(&end0, v0, &a0), (&end1, v1, &a1)] {
+            if let End::Capped(_, cap) = end {
+                links.caps.retain(|c| !Arc::ptr_eq(&c.arc, &cap.arc));
+            }
+            let End::Joint(stop, _) = end else {
+                continue;
+            };
+            let ring = out.faces.iter().flat_map(|f| &f.loops).find(|l| {
+                let has = l.coedges.iter().any(|c| Arc::ptr_eq(&c.edge, arc));
+                has && l.coedges.len() == 3
+            })?;
+            let side = |p: Vec3| {
+                let mut on = ring.coedges.iter().map(|c| &c.edge);
+                on.find(|e| {
+                    let ends = [e.start, e.end];
+                    let has = |p: Vec3| ends.iter().any(|q| (*q - p).length() < tol);
+                    !Arc::ptr_eq(e, arc) && has(p) && has(v)
+                })
+            };
+            links.caps.push(Cap {
+                v,
+                centre: stop.centre,
+                arc: arc.clone(),
+                sides: [side(arc.start)?.clone(), side(arc.end)?.clone()],
+                turned: false,
+            });
+        }
     }
     Some(out)
 }
@@ -1445,6 +1887,8 @@ pub(super) struct Band<'a> {
     pub out: (Vec3, Vec3),
     pub convex: bool,
     pub tol: f64,
+    /// Whether the result must be a solid (one with caps at the joints of a chain is not yet).
+    pub alone: bool,
 }
 
 /// `part` with the edge replaced by the face `band`: the two faces cut back to its borders,
@@ -1467,6 +1911,9 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
     let mut more: [[Option<Arc<Edge>>; 2]; 2] = Default::default();
     let mut whole_gone: [[Option<Arc<Edge>>; 2]; 2] = Default::default();
     let mut caps: [Option<[Arc<Edge>; 2]>; 2] = [None, None];
+    // the piece of an edge between a face of a chain's link and the next one's that a cap takes
+    let mut pieces: Vec<(usize, usize, Arc<Edge>, Arc<Edge>)> = Vec::new();
+    let mut filled: Vec<Arc<Edge>> = Vec::new();
     // (one side edge may be changed at both ends: what it is by now)
     let current = |cut: &[(Arc<Edge>, Arc<Edge>)], from: &Arc<Edge>| {
         cut.iter()
@@ -1551,6 +1998,34 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
                 }
                 cut_at[j] = Some(left);
             }
+            End::Capped(_, cap) => {
+                gone.extend(cap.sides.iter().cloned());
+                filled.push(cap.arc.clone());
+            }
+            End::Joint(_, seam) => {
+                let mut two = [qa, qb].map(|q| {
+                    let line = Curve::Line { o: q, dir: v - q };
+                    Arc::new(Edge::new(line, q, v, true))
+                });
+                if let Some((k, seam)) = seam {
+                    let q = [qa, qb][*k];
+                    let whole = current(&cut, seam);
+                    let rest = need!(trimmed(&whole, v, q, tol), "the edge at a joint not cut");
+                    let (ta, tb) = whole.range();
+                    let at_start = (whole.start - v).length() < (whole.end - v).length();
+                    let piece = Edge::spanning(
+                        whole.curve.clone(),
+                        q,
+                        v,
+                        param_in(&whole, q),
+                        if at_start { ta } else { tb },
+                    );
+                    swap_cut(&mut cut, &mut cut_at[0], seam, &whole, &rest);
+                    two[*k] = Arc::new(piece);
+                    pieces.push((j, *k, seam.clone(), two[*k].clone()));
+                }
+                caps[j] = Some(two);
+            }
             End::Smooth => {
                 need!(
                     ((qa - v).length() > tol && (qb - v).length() > tol).then_some(()),
@@ -1615,8 +2090,10 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
     for (side, f, k) in [(0, f1, k1e), (1, f2, k2e)] {
         // (or the edge from the border back to the corner)
         let from = |j: usize| {
+            let own = pieces.iter().any(|p| (p.0, p.1) == (j, side));
             caps[j]
                 .as_ref()
+                .filter(|_| !own)
                 .map(|c| c[side].clone())
                 .or(more[j][side].clone())
         };
@@ -1646,6 +2123,30 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
                 l.coedges.splice(i..=i, seq);
             }
         }
+    }
+    // (what the cap at a joint takes of an edge there borders the face the chain goes on along)
+    for (_, side, seam, piece) in &pieces {
+        let rest = current(&cut, seam);
+        let mut of = (out.faces.iter_mut().enumerate()).filter(|(k, _)| *k != [f1, f2][*side]);
+        let found = of.find_map(|(_, f)| {
+            f.loops.iter_mut().find_map(|l| {
+                let at = l.coedges.iter().position(|c| Arc::ptr_eq(&c.edge, &rest))?;
+                Some((l, at))
+            })
+        });
+        let (l, at) = need!(found, "the edge at a joint has no second face");
+        let c = &l.coedges[at];
+        let head = if c.forward { c.edge.end } else { c.edge.start };
+        let ahead = (head - piece.start).length() < tol;
+        let place = if ahead { at + 1 } else { at };
+        let edge = piece.clone();
+        l.coedges.insert(
+            place,
+            CoEdge {
+                edge,
+                forward: ahead,
+            },
+        );
     }
     // the end faces: the corner between the two cut edges replaced by the end curve
     for (end, cut, a, more, whole, v) in [
@@ -1751,6 +2252,16 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
             },
         ]
     };
+    let mut ring = ring;
+    for (end, arc) in [(end0, a0), (end1, a1)] {
+        let turned = matches!(end, End::Capped(_, cap) if cap.turned);
+        for c in ring
+            .iter_mut()
+            .filter(|c| turned && Arc::ptr_eq(&c.edge, arc))
+        {
+            c.forward = !c.forward;
+        }
+    }
     let (p, out_dir) = band.out;
     let (u, v) = round.inverse(p, None);
     let same_sense = round.normal(u, v).dot(out_dir) > 0.0;
@@ -1806,6 +2317,10 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
             loops: vec![Loop { coedges: ring }],
         });
     }
+    out.faces.retain(|f| {
+        let only = |a: &Arc<Edge>| matches!(&f.loops[..], [l] if matches!(&l.coedges[..], [c] if Arc::ptr_eq(&c.edge, a)));
+        !filled.iter().any(only)
+    });
     // every edge once each way
     let mut uses: HashMap<*const Edge, [usize; 2]> = HashMap::new();
     for c in out
@@ -1821,7 +2336,7 @@ pub(super) fn splice(part: &Part, band: &Band) -> Option<Part> {
         "edges not used once each way"
     );
     need!(
-        rim_result_is_sound(&out).then_some(()),
+        (!band.alone || rim_result_is_sound(&out)).then_some(()),
         "result does not tessellate closed"
     );
     out.name = part.name.clone();

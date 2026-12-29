@@ -1,5 +1,6 @@
 //! The foot of a boss or a blade rounded all round its corners: the rounds meet in mitres on
-//! each other's surfaces, whatever the faces are, one face for each edge.
+//! each other's surfaces, whatever the faces are, one face for each edge; and where a side runs on
+//! smoothly into the next (round a blade's nose), one round runs on into the other.
 
 use nurbix_brep::primitives::box_part;
 use nurbix_brep::{
@@ -188,5 +189,111 @@ fn the_foot_of_a_boss_across_a_hubs_rim_is_rounded_all_round() {
         };
         let body = boolean(&hub, &boss, BoolOp::Union).unwrap();
         foot_is_rounded(&format!("turned by {turn}"), &hub, &body, 1.0, 6);
+    }
+}
+
+/// A blade's outline `long`, from its round nose of radius `nose` at the origin to its sharp tail:
+/// two arcs, of radius `up` above and `low` below, that run on smoothly from the nose.
+fn aerofoil(long: f64, nose: f64, up: f64, low: f64) -> Profile {
+    // the arc's centre: as far from the tail as its radius, from the nose's centre less by the
+    // nose's
+    let centre = |r: f64, side: f64| {
+        let d = long - nose;
+        let x = (d * d + (r - nose) * (r - nose) - r * r) / (2.0 * d);
+        let y = ((r - nose) * (r - nose) - x * x).sqrt();
+        [nose + x, -side * y]
+    };
+    let (above, below) = (centre(up, 1.0), centre(low, -1.0));
+    let front = [nose, 0.0];
+    let angle = |c: [f64; 2], p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+    let meets = |c: [f64; 2]| {
+        let (dx, dy) = (front[0] - c[0], front[1] - c[1]);
+        let k = nose / dx.hypot(dy);
+        [front[0] + dx * k, front[1] + dy * k]
+    };
+    let tail = [long, 0.0];
+    let arc = |center: [f64; 2], r: f64, from: [f64; 2], to: [f64; 2]| {
+        let (a0, a1) = (angle(center, from), angle(center, to));
+        let turn = (a1 - a0).rem_euclid(std::f64::consts::TAU);
+        Seg2::Arc {
+            center,
+            r,
+            a0,
+            a1: a0 + turn,
+        }
+    };
+    Profile {
+        outer: Loop2 {
+            segs: vec![
+                arc(above, up, tail, meets(above)),
+                arc(front, nose, meets(above), meets(below)),
+                arc(below, low, meets(below), tail),
+            ],
+        },
+        holes: Vec::new(),
+    }
+}
+
+/// `outline` stood up from `z = 3` to `24`, turned by `turn` on the way.
+fn standing(outline: &Profile, x: f64, y: f64, turn: f64) -> Part {
+    let at = |z: f64, turn: f64| level(x, y, z, turn);
+    match turn == 0.0 {
+        true => extrude(outline, &at(3.0, 0.0), 21.0).unwrap(),
+        false => loft(outline, &at(3.0, 0.0), outline, &at(24.0, turn)).unwrap(),
+    }
+}
+
+#[test]
+fn the_foot_of_an_aerofoil_is_rounded_round_its_nose_and_its_sharp_tail() {
+    let plate = box_part(40.0, 34.0, 6.0).transformed(&Xform::translation(v(-20.0, -17.0, 2.0)));
+    let drum = turned(
+        &[[-30.0, 0.0], [30.0, 0.0], [30.0, 8.0], [-30.0, 8.0]],
+        ProfileAxis::X,
+    );
+    let cone = turned(
+        &[[-30.0, 0.0], [30.0, 0.0], [30.0, 10.0], [-30.0, 6.0]],
+        ProfileAxis::X,
+    );
+    // (the round twice as big as the nose, too: its ball runs far faster than its foot there)
+    for (name, hub, turn, [nose, up, low], r) in [
+        ("on a plate", &plate, 0.3, [1.0, 9.0, 9.0], 1.0),
+        ("hollow, on a plate", &plate, 0.4, [0.7, 12.0, 40.0], 1.4),
+        ("straight, on a drum", &drum, 0.0, [1.0, 9.0, 9.0], 0.6),
+        ("on a drum", &drum, 0.2, [0.5, 9.0, 9.0], 1.2),
+        ("straight, on a cone", &cone, 0.0, [1.0, 9.0, 9.0], 0.6),
+        ("on a cone", &cone, 0.3, [1.0, 9.0, 9.0], 1.0),
+    ] {
+        let blade = standing(&aerofoil(14.0, nose, up, low), -7.0, 0.0, turn);
+        let body = boolean(hub, &blade, BoolOp::Union).unwrap();
+        foot_is_rounded(name, hub, &body, r, 3);
+    }
+}
+
+#[test]
+fn the_foot_of_a_round_ended_blade_across_a_hubs_rim_is_rounded_all_round() {
+    let hub = turned(
+        &[[0.0, 0.0], [26.0, 0.0], [14.0, 9.0], [0.0, 9.0]],
+        ProfileAxis::Y,
+    );
+    let shallow = turned(
+        &[[0.0, 0.0], [26.0, 0.0], [20.0, 3.0], [8.0, 7.0], [0.0, 7.0]],
+        ProfileAxis::Y,
+    );
+    let round_ended = Profile::slot(14.0, 4.0);
+    for (turn, r) in [(0.0, 1.0), (0.3, 1.0), (-0.4, 0.6)] {
+        let body = boolean(
+            &hub,
+            &standing(&round_ended, 6.0, -4.3, turn),
+            BoolOp::Union,
+        );
+        let name = format!("round-ended, turned by {turn}");
+        foot_is_rounded(&name, &hub, &body.unwrap(), r, 6);
+    }
+    // (the hub's two faces hardly turn there: the first round goes far on past the rim)
+    for turn in [0.0, 0.3] {
+        let blade = standing(&Profile::rectangle(14.0, 3.0), 3.0, -4.3, turn);
+        let body = boolean(&shallow, &blade, BoolOp::Union).unwrap();
+        let name = format!("across a shallow rim, turned by {turn}");
+        foot_is_rounded(&name, &shallow, &body, 0.8, 6);
     }
 }

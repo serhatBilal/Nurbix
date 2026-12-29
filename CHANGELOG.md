@@ -29,6 +29,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   edge: twisted blades on a plate, rectangular bosses and keys on a round shaft, blades that reach
   over the rim of a hub. So far only flat sides on a flat face came out like that; a boss on a shaft
   got twenty small faces, twisted blades with corners were refused.
+- **Blades with a round nose and a sharp tail are rounded at the foot.** A turbine or fan blade,
+  twisted or not, on a plate, a shaft or a cone: its round runs on from side to side round the nose
+  and meets itself in a mitre at the tail, one face for each edge. Twisted ones were refused so far;
+  straight ones on a shaft or a cone took long and came out with edges up to a hundredth of a
+  millimetre off their faces, on the cone not closed. Blades with round ends are rounded across the
+  rim of a hub too, and blades with corners across a rim where the hub turns by as little as
+  eighteen degrees.
 - **Slopes and low pads at an opening.** A side that slopes away from the open
   face keeps its wall up to the opening past a round between the two that is smaller than the wall;
   a pad on the open face lower than the wall is thick ends its wall square below the opening. Both

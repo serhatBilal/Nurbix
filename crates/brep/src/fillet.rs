@@ -2684,6 +2684,16 @@ pub fn fillet_edges(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fil
     if (in_turn.as_ref()).is_ok_and(|p| meshed(p) <= meshed(part)) {
         return in_turn;
     }
+    // chains whose ends meet at sharp corners: link after link, each corner's rounds ending on one
+    // another (many edges take long to try so)
+    if wedges.is_empty() && (2..=24).contains(&picked.len()) {
+        if let Some(mut p) = direct_free::linked(part, &picked, size).filter(&good) {
+            made_by("links one after another");
+            p.name = part.name.clone();
+            p.color = part.color;
+            return Ok(p);
+        }
+    }
     if let Some(mut p) = together(&out) {
         p.name = part.name.clone();
         p.color = part.color;

@@ -115,6 +115,18 @@ pub(super) fn as_the_ball_rolls(
     good
 }
 
+/// Whether `made`, `part` with the edges `picked` rounded, leaves all that a ball of that radius
+/// rolling along them does not reach (the first half of [`as_the_ball_rolls`]).
+pub(super) fn within_the_ball(part: &Part, made: &Part, picked: &[usize], size: f64) -> bool {
+    let edges = part.edges();
+    let mut fine = TessParams::for_part(part);
+    let least = 1e-5 * super::diag_of(part);
+    fine.deflection = fine.deflection.min((0.01 * size).max(least));
+    let tree = |p: &Part| Tree::new(&tessellate_part(p, &fine).0);
+    let (old, new) = rayon::join(|| tree(part), || tree(made));
+    (picked.par_iter()).all(|&i| !overdone(part, &old, &new, &edges[i], size))
+}
+
 /// Whether beside `edge` any of the rounds in `alone` takes material off, whether any fills in,
 /// and whether some place one of them changes is in `new` still as in `old`.
 fn missed(old: &Tree, new: &Tree, alone: &[&Tree], edge: &Edge, size: f64) -> [bool; 3] {

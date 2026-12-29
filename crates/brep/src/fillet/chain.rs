@@ -806,13 +806,23 @@ fn one_free_stretch(part: &Part, a: &Arc<Edge>, b: &Arc<Edge>, tol: f64) -> Opti
         return None;
     };
     let surfaces = [*f, *g].map(|k| &part.faces[k].surface);
-    let run = |e: &Edge, forward: bool| -> Vec<Vec3> {
+    let run = |e: &Edge, forward: bool, n: usize| -> Vec<Vec3> {
         let (ta, tb) = e.range();
         let (from, to) = if forward { (ta, tb) } else { (tb, ta) };
-        let at = |k: usize| e.curve.point(from + (to - from) * k as f64 / 48.0);
-        (0..=48).map(at).collect()
+        let at = |k: usize| e.curve.point(from + (to - from) * k as f64 / n as f64);
+        (0..=n).map(at).collect()
     };
-    let (first, second) = (run(a, ahead), run(b, near(v, b.start)));
+    // (as dense on the one as on the other: a curve through points crowded at one end swings)
+    let long = |e: &Edge| {
+        let points = run(e, true, 48);
+        points
+            .windows(2)
+            .map(|w| (w[1] - w[0]).length())
+            .sum::<f64>()
+    };
+    let share = long(a) / (long(a) + long(b)).max(1e-300);
+    let n = ((96.0 * share).round() as usize).clamp(3, 93);
+    let (first, second) = (run(a, ahead, n), run(b, near(v, b.start), 96 - n));
     // (the ways the two leave the vertex they share)
     let leaves = |e: &Edge| {
         let (ta, tb) = e.range();
@@ -828,16 +838,23 @@ fn one_free_stretch(part: &Part, a: &Arc<Edge>, b: &Arc<Edge>, tol: f64) -> Opti
         .into_iter()
         .chain(second.into_iter().skip(1))
         .collect();
+    let on_surfaces = |p: Vec3| {
+        surfaces.iter().all(|s| {
+            let (u, v) = s.inverse(p, None);
+            (s.point(u, v) - p).length() < 10.0 * tol
+        })
+    };
+    // (its far ends first: a surface that stops where the two meet is told by them)
+    if !on_surfaces(points[0]) || !on_surfaces(points[96]) {
+        return None;
+    }
     let size = diag_of(part).max(1.0);
     let (curve, range) =
         crate::ssi::curve_through(&points, false, surfaces[0], surfaces[1], tol, size);
     let whole = Edge::spanning(curve, points[0], points[96], range.0, range.1);
     let on_both = (0..=64).all(|k| {
-        let p = (whole.curve).point(range.0 + (range.1 - range.0) * k as f64 / 64.0);
-        surfaces.iter().all(|s| {
-            let (u, v) = s.inverse(p, None);
-            (s.point(u, v) - p).length() < 10.0 * tol
-        })
+        let t = range.0 + (range.1 - range.0) * k as f64 / 64.0;
+        on_surfaces(whole.curve.point(t))
     });
     on_both.then_some((whole, v))
 }
@@ -2809,6 +2826,14 @@ fn fillet_chain_or_taper(
                 return Ok(out);
             }
         }
+        if !chamfer {
+            if let Some(mut out) = super::direct_free::linked(part, &[edge], size) {
+                super::made_by("a chain's links");
+                out.name = part.name.clone();
+                out.color = part.color;
+                return Ok(out);
+            }
+        }
         Err(e)
     })
 }
@@ -2908,6 +2933,21 @@ fn fillet_chain_at(
         None => None,
     };
     if let Some(out) = strips.filter(rim_result_is_sound) {
+        // (where the chain comes back to a sharp corner its two ends cross, which one family of
+        // strips tells only so well)
+        let off = super::direct_free::strayed(part, &out);
+        if super::trace() {
+            eprintln!(
+                "fillet: strips' edges off their faces by {:.1e} of the size",
+                off / size
+            );
+        }
+        if off > 1e-3 * size && !chamfer {
+            if let Some(better) = super::direct_free::linked(part, &chain, size) {
+                super::made_by("a chain's links");
+                return Ok(named(better));
+            }
+        }
         super::made_by("a chain's strips");
         return Ok(named(out));
     }
