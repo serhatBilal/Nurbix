@@ -37,6 +37,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::OpenGcode => "Read a program back (any CAM system's): preview, report, time, stock",
         Cmd::MachiningJob => "the whole way from the blank to the part: setups, tools and operations, worked out together, checked, played move by move and saved as G-code",
         Cmd::Turning => "a shaft or a bush made on a lathe from bar: facing, drilling, roughing, finishing, grooves, threads and parting off, turned end for end, checked, played and saved as G-code",
+        Cmd::Moving => "how the mechanism moves under motors, gravity, loads, springs and friction: speeds, the forces in the joints, the torque and the power it takes, as curves over time",
         Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
         Cmd::SaveJob => "the 2.5D paths, the 3-axis finish and the drilling made so far in one program, changing tools between them",
         Cmd::SimulateStock => "the paths made so far cut a block of stock: material left, gouges, rapids through stock, cuts above the flutes",
@@ -377,6 +378,8 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::Mate, Cmd::ReleaseMate]);
                 ui.separator();
                 self.items(ui, &[Cmd::StandardPart]);
+                ui.separator();
+                self.items(ui, &[Cmd::Moving]);
                 ui.separator();
                 self.items(ui, &[Cmd::Interference, Cmd::Explode, Cmd::Bom]);
             });

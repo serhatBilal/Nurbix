@@ -31,6 +31,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   or the program makes up for the table itself. The tool, its shank and its holder are measured
   against the part and what holds it at every place, and the material is shown and played as it is
   from every side. Checked by simulation only, like all programs.
+- **Motion simulation.** Assembly ▸ Motion simulation works out how a mechanism moves over time: hinges and
+  sliders driven by motors (a speed, places, formulas, a torque), gravity, loads, brakes, friction,
+  damping, springs and the stops of limited mates, with the bodies' own masses. Gears, belts, racks and
+  screws hand on their forces to the shafts. The motion is played with the forces in the joints as arrows,
+  and speeds, joint forces, motor torque and power are drawn as curves and saved as CSV. Bodies do not
+  touch one another in it. Also as `nurbix motion` on the command line and as the `motion` tool for
+  assistants.
+- **Ring gears:** a gear coupling may be with teeth inside. Assistants can couple mates with the `couple` tool.
 - **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
 
 ### Changed

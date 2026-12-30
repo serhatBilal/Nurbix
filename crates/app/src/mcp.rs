@@ -259,6 +259,7 @@ fn tools() -> Value {
     ]);
     let all = list.as_array_mut().expect("a list");
     all.extend(crate::mcp_parts::tools());
+    all.extend(crate::mcp_motion::tools());
     all.extend(crate::mcp_wires::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
@@ -278,6 +279,7 @@ fn tools() -> Value {
                 | "cam"
                 | "machining"
                 | "turning"
+                | "motion"
                 | "take_apart"
                 | "release"
         );
@@ -288,7 +290,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "deviation" | "relief"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "motion" | "deviation" | "relief"
             ),
         });
     }
@@ -631,6 +633,8 @@ impl Session {
             "cam" => self.cam(args),
             "machining" => self.machining(args),
             "turning" => self.turning(args),
+            "couple" => self.couple(args),
+            "motion" => self.motion(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),
             "deviation" => self.deviation(args),
             "relief" => self.relief(args),

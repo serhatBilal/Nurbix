@@ -97,6 +97,8 @@ A part that several projects use can have a file of its own: **Properties ▸ Co
 
 Mates may close a loop, as in a four-bar linkage: change the **Turn** of its crank in Properties, or run a motion study, and the other parts follow.
 
+**Assembly ▸ Motion simulation…** works out how the mechanism moves over time. Pick a joint in its list and give it a motor (a speed, for example), give the driven shaft its load as a brake, add forces and springs, and choose **Work out**. The motion plays below the view with the forces in the joints as arrows, and curves show speeds, forces, the motor's torque and its power; point at a curve to read it, **Save as CSV…** for a table. Gears, belts, racks and screws are made in Properties: tick **Coupled** on the hinge or slider that follows. Bodies do not touch one another in it: only mates and couplings hold them.
+
 **Assembly ▸ Interference check** shows where bodies overlap, **Assembly ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.
 
 ## Technical drawings

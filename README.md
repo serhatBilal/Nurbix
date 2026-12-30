@@ -71,7 +71,7 @@ The [tutorials](docs/tutorials/en.md) take you from an empty window to a finishe
 - **Solids:** extrude (with draft), revolve, loft (taper, twist, or through sections of any shapes, led by guide curves or closed to a ring), sweep along a path or a curve in space (size, turn and dimensions by laws), pipe, helix (coils, springs, threads), shell; sketches on faces cut pockets or add bosses; exact boxes, cylinders, spheres, cones and tori.
 - **Curves and surfaces:** splines in space, curves projected onto bodies, intersections, two views combined; surfaces through curves, fills, blends with G2 or G3 continuity, offset, thicken; faces shaped by their control points, exact trims, knitting and healing.
 - **Modifying:** exact boolean union, subtract and intersect; fillets and chamfers (many edges at once, variable radius, tangent chains, curvature-continuous G2), corner blends, holes, patterns, mirrors; failed features show why.
-- **Assemblies:** components held by mates, used many times and edited in place; part files that follow their source, closed mechanisms, exploded views, interference checks.
+- **Assemblies:** components held by mates, used many times and edited in place; part files that follow their source, closed mechanisms, exploded views, interference checks; motion simulation with motors, gears, belts, loads, springs and friction, giving speeds, joint forces, torque and power as curves.
 - **Drawings:** several sheets with any number of views; projections, sections and details with exact hidden lines, dimensions made by the program or placed by hand, GD&T; the model's 3D tolerances go onto the drawing and into STEP; SVG, DXF and PDF out.
 - **Reuse and checks:** families of parts from one table, rules watched while you work (thinnest wall, gap, mass), and features of your own to place on any part.
 - **CAM:** jobs from the blank to the part in several setups, each operation working on what the last one left, checked for collisions; four and five axis milling with a leaning tool; turning from bar with grooves, threads and parting off; 2.5D roughing and finishing, 3-axis finishing, drilling, 2D cutting and V-carving; stock simulation; G-code for GRBL, LinuxCNC, Mach3, Fanuc and Haas.
@@ -120,6 +120,7 @@ keeps its history: the steps open in the program with their sketches, dimensions
 | `nurbix-mesh` | triangle meshes, mesh booleans, drawings, CAM toolpaths and G-code |
 | `nurbix-solver` | 2D geometric constraint solver |
 | `nurbix-fea` | tetrahedral meshing and finite element analysis |
+| `nurbix-dynamics` | motion of rigid bodies held by joints, with their forces |
 | `nurbix-step`, `nurbix-iges`, `nurbix-xt`, `nurbix-jt`, `nurbix-dwg`, `nurbix-threedm` | file formats |
 | `nurbix` | the application (egui + wgpu) |
 | `nurbix-py` | the Python module |

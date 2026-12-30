@@ -1,0 +1,11 @@
+[package]
+name = "nurbix-dynamics"
+description = "Motion of rigid mechanisms under motors, gravity, loads, springs and friction for Nurbix"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nurbix-nurbs = { path = "../nurbs" }

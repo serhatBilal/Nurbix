@@ -129,77 +129,7 @@ impl NurbixApp {
                 app.fit_view();
             }
             (_, Some("drill")) => app.demo_drill(),
-            (_, Some("joints")) => {
-                // a plate with two arms hinged on it, the second geared to the first (20 teeth
-                // driving 40) and a rack driven by the first (a pinion of radius 10)
-                use nurbix_nurbs::Vec3;
-                let bar = |sx: f64| Geometry::Box {
-                    sx,
-                    sy: 6.0,
-                    sz: 4.0,
-                };
-                let plate = app.add(
-                    Geometry::Box {
-                        sx: 120.0,
-                        sy: 70.0,
-                        sz: 5.0,
-                    },
-                    [0.0; 3],
-                );
-                let a = app.add(bar(40.0), [27.0, 37.0, 5.0]);
-                let b = app.add(bar(28.0), [77.0, 37.0, 5.0]);
-                let rack = app.add(
-                    Geometry::Box {
-                        sx: 70.0,
-                        sy: 6.0,
-                        sz: 6.0,
-                    },
-                    [20.0, 8.0, 5.0],
-                );
-                let z = Vec3::new(0.0, 0.0, 1.0);
-                let find = |app: &NurbixApp, id: u64| app.bodies.iter().position(|b| b.id == id);
-                if let (Some(pi), Some(ai), Some(bi), Some(ri)) = (
-                    find(app, plate),
-                    find(app, a),
-                    find(app, b),
-                    find(app, rack),
-                ) {
-                    let plate_b = app.bodies[pi].clone();
-                    for (i, p) in [
-                        (ai, Vec3::new(30.0, 40.0, 5.0)),
-                        (bi, Vec3::new(80.0, 40.0, 5.0)),
-                    ] {
-                        app.bodies[i] = hinge_mated(&app.bodies[i], (p, z), &plate_b, (p, z));
-                    }
-                    let x = Vec3::new(1.0, 0.0, 0.0);
-                    let rp = Vec3::new(20.0, 11.0, 8.0);
-                    app.bodies[ri] = slider_mated(&app.bodies[ri], (rp, x), &plate_b, (rp, x));
-                    let lead = app.bodies[ai].mates[0].gap;
-                    let gb = app.bodies[bi].mates[0].gap;
-                    app.bodies[bi].mates[0].follow = Some(Follow {
-                        kind: Coupling::Gear,
-                        body: a,
-                        mate: 0,
-                        a: 20.0,
-                        b: 40.0,
-                        offset: gb + 0.5 * lead,
-                    });
-                    let slide = app.bodies[ri].mates[0].gap;
-                    app.bodies[ri].mates[0].follow = Some(Follow {
-                        kind: Coupling::RackPinion,
-                        body: a,
-                        mate: 0,
-                        a: 10.0,
-                        b: 0.0,
-                        offset: slide - 10.0 * lead.to_radians(),
-                    });
-                    app.bodies[ai].mates[0].limits = Some([lead, lead + 360.0]);
-                    app.bodies[ai].mates[0].gap = lead + 75.0;
-                    solve_mates(&mut app.bodies);
-                    app.selected = Some(b);
-                }
-                app.fit_view();
-            }
+            (_, Some("joints")) => app.demo_joints(),
             (_, Some("deviation")) => {
                 // a ball and a "scan" of it: noise of ±0.02, a dent and a bump
                 let id = app.add(Geometry::Sphere { r: 15.0 }, [0.0, 0.0, 0.0]);
@@ -490,6 +420,14 @@ impl NurbixApp {
                 app.demo_boolean();
                 app.tools.open = true;
                 app.tools.tools = Some(crate::tooling::default_library());
+            }
+            (_, Some(d)) if d.starts_with("mechanism") => {
+                // a train of gears driven, or "mechanism-crank" a crank with its piston
+                match d == "mechanism-crank" {
+                    true => drop(app.demo_linkage()),
+                    false => app.demo_joints(),
+                }
+                app.moving_demo();
             }
             (_, Some("chain")) => app.demo_chain(),
             (_, Some("keyway")) => app.demo_keyway(),
@@ -2354,6 +2292,79 @@ impl NurbixApp {
     /// A round-wire spring: a circle of radius 2 at distance 20 from the axis, 4 turns.
     /// A four-bar linkage ("linkage"): a frame, a crank that turns all the way round, a coupler
     /// and a rocker, hinged on one another; with "linkage-study" a motion study of the crank.
+    fn demo_joints(&mut self) {
+        let app = self;
+        // a plate with two arms hinged on it, the second geared to the first (20 teeth
+        // driving 40) and a rack driven by the first (a pinion of radius 10)
+        use nurbix_nurbs::Vec3;
+        let bar = |sx: f64| Geometry::Box {
+            sx,
+            sy: 6.0,
+            sz: 4.0,
+        };
+        let plate = app.add(
+            Geometry::Box {
+                sx: 120.0,
+                sy: 70.0,
+                sz: 5.0,
+            },
+            [0.0; 3],
+        );
+        let a = app.add(bar(40.0), [27.0, 37.0, 5.0]);
+        let b = app.add(bar(28.0), [77.0, 37.0, 5.0]);
+        let rack = app.add(
+            Geometry::Box {
+                sx: 70.0,
+                sy: 6.0,
+                sz: 6.0,
+            },
+            [20.0, 8.0, 5.0],
+        );
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let find = |app: &NurbixApp, id: u64| app.bodies.iter().position(|b| b.id == id);
+        if let (Some(pi), Some(ai), Some(bi), Some(ri)) = (
+            find(app, plate),
+            find(app, a),
+            find(app, b),
+            find(app, rack),
+        ) {
+            let plate_b = app.bodies[pi].clone();
+            for (i, p) in [
+                (ai, Vec3::new(30.0, 40.0, 5.0)),
+                (bi, Vec3::new(80.0, 40.0, 5.0)),
+            ] {
+                app.bodies[i] = hinge_mated(&app.bodies[i], (p, z), &plate_b, (p, z));
+            }
+            let x = Vec3::new(1.0, 0.0, 0.0);
+            let rp = Vec3::new(20.0, 11.0, 8.0);
+            app.bodies[ri] = slider_mated(&app.bodies[ri], (rp, x), &plate_b, (rp, x));
+            let lead = app.bodies[ai].mates[0].gap;
+            let gb = app.bodies[bi].mates[0].gap;
+            app.bodies[bi].mates[0].follow = Some(Follow {
+                kind: Coupling::Gear,
+                body: a,
+                mate: 0,
+                a: 20.0,
+                b: 40.0,
+                offset: gb + 0.5 * lead,
+            });
+            let slide = app.bodies[ri].mates[0].gap;
+            app.bodies[ri].mates[0].follow = Some(Follow {
+                kind: Coupling::RackPinion,
+                body: a,
+                mate: 0,
+                a: 10.0,
+                b: 0.0,
+                offset: slide - 10.0 * lead.to_radians(),
+            });
+            app.bodies[ai].mates[0].limits = Some([lead, lead + 360.0]);
+            app.bodies[ai].mates[0].gap = lead + 75.0;
+            solve_mates(&mut app.bodies);
+            app.selected = Some(b);
+        }
+        app.fit_view();
+    }
+
     fn demo_linkage(&mut self) -> u64 {
         use crate::model::{hinge_mated, Mate};
         // a flat bar of `long` with a hole at each end, its first hole at the origin

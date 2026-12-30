@@ -1227,6 +1227,8 @@ struct FileDto {
     machining: Option<crate::job::Job>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turning: Option<crate::lathe::Job>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motion: Option<crate::mechanism::Study>,
 }
 
 /// A reference plane (`a` origin, `b` normal, `c` x), axis (`a` point, `b` direction) or
@@ -2066,6 +2068,8 @@ pub struct Settings {
     pub machining: Option<crate::job::Job>,
     /// How its part is made on a lathe.
     pub turning: Option<crate::lathe::Job>,
+    /// How it moves under motors and loads.
+    pub motion: Option<crate::mechanism::Study>,
 }
 
 /// A configuration of the project: parameters with other expressions, and features left out
@@ -3231,6 +3235,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         feature: settings.feature.clone(),
         machining: settings.machining.clone(),
         turning: settings.turning.clone(),
+        motion: settings.motion.clone(),
     };
     serde_json::to_string(&dto).expect("document serialises")
 }
@@ -3296,6 +3301,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         feature: dto.feature,
         machining: dto.machining,
         turning: dto.turning,
+        motion: dto.motion,
     };
     let mut settings = settings;
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();

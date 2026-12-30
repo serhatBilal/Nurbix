@@ -1502,7 +1502,8 @@ impl MateKind {
 /// pinion and screw joints): the ratio from the two numbers it keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coupling {
-    /// Two hinges turning opposite ways, `a` and `b` the leader's and follower's teeth.
+    /// Two hinges turning opposite ways, `a` and `b` the leader's and follower's teeth; those
+    /// of a ring gear, with its teeth inside, are negative: the two turn the same way.
     Gear,
     /// Two hinges turning the same way, `a` and `b` the leader's and follower's pulley
     /// diameters.
@@ -1567,7 +1568,11 @@ impl Follow {
         let deg = std::f64::consts::PI / 180.0;
         let pos = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
         match (self.kind, leader, follower) {
-            (Coupling::Gear, Revolute, Revolute) => Some(-pos(self.a)? / pos(self.b)?),
+            (Coupling::Gear, Revolute, Revolute) => {
+                pos(self.a.abs())?;
+                pos(self.b.abs())?;
+                (self.a > 0.0 || self.b > 0.0).then_some(-self.a / self.b)
+            }
             (Coupling::Belt, Revolute, Revolute) => Some(pos(self.a)? / pos(self.b)?),
             (Coupling::RackPinion, Revolute, Slider) => Some(pos(self.a)? * deg),
             (Coupling::RackPinion, Slider, Revolute) => Some(1.0 / (pos(self.a)? * deg)),
@@ -1635,6 +1640,19 @@ impl Mate {
         match self.limits {
             Some([a, b]) => self.gap.clamp(a.min(b), a.max(b)),
             None => self.gap,
+        }
+    }
+
+    /// Coupled as `follow` says to a mate of kind `leader` standing at `value`, with the offset
+    /// that keeps it where it stands. Not where the coupling does not join the two.
+    pub fn couple(&mut self, follow: Follow, leader: MateKind, value: f64) {
+        if let Some(r) = follow.ratio(leader, self.kind) {
+            let now = match follow.sets_along(self.kind) {
+                true => self.along,
+                false => self.held_gap(),
+            };
+            let offset = now - r * value;
+            self.follow = Some(Follow { offset, ..follow });
         }
     }
 
@@ -6155,6 +6173,15 @@ mod tests {
             offset: 0.0,
         };
         assert_eq!(f.ratio(MateKind::Revolute, MateKind::Slider), None);
+        // a gear in a ring of 60 teeth turns the same way; two rings do not mesh
+        let two = |a: f64, b: f64| {
+            let f = Follow { a, b, ..f.clone() };
+            f.ratio(MateKind::Revolute, MateKind::Revolute)
+        };
+        assert_eq!(two(20.0, 60.0), Some(-1.0 / 3.0));
+        assert_eq!(two(20.0, -60.0), Some(1.0 / 3.0));
+        assert_eq!(two(-60.0, 20.0), Some(3.0));
+        assert_eq!((two(-60.0, -20.0), two(0.0, 20.0)), (None, None));
     }
 
     #[test]

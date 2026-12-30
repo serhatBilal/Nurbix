@@ -31,6 +31,9 @@ usage:
                                    as G-code; fails when an operation runs into something
   nurbix turn <project.nbx> <output.nc>
                                    the same for its turning job
+  nurbix motion <project.nbx> <output.csv>
+                                   its motion study worked out: places, speeds, forces, torques
+                                   and power over time; fails when the mechanism locks
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -65,6 +68,7 @@ pub fn is_command(first: &str) -> bool {
             | "check"
             | "machine"
             | "turn"
+            | "motion"
             | "info"
             | "mcp"
     )
@@ -88,6 +92,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "check" => check(rest),
         "machine" => machine(rest),
         "turn" => turn(rest),
+        "motion" => motion(rest),
         "info" => info(rest),
         "mcp" => {
             let stdin = std::io::stdin();
@@ -568,6 +573,31 @@ fn turn(args: &[String]) -> Result<String, String> {
     }
     said.extend(write_files(job, &planned, Path::new(output))?);
     Ok(said.join("\n"))
+}
+
+/// The motion study of a project as a table over time.
+fn motion(args: &[String]) -> Result<String, String> {
+    let [file, output] = args else {
+        return Err("usage: nurbix motion <project.nbx> <output.csv>".into());
+    };
+    let loaded = load(Path::new(file))?;
+    let s = &loaded.settings;
+    let study =
+        (s.motion.as_ref()).ok_or_else(|| format!("{file}: there is no motion study in it"))?;
+    let vars = crate::family::values(s, s.active).unwrap_or_default();
+    let out = crate::mechanism::work(study, &loaded.bodies, &loaded.cache, &vars, &|_| {})?;
+    std::fs::write(output, out.csv()).map_err(|e| format!("{output}: {e}"))?;
+    let mut said = out.notes.clone();
+    said.extend(out.report());
+    said.push(format!("{output}: written"));
+    match &out.stopped {
+        Some((t, why)) => Err(format!(
+            "stopped after {} s: {why}\n{}",
+            crate::mechanism::figure(*t),
+            said.join("\n")
+        )),
+        None => Ok(said.join("\n")),
+    }
 }
 
 fn info(args: &[String]) -> Result<String, String> {

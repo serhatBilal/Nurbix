@@ -156,6 +156,10 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     ],
                 ),
                 (
+                    "Motion",
+                    vec![(Run(Cmd::Moving), Icon::Motion, "Simulate motion")],
+                ),
+                (
                     "Inspect",
                     vec![
                         (Run(Cmd::Interference), Icon::Interference, "Interference"),

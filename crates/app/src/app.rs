@@ -41,6 +41,7 @@ mod mirror;
 mod mold;
 mod motion;
 mod mover;
+mod moving;
 mod netpoints;
 mod own;
 mod palette;
@@ -539,6 +540,8 @@ pub struct NurbixApp {
     jobs: jobs::JobState,
     /// The turning job's.
     lathe: lathes::LatheState,
+    /// The motion study's.
+    moving: moving::MotionState,
     /// The Minkowski sum window: the body and the convex body.
     minkowski_dialog: Option<(Option<u64>, Option<u64>)>,
     gview: gview::GcodeView,
@@ -808,6 +811,7 @@ impl NurbixApp {
             tools: tools::ToolLibrary::default(),
             jobs: Default::default(),
             lathe: Default::default(),
+            moving: Default::default(),
             minkowski_dialog: None,
             gview: gview::GcodeView::default(),
             continuity_dialog: None,
@@ -929,6 +933,7 @@ impl NurbixApp {
         params.drawing = self.drawing_rest.clone();
         params.machining = self.jobs.rest.clone();
         params.turning = self.lathe.rest.clone();
+        params.motion = self.moving.rest.clone();
         self.drawing_stepped = true;
         self.dirty = true;
         self.edits += 1;
@@ -951,11 +956,13 @@ impl NurbixApp {
             self.drawing_rest = self.settings.drawing.clone();
             self.jobs.rest = self.settings.machining.clone();
             self.lathe.rest = self.settings.turning.clone();
+            self.moving.rest = self.settings.motion.clone();
             return;
         }
         let same = self.settings.drawing == self.drawing_rest
             && self.settings.machining == self.jobs.rest
-            && self.settings.turning == self.lathe.rest;
+            && self.settings.turning == self.lathe.rest
+            && self.settings.motion == self.moving.rest;
         if same || ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -964,6 +971,7 @@ impl NurbixApp {
         self.drawing_rest = self.settings.drawing.clone();
         self.jobs.rest = self.settings.machining.clone();
         self.lathe.rest = self.settings.turning.clone();
+        self.moving.rest = self.settings.motion.clone();
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
@@ -978,6 +986,7 @@ impl NurbixApp {
         self.drawing_rest = self.settings.drawing.clone();
         self.jobs.rest = self.settings.machining.clone();
         self.lathe.rest = self.settings.turning.clone();
+        self.moving.rest = self.settings.motion.clone();
         self.evaluate_parameters();
         self.upload_pending = true;
         was
@@ -1359,6 +1368,7 @@ impl eframe::App for NurbixApp {
             }
         }
         self.side_panel(ui);
+        self.moving_strip(ui);
         // the tools draw themselves into the side panel's tabs (or a window of their own)
         self.boolean_dialog_ui(ctx);
         self.pattern_dialog_ui(ctx);
@@ -1378,6 +1388,8 @@ impl eframe::App for NurbixApp {
         self.job_ui(ctx);
         self.lathe_tick(ctx);
         self.lathe_ui(ctx);
+        self.moving_tick(ctx);
+        self.moving_ui(ctx);
         self.motion_study_ui(ctx);
         self.revisions_ui(ctx);
         self.plugins_ui(ctx);
@@ -1621,19 +1633,26 @@ fn coupling_ui(
         .copied();
     ui.horizontal_wrapped(|ui| match f.kind {
         Coupling::Gear => {
+            let mut ring = f.a * f.b < 0.0;
+            let (mut a, mut b) = (f.a.abs(), f.b.abs());
             ui.label(tr("Teeth"));
-            ui.add(
-                egui::DragValue::new(&mut f.a)
-                    .speed(0.2)
-                    .range(1.0..=10_000.0)
-                    .prefix(tr("leader ")),
-            );
-            ui.add(
-                egui::DragValue::new(&mut f.b)
-                    .speed(0.2)
-                    .range(1.0..=10_000.0)
-                    .prefix(tr("this ")),
-            );
+            for (v, name) in [(&mut a, tr("leader ")), (&mut b, tr("this "))] {
+                ui.add(
+                    egui::DragValue::new(v)
+                        .speed(0.2)
+                        .range(1.0..=10_000.0)
+                        .prefix(name),
+                );
+            }
+            ui.checkbox(&mut ring, tr("Ring gear")).on_hover_text(tr(
+                "The larger one has its teeth inside: the two turn the same way",
+            ));
+            // (the ring's teeth are negative)
+            (f.a, f.b) = match (ring, a > b) {
+                (false, _) => (a, b),
+                (true, true) => (-a, b),
+                (true, false) => (a, -b),
+            };
         }
         Coupling::Belt => {
             ui.label(tr("Pulley diameters"));
@@ -1677,16 +1696,8 @@ fn coupling_ui(
         .is_none_or(|b| (b.kind, b.body, b.mate, b.a, b.b) != (f.kind, f.body, f.mate, f.a, f.b));
     if changed {
         if let Some((_, _, lk, lv)) = leader {
-            if let Some(r) = f.ratio(lk, kind) {
-                let now = if f.sets_along(kind) {
-                    m.along
-                } else {
-                    m.held_gap()
-                };
-                if let Some(f) = m.follow.as_mut() {
-                    f.offset = now - r * lv;
-                }
-            }
+            let f = f.clone();
+            m.couple(f, lk, lv);
         }
     }
 }

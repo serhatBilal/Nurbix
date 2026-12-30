@@ -20,6 +20,7 @@ nurbix-xt = { path = "../xt" }
 nurbix-jt = { path = "../jt" }
 nurbix-3dm = { path = "../threedm" }
 nurbix-dwg = { path = "../dwg" }
+nurbix-dynamics = { path = "../dynamics" }
 nurbix-fea = { path = "../fea" }
 nurbix-solver = { path = "../solver", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

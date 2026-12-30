@@ -111,8 +111,13 @@ impl Camera {
         self.pitch = (self.pitch + dy * 0.008).clamp(-lim, lim);
     }
 
+    /// How long a pixel is where the camera looks at.
+    pub fn pixel_size(&self, viewport_h: f64) -> f64 {
+        2.0 * self.dist * (self.fov_y / 2.0).tan() / viewport_h.max(1.0)
+    }
+
     pub fn pan(&mut self, dx_px: f64, dy_px: f64, viewport_h: f64) {
-        let scale = 2.0 * self.dist * (self.fov_y / 2.0).tan() / viewport_h.max(1.0);
+        let scale = self.pixel_size(viewport_h);
         let (_, r, u) = self.basis();
         self.target += (r * -dx_px + u * dy_px) * scale;
     }

@@ -36,6 +36,7 @@ pub enum Icon {
     Tolerance,
     Section,
     Interference,
+    Motion,
     Zebra,
     Curvature,
     Draft,
@@ -588,6 +589,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             dot(0.5, 0.40, 0.05);
             thin_line(&[(0.26, 0.62), (0.50, 0.62), (0.50, 0.74), (0.74, 0.74)]);
         }
+        Icon::Motion => {
+            // a crank going round, and the rod it swings
+            arc(0.36, 0.60, 0.26, -PI * 0.42, PI * 1.25);
+            closed(&[(0.34, 0.24), (0.52, 0.34), (0.36, 0.44)]);
+            line(&[(0.36, 0.60), (0.56, 0.72), (0.90, 0.24)]);
+            painter.circle_filled(at(0.36, 0.60), 0.055 * s, color);
+            painter.circle_filled(at(0.56, 0.72), 0.055 * s, color);
+            painter.circle_filled(at(0.90, 0.24), 0.055 * s, color);
+        }
         Icon::Simulate => {
             cube(0.5, 0.40, 1.0);
             painter.circle_filled(at(0.72, 0.74), 0.15 * s, color);
@@ -1120,7 +1130,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 134] = [
+pub const ALL: [Icon; 135] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1151,6 +1161,7 @@ pub const ALL: [Icon; 134] = [
     Icon::Tolerance,
     Icon::Section,
     Icon::Interference,
+    Icon::Motion,
     Icon::Zebra,
     Icon::Curvature,
     Icon::Draft,

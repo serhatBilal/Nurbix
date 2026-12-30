@@ -97,6 +97,8 @@ Birden çok projede kullanılan parçanın kendi dosyası olabilir: **Özellikle
 
 Eşlemeler, dört çubuk mekanizmasında olduğu gibi kapalı bir döngü kurabilir: Özellikler'de krankın **Dönüş** değerini değiştirin ya da hareket etüdü çalıştırın, öteki parçalar onu izler.
 
+**Montaj ▸ Hareket benzetimi…** mekanizmanın zaman içinde nasıl hareket ettiğini hesaplar. Listeden bir bağlantı seçip ona bir motor verin (örneğin bir hız), tahrik edilen mile yükünü fren olarak girin, kuvvet ve yay ekleyin, sonra **Hesapla**'yı seçin. Hareket görünümün altında oynatılır; bağlantılardaki kuvvetler ok olarak, hızlar, kuvvetler, motorun torku ve gücü eğri olarak görünür. Bir eğrinin üzerine gelince değeri okunur, **CSV kaydet…** tablo yazar. Dişli, kayış, kremayer ve vida bağları Özellikler'de kurulur: izleyen menteşe ya da kızakta **Bağlı**'yı işaretleyin. Gövdeler burada birbirine çarpmaz: onları yalnızca eşlemeler ve bağlar tutar.
+
 **Montaj ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Montaj ▸ Malzeme listesi** parçaları gösterir; hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.
 
 ## Teknik resim

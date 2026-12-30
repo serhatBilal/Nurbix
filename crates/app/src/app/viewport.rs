@@ -488,6 +488,7 @@ impl NurbixApp {
         self.draw_deviation(ui, rect);
         self.draw_gcode(ui, rect);
         self.draw_motion_paths(ui, rect);
+        self.draw_forces(ui, rect);
         self.draw_parting_line(ui, rect);
         self.fea_legend(ui, rect);
         self.draw_mode_shape(ui, rect);
@@ -641,10 +642,14 @@ impl NurbixApp {
     /// too, so what is clicked is what is seen).
     pub(super) fn shown_bodies(&self) -> std::borrow::Cow<'_, [Body]> {
         let open = self.bodies.assembly.open;
-        if self.explode == 0.0 && open.is_none() {
+        let moves = self.moving_shown();
+        if self.explode == 0.0 && open.is_none() && !moves {
             return std::borrow::Cow::Borrowed(&self.bodies);
         }
         let mut out = exploded(&self.bodies, &self.cache, self.explode, self.explode_axes);
+        if moves {
+            self.moving_pose(&mut out);
+        }
         if let Some(open) = open {
             // what is not of the open component stands back
             let back = match self.theme.mode {

@@ -41,12 +41,14 @@ mod mcp_family;
 mod mcp_job;
 mod mcp_lathe;
 mod mcp_more;
+mod mcp_motion;
 mod mcp_own;
 mod mcp_parts;
 mod mcp_sheets;
 mod mcp_steps;
 mod mcp_tolerances;
 mod mcp_wires;
+mod mechanism;
 mod model;
 #[cfg(test)]
 mod naming_measure;
