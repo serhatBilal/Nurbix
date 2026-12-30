@@ -343,6 +343,15 @@ impl NurbixApp {
                 }
                 app.cam_generate();
             }
+            // a shaft milled all round on four axes, and a cone with holes square to its wall
+            // on five ("…-op" one operation, "…-part" against the part, "…-play" on the way)
+            (_, Some(d)) if d.starts_with("job-round") || d.starts_with("job-lean") => {
+                let part = crate::job_lean::example_part(d.starts_with("job-lean"));
+                app.add(Geometry::Brep(Arc::new(part)), [0.0; 3]);
+                app.fit_view();
+                app.work.inline = true;
+                app.job_demo(d);
+            }
             (_, Some(d)) if d == "job" || d.starts_with("job-") => {
                 // a plate with a bowl, a round pocket and holes, a pocket under it, machined out
                 // of its blank from both sides: "job-part" against the finished part, "job-under"

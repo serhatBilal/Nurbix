@@ -6,6 +6,7 @@
 
 mod adaptive;
 mod blank;
+mod exact;
 pub use adaptive::adaptive;
 pub(crate) use blank::stretches;
 pub use blank::{face, rough_blank, Blank};
@@ -691,6 +692,7 @@ pub fn rough(mesh: &TriMesh, prm: &CamParams) -> Result<Toolpath, String> {
     if tp.passes.is_empty() {
         return Err("the tool fits nowhere around the part".into());
     }
+    exact::true_up(&mut tp, mesh, (keep, prm.allowance.max(0.0)), st.g.cell);
     Ok(tp)
 }
 
@@ -859,6 +861,7 @@ pub fn walls_floors_to(
     if tp.passes.is_empty() {
         return Err("nothing to finish: no walls or floors the tool reaches".into());
     }
+    exact::true_up(&mut tp, mesh, (keep, 0.0), st.g.cell);
     Ok(tp)
 }
 
@@ -951,6 +954,7 @@ pub fn rest_rough(
     if tp.passes.is_empty() {
         return Err("no rest material: the previous tool reached everywhere this one does".into());
     }
+    exact::true_up(&mut tp, mesh, (keep, prm.allowance.max(0.0)), st.g.cell);
     Ok(tp)
 }
 
@@ -1275,6 +1279,91 @@ mod tests {
     fn clear_of(part: &TriMesh, r: f64, tol: f64) -> impl Fn([f64; 2], f64) -> bool + '_ {
         let dc = crate::finish::DropCutter::new(part, crate::finish::Cutter::Flat, r - tol);
         move |p, z| dc.height(p[0], p[1]) <= z + 1e-6
+    }
+
+    /// How near the paths at each depth come to `mesh`'s edges seen from above, and how far
+    /// from `keep` the places following a wall are at most.
+    fn off_walls(tp: &Toolpath, edges: &[[[f64; 2]; 2]], keep: f64) -> (f64, f64) {
+        let far = |p: [f64; 2]| {
+            edges.iter().fold(f64::MAX, |m, [a, b]| {
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let l = d[0] * d[0] + d[1] * d[1];
+                let f = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l).clamp(0.0, 1.0);
+                m.min((p[0] - a[0] - d[0] * f).hypot(p[1] - a[1] - d[1] * f))
+            })
+        };
+        let (mut least, mut off) = (f64::MAX, 0.0f64);
+        for pass in &tp.passes {
+            for (n, p) in pass.paths.iter().enumerate() {
+                let ways = p.len() - usize::from(pass.is_open(n));
+                for (i, a) in p.iter().enumerate().take(ways) {
+                    let b = p[(i + 1) % p.len()];
+                    for k in 0..200 {
+                        let f = k as f64 / 200.0;
+                        let d = far([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+                        least = least.min(d);
+                        if d < keep + 0.3 {
+                            off = off.max((d - keep).abs());
+                        }
+                    }
+                }
+            }
+        }
+        (least, off)
+    }
+
+    #[test]
+    fn walls_are_followed_exactly() {
+        // an L turned askew on a plate far larger: sharp corners out and one in
+        let (s, c) = 0.3f64.sin_cos();
+        let turn = |p: [f64; 2]| [p[0] * c - p[1] * s + 120.0, p[0] * s + p[1] * c + 60.0];
+        let l = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 15.0],
+            [18.0, 15.0],
+            [18.0, 35.0],
+            [0.0, 35.0],
+        ];
+        let l = l.map(turn);
+        let mut mesh = cuboid(240.0, 160.0, 5.0);
+        mesh.vertices.iter_mut().for_each(|v| v.z -= 5.0);
+        let mut wall = TriMesh::default();
+        for z in [0.0, 12.0] {
+            wall.vertices
+                .extend(l.iter().map(|p| Vec3::new(p[0], p[1], z)));
+        }
+        for k in 0..6u32 {
+            let n = (k + 1) % 6;
+            wall.triangles.extend([[k, n, n + 6], [k, n + 6, k + 6]]);
+        }
+        for t in [[0u32, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]] {
+            wall.triangles.push(t.map(|k| k + 6));
+        }
+        mesh.append(&wall);
+        let edges: Vec<[[f64; 2]; 2]> = (0..6).map(|k| [l[k], l[(k + 1) % 6]]).collect();
+        let prm = CamParams {
+            tool_diameter: 8.0,
+            stepdown: 4.0,
+            ..CamParams::default()
+        };
+        let tp = finish_walls_floors(&mesh, &prm, true, false).unwrap();
+        let mut own = tp.clone();
+        own.passes.retain(|p| p.z > -0.01);
+        let (least, off) = off_walls(&own, &edges, 4.0);
+        assert!(least > 3.995 && off < 0.005, "{least} {off}");
+        // roughing leaves the same all along the walls
+        for adaptive in [false, true] {
+            let prm = CamParams {
+                allowance: 0.5,
+                adaptive,
+                ..prm.clone()
+            };
+            let mut tp = rough(&mesh, &prm).unwrap();
+            tp.passes.retain(|p| p.z > -0.01);
+            let (least, _) = off_walls(&tp, &edges, 4.5);
+            assert!((least - 4.5).abs() < 0.005, "{adaptive} {least}");
+        }
     }
 
     #[test]

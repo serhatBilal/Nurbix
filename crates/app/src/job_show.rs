@@ -3,12 +3,17 @@
 
 use crate::gpu::{LineVertex, Vertex};
 use crate::job::{Job, Planned};
+use nurbix_mesh::carve::Carve;
+use nurbix_mesh::cutter::{angle, square, Body, Pose};
 use nurbix_mesh::post::Move;
 use nurbix_mesh::setup::Side;
 use nurbix_mesh::stock::{Sim, Stock, Tool};
 use nurbix_mesh::timing::Limits;
+use nurbix_mesh::tree::Tree;
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
+use rayon::prelude::*;
+use std::sync::Arc;
 
 /// The colours of the material: raw or cut, left over the part, cut into it.
 pub const PLAIN: [f32; 3] = [0.62, 0.66, 0.70];
@@ -225,6 +230,48 @@ pub fn solid(
     out
 }
 
+/// The colour of what stands `over` the finished part, near enough within `tol`.
+fn told(over: f64, tol: f64) -> [f32; 3] {
+    if over < -tol {
+        GOUGED
+    } else if over > tol {
+        LEFT
+    } else {
+        MADE
+    }
+}
+
+/// The material as it is from every side, in the axes of `side`; with `part`, what is done,
+/// left and cut away too deep told apart by colour.
+pub fn shape(now: &Carve, side: &Side, part: Option<&TriMesh>) -> Solid {
+    let mesh = now.mesh();
+    let tree = part.map(Tree::new);
+    let tol = 0.05_f64.max(0.5 * now.cell);
+    let put = |k: usize| {
+        let p = mesh.vertices[k];
+        let n = now.out(p);
+        let color = match &tree {
+            None => PLAIN,
+            // (how far in, or out, the part's own surface is)
+            Some(t) => {
+                let to = |d: Vec3| t.first(p - d * 1e-6, d, 1e4).map_or(1e4, |h| h.0);
+                let (out, down) = (to(n), to(n * -1.0));
+                told(if out < down { -out } else { down }, tol)
+            }
+        };
+        let (w, m) = (side.from(p), side.x * n.x + side.y * n.y + side.z * n.z);
+        Vertex {
+            pos: [w.x as f32, w.y as f32, w.z as f32],
+            normal: [m.x as f32, m.y as f32, m.z as f32],
+            color,
+        }
+    };
+    Solid {
+        tris: (0..mesh.vertices.len()).into_par_iter().map(put).collect(),
+        indices: mesh.triangles.iter().flatten().copied().collect(),
+    }
+}
+
 /// The points an arc goes through after its start, `out` of them a turn.
 fn arc(from: [f64; 3], m: &Move) -> Vec<[f64; 3]> {
     let Move::Arc {
@@ -265,6 +312,14 @@ fn arc(from: [f64; 3], m: &Move) -> Vec<[f64; 3]> {
         .collect()
 }
 
+/// The way the tool points: up, unless a move leans it.
+fn axis(m: &Move) -> Vec3 {
+    match *m {
+        Move::Lean { axis, .. } => Vec3::new(axis[0], axis[1], axis[2]),
+        _ => Vec3::new(0.0, 0.0, 1.0),
+    }
+}
+
 /// Straight pieces a move goes along: where to, and whether it cuts.
 fn pieces(from: [f64; 3], m: &Move) -> Vec<([f64; 3], bool)> {
     let to = |x: Option<f64>, y: Option<f64>, z: Option<f64>| {
@@ -277,6 +332,7 @@ fn pieces(from: [f64; 3], m: &Move) -> Vec<([f64; 3], bool)> {
     match *m {
         Move::Rapid { x, y, z } => vec![(to(x, y, z), false)],
         Move::Cut { x, y, z, .. } => vec![(to(x, y, z), true)],
+        Move::Lean { at, feed, .. } => vec![(at, feed.is_some())],
         Move::Arc { .. } => arc(from, m).into_iter().map(|p| (p, true)).collect(),
         Move::Drill {
             x,
@@ -372,8 +428,29 @@ struct Step {
     op: usize,
     from: [f64; 3],
     to: [f64; 3],
+    /// How the tool points at both ends.
+    axis: [Vec3; 2],
     cuts: bool,
     end: f64,
+}
+
+impl Step {
+    /// The tool part of the way along it.
+    fn pose(&self, f: f64) -> Pose {
+        let v = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
+        let [a, b] = self.axis;
+        Pose {
+            at: v(self.from),
+            axis: a,
+        }
+        .between(
+            &Pose {
+                at: v(self.to),
+                axis: b,
+            },
+            f,
+        )
+    }
 }
 
 /// A setup's cutting shown move by move.
@@ -386,6 +463,11 @@ pub struct Player {
     next: usize,
     sim: Sim,
     start: Stock,
+    /// The material from every side at the start and now, where a tool leans.
+    whole: Option<(Arc<Carve>, Carve)>,
+    /// Where the tool stands and points, and how much of the step under way is cut.
+    pose: Option<Pose>,
+    part_way: f64,
     below: Option<Stock>,
     tools: Vec<Tool>,
     /// The operation whose tool is in the spindle.
@@ -417,8 +499,10 @@ impl Player {
                 ..tool.solid()
             };
             let mut pos = [f64::NAN; 3];
+            let mut was = Vec3::new(0.0, 0.0, 1.0);
             for m in &made.program.moves {
                 let feed = match *m {
+                    Move::Lean { feed: Some(f), .. } => f.max(1.0),
                     Move::Cut { feed, .. } | Move::Arc { feed, .. } | Move::Drill { feed, .. } => {
                         feed.max(1.0)
                     }
@@ -429,17 +513,20 @@ impl Player {
                     let d = [0, 1, 2].map(|k| to[k] - pos[k]);
                     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                     let speed = if cuts { feed } else { limits.rapid[0].max(1.0) };
+                    let now = axis(m);
+                    let turn = angle(was, now).to_degrees() / limits.turn.max(1.0);
                     if known {
-                        t += len / speed * 60.0;
+                        t += (len / speed).max(turn) * 60.0;
                     }
                     steps.push(Step {
                         op: k,
                         from: pos,
                         to,
+                        axis: [was, now],
                         cuts,
                         end: t,
                     });
-                    pos = to;
+                    (pos, was) = (to, now);
                 }
             }
         }
@@ -454,6 +541,9 @@ impl Player {
             next: 0,
             sim: Sim::on(start.clone(), &TriMesh::default(), 0.1),
             start,
+            whole: s.whole.as_ref().map(|w| (w.clone(), (**w).clone())),
+            pose: None,
+            part_way: 0.0,
             below: s.under.as_ref().map(|u| coarse(u, cells)),
             tools,
             op: None,
@@ -463,6 +553,50 @@ impl Player {
     fn back(&mut self) {
         self.sim = Sim::on(self.start.clone(), &TriMesh::default(), 0.1);
         (self.next, self.at, self.op) = (0, 0.0, None);
+        (self.pose, self.part_way) = (None, 0.0);
+        if let Some((start, now)) = &mut self.whole {
+            *now = (**start).clone();
+        }
+    }
+
+    /// [`Player::go`] on material cut from every side.
+    fn lean(&mut self, t: f64) {
+        let Some((_, now)) = &mut self.whole else {
+            return;
+        };
+        while let Some(s) = self.steps.get(self.next) {
+            self.op = Some(s.op);
+            let began = match self.next {
+                0 => 0.0,
+                k => self.steps[k - 1].end,
+            };
+            let f = match s.end <= t {
+                true => 1.0,
+                false => ((t - began) / (s.end - began).max(1e-12)).clamp(0.0, 1.0),
+            };
+            let known = s.from.iter().chain(&s.to).all(|v| v.is_finite());
+            if known {
+                let to = s.pose(f);
+                if s.cuts && f > self.part_way {
+                    let body = Body::new(&self.tools[s.op]);
+                    let from = s.pose(self.part_way);
+                    let n = (from.apart(&to, body.long()) / (0.7 * now.cell))
+                        .ceil()
+                        .max(1.0);
+                    let all: Vec<(Pose, bool)> = (1..=n as usize)
+                        .map(|k| (from.between(&to, k as f64 / n), true))
+                        .collect();
+                    now.cut(&body, &all);
+                }
+                self.pose = Some(to);
+            }
+            if s.end > t {
+                self.part_way = f;
+                break;
+            }
+            (self.next, self.part_way) = (self.next + 1, 0.0);
+        }
+        self.at = t;
     }
 
     /// On (or back) to `t` seconds.
@@ -470,6 +604,9 @@ impl Player {
         let t = t.clamp(0.0, self.total);
         if t < self.at {
             self.back();
+        }
+        if self.whole.is_some() {
+            return self.lean(t);
         }
         let go = |sim: &mut Sim, p: [f64; 3], cuts: bool| {
             let known = |v: f64| v.is_finite().then_some(v);
@@ -523,7 +660,10 @@ impl Player {
 
     /// The material as it stands now.
     pub fn solid(&self) -> Solid {
-        let mut out = solid(&self.sim.stock, self.below.as_ref(), &self.side, None);
+        let mut out = match &self.whole {
+            Some((_, now)) => shape(now, &self.side, None),
+            None => solid(&self.sim.stock, self.below.as_ref(), &self.side, None),
+        };
         if let Some(tool) = self.op.map(|k| self.tools[k]) {
             self.cutter(&mut out, tool);
         }
@@ -532,10 +672,20 @@ impl Player {
 
     /// The tool where it stands: turned round its axis from its outline.
     fn cutter(&self, out: &mut Solid, tool: Tool) {
-        let at = self.sim.at();
-        if at.iter().any(|v| !v.is_finite()) {
+        let pose = match &self.whole {
+            Some(_) => self.pose,
+            None => {
+                let [x, y, z] = self.sim.at();
+                let at = Vec3::new(x, y, z);
+                let axis = Vec3::new(0.0, 0.0, 1.0);
+                at.length().is_finite().then_some(Pose { at, axis })
+            }
+        };
+        let Some(pose) = pose else {
             return;
-        }
+        };
+        let across = square(pose.axis);
+        let beside = pose.axis.cross(across);
         let r = 0.5 * tool.diameter;
         let long = tool.flute.max(4.0 * tool.diameter);
         // its outline from the tip out and up
@@ -549,7 +699,8 @@ impl Player {
         const N: usize = 24;
         let point = |p: [f64; 2], k: usize| {
             let a = std::f64::consts::TAU * k as f64 / N as f64;
-            [at[0] + p[0] * a.cos(), at[1] + p[0] * a.sin(), at[2] + p[1]]
+            let q = pose.up(p[1]).at + across * (p[0] * a.cos()) + beside * (p[0] * a.sin());
+            [q.x, q.y, q.z]
         };
         for w in line.windows(2) {
             for k in 0..N {

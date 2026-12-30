@@ -6,6 +6,43 @@ use crate::mcp::{text, Session};
 use serde_json::Value;
 use std::path::Path;
 
+/// Every kind of operation and of machine as a job has it, to write one's own from.
+fn kinds() -> Result<Vec<String>, String> {
+    use crate::job::{usual, BlankShape, Op, Rotary, Turning};
+    let json = |v: serde_json::Result<String>| v.map_err(|e| e.to_string());
+    let tool = crate::tooling::ToolDef::default();
+    let mut out =
+        vec!["operations (of a setup's `ops`; `tool` is a number of the job's `tools`):".into()];
+    for what in usual() {
+        let label = what.label();
+        let op = json(serde_json::to_string(&Op::new(what, &tool)))?;
+        out.push(format!("{label}: {op}"));
+    }
+    out.push(
+        "mm, mm/min and degrees; `stepover` is a part of the tool's diameter; `apart` is in mm, but in \
+         roughing round an axis in percent of the diameter"
+            .into(),
+    );
+    out.push(
+        "faces are {\"body\": its number, \"index\": the face's, \"at\": [a point on it]}".into(),
+    );
+    out.push("machines (`turning`; by hand: {\"by\":\"hand\"}):".into());
+    for axes in Rotary::ALL {
+        let turning = json(serde_json::to_string(&Turning::rotary(axes)))?;
+        out.push(format!("{}: {turning}", axes.name()));
+    }
+    out.push("blanks (`along`: 0, 1, 2 for X, Y, Z):".into());
+    let bar = BlankShape::Bar {
+        along: 0,
+        more: 2.0,
+        ends: 0.0,
+    };
+    for blank in [BlankShape::default(), bar, BlankShape::Body { id: 1 }] {
+        out.push(json(serde_json::to_string(&blank))?);
+    }
+    Ok(out)
+}
+
 impl Session {
     /// The bodies named in the list `key` of `args`, by their numbers.
     fn job_bodies(&self, args: &Value, key: &str) -> Result<Option<Vec<u64>>, String> {
@@ -35,6 +72,9 @@ impl Session {
                 Some(_) => Ok(text("the machining job is removed")),
                 None => Err("the project has no machining job".into()),
             };
+        }
+        if flag("kinds") {
+            return kinds().map(|lines| text(lines.join("\n")));
         }
         let mut job = match args.get("job") {
             Some(j) => {
@@ -100,6 +140,28 @@ impl Session {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_kinds_told_are_read_back() {
+        let lines = kinds().unwrap();
+        for l in &lines {
+            let Some((_, json)) = l
+                .split_once(": {")
+                .filter(|_| !l.starts_with("faces") && !l.starts_with("machines"))
+            else {
+                continue;
+            };
+            let json = format!("{{{json}");
+            let op = serde_json::from_str::<crate::job::Op>(&json).is_ok();
+            let machine = serde_json::from_str::<crate::job::Turning>(&json).is_ok();
+            assert!(op || machine, "{l}");
+        }
+        assert_eq!(lines.len(), 5 + 9 + 7 + 3);
+        assert_eq!(
+            serde_json::to_string(&crate::job::Turning::Hand).unwrap(),
+            r#"{"by":"hand"}"#
+        );
+    }
 
     #[test]
     fn a_part_is_machined_from_a_suggestion() {

@@ -6,10 +6,10 @@ use super::NurbixApp;
 use crate::gpu::LineVertex;
 use crate::i18n::{tf, tr, tr_said};
 use crate::job::{
-    self, BlankShape, Depth, FacePick, Input, Job, Op, Pecking, Planned, Rotary, Setup, Turning,
-    Way, What, Which, Zero, SIDES,
+    self, Along, BlankShape, Depth, FacePick, Input, Job, Op, Pecking, Planned, Rotary, Setup,
+    Stance, Turning, Way, What, Which, Zero, SIDES,
 };
-use crate::job_show::{axes, coarse, paths, solid, tone, Player, Solid};
+use crate::job_show::{axes, coarse, paths, shape, solid, tone, Player, Solid};
 use crate::model::refresh_cache;
 use crate::tooling::{load_library, num, ToolDef, ToolKind};
 use eframe::egui::{self, Color32, RichText};
@@ -140,14 +140,24 @@ impl NurbixApp {
         self.settings.machining = None;
         self.tools.tools = Some(crate::tooling::default_library());
         self.open_jobs();
-        self.job_do(Do::Suggest);
+        let turned = name.starts_with("job-round") || name.starts_with("job-lean");
+        if let (true, Some(b)) = (turned, self.bodies.last()) {
+            let part = self.cache.get(b.id).and_then(|c| c.part.clone());
+            let job =
+                part.map(|p| crate::job_lean::example(name.starts_with("job-lean"), b.id, &p));
+            self.settings.machining = job;
+            self.job_work(false);
+            self.jobs.op = name.ends_with("-op").then_some(1);
+        } else {
+            self.job_do(Do::Suggest);
+        }
         self.jobs.setup = usize::from(name == "job-under");
-        self.jobs.show.compare = name == "job-part";
-        if name == "job-play" {
+        self.jobs.show.compare = name.ends_with("-part");
+        if name.ends_with("-play") {
             self.job_do(Do::Play);
             self.jobs.playing = false;
             if let Some(p) = &mut self.jobs.player {
-                p.go(0.4 * p.total);
+                p.go(if turned { 0.7 } else { 0.4 } * p.total);
             }
         }
         self.jobs.drawn = None;
@@ -369,11 +379,13 @@ impl NurbixApp {
                     FacePick::of(id, &part, f)
                 });
                 let op = (self.jobs.op).and_then(|k| job.setups.get_mut(at)?.ops.get_mut(k));
-                if let Some(Op {
-                    what: What::Surface { faces, .. },
-                    ..
-                }) = op
-                {
+                let faces = op.and_then(|o| match &mut o.what {
+                    What::Surface { faces, .. }
+                    | What::Follow { faces, .. }
+                    | What::Side { faces, .. } => Some(faces),
+                    _ => None,
+                });
+                if let Some(faces) = faces {
                     match (clear, face) {
                         (true, _) => faces.clear(),
                         (_, Some(f)) => match faces.iter().position(|x| *x == f) {
@@ -505,17 +517,29 @@ impl NurbixApp {
             self.jobs.solid = Some(match &self.jobs.player {
                 Some(p) => p.solid(),
                 None => {
-                    let now = s.after(op.map_or(s.ops.len(), |k| k + 1));
-                    let top = coarse(now, 250_000);
-                    let below = s.under.as_ref().map(|u| coarse(u, 250_000));
-                    let part = (self.jobs.show.compare).then(|| top.tops(&s.part, top.bottom));
-                    let tol = 0.05_f64.max(1.5 * now.blur);
-                    solid(
-                        &top,
-                        below.as_ref(),
-                        &s.side,
-                        part.as_ref().map(|p| (&p[..], tol)),
-                    )
+                    let k = op.map_or(s.ops.len(), |k| k + 1);
+                    match s.carved(k) {
+                        // (a tool that leaned: the material as it is from every side)
+                        Some(c) => shape(
+                            &c.coarser(1_500_000),
+                            &s.side,
+                            (self.jobs.show.compare).then_some(&*s.part),
+                        ),
+                        None => {
+                            let now = s.after(k);
+                            let top = coarse(now, 250_000);
+                            let below = s.under.as_ref().map(|u| coarse(u, 250_000));
+                            let part =
+                                (self.jobs.show.compare).then(|| top.tops(&s.part, top.bottom));
+                            let tol = 0.05_f64.max(1.5 * now.blur);
+                            solid(
+                                &top,
+                                below.as_ref(),
+                                &s.side,
+                                part.as_ref().map(|p| (&p[..], tol)),
+                            )
+                        }
+                    }
                 }
             });
         }
@@ -883,6 +907,9 @@ fn setups_ui(
                 for t in m.troubles() {
                     ui.add(egui::Label::new(RichText::new(t).color(red)).wrap());
                 }
+                for t in &m.notes {
+                    ui.add(egui::Label::new(RichText::new(t).weak()).wrap());
+                }
                 if state.op == Some(i) {
                     ui.weak(tf!(
                         "{}, removes {} mm³",
@@ -895,7 +922,9 @@ fn setups_ui(
     }
     ui.horizontal_wrapped(|ui| {
         ui.menu_button(tr("+ Operation"), |ui| {
-            for w in job::usual() {
+            let (leaning, plain): (Vec<What>, Vec<What>) =
+                (job::usual().into_iter()).partition(crate::job_lean::leans);
+            for w in plain {
                 if ui.button(tr(w.label())).clicked() {
                     ask.push(Do::AddOp(w));
                     ui.close();
@@ -910,6 +939,14 @@ fn setups_ui(
             {
                 ask.push(Do::Drills);
                 ui.close();
+            }
+            ui.separator();
+            ui.weak(tr("With rotary axes"));
+            for w in leaning {
+                if ui.button(tr(w.label())).clicked() {
+                    ask.push(Do::AddOp(w));
+                    ui.close();
+                }
             }
         });
         if let Some(i) = state.op {
@@ -1005,23 +1042,25 @@ fn op_ui(
         );
         value(ui, tr("Spindle (rpm)"), &mut op.spindle, 50.0, [0.0, 1e5]);
         what_ui(ui, &mut op.what, ask);
-        ui.label(tr("Down to"));
-        ui.horizontal(|ui| {
-            let bottom = matches!(op.depth, Depth::Bottom { .. });
-            if ui.radio(bottom, tr("the part's bottom")).clicked() && !bottom {
-                op.depth = Depth::default();
-            }
-            if ui.radio(!bottom, tr("a depth")).clicked() && bottom {
-                op.depth = Depth::Under { top: 5.0 };
-            }
-        });
-        ui.end_row();
-        match &mut op.depth {
-            Depth::Bottom { past } => {
-                value(ui, tr("Past it (mm)"), past, 0.05, [0.0, 100.0]);
-            }
-            Depth::Under { top } => {
-                value(ui, tr("Below the part's top (mm)"), top, 0.1, [-1e4, 1e4]);
+        if !crate::job_lean::leans(&op.what) {
+            ui.label(tr("Down to"));
+            ui.horizontal(|ui| {
+                let bottom = matches!(op.depth, Depth::Bottom { .. });
+                if ui.radio(bottom, tr("the part's bottom")).clicked() && !bottom {
+                    op.depth = Depth::default();
+                }
+                if ui.radio(!bottom, tr("a depth")).clicked() && bottom {
+                    op.depth = Depth::Under { top: 5.0 };
+                }
+            });
+            ui.end_row();
+            match &mut op.depth {
+                Depth::Bottom { past } => {
+                    value(ui, tr("Past it (mm)"), past, 0.05, [0.0, 100.0]);
+                }
+                Depth::Under { top } => {
+                    value(ui, tr("Below the part's top (mm)"), top, 0.1, [-1e4, 1e4]);
+                }
             }
         }
         value(
@@ -1141,26 +1180,7 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
                 ui.add(egui::DragValue::new(b).speed(0.5).range(*a..=90.0));
             });
             ui.end_row();
-            ui.label(tr("Faces"));
-            ui.horizontal(|ui| {
-                ui.label(match faces.len() {
-                    0 => tr("all").to_string(),
-                    n => n.to_string(),
-                });
-                if ui
-                    .small_button(tr("The picked face"))
-                    .on_hover_text(tr(
-                        "Adds the face picked in the view, or takes it out again",
-                    ))
-                    .clicked()
-                {
-                    ask.push(Do::PickFaces(false));
-                }
-                if !faces.is_empty() && ui.small_button(tr("All")).clicked() {
-                    ask.push(Do::PickFaces(true));
-                }
-            });
-            ui.end_row();
+            faces_ui(ui, faces, tr("all"), ask);
         }
         What::Holes {
             which,
@@ -1170,7 +1190,12 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             retract,
             past,
             only,
+            every,
         } => {
+            ui.label("");
+            ui.checkbox(every, tr("From every side"))
+                .on_hover_text(tr("Holes that open to other sides too, the tool turned to each of them by the rotary axes"));
+            ui.end_row();
             ui.label(tr("Holes"));
             ui.horizontal(|ui| {
                 if ui
@@ -1228,7 +1253,161 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
                 [0.0, 500.0],
             );
         }
+        What::Follow {
+            along,
+            apart,
+            tolerance,
+            stance,
+            lead,
+            tilt,
+            most,
+            faces,
+        } => {
+            faces_ui(ui, faces, tr("all"), ask);
+            ui.label(tr("Along"));
+            ui.horizontal(|ui| {
+                ui.selectable_value(along, Along::X, "X");
+                ui.selectable_value(along, Along::Y, "Y");
+                ui.selectable_value(along, Along::Levels, tr("levels"));
+                ui.selectable_value(along, Along::U, tr("the face"))
+                    .on_hover_text(tr("Along each face's own lines"));
+                ui.selectable_value(along, Along::V, tr("across it"))
+                    .on_hover_text(tr("Across each face's own lines"));
+            });
+            ui.end_row();
+            value(ui, tr("Lines apart (mm)"), apart, 0.01, [0.005, 50.0]);
+            value(ui, tr("Tolerance (mm)"), tolerance, 0.001, [0.0001, 1.0]);
+            ui.label(tr("The tool stands"));
+            ui.horizontal(|ui| {
+                ui.selectable_value(stance, Stance::Upright, tr("upright"))
+                    .on_hover_text(tr(
+                    "As the setup looks; it leans only where it or its holder would touch the work",
+                ));
+                ui.selectable_value(stance, Stance::Square, tr("square to the face"))
+                    .on_hover_text(tr(
+                        "Turned by the lean below; away from what it would touch",
+                    ));
+            });
+            ui.end_row();
+            if *stance == Stance::Square {
+                value(ui, tr("Leans forward (°)"), lead, 0.1, [-60.0, 60.0]);
+                value(ui, tr("Leans to the left (°)"), tilt, 0.1, [-60.0, 60.0]);
+            }
+            value(
+                ui,
+                tr("No farther from upright than (°)"),
+                most,
+                0.5,
+                [0.0, 180.0],
+            );
+        }
+        What::Side {
+            stepdown,
+            leave,
+            past,
+            tolerance,
+            most,
+            faces,
+        } => {
+            faces_ui(ui, faces, tr("none"), ask);
+            value(
+                ui,
+                tr("Stepdown (mm, 0: all at once)"),
+                stepdown,
+                0.1,
+                [0.0, 200.0],
+            );
+            value(ui, tr("Leave (mm)"), leave, 0.01, [0.0, 50.0]);
+            value(
+                ui,
+                tr("Past the lower edge (mm)"),
+                past,
+                0.05,
+                [-50.0, 50.0],
+            );
+            value(ui, tr("Tolerance (mm)"), tolerance, 0.001, [0.0001, 1.0]);
+            value(
+                ui,
+                tr("No farther from upright than (°)"),
+                most,
+                0.5,
+                [0.0, 180.0],
+            );
+        }
+        What::Round {
+            about,
+            rough,
+            around,
+            stepdown,
+            leave,
+            apart,
+            tolerance,
+            core,
+            ends,
+        } => {
+            ui.label(tr("Round the axis")).on_hover_text(tr(
+                "Through the place where the rotary axes meet (under Machine)",
+            ));
+            ui.horizontal(|ui| {
+                for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.selectable_value(about, k as u8, *n);
+                }
+            });
+            ui.end_row();
+            ui.label(tr("The tool goes"));
+            ui.horizontal(|ui| {
+                ui.selectable_value(around, false, tr("along the axis"));
+                ui.selectable_value(around, true, tr("round it"));
+            });
+            ui.end_row();
+            if *rough {
+                value(ui, tr("Stepdown (mm)"), stepdown, 0.05, deep);
+                percent(ui, apart);
+                value(ui, tr("Leave (mm)"), leave, 0.01, [0.0, 50.0]);
+            } else {
+                value(ui, tr("Lines apart (mm)"), apart, 0.01, [0.005, 50.0]);
+            }
+            value(ui, tr("Tolerance (mm)"), tolerance, 0.001, [0.0001, 1.0]);
+            value(
+                ui,
+                tr("No nearer to the axis than (mm)"),
+                core,
+                0.1,
+                [0.0, 1e4],
+            );
+            ui.label(tr("Left out at the ends (mm)"));
+            ui.horizontal(|ui| {
+                for v in ends {
+                    ui.add(egui::DragValue::new(v).speed(0.1).range(-100.0..=1e4));
+                }
+            });
+            ui.end_row();
+        }
     }
+}
+
+/// The faces an operation is for; `none` tells what it takes with none picked.
+fn faces_ui(ui: &mut egui::Ui, faces: &[FacePick], none: &str, ask: &mut Vec<Do>) {
+    ui.label(tr("Faces"));
+    ui.horizontal(|ui| {
+        ui.label(match faces.len() {
+            0 => none.to_string(),
+            n => n.to_string(),
+        });
+        if ui
+            .small_button(tr("The picked face"))
+            .on_hover_text(tr(
+                "Adds the face picked in the view, or takes it out again",
+            ))
+            .clicked()
+        {
+            ask.push(Do::PickFaces(false));
+        }
+        if !faces.is_empty() && ui.small_button(tr("Clear")).clicked() {
+            ask.push(Do::PickFaces(true));
+        }
+    });
+    ui.end_row();
 }
 
 /// What was worked out: the time, what is left, and the player.
@@ -1316,7 +1495,7 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
         ui.label(tr("Turned to the next side"));
         let now = match &job.turning {
             Turning::Hand => tr("by hand").to_string(),
-            Turning::Rotary { axes, .. } => tf!("by the axis {}", axes.name()),
+            Turning::Rotary { axes, .. } => tf!("by the axis {}", tr(axes.name())),
         };
         egui::ComboBox::from_id_salt("job_turning")
             .selected_text(now)
@@ -1327,12 +1506,15 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
                 }
                 for a in Rotary::ALL {
                     let is = matches!(job.turning, Turning::Rotary { axes, .. } if axes == a);
-                    if ui.selectable_label(is, tf!("by the axis {}", a.name())).clicked() && !is {
-                        job.turning = Turning::Rotary {
-                            axes: a,
-                            centre: [0.0; 3],
-                            flipped: [false; 2],
+                    if ui.selectable_label(is, tf!("by the axis {}", tr(a.name()))).clicked() && !is {
+                        let was = match &job.turning {
+                            Turning::Rotary { centre, .. } => *centre,
+                            Turning::Hand => [0.0; 3],
                         };
+                        job.turning = Turning::rotary(a);
+                        if let Turning::Rotary { centre, .. } = &mut job.turning {
+                            *centre = was;
+                        }
                     }
                 }
             });
@@ -1341,6 +1523,9 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
             axes,
             centre,
             flipped,
+            ends,
+            speed,
+            follows,
         } = &mut job.turning
         {
             ui.label(tr("The axes meet at (x, y, z)")).on_hover_text(tr(
@@ -1356,10 +1541,27 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
                 "Tick an axis whose positive turn on your machine is the opposite one; try it without a tool first",
             ));
             ui.horizontal(|ui| {
-                for (k, l) in axes.name().split(" + ").enumerate().take(2) {
-                    ui.checkbox(&mut flipped[k], l);
+                for (k, l) in axes.letters().iter().enumerate() {
+                    ui.checkbox(&mut flipped[k], *l);
                 }
             });
+            ui.end_row();
+            for (k, l) in axes.letters().iter().enumerate() {
+                ui.label(tf!("{} turns from, to (°)", l)).on_hover_text(tr(
+                    "As far as the machine lets it; both 0: without end",
+                ));
+                ui.horizontal(|ui| {
+                    for v in &mut ends[k] {
+                        ui.add(egui::DragValue::new(v).speed(1.0).range(-36000.0..=36000.0));
+                    }
+                    ui.label(tr("at °/min"));
+                    ui.add(egui::DragValue::new(&mut speed[k]).speed(50.0).range(1.0..=1e6));
+                });
+                ui.end_row();
+            }
+            ui.label("");
+            ui.checkbox(follows, tr("The control keeps the tool's tip on its way (TCP)"))
+                .on_hover_text(tr("G43.4 on Fanuc, G234 on Haas, the machine's kinematics on LinuxCNC; without it the program itself makes up for the turning table. A turning head cannot do without."));
             ui.end_row();
         }
         ui.label(tr("Controller"));

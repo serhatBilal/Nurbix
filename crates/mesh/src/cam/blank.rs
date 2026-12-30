@@ -448,6 +448,7 @@ pub fn rough_blank(mesh: &TriMesh, prm: &CamParams, blank: &Blank) -> Result<Too
     if tp.passes.is_empty() {
         return Err("nothing to cut here that the tool reaches".into());
     }
+    super::exact::true_up(&mut tp, mesh, (keep, prm.allowance.max(0.0)), st.g.cell);
     Ok(tp)
 }
 

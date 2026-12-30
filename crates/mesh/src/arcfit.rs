@@ -75,6 +75,8 @@ pub fn fit(prog: &Program, tol: f64) -> Program {
             }
             Move::Arc { x, y, z, .. } => pos = [x, y, z],
             Move::Note(_) | Move::Tool { .. } | Move::Spindle { .. } | Move::Dwell(_) => {}
+            Move::Lean { at, .. } | Move::Axes { at, .. } => pos = at,
+            Move::Follow(_) => pos = [f64::NAN; 3],
             Move::Side { .. } => pos = [f64::NAN; 3],
             // the height is counted anew from where the probe stopped
             Move::Probe { set_z, .. } => pos[2] = set_z,
@@ -86,6 +88,45 @@ pub fn fit(prog: &Program, tol: f64) -> Program {
         moves: out,
         ..prog.clone()
     }
+}
+
+/// The places an arc goes through after `from`, on chords no farther than `off` from it.
+pub fn chords(from: [f64; 3], m: &Move, off: f64) -> Vec<[f64; 3]> {
+    let Move::Arc {
+        x,
+        y,
+        z,
+        cx,
+        cy,
+        ccw,
+        ..
+    } = *m
+    else {
+        return Vec::new();
+    };
+    if from.iter().any(|v| v.is_nan()) {
+        return vec![[x, y, z]];
+    }
+    let r = (from[0] - cx).hypot(from[1] - cy);
+    let a0 = (from[1] - cy).atan2(from[0] - cx);
+    let mut sweep = (y - cy).atan2(x - cx) - a0;
+    if ccw && sweep <= 0.0 {
+        sweep += 2.0 * PI;
+    } else if !ccw && sweep >= 0.0 {
+        sweep -= 2.0 * PI;
+    }
+    let turn = 2.0 * (1.0 - (off / r.max(1e-9)).min(1.0)).acos();
+    let n = ((sweep.abs() / turn.max(1e-3)).ceil() as usize).max(1);
+    let on = |s: usize| {
+        let t = s as f64 / n as f64;
+        let a = a0 + sweep * t;
+        [
+            cx + r * a.cos(),
+            cy + r * a.sin(),
+            from[2] + (z - from[2]) * t,
+        ]
+    };
+    (1..n).map(on).chain([[x, y, z]]).collect()
 }
 
 /// The moves from `pts[0]` through the rest of `pts`.

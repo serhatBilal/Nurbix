@@ -476,6 +476,7 @@ pub(super) fn adaptive_in(
             None => "the tool fits nowhere around the part".into(),
         });
     }
+    super::exact::true_up(&mut tp, mesh, (keep, prm.allowance.max(0.0)), st.g.cell);
     Ok(tp)
 }
 

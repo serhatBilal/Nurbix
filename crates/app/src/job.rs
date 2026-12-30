@@ -5,10 +5,12 @@
 //! that material at once: what each one cuts, leaves and runs into is known with its paths.
 
 use crate::i18n::tf;
+use crate::job_lean;
 use crate::model::{Body, BuiltCache, FaceRef};
 use crate::tooling::{num, ToolDef, ToolKind};
-use nurbix_brep::{Part, Xform};
+use nurbix_brep::{Part, TessParams, Xform};
 use nurbix_mesh::cam::{self, Blank, CamParams};
+use nurbix_mesh::carve::{self, Bed, Carve, Carved};
 use nurbix_mesh::drill::{self, CycleKind, DrillParams, Hole};
 use nurbix_mesh::finish::{self, FinishParams, Strategy, Within};
 use nurbix_mesh::post::{Dialect, Move, Post, Program};
@@ -85,11 +87,46 @@ pub enum Turning {
         centre: [f64; 3],
         #[serde(default)]
         flipped: [bool; 2],
+        /// How far each axis turns (degrees, as the program has them); from as much as to:
+        /// without end.
+        #[serde(default)]
+        ends: [[f64; 2]; 2],
+        /// How fast each turns (degrees a minute).
+        #[serde(default = "turning_speed")]
+        speed: [f64; 2],
+        /// The control keeps the tool's tip on its way while the axes turn (TCP).
+        #[serde(default, skip_serializing_if = "is_false")]
+        follows: bool,
     },
 }
 
-/// The rotary axes of a table: A turns about X, B about Y, C about Z; of two, the second one
-/// sits on the first.
+fn turning_speed() -> [f64; 2] {
+    [5000.0; 2]
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl Turning {
+    /// Rotary axes as most machines have them.
+    pub fn rotary(axes: Rotary) -> Turning {
+        Turning::Rotary {
+            axes,
+            centre: [0.0; 3],
+            flipped: [false; 2],
+            ends: match axes {
+                Rotary::A | Rotary::B => [[0.0; 2]; 2],
+                _ => [[-120.0, 120.0], [0.0; 2]],
+            },
+            speed: turning_speed(),
+            follows: !axes.table(),
+        }
+    }
+}
+
+/// The rotary axes: A turns about X, B about Y, C about Z. In a table the second of two sits
+/// on the first; in a head C carries the other one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Rotary {
@@ -97,10 +134,36 @@ pub enum Rotary {
     B,
     Ac,
     Bc,
+    HeadBTableC,
+    HeadAc,
+    HeadBc,
 }
 
 impl Rotary {
-    pub const ALL: [Rotary; 4] = [Rotary::A, Rotary::B, Rotary::Ac, Rotary::Bc];
+    pub const ALL: [Rotary; 7] = [
+        Rotary::A,
+        Rotary::B,
+        Rotary::Ac,
+        Rotary::Bc,
+        Rotary::HeadBTableC,
+        Rotary::HeadAc,
+        Rotary::HeadBc,
+    ];
+
+    /// Whether only the table turns.
+    pub fn table(self) -> bool {
+        matches!(self, Rotary::A | Rotary::B | Rotary::Ac | Rotary::Bc)
+    }
+
+    /// Its axes' letters.
+    pub fn letters(self) -> &'static [&'static str] {
+        match self {
+            Rotary::A => &["A"],
+            Rotary::B => &["B"],
+            Rotary::Ac | Rotary::HeadAc => &["A", "C"],
+            Rotary::Bc | Rotary::HeadBTableC | Rotary::HeadBc => &["B", "C"],
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -108,6 +171,9 @@ impl Rotary {
             Rotary::B => "B",
             Rotary::Ac => "A + C",
             Rotary::Bc => "B + C",
+            Rotary::HeadBTableC => "B head, C table",
+            Rotary::HeadAc => "A + C head",
+            Rotary::HeadBc => "B + C head",
         }
     }
 }
@@ -272,7 +338,75 @@ pub enum What {
         past: f64,
         /// Only this deep (0: the whole hole): centre drilling.
         only: f64,
+        /// Those that open to other sides too, the tool turned to each.
+        #[serde(default, skip_serializing_if = "is_false")]
+        every: bool,
     },
+    /// Faces followed by a tool that leans.
+    Follow {
+        along: Along,
+        apart: f64,
+        tolerance: f64,
+        stance: Stance,
+        /// Square to the surface: leaning forward, and to the left (degrees).
+        lead: f64,
+        tilt: f64,
+        /// No farther from the setup's side than this (degrees).
+        most: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<FacePick>,
+    },
+    /// Walls cut by the tool's side, leaning as they do.
+    Side {
+        /// How deep a pass goes (0: the whole wall at once).
+        stepdown: f64,
+        leave: f64,
+        /// The tip this far below the wall's lower edge.
+        past: f64,
+        tolerance: f64,
+        most: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<FacePick>,
+    },
+    /// All round an axis that the tool points at while the work turns.
+    Round {
+        /// The world's axis it goes round, through the middle of the rotary axes: 0 X, 1 Y, 2 Z.
+        about: u8,
+        /// Cleared in steps, or finished.
+        rough: bool,
+        /// Round and round instead of along the axis (finishing).
+        around: bool,
+        stepdown: f64,
+        leave: f64,
+        /// Lines this far apart: mm, or for roughing a part of the diameter in percent.
+        apart: f64,
+        tolerance: f64,
+        /// No nearer to the axis than this.
+        core: f64,
+        /// This much of the part's length left out at each end.
+        ends: [f64; 2],
+    },
+}
+
+/// Which way the lines over a surface run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Along {
+    X,
+    Y,
+    Levels,
+    /// Along one or the other of each face's own directions.
+    U,
+    V,
+}
+
+/// How a leaning tool stands to the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stance {
+    Square,
+    /// As the setup looks, leaning only where it has to.
+    Upright,
 }
 
 /// How a surface is followed.
@@ -327,7 +461,7 @@ impl FacePick {
         })
     }
 
-    fn resolve(&self, part: &Part) -> Option<usize> {
+    pub fn resolve(&self, part: &Part) -> Option<usize> {
         FaceRef {
             index: self.index,
             at: self.at,
@@ -345,6 +479,10 @@ impl What {
             What::Walls { .. } => "Walls and floors",
             What::Surface { .. } => "Surface finishing",
             What::Holes { .. } => "Holes",
+            What::Follow { .. } => "Leaning along faces",
+            What::Side { .. } => "Walls with the tool's side",
+            What::Round { rough: true, .. } => "Roughing round an axis",
+            What::Round { .. } => "Finishing round an axis",
         }
     }
 
@@ -355,7 +493,8 @@ impl What {
                 matches!(t.kind, ToolKind::Flat | ToolKind::Bull)
             }
             What::Walls { .. } => t.kind == ToolKind::Flat,
-            What::Surface { .. } => t.kind.mills(),
+            What::Surface { .. } | What::Follow { .. } | What::Round { .. } => t.kind.mills(),
+            What::Side { .. } => matches!(t.kind, ToolKind::Flat | ToolKind::Bull),
             What::Holes { .. } => t.kind.holes(),
         }
     }
@@ -407,8 +546,20 @@ impl Op {
                 set(stepdown, t.stepdown);
                 set(stepover, t.stepover);
             }
-            What::Surface { apart, .. } => set(apart, t.stepover * t.diameter),
-            What::Holes { .. } => {}
+            What::Surface { apart, .. } | What::Follow { apart, .. } => {
+                set(apart, t.stepover * t.diameter);
+            }
+            What::Round {
+                rough: true,
+                stepdown,
+                apart,
+                ..
+            } => {
+                set(stepdown, t.stepdown);
+                set(apart, 100.0 * t.stepover);
+            }
+            What::Round { apart, .. } => set(apart, t.stepover * t.diameter),
+            What::Holes { .. } | What::Side { .. } => {}
         }
     }
 
@@ -440,7 +591,7 @@ impl Op {
 }
 
 /// A new operation of each kind with what most parts take.
-pub fn usual() -> [What; 5] {
+pub fn usual() -> [What; 9] {
     [
         What::Face {
             stepdown: 1.0,
@@ -475,6 +626,47 @@ pub fn usual() -> [What; 5] {
             retract: 2.0,
             past: 1.0,
             only: 0.0,
+            every: false,
+        },
+        What::Follow {
+            along: Along::Levels,
+            apart: 0.4,
+            tolerance: 0.01,
+            stance: Stance::Upright,
+            lead: 0.0,
+            tilt: 0.0,
+            most: 90.0,
+            faces: Vec::new(),
+        },
+        What::Side {
+            stepdown: 0.0,
+            leave: 0.0,
+            past: 0.0,
+            tolerance: 0.01,
+            most: 90.0,
+            faces: Vec::new(),
+        },
+        What::Round {
+            about: 0,
+            rough: true,
+            around: false,
+            stepdown: 2.0,
+            leave: 0.3,
+            apart: 40.0,
+            tolerance: 0.01,
+            core: 0.0,
+            ends: [0.0; 2],
+        },
+        What::Round {
+            about: 0,
+            rough: false,
+            around: true,
+            stepdown: 2.0,
+            leave: 0.0,
+            apart: 0.4,
+            tolerance: 0.01,
+            core: 0.0,
+            ends: [0.0; 2],
         },
     ]
 }
@@ -517,6 +709,9 @@ pub struct Input {
     pub blank: Option<Shape>,
 }
 
+/// How far the triangles a tool is led by may be off the part (mm).
+const FINE: f64 = 0.005;
+
 impl Input {
     /// The bodies of `job` as they are in the project.
     pub fn of(job: &Job, bodies: &[Body], cache: &BuiltCache) -> Result<Input, String> {
@@ -557,6 +752,40 @@ impl Input {
         })
     }
 
+    /// The same with the parts' surfaces as finely in triangles as they are cut, not as they
+    /// are shown.
+    pub fn fine(&self) -> Input {
+        use rayon::prelude::*;
+        let shape = |s: &Shape| {
+            let shown = s.part.as_ref().map(|p| (p, TessParams::for_part(p)));
+            let Some((part, shown)) = shown.filter(|(_, t)| t.deflection > FINE) else {
+                return s.clone();
+            };
+            // (no finer than a hundred-thousandth of its size, and no more than about a
+            // million triangles of it)
+            let many = s.mesh.triangles.len() as f64 * 1e-6;
+            let least = (0.02f64.max(many) * shown.deflection).min(shown.deflection);
+            let fine = TessParams {
+                deflection: FINE.max(least),
+                ..shown
+            };
+            let (mesh, tri_face, report) = nurbix_brep::tessellate_part_healed(part, &fine);
+            if report.failed_faces > 0 || mesh.triangles.is_empty() {
+                return s.clone();
+            }
+            Shape {
+                mesh: Arc::new(mesh),
+                tri_face,
+                ..s.clone()
+            }
+        };
+        Input {
+            parts: self.parts.par_iter().map(shape).collect(),
+            holding: self.holding.clone(),
+            blank: self.blank.clone(),
+        }
+    }
+
     /// The bodies read, to know when they change.
     pub fn ids(&self) -> Vec<u64> {
         (self.parts.iter().chain(&self.holding).chain(&self.blank))
@@ -582,6 +811,16 @@ pub struct Planned {
     pub setups: Vec<PlannedSetup>,
     /// The cutting time of all.
     pub seconds: f64,
+    /// The corners of the boxes round the parts, the blank and what holds them (world).
+    pub corners: Vec<Vec3>,
+}
+
+impl Planned {
+    /// How far from a place in the world the work and what holds it reach.
+    pub fn reach(&self, from: Vec3) -> f64 {
+        let far = self.corners.iter().map(|c| (*c - from).length());
+        far.fold(0.0, f64::max)
+    }
 }
 
 pub struct PlannedSetup {
@@ -593,6 +832,8 @@ pub struct PlannedSetup {
     /// The material this setup starts from, and that seen from below.
     pub start: Arc<Stock>,
     pub under: Option<Arc<Stock>>,
+    /// The start again as it is from every side, where a tool leans: for looking at.
+    pub whole: Option<Arc<Carve>>,
     pub ops: Vec<PlannedOp>,
     /// What stands over the parts, seen from this side, when the whole job is done.
     pub left: Report,
@@ -611,9 +852,29 @@ pub struct Made {
     pub time: Timing,
     /// The material after it.
     pub after: Arc<Stock>,
+    /// The same before and after an operation that leaned the tool, as it is from every side.
+    pub carved: Option<Carved>,
+    /// What else there is to say of it.
+    pub notes: Vec<String>,
 }
 
 impl PlannedSetup {
+    /// The material after the first `k` operations as it is from every side, if a tool leaned
+    /// in one of them.
+    pub fn carved(&self, k: usize) -> Option<Carve> {
+        let done = &self.ops[..k.min(self.ops.len())];
+        let last = done
+            .iter()
+            .rposition(|o| o.made.as_ref().is_ok_and(|m| m.carved.is_some()))?;
+        let c = done[last].made.as_ref().ok()?.carved.as_ref()?;
+        let mut out = (*c.after).clone();
+        // (what others cut after it is known from above)
+        if done[last + 1..].iter().any(|o| o.made.is_ok()) {
+            out.under(self.after(k), true, |p| p);
+        }
+        Some(out)
+    }
+
     /// The material after the first `n` operations worked out.
     pub fn after(&self, n: usize) -> &Arc<Stock> {
         (self.ops[..n.min(self.ops.len())].iter().rev())
@@ -644,13 +905,16 @@ impl Made {
                 at(r.fixture_at)
             ));
         }
-        if r.holder_hits > 0 {
+        if r.holder_hits > 0 && self.carved.is_some() {
+            out.push(tf!("the holder runs into the work at {}", at(r.holder_at)));
+        } else if r.holder_hits > 0 {
             out.push(tf!(
                 "the holder runs into the work at {}: the tool has to stick out {:.1} mm",
                 at(r.holder_at),
                 r.reach
             ));
         }
+
         if r.shank_hits > 0 {
             out.push(tf!(
                 "cuts deeper than the flutes are long at {}",
@@ -742,7 +1006,7 @@ pub fn side_of(s: &Setup, part: &TriMesh, blank: &TriMesh) -> Result<Side, Strin
 }
 
 /// The side as a placement: the world to the setup's axes.
-fn placement(side: &Side) -> Xform {
+pub fn placement(side: &Side) -> Xform {
     let row = |v: Vec3| [v.x, v.y, v.z];
     let o = side.to(Vec3::ZERO);
     Xform {
@@ -754,10 +1018,14 @@ fn placement(side: &Side) -> Xform {
 
 /// The holes a tool reaches from the side the setup looks from.
 fn holes_seen(input: &Input, side: &Side) -> Vec<Hole> {
-    let to = placement(side);
+    holes_from(input, &placement(side))
+}
+
+/// The holes that open upwards once the parts are placed by `to`.
+pub fn holes_from(input: &Input, to: &Xform) -> Vec<Hole> {
     (input.parts.iter())
         .filter_map(|s| s.part.as_ref().map(|p| (s, p)))
-        .flat_map(|(s, p)| nurbix_brep::drill_holes(p, &s.mesh, &s.at.then(&to)))
+        .flat_map(|(s, p)| nurbix_brep::drill_holes(p, &s.mesh, &s.at.then(to)))
         .collect()
 }
 
@@ -806,7 +1074,7 @@ fn plugs(job: &Job, input: &Input, side: &Side) -> TriMesh {
 
 impl Which {
     /// Whether the hole is one of those `t` makes.
-    fn takes(&self, t: &ToolDef, h: &Hole) -> bool {
+    pub fn takes(&self, t: &ToolDef, h: &Hole) -> bool {
         let d = t.diameter;
         match *self {
             Which::All => true,
@@ -822,18 +1090,21 @@ impl Which {
 }
 
 /// What an operation reads besides itself.
-struct Bench<'a> {
-    input: &'a Input,
-    side: &'a Side,
+pub struct Bench<'a> {
+    pub input: &'a Input,
+    pub side: &'a Side,
+    pub turning: &'a Turning,
     /// The parts, and those with what holds them and their drilled holes filled, in the setup's
     /// axes.
-    part: &'a TriMesh,
+    pub part: &'a TriMesh,
     all: &'a TriMesh,
+    /// What holds the parts.
+    pub held: &'a TriMesh,
     /// The parts' top and bottom.
     top: f64,
     bottom: f64,
     now: &'a Stock,
-    tool: &'a ToolDef,
+    pub tool: &'a ToolDef,
 }
 
 impl Bench<'_> {
@@ -964,6 +1235,7 @@ impl Bench<'_> {
                 retract,
                 past,
                 only,
+                ..
             } => {
                 let prm = DrillParams {
                     cycle: match (t.kind, cycle) {
@@ -995,6 +1267,9 @@ impl Bench<'_> {
                 // (the job changes the tools)
                 prog.moves.retain(|m| !matches!(m, Move::Tool { .. }));
                 Ok(prog)
+            }
+            What::Follow { .. } | What::Side { .. } | What::Round { .. } => {
+                Err("this operation leans the tool".into())
             }
         }
     }
@@ -1101,9 +1376,25 @@ fn cell_of(job: &Job, s: &Setup, (w, d): (f64, f64)) -> [f64; 2] {
 /// The job's toolpaths and what they do, worked out one operation after the other. `limits`
 /// are the machine's, for the time it takes.
 pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String> {
+    let input = &input.fine();
     let part = world(&input.parts);
     let held = world(&input.holding);
     let blank = blank_mesh(job, &part, input)?;
+    let corners = [&part, &held, &blank]
+        .into_iter()
+        .filter_map(|m| m.bounds())
+        .flat_map(|(a, b)| {
+            let pick =
+                |k: usize, bit: usize, lo: f64, hi: f64| if k >> bit & 1 == 0 { lo } else { hi };
+            (0..8).map(move |k| {
+                Vec3::new(
+                    pick(k, 0, a.x, b.x),
+                    pick(k, 1, a.y, b.y),
+                    pick(k, 2, a.z, b.z),
+                )
+            })
+        })
+        .collect();
     let mut work = Work::new(blank);
     // every side in cells as fine as the finest: cells seen from opposite sides are the same
     let mut views = Vec::new();
@@ -1136,6 +1427,18 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
         let mut now = start.clone();
         // (cells cut through to a hollow under them, and how deep the cut went there)
         let mut opened: Vec<(usize, f64)> = Vec::new();
+        let leans = s.ops.iter().any(|o| o.on && job_lean::leans(&o.what));
+        let whole = (leans && job.turning != Turning::Hand)
+            .then(|| {
+                let below = under.as_deref();
+                let fine = (0.1, 400_000);
+                carve::material(&side, &start, below, &work.cuts, &work.carved, fine)
+            })
+            .flatten()
+            .map(Arc::new);
+        // what leaning tools cut here, and whether nothing else cut since
+        let mut carved: Vec<Carved> = Vec::new();
+        let mut still = false;
         let mut ops = Vec::new();
         for (k, op) in s.ops.iter().enumerate().filter(|(_, o)| o.on) {
             nurbix_nurbs::work::checkpoint();
@@ -1146,13 +1449,72 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
                 let bench = Bench {
                     input,
                     side: &side,
+                    turning: &job.turning,
                     part: &mesh,
                     all: &all,
+                    held: &holding,
                     top: hi.z,
                     bottom: lo.z,
                     now: &now,
                     tool,
                 };
+                if job_lean::leans(&op.what) {
+                    let slowest = match &job.turning {
+                        Turning::Rotary { speed, .. } => speed[0].min(speed[1]).max(1.0),
+                        Turning::Hand => limits.turn,
+                    };
+                    if job.turning == Turning::Hand {
+                        return Err(job_lean::NO_AXES.into());
+                    }
+                    // (fine enough for the tool's roundness)
+                    let grid = (tool.diameter / 14.0).clamp(0.02, 2.0);
+                    let last = carved.last().filter(|_| still);
+                    let before = match last {
+                        Some(c) => c.after.clone(),
+                        None => {
+                            let earlier: Vec<Carved> =
+                                work.carved.iter().chain(&carved).cloned().collect();
+                            let under = under.as_deref();
+                            carve::material(
+                                &side,
+                                &now,
+                                under,
+                                &work.cuts,
+                                &earlier,
+                                (grid, 6_000_000),
+                            )
+                            .map(Arc::new)
+                            .ok_or("no material is left to cut")?
+                        }
+                    };
+                    let made = bench.lean(op, &op.title(&job.tools), &before)?;
+                    let mut after = (*before).clone();
+                    let report = Bed::new(&mesh, &holding).run(
+                        &mut after,
+                        &made.program,
+                        &tool.solid(),
+                        0.02,
+                    );
+                    let cut = Carved {
+                        side,
+                        after: Arc::new(after),
+                        before,
+                    };
+                    return Ok(Made {
+                        time: estimate(
+                            &made.program,
+                            &Limits {
+                                turn: slowest,
+                                ..limits.clone()
+                            },
+                        ),
+                        program: made.program,
+                        report,
+                        after: Arc::new(cut.after.lower(&cut.before, &now)),
+                        carved: Some(cut),
+                        notes: made.notes,
+                    });
+                }
                 let program = bench.work(op, &op.title(&job.tools))?;
                 let mut sim = Sim::on((*now).clone(), &mesh, 0.02_f64.max(0.05 * cell));
                 if !holding.triangles.is_empty() {
@@ -1168,9 +1530,13 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
                     program,
                     report,
                     after: Arc::new(sim.stock),
+                    carved: None,
+                    notes: Vec::new(),
                 })
             })();
             if let Ok(m) = &made {
+                still = m.carved.is_some();
+                carved.extend(m.carved.clone());
                 now = m.after.clone();
                 seconds += m.time.total + limits.tool_change;
             }
@@ -1181,12 +1547,14 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
             left.z[k] = z;
         }
         work.take(side, &start, left);
+        work.carved.extend(carved);
         setups.push(PlannedSetup {
             index,
             side,
             part: Arc::new(mesh),
             start,
             under,
+            whole,
             ops,
             left: Report::default(),
         });
@@ -1195,10 +1563,27 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
     for s in &mut setups {
         if let Some(end) = work.seen(&s.side, cell, 0.0, None) {
             let tol = 0.02_f64.max(1.2 * end.blur);
+            // (where a tool leaned, from every side: one side does not see it all)
+            let whole = (!work.carved.is_empty())
+                .then(|| {
+                    let fine = (0.1, 2_000_000);
+                    let below = work.seen(&s.side.under(), cell, 0.0, None);
+                    let (cuts, carved) = (&work.cuts, &work.carved);
+                    carve::material(&s.side, &end, below.as_ref(), cuts, carved, fine)
+                })
+                .flatten();
+            if let Some(now) = whole {
+                s.left = Bed::new(&s.part, &TriMesh::default()).left(&now);
+                continue;
+            }
             s.left = Sim::on(end, &s.part, tol).report();
         }
     }
-    Ok(Planned { setups, seconds })
+    Ok(Planned {
+        setups,
+        seconds,
+        corners,
+    })
 }
 
 /// The six sides of a part along the world's axes: their names and the way to the spindle.
@@ -1258,7 +1643,7 @@ pub fn drill_ops(job: &mut Job, setup: usize, input: &Input, library: &[ToolDef]
     };
     sizes.retain(|d| !made(*d));
     sizes.sort_by(|a, b| a.total_cmp(b));
-    let [.., holes] = usual();
+    let [_, _, _, _, holes, ..] = usual();
     let mut n = 0;
     for d in sizes {
         // (what is wider than a drill is milled)
@@ -1339,7 +1724,7 @@ pub fn suggest(job: &mut Job, input: &Input, library: &[ToolDef]) -> Result<usiz
         let off = |t: &ToolDef| (t.diameter - 0.5 * first.diameter).abs();
         off(a).total_cmp(&off(b))
     });
-    let [face, rough, walls, surface, _] = usual();
+    let [face, rough, walls, surface, ..] = usual();
     let mut n = 0;
     for k in 0..job.setups.len() {
         if !job.setups[k].ops.is_empty() {
@@ -1451,76 +1836,6 @@ pub fn prune(job: &mut Job, planned: &mut Planned, limits: &Limits) -> usize {
     n
 }
 
-/// How far the rotary axes turn for the side `z` to face the spindle, and the turn itself: the
-/// world's directions as the machine has them then.
-fn turned(axes: Rotary, flipped: [bool; 2], z: Vec3) -> Result<(Vec<(char, f64)>, Xform), String> {
-    let (x, y, up) = (
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-    );
-    // the table's second axis turns the side over the first one's plane, the first one up
-    let (letters, first, second) = match axes {
-        Rotary::A => (['A', ' '], x, 0.0),
-        Rotary::B => (['B', ' '], y, 0.0),
-        // (both ways round come up: the shorter turn about C)
-        Rotary::Ac | Rotary::Bc => {
-            let flat = z.x.hypot(z.y);
-            let to = match axes {
-                Rotary::Ac => std::f64::consts::FRAC_PI_2,
-                _ => 0.0,
-            };
-            let mut c = if flat < 1e-9 {
-                0.0
-            } else {
-                to - z.y.atan2(z.x)
-            };
-            let half = std::f64::consts::PI;
-            while c > 0.5 * half + 1e-9 {
-                c -= half;
-            }
-            while c < -0.5 * half - 1e-9 {
-                c += half;
-            }
-            match axes {
-                Rotary::Ac => (['A', 'C'], x, c),
-                _ => (['B', 'C'], y, c),
-            }
-        }
-    };
-    let about_c = Xform::rotation_about(up, second);
-    let n = about_c.dir(z);
-    let off = n.dot(first);
-    if off.abs() > 1e-6 {
-        return Err(format!(
-            "a machine with the axis {} does not reach this side",
-            axes.name()
-        ));
-    }
-    let tilt = if first.x > 0.5 {
-        n.y.atan2(n.z)
-    } else {
-        -n.x.atan2(n.z)
-    };
-    let turn = about_c.then(&Xform::rotation_about(first, tilt));
-    // the axes are named by how the tool turns about the work: the table goes the other way
-    let word = |a: f64, k: usize| {
-        let d = -a.to_degrees() * if flipped[k] { -1.0 } else { 1.0 };
-        // (no -0, no noise)
-        let d = (d * 1e6).round() / 1e6;
-        if d == 0.0 {
-            0.0
-        } else {
-            d
-        }
-    };
-    let mut out = vec![(letters[0], word(tilt, 0))];
-    if letters[1] != ' ' {
-        out.push((letters[1], word(second, 1)));
-    }
-    Ok((out, turn))
-}
-
 /// The programs of a job: each with the setup it is for, or one for all of them.
 pub fn programs(
     job: &Job,
@@ -1532,6 +1847,28 @@ pub fn programs(
     let mut out: Vec<(String, Program)> = Vec::new();
     let mut tool = None::<u32>;
     let mut rpm = 0.0;
+    let machine = job_lean::machine(job, 5000.0);
+    let head = machine.as_ref().is_some_and(|m| !m.table());
+    // over everything, however the work is turned
+    let high = machine.as_ref().map(|m| {
+        let wide = job
+            .tools
+            .iter()
+            .map(|t| t.holder.max(t.diameter))
+            .fold(0.0, f64::max);
+        let clear = (job.setups.iter().flat_map(|s| &s.ops)).map(|o| o.clearance);
+        planned.reach(m.centre) + 0.5 * wide + clear.fold(1.0, f64::max)
+    });
+    // a control that does not know the machine's own zero has to be taken there
+    let rise = |moves: &mut Vec<Move>| {
+        if let (false, Some(z)) = (homes, high) {
+            moves.push(Move::Rapid {
+                x: None,
+                y: None,
+                z: Some(z),
+            });
+        }
+    };
     for s in &planned.setups {
         let setup = &job.setups[s.index];
         let done: Vec<(&PlannedOp, &Made)> = (s.ops.iter())
@@ -1570,28 +1907,33 @@ pub fn programs(
         }
         // where the program counts from, and how the work gets there
         let (turn, angle, by, offset) = match &job.turning {
+            // (a turning head: every operation is run by all the axes)
+            Turning::Rotary { .. } if head => (Vec::new(), 0.0, [0.0; 3], 0),
             Turning::Hand => (Vec::new(), 0.0, [0.0; 3], setup.offset),
-            Turning::Rotary {
-                axes,
-                centre,
-                flipped,
-            } => {
-                let (words, turn) = turned(*axes, *flipped, s.side.z)?;
-                let x = turn.dir(s.side.x);
-                let c = Vec3::new(centre[0], centre[1], centre[2]);
-                let o = turn.dir(s.side.o - c);
+            Turning::Rotary { axes, .. } => {
+                let m = machine.as_ref().ok_or(job_lean::NO_AXES)?;
+                let a = m.start(s.side.z).map_err(|_| {
+                    format!(
+                        "a machine with the axis {} does not reach this side",
+                        axes.name()
+                    )
+                })?;
+                let x = m.turned(s.side.x, a);
+                let o = m.turned(s.side.o - m.centre, a);
+                let words = m.words(a).into_iter().flatten().collect();
                 (words, x.y.atan2(x.x), [o.x, o.y, o.z], 0)
             }
         };
-        let hand = turn.is_empty();
+        let hand = turn.is_empty() && !head;
         let Some((_, program)) = out.last_mut() else {
             continue;
         };
         let moves = &mut program.moves;
-        if !fresh || offset > 0 || !hand {
+        if (!fresh || offset > 0 || !hand) && !head {
+            rise(moves);
             moves.push(Move::Side {
                 offset,
-                turn,
+                turn: turn.clone(),
                 stop: hand && !fresh,
                 note: match hand && !fresh {
                     true => format!("{}: turn the work over and set its zero", setup.name),
@@ -1600,6 +1942,7 @@ pub fn programs(
             });
         }
         let mut still = true;
+        let mut away = false;
         for (o, made) in done {
             let op = &setup.ops[o.index];
             let Some(t) = job.tools.iter().find(|t| t.number == op.tool) else {
@@ -1607,6 +1950,53 @@ pub fn programs(
             };
             if t.kind == ToolKind::Tap && post.dialect == Dialect::Grbl {
                 return Err("GRBL cannot tap: it does not turn the spindle with the feed".into());
+            }
+            if head || job_lean::leans(&op.what) {
+                let Some(m) = &machine else {
+                    return Err(job_lean::NO_AXES.into());
+                };
+                if t.kind == ToolKind::Tap {
+                    return Err("a turning head cannot tap here".into());
+                }
+                let world = job_lean::in_world(&made.program, &s.side);
+                let tol = 0.5 * job.output.arc_tolerance.max(0.004);
+                let reach = high.unwrap_or_default();
+                let (turn, run) = job_lean::on_machine(m, &world, post.dialect, (tol, reach))?;
+                rise(moves);
+                moves.push(Move::Side {
+                    offset: 0,
+                    turn,
+                    stop: false,
+                    note: op.title(&job.tools),
+                });
+                moves.push(if tool == Some(t.number) {
+                    Move::Spindle {
+                        on: true,
+                        rpm: op.spindle,
+                        laser: false,
+                    }
+                } else {
+                    Move::Tool {
+                        number: t.number,
+                        spindle: op.spindle,
+                        note: t.describe(),
+                    }
+                });
+                (tool, rpm, still) = (Some(t.number), op.spindle, false);
+                moves.extend(run);
+                away = true;
+                continue;
+            }
+            if std::mem::take(&mut away) {
+                // back to the setup's own side
+                rise(moves);
+                moves.push(Move::Side {
+                    offset,
+                    turn: turn.clone(),
+                    stop: false,
+                    note: setup.name.clone(),
+                });
+                still = true;
             }
             moves.push(Move::Note(op.title(&job.tools)));
             if tool != Some(t.number) {
@@ -1624,7 +2014,7 @@ pub fn programs(
             }
             (tool, rpm, still) = (Some(t.number), op.spindle, false);
             let cuts = made.program.moved(angle, by);
-            if homes {
+            if homes || machine.is_some() {
                 // over the work first, then down (the tool changer leaves the tool high up)
                 let first = cuts.moves.iter().find_map(|m| match *m {
                     Move::Rapid {
@@ -1702,6 +2092,7 @@ pub fn report(job: &Job, planned: &Planned) -> Vec<String> {
                         m.report.removed
                     ));
                     out.extend(m.troubles().iter().map(|t| format!("    WARNING: {t}")));
+                    out.extend(m.notes.iter().map(|t| format!("    note: {t}")));
                 }
             }
         }
@@ -1816,15 +2207,27 @@ pub fn sheet(job: &Job, planned: &Planned, title: &str) -> String {
             num(z.z)
         );
         let o = s.side.o;
-        if job.turning == Turning::Hand {
-            out += &format!("G{}: ", 54 + setup.offset);
+        match &job.turning {
+            Turning::Hand => {
+                out += &format!("G{}: ", 54 + setup.offset);
+                out += &tf!(
+                    "zero at ({}, {}, {}) of the model",
+                    num(o.x),
+                    num(o.y),
+                    num(o.z)
+                );
+            }
+            // (one zero for all of them)
+            Turning::Rotary { axes, centre, .. } => {
+                out += &tf!(
+                    "{}: zero where the rotary axes meet, ({}, {}, {}) of the model",
+                    tr(axes.name()),
+                    num(centre[0]),
+                    num(centre[1]),
+                    num(centre[2])
+                );
+            }
         }
-        out += &tf!(
-            "zero at ({}, {}, {}) of the model",
-            num(o.x),
-            num(o.y),
-            num(o.z)
-        );
         let high = s.start.z.iter().copied().fold(f64::MIN, f64::max);
         out += &format!(
             "<br>{}</p>\n<table>\n",
@@ -1845,7 +2248,11 @@ pub fn sheet(job: &Job, planned: &Planned, title: &str) -> String {
         for o in &s.ops {
             let op = &setup.ops[o.index];
             let (time, note) = match &o.made {
-                Ok(m) => (clock(m.time.total), m.troubles().join("; ")),
+                Ok(m) => {
+                    let all: Vec<String> =
+                        m.troubles().into_iter().chain(m.notes.clone()).collect();
+                    (clock(m.time.total), all.join("; "))
+                }
                 Err(e) => ("–".into(), crate::i18n::tr_said(e)),
             };
             out += &row(
@@ -1866,7 +2273,7 @@ pub fn sheet(job: &Job, planned: &Planned, title: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::model::{refresh_cache, Geometry};
 
@@ -1911,7 +2318,7 @@ mod tests {
         )
     }
 
-    fn input(parts: Vec<Part>, holding: Vec<Part>) -> Input {
+    pub fn input(parts: Vec<Part>, holding: Vec<Part>) -> Input {
         let shape = |(k, p): (usize, Part)| {
             let fine = nurbix_brep::TessParams::for_part(&p);
             let (mesh, tri_face, _) = nurbix_brep::tessellate_part_tagged(&p, &fine);
@@ -1933,7 +2340,7 @@ mod tests {
         }
     }
 
-    fn tool(kind: ToolKind, number: u32, diameter: f64) -> ToolDef {
+    pub fn tool(kind: ToolKind, number: u32, diameter: f64) -> ToolDef {
         ToolDef {
             number,
             kind,
@@ -1959,7 +2366,7 @@ mod tests {
                 ..tool(ToolKind::Tap, 4, 8.0)
             },
         ];
-        let [face, rough, walls, _, holes] = usual();
+        let [face, rough, walls, _, holes, ..] = usual();
         let op = |w: &What, t: usize| Op::new(w.clone(), &tools[t]);
         let past = |o: Op| Op {
             depth: Depth::Bottom { past: 0.5 },
@@ -2056,6 +2463,17 @@ mod tests {
     #[test]
     fn rotary_axes_bring_each_side_to_the_spindle() {
         let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let machine = |axes: Rotary, centre: [f64; 3]| {
+            let mut turning = Turning::rotary(axes);
+            if let Turning::Rotary { centre: c, .. } = &mut turning {
+                *c = centre;
+            }
+            let job = Job {
+                turning,
+                ..Job::default()
+            };
+            job_lean::machine(&job, 5000.0).unwrap()
+        };
         // A turned by -90 brings +Y up on a table that turns the work the other way
         for (axes, z) in [
             (Rotary::A, [0.0, 1.0, 0.0]),
@@ -2067,8 +2485,10 @@ mod tests {
             (Rotary::Bc, [-0.6, 0.48, 0.64]),
         ] {
             let z = Vec3::new(z[0], z[1], z[2]);
-            let (words, turn) = turned(axes, [false; 2], z).unwrap();
-            let up = turn.dir(z);
+            let m = machine(axes, [0.0; 3]);
+            let a = m.start(z).unwrap();
+            let words: Vec<(char, f64)> = m.words(a).into_iter().flatten().collect();
+            let up = m.turned(z, a);
             assert!(near(up.z, 1.0), "{axes:?} {z:?} {up:?}");
             // the words say the same turn: the table goes against them
             let mut back = Xform::IDENTITY;
@@ -2083,15 +2503,15 @@ mod tests {
             let again = back.dir(z);
             assert!(near(again.z, 1.0), "{axes:?} {words:?} {again:?}");
         }
-        assert!(turned(Rotary::A, [false; 2], Vec3::new(1.0, 0.0, 0.0)).is_err());
+        let a = machine(Rotary::A, [0.0; 3]);
+        assert!(a.start(Vec3::new(1.0, 0.0, 0.0)).is_err());
         // the plate from below on an A axis: one zero, the work turned by the machine
         let mut job = job();
         job.output.controller = "linuxcnc".into();
-        job.turning = Turning::Rotary {
-            axes: Rotary::A,
-            centre: [40.0, 25.0, 10.0],
-            flipped: [false; 2],
-        };
+        job.turning = Turning::rotary(Rotary::A);
+        if let Turning::Rotary { centre, .. } = &mut job.turning {
+            *centre = [40.0, 25.0, 10.0];
+        }
         let input = input(vec![plate()], Vec::new());
         let plan = plan(&job, &input, &Limits::default()).unwrap();
         let programs = programs(&job, &plan, "plate").unwrap();
@@ -2100,8 +2520,8 @@ mod tests {
         assert!(!text.contains("G55"));
         // the zero is where the axes meet: the blank's top is 11 above it on both sides
         let deep = |s: &PlannedSetup| {
-            let (_, turn) = turned(Rotary::A, [false; 2], s.side.z).unwrap();
-            turn.dir(s.side.o - Vec3::new(40.0, 25.0, 10.0)).z
+            let m = machine(Rotary::A, [40.0, 25.0, 10.0]);
+            m.turned(s.side.o - m.centre, m.start(s.side.z).unwrap()).z
         };
         assert!(near(deep(&plan.setups[0]), 11.0) && near(deep(&plan.setups[1]), 11.0));
     }

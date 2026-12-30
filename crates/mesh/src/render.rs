@@ -92,8 +92,8 @@ pub(crate) struct Tri {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Aabb {
-    lo: Vec3,
-    hi: Vec3,
+    pub lo: Vec3,
+    pub hi: Vec3,
 }
 
 impl Aabb {

@@ -28,6 +28,8 @@ pub struct Limits {
     pub deviation: f64,
     /// Seconds a tool change takes.
     pub tool_change: f64,
+    /// How fast the rotary axes turn (degrees a minute).
+    pub turn: f64,
 }
 
 impl Default for Limits {
@@ -38,6 +40,7 @@ impl Default for Limits {
             accel: [500.0, 500.0, 300.0],
             deviation: 0.02,
             tool_change: 6.0,
+            turn: 5000.0,
         }
     }
 }
@@ -72,6 +75,7 @@ pub fn estimate(prog: &Program, lim: &Limits) -> Timing {
     let mut t = Timing::default();
     let mut run: Vec<Piece> = Vec::new();
     let mut pos = [f64::NAN; 3];
+    let mut lean = [0.0, 0.0, 1.0];
     let along = |dir: [f64; 3], per_axis: [f64; 3]| {
         (0..3)
             .filter(|&k| dir[k].abs() > 1e-12)
@@ -217,6 +221,42 @@ pub fn estimate(prog: &Program, lim: &Limits) -> Timing {
                 let back = if level.is_finite() { level } else { retract };
                 go(&mut run, &mut pos, [x, y, back], true, 0.0);
             }
+            Move::Lean { at, axis, feed } => {
+                // (about as long as the rotary axes take for the angle it turns by)
+                let v = |a: [f64; 3]| nurbix_nurbs::Vec3::new(a[0], a[1], a[2]);
+                let angle = crate::cutter::angle(v(lean), v(axis)).to_degrees();
+                let turning = angle / lim.turn.max(1.0) * 60.0;
+                lean = axis;
+                let len = (v(at) - v(pos)).length();
+                if feed.is_some() && len.is_finite() {
+                    t.at_feed += len / (feed.unwrap_or(1.0) / 60.0).max(1e-9);
+                }
+                if len.is_finite() && len <= 1e-9 {
+                    flush(&mut run, &mut t);
+                    t.waiting += turning;
+                } else {
+                    let n = run.len();
+                    go(&mut run, &mut pos, at, feed.is_none(), feed.unwrap_or(0.0));
+                    if let Some(p) = run[n..].last_mut().filter(|_| turning > 1e-9) {
+                        p.vmax = p.vmax.min(len / turning);
+                    }
+                }
+                pos = at;
+            }
+            Move::Axes { at, pace, .. } => {
+                let feed = match pace {
+                    crate::post::Pace::Rapid => None,
+                    crate::post::Pace::Feed(f) => Some(f),
+                    crate::post::Pace::Minutes(m) => {
+                        flush(&mut run, &mut t);
+                        t.cutting += 60.0 * m;
+                        pos = at;
+                        continue;
+                    }
+                };
+                go(&mut run, &mut pos, at, feed.is_none(), feed.unwrap_or(0.0));
+            }
+            Move::Follow(_) => flush(&mut run, &mut t),
             Move::Dwell(s) => {
                 flush(&mut run, &mut t);
                 t.waiting += s.max(0.0);
@@ -347,6 +387,7 @@ mod tests {
             accel: [accel; 3],
             deviation,
             tool_change: 5.0,
+            turn: 1e6,
         }
     }
 

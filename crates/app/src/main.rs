@@ -29,6 +29,7 @@ mod linkage;
 mod links;
 
 mod job;
+mod job_lean;
 mod job_show;
 mod lathe;
 mod lathe_show;

@@ -2,10 +2,13 @@
 #![forbid(unsafe_code)]
 
 pub mod arcfit;
+pub mod axes;
 pub mod cam;
+pub mod carve;
 pub mod corefine;
 pub mod csg;
 pub mod cut2d;
+pub mod cutter;
 pub mod decimate;
 pub mod deviation;
 pub mod drawing;
@@ -15,6 +18,7 @@ pub mod gcode;
 pub mod gltf;
 pub mod heal;
 pub mod io;
+pub mod lean;
 pub mod lod;
 pub mod mesh;
 pub mod minkowski;

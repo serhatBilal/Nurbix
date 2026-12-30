@@ -4,6 +4,7 @@
 //! ([`Work::seen`]). So every setup starts from the material the ones before it left, whatever
 //! their directions.
 
+use crate::carve::Carved;
 use crate::stock::Stock;
 use crate::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -84,6 +85,8 @@ pub struct Work {
     /// top is material).
     pub blank: TriMesh,
     pub cuts: Vec<(Side, Stock)>,
+    /// What was cut with the tool leaning.
+    pub carved: Vec<Carved>,
 }
 
 impl Work {
@@ -91,6 +94,7 @@ impl Work {
         Work {
             blank,
             cuts: Vec::new(),
+            carved: Vec::new(),
         }
     }
 
@@ -99,7 +103,7 @@ impl Work {
         self.cuts.iter().all(|(side, stock)| {
             let q = side.to(p);
             stock.height(q.x, q.y).is_none_or(|h| q.z <= h + slack)
-        })
+        }) && self.carved.iter().all(|c| c.air(c.side.to(p)) <= slack)
     }
 
     /// What stands, seen from `side`, in cells about `cell` wide, with `room` round the blank;
@@ -142,14 +146,16 @@ impl Work {
         let aslant = |(o, _): &&(Side, Stock)| o.z.cross(side.z).length() > 1e-6;
         s.blur = (self.cuts.iter().filter(aslant))
             .map(|(_, c)| c.cell.max(c.blur))
+            .chain(self.carved.iter().map(|c| c.after.cell))
             .fold(0.0, f64::max);
-        if self.cuts.is_empty() {
+        if self.cuts.is_empty() && self.carved.is_empty() {
             return Some(s);
         }
         let size = (hi - lo).length();
         let slack = 1e-7 * size;
         let step = (self.cuts.iter())
             .map(|(_, c)| 0.5 * c.cell)
+            .chain(self.carved.iter().map(|c| 0.5 * c.after.cell))
             .fold(0.5 * s.cell, f64::min);
         let tops: Vec<f64> = (0..s.z.len())
             .into_par_iter()

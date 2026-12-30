@@ -23,9 +23,22 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   a quarter cut away and can be watched coming off. Suggest the job fills in the bar, the clampings,
   the tools and the operations. G-code for Fanuc, Haas and LinuxCNC, a setup sheet, `nurbix turn` on the
   command line and the `turning` tool for assistants.
+- **Four and five axis milling.** In a machining job on a machine with rotary axes the tool may lean while it
+  cuts: along faces, upright with only as much lean as its holder needs or square to the surface; along
+  walls with its side; round an axis, to rough and finish shafts and cams; and into holes from every
+  side in one setup. Tables (A, B, A + C, B + C), a B head over a C table and A + C or B + C heads, with
+  how far and how fast each axis turns. The control can keep the tool's tip on its way (`G43.4`, `G234`),
+  or the program makes up for the table itself. The tool, its shank and its holder are measured
+  against the part and what holds it at every place, and the material is shown and played as it is
+  from every side. Checked by simulation only, like all programs.
 - **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
 
 ### Changed
+- **Toolpaths are worked out on the part as finely as it is cut**, not on the triangles it is shown with, and
+  paths along walls keep exactly their distance: sharp corners were rounded by up to a tenth of a
+  millimetre, more on large parts.
+- **Two blind holes of the same size on one axis, drilled from both sides, are two holes** in drawings and to a
+  drill; they were taken for one going through.
 - **3-axis finishing no longer goes up and down at the end of every line or level** where the next one
   begins close by: it goes on over the part. A bowl 41 mm wide is finished with one plunge.
 - **The simulation makes a whole move at once** instead of step by step: a job is checked several times

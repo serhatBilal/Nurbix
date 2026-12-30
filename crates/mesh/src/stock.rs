@@ -395,6 +395,8 @@ impl Sim {
             Move::Note(_) | Move::Spindle { .. } | Move::Dwell(_) => {}
             // (another side has another stock: see [`crate::setup`])
             Move::Side { .. } => self.pos = [f64::NAN; 3],
+            // (seen from one side a leaning tool cannot be told: see [`crate::carve`])
+            Move::Lean { .. } | Move::Axes { .. } | Move::Follow(_) => self.pos = [f64::NAN; 3],
             // (thermal cutting: not simulated as milling)
             Move::Probe { set_z, .. } => self.pos[2] = set_z,
             Move::Tool { number, .. } => {
@@ -405,45 +407,10 @@ impl Sim {
             }
             Move::Rapid { x, y, z } => self.go([x, y, z], false),
             Move::Cut { x, y, z, .. } => self.go([x, y, z], true),
-            Move::Arc {
-                x,
-                y,
-                z,
-                cx,
-                cy,
-                ccw,
-                ..
-            } => {
-                // along the arc in chords a fiftieth of a cell off it at most
-                let from = self.pos;
-                if from.iter().any(|v| v.is_nan()) {
+            Move::Arc { .. } => {
+                // in chords a fiftieth of a cell off it at most
+                for [x, y, z] in crate::arcfit::chords(self.pos, m, 0.02 * self.stock.cell) {
                     self.go([Some(x), Some(y), Some(z)], true);
-                    return;
-                }
-                let r = (from[0] - cx).hypot(from[1] - cy);
-                let a0 = (from[1] - cy).atan2(from[0] - cx);
-                let tau = 2.0 * std::f64::consts::PI;
-                let mut sweep = (y - cy).atan2(x - cx) - a0;
-                if ccw && sweep <= 0.0 {
-                    sweep += tau;
-                } else if !ccw && sweep >= 0.0 {
-                    sweep -= tau;
-                }
-                let turn = 2.0 * (1.0 - (0.02 * self.stock.cell / r).min(1.0)).acos();
-                let n = ((sweep.abs() / turn).ceil() as usize).max(1);
-                for s in 1..=n {
-                    let t = s as f64 / n as f64;
-                    let a = a0 + sweep * t;
-                    let p = if s == n {
-                        [x, y, z]
-                    } else {
-                        [
-                            cx + r * a.cos(),
-                            cy + r * a.sin(),
-                            from[2] + (z - from[2]) * t,
-                        ]
-                    };
-                    self.go([Some(p[0]), Some(p[1]), Some(p[2])], true);
                 }
             }
             Move::Drill {

@@ -93,6 +93,38 @@ pub enum Move {
         stop: bool,
         note: String,
     },
+    /// The tool's tip to `at` with the tool leaning: `axis` is the unit vector from its tip up
+    /// its shank. At `feed` (mm/min at the tip), or rapid. No controller reads this: what turns
+    /// the work or the head for it is the machine's, and [`crate::axes`] makes
+    /// [`Move::Axes`] of it.
+    Lean {
+        at: [f64; 3],
+        axis: [f64; 3],
+        feed: Option<f64>,
+    },
+    /// The linear axes to `at` and the rotary ones to `turn` (letters and degrees), all at once.
+    Axes {
+        at: [f64; 3],
+        turn: Turn,
+        pace: Pace,
+    },
+    /// From here on the control keeps the tool's tip where the program says, however the rotary
+    /// axes turn (`G43.4`, on Haas `G234`; LinuxCNC's kinematics do it by themselves), or no
+    /// longer.
+    Follow(bool),
+}
+
+/// What the rotary axes turn to: their letters and degrees.
+pub type Turn = [Option<(char, f64)>; 2];
+
+/// How fast the axes move together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pace {
+    Rapid,
+    /// The tool's tip at this feed (mm/min): the control has to know where it is.
+    Feed(f64),
+    /// There in this many minutes (`G93`).
+    Minutes(f64),
 }
 
 /// Programs run one after another in one file, each with its tool: (tool number, what the
@@ -227,6 +259,18 @@ impl Program {
                     retract: up(retract),
                     feed,
                     cycle,
+                }
+            }
+            Move::Lean { at: p, axis, feed } => {
+                let [x, y] = at(p[0], p[1]);
+                Move::Lean {
+                    at: [x, y, up(p[2])],
+                    axis: [
+                        axis[0] * c - axis[1] * s,
+                        axis[0] * s + axis[1] * c,
+                        axis[2],
+                    ],
+                    feed,
                 }
             }
             Move::Probe { z, feed, set_z } => Move::Probe {
@@ -479,6 +523,9 @@ struct State {
     rpm: f64,
     /// The coolant was shut off for the work to be turned: on again with the spindle.
     dry: bool,
+    /// Feeds are given as one over the minutes a move takes (`G93`).
+    inverse: bool,
+    turn: Turn,
 }
 
 impl Out<'_> {
@@ -502,6 +549,66 @@ impl Out<'_> {
             format!("G43 H{t:02}")
         } else {
             format!("G43 H{t}")
+        }
+    }
+
+    /// All the axes at once.
+    fn all(&mut self, st: &mut State, at: [f64; 3], turn: &Turn, pace: Pace) {
+        self.end_cycle(st);
+        let inverse = matches!(pace, Pace::Minutes(_));
+        if inverse != st.inverse {
+            self.line(if inverse { "G93" } else { "G94" });
+            (st.inverse, st.feed) = (inverse, None);
+        }
+        if let Some(t) = st.offset_due.take() {
+            let o = self.offset(t);
+            self.line(&o);
+        }
+        let g = u8::from(pace != Pace::Rapid);
+        let plain = self.post.dialect == Dialect::Plain;
+        let mut words = Vec::new();
+        if plain || st.mode != Some(g) {
+            words.push(self.word(g));
+        }
+        let was = [st.x, st.y, st.z];
+        let moves =
+            |o: &Self, v: f64, was: Option<f64>| was.map(|w| o.number(w)) != Some(o.number(v));
+        for (k, name) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+            if moves(self, at[k], was[k]) {
+                words.push(format!("{name}{}", self.number(at[k])));
+            }
+        }
+        for (k, t) in turn.iter().enumerate() {
+            if let Some((c, v)) = t {
+                if moves(self, *v, st.turn[k].map(|t| t.1)) {
+                    words.push(format!("{c}{}", self.number(*v)));
+                }
+            }
+        }
+        // (nothing moves by as much as is written)
+        if words.iter().all(|w| w.starts_with('G')) {
+            return;
+        }
+        match pace {
+            // (every such line carries its own)
+            Pace::Minutes(m) => words.push(format!("F{}", self.number(1.0 / m.max(1e-5)))),
+            Pace::Feed(f) if plain || st.feed != Some(f) => {
+                words.push(format!("F{}", self.number(f)));
+                st.feed = Some(f);
+            }
+            _ => {}
+        }
+        self.line(&words.join(" "));
+        st.mode = Some(g);
+        (st.x, st.y, st.z) = (Some(at[0]), Some(at[1]), Some(at[2]));
+        st.turn = *turn;
+    }
+
+    /// Feeds are millimetres a minute again.
+    fn by_the_minute(&mut self, st: &mut State) {
+        if std::mem::take(&mut st.inverse) {
+            self.line("G94");
+            st.feed = None;
         }
     }
 
@@ -836,10 +943,41 @@ pub fn write(prog: &Program, post: &Post) -> String {
         st.tool = Some(t);
     }
     for m in &prog.moves {
+        if !matches!(m, Move::Axes { .. } | Move::Note(_)) {
+            o.by_the_minute(&mut st);
+        }
         match m {
             Move::Note(text) => {
                 let line = o.comment(text);
                 o.line(&line);
+            }
+            // (no controller reads it, and leaving out the turn would cut into the work)
+            Move::Lean { .. } => {
+                let line = o.comment("a leaning tool: no rotary axes are known for it");
+                o.line(&line);
+                o.line(if fanuc { "M00" } else { "M0" });
+            }
+            Move::Axes { at, turn, pace } => o.all(&mut st, *at, turn, *pace),
+            Move::Follow(on) => {
+                o.end_cycle(&mut st);
+                let t = st.tool.unwrap_or(post.tool);
+                if *on {
+                    st.offset_due = None;
+                    match d {
+                        Dialect::Fanuc => o.line(&format!("G43.4 H{t:02}")),
+                        Dialect::Haas => o.line(&format!("G234 H{t:02}")),
+                        _ => {
+                            let line = o.offset(t);
+                            o.line(&line);
+                        }
+                    }
+                } else {
+                    if fanuc {
+                        o.line("G49");
+                    }
+                    st.offset_due = d.changes_tools().then_some(t);
+                }
+                (st.mode, st.x, st.y, st.z) = (None, None, None, None);
             }
             Move::Arc {
                 x,
@@ -886,6 +1024,8 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 // where the tool is counts anew, its length too
                 (st.mode, st.x, st.y, st.z) = (None, None, None, None);
                 st.offset_due = st.tool.filter(|_| d.changes_tools());
+                let mut to = turn.iter().map(|t| Some(*t));
+                st.turn = [to.next().flatten(), to.next().flatten()];
             }
             Move::Spindle { on, rpm, laser } => {
                 o.end_cycle(&mut st);
@@ -1010,9 +1150,13 @@ pub fn write(prog: &Program, post: &Post) -> String {
             | Move::Spindle { .. }
             | Move::Dwell(_)
             | Move::Side { .. }
+            | Move::Lean { .. }
+            | Move::Axes { .. }
+            | Move::Follow(_)
             | Move::Probe { .. } => {}
         }
     }
+    o.by_the_minute(&mut st);
     o.end_cycle(&mut st);
     if post.coolant {
         o.line(if fanuc { "M09" } else { "M9" });
@@ -1038,6 +1182,61 @@ mod tests {
             arc_tolerance: 0.0,
             ..Post::default()
         }
+    }
+
+    #[test]
+    fn all_axes_go_at_once() {
+        let line = |x: f64, a: f64, c: f64, pace: Pace| Move::Axes {
+            at: [x, 0.0, 50.0],
+            turn: [Some(('A', a)), Some(('C', c))],
+            pace,
+        };
+        let tool = Move::Tool {
+            number: 3,
+            spindle: 8000.0,
+            note: "ball".into(),
+        };
+        let prog = |moves: Vec<Move>| Program {
+            notes: vec!["leaning".into()],
+            spindle: 8000.0,
+            moves: std::iter::once(tool.clone()).chain(moves).collect(),
+        };
+        // the program makes up for the table: every line in the minutes it takes
+        let own = prog(vec![
+            line(0.0, 0.0, 0.0, Pace::Rapid),
+            line(1.0, -10.0, 5.0, Pace::Minutes(0.01)),
+            line(1.0, -10.0, 9.0, Pace::Minutes(0.02)),
+            line(4.0, -10.0, 9.0, Pace::Feed(600.0)),
+        ]);
+        let text = write(&own, &at(Dialect::LinuxCnc));
+        assert!(
+            text.contains("G93\nG1 X1 A-10 C5 F100\nC9 F50\nG94\n"),
+            "{text}"
+        );
+        assert!(text.contains("X4 F600"), "{text}");
+        // the control keeps the tip
+        let tip = prog(vec![
+            Move::Follow(true),
+            line(0.0, 0.0, 0.0, Pace::Rapid),
+            line(1.0, -10.0, 5.0, Pace::Feed(600.0)),
+            line(2.0, -12.0, 5.0, Pace::Feed(600.0)),
+            Move::Follow(false),
+        ]);
+        let fanuc = write(&tip, &at(Dialect::Fanuc));
+        assert!(fanuc.contains("G43.4 H03"), "{fanuc}");
+        assert!(
+            fanuc.contains("G01 X1. A-10. C5. F600.\nX2. A-12.\nG49"),
+            "{fanuc}"
+        );
+        assert!(!fanuc.contains("G93"), "{fanuc}");
+        assert!(write(&tip, &at(Dialect::Haas)).contains("G234 H03"));
+        // a leaning tool no axes are known for stops the machine
+        let lost = prog(vec![Move::Lean {
+            at: [0.0; 3],
+            axis: [1.0, 0.0, 0.0],
+            feed: None,
+        }]);
+        assert!(write(&lost, &at(Dialect::Haas)).contains("M00"));
     }
 
     #[test]

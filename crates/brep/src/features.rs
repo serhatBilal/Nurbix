@@ -138,6 +138,8 @@ pub fn drawing_features(part: &Part, mesh: &TriMesh, xf: &Xform) -> Vec<Feature>
         /// Faces with the material outside minus those with it inside.
         hole: i32,
         pts: Vec<Vec3>,
+        /// Each of its faces: whether it is a hole's, and how many of `pts` are its.
+        faces: Vec<(i32, usize)>,
     }
     struct Sph {
         c: Vec3,
@@ -216,10 +218,12 @@ pub fn drawing_features(part: &Part, mesh: &TriMesh, xf: &Xform) -> Vec<Feature>
                 };
                 match cyls.iter_mut().find(same) {
                     Some(c) => {
+                        c.faces.push((vote, pts.len()));
                         c.pts.extend(pts);
                         c.hole += vote;
                     }
                     None => cyls.push(Cyl {
+                        faces: vec![(vote, pts.len())],
                         o: frame.o,
                         x: frame.x,
                         y: frame.y,
@@ -331,8 +335,48 @@ pub fn drawing_features(part: &Part, mesh: &TriMesh, xf: &Xform) -> Vec<Feature>
             _ => {}
         }
     }
+    // two holes on one axis with material between them are two (blind ones from both sides)
+    let apart = |c: Cyl| -> Vec<Cyl> {
+        if c.hole <= 0 || c.faces.len() < 2 {
+            return vec![c];
+        }
+        let mut from = 0;
+        let mut faces: Vec<(f64, f64, i32, &[Vec3])> = Vec::new();
+        for &(vote, n) in &c.faces {
+            let pts = &c.pts[from..from + n];
+            from += n;
+            let along = |p: &Vec3| (*p - c.o).dot(c.z);
+            let lo = pts.iter().map(along).fold(f64::MAX, f64::min);
+            let hi = pts.iter().map(along).fold(f64::MIN, f64::max);
+            if lo <= hi {
+                faces.push((lo, hi, vote, pts));
+            }
+        }
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out: Vec<Cyl> = Vec::new();
+        let mut end = f64::MIN;
+        for (lo, hi, vote, pts) in faces {
+            let between = c.o + c.z * (0.5 * (lo + end));
+            let split = lo > end + size * 1e-6 && end > f64::MIN && inside(mesh, between);
+            match out.last_mut().filter(|_| !split) {
+                Some(o) => {
+                    o.pts.extend_from_slice(pts);
+                    o.hole += vote;
+                    o.faces.push((vote, pts.len()));
+                }
+                None => out.push(Cyl {
+                    pts: pts.to_vec(),
+                    hole: vote,
+                    faces: vec![(vote, pts.len())],
+                    ..c
+                }),
+            }
+            end = end.max(hi);
+        }
+        out
+    };
     let mut out = Vec::new();
-    for c in cyls {
+    for c in cyls.into_iter().flat_map(apart) {
         if c.pts.is_empty() {
             continue;
         }
@@ -655,6 +699,37 @@ mod tests {
             })
             .expect("the edge at x = 40, y = 30");
         fillet_edge(&b, edge, 3.0, false).unwrap()
+    }
+
+    #[test]
+    fn blind_holes_from_both_sides_are_two() {
+        let cut = |a: Part, b: Part| boolean(&a, &b, nurbix_mesh::csg::BoolOp::Subtract).unwrap();
+        let at = |p: Part, z: f64| p.transformed(&Xform::translation(Vec3::new(20.0, 15.0, z)));
+        let b = cut(
+            box_part(40.0, 30.0, 30.0),
+            at(cylinder_part(3.0, 20.0), 20.0),
+        );
+        let b = cut(b, at(cylinder_part(3.0, 20.0), -12.0));
+        let holes = |p: &Part| {
+            let (mesh, _) = tessellate_part(p, &TessParams::for_part(p));
+            drill_holes(p, &mesh, &Xform::IDENTITY)
+        };
+        let two = holes(&b);
+        assert_eq!(two.len(), 1, "{two:?}");
+        assert!(
+            (two[0].top - two[0].bottom - 10.0).abs() < 1e-6 && !two[0].through,
+            "{two:?}"
+        );
+        // a slot across a hole through leaves it one hole
+        let c = cut(
+            box_part(40.0, 30.0, 30.0),
+            at(cylinder_part(3.0, 40.0), -5.0),
+        );
+        let slot =
+            box_part(60.0, 60.0, 8.0).transformed(&Xform::translation(Vec3::new(-5.0, 5.0, 11.0)));
+        let one = holes(&cut(c, slot));
+        assert!(one.iter().all(|h| h.through), "{one:?}");
+        assert!((one[0].top - one[0].bottom - 30.0).abs() < 1e-6, "{one:?}");
     }
 
     #[test]
