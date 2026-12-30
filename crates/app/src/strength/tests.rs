@@ -1,0 +1,477 @@
+use super::*;
+use crate::model::{refresh_cache, Geometry, Operand, PlaneRef};
+use nurbix_brep::xform::Xform;
+use std::sync::Arc;
+
+fn close(got: f64, want: f64, by: f64) {
+    assert!((got - want).abs() <= by * want.abs(), "{got} for {want}");
+}
+
+fn world(geom: Vec<(Geometry, [f64; 3])>) -> (Vec<Body>, BuiltCache) {
+    let own = geom.into_iter().zip(1..);
+    let bodies: Vec<Body> = own
+        .map(|((g, at), id)| crate::assembly::tests::body(id, g, at))
+        .collect();
+    let mut cache = BuiltCache::default();
+    refresh_cache(&bodies, &mut cache);
+    (bodies, cache)
+}
+
+fn block(sx: f64, sy: f64, sz: f64) -> Geometry {
+    Geometry::Box { sx, sy, sz }
+}
+
+/// The face of a body whose every corner is where `f` says.
+fn face(cache: &BuiltCache, body: u64, f: impl Fn(Vec3) -> bool) -> On {
+    let part = cache.get(body).unwrap().part.clone().unwrap();
+    let all = |k: &usize| part.faces[*k].loops[0].polyline(0.1).iter().all(|p| f(*p));
+    let k = (0..part.faces.len()).find(all).expect("such a face");
+    On::Face(FacePick::of(body, &part, k).unwrap())
+}
+
+fn study(body: u64, acts: &[(On, What)]) -> Study {
+    let mut s = Study::new("t".into(), body);
+    s.acts = acts
+        .iter()
+        .map(|(on, what)| Act {
+            on: *on,
+            what: *what,
+        })
+        .collect();
+    s
+}
+
+fn figure(o: &Outcome, name: &str) -> f64 {
+    let f = o
+        .figures
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no {name}: {:?}", o.figures));
+    f.value.split([' ', '%']).next().unwrap().parse().unwrap()
+}
+
+fn run(s: &Study, (bodies, cache): &(Vec<Body>, BuiltCache)) -> Outcome {
+    work(s, bodies, cache, &|_| true).unwrap()
+}
+
+#[test]
+fn a_bar_is_the_same_as_a_solid_and_as_a_wall() {
+    let w = world(vec![(block(100.0, 20.0, 4.0), [0.0; 3])]);
+    let (root, tip) = (
+        face(&w.1, 1, |p| p.x < 1e-9),
+        face(&w.1, 1, |p| p.x > 100.0 - 1e-9),
+    );
+    let mut s = study(
+        1,
+        &[(root, What::Fixed), (tip, What::Force([0.0, 0.0, -20.0]))],
+    );
+    let i = 20.0 * 64.0 / 12.0;
+    let sag = 20.0 * 1e6 / (3.0 * 210e3 * i);
+    let mut sags = Vec::new();
+    for (model, size) in [(As::Solid, 3.0), (As::Thin, 0.0)] {
+        (s.model, s.size) = (model, size);
+        let o = run(&s, &w);
+        // (a wide bar held all along its root sags a little less)
+        close(figure(&o, "largest displacement"), sag, 0.04);
+        sags.push(figure(&o, "largest displacement"));
+        let (k, f) = o.reactions[0];
+        assert!(
+            k == 0 && (f - Vec3::new(0.0, 0.0, 20.0)).length() < 0.01,
+            "{model:?} {f:?}"
+        );
+        // half way along the top it is pulled as a beam is: 6 F l / b h²
+        let skin = &o.skins[0];
+        let near = |p: &Vec3| (*p - Vec3::new(50.0, 10.0, 4.0)).length();
+        let n = (0..skin.at.len())
+            .min_by(|a, b| near(&skin.at[*a]).total_cmp(&near(&skin.at[*b])))
+            .unwrap();
+        let pull = &skin.fields.iter().find(|f| f.0 == Measure::Pull).unwrap().1;
+        close(
+            pull[n],
+            6.0 * 20.0 * (100.0 - skin.at[n].x) / (20.0 * 16.0),
+            0.06,
+        );
+    }
+    close(sags[0], sags[1], 0.01);
+    // and swings and buckles as one
+    s.kind = Kind::Modes;
+    let f1 = 1.8751f64.powi(2) / (2.0 * std::f64::consts::PI * 1e4)
+        * (210e3 * i / (7.85e-9 * 80.0)).sqrt();
+    let mut found = Vec::new();
+    for (model, size) in [(As::Solid, 3.0), (As::Thin, 0.0)] {
+        (s.model, s.size) = (model, size);
+        let o = run(&s, &w);
+        close(o.modes[0].0, f1, 0.03);
+        assert_eq!(o.skins[0].moves.len(), 6);
+        found.push(o.modes[0].0);
+    }
+    s.kind = Kind::Buckling;
+    s.acts[1].what = What::Force([-100.0, 0.0, 0.0]);
+    let euler = std::f64::consts::PI.powi(2) * 210e3 * i / 4e4 / 100.0;
+    for (model, size) in [(As::Solid, 3.0), (As::Thin, 0.0)] {
+        (s.model, s.size) = (model, size);
+        close(run(&s, &w).modes[0].0, euler, 0.03);
+    }
+}
+
+#[test]
+fn a_shaft_twists_turns_and_bears() {
+    let w = world(vec![(Geometry::Cylinder { r: 10.0, h: 100.0 }, [0.0; 3])]);
+    let (low, high) = (
+        face(&w.1, 1, |p| p.z < 1e-9),
+        face(&w.1, 1, |p| p.z > 100.0 - 1e-9),
+    );
+    let polar = std::f64::consts::PI * 1e4 / 2.0;
+    let mut s = study(1, &[(low, What::Fixed), (high, What::Torque(100.0))]);
+    s.size = 3.0;
+    let o = run(&s, &w);
+    // the rim's way round: T L r / G J
+    close(
+        figure(&o, "largest displacement"),
+        1e5 * 100.0 * 10.0 / (210e3 / 2.6 * polar),
+        0.02,
+    );
+    // on its ends' rims turned freely, spun fast: ρ ω² r² (3 + ν) / 8 and more in a long one
+    let part = w.1.get(1).unwrap().part.clone().unwrap();
+    let k = part
+        .faces
+        .iter()
+        .position(|f| !matches!(f.surface, Surface::Plane(_)))
+        .unwrap();
+    let round = On::Face(FacePick::of(1, &part, k).unwrap());
+    s.acts = vec![
+        Act {
+            on: low,
+            what: What::Fixed,
+        },
+        Act {
+            on: round,
+            what: What::Bearing([500.0, 0.0, 0.0]),
+        },
+    ];
+    let o = run(&s, &w);
+    assert!(
+        (o.reactions[0].1 + Vec3::new(500.0, 0.0, 0.0)).length() < 1.0,
+        "{:?}",
+        o.reactions
+    );
+    s.acts.truncate(1);
+    s.spin = Some(Spin {
+        at: [0.0; 3],
+        dir: [0.0, 0.0, 1.0],
+        speed: 30_000.0,
+    });
+    let turns = 1000.0 * std::f64::consts::PI;
+    let hoop = 7.85e-9 * turns * turns * 100.0 / 8.0 * (3.0 - 2.0 * 0.3) / 0.7;
+    let o = run(&s, &w);
+    // (in the middle of its length, on its axis, a long shaft's hoop stress; here on its skin)
+    let rim = 7.85e-9 * turns * turns * 100.0 / 4.0 * (1.0 - 2.0 * 0.3) / 0.7;
+    let skin = &o.skins[0];
+    let pull = &skin.fields.iter().find(|f| f.0 == Measure::Pull).unwrap().1;
+    let mid: Vec<f64> = (0..skin.at.len())
+        .filter(|n| (skin.at[*n].z - 50.0).abs() < 3.0)
+        .map(|n| pull[n])
+        .collect();
+    let mean = mid.iter().sum::<f64>() / mid.len() as f64;
+    assert!(rim < hoop);
+    close(mean, rim, 0.05);
+}
+
+#[test]
+fn a_warm_bar_between_walls_is_pressed_and_heat_warms_it() {
+    let w = world(vec![(block(100.0, 20.0, 10.0), [0.0; 3])]);
+    let (a, b) = (
+        face(&w.1, 1, |p| p.x < 1e-9),
+        face(&w.1, 1, |p| p.x > 100.0 - 1e-9),
+    );
+    let (side, under) = (face(&w.1, 1, |p| p.y < 1e-9), face(&w.1, 1, |p| p.z < 1e-9));
+    let slide = What::Slides { end: false };
+    let mut s = study(1, &[(a, slide), (b, slide), (side, slide), (under, slide)]);
+    s.size = 5.0;
+    s.warm = Some(Warm::Even(50.0));
+    let o = run(&s, &w);
+    close(
+        figure(&o, "largest von Mises stress"),
+        210e3 * 12e-6 * 50.0,
+        1e-3,
+    );
+    // warmed by what flows through it instead: 100 to 60 °C along it
+    s.acts.push(Act {
+        on: a,
+        what: What::Temperature(100.0),
+    });
+    s.acts.push(Act {
+        on: b,
+        what: What::Convection(500.0, 20.0),
+    });
+    s.warm = Some(Warm::Flow(80.0));
+    let o = run(&s, &w);
+    let [lo, hi] = o.range(Measure::Warmth).unwrap();
+    close(lo.0, 60.0, 2e-3);
+    close(hi.0, 100.0, 1e-6);
+    close(o.heat[0].1, 4.0, 5e-3);
+    // (as warm as it is free of stress on the whole: next to nothing)
+    assert!(
+        o.reactions[0].1.x.abs() < 0.01 * 210e3 * 12e-6 * 20.0 * 200.0,
+        "{:?}",
+        o.reactions
+    );
+    s.kind = Kind::Heat;
+    assert_eq!(run(&s, &w).skins[0].fields.len(), 1);
+}
+
+#[test]
+fn beyond_its_strength_it_stays_bent_and_a_swinging_load_ends_it() {
+    let w = world(vec![(block(100.0, 20.0, 10.0), [0.0; 3])]);
+    let (root, tip) = (
+        face(&w.1, 1, |p| p.x < 1e-9),
+        face(&w.1, 1, |p| p.x > 100.0 - 1e-9),
+    );
+    // yield begins at the root at 235 · b h² / 6 / L = 783 N and is through at 1.5 times that
+    let mut s = study(
+        1,
+        &[
+            (root, What::Slides { end: false }),
+            (tip, What::Force([0.0, 0.0, -1000.0])),
+        ],
+    );
+    s.acts.insert(
+        1,
+        Act {
+            on: root,
+            what: What::Held([false, true, true]),
+        },
+    );
+    s.size = 5.0;
+    s.yields = true;
+    s.stuff.poisson = 0.0;
+    let o = run(&s, &w);
+    assert!(
+        (60.0..86.0).contains(&figure(&o, "yields from")),
+        "{:?}",
+        o.figures
+    );
+    assert!(figure(&o, "stays bent by") > 0.01 && o.skins[0].moves.len() == 2);
+    assert!(o.borne(&s));
+    s.acts[2].what = What::Force([0.0, 0.0, -1500.0]);
+    s.stuff.hardens = 0.0;
+    let o = run(&s, &w);
+    // (its root cannot grow narrow: up to 2/√3 more)
+    let least = 1175.0 / 1500.0 * 100.0;
+    assert!(
+        (least..1.16 * least).contains(&figure(&o, "gives way at")),
+        "{:?}",
+        o.figures
+    );
+    assert!(
+        !o.borne(&s) && figure(&o, "largest displacement") < 100.0,
+        "{:?}",
+        o.figures
+    );
+    // pulled to 300 MPa and let go again and again: 150 about 150 of S235
+    let tip_pull = What::Force([200.0 * 200.0, 0.0, 0.0]);
+    let mut s = study(1, &[(root, What::Slides { end: false }), (tip, tip_pull)]);
+    for (on, along) in [
+        (face(&w.1, 1, |p| p.y < 1e-9), 1),
+        (face(&w.1, 1, |p| p.z < 1e-9), 2),
+    ] {
+        let _ = along;
+        s.acts.push(Act {
+            on,
+            what: What::Slides { end: false },
+        });
+    }
+    s.size = 5.0;
+    s.life = Some(Wear::default());
+    let o = run(&s, &w);
+    let left = 4.51 * 360f64.powf(-0.265);
+    let even = 100.0 / (1.0 - 100.0 / 360.0);
+    // (324 MPa at 10³, 180 · left at 10⁶)
+    let end = 180.0 * left;
+    let want = 1e3 * (even / 324.0f64).powf(3.0 / (end / 324.0).log10());
+    let got = o.range(Measure::Life).unwrap()[0].0;
+    if even > end {
+        close(got, want, 0.02);
+    } else {
+        assert_eq!(
+            o.figures.iter().find(|f| f.name == "life").unwrap().value,
+            "for ever"
+        );
+    }
+    close(
+        figure(&o, "load it bears that often"),
+        1.0 / (100.0 / end + 100.0 / 360.0),
+        5e-3,
+    );
+}
+
+/// A box 60 × 40 × 20 hollowed to walls of 1.5, open on top.
+fn tray() -> Geometry {
+    let base = Arc::new(Operand {
+        geom: block(60.0, 40.0, 20.0),
+        xf: Xform::IDENTITY,
+    });
+    let open = vec![PlaneRef {
+        normal: [0.0, 0.0, 1.0],
+        offset: 20.0,
+        name: None,
+    }];
+    Geometry::Shell {
+        base,
+        thickness: 1.5,
+        open,
+    }
+}
+
+#[test]
+fn a_hollowed_box_has_its_walls_middle_found() {
+    let w = world(vec![
+        (tray(), [0.0; 3]),
+        (block(30.0, 30.0, 30.0), [0.0, 0.0, 50.0]),
+    ]);
+    let part = w.1.get(1).unwrap().part.clone().unwrap();
+    let m = thin::middle(&part, 4.0, 0.0).unwrap();
+    close(m.wall, 1.5, 1e-9);
+    let area: f64 = (m.mesh.tris.iter())
+        .map(|t| t.map(|n| m.mesh.nodes[n as usize]))
+        .map(|[a, b, c]| 0.5 * (b - a).cross(c - a).length())
+        .sum();
+    // the floor and four walls between the middles of the walls
+    let (x, y, z) = (58.5, 38.5, 19.25);
+    close(area, x * y + 2.0 * z * (x + y), 1e-6);
+    let solid = w.1.get(2).unwrap().part.clone().unwrap();
+    assert!(thin::middle(&solid, 4.0, 0.0)
+        .err()
+        .unwrap()
+        .contains("one thickness"));
+    // pressed from inside it gives as much as the solid does
+    let wall = |k: usize, at: f64| face(&w.1, 1, move |p| ([p.x, p.y, p.z][k] - at).abs() < 1e-9);
+    let mut s = study(
+        1,
+        &[
+            (wall(2, 0.0), What::Fixed),
+            (wall(0, 1.5), What::Pressure(0.2)),
+            (wall(1, 1.5), What::Pressure(0.2)),
+        ],
+    );
+    s.model = As::Thin;
+    s.size = 2.0;
+    let o = run(&s, &w);
+    // (nothing presses on the floor)
+    let held = o.reactions[0].1;
+    assert!(held.z.abs() < 1e-6 * held.length(), "{held:?}");
+    let thin = figure(&o, "largest displacement");
+    (s.model, s.size) = (As::Solid, 1.5);
+    let solid = figure(&run(&s, &w), "largest displacement");
+    eprintln!("tray: {thin} as a shell, {solid} as a solid");
+    close(thin, solid, 0.06);
+}
+
+#[test]
+fn a_weldment_is_a_frame() {
+    let mut d = crate::sketch::SketchData::new(crate::sketch::SketchPlane::Xz);
+    for [a, b] in [
+        [[0.0, 0.0], [0.0, 1000.0]],
+        [[0.0, 1000.0], [1000.0, 1000.0]],
+        [[1000.0, 1000.0], [1000.0, 0.0]],
+    ] {
+        let (p, q) = (d.sk.add_point(a[0], a[1]), d.sk.add_point(b[0], b[1]));
+        d.sk.add_line(p, q);
+    }
+    let op = crate::sketch::SketchOp::Weldment { section: 0 };
+    let w = world(vec![(
+        Geometry::Sketch {
+            data: Arc::new(d),
+            op,
+        },
+        [0.0; 3],
+    )]);
+    let m = beams::members(&w.0[0]).unwrap();
+    assert_eq!((m.joints.len(), m.beams.len()), (4, 3));
+    let i = (40f64.powi(4) - 34f64.powi(4)) / 12.0;
+    close(m.section.bend[0], i, 1e-12);
+    // (held at the posts' feet, by their end faces)
+    let foot = |x: f64| face(&w.1, 1, move |p| p.z.abs() < 1e-9 && (p.x - x).abs() < 21.0);
+    let top = On::Joint([0.0, 0.0, 1000.0]);
+    let mut s = study(
+        1,
+        &[
+            (foot(0.0), What::Fixed),
+            (foot(1000.0), What::Fixed),
+            (top, What::Force([1000.0, 0.0, 0.0])),
+        ],
+    );
+    s.model = As::Beams;
+    let o = run(&s, &w);
+    // the largest moment at a foot: P h / 2 · (3 k + 1) / (6 k + 1), k = 1
+    close(
+        figure(&o, "largest bending moment"),
+        500.0 * 4.0 / 7.0,
+        0.01,
+    );
+    close(
+        figure(&o, "largest von Mises stress"),
+        500e3 * 4.0 / 7.0 * 20.0 / i,
+        0.05,
+    );
+    let sum = o.reactions.iter().fold(Vec3::ZERO, |a, r| a + r.1);
+    assert!((sum + Vec3::new(1000.0, 0.0, 0.0)).length() < 1e-2);
+    s.kind = Kind::Modes;
+    assert_eq!(run(&s, &w).modes.len(), 6);
+    // the same frame as a solid goes about as far
+    let far = figure(&o, "largest displacement");
+    let mut s = study(1, &[(foot(0.0), What::Fixed), (foot(1000.0), What::Fixed)]);
+    let rail = face(&w.1, 1, |p| (p.x + 20.0).abs() < 1e-6);
+    s.acts.push(Act {
+        on: rail,
+        what: What::Force([1.0, 0.0, 0.0]),
+    });
+    s.model = As::Beams;
+    let spread = figure(&run(&s, &w), "largest displacement");
+    assert!(spread > 0.0 && spread < far / 1000.0);
+}
+
+#[test]
+fn what_cannot_be_is_said() {
+    let w = world(vec![(block(10.0, 10.0, 10.0), [0.0; 3])]);
+    let top = face(&w.1, 1, |p| p.z > 10.0 - 1e-9);
+    let no = |s: &Study| work(s, &w.0, &w.1, &|_| true).unwrap_err();
+    assert!(no(&study(1, &[])).contains("nothing holds"));
+    assert!(no(&study(1, &[(top, What::Fixed)])).contains("nothing acts"));
+    let mut s = study(
+        1,
+        &[
+            (top, What::Slides { end: false }),
+            (top, What::Force([1.0, 0.0, 0.0])),
+        ],
+    );
+    s.size = 3.0;
+    assert!(no(&s).contains("as a whole"), "{}", no(&s));
+    s.model = As::Beams;
+    assert!(no(&s).contains("weldment"));
+    s = study(
+        7,
+        &[(top, What::Fixed), (top, What::Force([1.0, 0.0, 0.0]))],
+    );
+    assert!(no(&s).contains("gone"));
+}
+
+#[test]
+fn a_study_is_kept_as_text() {
+    let w = world(vec![(block(10.0, 10.0, 10.0), [0.0; 3])]);
+    let top = face(&w.1, 1, |p| p.z > 10.0 - 1e-9);
+    let mut s = study(
+        1,
+        &[
+            (top, What::Slides { end: true }),
+            (On::Joint([1.0, 2.0, 3.0]), What::Convection(5.0, 20.0)),
+        ],
+    );
+    s.life = Some(Wear::default());
+    s.warm = Some(Warm::Flow(20.0));
+    let text = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<Study>(&text).unwrap(), s, "{text}");
+    // the least there can be
+    let s: Study = serde_json::from_str(r#"{"body": 3}"#).unwrap();
+    assert_eq!((s.body, s.count, s.stuff), (3, 6, Stuff::at(0)));
+}

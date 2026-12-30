@@ -73,7 +73,7 @@ Os [tutoriais](../tutorials/en.md) (em inglês) levam de uma janela vazia a uma 
 - **Desenhos:** várias folhas com quantas vistas quiser; projeções, cortes e detalhes com linhas ocultas exatas, cotas automáticas e colocadas à mão, GD&T; as tolerâncias 3D do modelo vão para o desenho e o STEP; saída em SVG, DXF e PDF.
 - **Reutilizar e verificar:** famílias de peças a partir de uma única tabela, regras vigiadas durante o trabalho (parede mais fina, folga, massa) e recursos próprios que podem ser colocados em qualquer peça.
 - **CAM:** trabalhos do bloco à peça em várias fixações, cada operação sobre o material deixado pela anterior, com verificação de colisões; fresamento em 4 e 5 eixos com a ferramenta inclinada; torneamento a partir de barra com canais, roscas e corte; desbaste e acabamento 2,5D, acabamento em 3 eixos, furação, corte 2D e gravação em V; simulação do bloco; código G para GRBL, LinuxCNC, Mach3, Fanuc e Haas.
-- **Análise:** estática linear, modal, flambagem e transferência de calor em malhas de tetraedros, também de montagens coladas; medição, cortes, zebra e análise de ângulo de saída.
+- **Análise:** estudos de resistência de sólidos, paredes finas e estruturas soldadas: tensões, frequências naturais, flambagem, calor, escoamento e fadiga, também de peças coladas ou em contato; medição, cortes, zebra e análise de ângulo de saída.
 - **Arquivos:** lê STEP (AP203/AP214/AP242, montagens, cores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; grava STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; projetos nativos `.nbx`. As malhas são convertidas de volta em sólidos com faces exatas.
 
 ## Compilar e executar

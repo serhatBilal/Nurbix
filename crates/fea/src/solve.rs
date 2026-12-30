@@ -2,6 +2,7 @@
 //! forces and pressures on boundary faces; stiffness in block-sparse form, solved by conjugate
 //! gradients with a block-Jacobi preconditioner.
 
+use crate::hold::Hold;
 use crate::mesh::{gauss4, shape_derivs, BoundaryFace, Tet10Mesh, ABAQUS_FACES, EDGES};
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
@@ -51,6 +52,23 @@ pub enum Load {
     Force(Vec3),
     /// A pressure pushing into the faces (MPa).
     Pressure(f64),
+    /// A moment (N·mm, right-handed) about an axis, as shear growing with the distance from it.
+    Torque { at: Vec3, axis: Vec3, moment: f64 },
+    /// The force (N) of a pin in a bore or a bearing on a shaft: pressure on the half of the
+    /// round face it leans on, most in the middle. The force goes across the face's axis.
+    Bearing(Vec3),
+}
+
+/// What acts on every bit of a part.
+#[derive(Clone, Debug, Default)]
+pub struct Bulk {
+    /// The acceleration of gravity, or of what the part stands on turned about (mm/s²).
+    pub gravity: Vec3,
+    /// A turning part: a point of the axis, its direction and the speed (rad/s).
+    pub spin: Option<(Vec3, Vec3, f64)>,
+    /// How much warmer every node is than where the part is free of stress, and how much the
+    /// material grows for each degree (1/K).
+    pub warm: Option<(Vec<f64>, f64)>,
 }
 
 pub struct Problem<'a> {
@@ -58,13 +76,18 @@ pub struct Problem<'a> {
     pub material: Material,
     /// Nodes held in place.
     pub fixed: Vec<u32>,
+    /// Nodes that slide but do not leave: each with a direction it cannot move along.
+    pub slides: Vec<(u32, Vec3)>,
     pub loads: Vec<(Vec<BoundaryFace>, Load)>,
+    pub bulk: Bulk,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Solution {
     pub displacement: Vec<Vec3>,
-    /// Von Mises stress at every node (averaged over its elements).
+    /// The stress at every node (averaged over its elements): xx, yy, zz, xy, yz, zx.
+    pub stress: Vec<[f64; 6]>,
+    /// Von Mises stress at every node.
     pub von_mises: Vec<f64>,
     pub max_displacement: f64,
     pub max_von_mises: f64,
@@ -74,6 +97,8 @@ pub struct Solution {
     /// Total applied force and the reaction at the fixed nodes (they balance).
     pub applied: Vec3,
     pub reaction: Vec3,
+    /// The force of what holds the part, node by node (none where it is not worked out).
+    pub holds: Vec<Vec3>,
 }
 
 /// Stiffness in 3 × 3 blocks, one row of blocks per node.
@@ -92,6 +117,10 @@ impl Bsr {
             .expect("node pair in the pattern")
     }
 
+    pub(crate) fn mul_all(&self, x: &[&[Vec3]]) -> Vec<Vec<Vec3>> {
+        mul_all(self, x, |at, v| mul3(&self.val[at], v))
+    }
+
     pub(crate) fn mul(&self, x: &[Vec3], y: &mut [Vec3]) {
         y.par_iter_mut().enumerate().for_each(|(i, yi)| {
             let mut s = Vec3::ZERO;
@@ -108,8 +137,39 @@ impl Bsr {
     }
 }
 
+/// Products of several vectors at once by a matrix of this pattern whose blocks `add` puts in:
+/// it is read once for all of them.
+pub(crate) fn mul_all(
+    k: &Bsr,
+    x: &[&[Vec3]],
+    add: impl Fn(usize, Vec3) -> Vec3 + Sync,
+) -> Vec<Vec<Vec3>> {
+    const PIECE: usize = 256;
+    let n = k.row.len() - 1;
+    let mut out = vec![vec![Vec3::ZERO; n]; x.len()];
+    let mut parts: Vec<Vec<&mut [Vec3]>> = (0..n.div_ceil(PIECE))
+        .map(|_| Vec::with_capacity(x.len()))
+        .collect();
+    for y in &mut out {
+        y.chunks_mut(PIECE)
+            .zip(&mut parts)
+            .for_each(|(c, p)| p.push(c));
+    }
+    parts.into_par_iter().enumerate().for_each(|(p, mut own)| {
+        for i in p * PIECE..((p + 1) * PIECE).min(n) {
+            for at in k.row[i]..k.row[i + 1] {
+                let j = k.col[at] as usize;
+                for (y, x) in own.iter_mut().zip(x) {
+                    y[i - p * PIECE] += add(at, x[j]);
+                }
+            }
+        }
+    });
+    out
+}
+
 /// Derivatives of the shape functions in space at `l`, and the Jacobian determinant.
-fn space_derivs(x: &[Vec3; 10], l: [f64; 4]) -> Option<([[f64; 3]; 10], f64)> {
+pub(crate) fn space_derivs(x: &[Vec3; 10], l: [f64; 4]) -> Option<([[f64; 3]; 10], f64)> {
     let d = shape_derivs(l);
     // J[k] = dx/dξ_k
     let mut j = [Vec3::ZERO; 3];
@@ -137,7 +197,7 @@ fn space_derivs(x: &[Vec3; 10], l: [f64; 4]) -> Option<([[f64; 3]; 10], f64)> {
 }
 
 /// Strain (Voigt) from nodal displacements, given spatial shape derivatives.
-fn strain(dn: &[[f64; 3]; 10], u: &[Vec3; 10]) -> [f64; 6] {
+pub(crate) fn strain(dn: &[[f64; 3]; 10], u: &[Vec3; 10]) -> [f64; 6] {
     let mut e = [0.0; 6];
     for n in 0..10 {
         let [dx, dy, dz] = dn[n];
@@ -286,20 +346,162 @@ pub fn faces_area(mesh: &Tet10Mesh, faces: &[BoundaryFace]) -> f64 {
         .sum()
 }
 
+/// ∫ g(point, outward unit normal) dA over a 6-node face.
+fn over_face(x: &[Vec3; 6], g: impl Fn(Vec3, Vec3) -> f64) -> f64 {
+    let mut sum = 0.0;
+    for (xi, eta, w) in tri_rule() {
+        let (p, da, _) = face_point(x, xi, eta);
+        sum += g(p, da / da.length().max(1e-300)) * da.length() * w;
+    }
+    sum
+}
+
+/// The point of a 6-node face at (ξ, η), its area vector there and the shape functions.
+fn face_point(x: &[Vec3; 6], xi: f64, eta: f64) -> (Vec3, Vec3, [f64; 6]) {
+    let (n, d) = tri6(xi, eta);
+    let (mut p, mut tx, mut ty) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    for k in 0..6 {
+        p += x[k] * n[k];
+        tx += x[k] * d[k][0];
+        ty += x[k] * d[k][1];
+    }
+    (p, tx.cross(ty), n)
+}
+
+/// The forces at a face's nodes of a load that is not the same all over it, for a share of 1.
+fn shared(x: &[Vec3; 6], load: &Load) -> [Vec3; 6] {
+    let mut out = [Vec3::ZERO; 6];
+    for (xi, eta, w) in tri_rule() {
+        let (p, da, n) = face_point(x, xi, eta);
+        let pull = match *load {
+            Load::Torque { at, axis, .. } => {
+                (axis / axis.length().max(1e-300)).cross(p - at) * da.length()
+            }
+            Load::Bearing(force) => {
+                let e = force / force.length().max(1e-300);
+                let lean = (-da.dot(e)).max(0.0) / da.length().max(1e-300);
+                da * -lean
+            }
+            _ => Vec3::ZERO,
+        };
+        for k in 0..6 {
+            out[k] += pull * (n[k] * w);
+        }
+    }
+    out
+}
+
+/// Nodal forces of what acts on every bit of the part; the warmth's apart, as what it does
+/// to a part held nowhere adds up to nothing.
+pub(crate) fn bulk_loads(mesh: &Tet10Mesh, m: &Material, bulk: &Bulk) -> (Vec<Vec3>, Vec<Vec3>) {
+    let nn = mesh.nodes.len();
+    let (mut f, mut g) = (vec![Vec3::ZERO; nn], vec![Vec3::ZERO; nn]);
+    let pulls = |p: Vec3| bulk.pull(p) * m.density;
+    if bulk.gravity != Vec3::ZERO || bulk.spin.is_some() {
+        let rule = crate::modal::gauss14();
+        let own: Vec<[Vec3; 10]> = (mesh.elems.par_iter())
+            .map(|e| {
+                let x = e.map(|i| mesh.nodes[i as usize]);
+                let mut out = [Vec3::ZERO; 10];
+                for (l, w) in &rule {
+                    let n = crate::modal::shape(*l);
+                    let p = (0..10).fold(Vec3::ZERO, |a, k| a + x[k] * n[k]);
+                    let a = pulls(p) * (w * crate::mesh::jacobian_det(&x, *l));
+                    (0..10).for_each(|k| out[k] += a * n[k]);
+                }
+                out
+            })
+            .collect();
+        for (e, o) in mesh.elems.iter().zip(&own) {
+            (0..10).for_each(|k| f[e[k] as usize] += o[k]);
+        }
+    }
+    if bulk.warm.is_some() {
+        let d = m.d();
+        for e in &mesh.elems {
+            let x = e.map(|i| mesh.nodes[i as usize]);
+            for (l, w) in gauss4() {
+                let Some((dn, det)) = space_derivs(&x, l) else {
+                    continue;
+                };
+                let grown = bulk.grown(e, l);
+                // (the same all ways: the stress it takes to undo it)
+                let s = (d[0][0] + 2.0 * d[0][1]) * grown * w * det;
+                for k in 0..10 {
+                    g[e[k] as usize] += Vec3::new(dn[k][0], dn[k][1], dn[k][2]) * s;
+                }
+            }
+        }
+    }
+    (f, g)
+}
+
+impl Bulk {
+    /// What pulls at a point, for a mass of 1.
+    pub(crate) fn pull(&self, p: Vec3) -> Vec3 {
+        let mut a = self.gravity;
+        if let Some((at, axis, speed)) = self.spin {
+            let n = axis / axis.length().max(1e-300);
+            let r = p - at;
+            a += (r - n * r.dot(n)) * (speed * speed);
+        }
+        a
+    }
+
+    /// How much the warmth stretches the material at `l` of an element.
+    pub(crate) fn grown(&self, e: &[u32; 10], l: [f64; 4]) -> f64 {
+        let Some((warm, by)) = &self.warm else {
+            return 0.0;
+        };
+        let n = crate::modal::shape(l);
+        by * (0..10).map(|k| n[k] * warm[e[k] as usize]).sum::<f64>()
+    }
+}
+
 /// Nodal forces of the loads (consistent with the quadratic faces).
 pub fn nodal_loads(mesh: &Tet10Mesh, loads: &[(Vec<BoundaryFace>, Load)]) -> Vec<Vec3> {
     let mut f = vec![Vec3::ZERO; mesh.nodes.len()];
     for (faces, load) in loads {
         let total_area = faces_area(mesh, faces);
+        // what the load is for a share of one, to be brought to what it is
+        let mut whole = 0.0;
+        if let Load::Torque { at, axis, moment } = *load {
+            let n = axis / axis.length().max(1e-300);
+            for face in faces {
+                let x = face_six(mesh, face).map(|i| mesh.nodes[i as usize]);
+                whole += over_face(&x, |p, _| n.cross(p - at).dot(n.cross(p - at)));
+            }
+            whole /= moment;
+        }
+        if let Load::Bearing(force) = *load {
+            let e = force / force.length().max(1e-300);
+            for face in faces {
+                let x = face_six(mesh, face).map(|i| mesh.nodes[i as usize]);
+                whole += over_face(&x, |_, n| (-n.dot(e)).max(0.0).powi(2));
+            }
+            whole /= force.length();
+        }
+        let share = if whole != 0.0 && whole.is_finite() {
+            1.0 / whole
+        } else {
+            0.0
+        };
         for face in faces {
             let ids = face_six(mesh, face);
             let x = ids.map(|i| mesh.nodes[i as usize]);
+            if let Load::Torque { .. } | Load::Bearing(_) = load {
+                for (k, v) in shared(&x, load).into_iter().enumerate() {
+                    f[ids[k] as usize] += v * share;
+                }
+                continue;
+            }
             let (area, normal) = face_integrals(&x);
             for k in 0..6 {
                 f[ids[k] as usize] += match *load {
                     Load::Force(t) if total_area > 0.0 => t * (area[k] / total_area),
                     Load::Force(_) => Vec3::ZERO,
                     Load::Pressure(p) => normal[k] * -p,
+                    Load::Torque { .. } | Load::Bearing(_) => Vec3::ZERO,
                 };
             }
         }
@@ -307,7 +509,7 @@ pub fn nodal_loads(mesh: &Tet10Mesh, loads: &[(Vec<BoundaryFace>, Load)]) -> Vec
     f
 }
 
-fn von_mises(s: &[f64; 6]) -> f64 {
+pub fn von_mises(s: &[f64; 6]) -> f64 {
     let (a, b, c) = (s[0] - s[1], s[1] - s[2], s[2] - s[0]);
     (0.5 * (a * a + b * b + c * c) + 3.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])).sqrt()
 }
@@ -339,18 +541,13 @@ pub(crate) fn inv3(m: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     ]
 }
 
+#[inline(always)]
 pub(crate) fn mul3(m: &[[f64; 3]; 3], v: Vec3) -> Vec3 {
     Vec3::new(
         m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z,
         m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
         m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z,
     )
-}
-
-/// How many aggregates the coarse level of the preconditioner has for `nn` nodes (its dense
-/// matrix stays small enough to factor quickly).
-pub(crate) fn coarse_size(nn: usize) -> usize {
-    (nn / 60).clamp(1, 220)
 }
 
 /// The assembled stiffness of a mesh (blocks for every node and the nodes of its elements).
@@ -416,39 +613,97 @@ pub(crate) fn stiffness_of(
     Ok(k)
 }
 
+/// The supports of the parts of an assembly, their nodes counted on from part to part.
+pub(crate) fn held_parts(bodies: &[crate::Body], offset: &[u32], nn: usize) -> Hold {
+    let (mut fixed, mut slides) = (Vec::new(), Vec::new());
+    for (b, o) in bodies.iter().zip(offset) {
+        fixed.extend(b.fixed.iter().map(|i| i + o));
+        slides.extend(b.slides.iter().map(|(i, n)| (i + o, *n)));
+    }
+    Hold::new(nn, &fixed, &slides)
+}
+
+/// The supports of a problem; an error when they leave it a way to move as a whole.
+pub(crate) fn held(p: &Problem) -> Result<Hold, String> {
+    if p.fixed.is_empty() && p.slides.is_empty() {
+        return Err("nothing holds the part: fix at least one face".into());
+    }
+    let hold = Hold::new(p.mesh.nodes.len(), &p.fixed, &p.slides);
+    if !hold.loose(&p.mesh.nodes).is_empty() {
+        return Err("the part can still move as a whole: hold it in more directions".into());
+    }
+    Ok(hold)
+}
+
+/// The forces at the nodes of everything that acts on a problem, and what is applied in all.
+pub(crate) fn all_loads(p: &Problem) -> (Vec<Vec3>, Vec3) {
+    loads_of(p.mesh, &p.material, &p.loads, &p.bulk)
+}
+
+pub(crate) fn loads_of(
+    mesh: &Tet10Mesh,
+    material: &Material,
+    loads: &[(Vec<BoundaryFace>, Load)],
+    bulk: &Bulk,
+) -> (Vec<Vec3>, Vec3) {
+    let mut f = nodal_loads(mesh, loads);
+    let (pulls, warm) = bulk_loads(mesh, material, bulk);
+    f.iter_mut().zip(&pulls).for_each(|(a, b)| *a += *b);
+    let applied = f.iter().fold(Vec3::ZERO, |a, &b| a + b);
+    f.iter_mut().zip(&warm).for_each(|(a, b)| *a += *b);
+    (f, applied)
+}
+
 /// Solve the problem: displacements to a relative residual of `tol`.
 pub fn solve(p: &Problem, tol: f64) -> Result<Solution, String> {
     let mesh = p.mesh;
     let nn = mesh.nodes.len();
-    if p.fixed.is_empty() {
-        return Err("nothing holds the part: fix at least one face".into());
-    }
+    let hold = held(p)?;
     let k = stiffness(mesh, &p.material)?;
     let d = p.material.d();
-    let mut fixed = vec![false; nn];
-    for &i in &p.fixed {
-        fixed[i as usize] = true;
-    }
-    let f = nodal_loads(mesh, &p.loads);
-    let (x, iterations, res) = pcg(&k, &f, &fixed, &mesh.nodes, tol)?;
-    let applied = f.iter().fold(Vec3::ZERO, |a, &b| a + b);
-    // reactions: the unmasked K u at the fixed nodes
+    let (f, applied) = all_loads(p);
+    let mut fitted = k.clone();
+    hold.fit(&mut fitted);
+    let mut left = f.clone();
+    hold.mask(&mut left);
+    let (mut x, iterations, res) = pcg(&fitted, &left, &hold.fixed(), &mesh.nodes, tol)?;
+    hold.mask(&mut x);
+    // reactions: what K u is short of the loads where the part is held
     let mut ku = vec![Vec3::ZERO; nn];
     k.mul(&x, &mut ku);
-    let reaction = (0..nn)
-        .filter(|&i| fixed[i])
-        .fold(Vec3::ZERO, |a, i| a + ku[i] - f[i]);
-    let von = nodal_von_mises(mesh, &x, &|_| d);
+    let holds: Vec<Vec3> = (0..nn)
+        .map(|i| {
+            if hold.holds(i) {
+                ku[i] - f[i]
+            } else {
+                Vec3::ZERO
+            }
+        })
+        .collect();
     Ok(Solution {
-        max_displacement: x.iter().map(|v| v.length()).fold(0.0, f64::max),
-        max_von_mises: von.iter().copied().fold(0.0, f64::max),
-        displacement: x,
-        von_mises: von,
         iterations,
         residual: res,
         applied,
-        reaction,
+        reaction: holds.iter().fold(Vec3::ZERO, |a, v| a + *v),
+        holds,
+        ..Solution::of(mesh, d, &p.bulk, x)
     })
+}
+
+impl Solution {
+    /// What the displacements `x` of a mesh make of its stress (elasticity `d`).
+    pub(crate) fn of(mesh: &Tet10Mesh, d: [[f64; 6]; 6], bulk: &Bulk, x: Vec<Vec3>) -> Solution {
+        let stress = nodal_stress(mesh, &x, &|_| d, bulk);
+        let von: Vec<f64> = stress.iter().map(von_mises).collect();
+        Solution {
+            max_displacement: x.iter().map(|v| v.length()).fold(0.0, f64::max),
+            max_von_mises: von.iter().copied().fold(0.0, f64::max),
+            displacement: x,
+            stress,
+            von_mises: von,
+            ..Solution::default()
+        }
+    }
 }
 
 /// K x = f with the `fixed` nodes held, by conjugate gradients to a relative residual of
@@ -472,6 +727,19 @@ pub(crate) fn pcg_from(
     tol: f64,
     start: Option<&[Vec3]>,
 ) -> Result<(Vec<Vec3>, usize, f64), String> {
+    pcg_with(k, f, fixed, nodes, tol, start, None)
+}
+
+/// [`pcg_from`] with a preconditioner made before, for a matrix near this one.
+pub(crate) fn pcg_with(
+    k: &Bsr,
+    f: &[Vec3],
+    fixed: &[bool],
+    nodes: &[Vec3],
+    tol: f64,
+    start: Option<&[Vec3]>,
+    made: Option<&crate::precond::Levels>,
+) -> Result<(Vec<Vec3>, usize, f64), String> {
     let nn = nodes.len();
     let mask = |v: &mut [Vec3]| {
         for (x, &fx) in v.iter_mut().zip(fixed) {
@@ -483,11 +751,12 @@ pub(crate) fn pcg_from(
     // preconditioner: the inverse of every node's own block, with a coarse correction on the
     // rigid motions of aggregates of nodes when that can be set up
     let free: Vec<bool> = fixed.iter().map(|f| !f).collect();
-    let two = if std::env::var_os("NURBIX_FEA_JACOBI").is_some() {
+    let own = if made.is_some() || std::env::var_os("NURBIX_FEA_JACOBI").is_some() {
         None
     } else {
-        crate::precond::TwoLevel::new(k, None, nodes, &free, coarse_size(nn))
+        crate::precond::Levels::new(k, None, nodes, &free)
     };
+    let two = made.or(own.as_ref());
     let pre: Vec<[[f64; 3]; 3]> = (0..nn)
         .map(|i| {
             if fixed[i] {
@@ -570,63 +839,62 @@ pub(crate) fn pcg_from(
     Ok((x, iterations, res))
 }
 
-/// Von Mises stress at every node from displacements `x` (element `e` with elasticity `d(e)`):
-/// at the Gauss points, extrapolated linearly to the corners of each element (mid-side nodes
-/// take the mean of their two corners), then averaged over the elements at every node.
-pub(crate) fn nodal_von_mises(
+/// The stress at every node from displacements `x`: at the Gauss points, brought to the nodes.
+pub(crate) fn nodal_stress(
     mesh: &Tet10Mesh,
     x: &[Vec3],
     d: &(dyn Fn(usize) -> [[f64; 6]; 6] + Sync),
-) -> Vec<f64> {
-    let nn = mesh.nodes.len();
-    let (ga, gb) = (0.585_410_196_624_968_5, 0.138_196_601_125_010_5);
-    let elem_stress: Vec<[[f64; 6]; 10]> = mesh
-        .elems
-        .par_iter()
-        .enumerate()
+    bulk: &Bulk,
+) -> Vec<[f64; 6]> {
+    let at_gauss: Vec<[[f64; 6]; 4]> = (mesh.elems.par_iter().enumerate())
         .map(|(ei, e)| {
             let d = d(ei);
             let xe = e.map(|i| mesh.nodes[i as usize]);
             let ue = e.map(|i| x[i as usize]);
-            let mut at_gauss = [[0.0; 6]; 4];
+            let mut out = [[0.0; 6]; 4];
             for (g, (l, _)) in gauss4().iter().enumerate() {
                 if let Some((dn, _)) = space_derivs(&xe, *l) {
-                    let eps = strain(&dn, &ue);
+                    let mut eps = strain(&dn, &ue);
+                    let grown = bulk.grown(e, *l);
+                    (0..3).for_each(|k| eps[k] -= grown);
                     for i in 0..6 {
-                        at_gauss[g][i] = (0..6).map(|m| d[i][m] * eps[m]).sum::<f64>();
+                        out[g][i] = (0..6).map(|m| d[i][m] * eps[m]).sum::<f64>();
                     }
-                }
-            }
-            let mut out = [[0.0; 6]; 10];
-            for i in 0..6 {
-                let total: f64 = (0..4).map(|g| at_gauss[g][i]).sum();
-                for c in 0..4 {
-                    out[c][i] = (at_gauss[c][i] - gb * total) / (ga - gb);
-                }
-                for (m, [a, b]) in EDGES.iter().enumerate() {
-                    out[4 + m][i] = 0.5 * (out[*a][i] + out[*b][i]);
                 }
             }
             out
         })
         .collect();
-    let mut acc = vec![([0.0; 6], 0u32); nn];
-    for (e, s) in mesh.elems.iter().zip(&elem_stress) {
+    to_nodes(mesh, &at_gauss)
+}
+
+/// Values at the four Gauss points of every element brought to the nodes: extrapolated
+/// linearly to the corners of each element (mid-side nodes take the mean of their two
+/// corners), then averaged over the elements at every node.
+pub(crate) fn to_nodes<const N: usize>(
+    mesh: &Tet10Mesh,
+    at_gauss: &[[[f64; N]; 4]],
+) -> Vec<[f64; N]> {
+    let (ga, gb) = (0.585_410_196_624_968_5, 0.138_196_601_125_010_5);
+    let mut acc = vec![([0.0; N], 0u32); mesh.nodes.len()];
+    for (e, at) in mesh.elems.iter().zip(at_gauss) {
+        let mut out = [[0.0; N]; 10];
+        for i in 0..N {
+            let total: f64 = (0..4).map(|g| at[g][i]).sum();
+            for c in 0..4 {
+                out[c][i] = (at[c][i] - gb * total) / (ga - gb);
+            }
+            for (m, [a, b]) in EDGES.iter().enumerate() {
+                out[4 + m][i] = 0.5 * (out[*a][i] + out[*b][i]);
+            }
+        }
         for (k, &i) in e.iter().enumerate() {
             let a = &mut acc[i as usize];
-            for c in 0..6 {
-                a.0[c] += s[k][c];
-            }
+            (0..N).for_each(|c| a.0[c] += out[k][c]);
             a.1 += 1;
         }
     }
     acc.iter()
-        .map(|(s, n)| {
-            if *n == 0 {
-                0.0
-            } else {
-                von_mises(&s.map(|v| v / *n as f64))
-            }
-        })
+        .map(|(s, n)| s.map(|v| v / (*n).max(1) as f64))
         .collect()
 }

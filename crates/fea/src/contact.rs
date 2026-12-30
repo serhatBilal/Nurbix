@@ -12,7 +12,7 @@
 use crate::assembly::{join, Body};
 use crate::bvh::Bvh;
 use crate::solve::{
-    face_six, nodal_loads, nodal_von_mises, pcg_from, stiffness_of, tri6, tri_rule, Bsr, Solution,
+    face_six, held_parts, loads_of, pcg_from, stiffness_of, tri6, tri_rule, Bsr, Solution,
 };
 use nurbix_nurbs::Vec3;
 
@@ -313,7 +313,10 @@ pub fn solve_contact_with(
     if bodies.is_empty() {
         return Err("no parts".into());
     }
-    if bodies.iter().all(|b| b.fixed.is_empty()) {
+    if bodies
+        .iter()
+        .all(|b| b.fixed.is_empty() && b.slides.is_empty())
+    {
         return Err("nothing holds the assembly: fix at least one face".into());
     }
     let (joined, offset, material_of) = join(bodies);
@@ -362,16 +365,13 @@ pub fn solve_contact_with(
             add_point(&mut base, &p.nodes(), WEAK * stiff * p.area, &identity);
         }
     }
-    let mut fixed = vec![false; nn];
-    let mut loads = vec![Vec3::ZERO; nn];
-    for (b, body) in bodies.iter().enumerate() {
-        for &i in &body.fixed {
-            fixed[(i + offset[b]) as usize] = true;
-        }
-        for (i, v) in nodal_loads(body.mesh, &body.loads).into_iter().enumerate() {
-            loads[i + offset[b] as usize] += v;
-        }
+    let hold = held_parts(bodies, &offset, nn);
+    let fixed = hold.fixed();
+    let mut loads: Vec<Vec3> = Vec::with_capacity(nn);
+    for b in bodies {
+        loads.extend(loads_of(b.mesh, &b.material, &b.loads, &b.bulk).0);
     }
+    hold.mask(&mut loads);
     let scale: f64 = loads.iter().map(|f| f.length()).sum();
     // points touching or overlapping press from the start
     let mut pressing: Vec<bool> = points.iter().map(|p| p.gap <= 0.0).collect();
@@ -408,12 +408,15 @@ pub fn solve_contact_with(
                 }
             }
         }
+        hold.fit(&mut k);
+        hold.mask(&mut f);
         let goal = if fine { tol } else { loose };
-        let (trial, it, res) = match pcg_from(&k, &f, &fixed, &joined.nodes, goal, Some(&x)) {
+        let (mut trial, it, res) = match pcg_from(&k, &f, &fixed, &joined.nodes, goal, Some(&x)) {
             Ok(r) => r,
             Err(e) if e.starts_with("no load") => (vec![Vec3::ZERO; nn], 0, 0.0),
             Err(e) => return Err(e),
         };
+        hold.mask(&mut trial);
         iterations += it;
         residual = res;
         let d: Vec<Vec3> = trial.iter().zip(&x).map(|(t, u)| *t - *u).collect();
@@ -491,23 +494,16 @@ pub fn solve_contact_with(
         .map(|(s, w)| if *w > 0.0 { s / w } else { 0.0 })
         .collect();
     let max_pressure = nodal_pressure.iter().copied().fold(0.0, f64::max);
-    let von = nodal_von_mises(&joined, &x, &|e| ds[material_of[e]]);
     let mut parts = Vec::with_capacity(bodies.len());
     let mut pressure = Vec::with_capacity(bodies.len());
     for (b, body) in bodies.iter().enumerate() {
         let o = offset[b] as usize;
         let n = body.mesh.nodes.len();
-        let u = x[o..o + n].to_vec();
-        let v = von[o..o + n].to_vec();
         pressure.push(nodal_pressure[o..o + n].to_vec());
         parts.push(Solution {
-            max_displacement: u.iter().map(|w| w.length()).fold(0.0, f64::max),
-            max_von_mises: v.iter().copied().fold(0.0, f64::max),
-            displacement: u,
-            von_mises: v,
             iterations,
             residual,
-            ..Solution::default()
+            ..Solution::of(body.mesh, ds[b], &body.bulk, x[o..o + n].to_vec())
         });
     }
     Ok(ContactSolution {

@@ -124,6 +124,8 @@ fn cantilever_deflection_matches_beam_theory() {
         mesh: &mesh,
         material: mat,
         fixed,
+        slides: Vec::new(),
+        bulk: Default::default(),
         loads: vec![(end.clone(), Load::Force(f))],
     };
     let sol = solve(&p, 1e-9).unwrap();
@@ -176,6 +178,8 @@ fn a_bar_in_tension_stretches_by_f_l_over_e_a() {
         mesh: &mesh,
         material: mat,
         fixed,
+        slides: Vec::new(),
+        bulk: Default::default(),
         loads: vec![(end.clone(), Load::Force(Vec3::new(100.0, 0.0, 0.0)))],
     };
     let sol = solve(&p, 1e-9).unwrap();
@@ -247,7 +251,7 @@ fn a_cantilever_vibrates_at_its_beam_frequencies() {
     let (mesh, fixed, _) = beam(2.5);
     let mat = Material::STEEL;
     let t = std::time::Instant::now();
-    let found = crate::modes(&mesh, mat, &fixed, 4, 1e-6).unwrap();
+    let found = crate::modes(&mesh, mat, &fixed, &[], 4, 1e-6).unwrap();
     let (e, rho, l, a) = (mat.young, mat.density, 100.0f64, 100.0);
     let i = 10.0 * 1000.0 / 12.0;
     let f1 = 1.875_104f64.powi(2) / std::f64::consts::TAU * (e * i / (rho * a * l.powi(4))).sqrt();
@@ -280,7 +284,7 @@ fn a_free_beam_shows_its_rigid_modes_then_bends() {
     // 4.730² / 2π · √(EI / ρAL⁴) (less a little for shear)
     let (mesh, _, _) = beam(2.5);
     let mat = Material::STEEL;
-    let found = crate::modes(&mesh, mat, &[], 2, 1e-6).unwrap();
+    let found = crate::modes(&mesh, mat, &[], &[], 2, 1e-6).unwrap();
     assert_eq!(found.rigid, 6);
     let (e, rho, l, a) = (mat.young, mat.density, 100.0f64, 100.0);
     let i = 10.0 * 1000.0 / 12.0;
@@ -514,6 +518,8 @@ fn a_column_buckles_at_the_euler_load() {
         mesh: &mesh,
         material: Material::STEEL,
         fixed,
+        slides: Vec::new(),
+        bulk: Default::default(),
         loads: vec![(end, Load::Force(Vec3::new(-1000.0, 0.0, 0.0)))],
     };
     let b = buckling(&p, 4, 1e-6).unwrap();
@@ -544,6 +550,8 @@ fn a_column_buckles_at_the_euler_load() {
     assert!((tip - 1.0).abs() < 0.05, "{tip}");
     // pulled instead, it does not buckle
     let pull = Problem {
+        slides: Vec::new(),
+        bulk: Default::default(),
         loads: vec![(
             p.loads[0].0.clone(),
             Load::Force(Vec3::new(1000.0, 0.0, 0.0)),
@@ -610,6 +618,8 @@ fn bonded_halves_of_a_bar_act_as_one() {
                     material: Material::STEEL,
                     boundary: boundary_of(&a),
                     fixed: held(&a),
+                    slides: Vec::new(),
+                    bulk: Default::default(),
                     loads: Vec::new(),
                 },
                 Body {
@@ -617,6 +627,8 @@ fn bonded_halves_of_a_bar_act_as_one() {
                     material: mat_b,
                     boundary: boundary_of(&b),
                     fixed: Vec::new(),
+                    slides: Vec::new(),
+                    bulk: Default::default(),
                     loads: vec![(b1.clone(), Load::Force(load))],
                 },
             ];
@@ -641,6 +653,8 @@ fn bonded_halves_of_a_bar_act_as_one() {
                     mesh: &whole,
                     material: Material::STEEL,
                     fixed: held(&whole),
+                    slides: Vec::new(),
+                    bulk: Default::default(),
                     loads: vec![(w1.clone(), Load::Force(load))],
                 },
                 1e-10,
@@ -693,6 +707,8 @@ fn stacked_bodies<'a>(
             material: Material::STEEL,
             boundary: boundary_of(a),
             fixed: nodes_at_x(a, 0.0),
+            slides: Vec::new(),
+            bulk: Default::default(),
             loads: Vec::new(),
         },
         Body {
@@ -700,6 +716,8 @@ fn stacked_bodies<'a>(
             material: Material::STEEL,
             boundary: boundary_of(b),
             fixed: Vec::new(),
+            slides: Vec::new(),
+            bulk: Default::default(),
             loads: vec![(b1.to_vec(), load)],
         },
     ]
@@ -822,6 +840,8 @@ fn a_cantilever_rests_on_a_stop_once_it_bends_past_the_gap() {
                 mesh: &beam,
                 material: Material::STEEL,
                 fixed: nodes_at_x(&beam, 0.0),
+                slides: Vec::new(),
+                bulk: Default::default(),
                 loads: vec![(tip.clone(), Load::Force(Vec3::new(0.0, 0.0, -p)))],
             },
             1e-10,
@@ -843,6 +863,8 @@ fn a_cantilever_rests_on_a_stop_once_it_bends_past_the_gap() {
                 material: Material::STEEL,
                 boundary: boundary_of(&stop),
                 fixed: base.clone(),
+                slides: Vec::new(),
+                bulk: Default::default(),
                 loads: Vec::new(),
             },
             Body {
@@ -850,6 +872,8 @@ fn a_cantilever_rests_on_a_stop_once_it_bends_past_the_gap() {
                 material: Material::STEEL,
                 boundary: boundary_of(&beam),
                 fixed: nodes_at_x(&beam, 0.0),
+                slides: Vec::new(),
+                bulk: Default::default(),
                 loads: vec![(tip.clone(), Load::Force(Vec3::new(0.0, 0.0, -p)))],
             },
         ];
@@ -872,4 +896,292 @@ fn a_cantilever_rests_on_a_stop_once_it_bends_past_the_gap() {
             assert!(sag > gap && sag < gap * 1.2, "tip {sag}");
         }
     }
+}
+
+/// The nodes on the planes through 0 across x, y and z, each held only across its plane: a
+/// bar held so can grow longer and thinner as it likes.
+fn on_slides(mesh: &Tet10Mesh) -> Vec<(u32, Vec3)> {
+    let mut out = Vec::new();
+    for (i, p) in mesh.nodes.iter().enumerate() {
+        for (v, n) in [
+            (p.x, Vec3::new(1.0, 0.0, 0.0)),
+            (p.y, Vec3::new(0.0, 1.0, 0.0)),
+            (p.z, Vec3::new(0.0, 0.0, 1.0)),
+        ] {
+            if v.abs() < 1e-9 {
+                out.push((i as u32, n));
+            }
+        }
+    }
+    out
+}
+
+fn close(got: f64, want: f64, by: f64) {
+    assert!((got - want).abs() <= by * want.abs(), "{got} for {want}");
+}
+
+/// Where the middle of the bar's end went along x.
+fn stretch(mesh: &Tet10Mesh, u: &[Vec3], long: f64) -> f64 {
+    let i = (mesh.nodes.iter()).position(|p| (*p - Vec3::new(long, 0.0, 0.0)).length() < 1e-9);
+    u[i.unwrap()].x
+}
+
+#[test]
+fn a_bar_on_slides_is_pulled_warmed_weighed_and_spun() {
+    let (mesh, _, end) = box_bar([100.0, 10.0, 10.0], [12, 2, 2]);
+    let steel = Material::STEEL;
+    let base = Problem {
+        mesh: &mesh,
+        material: steel,
+        fixed: Vec::new(),
+        slides: on_slides(&mesh),
+        loads: Vec::new(),
+        bulk: Default::default(),
+    };
+    let e = steel.young;
+    // pulled: the same stress everywhere, right to the ends
+    let pulled = solve(
+        &Problem {
+            loads: vec![(end.clone(), Load::Force(Vec3::new(10_000.0, 0.0, 0.0)))],
+            slides: base.slides.clone(),
+            ..problem(&base)
+        },
+        1e-11,
+    )
+    .unwrap();
+    for s in &pulled.stress {
+        close(s[0], 100.0, 1e-6);
+        assert!(s[1..].iter().all(|v| v.abs() < 1e-4), "{s:?}");
+    }
+    close(
+        stretch(&mesh, &pulled.displacement, 100.0),
+        100.0 / e * 100.0,
+        1e-6,
+    );
+    close(pulled.reaction.x, -10_000.0, 1e-6);
+    // hung by its end: F L / 2 E A of its weight
+    let g = 9810.0;
+    let hung = solve(
+        &Problem {
+            bulk: crate::Bulk {
+                gravity: Vec3::new(g, 0.0, 0.0),
+                ..Default::default()
+            },
+            ..problem(&base)
+        },
+        1e-11,
+    )
+    .unwrap();
+    close(hung.applied.x, steel.density * 1e4 * g, 1e-9);
+    close(
+        stretch(&mesh, &hung.displacement, 100.0),
+        steel.density * g * 1e4 / (2.0 * e),
+        5e-3,
+    );
+    // turned about its end: ρ ω² L³ / 3 E longer
+    let w = 1000.0;
+    let spun = solve(
+        &Problem {
+            bulk: crate::Bulk {
+                spin: Some((Vec3::ZERO, Vec3::new(0.0, 0.0, 2.0), w)),
+                ..Default::default()
+            },
+            ..problem(&base)
+        },
+        1e-11,
+    )
+    .unwrap();
+    let want = steel.density * w * w * 1e6 / (3.0 * e);
+    close(stretch(&mesh, &spun.displacement, 100.0), want, 5e-3);
+    // 100 degrees warmer: longer without a stress, or pressed where it cannot be
+    let warm = crate::Bulk {
+        warm: Some((vec![100.0; mesh.nodes.len()], 12e-6)),
+        ..Default::default()
+    };
+    let free = Problem {
+        bulk: warm.clone(),
+        ..problem(&base)
+    };
+    let grown = solve(&free, 1e-11).unwrap();
+    close(stretch(&mesh, &grown.displacement, 100.0), 0.12, 1e-6);
+    assert!(grown.max_von_mises < 1e-3, "{}", grown.max_von_mises);
+    let mut both = on_slides(&mesh);
+    for (i, p) in mesh.nodes.iter().enumerate() {
+        if (p.x - 100.0).abs() < 1e-9 {
+            both.push((i as u32, Vec3::new(1.0, 0.0, 0.0)));
+        }
+    }
+    let kept = solve(
+        &Problem {
+            slides: both,
+            ..free
+        },
+        1e-11,
+    )
+    .unwrap();
+    for s in &kept.stress {
+        close(s[0], -e * 12e-6 * 100.0, 1e-6);
+    }
+    // held only along x it can still go up, sideways and round
+    let only: Vec<(u32, Vec3)> = (base.slides.iter())
+        .filter(|s| s.1.x == 1.0)
+        .copied()
+        .collect();
+    let hold = crate::hold::Hold::new(mesh.nodes.len(), &[], &only);
+    assert_eq!(hold.loose(&mesh.nodes).len(), 3);
+    let loose = Problem {
+        slides: only.clone(),
+        loads: vec![(end, Load::Force(Vec3::new(1.0, 0.0, 0.0)))],
+        ..problem(&base)
+    };
+    assert!(solve(&loose, 1e-8).unwrap_err().contains("as a whole"));
+    // it swings along its length as a quarter of a wave
+    let sound = (e / steel.density).sqrt();
+    let f = crate::modes(&mesh, steel, &[], &base.slides, 1, 1e-6).unwrap();
+    close(f.modes[0].frequency, sound / 400.0, 2e-3);
+}
+
+/// `p` again, with its supports.
+fn problem<'a>(p: &Problem<'a>) -> Problem<'a> {
+    Problem {
+        mesh: p.mesh,
+        material: p.material,
+        fixed: p.fixed.clone(),
+        slides: p.slides.clone(),
+        loads: p.loads.clone(),
+        bulk: p.bulk.clone(),
+    }
+}
+
+/// A quarter of a ring about z from radius `a` to `b`, held as the whole would be, with its
+/// inner faces.
+fn quarter_ring(
+    a: f64,
+    b: f64,
+    thick: f64,
+    n: [usize; 3],
+) -> (Tet10Mesh, Vec<(u32, Vec3)>, Vec<crate::mesh::BoundaryFace>) {
+    let (mut mesh, inner, _) = box_bar([1.0, 1.0, 1.0], n);
+    let mut slides = Vec::new();
+    for (i, p) in mesh.nodes.iter_mut().enumerate() {
+        let i = i as u32;
+        if p.y < 1e-9 {
+            slides.push((i, Vec3::new(0.0, 1.0, 0.0)));
+        }
+        if p.y > 1.0 - 1e-9 {
+            slides.push((i, Vec3::new(1.0, 0.0, 0.0)));
+        }
+        // (no thinner or thicker: a long tube)
+        if p.z < 1e-9 || p.z > 1.0 - 1e-9 {
+            slides.push((i, Vec3::new(0.0, 0.0, 1.0)));
+        }
+        let (r, t) = (a + (b - a) * p.x, p.y * std::f64::consts::FRAC_PI_2);
+        *p = Vec3::new(r * t.cos(), r * t.sin(), thick * p.z);
+    }
+    (mesh, slides, inner)
+}
+
+#[test]
+fn moments_and_pins_put_on_what_they_should() {
+    let (mesh, _, inner) = quarter_ring(20.0, 40.0, 10.0, [3, 8, 2]);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let sums = |load: Load| {
+        let f = crate::solve::nodal_loads(&mesh, &[(inner.clone(), load)]);
+        let force = f.iter().fold(Vec3::ZERO, |a, v| a + *v);
+        let turn = (mesh.nodes.iter().zip(&f)).fold(Vec3::ZERO, |a, (p, v)| a + p.cross(*v));
+        (force, turn)
+    };
+    let (_, turn) = sums(Load::Torque {
+        at: Vec3::new(0.0, 0.0, 7.0),
+        axis: up * 3.0,
+        moment: 5000.0,
+    });
+    close(turn.z, 5000.0, 1e-4);
+    // a pin pressing at the middle of the quarter: all of the force, none of it turning
+    let e = Vec3::new(1.0, 1.0, 0.0) / 2f64.sqrt();
+    let (force, turn) = sums(Load::Bearing(e * 800.0));
+    close(force.dot(e), 800.0, 1e-9);
+    assert!(
+        force.cross(e).length() < 1.0 && turn.z.abs() < 20.0,
+        "{force:?} {turn:?}"
+    );
+    // pulled the other way it does not touch this quarter
+    assert!(sums(Load::Bearing(e * -800.0)).0.length() == 0.0);
+}
+
+#[test]
+fn a_pulled_bar_yields_hardens_and_keeps_its_stretch() {
+    let (mesh, _, end) = box_bar([100.0, 10.0, 10.0], [10, 2, 2]);
+    let (e, yields, tangent) = (210_000.0, 235.0, 2_100.0);
+    let hard = crate::Hardening::bilinear(e, yields, tangent, 400.0);
+    let problem = |stress: f64| Problem {
+        mesh: &mesh,
+        material: Material::STEEL,
+        fixed: Vec::new(),
+        slides: on_slides(&mesh),
+        loads: vec![(
+            end.clone(),
+            Load::Force(Vec3::new(stress * 100.0, 0.0, 0.0)),
+        )],
+        bulk: Default::default(),
+    };
+    // beyond the strength: E up to it, the tangent from there on
+    let out = crate::plastic(&problem(300.0), &hard, &|_| true).unwrap();
+    eprintln!("bar: {} systems, {:?}", out.rounds, out.path);
+    assert_eq!(out.reached, 1.0);
+    close(out.first, 235.0 / 300.0, 1e-6);
+    let long = (235.0 / e + 65.0 / tangent) * 100.0;
+    close(stretch(&mesh, &out.loaded.displacement, 100.0), long, 1e-5);
+    let stays = long - 300.0 / e * 100.0;
+    close(stretch(&mesh, &out.after.displacement, 100.0), stays, 1e-5);
+    close(out.max_plastic, stays / 100.0, 1e-5);
+    assert!(
+        out.after.max_von_mises < 0.01,
+        "{}",
+        out.after.max_von_mises
+    );
+    close(out.loaded.reaction.x, -30_000.0, 1e-5);
+    // below it nothing stays
+    let calm = crate::plastic(&problem(200.0), &hard, &|_| true).unwrap();
+    assert_eq!((calm.max_plastic, calm.after.max_displacement), (0.0, 0.0));
+    close(
+        stretch(&mesh, &calm.loaded.displacement, 100.0),
+        200.0 / e * 100.0,
+        1e-6,
+    );
+    // without hardening it gives way at its strength
+    let soft = crate::Hardening(vec![[0.0, yields]]);
+    let gone = crate::plastic(&problem(300.0), &soft, &|_| true).unwrap();
+    close(gone.reached, 235.0 / 300.0, 6e-3);
+}
+
+#[test]
+fn a_thick_tube_gives_way_at_its_limit_pressure() {
+    let (mesh, slides, inner) = quarter_ring(20.0, 40.0, 4.0, [6, 10, 1]);
+    let yields = 200.0;
+    let p = Problem {
+        mesh: &mesh,
+        material: Material::STEEL,
+        fixed: Vec::new(),
+        slides,
+        loads: vec![(inner, Load::Pressure(200.0))],
+        bulk: Default::default(),
+    };
+    // a = 20, b = 40: 2/√3 of the strength times ln(b / a)
+    let limit = 2.0 / 3f64.sqrt() * yields * 2f64.ln();
+    let hard = crate::Hardening(vec![[0.0, yields]]);
+    let out = crate::plastic(&p, &hard, &|_| true).unwrap();
+    eprintln!(
+        "tube: first yield {:.2}, gives way at {:.2} for {limit:.2} MPa, {} systems",
+        out.first * 200.0,
+        out.reached * 200.0,
+        out.rounds
+    );
+    close(out.reached * 200.0, limit, 0.015);
+    // the bore is pressed together once the pressure is off: it carries more the next time
+    let hoop = |s: &crate::Solution| {
+        let i = (mesh.nodes.iter()).position(|p| (*p - Vec3::new(20.0, 0.0, 0.0)).length() < 1e-9);
+        s.stress[i.unwrap()][1]
+    };
+    assert!(hoop(&out.after) < -0.5 * yields, "{}", hoop(&out.after));
 }

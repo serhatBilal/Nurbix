@@ -1991,7 +1991,7 @@ pub fn weldment_cut_list(
 }
 
 /// The lines of a weldment sketch that are not construction geometry, in world space.
-fn weldment_lines(data: &SketchData) -> Result<Vec<[Vec3; 2]>, String> {
+pub(crate) fn weldment_lines(data: &SketchData) -> Result<Vec<[Vec3; 2]>, String> {
     let f = data.plane.frame();
     let lines: Vec<[Vec3; 2]> = (0..data.sk.num_lines())
         .map(Line)

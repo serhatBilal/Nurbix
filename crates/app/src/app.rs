@@ -934,6 +934,7 @@ impl NurbixApp {
         params.machining = self.jobs.rest.clone();
         params.turning = self.lathe.rest.clone();
         params.motion = self.moving.rest.clone();
+        params.strength = self.fea.rest.clone();
         self.drawing_stepped = true;
         self.dirty = true;
         self.edits += 1;
@@ -957,12 +958,14 @@ impl NurbixApp {
             self.jobs.rest = self.settings.machining.clone();
             self.lathe.rest = self.settings.turning.clone();
             self.moving.rest = self.settings.motion.clone();
+            self.fea.rest = self.settings.strength.clone();
             return;
         }
         let same = self.settings.drawing == self.drawing_rest
             && self.settings.machining == self.jobs.rest
             && self.settings.turning == self.lathe.rest
-            && self.settings.motion == self.moving.rest;
+            && self.settings.motion == self.moving.rest
+            && self.settings.strength == self.fea.rest;
         if same || ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -972,6 +975,7 @@ impl NurbixApp {
         self.jobs.rest = self.settings.machining.clone();
         self.lathe.rest = self.settings.turning.clone();
         self.moving.rest = self.settings.motion.clone();
+        self.fea.rest = self.settings.strength.clone();
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
@@ -987,6 +991,7 @@ impl NurbixApp {
         self.jobs.rest = self.settings.machining.clone();
         self.lathe.rest = self.settings.turning.clone();
         self.moving.rest = self.settings.motion.clone();
+        self.fea.rest = self.settings.strength.clone();
         self.evaluate_parameters();
         self.upload_pending = true;
         was
@@ -1403,8 +1408,7 @@ impl eframe::App for NurbixApp {
         self.combs_ui(ctx);
         self.joins_ui(ctx);
         self.face_tool_ui(ctx);
-        self.fea_dialog_ui(ctx);
-        self.fea_poll(ctx);
+        self.fea_ui(ctx);
         self.section_ui(ctx);
         self.bom_ui(ctx);
         self.drawing_ui(ctx);

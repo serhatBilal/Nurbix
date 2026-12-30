@@ -117,7 +117,9 @@ Always check toolpaths and G-code before running a machine.
 ## Analysis and simulation
 - **View ▸ Measure** (M): click points, edges and faces for distances and angles.
 - **View ▸ Section plane** cuts the view open; **View ▸ Zebra stripes** and **Surface analysis** show surface quality and draft.
-- **FEA ▸ Static / modal analysis…**: fix faces, put loads on others, and see displacement and stress; also natural frequencies, buckling and heat flow.
+- **Analysis ▸ Strength study…**: hold faces, put loads on others and press **Work out** to see stress, deflection and the safety factor.
+  The same window finds natural frequencies, buckling, heat flow, what happens when the material yields, and how long a part lasts under a load that comes and goes.
+  Take sheet metal and tanks as **Thin wall**, frames as **Beams**: they are worked out in a moment.
 
 Analysis results are estimates for design, not certified calculations: check important parts by other means.
 

@@ -248,7 +248,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::AnalysisOff), Icon::Shaded, "Plain"),
                     ],
                 ),
-                ("Simulation", vec![(Run(Cmd::Fea), Icon::Fea, "FEA")]),
+                ("Simulation", vec![(Run(Cmd::Fea), Icon::Fea, "Strength")]),
             ],
         ),
         (

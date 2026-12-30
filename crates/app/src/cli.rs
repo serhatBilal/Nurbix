@@ -34,6 +34,9 @@ usage:
   nurbix motion <project.nbx> <output.csv>
                                    its motion study worked out: places, speeds, forces, torques
                                    and power over time; fails when the mechanism locks
+  nurbix strength <project.nbx> [study] [output.vtk|.inp]
+                                   its strength studies worked out, or the one named; fails when
+                                   a part does not bear its loads
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -69,6 +72,7 @@ pub fn is_command(first: &str) -> bool {
             | "machine"
             | "turn"
             | "motion"
+            | "strength"
             | "info"
             | "mcp"
     )
@@ -93,6 +97,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "machine" => machine(rest),
         "turn" => turn(rest),
         "motion" => motion(rest),
+        "strength" => strength(rest),
         "info" => info(rest),
         "mcp" => {
             let stdin = std::io::stdin();
@@ -597,6 +602,62 @@ fn motion(args: &[String]) -> Result<String, String> {
             said.join("\n")
         )),
         None => Ok(said.join("\n")),
+    }
+}
+
+/// The strength studies of a project, worked out and told.
+fn strength(args: &[String]) -> Result<String, String> {
+    let usage = "usage: nurbix strength <project.nbx> [study] [output.vtk|output.inp]";
+    let Some((file, rest)) = args.split_first() else {
+        return Err(usage.into());
+    };
+    let is_file = |a: &String| a.ends_with(".vtk") || a.ends_with(".inp");
+    let (name, output) = match rest {
+        [] => (None, None),
+        [a] if is_file(a) => (None, Some(a)),
+        [a] => (Some(a), None),
+        [a, b] if is_file(b) => (Some(a), Some(b)),
+        _ => return Err(usage.into()),
+    };
+    let loaded = load(Path::new(file))?;
+    let all = &loaded.settings.strength;
+    let studies: Vec<_> = all
+        .iter()
+        .filter(|s| name.is_none_or(|n| s.name == *n))
+        .collect();
+    if studies.is_empty() {
+        return Err(match name {
+            Some(n) if !all.is_empty() => format!("{file}: there is no strength study {n:?} in it"),
+            _ => format!("{file}: there is no strength study in it"),
+        });
+    }
+    if output.is_some() && studies.len() > 1 {
+        return Err("say which study's mesh is to be written".into());
+    }
+    let (mut said, mut borne) = (Vec::new(), true);
+    for s in studies {
+        let out = crate::strength::work(s, &loaded.bodies, &loaded.cache, &|_| true)
+            .map_err(|e| format!("{}: {e}", s.name))?;
+        let own = out.borne(s);
+        said.push(format!(
+            "{}{}",
+            s.name,
+            if own { "" } else { ": DOES NOT BEAR ITS LOADS" }
+        ));
+        said.extend(
+            out.report(s, &loaded.bodies)
+                .iter()
+                .map(|l| format!("  {l}")),
+        );
+        if let Some(p) = output {
+            out.write(Path::new(p))?;
+            said.push(format!("{p}: written"));
+        }
+        borne &= own;
+    }
+    match borne {
+        true => Ok(said.join("\n")),
+        false => Err(said.join("\n")),
     }
 }
 

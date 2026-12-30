@@ -384,8 +384,8 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Fea,
-        "Analysis > Static / modal analysis…",
-        "sonlu eleman gerilme analiz frekans",
+        "Analysis > Strength study…",
+        "fea finite element stress static modal buckling fatigue sonlu eleman gerilme analiz frekans dayanım yorulma burkulma",
     ),
     (Cmd::FitAll, "View > Fit all  F", "sığdır görünüm"),
     (Cmd::Isometric, "View > Isometric  0", "izometrik görünüm"),

@@ -38,10 +38,24 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   and speeds, joint forces, motor torque and power are drawn as curves and saved as CSV. Bodies do not
   touch one another in it. Also as `nurbix motion` on the command line and as the `motion` tool for
   assistants.
+- **Strength studies.** Analysis ▸ Strength study replaces the FEA window. A project keeps any number of
+  studies, each of a solid, a thin wall (as a shell, its middle found by the program) or a welded frame
+  (as beams): stress and deflection, natural frequencies, buckling, heat. New are torques, bearing
+  loads, sliding supports, supports along one direction, weight, turning, warmth and the stress it
+  makes; a material that yields, hardens and stays bent, up to the load the part gives way at; and fatigue:
+  how often a load that comes and goes is borne. The outcome is painted on the bent body with the
+  largest value marked, and gives the forces of the supports. Materials with their strengths from
+  structural steel to plastics. Also as `nurbix strength` on the command line, which fails when a part does
+  not bear its loads, and as the `strength` tool for assistants.
 - **Ring gears:** a gear coupling may be with teeth inside. Assistants can couple mates with the `couple` tool.
 - **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
 
 ### Changed
+- **The mesh for analysis stands on the part's own faces and edges.** Sharp edges were bevelled a little,
+  which doubled the stress shown beside some of them. Elements follow curves and thin walls and grow
+  inwards, so that there are fewer of them for the same exactness.
+- **Analysis is much faster** on large parts and on elements of very different sizes. A fan with 268,000
+  nodes is solved in 14 s instead of 159.
 - **Toolpaths are worked out on the part as finely as it is cut**, not on the triangles it is shown with, and
   paths along walls keep exactly their distance: sharp corners were rounded by up to a tenth of a
   millimetre, more on large parts.

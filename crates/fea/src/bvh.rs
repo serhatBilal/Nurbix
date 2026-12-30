@@ -151,6 +151,18 @@ impl Bvh {
             {
                 continue;
             }
+            // (and the line itself past the box, seen along each axis)
+            let (m, h) = ((node.lo + node.hi) * 0.5 - p, (node.hi - node.lo) * 0.5);
+            let far = |a: f64, b: f64, m: [f64; 2], h: [f64; 2]| {
+                let reach = a.abs() * h[1] + b.abs() * h[0];
+                (a * m[1] - b * m[0]).abs() > reach * (1.0 + 1e-9) + 1e-12 * (a.abs() + b.abs())
+            };
+            if far(d.x, d.y, [m.x, m.y], [h.x, h.y])
+                || far(d.y, d.z, [m.y, m.z], [h.y, h.z])
+                || far(d.z, d.x, [m.z, m.x], [h.z, h.x])
+            {
+                continue;
+            }
             if !node.leaf {
                 stack.push(node.a);
                 stack.push(node.b);

@@ -117,7 +117,9 @@ Tezgâhı çalıştırmadan önce takım yollarını ve G-code'u her zaman kontr
 ## Analiz ve simülasyon
 - **Görünüm ▸ Ölç** (M): uzaklık ve açı için noktalara, kenarlara ve yüzlere tıklayın.
 - **Görünüm ▸ Kesit düzlemi** görünümü keserek açar; **Zebra çizgileri** ve **Yüzey analizi** yüzey kalitesini ve eğimi gösterir.
-- **FEA ▸ Statik / modal analiz…**: yüzleri sabitleyin, başkalarına yük koyun; yer değiştirmeyi ve gerilmeyi görün. Doğal frekanslar, burkulma ve ısı akışı da var.
+- **Analiz ▸ Dayanım etüdü…**: yüzleri tutun, başkalarına yük koyun ve **Hesapla** ile gerilmeyi, sehimi ve emniyet katsayısını görün.
+  Aynı pencere doğal frekansları, burkulmayı, ısı akışını, malzeme akınca ne olduğunu ve gelip giden yük altında parçanın ömrünü de bulur.
+  Sac parçaları ve tankları **İnce cidar**, çerçeveleri **Kiriş** olarak alın: hemen hesaplanır.
 
 Analiz sonuçları tasarım için tahminlerdir, onaylı hesaplar değildir: önemli parçaları başka yollarla da doğrulayın.
 

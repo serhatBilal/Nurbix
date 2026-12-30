@@ -336,6 +336,12 @@ impl NurbixApp {
                 .tol_faces()
                 .or_else(|| self.selected_face.map(|(id, f)| (id, vec![f])));
             let mut shown = self.shown_bodies();
+            let studied = self.fea_bodies();
+            if !studied.is_empty() {
+                (shown.to_mut().iter_mut())
+                    .filter(|b| studied.contains(&b.id))
+                    .for_each(|b| b.visible = false);
+            }
             if let Some((_, _, false)) = self.job_drawn().or_else(|| self.lathe_drawn()) {
                 // the material stands in for the bodies it is cut into
                 let ids = match self.lathe_part() {
@@ -411,6 +417,12 @@ impl NurbixApp {
                     scene.tris.extend_from_slice(&m.tris);
                     scene.indices.extend(m.indices.iter().map(|i| i + k));
                 }
+                scene.ref_lines.extend_from_slice(lines);
+            }
+            if let Some((m, lines)) = self.fea_drawn() {
+                let k = scene.tris.len() as u32;
+                scene.tris.extend_from_slice(&m.tris);
+                scene.indices.extend(m.indices.iter().map(|i| i + k));
                 scene.ref_lines.extend_from_slice(lines);
             }
             // reference planes, axes and points, sized to the model
@@ -490,8 +502,7 @@ impl NurbixApp {
         self.draw_motion_paths(ui, rect);
         self.draw_forces(ui, rect);
         self.draw_parting_line(ui, rect);
-        self.fea_legend(ui, rect);
-        self.draw_mode_shape(ui, rect);
+        self.fea_overlay(ui, rect);
 
         self.rules_overlay(ui, rect);
         // --- measurement overlay ---

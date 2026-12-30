@@ -7,7 +7,7 @@
 use crate::bvh::Bvh;
 use crate::mesh::{BoundaryFace, Tet10Mesh};
 use crate::solve::{
-    face_six, nodal_loads, nodal_von_mises, pcg, stiffness_of, tri6, Load, Material, Solution,
+    face_six, held_parts, loads_of, pcg, stiffness_of, tri6, Bulk, Load, Material, Solution,
 };
 use nurbix_nurbs::Vec3;
 
@@ -19,7 +19,10 @@ pub struct Body<'a> {
     pub boundary: Vec<BoundaryFace>,
     /// Its nodes held in place.
     pub fixed: Vec<u32>,
+    /// Its nodes that slide, each with a direction it cannot move along.
+    pub slides: Vec<(u32, Vec3)>,
     pub loads: Vec<(Vec<BoundaryFace>, Load)>,
+    pub bulk: Bulk,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -70,7 +73,10 @@ pub fn solve_assembly(bodies: &[Body], tie: f64, tol: f64) -> Result<AssemblySol
     if bodies.is_empty() {
         return Err("no parts".into());
     }
-    if bodies.iter().all(|b| b.fixed.is_empty()) {
+    if bodies
+        .iter()
+        .all(|b| b.fixed.is_empty() && b.slides.is_empty())
+    {
         return Err("nothing holds the assembly: fix at least one face".into());
     }
     let (joined, offset, material_of) = join(bodies);
@@ -157,34 +163,28 @@ pub fn solve_assembly(bodies: &[Body], tie: f64, tol: f64) -> Result<AssemblySol
             }
         }
     }
-    let mut fixed = vec![false; nn];
-    let mut f = vec![Vec3::ZERO; nn];
-    for (b, body) in bodies.iter().enumerate() {
-        for &i in &body.fixed {
-            fixed[(i + offset[b]) as usize] = true;
-        }
-        for (i, v) in nodal_loads(body.mesh, &body.loads).into_iter().enumerate() {
-            f[i + offset[b] as usize] += v;
-        }
+    let hold = held_parts(bodies, &offset, nn);
+    if !hold.loose(&joined.nodes).is_empty() {
+        return Err("the parts can still move as a whole: hold them in more directions".into());
     }
-    let (x, iterations, residual) = pcg(&k, &f, &fixed, &joined.nodes, tol)?;
-    let von = nodal_von_mises(&joined, &x, &|e| ds[material_of[e]]);
+    let mut f: Vec<Vec3> = Vec::with_capacity(nn);
+    for b in bodies {
+        f.extend(loads_of(b.mesh, &b.material, &b.loads, &b.bulk).0);
+    }
+    hold.fit(&mut k);
+    hold.mask(&mut f);
+    let (mut x, iterations, residual) = pcg(&k, &f, &hold.fixed(), &joined.nodes, tol)?;
+    hold.mask(&mut x);
     let parts: Vec<Solution> = bodies
         .iter()
         .enumerate()
         .map(|(b, body)| {
             let o = offset[b] as usize;
             let n = body.mesh.nodes.len();
-            let u = x[o..o + n].to_vec();
-            let v = von[o..o + n].to_vec();
             Solution {
-                max_displacement: u.iter().map(|w| w.length()).fold(0.0, f64::max),
-                max_von_mises: v.iter().copied().fold(0.0, f64::max),
-                displacement: u,
-                von_mises: v,
                 iterations,
                 residual,
-                ..Solution::default()
+                ..Solution::of(body.mesh, ds[b], &body.bulk, x[o..o + n].to_vec())
             }
         })
         .collect();

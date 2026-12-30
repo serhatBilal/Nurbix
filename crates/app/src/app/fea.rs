@@ -1,674 +1,95 @@
-//! FEA ▸ Static analysis: a solid meshed with quadratic tetrahedra, faces held or loaded,
-//! solved for displacements and von Mises stress (shown on the body), exported for CalculiX and
-//! ParaView. FEA ▸ Modal analysis: the same mesh and supports, its natural frequencies and mode
-//! shapes (the shape shown on the body and as a moving outline). Heat transfer: the same mesh,
-//! faces held at a temperature, heated or cooled by convection, heat made inside; the
-//! steady temperature shown on the body with the heat through each face.
+//! Analysis ▸ Strength study: the window of the project's studies (see [`crate::strength`]),
+//! and their outcome on the body: its elements in colours, bent as they bend.
 
 use super::NurbixApp;
-use crate::i18n::{tf, tr};
-use crate::model::Analysis;
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
-use nurbix_brep::{Part, Surface};
-use nurbix_fea::bvh::Bvh;
-use nurbix_fea::mesh::BoundaryFace;
-use nurbix_fea::{
-    buckling, modes, solve, solve_thermal, Load, Material, Modes, Problem, Solution, Tet10Mesh,
-    ThermalBc, ThermalProblem, ThermalSolution,
+use crate::gpu::{LineVertex, Vertex};
+use crate::i18n::{tf, tr, tr_said};
+use crate::job::FacePick;
+use crate::job_show::Solid;
+use crate::model::Body;
+use crate::strength::{
+    self, axis_of, short, thin, v3, Act, As, Join, Kind, Measure, On, Outcome, Spin, Study, Stuff,
+    Warm, Wear, What,
 };
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use nurbix_nurbs::Vec3;
-use std::sync::mpsc::Receiver;
+use std::collections::HashMap;
 use std::sync::Arc;
-
-/// What holds or acts on a face.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BcKind {
-    Fixed,
-    /// Total force (N).
-    Force([f64; 3]),
-    /// Pressure into the face (MPa).
-    Pressure(f64),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bc {
-    /// The body the face is on (the analysed one, or one bonded to it).
-    pub body: u64,
-    pub face: usize,
-    pub kind: BcKind,
-}
-
-/// Material presets: name, material, yield strength (MPa).
-const MATERIALS: [(&str, Material, f64); 4] = [
-    ("Steel (S235)", Material::STEEL, 235.0),
-    ("Aluminium 6061-T6", Material::ALUMINIUM, 240.0),
-    (
-        "Titanium Ti-6Al-4V",
-        Material {
-            young: 114_000.0,
-            poisson: 0.34,
-            density: 4.43e-9,
-        },
-        830.0,
-    ),
-    (
-        "ABS",
-        Material {
-            young: 2_300.0,
-            poisson: 0.35,
-            density: 1.05e-9,
-        },
-        40.0,
-    ),
-];
-
-/// A finished analysis.
-pub struct FeaResult {
-    pub body: u64,
-    pub rev: u64,
-    pub mesh: Tet10Mesh,
-    pub solution: Solution,
-    pub fixed: Vec<u32>,
-    pub loads: Vec<(Vec<BoundaryFace>, Load)>,
-    pub material: Material,
-    pub report: String,
-    /// The boundary of the mesh (corner triangles) with the stress at their corners, to
-    /// colour the body.
-    pub skin: Vec<([Vec3; 3], [f64; 3])>,
-    /// The other bodies of a bonded assembly: body, revision and stress skin. Empty for one
-    /// body (whose mesh alone is in `mesh` for export).
-    pub bonded: Vec<(u64, u64, Vec<Skin>)>,
-}
-
-/// A triangle of a mesh's boundary with a value at its corners (stress, or how far a mode
-/// moves them).
-type Skin = ([Vec3; 3], [f64; 3]);
-
-/// A finished modal analysis.
-pub struct ModalResult {
-    pub body: u64,
-    pub rev: u64,
-    pub modes: Modes,
-    pub report: String,
-    pub nodes: Vec<Vec3>,
-    /// The boundary of the mesh: corner nodes of its faces, and their edges once each.
-    pub skin: Vec<[u32; 3]>,
-    pub edges: Vec<[u32; 2]>,
-    /// Where the supports were (none: a free part).
-    pub held: bool,
-    /// Buckling modes: each mode's `frequency` is its load factor.
-    pub buckling: bool,
-}
-
-/// What holds on a face in a heat transfer analysis.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum HeatKind {
-    /// Held at this temperature (°C).
-    Temperature(f64),
-    /// This much heat flowing in (W).
-    Heat(f64),
-    /// Convection: film coefficient (W/(m²·K)) and the surroundings' temperature (°C).
-    Convection(f64, f64),
-}
-
-/// Conductivity presets: name and W/(m·K).
-const CONDUCTORS: [(&str, f64); 4] = [
-    ("Steel (S235)", 50.0),
-    ("Aluminium 6061-T6", 167.0),
-    ("Titanium Ti-6Al-4V", 6.7),
-    ("ABS", 0.17),
-];
-
-/// A finished heat transfer analysis.
-pub struct ThermalResult {
-    pub body: u64,
-    pub rev: u64,
-    pub solution: ThermalSolution,
-    /// The faces' conditions in the order of `solution.heat_in`.
-    pub bcs: Vec<(usize, HeatKind)>,
-    pub report: String,
-    pub skin: Vec<Skin>,
-}
 
 pub struct FeaState {
     pub open: bool,
-    pub body: Option<u64>,
-    /// Bond the visible bodies touching the analysed one into the static analysis.
-    pub bonded: bool,
-    /// Join them by frictionless contact instead of glue.
-    pub contact: bool,
-    pub size: f64,
-    pub preset: usize,
-    pub material: Material,
-    pub yield_strength: f64,
-    pub bcs: Vec<Bc>,
-    pub force: [f64; 3],
-    pub pressure: f64,
-    pub result: Option<Arc<FeaResult>>,
-    pub job: Option<Receiver<Result<FeaResult, String>>>,
-    /// How many modes to find, the last modal analysis, its job, and the mode shown (moving).
-    pub mode_count: usize,
-    pub modal: Option<Arc<ModalResult>>,
-    pub modal_job: Option<Receiver<Result<ModalResult, String>>>,
-    pub shown_mode: usize,
-    pub animate: bool,
-    /// Heat transfer: conductivity (W/(m·K)) and its preset, the faces' conditions, the values
-    /// the buttons add, heat made inside (W), the last result and its job.
-    pub conductivity: f64,
-    pub conductor: usize,
-    pub heat_bcs: Vec<(usize, HeatKind)>,
-    pub temperature: f64,
-    pub heat: f64,
-    pub film: f64,
-    pub ambient: f64,
-    pub made: f64,
-    pub thermal: Option<Arc<ThermalResult>>,
-    pub thermal_job: Option<Receiver<Result<ThermalResult, String>>>,
+    /// The study worked on, and the condition picked in it.
+    pub at: usize,
+    pub act: Option<usize>,
+    pub shown: Option<Shown>,
+    pub measure: Measure,
+    /// The mode shown, or whether the body is shown unloaded again.
+    pub shape: usize,
+    /// How much larger than it is the movement is drawn: a share of what fits.
+    pub bend: f64,
+    pub on: bool,
+    pub lines: bool,
+    pub swing: bool,
+    /// Which joint of a frame the next condition is put on.
+    pub joint: usize,
+    drawn: Drawn,
+    pub rest: Vec<Study>,
 }
 
 impl Default for FeaState {
-    fn default() -> Self {
+    fn default() -> FeaState {
         FeaState {
             open: false,
-            body: None,
-            bonded: false,
-            contact: false,
-            size: 0.0,
-            preset: 0,
-            material: Material::STEEL,
-            yield_strength: 235.0,
-            bcs: Vec::new(),
-            force: [0.0, 0.0, -1000.0],
-            pressure: 1.0,
-            result: None,
-            job: None,
-            mode_count: 6,
-            modal: None,
-            modal_job: None,
-            shown_mode: 0,
-            animate: true,
-            conductivity: 50.0,
-            conductor: 0,
-            heat_bcs: Vec::new(),
-            temperature: 100.0,
-            heat: 10.0,
-            film: 25.0,
-            ambient: 20.0,
-            made: 0.0,
-            thermal: None,
-            thermal_job: None,
+            at: 0,
+            act: None,
+            shown: None,
+            measure: Measure::Stress,
+            shape: 0,
+            bend: 1.0,
+            on: true,
+            lines: true,
+            swing: true,
+            joint: 0,
+            drawn: Drawn::default(),
+            rest: Vec::new(),
         }
     }
 }
 
-/// Sharp edges of a part (faces meeting at more than 30°) as polylines, and their ends.
-fn sharp_features(part: &Part, defl: f64) -> (Vec<Vec3>, Vec<Vec<Vec3>>) {
-    let mut corners: Vec<Vec3> = Vec::new();
-    let mut edges = Vec::new();
-    for e in part.edges() {
-        let mut normals = Vec::new();
-        let (ta, tb) = e.range();
-        let mid = e.curve.point(0.5 * (ta + tb));
-        for f in &part.faces {
-            if f.loops
-                .iter()
-                .flat_map(|l| &l.coedges)
-                .any(|c| Arc::ptr_eq(&c.edge, &e))
-            {
-                let (u, v) = f.surface.inverse(mid, None);
-                normals.push(f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 });
-            }
-        }
-        if let [a, b] = normals[..] {
-            if a.dot(b) < 30f64.to_radians().cos() {
-                edges.push(e.polyline(defl));
-                for p in [e.start, e.end] {
-                    if !corners.iter().any(|c| (*c - p).length() < defl) {
-                        corners.push(p);
-                    }
-                }
-            }
-        }
-    }
-    (corners, edges)
+/// An outcome, and what it is of.
+pub struct Shown {
+    pub study: Study,
+    bodies: Vec<(u64, u64)>,
+    pub outcome: Arc<Outcome>,
 }
 
-/// A body meshed, with its supports and loads (in world space).
-struct Prepared {
-    mesh: Tet10Mesh,
-    fixed: Vec<u32>,
-    loads: Vec<(Vec<BoundaryFace>, Load)>,
-    boundary: Vec<BoundaryFace>,
-    /// The B-Rep face of every boundary face.
-    face_of: Vec<usize>,
-    dihedral: (f64, f64),
+#[derive(Default)]
+struct Drawn {
+    solid: Solid,
+    lines: Vec<LineVertex>,
+    /// The corners as drawn, skin after skin.
+    at: Vec<Vec<Vec3>>,
 }
 
-/// Mesh the part and give its faces' supports and loads to the mesh.
-fn prepare(part: &Part, h: f64, bcs: &[Bc]) -> Result<Prepared, String> {
-    let diag = part
-        .bounds()
-        .map_or(1.0, |(lo, hi)| (hi - lo).length())
-        .max(1e-9);
-    let params = nurbix_brep::TessParams {
-        deflection: (0.05 * h).min(diag * 5e-4),
-        max_angle: 0.15,
-        refine: true,
-    };
-    let (surface, tags, rep) = nurbix_brep::tessellate_part_tagged(part, &params);
-    if rep.failed_faces > 0 {
-        return Err(tf!("{} faces could not be tessellated", rep.failed_faces));
-    }
-    let mut lin = nurbix_fea::stuff(&surface, h).map_err(|e| e.to_string())?;
-    let (corners, edges) = sharp_features(part, params.deflection);
-    lin.snap_features(&corners, &edges, h, 8.0);
-    let tris: Vec<[Vec3; 3]> = (0..surface.triangles.len())
-        .map(|t| surface.triangle_vertices(t))
-        .collect();
-    let bvh = Bvh::new(tris.clone());
-    let mesh = Tet10Mesh::from_linear(&lin, &|p| bvh.nearest(p).map_or(p, |(q, _)| q));
-    // the B-Rep face of every boundary face of the mesh: the face nearest its middle
-    let boundary = lin.boundary();
-    let face_of: Vec<usize> = boundary
-        .iter()
-        .map(|b| {
-            let c = b
-                .nodes
-                .iter()
-                .fold(Vec3::ZERO, |a, &n| a + lin.nodes[n as usize])
-                / 3.0;
-            bvh.nearest(c)
-                .map_or(usize::MAX, |(_, t)| tags[t as usize] as usize)
-        })
-        .collect();
-    let mut true_area = vec![0.0; part.faces.len()];
-    for (t, tri) in tris.iter().enumerate() {
-        if let Some(a) = true_area.get_mut(tags[t] as usize) {
-            *a += (tri[1] - tri[0]).cross(tri[2] - tri[0]).length() * 0.5;
-        }
-    }
-    let mut fixed: Vec<u32> = Vec::new();
-    let mut loads: Vec<(Vec<BoundaryFace>, Load)> = Vec::new();
-    for bc in bcs {
-        let faces: Vec<BoundaryFace> = boundary
-            .iter()
-            .zip(&face_of)
-            .filter(|(_, &f)| f == bc.face)
-            .map(|(b, _)| *b)
-            .collect();
-        if faces.is_empty() {
-            return Err(tf!("face {} got no elements (mesh finer)", bc.face));
-        }
-        match bc.kind {
-            BcKind::Fixed => {
-                for b in &faces {
-                    fixed.extend(nurbix_fea::solve::face_six(&mesh, b));
-                }
-            }
-            BcKind::Force(f) => loads.push((faces, Load::Force(Vec3::new(f[0], f[1], f[2])))),
-            BcKind::Pressure(p) => {
-                // the load the face really carries, whatever the elements' facets round off
-                let face = &part.faces[bc.face];
-                let area = true_area[bc.face];
-                match &face.surface {
-                    Surface::Plane(fr) => {
-                        let n = fr.z * if face.same_sense { 1.0 } else { -1.0 };
-                        loads.push((faces, Load::Force(n * (-p * area))));
-                    }
-                    _ => {
-                        let meshed = nurbix_fea::solve::faces_area(&mesh, &faces);
-                        let scale = if meshed > 0.0 { area / meshed } else { 1.0 };
-                        loads.push((faces, Load::Pressure(p * scale)));
-                    }
-                }
-            }
-        }
-    }
-    fixed.sort_unstable();
-    fixed.dedup();
-    Ok(Prepared {
-        mesh,
-        fixed,
-        loads,
-        boundary,
-        face_of,
-        dihedral: lin.dihedral_range(),
-    })
-}
-
-/// Mesh, set up and solve: everything in world space.
-fn run(part: &Part, h: f64, material: Material, bcs: &[Bc]) -> Result<FeaResult, String> {
-    let clock = std::time::Instant::now();
-    let Prepared {
-        mesh,
-        fixed,
-        loads,
-        boundary,
-        dihedral: (lo, hi),
-        ..
-    } = prepare(part, h, bcs)?;
-    let problem = Problem {
-        mesh: &mesh,
-        material,
-        fixed,
-        loads,
-    };
-    let solution = solve(&problem, 1e-8)?;
-    let skin: Vec<([Vec3; 3], [f64; 3])> = boundary
-        .iter()
-        .map(|b| {
-            (
-                b.nodes.map(|n| mesh.nodes[n as usize]),
-                b.nodes.map(|n| solution.von_mises[n as usize]),
-            )
-        })
-        .collect();
-    let report = tf!(
-        "{} nodes, {} C3D10 elements (dihedral {:.0}°–{:.0}°), {} solver iterations, {:.1} s",
-        mesh.nodes.len(),
-        mesh.elems.len(),
-        lo,
-        hi,
-        solution.iterations,
-        clock.elapsed().as_secs_f64()
-    );
-    Ok(FeaResult {
-        body: 0,
-        rev: 0,
-        fixed: problem.fixed,
-        loads: problem.loads,
-        material,
-        mesh,
-        solution,
-        report,
-        skin,
-        bonded: Vec::new(),
-    })
-}
-
-/// A bonded assembly: every part meshed on its own and tied where it touches another (within
-/// a tenth of the element size), all of `material`; each condition on its own body's face.
-/// With `contact` the parts are not glued but in frictionless contact where they face each
-/// other within an element size. The first part is the one analysed.
-fn run_bonded(
-    parts: &[(u64, u64, Part)],
-    h: f64,
-    material: Material,
-    bcs: &[Bc],
-    contact: bool,
-) -> Result<FeaResult, String> {
-    let clock = std::time::Instant::now();
-    let prepared: Vec<Prepared> = parts
-        .iter()
-        .map(|(id, _, part)| {
-            let own: Vec<Bc> = bcs.iter().filter(|b| b.body == *id).copied().collect();
-            prepare(part, h, &own)
-        })
-        .collect::<Result<_, _>>()?;
-    let bodies: Vec<nurbix_fea::Body> = prepared
-        .iter()
-        .map(|p| nurbix_fea::Body {
-            mesh: &p.mesh,
-            material,
-            boundary: p.boundary.clone(),
-            fixed: p.fixed.clone(),
-            loads: p.loads.clone(),
-        })
-        .collect();
-    let (s, joined) = if contact {
-        let c = nurbix_fea::solve_contact(&bodies, h, 1e-8)?;
-        let mut how = format!(
-            "frictionless contact: {} of {} points pressing, contact force {:.1} N, peak contact \
-             pressure {:.1} MPa, {} rounds",
-            c.pressing, c.points, c.force, c.max_pressure, c.rounds
-        );
-        if c.overlap > 0.0 {
-            how.push_str(&format!(
-                ", parts overlap by up to {:.3} mm (taken as preload)",
-                c.overlap
-            ));
-        }
-        (
-            nurbix_fea::AssemblySolution {
-                parts: c.parts,
-                ties: 0,
-                max_displacement: c.max_displacement,
-                max_von_mises: c.max_von_mises,
-                iterations: c.iterations,
-                residual: c.residual,
-            },
-            how,
-        )
-    } else {
-        let s = nurbix_fea::solve_assembly(&bodies, 0.1 * h, 1e-8)?;
-        let how = format!("bonded at {} nodes", s.ties);
-        (s, how)
-    };
-    let skin_of = |p: &Prepared, sol: &Solution| -> Vec<Skin> {
-        p.boundary
-            .iter()
-            .map(|b| {
-                (
-                    b.nodes.map(|n| p.mesh.nodes[n as usize]),
-                    b.nodes.map(|n| sol.von_mises[n as usize]),
-                )
-            })
-            .collect()
-    };
-    let nodes: usize = prepared.iter().map(|p| p.mesh.nodes.len()).sum();
-    let elems: usize = prepared.iter().map(|p| p.mesh.elems.len()).sum();
-    let report = tf!(
-        "{} bodies {}, {} nodes, {} C3D10 elements, {} solver iterations, {:.1} s",
-        parts.len(),
-        joined,
-        nodes,
-        elems,
-        s.iterations,
-        clock.elapsed().as_secs_f64()
-    );
-    let mut solution = s.parts[0].clone();
-    solution.max_displacement = s.max_displacement;
-    solution.max_von_mises = s.max_von_mises;
-    let bonded = (1..parts.len())
-        .map(|k| (parts[k].0, parts[k].1, skin_of(&prepared[k], &s.parts[k])))
-        .collect();
-    let first = prepared.into_iter().next().ok_or("no parts")?;
-    Ok(FeaResult {
-        body: parts[0].0,
-        rev: parts[0].1,
-        skin: skin_of(&first, &solution),
-        fixed: first.fixed,
-        loads: first.loads,
-        material,
-        mesh: first.mesh,
-        solution,
-        report,
-        bonded,
-    })
-}
-
-/// The lowest `count` modes of the part held at its fixed faces (loads play no part).
-fn run_modes(
-    part: &Part,
-    h: f64,
-    material: Material,
-    bcs: &[Bc],
-    count: usize,
-) -> Result<ModalResult, String> {
-    let clock = std::time::Instant::now();
-    let held: Vec<Bc> = bcs
-        .iter()
-        .filter(|b| b.kind == BcKind::Fixed)
-        .copied()
-        .collect();
-    let p = prepare(part, h, &held)?;
-    let found = modes(&p.mesh, material, &p.fixed, count, 1e-4)?;
-    let skin: Vec<[u32; 3]> = p.boundary.iter().map(|b| b.nodes).collect();
-    let mut edges: Vec<[u32; 2]> = skin
-        .iter()
-        .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
-        .map(|[a, b]| if a < b { [a, b] } else { [b, a] })
-        .collect();
-    edges.sort_unstable();
-    edges.dedup();
-    let report = tf!(
-        "{} nodes, {} C3D10 elements, {} iterations, {:.1} s",
-        p.mesh.nodes.len(),
-        p.mesh.elems.len(),
-        found.iterations,
-        clock.elapsed().as_secs_f64()
-    );
-    Ok(ModalResult {
-        body: 0,
-        rev: 0,
-        held: !p.fixed.is_empty(),
-        buckling: false,
-        modes: found,
-        report,
-        nodes: p.mesh.nodes,
-        skin,
-        edges,
-    })
-}
-
-/// The lowest `count` buckling modes of the part held at its fixed faces under its loads.
-fn run_buckling(
-    part: &Part,
-    h: f64,
-    material: Material,
-    bcs: &[Bc],
-    count: usize,
-) -> Result<ModalResult, String> {
-    let clock = std::time::Instant::now();
-    let p = prepare(part, h, bcs)?;
-    let problem = Problem {
-        mesh: &p.mesh,
-        material,
-        fixed: p.fixed.clone(),
-        loads: p.loads.clone(),
-    };
-    let found = buckling(&problem, count, 1e-6)?;
-    let skin: Vec<[u32; 3]> = p.boundary.iter().map(|b| b.nodes).collect();
-    let mut edges: Vec<[u32; 2]> = skin
-        .iter()
-        .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
-        .map(|[a, b]| if a < b { [a, b] } else { [b, a] })
-        .collect();
-    edges.sort_unstable();
-    edges.dedup();
-    let report = tf!(
-        "{} nodes, {} C3D10 elements, {} iterations, {:.1} s",
-        p.mesh.nodes.len(),
-        p.mesh.elems.len(),
-        found.iterations,
-        clock.elapsed().as_secs_f64()
-    );
-    Ok(ModalResult {
-        body: 0,
-        rev: 0,
-        held: true,
-        buckling: true,
-        modes: Modes {
-            modes: found
-                .modes
-                .into_iter()
-                .map(|m| nurbix_fea::Mode {
-                    frequency: m.factor,
-                    shape: m.shape,
-                    mass_fraction: [0.0; 3],
-                })
-                .collect(),
-            mass: 0.0,
-            rigid: 0,
-            iterations: found.iterations,
-        },
-        report,
-        nodes: p.mesh.nodes,
-        skin,
-        edges,
-    })
-}
-
-/// The steady temperature of the part with the faces' conditions; conductivity in W/(m·K),
-/// film coefficients in W/(m²·K) and heat made inside (W, spread over the volume) as the dialog
-/// gives them, turned into the millimetres of the model.
-fn run_thermal(
-    part: &Part,
-    h: f64,
-    conductivity: f64,
-    bcs: &[(usize, HeatKind)],
-    made: f64,
-) -> Result<ThermalResult, String> {
-    let clock = std::time::Instant::now();
-    let p = prepare(part, h, &[])?;
-    let mut faces = Vec::new();
-    for (face, kind) in bcs {
-        let set: Vec<BoundaryFace> = p
-            .boundary
-            .iter()
-            .zip(&p.face_of)
-            .filter(|(_, f)| *f == face)
-            .map(|(b, _)| *b)
-            .collect();
-        if set.is_empty() {
-            return Err(tf!("face {} got no elements (mesh finer)", face));
-        }
-        let bc = match *kind {
-            HeatKind::Temperature(t) => ThermalBc::Temperature(t),
-            HeatKind::Heat(q) => ThermalBc::Heat(q),
-            HeatKind::Convection(film, ambient) => ThermalBc::Convection {
-                film: film * 1e-6,
-                ambient,
-            },
-        };
-        faces.push((set, bc));
-    }
-    let volume: f64 = p
-        .mesh
-        .elems
-        .iter()
-        .map(|e| {
-            let [a, b, c, d] = [e[0], e[1], e[2], e[3]].map(|i| p.mesh.nodes[i as usize]);
-            nurbix_fea::mesh::tet_volume(a, b, c, d)
-        })
-        .sum();
-    let problem = ThermalProblem {
-        mesh: &p.mesh,
-        conductivity: conductivity * 1e-3,
-        faces,
-        source: if volume > 0.0 { made / volume } else { 0.0 },
-    };
-    let solution = solve_thermal(&problem, 1e-9)?;
-    let skin: Vec<Skin> = p
-        .boundary
-        .iter()
-        .map(|b| {
-            (
-                b.nodes.map(|n| p.mesh.nodes[n as usize]),
-                b.nodes.map(|n| solution.temperature[n as usize]),
-            )
-        })
-        .collect();
-    let report = tf!(
-        "{} nodes, {} elements, {} iterations, {:.1} s",
-        p.mesh.nodes.len(),
-        p.mesh.elems.len(),
-        solution.iterations,
-        clock.elapsed().as_secs_f64()
-    );
-    Ok(ThermalResult {
-        body: 0,
-        rev: 0,
-        solution,
-        bcs: bcs.to_vec(),
-        report,
-        skin,
-    })
+enum Do {
+    Work,
+    New,
+    Copy,
+    Drop,
+    Add(What),
+    Remove(usize),
+    Spin,
+    Export(bool),
+    Redraw,
 }
 
 /// Blue – cyan – green – yellow – red for `t` in 0..1.
-fn stress_color(t: f64) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0) as f32;
+fn colour(t: f64) -> [f32; 3] {
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
     let stops: [[f32; 3]; 5] = [
         [0.15, 0.25, 0.9],
         [0.1, 0.75, 0.9],
@@ -679,501 +100,754 @@ fn stress_color(t: f64) -> [f32; 3] {
     let x = t * 4.0;
     let i = (x.floor() as usize).min(3);
     let f = x - i as f32;
-    let (a, b) = (stops[i], stops[i + 1]);
-    [
-        a[0] + (b[0] - a[0]) * f,
-        a[1] + (b[1] - a[1]) * f,
-        a[2] + (b[2] - a[2]) * f,
-    ]
+    std::array::from_fn(|k| stops[i][k] + (stops[i + 1][k] - stops[i][k]) * f)
+}
+
+/// The ends of a measure's scale, and where a value is on it (red: what to look at).
+struct Scale {
+    low: f64,
+    high: f64,
+    measure: Measure,
+}
+
+impl Scale {
+    fn of(o: &Outcome, m: Measure) -> Option<Scale> {
+        let [lo, hi] = o.range(m)?;
+        let (low, high) = match m {
+            Measure::Stress | Measure::Moved | Measure::Yielded | Measure::Left => (0.0, hi.0),
+            // (what is safe ten times over is all one)
+            Measure::Safety => (lo.0, hi.0.min(10f64.max(2.0 * lo.0))),
+            _ => (lo.0, hi.0),
+        };
+        Some(Scale {
+            low,
+            high: if high > low {
+                high
+            } else {
+                low + 1e-9_f64.max(1e-9 * low.abs())
+            },
+            measure: m,
+        })
+    }
+
+    fn at(&self, v: f64) -> f64 {
+        match self.measure {
+            Measure::Life => 1.0 - (v / self.low).ln() / (self.high / self.low).ln(),
+            Measure::Safety => 1.0 - (v - self.low) / (self.high - self.low),
+            _ => (v - self.low) / (self.high - self.low),
+        }
+    }
+
+    /// The value at `t` of the scale's height.
+    fn value(&self, t: f64) -> f64 {
+        match self.measure {
+            Measure::Life => self.low * (self.high / self.low).powf(1.0 - t),
+            Measure::Safety => self.low + (self.high - self.low) * (1.0 - t),
+            _ => self.low + (self.high - self.low) * t,
+        }
+    }
+}
+
+/// The measures an outcome has, the first the one to begin with.
+fn measures(o: &Outcome) -> Vec<Measure> {
+    let mut out: Vec<Measure> = match o.kind {
+        Kind::Modes | Kind::Buckling => vec![Measure::Shape],
+        _ => Vec::new(),
+    };
+    let heat = Measure::Warmth;
+    let own = o.skins.first().map_or(&[][..], |s| &s.fields[..]);
+    out.extend(own.iter().map(|f| f.0).filter(|m| *m != heat));
+    out.extend(own.iter().map(|f| f.0).filter(|m| *m == heat));
+    if let Some(k) = out.iter().position(|m| *m == Measure::Stress) {
+        out.remove(k);
+        out.insert(0, Measure::Stress);
+    }
+    out
 }
 
 impl NurbixApp {
-    fn fea_part(&self, id: u64) -> Option<Part> {
-        let b = self.bodies.iter().find(|b| b.id == id)?;
-        Some(self.part_of(id)?.transformed(&b.world_xform()))
-    }
-
-    fn fea_start(&mut self) {
-        let Some(id) = self.fea.body else {
-            self.status = tr("Select a solid body first").into();
-            return;
-        };
-        let Some(part) = self.fea_part(id) else {
-            self.status = tr("The body has no B-Rep faces").into();
-            return;
-        };
-        if !self.fea.bcs.iter().any(|b| b.kind == BcKind::Fixed) {
-            self.status = tr("Fix at least one face").into();
-            return;
+    /// The window opened; a project without a study gets one of the selected body.
+    pub(super) fn fea_open(&mut self) {
+        if self.settings.strength.is_empty() {
+            let Some(id) = self.selected else {
+                self.status = tr("Select a solid body first").into();
+                return;
+            };
+            self.fea_new(id);
         }
-        let rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
-        let (h, material, contact) = (self.fea.size, self.fea.material, self.fea.contact);
-        let parts = if self.fea.bonded {
-            self.fea_bonded_parts(id)
-        } else {
-            Vec::new()
-        };
-        let bcs: Vec<Bc> = if parts.len() > 1 {
-            self.fea.bcs.clone()
-        } else {
-            self.fea
-                .bcs
-                .iter()
-                .filter(|b| b.body == id)
-                .copied()
-                .collect()
-        };
-        if !bcs.iter().any(|b| b.kind == BcKind::Fixed) {
-            self.status = tr("Fix at least one face").into();
-            return;
-        }
-        let rx = self.work.spawn(
-            super::work::ANALYSIS,
-            tr("Analysis").into(),
-            move |_| {
-                let outcome = {
-                    if parts.len() > 1 {
-                        run_bonded(&parts, h, material, &bcs, contact)
-                    } else {
-                        run(&part, h, material, &bcs)
-                    }
-                };
-                outcome.map(|mut r| {
-                    r.body = id;
-                    r.rev = rev;
-                    r
-                })
-            },
-            || Err("the analysis failed".into()),
-        );
-        self.fea.job = Some(rx);
-        self.status = tr("Meshing and solving…").into();
-    }
-
-    /// The analysed body and the visible bodies touching it, directly or through each other
-    /// (their boxes meeting within a tenth of the element size): id, revision, world B-Rep.
-    fn fea_bonded_parts(&self, id: u64) -> Vec<(u64, u64, Part)> {
-        let gap = 0.1 * self.fea.size;
-        let all: Vec<(u64, u64, Part, (Vec3, Vec3))> = self
-            .bodies
-            .iter()
-            .filter(|b| b.visible || b.id == id)
-            .filter_map(|b| {
-                let part = self.fea_part(b.id)?;
-                let bounds = part.bounds()?;
-                Some((b.id, b.rev, part, bounds))
-            })
-            .collect();
-        let touch = |a: &(Vec3, Vec3), b: &(Vec3, Vec3)| {
-            a.0.x <= b.1.x + gap
-                && b.0.x <= a.1.x + gap
-                && a.0.y <= b.1.y + gap
-                && b.0.y <= a.1.y + gap
-                && a.0.z <= b.1.z + gap
-                && b.0.z <= a.1.z + gap
-        };
-        let Some(start) = all.iter().position(|p| p.0 == id) else {
-            return Vec::new();
-        };
-        let mut order = vec![start];
-        let mut k = 0;
-        while k < order.len() {
-            let here = order[k];
-            for (j, p) in all.iter().enumerate() {
-                if !order.contains(&j) && touch(&all[here].3, &p.3) {
-                    order.push(j);
-                }
-            }
-            k += 1;
-        }
-        order
-            .into_iter()
-            .map(|j| (all[j].0, all[j].1, all[j].2.clone()))
-            .collect()
-    }
-
-    fn fea_heat_start(&mut self) {
-        let Some(id) = self.fea.body else {
-            self.status = tr("Select a solid body first").into();
-            return;
-        };
-        let Some(part) = self.fea_part(id) else {
-            self.status = tr("The body has no B-Rep faces").into();
-            return;
-        };
-        let holds = self.fea.heat_bcs.iter().any(|(_, k)| {
-            matches!(k, HeatKind::Temperature(_))
-                || matches!(k, HeatKind::Convection(f, _) if *f > 0.0)
-        });
-        if !holds {
-            self.status = tr("Hold a face at a temperature or cool one by convection").into();
-            return;
-        }
-        let rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
-        let (h, k, bcs, made) = (
-            self.fea.size,
-            self.fea.conductivity,
-            self.fea.heat_bcs.clone(),
-            self.fea.made,
-        );
-        let rx = self.work.spawn(
-            super::work::ANALYSIS,
-            tr("Analysis").into(),
-            move |_| {
-                let outcome = { run_thermal(&part, h, k, &bcs, made) };
-                outcome.map(|mut r| {
-                    r.body = id;
-                    r.rev = rev;
-                    r
-                })
-            },
-            || Err("the analysis failed".into()),
-        );
-        self.fea.thermal_job = Some(rx);
-        self.status = tr("Meshing and solving…").into();
-    }
-
-    /// Take a finished analysis, and keep the body coloured by its stress.
-    pub(super) fn fea_poll(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.fea.thermal_job {
-            match rx.try_recv() {
-                Ok(Ok(r)) => {
-                    self.fea.thermal_job = None;
-                    let s = &r.solution;
-                    self.status = tf!(
-                        "Heat transfer: {:.2} to {:.2} °C; {}",
-                        s.min,
-                        s.max,
-                        r.report
-                    );
-                    self.fea.thermal = Some(Arc::new(r));
-                    self.analysis = Analysis::Temperature;
-                    self.curv.retain(|k, _| k.2 != Analysis::Temperature);
-                    self.upload_pending = true;
-                }
-                Ok(Err(e)) => {
-                    self.fea.thermal_job = None;
-                    self.status = tf!("Heat transfer failed: {}", e);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.fea.thermal_job = None;
-                    self.status = tr("Heat transfer stopped").into();
-                }
-            }
-        }
-        if let Some(rx) = &self.fea.job {
-            match rx.try_recv() {
-                Ok(Ok(r)) => {
-                    self.fea.job = None;
-                    let s = &r.solution;
-                    let sf = self.fea.yield_strength / s.max_von_mises.max(1e-300);
-                    self.status = tf!("FEA: max displacement {:.4} mm, max von Mises {:.2} MPa (safety factor {:.2}); {}", s.max_displacement, s.max_von_mises, sf, r.report);
-                    self.fea.result = Some(Arc::new(r));
-                    self.analysis = Analysis::Stress;
-                    self.curv.retain(|k, _| k.2 != Analysis::Stress);
-                    self.upload_pending = true;
-                }
-                Ok(Err(e)) => {
-                    self.fea.job = None;
-                    self.status = tf!("FEA failed: {}", e);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.fea.job = None;
-                    self.status = tr("FEA stopped").into();
-                }
-            }
-        }
-        if let Some(rx) = &self.fea.modal_job {
-            match rx.try_recv() {
-                Ok(Ok(r)) => {
-                    self.fea.modal_job = None;
-                    let f: Vec<String> = r
-                        .modes
-                        .modes
-                        .iter()
-                        .take(4)
-                        .map(|m| format!("{:.1}", m.frequency))
-                        .collect();
-                    self.status = if r.buckling {
-                        let f: Vec<String> = r
-                            .modes
-                            .modes
-                            .iter()
-                            .take(4)
-                            .map(|m| format!("{:.3}", m.frequency))
-                            .collect();
-                        tf!("Buckling load factors: {}; {}", f.join(", "), r.report)
-                    } else {
-                        tf!(
-                            "Modes: {} Hz{}; {}",
-                            f.join(", "),
-                            if r.modes.modes.len() > 4 { ", …" } else { "" },
-                            r.report
-                        )
-                    };
-                    self.fea.modal = Some(Arc::new(r));
-                    self.fea.shown_mode = 0;
-                    self.analysis = Analysis::Mode;
-                    self.curv.retain(|k, _| k.2 != Analysis::Mode);
-                    self.upload_pending = true;
-                }
-                Ok(Err(e)) => {
-                    self.fea.modal_job = None;
-                    self.status = tf!("Modal analysis failed: {}", e);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.fea.modal_job = None;
-                    self.status = tr("Modal analysis stopped").into();
-                }
-            }
-        }
-        // the body's colours: stress, or how far the mode shown moves, at the nearest point of
-        // the mesh's boundary
-        type Target = (u64, u64, Vec<Skin>);
-        let (targets, top, low): (Vec<Target>, f64, f64) = match self.analysis {
-            Analysis::Temperature => {
-                let Some(r) = self.fea.thermal.clone() else {
-                    return;
-                };
-                let s = &r.solution;
-                (
-                    vec![(r.body, r.rev, r.skin.clone())],
-                    (s.max - s.min).max(1e-300),
-                    s.min,
-                )
-            }
-            Analysis::Stress => {
-                let Some(r) = self.fea.result.clone() else {
-                    return;
-                };
-                let top = r.solution.max_von_mises.max(1e-300);
-                let mut all = vec![(r.body, r.rev, r.skin.clone())];
-                all.extend(r.bonded.iter().cloned());
-                (all, top, 0.0)
-            }
-            Analysis::Mode => {
-                let Some(r) = self.fea.modal.clone() else {
-                    return;
-                };
-                let Some(m) = r.modes.modes.get(self.fea.shown_mode) else {
-                    return;
-                };
-                let skin = r
-                    .skin
-                    .iter()
-                    .map(|t| {
-                        (
-                            t.map(|n| r.nodes[n as usize]),
-                            t.map(|n| m.shape[n as usize].length()),
-                        )
-                    })
-                    .collect();
-                (vec![(r.body, r.rev, skin)], 1.0, 0.0)
-            }
-            _ => return,
-        };
-        for (body, rev, skin) in targets {
-            self.fea_colour(body, rev, &skin, top, low);
-        }
-    }
-
-    /// Colours a body by the values on the nearest point of `skin` (its mesh's boundary).
-    fn fea_colour(&mut self, body: u64, rev: u64, skin: &[Skin], top: f64, low: f64) {
-        let Some(b) = self.bodies.iter().find(|b| b.id == body) else {
-            return;
-        };
-        if b.rev != rev || self.curv.contains_key(&(b.id, b.rev, self.analysis)) {
-            return;
-        }
-        let Some(built) = self.cache.get(b.id) else {
-            return;
-        };
-        let wx = b.world_xform();
-        let bvh = Bvh::new(skin.iter().map(|s| s.0).collect());
-        let colors: Vec<[f32; 3]> = built
-            .mesh
-            .vertices
-            .iter()
-            .map(|v| {
-                let p = wx.point(*v);
-                let Some((q, t)) = bvh.nearest(p) else {
-                    return stress_color(0.0);
-                };
-                let ([a, bb, c], s) = skin[t as usize];
-                // barycentric weights of the nearest point
-                let (v0, v1, v2) = (bb - a, c - a, q - a);
-                let (d00, d01, d11) = (v0.dot(v0), v0.dot(v1), v1.dot(v1));
-                let (d20, d21) = (v2.dot(v0), v2.dot(v1));
-                let den = d00 * d11 - d01 * d01;
-                let (wb, wc) = if den.abs() > 0.0 {
-                    ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den)
-                } else {
-                    (0.0, 0.0)
-                };
-                let val = s[0] * (1.0 - wb - wc) + s[1] * wb + s[2] * wc;
-                stress_color((val - low) / top)
-            })
-            .collect();
-        self.curv.insert((b.id, b.rev, self.analysis), colors);
+        self.fea.open = true;
         self.upload_pending = true;
     }
 
-    fn fea_find_modes(&mut self, buckle: bool) {
-        if buckle
-            && !(self.fea.bcs.iter().any(|b| b.kind == BcKind::Fixed)
-                && self.fea.bcs.iter().any(|b| b.kind != BcKind::Fixed))
-        {
-            self.status = tr("Buckling needs a fixed face and a load").into();
-            return;
+    fn fea_new(&mut self, body: u64) {
+        let n = self.settings.strength.len() + 1;
+        let mut study = Study::new(format!("{} {n}", tr("Study")), body);
+        // (what it can only be taken as)
+        let b = self.bodies.iter().find(|b| b.id == body);
+        if b.is_some_and(|b| strength::beams::members(b).is_ok()) {
+            study.model = As::Beams;
+        } else if self.part_of(body).is_some_and(|p| p.is_sheet()) {
+            (study.model, study.thick) = (As::Thin, 1.0);
         }
-        let Some(id) = self.fea.body else {
-            self.status = tr("Select a solid body first").into();
-            return;
-        };
-        let Some(part) = self.fea_part(id) else {
-            self.status = tr("The body has no B-Rep faces").into();
-            return;
-        };
-        let rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
-        let own: Vec<Bc> = self
-            .fea
-            .bcs
-            .iter()
-            .filter(|b| b.body == id)
-            .copied()
-            .collect();
-        let (h, material, bcs, count) =
-            (self.fea.size, self.fea.material, own, self.fea.mode_count);
-        let rx = self.work.spawn(
-            super::work::ANALYSIS,
-            tr("Analysis").into(),
-            move |_| {
-                let outcome = {
-                    if buckle {
-                        run_buckling(&part, h, material, &bcs, count)
-                    } else {
-                        run_modes(&part, h, material, &bcs, count)
-                    }
-                };
-                outcome.map(|mut r| {
-                    r.body = id;
-                    r.rev = rev;
-                    r
-                })
-            },
-            || Err("the analysis failed".into()),
-        );
-        self.fea.modal_job = Some(rx);
-        self.status = if buckle {
-            tr("Meshing and finding buckling loads…").into()
-        } else {
-            tr("Meshing and finding modes…").into()
-        };
+        self.settings.strength.push(study);
+        (self.fea.at, self.fea.act) = (n - 1, None);
+        self.dirty = true;
     }
 
-    /// The mode shown, as the outline of the mesh's boundary swinging through it.
-    pub(super) fn draw_mode_shape(&self, ui: &egui::Ui, rect: Rect) {
-        if self.analysis != Analysis::Mode || !self.fea.animate {
-            return;
-        }
-        let Some(r) = &self.fea.modal else { return };
-        let Some(m) = r.modes.modes.get(self.fea.shown_mode) else {
-            return;
+    fn fea_study(&self) -> Option<&Study> {
+        self.settings.strength.get(self.fea.at)
+    }
+
+    /// The outcome, if it still is that of the study and the bodies as they are.
+    fn fea_now(&self) -> Option<&Shown> {
+        let s = self.fea.shown.as_ref()?;
+        let ids: Vec<u64> = s.bodies.iter().map(|b| b.0).collect();
+        // (its name and how it is looked at change nothing)
+        let same = |a: &Study| {
+            let mut a = a.clone();
+            a.name.clone_from(&s.study.name);
+            a == s.study
         };
-        if !self
-            .bodies
-            .iter()
-            .any(|b| b.id == r.body && b.rev == r.rev && b.visible)
-        {
-            return;
+        (self.fea_study().is_some_and(same) && self.state_of(&ids) == s.bodies).then_some(s)
+    }
+
+    pub(super) fn fea_work(&mut self) {
+        self.when_built(|app: &mut Self| {
+            let Some(study) = app.fea_study().cloned() else {
+                return;
+            };
+            crate::model::refresh_cache(&app.bodies, &mut app.cache);
+            let (bodies, cache) = app.model_copy();
+            let ids: Vec<u64> = match study.join {
+                Join::Alone => vec![study.body],
+                _ => app.bodies.iter().map(|b| b.id).collect(),
+            };
+            let reads = ids.clone();
+            app.run_task(tr("Strength study").into(), &ids, move || {
+                let t = std::time::Instant::now();
+                let made = strength::work(&study, &bodies, &cache, &|_| true);
+                let secs = t.elapsed().as_secs_f64();
+                Box::new(move |app: &mut Self| app.fea_take(study, &reads, made, secs))
+            });
+        });
+    }
+
+    fn fea_take(&mut self, study: Study, ids: &[u64], made: Result<Outcome, String>, secs: f64) {
+        self.upload_pending = true;
+        match made {
+            Err(e) => {
+                self.fea.shown = None;
+                self.status = tf!("Strength study: {}", tr_said(&e));
+            }
+            Ok(o) => {
+                self.status = tf!("{} worked out in {:.1} s", study.name, secs);
+                let has = measures(&o);
+                if !has.contains(&self.fea.measure) {
+                    self.fea.measure = has.first().copied().unwrap_or(Measure::Stress);
+                }
+                self.fea.shape = 0;
+                self.fea.on = true;
+                self.fea.shown = Some(Shown {
+                    study,
+                    bodies: self.state_of(ids),
+                    outcome: Arc::new(o),
+                });
+                self.fea_draw(1.0);
+            }
         }
-        let (lo, hi) = r.nodes.iter().fold(
+    }
+
+    fn fea_showing(&self) -> Option<&Shown> {
+        (self.fea.open && self.fea.on)
+            .then(|| self.fea_now())
+            .flatten()
+    }
+
+    /// The bodies whose place the outcome takes in the view.
+    pub(super) fn fea_bodies(&self) -> Vec<u64> {
+        let own = self
+            .fea_showing()
+            .map(|s| s.outcome.skins.iter().map(|k| k.body).collect());
+        own.unwrap_or_default()
+    }
+
+    pub(super) fn fea_drawn(&self) -> Option<(&Solid, &[LineVertex])> {
+        self.fea_showing()?;
+        Some((&self.fea.drawn.solid, &self.fea.drawn.lines))
+    }
+
+    /// How many times larger than it is the movement is drawn.
+    fn fea_scale(&self, o: &Outcome) -> f64 {
+        let far = o.farthest(0);
+        let all = o.skins.iter().flat_map(|s| &s.at);
+        let (lo, hi) = all.fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
+            let p = [p.x, p.y, p.z];
             (
-                Vec3::new(f64::MAX, f64::MAX, f64::MAX),
-                Vec3::new(f64::MIN, f64::MIN, f64::MIN),
-            ),
-            |(lo, hi), p| {
-                (
-                    Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
-                    Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
-                )
-            },
-        );
-        // a swing a tenth of the body's size, once every second and a half
-        let t = ui.input(|i| i.time);
-        let amp = 0.1 * (hi - lo).length() * (t * std::f64::consts::TAU / 1.5).sin();
-        let painter = ui.painter_at(rect);
-        let stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 150));
-        let at = |n: u32| {
-            let p = r.nodes[n as usize] + m.shape[n as usize] * amp;
-            self.camera
-                .project(p, rect.width() as f64, rect.height() as f64)
-                .map(|q| Pos2::new(rect.left() + q[0] as f32, rect.top() + q[1] as f32))
-        };
-        for [a, b] in &r.edges {
-            if let (Some(p), Some(q)) = (at(*a), at(*b)) {
-                painter.line_segment([p, q], stroke);
+                std::array::from_fn(|k| lo[k].min(p[k])),
+                std::array::from_fn(|k| hi[k].max(p[k])),
+            )
+        });
+        let size = (v3(hi) - v3(lo)).length();
+        match (o.kind, far > 0.0) {
+            (_, false) => 0.0,
+            (Kind::Static, _) => {
+                // a round figure
+                let v = 0.08 * size / far;
+                let by = 10f64.powf(v.log10().floor());
+                let round = [5.0, 2.0, 1.0]
+                    .into_iter()
+                    .find(|r| v >= r * by)
+                    .unwrap_or(1.0)
+                    * by;
+                self.fea.bend * round.max(1.0)
             }
+            _ => self.fea.bend * 0.08 * size,
         }
-        ui.ctx().request_repaint();
     }
 
-    /// The colour scale of the stress (or of how far the mode shown moves) in the viewport.
-    pub(super) fn fea_legend(&self, ui: &egui::Ui, rect: Rect) {
-        let mut bottom = "0".to_string();
-        let (top, title) = match self.analysis {
-            Analysis::Temperature => {
-                let Some(r) = &self.fea.thermal else { return };
-                bottom = format!("{:.1}", r.solution.min);
-                (format!("{:.1}", r.solution.max), "°C".to_string())
+    /// The triangles as they are looked at, `phase` of the movement on.
+    fn fea_draw(&mut self, phase: f64) {
+        let Some(o) = self.fea.shown.as_ref().map(|s| s.outcome.clone()) else {
+            return;
+        };
+        let by = self.fea_scale(&o) * phase;
+        let modes = matches!(o.kind, Kind::Modes | Kind::Buckling);
+        let far = o.farthest(self.fea.shape).max(1e-300);
+        let scale = Scale::of(&o, self.fea.measure);
+        let mut out = Drawn::default();
+        for s in &o.skins {
+            let moves = s.moves.get(self.fea.shape);
+            let at: Vec<Vec3> = match moves {
+                Some(m) => s.at.iter().zip(m).map(|(p, m)| *p + *m * by).collect(),
+                None => s.at.clone(),
+            };
+            let values = s
+                .fields
+                .iter()
+                .find(|f| f.0 == self.fea.measure)
+                .map(|f| &f.1);
+            let col = |n: usize| match (modes, moves, values, &scale) {
+                (true, Some(m), ..) => colour(m[n].length() / far),
+                (_, _, Some(v), Some(s)) => colour(s.at(v[n])),
+                _ => [0.7; 3],
+            };
+            // a corner is lit as one with the triangles about it that lie nearly as its own does, so
+            // that what is round looks round and sharp edges stay sharp
+            let ways: Vec<Vec3> = (s.tris.iter())
+                .map(|t| {
+                    let [a, b, c] = t.map(|n| at[n as usize]);
+                    (b - a).cross(c - a)
+                })
+                .collect();
+            let mut about: Vec<Vec<u32>> = vec![Vec::new(); at.len()];
+            for (k, t) in s.tris.iter().enumerate() {
+                t.iter().for_each(|n| about[*n as usize].push(k as u32));
             }
-            Analysis::Stress => {
-                let Some(r) = &self.fea.result else { return };
-                (
-                    format!("{:.1}", r.solution.max_von_mises),
-                    "von Mises MPa".to_string(),
-                )
+            let mut made: HashMap<(u32, [i32; 3]), u32> = HashMap::new();
+            let f = |v: Vec3| [v.x as f32, v.y as f32, v.z as f32];
+            for (t, way) in s.tris.iter().zip(&ways) {
+                let long = way.length();
+                for n in t {
+                    let near = about[*n as usize].iter().map(|k| ways[*k as usize]);
+                    let sum = near
+                        .filter(|w| w.dot(*way) > 0.82 * w.length() * long)
+                        .fold(Vec3::ZERO, |a, w| a + w);
+                    let normal = f(sum / sum.length().max(1e-300));
+                    let next = out.solid.tris.len() as u32;
+                    let id = *made
+                        .entry((*n, normal.map(|v| (v * 200.0).round() as i32)))
+                        .or_insert(next);
+                    if id == next {
+                        out.solid.tris.push(Vertex {
+                            pos: f(at[*n as usize]),
+                            normal,
+                            color: col(*n as usize),
+                        });
+                    }
+                    out.solid.indices.push(id);
+                }
             }
-            Analysis::Mode => {
-                let Some(r) = &self.fea.modal else { return };
-                let Some(m) = r.modes.modes.get(self.fea.shown_mode) else {
+            if self.fea.lines {
+                for n in s.lines.iter().flatten() {
+                    let c = col(*n as usize).map(|c| c * 0.62);
+                    out.lines.push(LineVertex {
+                        pos: f(at[*n as usize]),
+                        color: c,
+                    });
+                }
+            }
+            out.at.push(at);
+        }
+        self.fea.drawn = out;
+        self.upload_pending = true;
+    }
+
+    fn fea_do(&mut self, what: Do) {
+        match what {
+            Do::Work => self.fea_work(),
+            Do::Redraw => self.fea_draw(1.0),
+            Do::New => {
+                let own = self.fea_study().map(|s| s.body);
+                match self.selected.or(own) {
+                    Some(id) => self.fea_new(id),
+                    None => self.status = tr("Select a solid body first").into(),
+                }
+            }
+            Do::Copy => {
+                let Some(mut s) = self.fea_study().cloned() else {
                     return;
                 };
-                (
-                    "1".to_string(),
-                    if r.buckling {
-                        tf!(
-                            "buckling mode {}: load factor {:.3}",
-                            self.fea.shown_mode + 1,
-                            m.frequency
-                        )
-                    } else {
-                        tf!("mode {}: {:.1} Hz", self.fea.shown_mode + 1, m.frequency)
-                    },
-                )
+                s.name = tf!("{} (copy)", s.name);
+                self.settings.strength.push(s);
+                self.fea.at = self.settings.strength.len() - 1;
             }
-            _ => return,
+            Do::Drop => {
+                if self.fea.at < self.settings.strength.len() {
+                    self.settings.strength.remove(self.fea.at);
+                }
+                (self.fea.at, self.fea.act) = (self.fea.at.saturating_sub(1), None);
+                if self.settings.strength.is_empty() {
+                    self.fea.open = false;
+                }
+            }
+            Do::Add(w) => self.fea_add(w),
+            Do::Remove(k) => {
+                let at = self.fea.at;
+                if let Some(s) = self.settings.strength.get_mut(at) {
+                    if k < s.acts.len() {
+                        s.acts.remove(k);
+                    }
+                }
+                self.fea.act = None;
+            }
+            Do::Spin => {
+                let Some((id, f)) = self.selected_face else {
+                    self.status = tr("Pick a face first (Select faces)").into();
+                    return;
+                };
+                let axis = self.part_of(id).and_then(|p| axis_of(&p, f));
+                let at = self.fea.at;
+                match (axis, self.settings.strength.get_mut(at)) {
+                    (Some((o, z)), Some(s)) if s.body == id => {
+                        let speed = s.spin.map_or(1500.0, |s| s.speed);
+                        let (at, dir) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
+                        s.spin = Some(Spin { at, dir, speed });
+                    }
+                    _ => {
+                        self.status =
+                            tr("Pick a round face of the body studied: it turns about its axis")
+                                .into()
+                    }
+                }
+            }
+            Do::Export(inp) => self.fea_export(inp),
+        }
+        self.dirty = true;
+        self.upload_pending = true;
+    }
+
+    /// `what` put on the picked face, on the picked edge of a surface, or on a frame's joint.
+    fn fea_add(&mut self, what: What) {
+        let Some(study) = self.fea_study() else {
+            return;
         };
+        let (id, thin, beams) = (
+            study.body,
+            study.model == As::Thin,
+            study.model == As::Beams,
+        );
+        let own = |on: u64| on == id || study.join != Join::Alone;
+        let on = if let Some((b, f)) = self.selected_face.filter(|f| own(f.0)) {
+            self.part_of(b)
+                .and_then(|p| FacePick::of(b, &p, f))
+                .map(On::Face)
+        } else if let (true, Some((b, e))) = (thin, self.selected_edge.filter(|e| e.0 == id)) {
+            let part = self.part_of(b);
+            part.and_then(|p| p.edges().get(e).map(|e| thin::middle_of(e)))
+                .map(|m| On::Edge([m.x, m.y, m.z]))
+        } else if beams {
+            let b = self.bodies.iter().find(|b| b.id == id);
+            b.and_then(|b| {
+                let m = strength::beams::members(b).ok()?;
+                let p = b
+                    .world_xform()
+                    .inverse()
+                    .point(*m.joints.get(self.fea.joint)?);
+                Some(On::Joint([p.x, p.y, p.z]))
+            })
+        } else {
+            None
+        };
+        let Some(on) = on else {
+            self.status = tr("Pick a face of the body studied first (Select faces)").into();
+            return;
+        };
+        let at = self.fea.at;
+        if let Some(s) = self.settings.strength.get_mut(at) {
+            s.acts.push(Act { on, what });
+            self.fea.act = Some(s.acts.len() - 1);
+        }
+    }
+
+    fn fea_export(&mut self, inp: bool) {
+        let Some(o) = self.fea_now().map(|s| s.outcome.clone()) else {
+            return;
+        };
+        let (filter, ext, name) = if inp {
+            ("CalculiX input", "inp", "analysis.inp")
+        } else {
+            ("VTK", "vtk", "analysis.vtk")
+        };
+        let file = rfd::FileDialog::new()
+            .add_filter(filter, &[ext])
+            .set_file_name(name);
+        let Some(path) = file.save_file() else { return };
+        self.status = match o.write(&path) {
+            Ok(()) => tf!("Written {}", path.display()),
+            Err(e) => tf!("Export failed: {}", tr_said(&e)),
+        };
+    }
+
+    pub(super) fn fea_ui(&mut self, ctx: &egui::Context) {
+        if !self.fea.open {
+            return;
+        }
+        let at = self
+            .fea
+            .at
+            .min(self.settings.strength.len().saturating_sub(1));
+        self.fea.at = at;
+        let Some(mut study) = self.settings.strength.get(at).cloned() else {
+            // (the project was changed for another one)
+            self.fea.open = false;
+            return;
+        };
+        if self.fea.act.is_some_and(|k| k >= study.acts.len()) {
+            self.fea.act = None;
+        }
+        let before = study.clone();
+        let names: Vec<String> = self
+            .settings
+            .strength
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        let outcome = self.fea_now().map(|s| s.outcome.clone());
+        let stale = outcome.is_none() && self.fea.shown.is_some();
+        let bodies = &self.bodies;
+        let joints = match study.model {
+            As::Beams => bodies
+                .iter()
+                .find(|b| b.id == study.body)
+                .and_then(|b| strength::beams::members(b).ok()),
+            _ => None,
+        };
+        let joints = joints.map_or(0, |m| m.joints.len());
+        let state = &mut self.fea;
+        let mut ask: Vec<Do> = Vec::new();
+        let mut open = true;
+        crate::ui::task_window(tr("Strength study")).open(&mut open).show(ctx, |ui| {
+            top_ui(ui, &mut study, state, &names, &mut ask);
+            if stale {
+                ui.weak(tr("Changed since it was worked out."));
+            }
+            if let Some(o) = &outcome {
+                outcome_ui(ui, &study, o, state, bodies, &mut ask);
+            }
+            what_ui(ui, &mut study, bodies);
+            stuff_ui(ui, &mut study);
+            acts_ui(ui, &mut study, bodies, state, joints, &mut ask);
+            whole_ui(ui, &mut study, &mut ask);
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr("An estimate for design, not a certified analysis: check important parts by other means (hand calculation, a test, an accredited tool)."))
+                    .small()
+                    .weak(),
+            );
+        });
+        if study != before {
+            let at = self.fea.at.min(self.settings.strength.len() - 1);
+            self.settings.strength[at] = study;
+            self.dirty = true;
+            self.upload_pending = true;
+        }
+        if !open {
+            self.fea.open = false;
+            self.upload_pending = true;
+        }
+        for a in ask {
+            self.fea_do(a);
+        }
+        self.fea_swing(ctx);
+    }
+
+    /// Modes swing while they are looked at.
+    fn fea_swing(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.fea_showing() else { return };
+        if !self.fea.swing
+            || self.work.inline
+            || !matches!(s.outcome.kind, Kind::Modes | Kind::Buckling)
+        {
+            return;
+        }
+        let t = ctx.input(|i| i.time);
+        self.fea_draw((t * std::f64::consts::TAU / 1.6).sin());
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+
+    /// Over the view: what is held and loaded, the scale of the colours, and the value under
+    /// the pointer.
+    pub(super) fn fea_overlay(&self, ui: &egui::Ui, rect: Rect) {
+        if !self.fea.open {
+            return;
+        }
+        let on = |p: Vec3| {
+            let q = (self.camera).project(p, rect.width() as f64, rect.height() as f64)?;
+            Some(Pos2::new(
+                rect.left() + q[0] as f32,
+                rect.top() + q[1] as f32,
+            ))
+        };
+        let painter = ui.painter_at(rect);
+        let shown = self.fea_showing();
+        if let Some(s) = shown {
+            self.fea_legend(ui, rect, &s.outcome);
+            self.fea_marks(&painter, &on, s);
+            self.fea_probe(ui, rect, s);
+        }
+        if shown.is_none_or(|s| s.outcome.kind == Kind::Static) {
+            self.fea_acts(&painter, rect, &on, shown.is_none());
+        }
+    }
+
+    fn fea_acts(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        on: &dyn Fn(Vec3) -> Option<Pos2>,
+        bare: bool,
+    ) {
+        let Some(study) = self.fea_study() else {
+            return;
+        };
+        let size = self.camera.pixel_size(rect.height() as f64);
+        let font = egui::FontId::proportional(11.0);
+        let label = |at: Pos2, text: String| {
+            let text = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+            let ground = Rect::from_min_size(at, text.size()).expand2(egui::vec2(3.0, 1.0));
+            painter.rect_filled(ground, 3.0, Color32::from_black_alpha(150));
+            painter.galley(at, text, Color32::WHITE);
+        };
+        if study.model == As::Beams && bare {
+            let b = self.bodies.iter().find(|b| b.id == study.body);
+            if let Some(m) = b.and_then(|b| strength::beams::members(b).ok()) {
+                for (k, p) in m.joints.iter().enumerate() {
+                    let Some(p) = on(*p) else { continue };
+                    let col = match k == self.fea.joint {
+                        true => Color32::from_rgb(255, 170, 60),
+                        false => Color32::from_rgb(150, 170, 190),
+                    };
+                    painter.circle(p, 4.0, col, Stroke::new(1.0, Color32::BLACK));
+                    label(p + egui::vec2(7.0, 4.0), format!("{}", k + 1));
+                }
+            }
+        }
+        for (k, a) in study.acts.iter().enumerate() {
+            let Some((at, out)) = self.fea_spot(study, a) else {
+                continue;
+            };
+            let Some(p) = on(at) else { continue };
+            let picked = self.fea.act == Some(k);
+            let hold = Color32::from_rgb(110, 200, 120);
+            let load = Color32::from_rgb(255, 170, 60);
+            let heat = Color32::from_rgb(240, 110, 110);
+            let col = match a.what {
+                w if w.holds() => hold,
+                w if w.is_heat() => heat,
+                _ => load,
+            };
+            let way = match a.what {
+                What::Force(f) | What::Bearing(f) => v3(f),
+                What::Pressure(p) => out * -p,
+                What::Torque(t) => out * t,
+                _ => Vec3::ZERO,
+            };
+            if way.length() > 0.0 {
+                let to = way * (70.0 * size / way.length());
+                // (a pull stands on the face, a push comes to it)
+                let pull = way.dot(out) > 0.0;
+                let (from, to) = if pull { (at, at + to) } else { (at - to, at) };
+                if let (Some(p), Some(q)) = (on(from), on(to)) {
+                    painter.arrow(p, q - p, Stroke::new(if picked { 3.5 } else { 2.0 }, col));
+                    let free = if pull { q } else { p };
+                    label(free + egui::vec2(6.0, -6.0), said(&a.what));
+                }
+            } else {
+                let s = if picked { 7.0 } else { 5.0 };
+                painter.rect(
+                    Rect::from_center_size(p, egui::vec2(2.0 * s, 2.0 * s)),
+                    2.0,
+                    col,
+                    Stroke::new(1.0, Color32::BLACK),
+                    egui::StrokeKind::Outside,
+                );
+                if picked || a.what.is_heat() {
+                    label(p + egui::vec2(10.0, -6.0), said(&a.what));
+                }
+            }
+        }
+    }
+
+    /// Where a condition is in the world, and the way out of the body there (for a round face
+    /// its axis).
+    fn fea_spot(&self, study: &Study, a: &Act) -> Option<(Vec3, Vec3)> {
+        let of = |id: u64| {
+            self.bodies
+                .iter()
+                .find(|b| b.id == id)
+                .map(|b| b.world_xform())
+        };
+        match a.on {
+            On::Joint(p) | On::Edge(p) => Some((of(study.body)?.point(v3(p)), Vec3::ZERO)),
+            On::Face(f) => {
+                let part = self.part_of(f.body)?;
+                let xf = of(f.body)?;
+                let k = f.resolve(&part)?;
+                let (at, out) = axis_of(&part, k).unwrap_or((v3(f.at), Vec3::ZERO));
+                let round = !matches!(part.faces[k].surface, nurbix_brep::Surface::Plane(_));
+                // (at the height of the face, on its axis)
+                let at = if round {
+                    at + out * (v3(f.at) - at).dot(out)
+                } else {
+                    v3(f.at)
+                };
+                Some((xf.point(at), xf.dir(out)))
+            }
+        }
+    }
+
+    /// Where the most and the least are.
+    fn fea_marks(&self, painter: &egui::Painter, on: &dyn Fn(Vec3) -> Option<Pos2>, s: &Shown) {
+        let m = self.fea.measure;
+        let Some([lo, hi]) = s.outcome.range(m) else {
+            return;
+        };
+        let worst = match m {
+            Measure::Shape => return,
+            Measure::Safety | Measure::Life | Measure::Push => lo,
+            _ => hi,
+        };
+        let at = self.fea.drawn.at.get(worst.1).and_then(|a| a.get(worst.2));
+        let Some(p) = at.and_then(|p| on(*p)) else {
+            return;
+        };
+        painter.circle(p, 4.0, Color32::WHITE, Stroke::new(1.5, Color32::BLACK));
+        let text = value_said(m, worst.0);
+        let font = egui::FontId::proportional(12.0);
+        let text = painter.layout_no_wrap(text, font, Color32::WHITE);
+        let at = p + egui::vec2(9.0, -18.0);
+        let ground = Rect::from_min_size(at, text.size()).expand2(egui::vec2(4.0, 2.0));
+        painter.rect_filled(ground, 3.0, Color32::from_black_alpha(170));
+        painter.galley(at, text, Color32::WHITE);
+    }
+
+    /// The value where the pointer is.
+    fn fea_probe(&self, ui: &egui::Ui, rect: Rect, s: &Shown) {
+        let Some(p) = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p)) else {
+            return;
+        };
+        if ui.ctx().input(|i| i.pointer.any_down())
+            || ui.ctx().is_pointer_over_egui() && self.work.inline
+        {
+            return;
+        }
+        let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
+        let x = 2.0 * (p.x - rect.left()) as f64 / rect.width() as f64 - 1.0;
+        let y = 1.0 - 2.0 * (p.y - rect.top()) as f64 / rect.height() as f64;
+        let (o, d) = self.camera.ray(x, y, aspect);
+        let mut best: Option<(f64, f64)> = None;
+        for (skin, at) in s.outcome.skins.iter().zip(&self.fea.drawn.at) {
+            let Some(v) = skin.fields.iter().find(|f| f.0 == self.fea.measure) else {
+                continue;
+            };
+            for t in &skin.tris {
+                let [a, b, c] = t.map(|n| at[n as usize]);
+                if let Some((far, [u, w])) = hit(o, d, [a, b, c]) {
+                    if best.is_none_or(|b| far < b.0) {
+                        let [x, y, z] = t.map(|n| v.1[n as usize]);
+                        best = Some((far, x * (1.0 - u - w) + y * u + z * w));
+                    }
+                }
+            }
+        }
+        let Some((_, v)) = best else { return };
+        let painter = ui.painter_at(rect);
+        let font = egui::FontId::proportional(12.0);
+        let text = painter.layout_no_wrap(value_said(self.fea.measure, v), font, Color32::WHITE);
+        let at = p + egui::vec2(16.0, 14.0);
+        let ground = Rect::from_min_size(at, text.size()).expand2(egui::vec2(5.0, 3.0));
+        painter.rect_filled(ground, 3.0, Color32::from_black_alpha(190));
+        painter.galley(at, text, Color32::WHITE);
+    }
+
+    /// The colours' scale at the left of the view.
+    fn fea_legend(&self, ui: &egui::Ui, rect: Rect, o: &Outcome) {
+        let modes = matches!(o.kind, Kind::Modes | Kind::Buckling);
+        let m = self.fea.measure;
+        let (title, ticks): (String, Vec<String>) = if modes {
+            let Some((f, _)) = o.modes.get(self.fea.shape) else {
+                return;
+            };
+            let title = match o.kind {
+                Kind::Buckling => tf!(
+                    "mode {}: at {} times the loads",
+                    self.fea.shape + 1,
+                    short(*f)
+                ),
+                _ => tf!("mode {}: {} Hz", self.fea.shape + 1, short(*f)),
+            };
+            (
+                title,
+                vec![
+                    "1".into(),
+                    String::new(),
+                    "0.5".into(),
+                    String::new(),
+                    "0".into(),
+                ],
+            )
+        } else {
+            let Some(s) = Scale::of(o, m) else { return };
+            let title = match m.unit() {
+                "" => tr(m.label()).to_string(),
+                u => format!("{} ({u})", tr(m.label())),
+            };
+            (
+                title,
+                (0..5)
+                    .map(|k| short(s.value(1.0 - k as f64 / 4.0)))
+                    .collect(),
+            )
+        };
+        let times = self.fea_scale(o);
+        let under = (o.kind == Kind::Static && times > 0.0)
+            .then(|| tf!("drawn bent {} times", short(times)));
         // at the left, clear of the view cube, on a card so it reads over any model
         let pal = crate::ui::palette(ui.ctx());
         let painter = ui.painter_at(rect);
         let font = egui::FontId::proportional(12.0);
         let heading = painter.layout_no_wrap(title, font.clone(), pal.text);
-        let hgt = (rect.height() - 180.0).clamp(80.0, 200.0);
+        let under = under
+            .map(|t| painter.layout_no_wrap(t, egui::FontId::proportional(10.5), pal.text_dim));
+        let tall = (rect.height() - 180.0).clamp(80.0, 200.0);
         let at = rect.left_top() + egui::vec2(16.0, 16.0);
-        let card = Rect::from_min_size(
-            at,
-            egui::vec2(heading.size().x.max(90.0) + 20.0, hgt + 46.0),
-        );
+        let wide = under
+            .as_ref()
+            .map_or(0.0, |u| u.size().x)
+            .max(heading.size().x)
+            .max(90.0);
+        let foot = if under.is_some() { 18.0 } else { 0.0 };
+        let card = Rect::from_min_size(at, egui::vec2(wide + 20.0, tall + 46.0 + foot));
         painter.rect(
             card,
             8.0,
@@ -1185,39 +859,17 @@ impl NurbixApp {
         let (x, y0, w) = (at.x + 10.0, at.y + 32.0, 14.0);
         let n = 40;
         for i in 0..n {
-            let t0 = i as f32 / n as f32;
-            let c = stress_color(1.0 - t0 as f64);
+            let t = i as f32 / n as f32;
+            let [r, g, b] = colour(1.0 - t as f64).map(|c| (c * 255.0) as u8);
+            let size = egui::vec2(w, tall / n as f32 + 1.0);
             painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(x, y0 + t0 * hgt),
-                    egui::vec2(w, hgt / n as f32 + 1.0),
-                ),
+                Rect::from_min_size(Pos2::new(x, y0 + t * tall), size),
                 0.0,
-                Color32::from_rgb(
-                    (c[0] * 255.0) as u8,
-                    (c[1] * 255.0) as u8,
-                    (c[2] * 255.0) as u8,
-                ),
+                Color32::from_rgb(r, g, b),
             );
         }
-        // the ends, and even steps between them
-        let ends = (top.parse::<f64>(), bottom.parse::<f64>());
-        for k in 0..=4 {
-            let t = k as f32 / 4.0;
-            let text = match (k, &ends) {
-                (0, _) => top.clone(),
-                (4, _) => bottom.clone(),
-                (_, (Ok(a), Ok(b))) => {
-                    let v = a + (b - a) * t as f64;
-                    if (a - b).abs() < 5.0 {
-                        format!("{v:.2}")
-                    } else {
-                        format!("{v:.1}")
-                    }
-                }
-                _ => continue,
-            };
-            let y = y0 + t * hgt;
+        for (k, text) in ticks.into_iter().enumerate() {
+            let y = y0 + k as f32 / 4.0 * tall;
             painter.line_segment(
                 [Pos2::new(x + w, y), Pos2::new(x + w + 4.0, y)],
                 Stroke::new(1.0, pal.text_dim),
@@ -1230,661 +882,807 @@ impl NurbixApp {
                 pal.text,
             );
         }
-    }
-
-    pub(super) fn fea_dialog_ui(&mut self, ctx: &egui::Context) {
-        if !self.fea.open {
-            return;
+        if let Some(u) = under {
+            painter.galley(Pos2::new(x, y0 + tall + 12.0), u, pal.text_dim);
         }
-        let mut close = false;
-        let mut solve_now = false;
-        let mut export_inp = false;
-        let mut export_vtk = false;
-        let selected_face = self.selected_face;
-        let body_name = self
-            .fea
-            .body
-            .and_then(|id| self.bodies.iter().find(|b| b.id == id))
-            .map(|b| b.name.clone());
-        let busy = self.fea.job.is_some()
-            || self.fea.modal_job.is_some()
-            || self.fea.thermal_job.is_some();
-        let mut solve_heat = false;
-        // a bonded result is shown, not exported (its mesh is several)
-        let has_result = self
-            .fea
-            .result
-            .as_ref()
-            .is_some_and(|r| r.bonded.is_empty());
-        let names: Vec<(u64, String)> =
-            self.bodies.iter().map(|b| (b.id, b.name.clone())).collect();
-        let mut find_modes = false;
-        let mut find_buckling = false;
-        let mut show_mode = None;
-        let st = &mut self.fea;
-        crate::ui::task_window("FEA")
-            .show(ctx, |ui| {
-                ui.label(match &body_name {
-                    Some(n) => tf!("Body: {}", n),
-                    None => "Select a solid body, then open this again".into(),
-                });
-                ui.label(egui::RichText::new(tr("An estimate for design, not a certified analysis: check important parts by other means (hand calculation, a test, an accredited tool).")).small().weak());
-                egui::Grid::new("fea").num_columns(2).show(ui, |ui| {
-                    ui.label(tr("Element size (mm)"));
-                    ui.add(
-                        egui::DragValue::new(&mut st.size)
-                            .speed(0.05)
-                            .range(0.01..=1e4),
-                    );
-                    ui.end_row();
-                    ui.label(tr("Material"));
-                    egui::ComboBox::from_id_salt("mat")
-                        .selected_text(tr(MATERIALS[st.preset].0))
-                        .show_ui(ui, |ui| {
-                            for (i, (name, m, y)) in MATERIALS.iter().enumerate() {
-                                if ui.selectable_value(&mut st.preset, i, tr(name)).clicked() {
-                                    st.material = *m;
-                                    st.yield_strength = *y;
-                                }
-                            }
-                        });
-                    ui.end_row();
-                    ui.label("E (MPa), ν");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut st.material.young)
-                                .speed(100.0)
-                                .range(1.0..=1e7),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut st.material.poisson)
-                                .speed(0.005)
-                                .range(0.0..=0.49),
-                        );
-                    });
-                    ui.end_row();
-                    ui.label(tr("Yield (MPa)"));
-                    ui.add(
-                        egui::DragValue::new(&mut st.yield_strength)
-                            .speed(1.0)
-                            .range(0.1..=1e5),
-                    );
-                    ui.end_row();
-                });
-                ui.checkbox(&mut st.bonded, tr("Bonded: the visible bodies touching it too"))
-                    .on_hover_text(tr(
-                        "Static analysis of the body with the visible bodies that touch it, each \
-                         meshed on its own and glued where they meet; faces of any of them can be \
-                         fixed or loaded. One material for all.",
-                    ));
-                ui.add_enabled(
-                    st.bonded,
-                    egui::Checkbox::new(&mut st.contact, tr("Frictionless contact instead of glue")),
-                )
-                .on_hover_text(tr(
-                    "The bodies press on each other where they touch (or come within an element \
-                     size) but may slide and come apart. Each body must be held: one held only by \
-                     contact that opens or slides is reported.",
-                ));
-                ui.separator();
-                ui.label(tr("Faces (select one with F2, then add):"));
-                let bonded = st.bonded;
-                let here = selected_face.filter(|(id, _)| bonded || Some(*id) == st.body);
-                let face_here = here.map(|f| f.1);
-                let body_here = here.map_or(0, |f| f.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(face_here.is_some(), egui::Button::new(tr("Fix")))
-                        .clicked()
-                    {
-                        st.bcs.push(Bc {
-                            body: body_here,
-                            face: face_here.unwrap_or(0),
-                            kind: BcKind::Fixed,
-                        });
-                    }
-                    if ui
-                        .add_enabled(face_here.is_some(), egui::Button::new(tr("Force (N)")))
-                        .clicked()
-                    {
-                        st.bcs.push(Bc {
-                            body: body_here,
-                            face: face_here.unwrap_or(0),
-                            kind: BcKind::Force(st.force),
-                        });
-                    }
-                    for k in 0..3 {
-                        ui.add(egui::DragValue::new(&mut st.force[k]).speed(10.0));
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(face_here.is_some(), egui::Button::new(tr("Pressure (MPa)")))
-                        .clicked()
-                    {
-                        st.bcs.push(Bc {
-                            body: body_here,
-                            face: face_here.unwrap_or(0),
-                            kind: BcKind::Pressure(st.pressure),
-                        });
-                    }
-                    ui.add(egui::DragValue::new(&mut st.pressure).speed(0.1));
-                });
-                let mut remove = None;
-                for (i, bc) in st.bcs.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        if Some(bc.body) != st.body {
-                            if let Some(name) = names.iter().find(|n| n.0 == bc.body) {
-                                ui.weak(&name.1);
-                            }
-                        }
-                        ui.label(match bc.kind {
-                            BcKind::Fixed => tf!("face {}: fixed", bc.face),
-                            BcKind::Force(f) => {
-                                tf!("face {}: force ({}, {}, {}) N", bc.face, f[0], f[1], f[2])
-                            }
-                            BcKind::Pressure(p) => tf!("face {}: pressure {} MPa", bc.face, p),
-                        });
-                        if ui.small_button("×").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-                if let Some(i) = remove {
-                    st.bcs.remove(i);
-                }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    solve_now = ui
-                        .add_enabled(!busy && st.body.is_some(), egui::Button::new(tr("Solve")))
-                        .clicked();
-                    export_inp = ui
-                        .add_enabled(has_result, egui::Button::new(tr("Export CalculiX .inp…")))
-                        .clicked();
-                    export_vtk = ui
-                        .add_enabled(has_result, egui::Button::new(tr("Export VTK…")))
-                        .clicked();
-                    close = ui.button(tr("Close")).clicked();
-                });
-                ui.separator();
-                ui.strong(tr("Modal analysis"));
-                ui.weak(
-                    tr("Natural frequencies of the part held at its fixed faces (loads play no \
-                     part; with none fixed, a free part: its six rigid-body modes are left out)."),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Modes"));
-                    ui.add(egui::DragValue::new(&mut st.mode_count).range(1..=30));
-                    find_modes = ui
-                        .add_enabled(!busy && st.body.is_some(), egui::Button::new(tr("Find modes")))
-                        .clicked();
-                    find_buckling = ui
-                        .add_enabled(
-                            !busy && st.body.is_some(),
-                            egui::Button::new(tr("Buckling loads")),
-                        )
-                        .on_hover_text(tr(
-                            "Linear buckling under the loads: the factors that multiply them \
-                             to buckle the part, and the shapes it buckles in.",
-                        ))
-                        .clicked();
-                    ui.checkbox(&mut st.animate, tr("Animate"));
-                });
-                if let Some(r) = &st.modal {
-                    if !r.held {
-                        ui.weak(tr("Free part (no fixed face)."));
-                    }
-                    if r.buckling {
-                        ui.weak(tr("Buckling: the loads times the factor buckle the part."));
-                    }
-                    egui::Grid::new("modes").striped(true).show(ui, |ui| {
-                        let heads: &[&str] = if r.buckling {
-                            &["#", "load factor"]
-                        } else {
-                            &["#", "Hz", "mass x", "y", "z"]
-                        };
-                        for h in heads {
-                            ui.strong(tr(h));
-                        }
-                        ui.end_row();
-                        for (i, m) in r.modes.modes.iter().enumerate() {
-                            let on = st.shown_mode == i;
-                            if ui.selectable_label(on, format!("{}", i + 1)).clicked() {
-                                show_mode = Some(i);
-                            }
-                            let value = if r.buckling {
-                                format!("{:.3}", m.frequency)
-                            } else {
-                                format!("{:.1}", m.frequency)
-                            };
-                            if ui.selectable_label(on, value).clicked() {
-                                show_mode = Some(i);
-                            }
-                            if !r.buckling {
-                                for f in m.mass_fraction {
-                                    ui.label(format!("{:.0}%", f * 100.0));
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
-                    if !r.buckling {
-                        ui.weak(tr("Mass: the share of the part moving with a mode when the supports shake along that axis."));
-                    }
-                }
-                ui.separator();
-                ui.strong(tr("Heat transfer"));
-                ui.weak(tr(
-                    "Steady temperature: faces held at a temperature, heated, or cooled by \
-                     convection; the other faces insulated.",
-                ));
-                egui::Grid::new("heat").num_columns(2).show(ui, |ui| {
-                    ui.label(tr("Material"));
-                    egui::ComboBox::from_id_salt("conductor")
-                        .selected_text(tr(CONDUCTORS[st.conductor].0))
-                        .show_ui(ui, |ui| {
-                            for (i, (name, k)) in CONDUCTORS.iter().enumerate() {
-                                if ui.selectable_value(&mut st.conductor, i, tr(name)).clicked() {
-                                    st.conductivity = *k;
-                                }
-                            }
-                        });
-                    ui.end_row();
-                    ui.label(tr("Conductivity (W/(m·K))"));
-                    ui.add(
-                        egui::DragValue::new(&mut st.conductivity)
-                            .speed(0.5)
-                            .range(1e-3..=1e4),
-                    );
-                    ui.end_row();
-                    ui.label(tr("Heat made inside (W)"));
-                    ui.add(egui::DragValue::new(&mut st.made).speed(0.5));
-                    ui.end_row();
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(face_here.is_some(), egui::Button::new(tr("Temperature (°C)")))
-                        .clicked()
-                    {
-                        st.heat_bcs
-                            .push((face_here.unwrap_or(0), HeatKind::Temperature(st.temperature)));
-                    }
-                    ui.add(egui::DragValue::new(&mut st.temperature).speed(1.0));
-                    if ui
-                        .add_enabled(face_here.is_some(), egui::Button::new(tr("Heat in (W)")))
-                        .clicked()
-                    {
-                        st.heat_bcs.push((face_here.unwrap_or(0), HeatKind::Heat(st.heat)));
-                    }
-                    ui.add(egui::DragValue::new(&mut st.heat).speed(0.5));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(face_here.is_some(), egui::Button::new(tr("Convection")))
-                        .clicked()
-                    {
-                        st.heat_bcs.push((
-                            face_here.unwrap_or(0),
-                            HeatKind::Convection(st.film, st.ambient),
-                        ));
-                    }
-                    ui.label(tr("h (W/(m²·K))"));
-                    ui.add(
-                        egui::DragValue::new(&mut st.film)
-                            .speed(1.0)
-                            .range(0.0..=1e6),
-                    );
-                    ui.label(tr("at (°C)"));
-                    ui.add(egui::DragValue::new(&mut st.ambient).speed(1.0));
-                });
-                let mut remove = None;
-                let flows = st.thermal.as_ref().filter(|r| r.bcs == st.heat_bcs);
-                for (i, (face, kind)) in st.heat_bcs.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        let what = match kind {
-                            HeatKind::Temperature(t) => tf!("face {}: {} °C", face, t),
-                            HeatKind::Heat(q) => tf!("face {}: {} W in", face, q),
-                            HeatKind::Convection(h, t) => {
-                                tf!("face {}: convection {} W/(m²·K) at {} °C", face, h, t)
-                            }
-                        };
-                        ui.label(what);
-                        if let Some(q) = flows.and_then(|r| r.solution.heat_in.get(i)) {
-                            ui.weak(tf!("({:.3} W in)", q));
-                        }
-                        if ui.small_button("×").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-                if let Some(i) = remove {
-                    st.heat_bcs.remove(i);
-                }
-                if let Some(r) = flows {
-                    ui.weak(tf!(
-                        "{:.2} to {:.2} °C; heat made inside {:.3} W",
-                        r.solution.min,
-                        r.solution.max,
-                        r.solution.made
-                    ));
-                }
-                solve_heat = ui
-                    .add_enabled(!busy && st.body.is_some(), egui::Button::new(tr("Solve heat")))
-                    .clicked();
-                if busy {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spinner();
-                        ui.label(tr("meshing and solving…"));
-                    });
-                }
-            });
-        if solve_heat {
-            self.fea_heat_start();
-        }
-        if solve_now {
-            self.fea_start();
-        }
-        if find_modes {
-            self.fea_find_modes(false);
-        }
-        if find_buckling {
-            self.fea_find_modes(true);
-        }
-        if let Some(i) = show_mode {
-            self.fea.shown_mode = i;
-            self.analysis = Analysis::Mode;
-            self.curv.retain(|k, _| k.2 != Analysis::Mode);
-            self.upload_pending = true;
-        }
-        if export_inp || export_vtk {
-            self.fea_export(export_inp);
-        }
-        if close {
-            self.fea.open = false;
-        }
-    }
-
-    fn fea_export(&mut self, inp: bool) {
-        let Some(r) = self.fea.result.clone() else {
-            return;
-        };
-        let (filter, ext, name) = if inp {
-            ("CalculiX input", "inp", "analysis.inp")
-        } else {
-            ("VTK", "vtk", "analysis.vtk")
-        };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(filter, &[ext])
-            .set_file_name(name)
-            .save_file()
-        else {
-            return;
-        };
-        let title = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let text = if inp {
-            nurbix_fea::export::calculix_inp(&title, &r.mesh, &r.material, &r.fixed, &r.loads)
-        } else {
-            nurbix_fea::export::vtk(&r.mesh, Some(&r.solution))
-        };
-        self.status = match std::fs::write(&path, text) {
-            Ok(()) => tf!("Written {}", path.display()),
-            Err(e) => tf!("Export failed: {}", e),
-        };
-    }
-
-    /// FEA ▸ Static analysis… for the selected body.
-    pub(super) fn fea_open(&mut self) {
-        let Some(id) = self.selected else {
-            self.status = tr("Select a solid body first").into();
-            return;
-        };
-        if self.fea.body != Some(id) {
-            self.fea.bcs.clear();
-            self.fea.result = None;
-            self.fea.heat_bcs.clear();
-            self.fea.thermal = None;
-            self.fea.body = Some(id);
-            let diag = self
-                .fea_part(id)
-                .and_then(|p| p.bounds())
-                .map_or(10.0, |(lo, hi)| (hi - lo).length());
-            self.fea.size = (diag / 25.0 * 1000.0).round() / 1000.0;
-        }
-        self.fea.open = true;
-    }
-
-    /// `--demo modal`: the bracket of `--demo fea`, its first modes found.
-    pub(super) fn demo_modal(&mut self) {
-        self.demo_fea();
-        let Some(id) = self.fea.body else { return };
-        let Some(part) = self.fea_part(id) else {
-            return;
-        };
-        if let Ok(mut r) = run_modes(&part, 3.0, self.fea.material, &self.fea.bcs, 6) {
-            r.body = id;
-            r.rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let _ = tx.send(Ok(r));
-            self.fea.modal_job = Some(rx);
-        }
-        // the static result arriving later would colour by stress: keep only the modes
-        self.fea.job = None;
-    }
-
-    /// `--demo bonded`: a 20 × 20 × 30 block glued on a 60 × 20 × 10 plate held at its
-    /// underside, pushed sideways at its top by 2 kN.
-    pub(super) fn demo_bonded(&mut self) {
-        self.demo_assembly(false);
-    }
-
-    /// `--demo contact`: the same block resting on the plate (frictionless contact), pressed
-    /// down at its top by 20 kN.
-    pub(super) fn demo_contact(&mut self) {
-        self.demo_assembly(true);
-    }
-
-    fn demo_assembly(&mut self, contact: bool) {
-        let plate = self.add(
-            crate::model::Geometry::Box {
-                sx: 60.0,
-                sy: 20.0,
-                sz: 10.0,
-            },
-            [0.0; 3],
-        );
-        let block = self.add(
-            crate::model::Geometry::Box {
-                sx: 20.0,
-                sy: 20.0,
-                sz: 30.0,
-            },
-            [20.0, 0.0, 10.0],
-        );
-        self.selected = Some(plate);
-        self.fea_open();
-        self.fea.bonded = true;
-        self.fea.contact = contact;
-        self.fea.size = 3.0;
-        let face_at = |app: &Self, id: u64, z: f64| {
-            app.fea_part(id).and_then(|part| {
-                part.faces.iter().position(|f| {
-                    let pts = f.loops[0].polyline(0.1);
-                    pts.iter().all(|p| (p.z - z).abs() < 1e-6)
-                })
-            })
-        };
-        let (Some(bottom), Some(top)) = (face_at(self, plate, 0.0), face_at(self, block, 40.0))
-        else {
-            return;
-        };
-        self.fea.bcs = vec![
-            Bc {
-                body: plate,
-                face: bottom,
-                kind: BcKind::Fixed,
-            },
-            Bc {
-                body: block,
-                face: top,
-                kind: BcKind::Force(if contact {
-                    [0.0, 0.0, -20_000.0]
-                } else {
-                    [2000.0, 0.0, 0.0]
-                }),
-            },
-        ];
-        let parts = self.fea_bonded_parts(plate);
-        let r = run_bonded(&parts, 3.0, self.fea.material, &self.fea.bcs, contact);
-        if let Err(e) = &r {
-            self.status = e.clone();
-        }
-        if let Ok(r) = r {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let _ = tx.send(Ok(r));
-            self.fea.job = Some(rx);
-        }
-        self.fit_view();
-    }
-
-    /// `--demo buckling`: a 200 long 10 × 10 steel column clamped at its foot and pushed down
-    /// at its head by 10 kN (Euler: π² E I / 4 L² = 10.8 kN, a factor of 1.08; the second pair nine
-    /// times that).
-    pub(super) fn demo_buckling(&mut self) {
-        let id = self.add(
-            crate::model::Geometry::Box {
-                sx: 10.0,
-                sy: 10.0,
-                sz: 200.0,
-            },
-            [0.0; 3],
-        );
-        self.selected = Some(id);
-        self.fea_open();
-        let Some(part) = self.fea_part(id) else {
-            return;
-        };
-        let face_at = |z: f64| {
-            part.faces
-                .iter()
-                .position(|f| {
-                    let pts = f.loops[0].polyline(0.1);
-                    pts.iter().all(|p| (p.z - z).abs() < 1e-6)
-                })
-                .unwrap_or(0)
-        };
-        self.fea.size = 4.0;
-        self.fea.bcs = vec![
-            Bc {
-                body: id,
-                face: face_at(0.0),
-                kind: BcKind::Fixed,
-            },
-            Bc {
-                body: id,
-                face: face_at(200.0),
-                kind: BcKind::Force([0.0, 0.0, -10_000.0]),
-            },
-        ];
-        self.fea.mode_count = 4;
-        if let Ok(mut r) = run_buckling(&part, 4.0, self.fea.material, &self.fea.bcs, 4) {
-            r.body = id;
-            r.rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let _ = tx.send(Ok(r));
-            self.fea.modal_job = Some(rx);
-        }
-        self.fit_view();
-    }
-
-    /// `--demo thermal`: the bar of `--demo fea` (steel) held at 100 °C at one end and cooled
-    /// on its far end (500 W/(m²·K) at 20 °C): 10 K/W along the bar and 10 K/W through the
-    /// film, so 4 W flow and the far end settles at 60 °C.
-    pub(super) fn demo_thermal(&mut self) {
-        let id = self.add(
-            crate::model::Geometry::Box {
-                sx: 100.0,
-                sy: 20.0,
-                sz: 10.0,
-            },
-            [0.0; 3],
-        );
-        self.selected = Some(id);
-        self.fea_open();
-        let Some(part) = self.fea_part(id) else {
-            return;
-        };
-        let face_at = |x: f64| {
-            part.faces
-                .iter()
-                .position(|f| {
-                    let pts = f.loops[0].polyline(0.1);
-                    pts.iter().all(|p| (p.x - x).abs() < 1e-6)
-                })
-                .unwrap_or(0)
-        };
-        self.fea.size = 3.0;
-        self.fea.heat_bcs = vec![
-            (face_at(0.0), HeatKind::Temperature(100.0)),
-            (face_at(100.0), HeatKind::Convection(500.0, 20.0)),
-        ];
-        if let Ok(mut r) = run_thermal(&part, 3.0, 50.0, &self.fea.heat_bcs, 0.0) {
-            r.body = id;
-            r.rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let _ = tx.send(Ok(r));
-            self.fea.thermal_job = Some(rx);
-        }
-        self.fit_view();
-    }
-
-    /// `--demo fea`: a cantilevered bracket under a tip load.
-    pub(super) fn demo_fea(&mut self) {
-        let id = self.add(
-            crate::model::Geometry::Box {
-                sx: 100.0,
-                sy: 20.0,
-                sz: 10.0,
-            },
-            [0.0; 3],
-        );
-        self.selected = Some(id);
-        self.fea_open();
-        let Some(part) = self.fea_part(id) else {
-            return;
-        };
-        // the x = 0 face held, the x = 100 face pulled down
-        let face_at = |x: f64| {
-            part.faces
-                .iter()
-                .position(|f| {
-                    let pts = f.loops[0].polyline(0.1);
-                    pts.iter().all(|p| (p.x - x).abs() < 1e-6)
-                })
-                .unwrap_or(0)
-        };
-        self.fea.size = 3.0;
-        self.fea.bcs = vec![
-            Bc {
-                body: id,
-                face: face_at(0.0),
-                kind: BcKind::Fixed,
-            },
-            Bc {
-                body: id,
-                face: face_at(100.0),
-                kind: BcKind::Force([0.0, 0.0, -500.0]),
-            },
-        ];
-        if let Ok(mut r) = run(&part, 3.0, self.fea.material, &self.fea.bcs) {
-            r.body = id;
-            r.rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let _ = tx.send(Ok(r));
-            self.fea.job = Some(rx);
-        }
-        self.fit_view();
     }
 }
+
+/// Where a ray meets a triangle: how far, and the shares of its second and third corner.
+fn hit(o: Vec3, d: Vec3, [a, b, c]: [Vec3; 3]) -> Option<(f64, [f64; 2])> {
+    let (e, f) = (b - a, c - a);
+    let p = d.cross(f);
+    let det = e.dot(p);
+    if det == 0.0 {
+        return None;
+    }
+    let s = o - a;
+    let u = s.dot(p) / det;
+    let q = s.cross(e);
+    let v = d.dot(q) / det;
+    let t = f.dot(q) / det;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0).then_some((t, [u, v]))
+}
+
+fn value_said(m: Measure, v: f64) -> String {
+    match m {
+        Measure::Life => tf!("{} times", short(v)),
+        _ if m.unit().is_empty() => short(v),
+        _ => format!("{} {}", short(v), m.unit()),
+    }
+}
+
+/// A condition in a few words.
+fn said(w: &What) -> String {
+    let len = |f: &[f64; 3]| short(v3(*f).length());
+    match w {
+        What::Fixed => tr("Fixed").into(),
+        What::Slides { .. } => tr("Sliding").into(),
+        What::Held(k) => {
+            let on: Vec<&str> = ["X", "Y", "Z"]
+                .into_iter()
+                .zip(k)
+                .filter(|k| *k.1)
+                .map(|k| k.0)
+                .collect();
+            tf!("Held along {}", on.join(" "))
+        }
+        What::Force(f) => format!("{} {} N", tr("Force"), len(f)),
+        What::Pressure(p) => format!("{} {} MPa", tr("Pressure"), short(*p)),
+        What::Torque(t) => format!("{} {} N·m", tr("Torque"), short(*t)),
+        What::Bearing(f) => format!("{} {} N", tr("Bearing load"), len(f)),
+        What::Temperature(t) => format!("{} °C", short(*t)),
+        What::Heat(q) => tf!("{} W in", short(*q)),
+        What::Convection(h, t) => format!(
+            "{} {} W/(m²·K), {} °C",
+            tr("Convection"),
+            short(*h),
+            short(*t)
+        ),
+    }
+}
+
+fn number(ui: &mut egui::Ui, v: &mut f64, speed: f64, range: [f64; 2]) -> egui::Response {
+    ui.add(
+        egui::DragValue::new(v)
+            .speed(speed)
+            .range(range[0]..=range[1])
+            .max_decimals(6),
+    )
+}
+
+fn choice<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    id: &str,
+    v: &mut T,
+    all: &[T],
+    name: &dyn Fn(T) -> &'static str,
+) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(tr(name(*v)))
+        .width(168.0)
+        .show_ui(ui, |ui| {
+            for a in all {
+                ui.selectable_value(v, *a, tr(name(*a)));
+            }
+        });
+}
+
+fn top_ui(
+    ui: &mut egui::Ui,
+    study: &mut Study,
+    state: &mut FeaState,
+    names: &[String],
+    ask: &mut Vec<Do>,
+) {
+    ui.horizontal(|ui| {
+        let text = names.get(state.at).cloned().unwrap_or_default();
+        let was = state.at;
+        egui::ComboBox::from_id_salt("study")
+            .selected_text(text)
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                for (k, n) in names.iter().enumerate() {
+                    ui.selectable_value(&mut state.at, k, n);
+                }
+            });
+        if state.at != was {
+            state.act = None;
+        }
+        if ui
+            .button("+")
+            .on_hover_text(tr("Another study, of the selected body"))
+            .clicked()
+        {
+            ask.push(Do::New);
+        }
+        if ui
+            .button(tr("Copy"))
+            .on_hover_text(tr("Another study like this one"))
+            .clicked()
+        {
+            ask.push(Do::Copy);
+        }
+        if ui.button(tr("Delete")).clicked() {
+            ask.push(Do::Drop);
+        }
+    });
+    ui.add(egui::TextEdit::singleline(&mut study.name).desired_width(f32::INFINITY));
+    let col = crate::ui::palette(ui.ctx()).accent;
+    let button =
+        egui::Button::new(RichText::new(tr("Work out")).strong().color(Color32::WHITE)).fill(col);
+    if ui.add_sized([ui.available_width(), 28.0], button).clicked() {
+        ask.push(Do::Work);
+    }
+}
+
+fn outcome_ui(
+    ui: &mut egui::Ui,
+    study: &Study,
+    o: &Outcome,
+    state: &mut FeaState,
+    bodies: &[Body],
+    ask: &mut Vec<Do>,
+) {
+    if !crate::ui::section(ui, tr("Outcome")) {
+        return;
+    }
+    let pal = crate::ui::palette(ui.ctx());
+    for n in &o.notes {
+        ui.add(egui::Label::new(RichText::new(tr_said(n)).color(pal.warn).small()).wrap());
+    }
+    crate::ui::rows(ui, "study_figures", |ui| {
+        for f in &o.figures {
+            ui.add(egui::Label::new(RichText::new(tr(f.name)).weak()).wrap());
+            ui.add(egui::Label::new(tr_said(&f.value)).wrap());
+            ui.end_row();
+        }
+    });
+    let mut redraw = false;
+    if !o.modes.is_empty() {
+        egui::Grid::new("study_modes").striped(true).show(ui, |ui| {
+            let heads: &[&str] = match o.kind {
+                Kind::Buckling => &["#", "times the loads"],
+                _ if o.model == As::Solid => &["#", "Hz", "mass X", "Y", "Z"],
+                _ => &["#", "Hz"],
+            };
+            heads.iter().for_each(|h| drop(ui.weak(tr(h))));
+            ui.end_row();
+            for (k, (f, m)) in o.modes.iter().enumerate() {
+                let on = state.shape == k;
+                let a = ui.selectable_label(on, format!("{}", k + 1)).clicked();
+                if ui.selectable_label(on, short(*f)).clicked() || a {
+                    state.shape = k;
+                    redraw = true;
+                }
+                if heads.len() > 2 {
+                    m.iter()
+                        .for_each(|m| drop(ui.label(format!("{:.0}%", m * 100.0))));
+                }
+                ui.end_row();
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.on, tr("Show"));
+        redraw |= ui.checkbox(&mut state.lines, tr("Elements")).changed();
+        if !o.modes.is_empty() {
+            redraw |= ui.checkbox(&mut state.swing, tr("Moving")).changed();
+        }
+    });
+    let has = measures(o);
+    if has.first() != Some(&Measure::Shape) {
+        crate::ui::rows(ui, "study_shown", |ui| {
+            ui.label(tr("Colours"));
+            let was = state.measure;
+            choice(ui, "study_measure", &mut state.measure, &has, &|m| {
+                m.label()
+            });
+            redraw |= was != state.measure;
+            ui.end_row();
+            if o.skins.first().is_some_and(|s| s.moves.len() > 1) {
+                ui.label(tr("State"));
+                let was = state.shape;
+                choice(ui, "study_shape", &mut state.shape, &[0, 1], &|k| {
+                    ["Under load", "Unloaded again"][k.min(1)]
+                });
+                redraw |= was != state.shape;
+                ui.end_row();
+            }
+        });
+    }
+    if o.skins.iter().any(|s| !s.moves.is_empty()) {
+        ui.horizontal(|ui| {
+            ui.label(tr("Bent"));
+            let s = egui::Slider::new(&mut state.bend, 0.0..=4.0).show_value(false);
+            redraw |= ui
+                .add(s)
+                .on_hover_text(tr("How much larger than it is the movement is drawn"))
+                .changed();
+        });
+    }
+    if o.path.len() > 2 {
+        path_ui(ui, &o.path);
+    }
+    if !o.reactions.is_empty() || !o.heat.is_empty() {
+        ui.weak(tr(if o.heat.is_empty() {
+            "Forces of the supports (N)"
+        } else {
+            "Heat flowing in (W)"
+        }));
+        crate::ui::rows(ui, "study_forces", |ui| {
+            for (k, f) in o.held() {
+                ui.label(
+                    study
+                        .acts
+                        .get(k)
+                        .map_or(String::new(), |a| a.on_said(bodies, study)),
+                );
+                ui.label(f.map(short).join("  "));
+                ui.end_row();
+            }
+            for (k, q) in &o.heat {
+                ui.label(
+                    study
+                        .acts
+                        .get(*k)
+                        .map_or(String::new(), |a| a.on_said(bodies, study)),
+                );
+                ui.label(short(*q));
+                ui.end_row();
+            }
+        });
+    }
+    if o.export.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr("Export CalculiX .inp…")).clicked() {
+                ask.push(Do::Export(true));
+            }
+            if ui.button(tr("Export VTK…")).clicked() {
+                ask.push(Do::Export(false));
+            }
+        });
+    }
+    if redraw {
+        ask.push(Do::Redraw);
+    }
+}
+
+/// The load against the movement, for what yields.
+fn path_ui(ui: &mut egui::Ui, path: &[[f64; 2]]) {
+    let pal = crate::ui::palette(ui.ctx());
+    let size = egui::vec2(ui.available_width().min(320.0), 110.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let plot = Rect::from_min_max(
+        rect.min + egui::vec2(38.0, 8.0),
+        rect.max - egui::vec2(8.0, 20.0),
+    );
+    let painter = ui.painter_at(rect);
+    let most = path
+        .iter()
+        .fold([1e-12f64; 2], |a, p| [a[0].max(p[0]), a[1].max(p[1])]);
+    let at = |p: [f64; 2]| {
+        let (x, y) = ((p[1] / most[1]) as f32, (p[0] / most[0]) as f32);
+        Pos2::new(
+            plot.left() + x * plot.width(),
+            plot.bottom() - y * plot.height(),
+        )
+    };
+    let font = egui::FontId::proportional(10.5);
+    for k in 0..=2 {
+        let v = k as f64 / 2.0;
+        let y = at([v * most[0], 0.0]).y;
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            Stroke::new(1.0, pal.border),
+        );
+        let text = format!("{:.0}%", 100.0 * v * most[0]);
+        painter.text(
+            Pos2::new(plot.left() - 5.0, y),
+            egui::Align2::RIGHT_CENTER,
+            text,
+            font.clone(),
+            pal.text_dim,
+        );
+    }
+    let text = tf!("movement, up to {} mm", short(most[1]));
+    painter.text(
+        Pos2::new(plot.right(), rect.bottom()),
+        egui::Align2::RIGHT_BOTTOM,
+        text,
+        font.clone(),
+        pal.text_dim,
+    );
+    let line: Vec<Pos2> = path.iter().map(|p| at(*p)).collect();
+    painter.add(egui::Shape::line(
+        line.clone(),
+        Stroke::new(2.0, pal.accent),
+    ));
+    if let Some(p) = resp.hover_pos() {
+        let near = (0..path.len()).min_by(|a, b| {
+            (line[*a].x - p.x)
+                .abs()
+                .total_cmp(&(line[*b].x - p.x).abs())
+        });
+        if let Some(k) = near {
+            painter.circle_filled(line[k], 4.0, pal.accent);
+            resp.on_hover_text_at_pointer(tf!(
+                "{}% of the loads: {} mm",
+                short(100.0 * path[k][0]),
+                short(path[k][1])
+            ));
+        }
+    }
+}
+
+fn what_ui(ui: &mut egui::Ui, study: &mut Study, bodies: &[Body]) {
+    if !crate::ui::section(ui, tr("Study")) {
+        return;
+    }
+    let name = |id: u64| bodies.iter().find(|b| b.id == id).map_or("?", |b| &b.name);
+    crate::ui::rows(ui, "study_what", |ui| {
+        ui.label(tr("Body"));
+        egui::ComboBox::from_id_salt("study_body")
+            .selected_text(name(study.body))
+            .width(168.0)
+            .show_ui(ui, |ui| {
+                let own = study.body;
+                for b in bodies.iter().filter(|b| b.visible || b.id == own) {
+                    if ui
+                        .selectable_value(&mut study.body, b.id, &b.name)
+                        .changed()
+                    {
+                        study.acts.clear();
+                        study.spin = None;
+                    }
+                }
+            });
+        ui.end_row();
+        ui.label(tr("Looks for"));
+        choice(ui, "study_kind", &mut study.kind, &Kind::ALL, &|k| {
+            k.label()
+        });
+        ui.end_row();
+        ui.label(tr("Taken as"));
+        choice(ui, "study_as", &mut study.model, &As::ALL, &|k| k.label());
+        ui.end_row();
+        match study.model {
+            As::Solid => {
+                ui.label(tr("With others"));
+                choice(ui, "study_join", &mut study.join, &Join::ALL, &|k| {
+                    k.label()
+                });
+                ui.end_row();
+            }
+            As::Thin => {
+                ui.label(tr("Wall (mm)")).on_hover_text(tr(
+                    "The thickness given to a surface; 0: a solid's own, measured",
+                ));
+                number(ui, &mut study.thick, 0.05, [0.0, 1e4]);
+                ui.end_row();
+            }
+            As::Beams => {
+                ui.label(tr("Joints"));
+                ui.checkbox(&mut study.pinned, tr("pinned (a truss)"));
+                ui.end_row();
+            }
+        }
+        if study.model != As::Beams {
+            ui.label(tr("Element size (mm)"))
+                .on_hover_text(tr("0: by the body"));
+            number(ui, &mut study.size, 0.05, [0.0, 1e4]);
+            ui.end_row();
+        }
+        if matches!(study.kind, Kind::Modes | Kind::Buckling) {
+            ui.label(tr("How many modes"));
+            ui.add(egui::DragValue::new(&mut study.count).range(1..=40));
+            ui.end_row();
+        }
+    });
+}
+
+fn stuff_ui(ui: &mut egui::Ui, study: &mut Study) {
+    if !crate::ui::section(ui, tr("Material")) {
+        return;
+    }
+    let s = &mut study.stuff;
+    egui::ComboBox::from_id_salt("study_stuff")
+        .selected_text(tr(&s.name))
+        .width(250.0)
+        .show_ui(ui, |ui| {
+            for (k, name) in Stuff::names().enumerate() {
+                if ui.selectable_label(s.name == name, tr(name)).clicked() {
+                    *s = Stuff::at(k);
+                }
+            }
+        });
+    let kind = study.kind;
+    egui::CollapsingHeader::new(tr("Its figures"))
+        .id_salt("study_figures_of")
+        .show(ui, |ui| {
+            crate::ui::rows(ui, "study_stuff_rows", |ui| {
+                let mut row = |label: &str, v: &mut f64, speed: f64, range: [f64; 2]| {
+                    ui.label(tr(label));
+                    number(ui, v, speed, range);
+                    ui.end_row();
+                };
+                row("Stiffness E (MPa)", &mut s.young, 100.0, [1.0, 1e7]);
+                row("Poisson's ratio ν", &mut s.poisson, 0.005, [0.0, 0.49]);
+                let mut dense = s.density * 1e9;
+                row("Density (g/cm³)", &mut dense, 0.01, [0.0, 100.0]);
+                if (dense * 1e-9 - s.density).abs() > 1e-18 {
+                    s.density = dense * 1e-9;
+                }
+                row("Yield strength (MPa)", &mut s.yields, 1.0, [0.1, 1e5]);
+                row("Tensile strength (MPa)", &mut s.breaks, 1.0, [0.1, 1e5]);
+                if study.yields {
+                    row(
+                        "Stiffness beyond yield (MPa)",
+                        &mut s.hardens,
+                        10.0,
+                        [0.0, 1e6],
+                    );
+                }
+                if study.life.is_some() {
+                    row(
+                        "Amplitude it endures (MPa; 0: by its strength)",
+                        &mut s.endures,
+                        1.0,
+                        [0.0, 1e5],
+                    );
+                }
+                if study.warm.is_some() {
+                    row(
+                        "Growth (millionths a degree)",
+                        &mut s.grows,
+                        0.1,
+                        [0.0, 1e4],
+                    );
+                }
+                if kind == Kind::Heat || study.warm.is_some() {
+                    row("Conductivity (W/(m·K))", &mut s.conducts, 0.5, [1e-3, 1e4]);
+                }
+            });
+        });
+}
+
+fn acts_ui(
+    ui: &mut egui::Ui,
+    study: &mut Study,
+    bodies: &[Body],
+    state: &mut FeaState,
+    joints: usize,
+    ask: &mut Vec<Do>,
+) {
+    if !crate::ui::section(ui, tr("Supports and loads")) {
+        return;
+    }
+    let pal = crate::ui::palette(ui.ctx());
+    if study.acts.is_empty() {
+        let text = match study.model {
+            As::Beams => "Choose a joint below or pick a member's face, then hold it or load it.",
+            As::Thin => "Pick a face or a border edge, then hold it or load it.",
+            As::Solid => "Pick a face (Select faces, F2), then hold it or load it.",
+        };
+        ui.add(egui::Label::new(RichText::new(tr(text)).color(pal.text_dim).small()).wrap());
+    }
+    for (k, a) in study.acts.iter().enumerate() {
+        let on = state.act == Some(k);
+        let text = format!("{}: {}", said(&a.what), a.on_said(bodies, study));
+        if ui
+            .add(egui::Button::selectable(on, text).truncate())
+            .clicked()
+        {
+            state.act = (!on).then_some(k);
+        }
+    }
+    if let Some(k) = state.act {
+        if let Some(a) = study.acts.get_mut(k) {
+            act_ui(ui, a);
+            if ui.button(tr("Remove")).clicked() {
+                ask.push(Do::Remove(k));
+            }
+        }
+    }
+    if study.model == As::Beams && joints > 0 {
+        state.joint = state.joint.min(joints - 1);
+        ui.horizontal(|ui| {
+            ui.label(tr("On joint"));
+            egui::ComboBox::from_id_salt("study_joint")
+                .selected_text(format!("{}", state.joint + 1))
+                .width(56.0)
+                .show_ui(ui, |ui| {
+                    for k in 0..joints {
+                        ui.selectable_value(&mut state.joint, k, format!("{}", k + 1));
+                    }
+                });
+        });
+    }
+    let mut add = |ui: &mut egui::Ui, name: &str, all: &[(&str, What)]| {
+        ui.menu_button(tr(name), |ui| {
+            for (label, w) in all {
+                if ui.button(tr(label)).clicked() {
+                    ask.push(Do::Add(*w));
+                    ui.close();
+                }
+            }
+        });
+    };
+    ui.horizontal_wrapped(|ui| {
+        if study.kind != Kind::Heat {
+            add(
+                ui,
+                "+ Hold",
+                &[
+                    ("Fixed", What::Fixed),
+                    (
+                        "Sliding: a flat face on its plane, a round one on its axis",
+                        What::Slides { end: false },
+                    ),
+                    ("Held along axes", What::Held([false, false, true])),
+                ],
+            );
+            if study.kind != Kind::Modes {
+                let loads = [
+                    ("Force", What::Force([0.0, 0.0, -1000.0])),
+                    ("Pressure", What::Pressure(1.0)),
+                    ("Torque", What::Torque(10.0)),
+                    ("Bearing load", What::Bearing([0.0, 0.0, -1000.0])),
+                ];
+                add(
+                    ui,
+                    "+ Load",
+                    if study.model == As::Beams {
+                        &loads[..1]
+                    } else {
+                        &loads
+                    },
+                );
+            }
+        }
+        if study.kind == Kind::Heat || matches!(study.warm, Some(Warm::Flow(_))) {
+            add(
+                ui,
+                "+ Heat",
+                &[
+                    ("Temperature", What::Temperature(100.0)),
+                    ("Heat flowing in", What::Heat(10.0)),
+                    ("Convection", What::Convection(25.0, 20.0)),
+                ],
+            );
+        }
+    });
+}
+
+fn act_ui(ui: &mut egui::Ui, a: &mut Act) {
+    let three = |ui: &mut egui::Ui, v: &mut [f64; 3]| {
+        ui.horizontal(|ui| {
+            for (v, k) in v.iter_mut().zip(["X", "Y", "Z"]) {
+                ui.weak(k);
+                number(ui, v, 10.0, [-1e12, 1e12]);
+            }
+        });
+    };
+    let one = |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64| {
+        ui.horizontal(|ui| {
+            ui.label(tr(label));
+            number(ui, v, speed, [-1e12, 1e12]);
+        });
+    };
+    match &mut a.what {
+        What::Fixed => {}
+        What::Slides { end } => {
+            ui.checkbox(end, tr("a round face held along its axis too"));
+        }
+        What::Held(on) => {
+            ui.horizontal(|ui| {
+                for (v, k) in on.iter_mut().zip(["X", "Y", "Z"]) {
+                    ui.checkbox(v, k);
+                }
+            });
+        }
+        What::Force(v) | What::Bearing(v) => {
+            ui.label(tr("Force (N)"));
+            three(ui, v);
+        }
+        What::Pressure(p) => one(ui, "Pressure (MPa)", p, 0.1),
+        What::Torque(t) => one(ui, "Torque (N·m)", t, 0.5),
+        What::Temperature(t) => one(ui, "Temperature (°C)", t, 1.0),
+        What::Heat(q) => one(ui, "Heat in (W)", q, 0.5),
+        What::Convection(h, t) => {
+            one(ui, "h (W/(m²·K))", h, 1.0);
+            one(ui, "at (°C)", t, 1.0);
+            *h = h.max(0.0);
+        }
+    }
+}
+
+/// The gravities there are to choose from.
+const DOWN: [(&str, [f64; 3]); 5] = [
+    ("None", [0.0; 3]),
+    ("Down (−Z)", [0.0, 0.0, -9.81]),
+    ("Along −Y", [0.0, -9.81, 0.0]),
+    ("Along +Y", [0.0, 9.81, 0.0]),
+    ("Along −X", [-9.81, 0.0, 0.0]),
+];
+
+fn whole_ui(ui: &mut egui::Ui, study: &mut Study, ask: &mut Vec<Do>) {
+    if study.kind == Kind::Modes {
+        return;
+    }
+    if !crate::ui::section(ui, tr("On the whole body")) {
+        return;
+    }
+    if study.kind == Kind::Heat {
+        ui.horizontal(|ui| {
+            ui.label(tr("Heat made inside (W)"));
+            number(ui, &mut study.made, 0.5, [-1e9, 1e9]);
+        });
+        return;
+    }
+    crate::ui::rows(ui, "study_whole", |ui| {
+        ui.label(tr("Weight"));
+        let own = DOWN.iter().find(|d| d.1 == study.gravity);
+        egui::ComboBox::from_id_salt("study_gravity")
+            .selected_text(tr(own.map_or("Other", |d| d.0)))
+            .show_ui(ui, |ui| {
+                for (name, g) in DOWN {
+                    ui.selectable_value(&mut study.gravity, g, tr(name));
+                }
+            });
+        ui.end_row();
+        if study.model != As::Beams {
+            ui.label(tr("Turning (1/min)"));
+            ui.horizontal(|ui| {
+                match &mut study.spin {
+                    Some(s) => {
+                        number(ui, &mut s.speed, 10.0, [0.0, 1e7]);
+                    }
+                    None => {
+                        ui.weak(tr("none"));
+                    }
+                }
+                if ui
+                    .button(tr("Axis from the face"))
+                    .on_hover_text(tr("It turns about the picked round face's axis"))
+                    .clicked()
+                {
+                    ask.push(Do::Spin);
+                }
+                if study.spin.is_some() && ui.small_button("×").clicked() {
+                    study.spin = None;
+                }
+            });
+            ui.end_row();
+            ui.label(tr("Warmth"));
+            let mut way = match study.warm {
+                None => 0,
+                Some(Warm::Even(_)) => 1,
+                Some(Warm::Flow(_)) => 2,
+            };
+            let was = way;
+            let ways: &[usize] = if study.model == As::Solid {
+                &[0, 1, 2]
+            } else {
+                &[0, 1]
+            };
+            choice(ui, "study_warm", &mut way, ways, &|k| {
+                ["None", "The same everywhere", "By heat conditions"][k.min(2)]
+            });
+            if way != was {
+                study.warm = [None, Some(Warm::Even(50.0)), Some(Warm::Flow(20.0))][way];
+            }
+            ui.end_row();
+            match &mut study.warm {
+                Some(Warm::Even(t)) => {
+                    ui.label(tr("Warmer by (°C)"));
+                    number(ui, t, 1.0, [-300.0, 3000.0]);
+                    ui.end_row();
+                }
+                Some(Warm::Flow(t)) => {
+                    ui.label(tr("Free of stress at (°C)"));
+                    number(ui, t, 1.0, [-300.0, 3000.0]);
+                    ui.end_row();
+                }
+                None => {}
+            }
+        }
+    });
+    if study.kind != Kind::Static {
+        return;
+    }
+    if study.model == As::Solid && study.join == Join::Alone {
+        ui.checkbox(&mut study.yields, tr("The material may yield")).on_hover_text(tr(
+            "Follows the load step by step beyond the yield strength: where it yields, whether it gives way, and what stays bent",
+        ));
+    }
+    let mut lasts = study.life.is_some();
+    if ui
+        .checkbox(&mut lasts, tr("How long it lasts (fatigue)"))
+        .on_hover_text(tr("The load comes and goes: how often that is borne"))
+        .changed()
+    {
+        study.life = lasts.then(Wear::default);
+    }
+    if let Some(w) = &mut study.life {
+        wear_ui(ui, w);
+    }
+}
+
+fn wear_ui(ui: &mut egui::Ui, w: &mut Wear) {
+    let pick =
+        |ui: &mut egui::Ui, id: &str, v: &mut String, all: &[(&'static str, &'static str)]| {
+            let now = all.iter().find(|a| a.0 == v).map_or("", |a| a.1);
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(tr(now))
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for (code, name) in all {
+                        if ui.selectable_label(v == code, tr(name)).clicked() {
+                            *v = code.to_string();
+                        }
+                    }
+                });
+        };
+    crate::ui::rows(ui, "study_wear", |ui| {
+        ui.label(tr("Load goes between"))
+            .on_hover_text(tr("Shares of the loads above: 0 and 1, it is put on and taken off; −1 and 1, it turns round"));
+        ui.horizontal(|ui| {
+            for v in &mut w.course {
+                number(ui, v, 0.05, [-10.0, 10.0]);
+            }
+            if ui
+                .small_button("+")
+                .on_hover_text(tr("Another turn of a load's course"))
+                .clicked()
+            {
+                w.course.push(0.0);
+            }
+            if w.course.len() > 2 && ui.small_button("−").clicked() {
+                w.course.pop();
+            }
+        });
+        ui.end_row();
+        ui.label(tr("Should last (times)"));
+        number(ui, &mut w.wanted, 1000.0, [1.0, 1e15]);
+        ui.end_row();
+        ui.label(tr("Surface"));
+        pick(
+            ui,
+            "study_surface",
+            &mut w.surface,
+            &[
+                ("polished", "Polished"),
+                ("ground", "Ground"),
+                ("machined", "Machined"),
+                ("rolled", "Hot rolled"),
+                ("forged", "As forged"),
+            ],
+        );
+        ui.end_row();
+        ui.label(tr("Mean stress"));
+        pick(
+            ui,
+            "study_mean",
+            &mut w.mean,
+            &[
+                ("goodman", "By Goodman"),
+                ("gerber", "By Gerber"),
+                ("soderberg", "By Soderberg"),
+                ("none", "Not counted"),
+            ],
+        );
+        ui.end_row();
+        ui.label(tr("Parts that last"));
+        egui::ComboBox::from_id_salt("study_sure")
+            .selected_text(format!("{} %", short(w.sure * 100.0)))
+            .show_ui(ui, |ui| {
+                for (s, _) in strength::SURE {
+                    ui.selectable_value(&mut w.sure, s, format!("{} %", short(s * 100.0)));
+                }
+            });
+        ui.end_row();
+    });
+}
+
+mod demos;

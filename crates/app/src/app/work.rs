@@ -19,8 +19,7 @@ pub(crate) const BUILD: usize = 0;
 pub(crate) const TASK: usize = 1;
 pub(crate) const SHELL: usize = 2;
 pub(crate) const SHEET: usize = 3;
-pub(crate) const ANALYSIS: usize = 4;
-pub(crate) const RENDER: usize = 5;
+pub(crate) const RENDER: usize = 4;
 
 /// How far a piece of work is.
 #[derive(Default)]

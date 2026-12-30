@@ -3,9 +3,10 @@
 //! preconditioned conjugate gradients; the preconditioner a few conjugate gradient steps on
 //! the stiffness).
 
+use crate::hold::Hold;
 use crate::mesh::{jacobian_det, Tet10Mesh, EDGES};
-use crate::precond::TwoLevel;
-use crate::solve::{coarse_size, inv3, mul3, stiffness, Bsr, Material};
+use crate::precond::Levels;
+use crate::solve::{inv3, mul3, mul_all, stiffness, Bsr, Material};
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
 
@@ -57,7 +58,7 @@ pub fn gauss14() -> Vec<([f64; 4], f64)> {
 }
 
 /// The ten shape functions at the barycentric point `l`.
-fn shape(l: [f64; 4]) -> [f64; 10] {
+pub(crate) fn shape(l: [f64; 4]) -> [f64; 10] {
     let mut n = [0.0; 10];
     for i in 0..4 {
         n[i] = l[i] * (2.0 * l[i] - 1.0);
@@ -106,14 +107,8 @@ impl Mass {
         Mass { val }
     }
 
-    fn mul(&self, k: &Bsr, x: &[Vec3], y: &mut [Vec3]) {
-        y.par_iter_mut().enumerate().for_each(|(i, yi)| {
-            let mut s = Vec3::ZERO;
-            for at in k.row[i]..k.row[i + 1] {
-                s += x[k.col[at] as usize] * self.val[at];
-            }
-            *yi = s;
-        });
+    fn mul(&self, k: &Bsr, x: &[&[Vec3]]) -> Vec<Vec<Vec3>> {
+        mul_all(k, x, |at, v| v * self.val[at])
     }
 }
 
@@ -125,7 +120,7 @@ fn axpy(y: &mut [Vec3], a: f64, x: &[Vec3]) {
     y.par_iter_mut().zip(x).for_each(|(yi, xi)| *yi += *xi * a);
 }
 
-/// A vector with its products by the stiffness and the mass.
+/// A vector with its products by the two matrices.
 #[derive(Clone)]
 struct Trio {
     v: Vec<Vec3>,
@@ -133,131 +128,348 @@ struct Trio {
     mv: Vec<Vec3>,
 }
 
-/// The operators on the free nodes (the held ones kept at zero).
-struct Ops<'a> {
-    k: &'a Bsr,
-    m: &'a Mass,
-    free: &'a [bool],
-    /// The inverse of every node's diagonal block of K + σ M, for the preconditioner, and the
-    /// two-level preconditioner when it could be set up.
-    pre: Vec<[[f64; 3]; 3]>,
-    two: Option<TwoLevel>,
-    shift: f64,
+/// Several vectors at once, by a matrix.
+type Times<'a> = &'a (dyn Fn(&[&[Vec3]]) -> Vec<Vec<Vec3>> + Sync);
+
+/// What the lowest `λ` of `K x = λ M x` are looked for with (K and M standing for any two
+/// matrices, the second definite).
+pub(crate) struct Ops<'a> {
+    pub(crate) k: Times<'a>,
+    pub(crate) m: Times<'a>,
+    /// What the supports leave of a vector.
+    pub(crate) hold: &'a Hold,
+    /// Roughly the inverse of `K + σ M`, or of `M` when that is the stiffness.
+    pub(crate) near: Times<'a>,
 }
 
 impl Ops<'_> {
-    fn mask(&self, v: &mut [Vec3]) {
-        v.par_iter_mut().zip(self.free).for_each(|(x, &f)| {
-            if !f {
-                *x = Vec3::ZERO;
-            }
-        });
+    fn trios(&self, v: Vec<Vec<Vec3>>) -> Vec<Trio> {
+        let (mut kv, mut mv) = ((self.k)(&views(&v)), (self.m)(&views(&v)));
+        kv.par_iter_mut()
+            .chain(&mut mv)
+            .for_each(|v| self.hold.mask(v));
+        (v.into_iter().zip(kv).zip(mv))
+            .map(|((v, kv), mv)| Trio { v, kv, mv })
+            .collect()
+    }
+}
+
+/// Roughly the inverse of a stiffness: a few conjugate gradient steps from zero.
+pub(crate) struct Near<'a> {
+    pub(crate) k: Times<'a>,
+    pub(crate) hold: &'a Hold,
+    /// The inverse of every node's own block, and the levels when they could be set up.
+    pub(crate) pre: Vec<[[f64; 3]; 3]>,
+    pub(crate) two: Option<Levels>,
+}
+
+impl Near<'_> {
+    fn level(&self, r: &[&[Vec3]]) -> Vec<Vec<Vec3>> {
+        let one = |r: &&[Vec3]| r.iter().zip(&self.pre).map(|(v, m)| mul3(m, *v)).collect();
+        let mut z = match &self.two {
+            Some(t) => t.apply_all(r),
+            None => r.par_iter().map(one).collect(),
+        };
+        z.par_iter_mut().for_each(|z| self.hold.mask(z));
+        z
     }
 
-    fn trio(&self, mut v: Vec<Vec3>) -> Trio {
-        self.mask(&mut v);
-        let mut kv = vec![Vec3::ZERO; v.len()];
-        let mut mv = vec![Vec3::ZERO; v.len()];
-        self.k.mul(&v, &mut kv);
-        self.mask(&mut kv);
-        self.m.mul(self.k, &v, &mut mv);
-        self.mask(&mut mv);
-        Trio { v, kv, mv }
-    }
-
-    /// Roughly (K + σ M)⁻¹ r: a few preconditioned conjugate gradient steps from zero.
-    fn precondition(&self, r: &[Vec3], steps: usize) -> Vec<Vec3> {
-        let n = r.len();
-        let apply = |x: &[Vec3], out: &mut Vec<Vec3>| {
-            self.k.mul(x, out);
-            if self.shift != 0.0 {
-                let mut mx = vec![Vec3::ZERO; n];
-                self.m.mul(self.k, x, &mut mx);
-                axpy(out, self.shift, &mx);
-            }
-            self.mask(out);
+    pub(crate) fn of(&self, r: &[&[Vec3]], steps: usize) -> Vec<Vec<Vec3>> {
+        let dots = |a: &[Vec<Vec3>], b: &[Vec<Vec3>]| -> Vec<f64> {
+            a.par_iter().zip(b).map(|(a, b)| dot(a, b)).collect()
         };
-        let mut x = vec![Vec3::ZERO; n];
-        let mut res = r.to_vec();
-        self.mask(&mut res);
-        let b = dot(&res, &res).sqrt();
-        if b == 0.0 {
-            return x;
-        }
-        let jacobi = |res: &[Vec3]| -> Vec<Vec3> {
-            match &self.two {
-                Some(t) => t.apply(res),
-                None => res
-                    .par_iter()
-                    .zip(&self.pre)
-                    .map(|(v, m)| mul3(m, *v))
-                    .collect(),
-            }
-        };
-        let mut z = jacobi(&res);
-        let mut d = z.clone();
-        let mut rz = dot(&res, &z);
-        let mut q = vec![Vec3::ZERO; n];
-        for _ in 0..steps {
-            apply(&d, &mut q);
-            let dq = dot(&d, &q);
-            if dq <= 0.0 {
+        let mut res: Vec<Vec<Vec3>> = r.iter().map(|r| r.to_vec()).collect();
+        res.par_iter_mut().for_each(|r| self.hold.mask(r));
+        let mut x: Vec<Vec<Vec3>> = r.iter().map(|r| vec![Vec3::ZERO; r.len()]).collect();
+        let mut d = self.level(&views(&res));
+        let mut rz = dots(&res, &d);
+        for step in 0..steps {
+            let mut q = (self.k)(&views(&d));
+            q.par_iter_mut().for_each(|q| self.hold.mask(q));
+            // (one that has come to nothing stays as it is)
+            let by: Vec<f64> = (dots(&d, &q).iter().zip(&rz))
+                .map(|(dq, rz)| if *dq > 0.0 { rz / dq } else { 0.0 })
+                .collect();
+            x.par_iter_mut()
+                .zip(&d)
+                .zip(&by)
+                .for_each(|((x, d), by)| axpy(x, *by, d));
+            if step + 1 == steps {
                 break;
             }
-            let alpha = rz / dq;
-            axpy(&mut x, alpha, &d);
-            axpy(&mut res, -alpha, &q);
-            if dot(&res, &res).sqrt() < 1e-2 * b {
-                break;
-            }
-            z = jacobi(&res);
-            let rz_new = dot(&res, &z);
-            let beta = rz_new / rz;
-            rz = rz_new;
+            res.par_iter_mut()
+                .zip(&q)
+                .zip(&by)
+                .for_each(|((r, q), by)| axpy(r, -by, q));
+            let z = self.level(&views(&res));
+            let next = dots(&res, &z);
             d.par_iter_mut()
                 .zip(&z)
-                .for_each(|(di, zi)| *di = *zi + *di * beta);
+                .zip(next.par_iter().zip(&rz))
+                .for_each(|((d, z), (next, was))| {
+                    let beta = if *was > 0.0 { next / was } else { 0.0 };
+                    d.iter_mut().zip(z).for_each(|(d, z)| *d = *z + *d * beta);
+                });
+            rz = next;
         }
         x
     }
 }
 
-/// An M-orthonormal basis from candidate vectors, in order: each made M-orthogonal to the
-/// `outside` vectors (M-orthonormal, kept out of the search) and to those kept (twice over,
-/// for round-off), and dropped when (nearly) a combination of them; the products by K and M
-/// of what is kept are worked out afresh, not carried along (carried products lose what
-/// cancels when residuals get small).
-fn basis(ops: &Ops, cands: Vec<Vec<Vec3>>, outside: &[Trio]) -> Vec<Trio> {
-    let mut out: Vec<Trio> = Vec::with_capacity(cands.len());
-    let n = ops.free.len();
-    let mut mv = vec![Vec3::ZERO; n];
-    for mut v in cands {
-        ops.mask(&mut v);
-        ops.m.mul(ops.k, &v, &mut mv);
-        let n0 = dot(&v, &mv).max(0.0).sqrt();
-        if n0.is_nan() || n0 <= 0.0 {
-            continue;
+/// What [`lowest`] found: the values, their vectors (M-normalised) and the rounds taken.
+pub(crate) struct Found {
+    pub(crate) values: Vec<f64>,
+    pub(crate) vectors: Vec<Vec<Vec3>>,
+    pub(crate) rounds: usize,
+}
+
+/// How far the vectors have to come.
+pub(crate) enum Until {
+    /// What is left over against `λ M x`, for no `λ` counted smaller than the second number.
+    Left(f64, f64),
+    /// That in the measure of the search itself, against the largest of the `λ`: the values
+    /// are then right to the square of it.
+    Work(f64),
+}
+
+/// The `want` lowest `λ` of `K x = λ M x` and their vectors (locally optimal block
+/// preconditioned conjugate gradients, after Knyazev), square to the `outside` vectors.
+pub(crate) fn lowest(
+    ops: &Ops,
+    want: usize,
+    outside: &[Vec<Vec3>],
+    until: Until,
+) -> Result<Found, String> {
+    let nn = ops.hold.free.len();
+    let dofs = 3 * ops.hold.free.iter().filter(|&&f| f).count();
+    // a few more vectors than wanted speed up the last of them
+    let block = (want + want.clamp(3, 6)).min(dofs);
+    if block < want {
+        return Err("the mesh has too few free nodes for that many modes".into());
+    }
+    // start from smoothed noise
+    let rough: Vec<Vec<Vec3>> = (0..block)
+        .into_par_iter()
+        .map(|c| {
+            (0..nn)
+                .map(|i| Vec3::new(noise(i, 0, c), noise(i, 1, c), noise(i, 2, c)))
+                .collect()
+        })
+        .collect();
+    let start = (ops.near)(&views(&rough));
+    drop(rough);
+    let outside = basis(ops, outside.to_vec(), &[]);
+    let mut x = basis(ops, start, &outside);
+    if x.len() < want {
+        return Err("could not start the eigenvalue search".into());
+    }
+    // the last step of each vector (none at first)
+    let mut steps_taken: Vec<Option<Vec<Vec3>>> = vec![None; x.len()];
+    let mut lambda: Vec<f64> = vec![0.0; x.len()];
+    for it in 0..500 {
+        // Rayleigh–Ritz on the current vectors, the preconditioned residuals of those not yet
+        // converged and their last steps (a converged vector's own directions are left out)
+        let mut cands: Vec<Vec<Vec3>> = x.iter().map(|t| t.v.clone()).collect();
+        if it > 0 {
+            let most = lambda.iter().fold(1e-300f64, |a, l| a.max(l.abs()));
+            let rest: Vec<Vec<Vec3>> = (x.par_iter().zip(&lambda))
+                .map(|(x, l)| x.kv.iter().zip(&x.mv).map(|(k, m)| *k - *m * *l).collect())
+                .collect();
+            let left: Vec<(f64, Vec<Vec3>)> = match until {
+                Until::Left(tol, floor) => {
+                    let far = |((r, x), l): ((&Vec<Vec3>, &Trio), &f64)| {
+                        let own = l.abs().max(floor) * dot(&x.mv, &x.mv).sqrt();
+                        dot(r, r).sqrt() / own.max(1e-300) / tol
+                    };
+                    let rel: Vec<f64> = rest.iter().zip(&x).zip(&lambda).map(far).collect();
+                    let open = rest
+                        .iter()
+                        .zip(&rel)
+                        .filter(|r| *r.1 > 1.0)
+                        .map(|r| &r.0[..]);
+                    let mut w = match rel.iter().take(want).any(|r| *r > 1.0) {
+                        true => (ops.near)(&open.collect::<Vec<_>>()),
+                        false => Vec::new(),
+                    }
+                    .into_iter();
+                    let one = |r: f64| {
+                        (
+                            r,
+                            if r > 1.0 {
+                                w.next().unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            },
+                        )
+                    };
+                    rel.into_iter().map(one).collect()
+                }
+                Until::Work(tol) => {
+                    let w = (ops.near)(&views(&rest));
+                    let far = |(r, w): (&Vec<Vec3>, Vec<Vec3>)| {
+                        (dot(r, &w).max(0.0).sqrt() / most / tol, w)
+                    };
+                    rest.iter().zip(w).map(far).collect()
+                }
+            };
+            let worst = left.iter().take(want).fold(0.0f64, |a, l| a.max(l.0));
+            if worst <= 1.0 {
+                x.truncate(want);
+                lambda.truncate(want);
+                return Ok(Found {
+                    values: lambda,
+                    vectors: x.into_iter().map(|t| t.v).collect(),
+                    rounds: it + 1,
+                });
+            }
+            let mut last = Vec::new();
+            for ((rel, w), step) in left.into_iter().zip(&mut steps_taken) {
+                if rel > 1.0 {
+                    cands.push(w);
+                    last.extend(step.take());
+                }
+            }
+            cands.extend(last);
         }
-        for _ in 0..2 {
-            for o in outside.iter().chain(&out) {
-                let c = dot(&o.mv, &v);
-                axpy(&mut v, -c, &o.v);
+        let s = basis(ops, cands, &outside);
+        let n = s.len();
+        let own: Vec<&[Vec3]> = s.iter().map(|t| &t.v[..]).collect();
+        let by = |f: fn(&Trio) -> &[Vec3]| gram(&own, &s.iter().map(f).collect::<Vec<_>>());
+        let Some((vals, c)) = ritz(by(|t| &t.kv), by(|t| &t.mv)) else {
+            return Err("the eigenvalue search lost its basis".into());
+        };
+        let cols = block.min(n);
+        let next = combine(&s, &c, cols);
+        // the step each vector took: its new self less what lay along the old vectors
+        let (old, by): (Vec<&[Vec3]>, Vec<&[Vec3]>) =
+            x.iter().map(|o| (&o.v[..], &o.mv[..])).unzip();
+        let along = gram(&by, &next.iter().map(|t| &t.v[..]).collect::<Vec<_>>());
+        let mut steps: Vec<Vec<Vec3>> = next.iter().map(|t| t.v.clone()).collect();
+        mix(&mut steps, &old, &|i, j| -along[i][j]);
+        steps_taken = steps
+            .into_iter()
+            .enumerate()
+            // (the vectors being square and of size one, so is what is left of them)
+            .map(|(j, d)| {
+                (along.iter().map(|r| r[j] * r[j]).sum::<f64>() < 1.0 - 1e-15).then_some(d)
+            })
+            .collect();
+        x = next;
+        lambda = vals[..cols].to_vec();
+    }
+    Err("the eigenvalue search did not converge".into())
+}
+
+/// Nodes taken at a time where every vector is held against every other: what they have there
+/// stays in the processor's own memory meanwhile.
+const PIECE: usize = 512;
+
+/// Every one of `a` times every one of `b`.
+fn gram(a: &[&[Vec3]], b: &[&[Vec3]]) -> Vec<Vec<f64>> {
+    let none = || vec![vec![0.0; b.len()]; a.len()];
+    let size = a.first().map_or(0, |v| v.len());
+    (0..size.div_ceil(PIECE))
+        .into_par_iter()
+        .fold(none, |mut out, k| {
+            let own = k * PIECE..((k + 1) * PIECE).min(size);
+            for (row, a) in out.iter_mut().zip(a) {
+                for (s, b) in row.iter_mut().zip(b) {
+                    *s += a[own.clone()]
+                        .iter()
+                        .zip(&b[own.clone()])
+                        .map(|(x, y)| x.dot(*y))
+                        .sum::<f64>();
+                }
+            }
+            out
+        })
+        .reduce(none, |mut a, b| {
+            a.iter_mut()
+                .flatten()
+                .zip(b.iter().flatten())
+                .for_each(|(a, b)| *a += b);
+            a
+        })
+}
+
+/// Adds `c(i, j)` of every `a[i]` to the j-th of `to`.
+fn mix(to: &mut [Vec<Vec3>], a: &[&[Vec3]], c: &(dyn Fn(usize, usize) -> f64 + Sync)) {
+    let size = to.first().map_or(0, |v| v.len());
+    let mut parts: Vec<Vec<&mut [Vec3]>> = (0..size.div_ceil(PIECE))
+        .map(|_| Vec::with_capacity(to.len()))
+        .collect();
+    for t in to.iter_mut() {
+        t.chunks_mut(PIECE)
+            .zip(&mut parts)
+            .for_each(|(c, p)| p.push(c));
+    }
+    parts.into_par_iter().enumerate().for_each(|(k, mut own)| {
+        for (j, t) in own.iter_mut().enumerate() {
+            for (i, a) in a.iter().enumerate() {
+                let c = c(i, j);
+                if c != 0.0 {
+                    t.iter_mut()
+                        .zip(&a[k * PIECE..])
+                        .for_each(|(t, a)| *t += *a * c);
+                }
             }
         }
-        let t = ops.trio(v);
-        let norm = dot(&t.v, &t.mv).max(0.0).sqrt();
-        if norm < 1e-10 * n0 {
-            continue;
+    });
+}
+
+fn views(of: &[Vec<Vec3>]) -> Vec<&[Vec3]> {
+    of.iter().map(|v| v.as_slice()).collect()
+}
+
+/// An M-orthonormal basis from candidate vectors, in order: each made M-orthogonal to the
+/// `outside` vectors (M-orthonormal, kept out of the search) and to those kept, and dropped
+/// when (nearly) a combination of them; all of it twice over, for round-off. The products by K
+/// and M of what is kept are worked out afresh, not carried along (carried products lose what
+/// cancels when residuals get small).
+fn basis(ops: &Ops, mut v: Vec<Vec<Vec3>>, outside: &[Trio]) -> Vec<Trio> {
+    v.par_iter_mut().for_each(|v| ops.hold.mask(v));
+    for _ in 0..2 {
+        if !outside.is_empty() {
+            let (own, by): (Vec<&[Vec3]>, Vec<&[Vec3]>) =
+                outside.iter().map(|o| (&o.v[..], &o.mv[..])).unzip();
+            let c = gram(&by, &views(&v));
+            mix(&mut v, &own, &|i, j| -c[i][j]);
         }
-        let k = 1.0 / norm;
-        let scale = |w: Vec<Vec3>| -> Vec<Vec3> { w.into_iter().map(|x| x * k).collect() };
-        out.push(Trio {
-            v: scale(t.v),
-            kv: scale(t.kv),
-            mv: scale(t.mv),
-        });
+        let g = gram(&views(&v), &views(&(ops.m)(&views(&v))));
+        // G = L Lᵀ of the vectors at their own size, without those that have nothing of their
+        // own; the new ones are V L⁻ᵀ
+        let size: Vec<f64> = (0..v.len()).map(|i| g[i][i].max(0.0).sqrt()).collect();
+        let mut kept: Vec<usize> = Vec::new();
+        let mut low: Vec<Vec<f64>> = Vec::new();
+        for i in (0..v.len()).filter(|i| size[*i] > 0.0) {
+            let mut row: Vec<f64> = Vec::with_capacity(kept.len() + 1);
+            for (k, j) in kept.iter().enumerate() {
+                let s: f64 = row.iter().zip(&low[k]).map(|(a, b)| a * b).sum();
+                row.push((0.5 * (g[i][*j] + g[*j][i]) / (size[i] * size[*j]) - s) / low[k][k]);
+            }
+            let left = 1.0 - row.iter().map(|v| v * v).sum::<f64>();
+            if left > 1e-13 {
+                row.push(left.sqrt());
+                low.push(row);
+                kept.push(i);
+            }
+        }
+        let n = kept.len();
+        let mut up = vec![vec![0.0; n]; n];
+        for j in 0..n {
+            // the column of L⁻ᵀ: Lᵀ x = e_j
+            up[j][j] = 1.0 / low[j][j];
+            for i in (0..j).rev() {
+                let s: f64 = (i + 1..=j).map(|k| low[k][i] * up[k][j]).sum();
+                up[i][j] = -s / low[i][i];
+            }
+        }
+        let own: Vec<&[Vec3]> = kept.iter().map(|i| &v[*i][..]).collect();
+        let mut next = vec![vec![Vec3::ZERO; ops.hold.free.len()]; n];
+        mix(&mut next, &own, &|i, j| up[i][j] / size[kept[i]]);
+        v = next;
     }
-    out
+    ops.trios(v)
 }
 
 /// The Ritz values (ascending) and vectors (columns of coefficients) of K on a basis whose
@@ -372,22 +584,67 @@ pub(crate) fn sym_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 /// products.
 fn combine(s: &[Trio], c: &[Vec<f64>], cols: usize) -> Vec<Trio> {
     let n = s[0].v.len();
-    (0..cols)
-        .map(|col| {
-            let mut t = Trio {
-                v: vec![Vec3::ZERO; n],
-                kv: vec![Vec3::ZERO; n],
-                mv: vec![Vec3::ZERO; n],
-            };
-            for (j, sj) in s.iter().enumerate() {
-                let w = c[j][col];
-                axpy(&mut t.v, w, &sj.v);
-                axpy(&mut t.kv, w, &sj.kv);
-                axpy(&mut t.mv, w, &sj.mv);
-            }
-            t
-        })
+    let of = |f: fn(&Trio) -> &[Vec3]| {
+        let mut out = vec![vec![Vec3::ZERO; n]; cols];
+        mix(&mut out, &s.iter().map(f).collect::<Vec<_>>(), &|i, j| {
+            c[i][j]
+        });
+        out
+    };
+    let (v, kv, mv) = (of(|t| &t.v), of(|t| &t.kv), of(|t| &t.mv));
+    (v.into_iter().zip(kv).zip(mv))
+        .map(|((v, kv), mv)| Trio { v, kv, mv })
         .collect()
+}
+
+type Apply<'a> = &'a (dyn Fn(&[f64]) -> Vec<f64> + Sync);
+
+/// The largest `count` of `m` with `G x = m K x`, and their `x`: `times` by `G`, `solve` by `K`,
+/// for systems small enough to have their factor (frames, thin parts).
+pub(crate) fn largest(
+    size: usize,
+    count: usize,
+    times: Apply,
+    solve: Apply,
+) -> Result<Vec<(f64, Vec<f64>)>, String> {
+    let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
+    let n = (2 * count + 4).min(size);
+    let mut block: Vec<Vec<f64>> = (0..n)
+        .map(|v| (0..size).map(|i| noise(i, v % 3, v)).collect())
+        .collect();
+    let mut last: Vec<f64> = Vec::new();
+    for _ in 0..400 {
+        // Y = K⁻¹ G X, and K Y = G X
+        let ky: Vec<Vec<f64>> = block.par_iter().map(|x| times(x)).collect();
+        let y: Vec<Vec<f64>> = ky.par_iter().map(|b| solve(b)).collect();
+        let gy: Vec<Vec<f64>> = y.par_iter().map(|x| times(x)).collect();
+        let of = |right: &[Vec<f64>]| -> Vec<Vec<f64>> {
+            let row = |a: &Vec<f64>| -> Vec<f64> { right.iter().map(|b| dot(a, b)).collect() };
+            let raw: Vec<Vec<f64>> = y.par_iter().map(row).collect();
+            let even = |i: usize| (0..n).map(|j| 0.5 * (raw[i][j] + raw[j][i])).collect();
+            (0..n).map(even).collect()
+        };
+        let Some((m, c)) = ritz(of(&gy), of(&ky)) else {
+            return Err("the subspace lost its independence".into());
+        };
+        let mix = |col: usize| -> Vec<f64> {
+            let mut v = vec![0.0; size];
+            for (yi, row) in y.iter().zip(&c) {
+                v.iter_mut().zip(yi).for_each(|(a, b)| *a += b * row[col]);
+            }
+            v
+        };
+        block = (0..n).into_par_iter().rev().map(mix).collect();
+        let values: Vec<f64> = m.iter().rev().copied().collect();
+        let most = values.iter().fold(1e-300f64, |a, v| a.max(v.abs()));
+        let same = last.len() == n
+            && (0..count.min(n)).all(|k| (values[k] - last[k]).abs() <= 1e-10 * most);
+        last = values;
+        if same {
+            break;
+        }
+    }
+    Ok(last.into_iter().zip(block).take(count).collect())
 }
 
 /// A repeatable pseudo-random number in [-1, 1) for a node, axis and vector.
@@ -402,12 +659,14 @@ pub(crate) fn noise(i: usize, axis: usize, k: usize) -> f64 {
     (h >> 11) as f64 / (1u64 << 52) as f64 - 1.0
 }
 
-/// The `count` lowest modes of `mesh` held at the `fixed` nodes (none: a free part, whose six
-/// rigid-body modes are found too and left out), to a relative residual of `tol`.
+/// The `count` lowest modes of `mesh` held at the `fixed` nodes and sliding at the `slides`
+/// (each with a direction it cannot move along), to a relative residual of `tol`. What the
+/// supports leave of the six motions of the whole is known and left out.
 pub fn modes(
     mesh: &Tet10Mesh,
     material: Material,
     fixed: &[u32],
+    slides: &[(u32, Vec3)],
     count: usize,
     tol: f64,
 ) -> Result<Modes, String> {
@@ -418,24 +677,17 @@ pub fn modes(
     if material.density <= 0.0 {
         return Err("the material needs a density".into());
     }
-    let k = stiffness(mesh, &material)?;
+    let mut k = stiffness(mesh, &material)?;
     let m = Mass::new(mesh, &k, material.density);
-    let mut free = vec![true; nn];
-    for &i in fixed {
-        free[i as usize] = false;
-    }
-    let dofs = 3 * free.iter().filter(|&&f| f).count();
-    // a part held nowhere moves as a whole at zero frequency: those six motions are known and
-    // kept out of the search
-    let rigid = if fixed.is_empty() { 6 } else { 0 };
-    let want = count;
-    // a few more vectors than wanted speed up the last of them
-    let block = (want + want.clamp(3, 6)).min(dofs);
-    if block < want {
-        return Err("the mesh has too few free nodes for that many modes".into());
-    }
-    // a part held nowhere has a singular stiffness: precondition with a little mass added
-    // (about the stiffest element's frequency squared, scaled down)
+    let hold = Hold::new(nn, fixed, slides);
+    hold.fit(&mut k);
+    let free = &hold.free;
+    // a part held nowhere, or not in all directions, moves as a whole at zero frequency: those
+    // motions are known and kept out of the search
+    let loose = hold.loose(&mesh.nodes);
+    let rigid = loose.len();
+    // the preconditioner inverts K + σ M: a little mass (about the stiffest element's frequency
+    // squared, scaled down) keeps it definite where the part is held nowhere (or not well enough)
     let ratio = (0..nn)
         .map(|i| {
             let d = k.val[k.find(i as u32, i as u32)];
@@ -443,8 +695,6 @@ pub fn modes(
         })
         .sum::<f64>()
         / nn as f64;
-    // the preconditioner inverts K + σ M: a little mass keeps it definite where the part is
-    // held nowhere (or not well enough)
     let shift = 1e-5 * ratio;
     let pre: Vec<[[f64; 3]; 3]> = (0..nn)
         .map(|i| {
@@ -459,154 +709,31 @@ pub fn modes(
             inv3(&d)
         })
         .collect();
-    let two = TwoLevel::new(
-        &k,
-        (shift > 0.0).then_some((m.val.as_slice(), shift)),
-        &mesh.nodes,
-        &free,
-        coarse_size(nn),
-    );
-    let ops = Ops {
-        k: &k,
-        m: &m,
-        free: &free,
+    let shifted =
+        |x: &[&[Vec3]]| mul_all(&k, x, |at, v| mul3(&k.val[at], v) + v * (shift * m.val[at]));
+    let near = Near {
+        k: &shifted,
+        hold: &hold,
         pre,
-        two,
-        shift,
+        two: Levels::new(&k, Some((m.val.as_slice(), shift)), &mesh.nodes, free),
     };
-    // inner conjugate gradient steps per preconditioning
-    let steps = 25;
-    // start from smoothed noise
-    let start: Vec<Vec<Vec3>> = (0..block)
-        .into_par_iter()
-        .map(|c| {
-            let r: Vec<Vec3> = (0..nn)
-                .map(|i| Vec3::new(noise(i, 0, c), noise(i, 1, c), noise(i, 2, c)))
-                .collect();
-            ops.precondition(&r, steps)
+    let ops = Ops {
+        k: &|x| k.mul_all(x),
+        m: &|x| m.mul(&k, x),
+        hold: &hold,
+        near: &|r| near.of(r, 5),
+    };
+    let (c, size) = crate::hold::extent(&mesh.nodes);
+    let motions: Vec<Vec<Vec3>> = (loose.iter())
+        .map(|share| {
+            let of = |p: &Vec3| {
+                let d = (*p - c) * (1.0 / size);
+                (0..6).fold(Vec3::ZERO, |a, k| a + crate::hold::rigid(k, d) * share[k])
+            };
+            mesh.nodes.iter().map(of).collect()
         })
         .collect();
-    let outside = if rigid > 0 {
-        let c = mesh.nodes.iter().fold(Vec3::ZERO, |a, p| a + *p) * (1.0 / nn as f64);
-        let size = mesh
-            .nodes
-            .iter()
-            .map(|p| (*p - c).length())
-            .fold(0.0, f64::max)
-            .max(1e-300);
-        let motions: Vec<Vec<Vec3>> = (0..6)
-            .map(|k| {
-                mesh.nodes
-                    .iter()
-                    .map(|p| {
-                        let d = (*p - c) * (1.0 / size);
-                        match k {
-                            0 => Vec3::new(1.0, 0.0, 0.0),
-                            1 => Vec3::new(0.0, 1.0, 0.0),
-                            2 => Vec3::new(0.0, 0.0, 1.0),
-                            3 => Vec3::new(0.0, -d.z, d.y),
-                            4 => Vec3::new(d.z, 0.0, -d.x),
-                            _ => Vec3::new(-d.y, d.x, 0.0),
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        basis(&ops, motions, &[])
-    } else {
-        Vec::new()
-    };
-    let mut x = basis(&ops, start, &outside);
-    if x.len() < want {
-        return Err("could not start the eigenvalue search".into());
-    }
-    // the last step of each vector (none at first)
-    let mut steps_taken: Vec<Option<Vec<Vec3>>> = vec![None; x.len()];
-    let mut lambda: Vec<f64> = vec![0.0; x.len()];
-    let floor = 1e-9 * ratio;
-    let mut iterations = 0;
-    let max_iter = 500;
-    let mut converged = false;
-    for it in 0..max_iter {
-        iterations = it + 1;
-        // Rayleigh–Ritz on the current vectors, the preconditioned residuals of those not yet
-        // converged and their last steps (a converged vector's own directions are left out)
-        let mut cands: Vec<Vec<Vec3>> = x.iter().map(|t| t.v.clone()).collect();
-        if it > 0 {
-            let mut open = Vec::new();
-            let mut worst: f64 = 0.0;
-            for (i, xi) in x.iter().enumerate() {
-                let mut r = xi.kv.clone();
-                axpy(&mut r, -lambda[i], &xi.mv);
-                let rel = dot(&r, &r).sqrt()
-                    / (lambda[i].abs().max(floor) * dot(&xi.mv, &xi.mv).sqrt()).max(1e-300);
-                if i < want {
-                    worst = worst.max(rel);
-                }
-                if rel > tol {
-                    open.push((i, r));
-                }
-            }
-            if std::env::var_os("NURBIX_MODAL_TRACE").is_some() {
-                let f: Vec<String> = lambda
-                    .iter()
-                    .take(want)
-                    .map(|l| format!("{:.2}", l.max(0.0).sqrt() / std::f64::consts::TAU))
-                    .collect();
-                eprintln!(
-                    "it {it}: open {} worst {worst:.2e} f {}",
-                    open.len(),
-                    f.join(" ")
-                );
-            }
-            if worst <= tol {
-                converged = true;
-                break;
-            }
-            // the residuals preconditioned side by side (each solve is mostly sequential work)
-            let w: Vec<Vec<Vec3>> = open
-                .par_iter()
-                .map(|(_, r)| ops.precondition(r, steps))
-                .collect();
-            cands.extend(w);
-            for (i, _) in &open {
-                if let Some(p) = &steps_taken[*i] {
-                    cands.push(p.clone());
-                }
-            }
-        }
-        let s = basis(&ops, cands, &outside);
-        let n = s.len();
-        let gram = |f: &dyn Fn(&Trio) -> &Vec<Vec3>| -> Vec<Vec<f64>> {
-            (0..n)
-                .map(|i| (0..n).map(|j| dot(&s[i].v, f(&s[j]))).collect())
-                .collect()
-        };
-        let Some((vals, c)) = ritz(gram(&|t| &t.kv), gram(&|t| &t.mv)) else {
-            return Err("the eigenvalue search lost its basis".into());
-        };
-        let cols = block.min(n);
-        let next = combine(&s, &c, cols);
-        // the step each vector took: its new self less what lay along the old vectors
-        steps_taken = next
-            .iter()
-            .map(|t| {
-                let mut d = t.v.clone();
-                for o in &x {
-                    let k = dot(&o.mv, &t.v);
-                    axpy(&mut d, -k, &o.v);
-                }
-                let mut md = vec![Vec3::ZERO; nn];
-                m.mul(&k, &d, &mut md);
-                (dot(&d, &md).max(0.0).sqrt() > 1e-12).then_some(d)
-            })
-            .collect();
-        x = next;
-        lambda = vals[..cols].to_vec();
-    }
-    if !converged {
-        return Err("the eigenvalue search did not converge".into());
-    }
+    let found = lowest(&ops, count, &motions, Until::Left(tol, 1e-9 * ratio))?;
     // the mass, and the inertia of a rigid shake along each axis (the supports moving too)
     let axes = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -615,32 +742,24 @@ pub fn modes(
     ];
     let shake: Vec<Vec<Vec3>> = axes
         .iter()
-        .map(|a| {
-            let mut mr = vec![Vec3::ZERO; nn];
-            m.mul(&k, &vec![*a; nn], &mut mr);
-            mr
-        })
+        .map(|a| m.mul(&k, &[&vec![*a; nn]]).pop().unwrap_or_default())
         .collect();
     let mass = dot(&vec![axes[0]; nn], &shake[0]);
-    let out = x
+    let out = found
+        .vectors
         .iter()
-        .zip(&lambda)
-        .take(count)
-        .map(|(t, &l)| {
+        .zip(&found.values)
+        .map(|(v, &l)| {
             // the mode is M-normalised: its participation is φᵀ M r
             let share = |d: usize| {
-                let gamma = dot(&t.v, &shake[d]);
+                let gamma = dot(v, &shake[d]);
                 gamma * gamma / mass.max(1e-300)
             };
             let fractions = [share(0), share(1), share(2)];
-            let big =
-                t.v.iter()
-                    .map(|v| v.length())
-                    .fold(0.0, f64::max)
-                    .max(1e-300);
+            let big = v.iter().map(|v| v.length()).fold(1e-300, f64::max);
             Mode {
                 frequency: l.max(0.0).sqrt() / std::f64::consts::TAU,
-                shape: t.v.iter().map(|v| *v * (1.0 / big)).collect(),
+                shape: v.iter().map(|v| *v * (1.0 / big)).collect(),
                 mass_fraction: fractions,
             }
         })
@@ -649,6 +768,6 @@ pub fn modes(
         modes: out,
         mass,
         rigid,
-        iterations,
+        iterations: found.rounds,
     })
 }

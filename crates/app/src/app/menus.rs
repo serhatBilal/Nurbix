@@ -497,9 +497,6 @@ impl NurbixApp {
             ("Gaussian curvature", Analysis::Gaussian),
             ("Mean curvature", Analysis::Mean),
             ("Draft", Analysis::Draft),
-            ("FEA von Mises stress", Analysis::Stress),
-            ("FEA mode shape", Analysis::Mode),
-            ("FEA temperature", Analysis::Temperature),
         ] {
             if ui.radio_value(&mut self.analysis, a, tr(label)).clicked() {
                 self.upload_pending = true;

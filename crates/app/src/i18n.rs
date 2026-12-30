@@ -366,7 +366,7 @@ mod tests {
         const KERNEL: &str = "brep: boolean continuity direct features fill fillet helix loft \
             mold pipe plastic profile sections sections/along sheet shell surfacing sweep thread \
             weldment wire; nurbs: construct; step: lib; iges: lib; fea: assembly buckling \
-            contact modal solve stuff thermal; mesh: lib cam cam/adaptive cut2d drill finish \
+            contact fatigue fill frame hold modal plastic shell skin solve stuff thermal; mesh: lib cam cam/adaptive cut2d drill finish \
             minkowski points relief vcarve";
         // (what answers a program, not a person, and what a damaged project holds)
         const LEFT: [&str; 7] = [
@@ -465,6 +465,72 @@ mod tests {
         assert!(seen > 300, "only {seen} texts found");
         missing.sort();
         missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "no Turkish for:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    /// What a strength study tells (figures, notes, materials and the names of its choices),
+    /// which goes to `tr` by way of the outcome, has its Turkish.
+    #[test]
+    fn every_study_text_has_its_turkish() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let keys = known();
+        let mut missing: Vec<String> = Vec::new();
+        for name in [
+            "strength.rs",
+            "strength/solid.rs",
+            "strength/thin.rs",
+            "strength/beams.rs",
+            "app/fea.rs",
+        ] {
+            let text = std::fs::read_to_string(src.join(name)).unwrap();
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            for opener in [
+                "figure(\"",
+                ", format!(\"",
+                "notes.push(\"",
+                "notes.push(format!(\"",
+                " => \"",
+                "\", \"",
+                "counted = format!(\"",
+                "{ \"",
+                "[\"",
+            ] {
+                for (at, _) in code.match_indices(opener) {
+                    let lit = literal(&code[at + opener.len()..]);
+                    // (values as they will stand; a unit by itself, a key or a path is no text)
+                    let mut said = lit.clone();
+                    while let Some((from, to)) =
+                        said.find('{').zip(said.find('}')).filter(|(a, b)| a < b)
+                    {
+                        said.replace_range(from..=to, "1");
+                    }
+                    let told = said.contains(|c: char| c.is_lowercase())
+                        && !lit.contains(['/', '=', '_', '\n'])
+                        && !["MPa", "Hz"].contains(&&*lit);
+                    let one = !said.contains(' ')
+                        && !opener.starts_with("figure")
+                        && !lit.starts_with(|c: char| c.is_uppercase());
+                    let unit = said
+                        .strip_prefix("1 ")
+                        .is_some_and(|u| !u.contains(' ') && u.len() < 5);
+                    let forms = [false, true].map(|names| places_of(&said, names).0);
+                    let known = keys.contains(lit.as_str())
+                        || forms.iter().any(|f| keys.contains(f.as_str()));
+                    if told && !one && !unit && !known {
+                        missing.push(format!("{name}: {lit}"));
+                    }
+                }
+            }
+        }
+        missing.extend(
+            crate::strength::Stuff::names()
+                .filter(|n| n.contains(' ') && !keys.contains(*n))
+                .map(String::from),
+        );
         assert!(
             missing.is_empty(),
             "no Turkish for:\n{}",

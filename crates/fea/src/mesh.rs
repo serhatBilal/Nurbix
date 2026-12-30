@@ -165,6 +165,15 @@ impl Tet10Mesh {
     /// Mid-side nodes added to `mesh`; those on the boundary are moved onto the surface by
     /// `project` (curved boundary faces) unless that would fold an element.
     pub fn from_linear(mesh: &TetMesh, project: &dyn Fn(Vec3) -> Vec3) -> Tet10Mesh {
+        let at = |n: u32| mesh.nodes[n as usize];
+        Tet10Mesh::bent(mesh, &|a, b, outside| {
+            outside.then(|| project((at(a) + at(b)) * 0.5))
+        })
+    }
+
+    /// [`Tet10Mesh::from_linear`], the middle of a side given by its two ends and whether it is
+    /// on the outside.
+    pub fn bent(mesh: &TetMesh, middle: &dyn Fn(u32, u32, bool) -> Option<Vec3>) -> Tet10Mesh {
         let mut nodes = mesh.nodes.clone();
         let corners = nodes.len();
         let boundary: std::collections::HashSet<(u32, u32)> = mesh
@@ -178,7 +187,7 @@ impl Tet10Mesh {
             })
             .collect();
         let mut mid: HashMap<(u32, u32), u32> = HashMap::new();
-        let mut on_surface: Vec<u32> = Vec::new();
+        let mut moved: Vec<(u32, (u32, u32))> = Vec::new();
         let mut elems = Vec::with_capacity(mesh.tets.len());
         for t in &mesh.tets {
             let mut e = [0u32; 10];
@@ -189,17 +198,17 @@ impl Tet10Mesh {
                 e[4 + m] = *mid.entry(key).or_insert_with(|| {
                     nodes.push((nodes[u as usize] + nodes[v as usize]) * 0.5);
                     let id = (nodes.len() - 1) as u32;
-                    if boundary.contains(&key) {
-                        on_surface.push(id);
-                    }
+                    moved.push((id, key));
                     id
                 });
             }
             elems.push(e);
         }
         let straight = nodes.clone();
-        for &id in &on_surface {
-            nodes[id as usize] = project(nodes[id as usize]);
+        for &(id, (a, b)) in &moved {
+            if let Some(p) = middle(a, b, boundary.contains(&(a, b))) {
+                nodes[id as usize] = p;
+            }
         }
         let mut out = Tet10Mesh {
             nodes,
@@ -207,28 +216,30 @@ impl Tet10Mesh {
             corners,
         };
         // an element folded by its curved sides keeps them straight
-        let probes: [[f64; 4]; 5] = [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-            [0.25, 0.25, 0.25, 0.25],
-        ];
-        for _ in 0..3 {
-            let mut fix = Vec::new();
-            for e in &out.elems {
+        let mut probes = vec![[0.25; 4]];
+        for k in 0..4 {
+            for v in [1.0, 0.585_410_196_624_968_5] {
+                let mut l = [(1.0 - v) / 3.0; 4];
+                l[k] = v;
+                probes.push(l);
+            }
+        }
+        let mut look: Vec<usize> = (0..out.elems.len()).collect();
+        while !look.is_empty() {
+            let mut fix: std::collections::HashSet<u32> = Default::default();
+            for e in look.iter().map(|k| &out.elems[*k]) {
                 let x = e.map(|i| out.nodes[i as usize]);
                 let v0 = tet_volume(x[0], x[1], x[2], x[3]) * 6.0;
                 if probes.iter().any(|&l| jacobian_det(&x, l) < 0.2 * v0) {
-                    fix.extend(e[4..].iter().copied().filter(|&i| i as usize >= corners));
+                    let bent = |i: &u32| out.nodes[*i as usize] != straight[*i as usize];
+                    fix.extend(e[4..].iter().copied().filter(bent));
                 }
             }
-            if fix.is_empty() {
-                break;
+            for i in &fix {
+                out.nodes[*i as usize] = straight[*i as usize];
             }
-            for i in fix {
-                out.nodes[i as usize] = straight[i as usize];
-            }
+            let near = |k: &usize| out.elems[*k][4..].iter().any(|i| fix.contains(i));
+            look = (0..out.elems.len()).filter(near).collect();
         }
         out
     }

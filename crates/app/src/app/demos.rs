@@ -37,8 +37,11 @@ impl NurbixApp {
             (_, Some("modal")) => app.demo_modal(),
             (_, Some("thermal")) => app.demo_thermal(),
             (_, Some("buckling")) => app.demo_buckling(),
-            (_, Some("bonded")) => app.demo_bonded(),
-            (_, Some("contact")) => app.demo_contact(),
+            (_, Some("bonded")) => app.demo_joined(false),
+            (_, Some("contact")) => app.demo_joined(true),
+            (_, Some("yielding")) => app.demo_yielding(),
+            (_, Some("thin")) => app.demo_shell_study(),
+            (_, Some("frame")) => app.demo_frame(),
             (_, Some("weldment")) => app.demo_weldment(),
             (_, Some("mold")) => {
                 // a cup open upwards: parted at its rim, the pocket's core goes with the cavity

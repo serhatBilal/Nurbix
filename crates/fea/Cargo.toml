@@ -11,3 +11,5 @@ publish.workspace = true
 nurbix-nurbs = { path = "../nurbs" }
 nurbix-mesh = { path = "../mesh" }
 rayon = "1"
+# exact orientation predicates for the Delaunay mesh
+robust = "1"

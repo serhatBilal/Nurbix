@@ -3623,12 +3623,6 @@ pub enum Analysis {
     Off,
     Gaussian,
     Mean,
-    /// Von Mises stress of the last finite element analysis (colours supplied by it).
-    Stress,
-    /// The mode shape picked from the last modal analysis (colours supplied by it).
-    Mode,
-    /// Temperature of the last heat transfer analysis (colours supplied by it).
-    Temperature,
     /// Draft against a pull direction: which way each face releases, and where it needs draft.
     Draft,
 }
@@ -4208,10 +4202,7 @@ pub fn fill_curvature(
     curv.retain(|(id, rev, a), _| {
         *a == analysis && bodies.iter().any(|b| b.id == *id && b.rev == *rev)
     });
-    if matches!(
-        analysis,
-        Analysis::Off | Analysis::Stress | Analysis::Mode | Analysis::Temperature
-    ) {
+    if analysis == Analysis::Off {
         return;
     }
     for b in bodies.iter().filter(|b| b.visible) {

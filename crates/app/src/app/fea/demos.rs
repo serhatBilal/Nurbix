@@ -1,0 +1,183 @@
+//! Studies for the screenshots.
+
+use super::*;
+use crate::model::Geometry;
+
+impl NurbixApp {
+    fn study_box(&mut self, size: [f64; 3], at: [f64; 3]) -> u64 {
+        let [sx, sy, sz] = size;
+        self.add(Geometry::Box { sx, sy, sz }, at)
+    }
+
+    /// The face of a box all of whose corners are at `at` along the axis `k`.
+    fn study_face(&self, id: u64, k: usize, at: f64) -> Option<On> {
+        let part = self.part_of(id)?;
+        let xf = self.bodies.iter().find(|b| b.id == id)?.world_xform();
+        let f = part.faces.iter().position(|f| {
+            let on = |p: &Vec3| {
+                let p = xf.point(*p);
+                ([p.x, p.y, p.z][k] - at).abs() < 1e-6
+            };
+            f.loops[0].polyline(0.1).iter().all(on)
+        })?;
+        FacePick::of(id, &part, f).map(On::Face)
+    }
+
+    /// Opens a study of `id` with these conditions and works it out.
+    fn study_demo(&mut self, id: u64, acts: Vec<(Option<On>, What)>, set: impl FnOnce(&mut Study)) {
+        self.work.inline = true;
+        self.selected = Some(id);
+        self.fea_open();
+        let Some(s) = self.settings.strength.last_mut() else {
+            return;
+        };
+        s.acts = acts
+            .into_iter()
+            .filter_map(|(on, what)| Some(Act { on: on?, what }))
+            .collect();
+        set(s);
+        self.fea_work();
+        self.fit_view();
+    }
+
+    /// `--demo fea`: a cantilevered bar with a load at its end.
+    pub(in crate::app) fn demo_fea(&mut self) {
+        let id = self.study_box([100.0, 20.0, 10.0], [0.0; 3]);
+        let on = [0.0, 100.0].map(|x| self.study_face(id, 0, x));
+        let acts = vec![
+            (on[0], What::Fixed),
+            (on[1], What::Force([0.0, 0.0, -500.0])),
+        ];
+        self.study_demo(id, acts, |s| s.size = 3.0);
+    }
+
+    /// `--demo modal`: the same bar, its first modes found.
+    pub(in crate::app) fn demo_modal(&mut self) {
+        let id = self.study_box([100.0, 20.0, 10.0], [0.0; 3]);
+        let on = self.study_face(id, 0, 0.0);
+        self.study_demo(id, vec![(on, What::Fixed)], |s| {
+            (s.size, s.kind) = (3.0, Kind::Modes)
+        });
+    }
+
+    /// `--demo buckling`: a 200 long 10 × 10 steel column clamped at its foot and pushed down
+    /// at its head by 10 kN (Euler: π² E I / 4 L² = 10.8 kN).
+    pub(in crate::app) fn demo_buckling(&mut self) {
+        let id = self.study_box([10.0, 10.0, 200.0], [0.0; 3]);
+        let on = [0.0, 200.0].map(|z| self.study_face(id, 2, z));
+        let acts = vec![
+            (on[0], What::Fixed),
+            (on[1], What::Force([0.0, 0.0, -10_000.0])),
+        ];
+        self.study_demo(id, acts, |s| {
+            (s.size, s.kind, s.count) = (4.0, Kind::Buckling, 4)
+        });
+    }
+
+    /// `--demo thermal`: the bar held at 100 °C at one end and cooled on its far end
+    /// (500 W/(m²·K) at 20 °C): 10 K/W along the bar and 10 K/W through the film, so 4 W flow
+    /// and the far end settles at 60 °C.
+    pub(in crate::app) fn demo_thermal(&mut self) {
+        let id = self.study_box([100.0, 20.0, 10.0], [0.0; 3]);
+        let on = [0.0, 100.0].map(|x| self.study_face(id, 0, x));
+        let acts = vec![
+            (on[0], What::Temperature(100.0)),
+            (on[1], What::Convection(500.0, 20.0)),
+        ];
+        self.study_demo(id, acts, |s| (s.size, s.kind) = (3.0, Kind::Heat));
+    }
+
+    /// `--demo bonded`: a block glued on a plate held at its underside, pushed sideways at its
+    /// top; `--demo contact`: the same block only resting on the plate, pressed down.
+    pub(in crate::app) fn demo_joined(&mut self, contact: bool) {
+        let plate = self.study_box([60.0, 20.0, 10.0], [0.0; 3]);
+        let block = self.study_box([20.0, 20.0, 30.0], [20.0, 0.0, 10.0]);
+        let on = [
+            self.study_face(plate, 2, 0.0),
+            self.study_face(block, 2, 40.0),
+        ];
+        let (push, join) = match contact {
+            true => ([0.0, 0.0, -20_000.0], Join::Touching),
+            false => ([2000.0, 0.0, 0.0], Join::Glued),
+        };
+        let acts = vec![(on[0], What::Fixed), (on[1], What::Force(push))];
+        self.study_demo(plate, acts, |s| (s.size, s.join) = (3.0, join));
+    }
+
+    /// `--demo yielding`: a thin bar bent beyond its strength.
+    pub(in crate::app) fn demo_yielding(&mut self) {
+        let id = self.study_box([100.0, 20.0, 5.0], [0.0; 3]);
+        let on = [0.0, 100.0].map(|x| self.study_face(id, 0, x));
+        let acts = vec![
+            (on[0], What::Fixed),
+            (on[1], What::Force([0.0, 0.0, -270.0])),
+        ];
+        self.study_demo(id, acts, |s| (s.size, s.yields) = (3.0, true));
+        self.fea.measure = Measure::Yielded;
+        self.fea_draw(1.0);
+    }
+
+    /// `--demo shell`: a hollowed box, open on top, with pressure in it.
+    pub(in crate::app) fn demo_shell_study(&mut self) {
+        let base = Arc::new(crate::model::Operand {
+            geom: Geometry::Box {
+                sx: 160.0,
+                sy: 100.0,
+                sz: 60.0,
+            },
+            xf: nurbix_brep::xform::Xform::IDENTITY,
+        });
+        let top = crate::model::PlaneRef {
+            normal: [0.0, 0.0, 1.0],
+            offset: 60.0,
+            name: None,
+        };
+        let shell = Geometry::Shell {
+            base,
+            thickness: 2.0,
+            open: vec![top],
+        };
+        let id = self.add(shell, [0.0; 3]);
+        let mut acts = vec![(self.study_face(id, 2, 0.0), What::Fixed)];
+        for (k, at) in [(0, 2.0), (0, 158.0), (1, 2.0), (1, 98.0)] {
+            acts.push((self.study_face(id, k, at), What::Pressure(0.05)));
+        }
+        self.study_demo(id, acts, |s| s.model = As::Thin);
+    }
+
+    /// `--demo frame`: a gantry of square tube, braced at its corners, under a load on its
+    /// rail and a push at its top.
+    pub(in crate::app) fn demo_frame(&mut self) {
+        let mut d = crate::sketch::SketchData::new(crate::sketch::SketchPlane::Xz);
+        for [a, b] in [
+            [[0.0, 0.0], [0.0, 900.0]],
+            [[0.0, 900.0], [1400.0, 900.0]],
+            [[1400.0, 900.0], [1400.0, 0.0]],
+            [[0.0, 650.0], [250.0, 900.0]],
+            [[1400.0, 650.0], [1150.0, 900.0]],
+        ] {
+            let (p, q) = (d.sk.add_point(a[0], a[1]), d.sk.add_point(b[0], b[1]));
+            d.sk.add_line(p, q);
+        }
+        let op = crate::sketch::SketchOp::Weldment { section: 0 };
+        let id = self.add(
+            Geometry::Sketch {
+                data: Arc::new(d),
+                op,
+            },
+            [0.0; 3],
+        );
+        let joint = |x: f64, z: f64| Some(On::Joint([x, 0.0, z]));
+        let acts = vec![
+            (joint(0.0, 0.0), What::Fixed),
+            (joint(1400.0, 0.0), What::Fixed),
+            (joint(250.0, 900.0), What::Force([0.0, 0.0, -4000.0])),
+            (joint(1150.0, 900.0), What::Force([0.0, 0.0, -4000.0])),
+            (joint(0.0, 900.0), What::Force([1500.0, 0.0, 0.0])),
+        ];
+        self.study_demo(id, acts, |s| {
+            s.model = As::Beams;
+            s.gravity = [0.0, 0.0, -9.81];
+        });
+    }
+}
