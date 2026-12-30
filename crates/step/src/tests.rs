@@ -251,7 +251,7 @@ fn helical_sweeps_survive_a_step_round_trip() {
     assert_eq!(back.parts.len(), 1);
     assert_eq!(back.parts[0].faces.len(), coil.faces.len());
     let (va, vb) = (volume(&coil), volume(&back.parts[0]));
-    assert!((va - vb).abs() / va < 0.02, "{va} vs {vb}");
+    assert!((va - vb).abs() / va < 1e-4, "{va} vs {vb}");
 }
 
 #[test]

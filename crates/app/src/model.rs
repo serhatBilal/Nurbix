@@ -98,6 +98,8 @@ pub enum Geometry {
     Fastener(crate::fastener::Fastener),
     /// A modelled thread's groove, a tool cut from a shaft or a hole (see `thread`).
     Thread(crate::thread::Thread),
+    /// A gear, a bearing, a key… made from its sizes (see `element`).
+    Element(Box<crate::element::Element>),
     /// A sheet metal part: a base with flanges bent from its edges.
     SheetMetal(nurbix_brep::sheet::SheetMetal),
     /// Made from other bodies, which it follows (see `derived`).
@@ -567,6 +569,7 @@ impl Geometry {
             Geometry::Pattern { .. } => "Pattern",
             Geometry::Fastener(_) => "Standard part",
             Geometry::Thread(_) => "Thread",
+            Geometry::Element(ref e) => e.kind(),
             Geometry::SheetMetal(_) => "Sheet metal",
             Geometry::Sketch { .. } => "Sketch",
             Geometry::Linked { ref make, .. } => make.label(),
@@ -631,6 +634,7 @@ impl Geometry {
             Geometry::Brep(ref p) => Some(p.clone()),
             Geometry::Fastener(ref f) => base(f.part()?),
             Geometry::Thread(ref t) => base(t.part()?),
+            Geometry::Element(ref e) => base(e.part().ok()?),
             Geometry::Linked { ref from, ref make } => {
                 let p = make.part(from).ok()?;
                 // an image or a parallel keeps the names of the faces it is of
@@ -3194,6 +3198,7 @@ pub fn explain_failure(geom: &Geometry) -> String {
                 .to_string()
         }
         Geometry::Sketch { .. } => "the sketch does not produce a solid".to_string(),
+        Geometry::Element(e) => e.part().err().unwrap_or_else(|| "no solid".to_string()),
         _ => "no solid".to_string(),
     }
 }
@@ -4080,6 +4085,35 @@ pub fn push_flat(tris: &mut Vec<Vertex>, indices: &mut Vec<u32>, mesh: &TriMesh,
     }
 }
 
+/// How far the faces of two solids go into one another where their triangles overlap.
+fn goes_in(a: &Part, b: &Part, overlap: &TriMesh) -> f64 {
+    let n = overlap.triangles.len();
+    let every = n.div_ceil(300).max(1);
+    let middles = (0..n).step_by(every).map(|t| {
+        let [p, q, r] = overlap.triangle_vertices(t);
+        (p + q + r) * (1.0 / 3.0)
+    });
+    let points: Vec<Vec3> = middles.collect();
+    let into = |own: &Part, other: &Part| {
+        // (each point taken onto the face it is of)
+        let on: Vec<Vec3> = nurbix_brep::deviation::feet(own, &points)
+            .into_iter()
+            .map(|f| f.2)
+            .collect();
+        let (deep, _) = nurbix_brep::deviation::distances(other, &on);
+        deep.into_iter().fold(0.0f64, |m, d| m.max(-d))
+    };
+    into(a, b).max(into(b, a))
+}
+
+/// `m` moved by `d` along a direction no part's faces are likely to keep to.
+pub(crate) fn nudged(m: &TriMesh, d: f64) -> TriMesh {
+    let way = Vec3::new(0.31, 0.53, 0.79) * d;
+    let mut m = m.clone();
+    m.vertices.iter_mut().for_each(|v| *v += way);
+    m
+}
+
 /// The pairs of visible bodies whose solids overlap by more than a sliver (a millionth of the
 /// smaller one: faces that only touch are no interference), largest overlap first. `cache`
 /// must be up to date.
@@ -4088,6 +4122,8 @@ pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
     struct Solid {
         id: u64,
         mesh: TriMesh,
+        /// Its exact faces and where they stand.
+        exact: Option<(Arc<Part>, Xform)>,
         lo: Vec3,
         hi: Vec3,
         volume: f64,
@@ -4123,6 +4159,7 @@ pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
             Some(Solid {
                 id: b.id,
                 mesh,
+                exact: built.part.clone().map(|p| (p, wx)),
                 lo,
                 hi,
                 volume,
@@ -4153,9 +4190,19 @@ pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
             // exactly along the crossings first; bodies that touch or share faces are left to
             // the slower way
             let both = nurbix_mesh::csg::BoolOp::Intersect;
-            let mesh = match nurbix_mesh::corefine::boolean(&a.mesh, &b.mesh, both) {
+            // (faces in one plane cannot be told that way: one body is moved a hair, which is
+            // far quicker than the slow way and changes the volume by next to nothing)
+            let least = (a.hi - a.lo).length().min((b.hi - b.lo).length());
+            let hair = 1e-7 * least;
+            let mut slack = 0.0;
+            let quick = nurbix_mesh::corefine::boolean(&a.mesh, &b.mesh, both).or_else(|_| {
+                slack = hair * a.mesh.surface_area().min(b.mesh.surface_area());
+                nurbix_mesh::corefine::boolean(&a.mesh, &nudged(&b.mesh, hair), both)
+            });
+            let mesh = match quick {
                 Ok(mesh) => mesh,
                 Err(_) => {
+                    slack = 0.0;
                     nurbix_mesh::csg::boolean_tagged_within(
                         &a.mesh,
                         &[],
@@ -4168,7 +4215,16 @@ pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
                 }
             };
             let volume = mesh.signed_volume();
-            let sliver = 1e-6 * a.volume.abs().min(b.volume.abs());
+            let sliver = 1e-6 * a.volume.abs().min(b.volume.abs()) + slack;
+            // round faces that lie on one another (a shaft in its bearing) overlap by the flats of
+            // their triangles alone: what is that thin is judged by the faces themselves
+            let thin = 2.0 * volume < 0.02 * least * mesh.surface_area();
+            if let (true, true, Some(x), Some(y)) = (volume > sliver, thin, &a.exact, &b.exact) {
+                let at = |(p, wx): &(Arc<Part>, Xform)| p.transformed(wx);
+                if goes_in(&at(x), &at(y), &mesh) < 1e-3f64.min(1e-4 * least) {
+                    return Some(None);
+                }
+            }
             Some((volume > sliver).then_some(Clash {
                 a: a.id,
                 b: b.id,
@@ -4492,7 +4548,9 @@ pub fn assemble_scene(
         }
     }
 
+    // (bodies something else stands in for are hidden: the ground stays theirs)
     let extent = world_bounds(bodies, cache, true)
+        .or_else(|| world_bounds(bodies, cache, false))
         .map(|(lo, hi)| lo.x.abs().max(hi.x.abs()).max(lo.y.abs()).max(hi.y.abs()))
         .unwrap_or(5.0)
         .max(1.0);
@@ -5264,6 +5322,43 @@ mod tests {
         let mut hidden = bodies.clone();
         hidden[1].visible = false;
         assert!(interferences(&hidden, &cache).clashes.is_empty());
+    }
+
+    #[test]
+    fn a_shaft_in_its_bore_is_no_clash_and_a_thicker_one_is() {
+        let ring = |id, r: f64| {
+            let of = |r: f64, h: f64, z: f64| {
+                Arc::new(Operand {
+                    geom: Geometry::Cylinder { r, h },
+                    xf: Xform::translation(Vec3::new(0.0, 0.0, z)),
+                })
+            };
+            let geom = Geometry::Boolean {
+                a: of(20.0, 15.0, 0.0),
+                b: of(r, 17.0, -1.0),
+                op: nurbix_mesh::csg::BoolOp::Subtract,
+            };
+            body(id, geom, [0.0, 0.0, 10.0])
+        };
+        let shaft = |r: f64| {
+            let mut b = body(1, Geometry::Cylinder { r, h: 60.0 }, [0.0; 3]);
+            // (its triangles lie otherwise than the bore's)
+            b.rot = [0.0, 0.0, 7.0];
+            b
+        };
+        let found = |r: f64| {
+            let bodies = vec![shaft(r), ring(2, 12.5)];
+            let mut cache = BuiltCache::default();
+            refresh_cache(&bodies, &mut cache);
+            let report = interferences(&bodies, &cache);
+            assert_eq!(report.unjudged, 0);
+            report.clashes.len()
+        };
+        assert_eq!(found(12.5), 0);
+        // two hundredths too thick, as for a press fit
+        assert_eq!(found(12.51), 1);
+        assert_eq!(found(12.7), 1);
+        assert_eq!(found(12.49), 0);
     }
 
     #[test]

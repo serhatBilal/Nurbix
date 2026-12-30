@@ -261,6 +261,8 @@ fn tools() -> Value {
     all.extend(crate::mcp_parts::tools());
     all.extend(crate::mcp_motion::tools());
     all.extend(crate::mcp_strength::tools());
+    all.extend(crate::mcp_elements::tools());
+    all.extend(crate::mcp_compare::tools());
     all.extend(crate::mcp_wires::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
@@ -292,7 +294,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "motion" | "strength" | "deviation" | "relief"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "motion" | "strength" | "deviation" | "relief" | "compare"
             ),
         });
     }
@@ -300,7 +302,8 @@ fn tools() -> Value {
 }
 
 /// The tools that change nothing in the session.
-const READ_ONLY: [&str; 11] = [
+const READ_ONLY: [&str; 12] = [
+    "compare",
     "joins",
     "list",
     "tree",
@@ -638,6 +641,10 @@ impl Session {
             "couple" => self.couple(args),
             "motion" => self.motion(args),
             "strength" => self.strength(args),
+            "gears" => self.gears(args),
+            "element" => self.element(args),
+            "tolerance_chain" => self.tolerance_chain(args),
+            "compare" => self.compare(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),
             "deviation" => self.deviation(args),
             "relief" => self.relief(args),

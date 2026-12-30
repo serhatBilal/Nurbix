@@ -786,7 +786,7 @@ impl W {
                 };
                 bounds.push(format!("#{}", self.emit(format!("{kind}('',#{lp},.T.)"))));
             }
-            // STEP has no screw surface: write a dense bilinear B-spline through it
+            // STEP has no screw surface: written as the B-spline it is all but exactly
             let screw_as_nurbs;
             let surf = if matches!(f.surface, Surface::Screw { .. }) {
                 screw_as_nurbs = screw_to_nurbs(f);
@@ -971,7 +971,6 @@ fn record_text(
 }
 
 fn screw_to_nurbs(f: &nurbix_brep::Face) -> Surface {
-    use nurbix_nurbs::{NurbsSurface, Vec4};
     let mut hint = None;
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for l in &f.loops {
@@ -982,28 +981,9 @@ fn screw_to_nurbs(f: &nurbix_brep::Face) -> Surface {
             hi = [hi[0].max(u), hi[1].max(v)];
         }
     }
-    let (nu, nv) = (
-        (((hi[0] - lo[0]) / 0.05).ceil() as usize).clamp(2, 4000),
-        (((hi[1] - lo[1]).abs().max(1e-9) / 0.05).ceil() as usize).clamp(1, 64),
-    );
-    let mut ctrl = Vec::with_capacity((nu + 1) * (nv + 1));
-    for i in 0..=nu {
-        for j in 0..=nv {
-            let u = lo[0] + (hi[0] - lo[0]) * i as f64 / nu as f64;
-            let v = lo[1] + (hi[1] - lo[1]) * j as f64 / nv as f64;
-            let p = f.surface.point(u, v);
-            ctrl.push(Vec4::new(p.x, p.y, p.z, 1.0));
-        }
-    }
-    let knots = |n: usize| {
-        let mut k = vec![0.0, 0.0];
-        k.extend((1..n).map(|i| i as f64 / n as f64));
-        k.extend([1.0, 1.0]);
-        k
-    };
-    NurbsSurface::from_homogeneous((1, 1), (knots(nu), knots(nv)), (nu + 1, nv + 1), ctrl)
+    (f.surface.screw_nurbs([lo[0], hi[0]], [lo[1], hi[1]]))
         .map(Surface::nurbs)
-        .expect("sampled screw surface")
+        .expect("a stretch of a screw surface")
 }
 
 /// Serialise parts as an AP214 file with one `PRODUCT` per part.

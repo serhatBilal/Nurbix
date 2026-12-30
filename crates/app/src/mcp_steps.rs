@@ -378,7 +378,12 @@ impl Session {
     }
 
     /// `geom` in place of body `i`, `bound` of its values going by expressions.
-    fn change(&mut self, i: usize, geom: Geometry, bound: Bound) -> Result<Value, String> {
+    pub(crate) fn change(
+        &mut self,
+        i: usize,
+        geom: Geometry,
+        bound: Bound,
+    ) -> Result<Value, String> {
         self.next_id += 1;
         let b = &mut self.bodies[i];
         b.geom = geom;
@@ -418,7 +423,7 @@ impl Session {
 
     /// Body `i`'s geometry for a step to go on. None for a body scaled where it stands, whose
     /// steps would be measured in another size: it is made a fixed shape.
-    fn under(&self, i: usize) -> Option<Arc<Operand>> {
+    pub(crate) fn under(&self, i: usize) -> Option<Arc<Operand>> {
         let b = &self.bodies[i];
         ((b.world_xform().s - 1.0).abs() < 1e-12).then(|| {
             Arc::new(Operand {

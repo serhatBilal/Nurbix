@@ -16,6 +16,7 @@ mod extent;
 pub mod features;
 pub mod fill;
 pub mod fillet;
+pub mod gear;
 pub mod geom;
 pub mod heal;
 pub mod helix;

@@ -3,7 +3,7 @@
 use super::*;
 
 /// The values of Properties that are counts and factors, not lengths.
-const PLAIN: [&str; 8] = [
+const PLAIN: [&str; 14] = [
     "Ribs",
     "Count",
     "Count 2",
@@ -12,6 +12,12 @@ const PLAIN: [&str; 8] = [
     "Bulge",
     "Tension 1",
     "Tension 2",
+    "Teeth",
+    "Teeth of the other",
+    "Threads",
+    "Threads of the worm",
+    "Profile shift",
+    "Module",
 ];
 
 /// The choice of continuity as a row of buttons; whether it was changed.
@@ -120,6 +126,7 @@ impl NurbixApp {
         // a standard part named after itself keeps the name of what it becomes
         let part_name = match &b.geom {
             Geometry::Fastener(f) => Some(f.name()),
+            Geometry::Element(e) => Some(e.name()),
             _ => None,
         };
         let mut part_resized = false;
@@ -348,6 +355,43 @@ impl NurbixApp {
                     }
                     if f.kind.has_length() {
                         dv(ui, "Length", &mut f.length, 1.0, &mut geom_changed);
+                    }
+                }
+                Geometry::Element(e) => {
+                    if let Some((size, all)) = e.sizes() {
+                        ui.label(tr("Size"));
+                        let was = size.clone();
+                        egui::ComboBox::from_id_salt("element_size")
+                            .selected_text(was.clone())
+                            .show_ui(ui, |ui| {
+                                for s in all {
+                                    ui.selectable_value(size, s.clone(), s);
+                                }
+                            });
+                        ui.end_row();
+                        part_resized |= *size != was;
+                    }
+                    for (label, v, of) in e.values() {
+                        use crate::element::Of;
+                        let least = match of {
+                            Of::Long(l) | Of::Count(l) | Of::Degrees(l, _) => l,
+                            Of::Any | Of::Shift => f64::MIN,
+                        };
+                        if let Of::Count(_) = of {
+                            // (dragged through fractions: the part is made of whole teeth)
+                            let was = *v;
+                            dv(ui, label, v, least, &mut geom_changed);
+                            if *v != was {
+                                *v = v.round();
+                            }
+                        } else {
+                            dv(ui, label, v, least, &mut geom_changed);
+                        }
+                    }
+                    for (label, on) in e.flags() {
+                        ui.label(tr(label));
+                        part_resized |= ui.checkbox(on, "").changed();
+                        ui.end_row();
                     }
                 }
                 Geometry::Linked { make, .. } => {
@@ -674,9 +718,14 @@ impl NurbixApp {
             geom_changed = true;
             self.edit_started = true;
         }
-        if let (Some(was), Geometry::Fastener(f)) = (&part_name, &b.geom) {
-            if *was == b.name && f.name() != *was {
-                b.name = f.name();
+        let now = match &b.geom {
+            Geometry::Fastener(f) => Some(f.name()),
+            Geometry::Element(e) => Some(e.name()),
+            _ => None,
+        };
+        if let (Some(was), Some(now)) = (part_name, now) {
+            if was == b.name && now != was {
+                b.name = now;
             }
         }
         // sheet metal: the flange of each edge as its bends, and the flat pattern

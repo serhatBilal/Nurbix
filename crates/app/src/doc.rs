@@ -967,6 +967,10 @@ enum GeomDto {
     Thread {
         thread: crate::thread::Thread,
     },
+    /// A gear, a bearing, a key… made from its sizes.
+    Element {
+        element: Box<crate::element::Element>,
+    },
     /// A sheet metal part: base sizes, bend radius, K-factor and the flanges of its edges
     /// (edge, insets at its two ends, bends as angle and straight length).
     SheetMetal {
@@ -1231,6 +1235,8 @@ struct FileDto {
     motion: Option<crate::mechanism::Study>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     strength: Vec<crate::strength::Study>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chains: Vec<crate::chain::Chain>,
 }
 
 /// A reference plane (`a` origin, `b` normal, `c` x), axis (`a` point, `b` direction) or
@@ -2074,6 +2080,8 @@ pub struct Settings {
     pub motion: Option<crate::mechanism::Study>,
     /// The strength studies.
     pub strength: Vec<crate::strength::Study>,
+    /// The tolerance chains.
+    pub chains: Vec<crate::chain::Chain>,
 }
 
 /// A configuration of the project: parameters with other expressions, and features left out
@@ -2314,6 +2322,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             fastener: f.clone(),
         },
         Geometry::Thread(t) => GeomDto::Thread { thread: t.clone() },
+        Geometry::Element(e) => GeomDto::Element { element: e.clone() },
         Geometry::SheetMetal(s) => GeomDto::SheetMetal {
             width: s.width,
             length: s.length,
@@ -2696,6 +2705,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
         },
         GeomDto::Fastener { fastener } => Geometry::Fastener(fastener),
         GeomDto::Thread { thread } => Geometry::Thread(thread),
+        GeomDto::Element { element } => Geometry::Element(element),
         GeomDto::SheetMetal {
             width,
             length,
@@ -3241,6 +3251,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         turning: settings.turning.clone(),
         motion: settings.motion.clone(),
         strength: settings.strength.clone(),
+        chains: settings.chains.clone(),
     };
     serde_json::to_string(&dto).expect("document serialises")
 }
@@ -3308,6 +3319,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         turning: dto.turning,
         motion: dto.motion,
         strength: dto.strength,
+        chains: dto.chains,
     };
     let mut settings = settings;
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();

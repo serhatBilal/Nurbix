@@ -14,6 +14,8 @@ use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 
 mod cam;
+mod chains;
+mod changes;
 mod checks;
 mod components;
 mod cut2d;
@@ -21,6 +23,7 @@ mod demos;
 mod deviation;
 mod dims;
 pub(crate) mod drawing;
+mod elements;
 mod exchange;
 mod faces;
 mod family;
@@ -480,6 +483,11 @@ pub struct NurbixApp {
     feature_pattern: Option<patterns::FeaturePatternDialog>,
     /// Create ▸ Standard part…, while open.
     standard_part: Option<fasteners::StandardPartDialog>,
+    /// Create ▸ Gears… and Create ▸ Machine element….
+    gears: Option<elements::GearsDialog>,
+    chains: chains::ChainState,
+    changes: changes::ChangesState,
+    element: Option<elements::ElementDialog>,
     /// Modify ▸ Knit surfaces…, while open.
     knit_dialog: Option<knit::KnitDialog>,
     loft_dialog: Option<loft::LoftDialog>,
@@ -772,6 +780,10 @@ impl NurbixApp {
             plastic: None,
             feature_pattern: None,
             standard_part: None,
+            gears: None,
+            chains: Default::default(),
+            changes: Default::default(),
+            element: None,
             knit_dialog: None,
             loft_dialog: None,
             loft_wanted: None,
@@ -935,6 +947,7 @@ impl NurbixApp {
         params.turning = self.lathe.rest.clone();
         params.motion = self.moving.rest.clone();
         params.strength = self.fea.rest.clone();
+        params.chains = self.chains.rest.clone();
         self.drawing_stepped = true;
         self.dirty = true;
         self.edits += 1;
@@ -959,13 +972,15 @@ impl NurbixApp {
             self.lathe.rest = self.settings.turning.clone();
             self.moving.rest = self.settings.motion.clone();
             self.fea.rest = self.settings.strength.clone();
+            self.chains.rest = self.settings.chains.clone();
             return;
         }
         let same = self.settings.drawing == self.drawing_rest
             && self.settings.machining == self.jobs.rest
             && self.settings.turning == self.lathe.rest
             && self.settings.motion == self.moving.rest
-            && self.settings.strength == self.fea.rest;
+            && self.settings.strength == self.fea.rest
+            && self.settings.chains == self.chains.rest;
         if same || ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -976,6 +991,7 @@ impl NurbixApp {
         self.lathe.rest = self.settings.turning.clone();
         self.moving.rest = self.settings.motion.clone();
         self.fea.rest = self.settings.strength.clone();
+        self.chains.rest = self.settings.chains.clone();
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
@@ -992,6 +1008,7 @@ impl NurbixApp {
         self.lathe.rest = self.settings.turning.clone();
         self.moving.rest = self.settings.motion.clone();
         self.fea.rest = self.settings.strength.clone();
+        self.chains.rest = self.settings.chains.clone();
         self.evaluate_parameters();
         self.upload_pending = true;
         was
@@ -1428,6 +1445,10 @@ impl eframe::App for NurbixApp {
         self.plastic_dialog_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
+        self.gears_ui(ctx);
+        self.chains_ui(ctx);
+        self.changes_ui(ctx);
+        self.element_ui(ctx);
         self.knit_ui(ctx);
         self.loft_ui(ctx);
         self.sweep_ui(ctx);

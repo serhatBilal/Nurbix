@@ -972,6 +972,11 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some("tolerance-chain")) => app.chain_demo(),
+            (_, Some("changes")) => app.changes_demo(),
+            (_, Some(d)) if d.starts_with("gears") || d.starts_with("element") => {
+                app.elements_demo(d)
+            }
             (_, Some(d)) if d == "knit" || d == "knit-done" => {
                 // a box's six faces as surface bodies of their own: the Knit window, or knit
                 let cube = nurbix_brep::primitives::box_part(40.0, 30.0, 20.0);

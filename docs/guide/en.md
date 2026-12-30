@@ -83,6 +83,8 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Thread:** pick the round edge at a shaft's or hole's end, then **Modify ▸ Thread**.
 - **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…**, **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…**.
 - **Standard parts:** **Create ▸ Standard part…** adds bolts, nuts and washers.
+- **Gears:** **Create ▸ Gears…** makes two gears that fit each other: give the teeth, the module and the width. With power and speed it checks their strength. **Insert** puts them in mesh so that one turns the other.
+- **Bearings, keys, retaining rings, pins and seals:** pick a shaft or a bore (**F2**), then **Create ▸ Machine element…**. The sizes that fit are offered, and the keyway or groove is cut for you.
 
 ## Assemblies
 Bodies in one project make an assembly. Mates place them:
@@ -98,6 +100,8 @@ A part that several projects use can have a file of its own: **Properties ▸ Co
 Mates may close a loop, as in a four-bar linkage: change the **Turn** of its crank in Properties, or run a motion study, and the other parts follow.
 
 **Assembly ▸ Motion simulation…** works out how the mechanism moves over time. Pick a joint in its list and give it a motor (a speed, for example), give the driven shaft its load as a brake, add forces and springs, and choose **Work out**. The motion plays below the view with the forces in the joints as arrows, and curves show speeds, forces, the motor's torque and its power; point at a curve to read it, **Save as CSV…** for a table. Gears, belts, racks and screws are made in Properties: tick **Coupled** on the hinge or slider that follows. Bodies do not touch one another in it: only mates and couplings hold them.
+
+**Analysis ▸ Tolerance chain…** tells how much a gap in the assembly varies when every part keeps to its tolerances: pick the two faces of the gap, and the parts between them are found. Say how large the gap may be and it tells whether that holds, and which part matters most.
 
 **Assembly ▸ Interference check** shows where bodies overlap, **Assembly ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.
 
@@ -128,7 +132,7 @@ Analysis results are estimates for design, not certified calculations: check imp
 - **File ▸ Export…** writes STEP (with PMI), IGES, STL, OBJ, 3MF, glTF and 3D PDF.
 - Projects are `.nbx` files. **File ▸ Open recent** lists the latest ones.
 - Unsaved work is saved in the background every two minutes; after a crash or power cut the next start offers it back.
-- **File ▸ Revisions…** keeps numbered copies of a project with notes and compares them.
+- **File ▸ Revisions…** keeps numbered copies of a project with notes and compares them. **Analysis ▸ Compare shapes…** shows in colour which faces changed, also between two bodies.
 
 ## AI assistants and the command line
 Nurbix has a built-in Model Context Protocol server, so an AI assistant can model with it. In Claude Code: `claude mcp add nurbix -- nurbix mcp`. The assistant can make solids from profiles, drill, round, combine, pattern and mirror, measure mass and sections, check interference, render a picture, write STEP, drawings and G-code, and undo a step.

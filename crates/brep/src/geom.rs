@@ -487,9 +487,97 @@ pub enum Surface {
     },
 }
 
+/// The height over `o` along the unit `axis` of a curve that lies in one plane square to it.
+fn level_of(curve: &Curve, o: Vec3, axis: Vec3) -> Option<f64> {
+    let high = |p: Vec3| (p - o).dot(axis);
+    match curve {
+        Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => {
+            (frame.z.cross(axis).length() < 1e-12).then(|| high(frame.o))
+        }
+        Curve::Nurbs(c) => {
+            let mut all = c
+                .control_points()
+                .iter()
+                .map(|p| high(Vec3::new(p.x, p.y, p.z) * (1.0 / p.w)));
+            let first = all.next()?;
+            all.all(|h| (h - first).abs() < 1e-11 * (1.0 + first.abs()))
+                .then_some(first)
+        }
+        _ => None,
+    }
+}
+
+/// The cosine and the sine over `[a, b]` (radians) as one quintic B-spline `(cos, sin, u)`, off by
+/// less than 2e-9.
+fn turning(a: f64, b: f64) -> Option<nurbix_nurbs::NurbsCurve> {
+    let n = (((b - a).abs() / 0.15).ceil() as usize).max(8);
+    let us: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
+    let points = us.iter().map(|u| {
+        let t = a + (b - a) * u;
+        Vec3::new(t.cos(), t.sin(), t)
+    });
+    nurbix_nurbs::fit::interpolate_curve_at(&points.collect::<Vec<_>>(), &us, 5).ok()
+}
+
+/// The way of `p` on a screw about the axis through `o` along the unit `axis`, `pitch` its
+/// advance in a turn, over the angle `turn`: a quintic B-spline.
+pub fn screw_curve(
+    p: Vec3,
+    o: Vec3,
+    axis: Vec3,
+    pitch: f64,
+    turn: f64,
+) -> Option<nurbix_nurbs::NurbsCurve> {
+    let c = turning(0.0, turn)?;
+    let along = axis * (p - o).dot(axis);
+    let x = p - o - along;
+    let y = axis.cross(x);
+    let mut all: Vec<Vec3> = (c.control_points().iter())
+        .map(|q| o + along + x * q.x + y * q.y + axis * (pitch * q.z / TAU))
+        .collect();
+    all[0] = p;
+    nurbix_nurbs::NurbsCurve::new_bspline(c.degree(), c.knots().to_vec(), &all).ok()
+}
+
 impl Surface {
     pub fn nurbs(s: NurbsSurface) -> Surface {
         Surface::Nurbs(NurbsPatch::new(Arc::new(s)))
+    }
+
+    /// A screw surface over the turn `u` and the stretch `v` of its curve as a B-spline: every
+    /// control point of the curve goes round with the angle's own spline, so that it is off by
+    /// less than 1e-8 of the distance from the axis.
+    pub fn screw_nurbs(&self, u: [f64; 2], v: [f64; 2]) -> Option<NurbsSurface> {
+        let Surface::Screw {
+            curve,
+            origin,
+            axis,
+            pitch,
+        } = self
+        else {
+            return None;
+        };
+        let c = curve.nurbs_between(v[0], v[1])?;
+        let t = turning(u[0], u[1])?;
+        let mut net = Vec::new();
+        for q in t.control_points() {
+            for h in c.control_points() {
+                let p = Vec3::new(h.x, h.y, h.z) * (1.0 / h.w) - *origin;
+                let along = *axis * p.dot(*axis);
+                let x = p - along;
+                let p =
+                    *origin + along + x * q.x + axis.cross(x) * q.y + *axis * (pitch * q.z / TAU);
+                net.push(nurbix_nurbs::Vec4::new(
+                    p.x * h.w,
+                    p.y * h.w,
+                    p.z * h.w,
+                    h.w,
+                ));
+            }
+        }
+        let size = (t.control_points().len(), c.control_points().len());
+        let knots = (t.knots().to_vec(), c.knots().to_vec());
+        NurbsSurface::from_homogeneous((t.degree(), c.degree()), knots, size, net).ok()
     }
 
     /// The surface over a wider stretch of its parameters, about `d` more in space on every
@@ -1254,6 +1342,18 @@ impl Surface {
                 // alternate between undoing the screw motion for the current `u` and projecting
                 // onto the curve; `u` is unwrapped against the hint so multi-turn surfaces stay
                 // continuous along a boundary
+                // (a curve in one plane square to the axis, as a gear's outline: how high the point
+                // is tells how far it was turned)
+                if let Some(h) = level_of(curve, *origin, *axis).filter(|_| pitch.abs() > 1e-12) {
+                    let up = (p - *origin).dot(*axis) - h;
+                    let u = TAU * up / pitch;
+                    let own = rotate_about(p - *axis * up, *origin, *axis, -u);
+                    let v = curve.inverse(own);
+                    return match (hint, curve.period()) {
+                        (Some((_, hv)), Some(per)) => (u, v + ((hv - v) / per).round() * per),
+                        _ => (u, v),
+                    };
+                }
                 let radial = |q: Vec3| (q - *origin) - *axis * (q - *origin).dot(*axis);
                 let ep = radial(p);
                 let mut u = hint.map_or(0.0, |h| h.0);

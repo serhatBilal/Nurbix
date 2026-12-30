@@ -95,24 +95,16 @@ pub fn helix_sweep_local(profile: &Profile, pitch: f64, turns: f64) -> Result<Pa
         let rungs: Vec<Arc<Edge>> = if full_ring {
             Vec::new()
         } else {
-            let steps = ((theta / (std::f64::consts::PI / 12.0)).ceil() as usize).max(2);
             l.segs
                 .iter()
                 .map(|s| {
                     let q = s.start();
-                    let q3 = Vec3::new(q[0], q[1], 0.0);
-                    let mut pts: Vec<Vec3> = (0..=steps)
-                        .map(|k| {
-                            let t = theta * k as f64 / steps as f64;
-                            Xform::rotation_about(up, t)
-                                .then(&Xform::translation(up * (pitch * t / TAU)))
-                                .point(q3)
-                        })
-                        .collect();
-                    let (a, b) = (q3, screw.point(q3));
-                    pts[0] = a;
-                    pts[steps] = b;
-                    Arc::new(Edge::new(Curve::Polyline(Arc::new(pts)), a, b, true))
+                    let a = Vec3::new(q[0], q[1], 0.0);
+                    let c = crate::geom::screw_curve(a, Vec3::ZERO, up, pitch, theta)
+                        .expect("points of a screw");
+                    let (lo, hi) = c.domain();
+                    let b = screw.point(a);
+                    Arc::new(Edge::spanning(Curve::Nurbs(Arc::new(c)), a, b, lo, hi))
                 })
                 .collect()
         };
@@ -284,5 +276,20 @@ mod tests {
             helix_sweep_local(&rect(-1.0, 0.0, 1.0, 1.0), 3.0, 1.0).err(),
             Some(HelixError::OnAxis)
         );
+    }
+
+    #[test]
+    fn a_rounded_profile_keeps_its_volume() {
+        for (w, h, r) in [(4.0, 3.0, 0.8), (6.0, 2.0, 1.0)] {
+            let mut p = Profile::rounded_rectangle(w, h, r);
+            let area = p.area();
+            p = p.translated([8.0, 0.0]);
+            let (v, closed, bad) = measure(&helix_sweep_local(&p, 7.0, 1.5).unwrap());
+            let want = area * TAU * (8.0 + 0.5 * w) * 1.5;
+            assert!(
+                closed && bad == 0 && (v / want - 1.0).abs() < 3e-3,
+                "{v} {want}"
+            );
+        }
     }
 }

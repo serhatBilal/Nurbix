@@ -244,7 +244,8 @@ fn face_nurbs(face: &Face, defl: f64) -> Option<NurbsSurface> {
             make_extrusion(&moved, *dir * (v1 - v0)).ok()?
         }
         Surface::Mesh(_) => return None,
-        Surface::Offset { .. } | Surface::Screw { .. } => {
+        Surface::Screw { .. } => face.surface.screw_nurbs([b[0], b[1]], [b[2], b[3]])?,
+        Surface::Offset { .. } => {
             // no exact B-spline: interpolate a grid over the face
             let n = 13;
             let grid: Vec<Vec3> = (0..n)

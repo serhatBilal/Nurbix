@@ -111,6 +111,12 @@ impl Laid {
 /// The signed distance of each of `points` to `part` (positive outside; of an open surface, on
 /// the side its normals point to) and the part's outward normal nearest each.
 pub fn distances(part: &Part, points: &[Vec3]) -> (Vec<f64>, Vec<Vec3>) {
+    let all = feet(part, points).into_iter();
+    all.map(|(d, n, _)| (d, n)).unzip()
+}
+
+/// [`distances`] with the point of the part nearest each.
+pub fn feet(part: &Part, points: &[Vec3]) -> Vec<(f64, Vec3, Vec3)> {
     let params = TessParams::for_part(part);
     let (mut mesh, tags, _) = tessellate_part_tagged(part, &params);
     // (faces have the very same points along an edge they share: one each, the triangles
@@ -152,12 +158,12 @@ pub fn distances(part: &Part, points: &[Vec3]) -> (Vec<f64>, Vec<Vec3>) {
                 }
             }
             match best {
-                Some((off, q, Some(m))) => (if (p - q).dot(m) < 0.0 { -off } else { off }, m),
-                Some((off, _, None)) => (off.copysign(d), n),
-                None => (d, n),
+                Some((off, q, Some(m))) => (if (p - q).dot(m) < 0.0 { -off } else { off }, m, q),
+                Some((off, q, None)) => (off.copysign(d), n, q),
+                None => (d, n, p - n * d),
             }
         })
-        .unzip()
+        .collect()
 }
 
 #[cfg(test)]

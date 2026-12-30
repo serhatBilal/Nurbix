@@ -57,6 +57,10 @@ pub(super) enum Cmd {
     Hole,
     FeaturePattern,
     StandardPart,
+    Gears,
+    MachineElement,
+    Chain,
+    Changes,
     Knit,
     Loft,
     Sweep,
@@ -270,6 +274,26 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::StandardPart,
         "Create > Standard part…",
         "standart parça kütüphane cıvata somun pul vida bağlantı elemanı",
+    ),
+    (
+        Cmd::Gears,
+        "Create > Gears…",
+        "dişli çark düz helisel çift helis iç dişli kremayer konik sonsuz vida modül diş redüktör gear spur helical ring rack bevel worm",
+    ),
+    (
+        Cmd::Changes,
+        "Analysis > Compare shapes…",
+        "karşılaştır fark sürüm revizyon değişiklik geometri compare diff revision changed faces",
+    ),
+    (
+        Cmd::Chain,
+        "Analysis > Tolerance chain…",
+        "tolerans zinciri analizi yığılma boşluk montaj en kötü durum istatistik stack up gap worst case rss",
+    ),
+    (
+        Cmd::MachineElement,
+        "Create > Machine element…",
+        "makine elemanı rulman kama segman emniyet halkası pim keçe yatak bearing key circlip snap ring dowel seal",
     ),
     (
         Cmd::Move,
@@ -782,6 +806,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::MirrorY
             | Cmd::MirrorZ
             | Cmd::StandardPart
+            | Cmd::MachineElement
             | Cmd::Hole
             | Cmd::FeaturePattern
             | Cmd::Split
@@ -1007,6 +1032,10 @@ impl NurbixApp {
             }
             Cmd::Reference => self.open_references(),
             Cmd::StandardPart => self.open_standard_part(),
+            Cmd::Gears => self.open_gears(),
+            Cmd::MachineElement => self.open_element(),
+            Cmd::Chain => self.open_chains(),
+            Cmd::Changes => self.open_changes(),
             Cmd::Pattern => self.pattern = Some(Default::default()),
             Cmd::Shell => self.shell_dialog = Some(1.0),
             Cmd::Fillet | Cmd::Chamfer => {

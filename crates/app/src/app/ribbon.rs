@@ -150,6 +150,8 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     vec![
                         (Run(Cmd::Import), Icon::Import, "Import"),
                         (Run(Cmd::StandardPart), Icon::StandardPart, "Standard"),
+                        (Run(Cmd::Gears), Icon::Gear, "Gears"),
+                        (Run(Cmd::MachineElement), Icon::Bearing, "Elements"),
                         (Run(Cmd::Move), Icon::Move, "Move"),
                         (Run(Cmd::Duplicate), Icon::Copy, "Duplicate"),
                         (Run(Cmd::Pattern), Icon::Pattern, "Pattern"),
@@ -234,6 +236,8 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::Measure), Icon::Measure, "Measure"),
                         (Run(Cmd::Section), Icon::Section, "Section"),
                         (Run(Cmd::Interference), Icon::Interference, "Interference"),
+                        (Run(Cmd::Chain), Icon::Chain, "Tolerances"),
+                        (Run(Cmd::Changes), Icon::Changes, "Compare"),
                         (Run(Cmd::Rules), Icon::Check, "Rules"),
                     ],
                 ),

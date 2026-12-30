@@ -47,10 +47,29 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   largest value marked, and gives the forces of the supports. Materials with their strengths from
   structural steel to plastics. Also as `nurbix strength` on the command line, which fails when a part does
   not bear its loads, and as the `strength` tool for assistants.
+- **Gears.** Create ▸ Gears makes two gears that run together with the teeth a cutter would leave: involute
+  flanks, true feet, undercut where there is one. Outside gears (straight, helical, herringbone), ring gears,
+  racks, bevel gears and worms with their wheels; profile shifts chosen or made to fit a given distance;
+  strength of feet and flanks after ISO 6336. They are inserted in mesh and coupled. The teeth are exact
+  faces that can be drawn, exported and machined.
+- **Machine elements.** Create ▸ Machine element puts ball and roller bearings, keys, retaining rings, dowel pins
+  and shaft seals on a picked shaft or into a picked bore: the sizes that fit are offered, the keyway or
+  groove is cut, and a bearing's life is told for its load and speed.
+- **Tolerance chains.** Analysis ▸ Tolerance chain tells how much the distance between two faces of an assembly
+  varies, worst case and likely, finds the parts between them by itself and says which one matters most.
+- **Two versions of a part compared face by face.** Analysis ▸ Compare shapes, and Compare in File ▸ Revisions,
+  show new, changed and gone faces in colour, with the volume, area and mass before and after. Works on
+  imported parts too.
+- **Assistants have the tools** `gears`, `element`, `tolerance_chain` and `compare`.
 - **Ring gears:** a gear coupling may be with teeth inside. Assistants can couple mates with the `couple` tool.
 - **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
 
 ### Changed
+- **The interference check is quick and right for parts that fit exactly.** A shaft in a bearing of its own size
+  was told to overlap, for the flats of the triangles they are shown with; now the round faces themselves
+  decide. Gears in mesh are checked in a moment instead of a minute.
+- **Threads and springs have true helical edges** where they had chains of short straight lines, in the
+  program and in the STEP and IGES files it writes.
 - **The mesh for analysis stands on the part's own faces and edges.** Sharp edges were bevelled a little,
   which doubled the stress shown beside some of them. Elements follow curves and thin walls and grow
   inwards, so that there are fewer of them for the same exactness.

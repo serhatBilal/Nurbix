@@ -62,6 +62,7 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
         Geometry::Fastener(f) if f.kind.has_length() => {
             (field == "Length").then_some(&mut f.length)
         }
+        Geometry::Element(e) => e.value_mut(field),
         Geometry::SheetMetal(s) => match field {
             "Width" => Some(&mut s.width),
             "Length" => Some(&mut s.length),
@@ -299,6 +300,15 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         let Some(node) = node_at(g, &[k]) else {
             continue;
         };
+        if let Geometry::Element(e) = node {
+            let mut e = e.clone();
+            out.extend(
+                e.values()
+                    .into_iter()
+                    .map(|(f, v, _)| (vec![k], f.to_string(), *v)),
+            );
+            continue;
+        }
         for &f in FIELDS {
             if let Some(v) = value(node, f) {
                 out.push((vec![k], f.to_string(), v));

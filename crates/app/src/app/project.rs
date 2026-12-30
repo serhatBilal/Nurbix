@@ -343,6 +343,9 @@ impl NurbixApp {
                     None
                 }
             };
+            if let Ok(old) = crate::revisions::text_of(p, n) {
+                self.compare_with(tf!("From revision {} to the model now", n), old, p);
+            }
         }
         if close {
             self.revisions_open = false;

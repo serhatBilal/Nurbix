@@ -74,7 +74,10 @@ fn body_icon(label: &str) -> Icon {
         "Mesh" => Icon::MeshSolid,
         "Pattern" => Icon::Pattern,
         "Standard part" => Icon::StandardPart,
-        "Thread" => Icon::Thread,
+        "Thread" | "Worm" => Icon::Thread,
+        "Gear" | "Ring gear" | "Rack" | "Bevel gear" | "Worm wheel" => Icon::Gear,
+        "Bearing" | "Shaft seal" | "Retaining ring" => Icon::Bearing,
+        "Parallel key" | "Dowel pin" => Icon::StandardPart,
         "Surface" => Icon::Plane,
         "Skin surface" | "Coons surface" | "Gordon surface" | "Fill" | "Blend surface"
         | "Offset surface" | "Extend surface" | "Trim surface" | "Match surface" => Icon::Plane,

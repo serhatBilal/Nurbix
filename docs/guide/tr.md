@@ -83,6 +83,8 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Diş:** bir milin ya da deliğin ucundaki dairesel kenarı seçin, sonra **Değiştir ▸ Diş**.
 - **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…**, **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…**.
 - **Standart parçalar:** **Oluştur ▸ Standart parça…** cıvata, somun ve pul ekler.
+- **Dişliler:** **Oluştur ▸ Dişliler…** birbirine uyan iki dişli yapar: diş sayılarını, modülü ve genişliği verin. Güç ve devir girilirse dayanımlarını denetler. **Ekle** ikisini birbirine geçmiş ve biri ötekini döndürecek biçimde yerleştirir.
+- **Rulman, kama, segman, pim ve keçe:** bir mil ya da delik seçin (**F2**), sonra **Oluştur ▸ Makine elemanı…**. Uyan boyutlar önerilir, kama yuvası ya da kanal sizin için açılır.
 
 ## Montajlar
 Bir projedeki gövdeler bir montaj oluşturur. Eşleşmeler onları yerleştirir:
@@ -98,6 +100,8 @@ Birden çok projede kullanılan parçanın kendi dosyası olabilir: **Özellikle
 Eşlemeler, dört çubuk mekanizmasında olduğu gibi kapalı bir döngü kurabilir: Özellikler'de krankın **Dönüş** değerini değiştirin ya da hareket etüdü çalıştırın, öteki parçalar onu izler.
 
 **Montaj ▸ Hareket benzetimi…** mekanizmanın zaman içinde nasıl hareket ettiğini hesaplar. Listeden bir bağlantı seçip ona bir motor verin (örneğin bir hız), tahrik edilen mile yükünü fren olarak girin, kuvvet ve yay ekleyin, sonra **Hesapla**'yı seçin. Hareket görünümün altında oynatılır; bağlantılardaki kuvvetler ok olarak, hızlar, kuvvetler, motorun torku ve gücü eğri olarak görünür. Bir eğrinin üzerine gelince değeri okunur, **CSV kaydet…** tablo yazar. Dişli, kayış, kremayer ve vida bağları Özellikler'de kurulur: izleyen menteşe ya da kızakta **Bağlı**'yı işaretleyin. Gövdeler burada birbirine çarpmaz: onları yalnızca eşlemeler ve bağlar tutar.
+
+**Analiz ▸ Tolerans zinciri…** her parça kendi toleransında kaldığında montajdaki bir boşluğun ne kadar değiştiğini söyler: boşluğun iki yüzünü seçin, aradaki parçaları program bulur. Boşluğun ne kadar olabileceğini yazarsanız tutup tutmadığını ve en çok hangi parçanın etkilediğini de söyler.
 
 **Montaj ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Montaj ▸ Malzeme listesi** parçaları gösterir; hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.
 
@@ -128,7 +132,7 @@ Analiz sonuçları tasarım için tahminlerdir, onaylı hesaplar değildir: öne
 - **Dosya ▸ … dışa aktar** STEP (PMI ile), IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazar.
 - Projeler `.nbx` dosyalarıdır. **Dosya ▸ Son açılanlar** en son açılanları listeler.
 - Kaydedilmemiş iş arka planda iki dakikada bir saklanır; bir çökme ya da elektrik kesintisinden sonraki açılışta geri getirilmek üzere sunulur.
-- **Dosya ▸ Revizyonlar…** bir projenin notlu, numaralı kopyalarını tutar ve karşılaştırır.
+- **Dosya ▸ Revizyonlar…** bir projenin notlu, numaralı kopyalarını tutar ve karşılaştırır. **Analiz ▸ Biçimleri karşılaştır…** hangi yüzlerin değiştiğini renkle gösterir; iki gövdeyi de karşılaştırır.
 
 ## Yapay zekâ asistanları ve komut satırı
 Nurbix'in içinde bir Model Context Protocol sunucusu vardır; bir yapay zekâ asistanı onunla modelleyebilir. Claude Code'da: `claude mcp add nurbix -- nurbix mcp`. Asistan profilden katı yapabilir, delebilir, yuvarlatabilir, birleştirebilir, desenleyip aynalayabilir, kütle ve kesit ölçebilir, girişimi denetleyebilir, bir görüntü üretebilir, STEP, teknik resim ve G-code yazabilir ve bir adımı geri alabilir.

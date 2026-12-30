@@ -342,6 +342,9 @@ impl NurbixApp {
                     .filter(|b| studied.contains(&b.id))
                     .for_each(|b| b.visible = false);
             }
+            if self.changes_shown().is_some() {
+                (shown.to_mut().iter_mut()).for_each(|b| b.visible = false);
+            }
             if let Some((_, _, false)) = self.job_drawn().or_else(|| self.lathe_drawn()) {
                 // the material stands in for the bodies it is cut into
                 let ids = match self.lathe_part() {
@@ -419,6 +422,13 @@ impl NurbixApp {
                 }
                 scene.ref_lines.extend_from_slice(lines);
             }
+            let over = (&mut scene.overlay_tris, &mut scene.overlay_indices);
+            self.changes_scene(
+                &mut scene.tris,
+                &mut scene.indices,
+                over,
+                &mut scene.ref_lines,
+            );
             if let Some((m, lines)) = self.fea_drawn() {
                 let k = scene.tris.len() as u32;
                 scene.tris.extend_from_slice(&m.tris);
@@ -501,6 +511,7 @@ impl NurbixApp {
         self.draw_gcode(ui, rect);
         self.draw_motion_paths(ui, rect);
         self.draw_forces(ui, rect);
+        self.draw_chain(ui, rect);
         self.draw_parting_line(ui, rect);
         self.fea_overlay(ui, rect);
 

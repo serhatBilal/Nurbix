@@ -19,6 +19,10 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Thread => "a modelled ISO metric thread cut from the picked circular edge into its shaft (at the major diameter) or hole (at the tap drill); size and length in Properties",
         Cmd::Hole => "a simple, counterbored, countersunk or tapped ISO metric hole into the selected planar face",
         Cmd::StandardPart => "an ISO bolt, socket screw, nut or washer; pick a hole's wall (F2) to seat it in that hole and the ones like it",
+        Cmd::Gears => "two gears that run together (spur, helical, herringbone, ring, rack, bevel, worm): their distance, contact and strength worked out, put in mesh and coupled so that one turns the other",
+        Cmd::MachineElement => "bearings, parallel keys, retaining rings, dowel pins and shaft seals; pick a shaft or a bore (F2) to put one there, its keyway or groove cut",
+        Cmd::Changes => "what changed between two bodies, or since an earlier state of the project, face by face: new, gone and with another outline, with the volume and mass before and after",
+        Cmd::Chain => "how much the distance between two faces of an assembly varies when every part keeps to its tolerances: worst case, likely spread, and which part counts for how much",
         Cmd::SheetMetal => "a flat base with flanges bent from its edges; sizes, bends and the flat pattern in Properties",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
         Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
@@ -300,6 +304,8 @@ impl NurbixApp {
                     ui,
                     &[
                         Cmd::StandardPart,
+                        Cmd::Gears,
+                        Cmd::MachineElement,
                         Cmd::SheetMetal,
                         Cmd::SheetFromSketch,
                         Cmd::Relief,
@@ -377,7 +383,7 @@ impl NurbixApp {
                 ui.separator();
                 self.items(ui, &[Cmd::Mate, Cmd::ReleaseMate]);
                 ui.separator();
-                self.items(ui, &[Cmd::StandardPart]);
+                self.items(ui, &[Cmd::StandardPart, Cmd::Gears, Cmd::MachineElement]);
                 ui.separator();
                 self.items(ui, &[Cmd::Moving]);
                 ui.separator();
@@ -417,6 +423,8 @@ impl NurbixApp {
                         Cmd::Measure,
                         Cmd::Section,
                         Cmd::Interference,
+                        Cmd::Chain,
+                        Cmd::Changes,
                         Cmd::Deviation,
                         Cmd::Rules,
                     ],

@@ -363,7 +363,7 @@ mod tests {
     /// Everything the program and its kernel say goes wrong has its Turkish.
     #[test]
     fn every_error_has_its_turkish() {
-        const KERNEL: &str = "brep: boolean continuity direct features fill fillet helix loft \
+        const KERNEL: &str = "brep: boolean continuity direct features fill fillet gear helix loft \
             mold pipe plastic profile sections sections/along sheet shell surfacing sweep thread \
             weldment wire; nurbs: construct; step: lib; iges: lib; fea: assembly buckling \
             contact fatigue fill frame hold modal plastic shell skin solve stuff thermal; mesh: lib cam cam/adaptive cut2d drill finish \
@@ -485,6 +485,18 @@ mod tests {
             "strength/thin.rs",
             "strength/beams.rs",
             "app/fea.rs",
+            "element.rs",
+            "element/bearing.rs",
+            "element/gears.rs",
+            "element/insert.rs",
+            "element/mesh_of.rs",
+            "element/shaft.rs",
+            "element/wear.rs",
+            "app/elements.rs",
+            "chain.rs",
+            "changes.rs",
+            "app/chains.rs",
+            "app/changes.rs",
         ] {
             let text = std::fs::read_to_string(src.join(name)).unwrap();
             let code = text.split("#[cfg(test)]").next().unwrap_or("");
@@ -498,7 +510,14 @@ mod tests {
                 "counted = format!(\"",
                 "{ \"",
                 "[\"",
+                "(\"",
+                "row(ui, \"",
             ] {
+                // (names beside their values, and those of the windows' rows)
+                let every = ["element", "chain", "changes"];
+                if opener.starts_with(['(', 'r']) && !every.iter().any(|e| name.contains(e)) {
+                    continue;
+                }
                 for (at, _) in code.match_indices(opener) {
                     let lit = literal(&code[at + opener.len()..]);
                     // (values as they will stand; a unit by itself, a key or a path is no text)
@@ -510,7 +529,10 @@ mod tests {
                     }
                     let told = said.contains(|c: char| c.is_lowercase())
                         && !lit.contains(['/', '=', '_', '\n'])
-                        && !["MPa", "Hz"].contains(&&*lit);
+                        && !["MPa", "Hz", " kW"].contains(&&*lit)
+                        && !["DIN ", "ISO 2338", " β"]
+                            .iter()
+                            .any(|s| lit.starts_with(s));
                     let one = !said.contains(' ')
                         && !opener.starts_with("figure")
                         && !lit.starts_with(|c: char| c.is_uppercase());

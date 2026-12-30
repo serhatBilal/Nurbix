@@ -82,6 +82,10 @@ pub enum Icon {
     Sweep,
     Component,
     StandardPart,
+    Gear,
+    Bearing,
+    Chain,
+    Changes,
     PanelLeft,
     PanelRight,
     // the sketcher's and small signs (drawn in sketch_icons.rs)
@@ -904,6 +908,51 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             closed(&hex);
             circle(0.5, 0.5, 0.15);
         }
+        Icon::Gear => {
+            // eight teeth round a bore
+            let mut rim = Vec::new();
+            for k in 0..8 {
+                for (by, r) in [(-0.30, 0.30), (-0.17, 0.42), (0.17, 0.42), (0.30, 0.30)] {
+                    let a = (k as f32 + by) * TAU / 8.0;
+                    rim.push((0.5 + r * a.cos(), 0.5 + r * a.sin()));
+                }
+            }
+            closed(&rim);
+            circle(0.5, 0.5, 0.11);
+        }
+        Icon::Bearing => {
+            circle(0.5, 0.5, 0.40);
+            circle(0.5, 0.5, 0.17);
+            for k in 0..6 {
+                let a = (k as f32 + 0.5) * TAU / 6.0;
+                circle(0.5 + 0.285 * a.cos(), 0.5 + 0.285 * a.sin(), 0.075);
+            }
+        }
+        Icon::Changes => {
+            // one outline in another, and the way from the one to the other
+            line(&[(0.12, 0.12), (0.60, 0.12), (0.60, 0.40)]);
+            line(&[(0.12, 0.12), (0.12, 0.60), (0.40, 0.60)]);
+            line(&[
+                (0.40, 0.40),
+                (0.88, 0.40),
+                (0.88, 0.88),
+                (0.40, 0.88),
+                (0.40, 0.40),
+            ]);
+            line(&[(0.50, 0.64), (0.78, 0.64)]);
+            line(&[(0.64, 0.50), (0.64, 0.78)]);
+        }
+        Icon::Chain => {
+            // steps of lengths between two walls
+            line(&[(0.12, 0.14), (0.12, 0.86)]);
+            line(&[(0.88, 0.14), (0.88, 0.86)]);
+            line(&[(0.12, 0.28), (0.56, 0.28)]);
+            line(&[(0.48, 0.21), (0.56, 0.28), (0.48, 0.35)]);
+            line(&[(0.56, 0.52), (0.32, 0.52)]);
+            line(&[(0.40, 0.45), (0.32, 0.52), (0.40, 0.59)]);
+            line(&[(0.32, 0.76), (0.88, 0.76)]);
+            line(&[(0.80, 0.69), (0.88, 0.76), (0.80, 0.83)]);
+        }
         Icon::Pocket => {
             // a block with a pocket sunk in its top
             closed(&[
@@ -1130,7 +1179,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 135] = [
+pub const ALL: [Icon; 139] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1207,6 +1256,10 @@ pub const ALL: [Icon; 135] = [
     Icon::Sweep,
     Icon::Component,
     Icon::StandardPart,
+    Icon::Gear,
+    Icon::Bearing,
+    Icon::Chain,
+    Icon::Changes,
     Icon::PanelLeft,
     Icon::PanelRight,
     Icon::Cursor,
