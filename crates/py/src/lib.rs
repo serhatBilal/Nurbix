@@ -9,10 +9,11 @@
 use nurbix_brep::primitives::{
     box_part, cone_part, cylinder_part, faceted_part, sphere_part, torus_part,
 };
-use nurbix_brep::tess::{tessellate_part_tagged, TessParams};
+use nurbix_brep::tess::{tessellate_part_healed, TessParams};
 use nurbix_brep::{
-    boolean, extrude_local, fillet_edges, fillet_ref, fillet_ref_chain, revolve_local, shell_body,
-    Curve, EdgeRef, Loop2, Part, Profile, ProfileAxis, Seg2, Surface, Xform,
+    boolean, chamfer_edges, extrude_local, fillet_edges, fillet_ref, fillet_ref_chain, mass_props,
+    revolve_local, shell_body, Curve, EdgeRef, Loop2, MassProps, Part, Profile, ProfileAxis, Seg2,
+    Surface, Xform,
 };
 use nurbix_mesh::csg::BoolOp;
 use nurbix_mesh::TriMesh;
@@ -58,7 +59,7 @@ fn overlap(py: Python<'_>, a: &PyPart, b: &PyPart) -> PyResult<f64> {
     if common.faces.is_empty() {
         return Ok(0.0);
     }
-    Ok(PyPart::new(common).meshed().mesh.signed_volume().abs())
+    Ok(PyPart::new(common).props().volume.abs())
 }
 
 /// The pairs of `parts` that overlap: `(i, j, shared volume)`, `i < j`.
@@ -96,6 +97,8 @@ struct Meshed {
     mesh: TriMesh,
     tags: Vec<u32>,
     closed: bool,
+    /// Volume, area and centre, from the surfaces themselves.
+    props: OnceLock<MassProps>,
 }
 
 /// A solid or a surface body.
@@ -116,13 +119,23 @@ impl PyPart {
     fn meshed(&self) -> &Meshed {
         self.meshed.get_or_init(|| {
             let (mesh, tags, _) =
-                tessellate_part_tagged(&self.part, &TessParams::for_part(&self.part));
+                tessellate_part_healed(&self.part, &TessParams::for_part(&self.part));
             let mut welded = mesh.clone();
             let diag = welded.bounds().map_or(1.0, |(a, b)| (b - a).length());
             welded.weld(diag * 1e-9);
-            let closed = !welded.triangles.is_empty() && welded.is_watertight();
-            Meshed { mesh, tags, closed }
+            let closed = !welded.triangles.is_empty() && welded.is_closed();
+            Meshed {
+                mesh,
+                tags,
+                closed,
+                props: OnceLock::new(),
+            }
         })
+    }
+
+    fn props(&self) -> &MassProps {
+        let m = self.meshed();
+        (m.props).get_or_init(|| mass_props(&self.part, &m.mesh, &m.tags))
     }
 
     fn combine(&self, py: Python<'_>, other: &PyPart, op: BoolOp) -> PyResult<PyPart> {
@@ -150,10 +163,14 @@ impl PyPart {
                 "no edge {bad}: the part has {count} edges"
             )));
         }
-        // several edges rounded as one fillet: corners where three of them meet become balls
-        if chain && !chamfer && edges.len() > 1 {
+        // several edges in one step: corners where three of them meet become balls
+        if chain && edges.len() > 1 {
             let (part, picked) = (self.part.clone(), edges.clone());
-            if let Ok(done) = py.allow_threads(move || fillet_edges(&part, &picked, size)) {
+            let made = py.allow_threads(move || match chamfer {
+                true => chamfer_edges(&part, &picked, size),
+                false => fillet_edges(&part, &picked, size),
+            });
+            if let Ok(done) = made {
                 return Ok(PyPart::new(done));
             }
         }
@@ -485,13 +502,13 @@ impl PyPart {
     /// The volume enclosed (of a closed part).
     #[getter]
     fn volume(&self) -> f64 {
-        self.meshed().mesh.signed_volume()
+        self.props().volume
     }
 
     /// The area of all faces.
     #[getter]
     fn area(&self) -> f64 {
-        self.meshed().mesh.surface_area()
+        self.props().area
     }
 
     /// Whether the faces close a volume.
@@ -503,7 +520,7 @@ impl PyPart {
     /// The centre of mass (of a closed part of one material).
     #[getter]
     fn center(&self) -> Option<P3> {
-        self.meshed().mesh.centroid().map(p3)
+        self.props().centroid.map(p3)
     }
 
     /// The corners `(min, max)` of the box round the part.
@@ -563,6 +580,7 @@ impl PyPart {
     fn faces(&self) -> Vec<PyFace> {
         let m = self.meshed();
         let n = self.part.faces.len();
+        let exact = nurbix_brep::massprops::face_areas(&self.part, &m.mesh, &m.tags);
         let mut area = vec![0.0; n];
         let mut middle = vec![Vec3::ZERO; n];
         for (t, tag) in m.tags.iter().enumerate() {
@@ -596,7 +614,7 @@ impl PyPart {
                 PyFace {
                     index,
                     kind: kind.into(),
-                    area: area[index],
+                    area: exact[index],
                     center: p3(center),
                     normal: p3(normal),
                     radius,
@@ -623,7 +641,7 @@ impl PyPart {
                     deflection: d,
                     ..TessParams::for_part(&self.part)
                 };
-                Ok(out(&tessellate_part_tagged(&self.part, &params).0))
+                Ok(out(&tessellate_part_healed(&self.part, &params).0))
             }
             Some(_) => Err(PyValueError::new_err("the deflection must be positive")),
         }
@@ -913,7 +931,13 @@ fn read_parts(path: &str) -> Result<Vec<Part>, String> {
     match extension(path).as_str() {
         "step" | "stp" => {
             let text = String::from_utf8_lossy(&bytes);
-            let model = nurbix_step::read_step(&text).map_err(|e| e.to_string())?;
+            let mut model = nurbix_step::read_step(&text).map_err(|e| e.to_string())?;
+            // (as the app does: faces the file turns the wrong way, where that closes the part)
+            for p in &mut model.parts {
+                if let Some((sound, _)) = nurbix_brep::repair::repair_orientation(p) {
+                    *p = sound;
+                }
+            }
             // every placed copy of a part, where the file puts it
             Ok(model
                 .instances

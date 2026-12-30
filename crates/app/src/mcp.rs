@@ -1190,8 +1190,7 @@ impl Session {
         let mut welded = mesh.clone();
         let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
         welded.weld(size * 1e-9);
-        let closed =
-            rep.failed_faces == 0 && !welded.triangles.is_empty() && welded.is_watertight();
+        let closed = rep.failed_faces == 0 && !welded.triangles.is_empty() && welded.is_closed();
         (mesh, tags, closed)
     }
 

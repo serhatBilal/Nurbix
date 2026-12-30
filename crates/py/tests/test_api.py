@@ -52,7 +52,7 @@ def test_booleans():
     assert close(plate.cut(hole).volume, cut.volume) and close(plate.union(hole).volume, (plate + hole).volume)
     walls = [f for f in cut.faces if f.kind == "cylinder"]
     assert walls and all(close(f.radius, 5) for f in walls)
-    assert close(sum(f.area for f in walls), 2 * math.pi * 5 * 10, 5e-3)
+    assert close(sum(f.area for f in walls), 2 * math.pi * 5 * 10, 1e-6)
 
 
 def test_fillet_chamfer_shell():

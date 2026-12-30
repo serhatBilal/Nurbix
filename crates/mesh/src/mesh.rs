@@ -443,6 +443,20 @@ impl TriMesh {
             .all(|(&(a, b), &c)| c == 1 && edges.get(&(b, a)) == Some(&1))
     }
 
+    /// Whether it bounds a volume: every edge walked as often one way as the other. Unlike
+    /// [`is_watertight`](Self::is_watertight) this takes bodies that touch themselves along an
+    /// edge. Meshes must be welded first.
+    pub fn is_closed(&self) -> bool {
+        let mut edges: QuickMap<(u32, u32), i32> = QuickMap::default();
+        for t in &self.triangles {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+            }
+        }
+        edges.values().all(|&n| n == 0)
+    }
+
     /// Sharp or open edges: boundary, non-manifold, or dihedral angle above `angle_deg`.
     /// Works on a welded copy so tessellation seams are not reported.
     pub fn feature_edges(&self, angle_deg: f64, weld_tol: f64) -> Vec<[Vec3; 2]> {

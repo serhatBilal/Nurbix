@@ -107,15 +107,15 @@ impl Aabb {
         self.lo = Vec3::new(self.lo.x.min(p.x), self.lo.y.min(p.y), self.lo.z.min(p.z));
         self.hi = Vec3::new(self.hi.x.max(p.x), self.hi.y.max(p.y), self.hi.z.max(p.z));
     }
-    /// How far `p` is from the box (0 in it).
-    pub fn off(&self, p: Vec3) -> f64 {
+    /// How far `p` is from the box (0 in it), squared.
+    pub fn off_squared(&self, p: Vec3) -> f64 {
         let out = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).max(0.0);
-        Vec3::new(
+        let d = Vec3::new(
             out(p.x, self.lo.x, self.hi.x),
             out(p.y, self.lo.y, self.hi.y),
             out(p.z, self.lo.z, self.hi.z),
-        )
-        .length()
+        );
+        d.dot(d)
     }
     /// The entry distance of the ray (origin, 1/direction) if it meets the box before `far`.
     fn hit(&self, o: Vec3, inv: Vec3, far: f64) -> bool {
@@ -203,6 +203,34 @@ impl Bvh {
         at
     }
 
+    /// How far along the ray from `o` along `d` each triangle it meets is, in no order, added to
+    /// `out`.
+    pub fn crossings(&self, o: Vec3, d: Vec3, out: &mut Vec<f64>) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let inv = Vec3::new(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
+        // (halved at every node: never deeper than the bits of a triangle's number)
+        let mut stack = [0u32; 64];
+        let mut n = 1;
+        while n > 0 {
+            n -= 1;
+            let node = &self.nodes[stack[n] as usize];
+            if !node.bound.hit(o, inv, f64::MAX) {
+                continue;
+            }
+            if node.count & 0x8000_0000 != 0 {
+                stack[n] = node.count & 0x7fff_ffff;
+                stack[n + 1] = node.left;
+                n += 2;
+                continue;
+            }
+            let run = node.left as usize..(node.left + node.count) as usize;
+            let met = |t: &Tri| Some(meets(t, o, d)?.0);
+            out.extend(self.tris[run].iter().filter_map(met));
+        }
+    }
+
     /// The nearest hit along the ray within `far`: distance, triangle, barycentric (u, v).
     pub fn hit(&self, o: Vec3, d: Vec3, far: f64) -> Option<(f64, usize, f64, f64)> {
         if self.nodes.is_empty() {
@@ -223,32 +251,40 @@ impl Bvh {
                 continue;
             }
             for k in n.left as usize..(n.left + n.count) as usize {
-                let [a, b, c] = self.tris[k].v;
-                let (e1, e2) = (b - a, c - a);
-                let p = d.cross(e2);
-                let det = e1.dot(p);
-                if det.abs() < 1e-14 {
+                let Some((t, u, v)) = meets(&self.tris[k], o, d) else {
                     continue;
-                }
-                let inv_det = 1.0 / det;
-                let s = o - a;
-                let u = s.dot(p) * inv_det;
-                if !(0.0..=1.0).contains(&u) {
-                    continue;
-                }
-                let q = s.cross(e1);
-                let v = d.dot(q) * inv_det;
-                if v < 0.0 || u + v > 1.0 {
-                    continue;
-                }
-                let t = e2.dot(q) * inv_det;
-                if t > 1e-9 && t < best.map_or(far, |b| b.0) {
+                };
+                if t < best.map_or(far, |b| b.0) {
                     best = Some((t, k, u, v));
                 }
             }
         }
         best
     }
+}
+
+/// Where the ray from `o` along `d` meets a triangle: how far along, and at which u and v of it.
+fn meets(t: &Tri, o: Vec3, d: Vec3) -> Option<(f64, f64, f64)> {
+    let [a, b, c] = t.v;
+    let (e1, e2) = (b - a, c - a);
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-14 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let s = o - a;
+    let u = s.dot(p) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(q) * inv_det;
+    (t > 1e-9).then_some((t, u, v))
 }
 
 /// A small fast generator (PCG-like) per path.

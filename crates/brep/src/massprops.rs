@@ -343,9 +343,8 @@ fn face_sums(mesh: &TriMesh, whole: &[usize], face: &Face, origin: Vec3) -> Sums
     sums
 }
 
-/// Measures `part` from its tessellation (`tags[t]` the face of triangle `t`, as
-/// [`crate::tess::tessellate_part_healed`] gives them).
-pub fn mass_props(part: &Part, mesh: &TriMesh, tags: &[u32]) -> MassProps {
+/// What each face of `part` adds, measured from `origin`.
+fn sums(part: &Part, mesh: &TriMesh, tags: &[u32], origin: Vec3) -> Vec<Sums> {
     use rayon::prelude::*;
     let mut of_face: Vec<Vec<usize>> = vec![Vec::new(); part.faces.len()];
     for (t, &f) in tags.iter().enumerate() {
@@ -353,13 +352,25 @@ pub fn mass_props(part: &Part, mesh: &TriMesh, tags: &[u32]) -> MassProps {
             list.push(t);
         }
     }
-    let origin = mesh.bounds().map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5);
-    // (gathered in face order: the sum does not depend on the threads)
-    let each: Vec<Sums> = of_face
+    of_face
         .par_iter()
         .zip(&part.faces)
         .map(|(tris, face)| face_sums(mesh, tris, face, origin))
-        .collect();
+        .collect()
+}
+
+/// The area of each face of `part`, from the same.
+pub fn face_areas(part: &Part, mesh: &TriMesh, tags: &[u32]) -> Vec<f64> {
+    let each = sums(part, mesh, tags, Vec3::ZERO);
+    each.iter().map(|s| s.area).collect()
+}
+
+/// Measures `part` from its tessellation (`tags[t]` the face of triangle `t`, as
+/// [`crate::tess::tessellate_part_healed`] gives them).
+pub fn mass_props(part: &Part, mesh: &TriMesh, tags: &[u32]) -> MassProps {
+    let origin = mesh.bounds().map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5);
+    // (gathered in face order: the sum does not depend on the threads)
+    let each = sums(part, mesh, tags, origin);
     let s = each.into_iter().fold(Sums::default(), Sums::join);
     let centroid =
         (s.volume.abs() > 1e-12).then(|| Vec3::new(s.first[0], s.first[1], s.first[2]) / s.volume);

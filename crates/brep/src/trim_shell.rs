@@ -255,6 +255,9 @@ struct Cell {
     wide: f64,
 }
 
+/// How often a point is moved round between faces till it lies to all of them as asked.
+const SWEEPS: usize = 400;
+
 /// The cells of a sheet each way.
 const CELLS: usize = 24;
 
@@ -3784,24 +3787,40 @@ impl<'a> Trim<'a> {
             if lies_in(&own.placed, &own.outline, foot) {
                 break;
             }
-            let near: Vec<_> = (own.borders.iter())
-                .map(|b| (own.nearest(b, foot), b))
+            // (by their boxes first: those further off than the nearest are not looked at)
+            let mut all: Vec<(f64, usize)> = (own.borders.iter().enumerate())
+                .map(|(k, b)| (b.bound.off(foot), k))
                 .collect();
-            let least = near.iter().fold(f64::MAX, |m, x| m.min(x.0 .0));
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut near: Vec<Option<(f64, Vec3, Vec3)>> = vec![None; own.borders.len()];
+            let mut least = f64::MAX;
+            for (off, k) in all {
+                if off > least + self.tie() {
+                    break;
+                }
+                let at = own.nearest(&own.borders[k], foot);
+                least = least.min(at.0);
+                near[k] = Some(at);
+            }
             // (past a corner its borders are all as near)
-            let first = near.iter().find(|x| x.0 .0 == least).map(|x| x.1);
+            let nearest = |x: &Option<(f64, Vec3, Vec3)>| x.is_some_and(|x| x.0 == least);
+            let first = near.iter().position(nearest).map(|k| &own.borders[k]);
             // (round a corner of less than half a turn the nearest one can be the other)
             let round = |b: &Border| {
                 let by = first.filter(|f| self.soft && !std::ptr::eq(*f, b));
-                by.is_some_and(|f| {
-                    self.at_corner(own, f, b, foot) && self.seam_past(own, b, p, foot) < 0.0
-                })
+                by.filter(|_| b.bound.off(foot) < 4.0 * self.t)
+                    .is_some_and(|f| {
+                        self.at_corner(own, f, b, foot) && self.seam_past(own, b, p, foot) < 0.0
+                    })
             };
-            let past = near.iter().find(|((d, q, into), b)| {
+            let past = near.iter().zip(&own.borders).find(|(at, b)| {
                 let on = b.bend == Bend::Smooth && !self.own[b.across].open;
+                let beyond = |(d, q, into): (f64, Vec3, Vec3)| {
+                    d < least + self.tie() && (foot - q).dot(into) < 0.0
+                };
                 on && !been.contains(&b.across)
                     && goes(b.across)
-                    && (*d < least + self.tie() && (foot - *q).dot(*into) < 0.0 || round(b))
+                    && (at.is_some_and(beyond) || round(b))
             });
             let Some((_, b)) = past else {
                 break;
@@ -4210,16 +4229,26 @@ impl<'a> Trim<'a> {
             (room - d * sign, n * *sign)
         };
         let mut x = q;
-        for _ in 0..400 {
-            if sides.iter().all(|side| short(x, side).0 < 0.5 * side.3) {
+        let mut gone = f64::MAX;
+        for k in 0..SWEEPS {
+            let most = |m: f64, side| m.max(short(x, side).0 - 0.5 * side.3);
+            let left = sides.iter().fold(f64::MIN, most);
+            if left < 0.0 {
                 return Some(x);
             }
+            // (each round goes no further than the one before: all that are left cannot do it)
+            if gone * ((SWEEPS - k) as f64) < left {
+                return None;
+            }
+            let from = x;
             for side in &sides {
                 let (left, way) = short(x, side);
                 if left > 0.0 {
                     x += way * left;
                 }
             }
+            let went = (x - from).length();
+            gone = if went <= gone { went } else { f64::MAX };
         }
         None
     }

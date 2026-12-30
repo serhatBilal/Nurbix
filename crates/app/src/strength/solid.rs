@@ -172,10 +172,7 @@ fn mesh(set: &Set, h: f64, given: bool) -> Result<Meshed, String> {
     let tris: Vec<[Vec3; 3]> = (0..surface.triangles.len())
         .map(|t| surface.triangle_vertices(t))
         .collect();
-    let mut true_area = vec![0.0; part.faces.len()];
-    for (tri, tag) in tris.iter().zip(&tags) {
-        true_area[*tag as usize] += (tri[1] - tri[0]).cross(tri[2] - tri[0]).length() * 0.5;
-    }
+    let true_area = nurbix_brep::massprops::face_areas(part, &surface, &tags);
     let points: Vec<Vec3> = tris.iter().flatten().copied().collect();
     let own: Vec<[u32; 3]> = (0..tris.len() as u32)
         .map(|t| [3 * t, 3 * t + 1, 3 * t + 2])
@@ -193,7 +190,17 @@ fn mesh(set: &Set, h: f64, given: bool) -> Result<Meshed, String> {
                 .into_iter()
                 .map(|f| f as usize)
                 .collect();
-            (f.quadratic(), boundary, face_of)
+            // (every node where the body's own faces are, not the triangles in between)
+            let on = |face: u32, p: Vec3| {
+                let own = &part.faces.get(face as usize)?.surface;
+                if matches!(own, Surface::Plane(_)) {
+                    return None;
+                }
+                let (u, v) = own.inverse(p, None);
+                Some(own.point(u, v))
+            };
+            let mesh = f.quadratic_on(&on, (4.0 * params.deflection).min(0.2 * h));
+            (mesh, boundary, face_of)
         }
         Err(_) => {
             // a lattice cut at the surface: it takes any, but leaves some edges bevelled

@@ -1,6 +1,7 @@
 use crate::{read_step, write_step};
 use nurbix_brep::primitives::{box_part, cylinder_part, cylinder_part_in};
-use nurbix_brep::{tessellate_part, Frame, Part, TessParams};
+use nurbix_brep::tess::tessellate_part_healed;
+use nurbix_brep::{tessellate_part, Curve, Edge, Frame, Part, TessParams};
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
 
@@ -1709,3 +1710,319 @@ fn tori_that_run_through_their_axis_roundtrip_through_step() {
         assert!((va - vb).abs() / va < 1e-6, "{va} vs {vb}");
     }
 }
+
+/// A cone of radius 6 and height 9 cut by the plane x = 2, the smaller piece: a plane cuts a cone
+/// along its axis in a hyperbola, as the flats of a nut do its bevel.
+const CUT_CONE: &str = "ISO-10303-21;
+HEADER;
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(2.,5.656854249492381,0.));
+#2=CARTESIAN_POINT('',(2.,-5.656854249492381,0.));
+#3=VERTEX_POINT('',#1);
+#4=VERTEX_POINT('',#2);
+#5=DIRECTION('',(0.,0.,1.));
+#6=DIRECTION('',(0.,0.,-1.));
+#7=DIRECTION('',(1.,0.,0.));
+#8=DIRECTION('',(-1.,0.,0.));
+#9=DIRECTION('',(0.,1.,0.));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(2.,0.,9.));
+#12=CARTESIAN_POINT('',(2.,0.,0.));
+#13=AXIS2_PLACEMENT_3D('',#10,#5,#7);
+#14=AXIS2_PLACEMENT_3D('',#10,#6,#7);
+#15=AXIS2_PLACEMENT_3D('',#11,#7,#6);
+#16=AXIS2_PLACEMENT_3D('',#12,#8,#9);
+#20=CIRCLE('',#13,6.);
+#21=HYPERBOLA('',#15,3.,2.);
+#22=VECTOR('',#9,1.);
+#23=LINE('',#12,#22);
+#24=SURFACE_CURVE('',#21,(),.CURVE_3D.);
+#30=EDGE_CURVE('',#4,#3,#20,.T.);
+#31=EDGE_CURVE('',#4,#3,#24,.T.);
+#32=EDGE_CURVE('',#4,#3,#23,.T.);
+#40=ORIENTED_EDGE('',*,*,#30,.T.);
+#41=ORIENTED_EDGE('',*,*,#30,.F.);
+#42=ORIENTED_EDGE('',*,*,#31,.T.);
+#43=ORIENTED_EDGE('',*,*,#31,.F.);
+#44=ORIENTED_EDGE('',*,*,#32,.T.);
+#45=ORIENTED_EDGE('',*,*,#32,.F.);
+#50=EDGE_LOOP('',(#40,#43));
+#51=EDGE_LOOP('',(#41,#44));
+#52=EDGE_LOOP('',(#42,#45));
+#53=FACE_BOUND('',#50,.T.);
+#54=FACE_BOUND('',#51,.T.);
+#55=FACE_BOUND('',#52,.T.);
+#60=CONICAL_SURFACE('',#14,6.,0.5880026035475675);
+#61=PLANE('',#14);
+#62=PLANE('',#16);
+#70=ADVANCED_FACE('',(#53),#60,.T.);
+#71=ADVANCED_FACE('',(#54),#61,.T.);
+#72=ADVANCED_FACE('',(#55),#62,.T.);
+#80=CLOSED_SHELL('',(#70,#71,#72));
+#81=MANIFOLD_SOLID_BREP('piece',#80);
+ENDSEC;
+END-ISO-10303-21;
+";
+
+#[test]
+fn a_cone_cut_along_its_axis_is_read_with_its_hyperbola() {
+    let m = read_step(CUT_CONE).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let part = &m.parts[0];
+    assert_eq!(part.faces.len(), 3);
+    // every point of the edge on the cone and on the plane
+    let edges = part.edges();
+    let bent = edges
+        .iter()
+        .find(|e| matches!(e.curve, Curve::Nurbs(_)))
+        .unwrap();
+    for p in bent.polyline(1e-4) {
+        assert!((p.x - 2.0).abs() < 1e-12, "{p:?}");
+        assert!(
+            (p.x.hypot(p.y) - (9.0 - p.z) * 2.0 / 3.0).abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+    // the volume: the pieces of circles beyond the plane, one above the other
+    let slice = |z: f64| {
+        let r: f64 = (9.0 - z) * 2.0 / 3.0;
+        r * r * (2.0 / r).min(1.0).acos() - 2.0 * (r * r - 4.0).max(0.0).sqrt()
+    };
+    let n = 20_000;
+    let want: f64 = (0..n)
+        .map(|k| slice(6.0 * (k as f64 + 0.5) / n as f64))
+        .sum::<f64>()
+        * 6.0
+        / n as f64;
+    let (mesh, tags, rep) = tessellate_part_healed(part, &TessParams::for_part(part));
+    assert_eq!(rep.failed_faces, 0);
+    let got = nurbix_brep::massprops::mass_props(part, &mesh, &tags).volume;
+    assert!((got - want).abs() < 1e-5 * want, "{got} {want}");
+}
+
+#[test]
+fn an_edge_that_ends_where_its_closed_curve_does_runs_the_way_it_is_said_to() {
+    // a circle as a closed spline from (2, 0) round; three quarters and the last quarter of it
+    let circle = Curve::Circle {
+        frame: Frame::world(),
+        radius: 2.0,
+    };
+    let round = circle.nurbs_between(0.0, std::f64::consts::TAU).unwrap();
+    let round = Curve::Nurbs(std::sync::Arc::new(round));
+    let (a, b) = (Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.0, -2.0, 0.0));
+    let length = |e: &Edge| {
+        let line = e.polyline(1e-5);
+        line.windows(2).map(|w| (w[1] - w[0]).length()).sum::<f64>()
+    };
+    let quarter = std::f64::consts::PI;
+    for (from, to, same, turns) in [
+        (a, b, true, 3.0),
+        (b, a, true, 1.0),
+        (a, b, false, 1.0),
+        (b, a, false, 3.0),
+    ] {
+        let e = Edge::new(round.clone(), from, to, same);
+        assert!(
+            (length(&e) - turns * quarter).abs() < 1e-3,
+            "{from:?} {to:?} {same}"
+        );
+    }
+}
+
+/// The bottom of a drilled hole reaches its tip without an edge there: written with a bound of
+/// its own at the tip, without which other programs find the face empty.
+#[test]
+fn the_tip_of_a_drilled_hole_is_written_as_a_bound() {
+    // a cone 2 high over a circle of radius 3, whose round face has that circle only
+    let round = |frame: &Frame, z: f64| {
+        let frame = Frame {
+            o: frame.at(0.0, 0.0, z),
+            ..*frame
+        };
+        let p = frame.at(3.0, 0.0, 0.0);
+        let curve = Curve::Circle { frame, radius: 3.0 };
+        std::sync::Arc::new(Edge::new(curve, p, p, true))
+    };
+    let frame = Frame::world();
+    let rim = round(&frame, 0.0);
+    let face = |surface, same_sense, forward| nurbix_brep::Face {
+        surface,
+        same_sense,
+        loops: vec![nurbix_brep::Loop {
+            coedges: vec![nurbix_brep::CoEdge {
+                edge: rim.clone(),
+                forward,
+            }],
+        }],
+    };
+    let down = Frame::new(frame.o, frame.z * -1.0, frame.x);
+    let cone = nurbix_brep::Surface::Cone {
+        frame: down,
+        radius: 3.0,
+        semi_angle: (1.5f64).atan(),
+    };
+    let part = Part {
+        faces: vec![
+            face(cone, true, true),
+            face(nurbix_brep::Surface::Plane(down), true, false),
+        ],
+        ..Part::default()
+    };
+    let want = 6.0 * std::f64::consts::PI;
+    assert!(
+        (volume(&part) - want).abs() < 0.02 * want,
+        "{}",
+        volume(&part)
+    );
+    let text = write_step(&[part], "tip");
+    assert_eq!(text.matches("VERTEX_LOOP").count(), 1);
+    let m = read_step(&text).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert!((volume(&m.parts[0]) - want).abs() < 0.02 * want);
+    // and again, from what was read
+    let again = write_step(&m.parts, "tip");
+    assert_eq!(again.matches("VERTEX_LOOP").count(), 1);
+    // a cylinder's, a box's: none
+    for p in [cylinder_part(2.0, 5.0), box_part(1.0, 2.0, 3.0)] {
+        assert!(!write_step(&[p], "p").contains("VERTEX_LOOP"));
+    }
+}
+
+/// A block with a cube and a ball cut out of its inside: the voids are read, and written as what
+/// they are, whichever way a file has their faces.
+#[test]
+fn voids_inside_a_solid_are_read_and_written() {
+    use nurbix_brep::primitives::sphere_part;
+    let moved = |p: Part, x: f64, y: f64, z: f64| {
+        p.transformed(&nurbix_brep::Xform::translation(Vec3::new(x, y, z)))
+    };
+    let cut = |a: &Part, b: Part| {
+        nurbix_brep::boolean(a, &b, nurbix_mesh::csg::BoolOp::Subtract).unwrap()
+    };
+    let block = box_part(40.0, 30.0, 20.0);
+    let one = cut(&block, moved(box_part(10.0, 10.0, 10.0), 5.0, 5.0, 5.0));
+    let mut two = cut(&one, moved(sphere_part(4.0), 28.0, 15.0, 10.0));
+    two.name = "hollow".into();
+    // (each face told apart by its colour, through the turning)
+    let shade = |i: usize| [(i as f32 + 1.0) / 32.0, 0.5, 0.25];
+    two.face_colors = (0..two.faces.len()).map(|i| Some(shade(i))).collect();
+    let want = volume(&two);
+    assert!(want < 23_000.0 && want > 22_700.0, "{want}");
+    let text = write_step(&[two.clone()], "hollow");
+    assert_eq!(text.matches("BREP_WITH_VOIDS").count(), 1);
+    assert_eq!(text.matches("ORIENTED_CLOSED_SHELL").count(), 2);
+    let read = |text: &str| {
+        let m = read_step(text).unwrap();
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        assert_eq!(m.parts.len(), 1);
+        m.parts[0].clone()
+    };
+    let near = |p: &Part| (volume(p) - want).abs() < 1e-9 * want;
+    let back = read(&text);
+    assert_eq!((back.name.as_str(), back.faces.len()), ("hollow", 14));
+    assert!(near(&back), "{} {want}", volume(&back));
+    let area = |p: &Part, c: [f32; 3]| {
+        let of = |c: &Option<[f32; 3]>, d: [f32; 3]| {
+            c.is_some_and(|c| (0..3).all(|k| (c[k] - d[k]).abs() < 1e-4))
+        };
+        let i = p.face_colors.iter().position(|k| of(k, c)).unwrap();
+        let sheet = Part {
+            faces: vec![p.faces[i].clone()],
+            ..Default::default()
+        };
+        tessellate_part(&sheet, &TessParams::for_part(p))
+            .0
+            .surface_area()
+    };
+    for i in 0..14 {
+        let (a, b) = (area(&two, shade(i)), area(&back, shade(i)));
+        assert!((a - b).abs() < 1e-6 * a, "{i}: {a} {b}");
+    }
+    // the shells of the voids said not to be turned over, though their faces look outwards
+    let wrong = text
+        .lines()
+        .map(|l| match l.contains("ORIENTED_CLOSED_SHELL") {
+            true => l.replace(".F.", ".T."),
+            false => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(near(&read(&wrong)));
+    // two bodies beside each other are no voids
+    let mut apart = block.clone();
+    apart.faces.extend(moved(block, 60.0, 0.0, 0.0).faces);
+    assert!(!write_step(&[apart], "apart").contains("VOIDS"));
+}
+
+/// Balls loose in the void of a solid, each written as one face cut open along two slits (as
+/// some programs write the balls of a bearing) and facing the wrong way: whole balls of material.
+#[test]
+fn balls_in_a_void_are_read_whole_and_as_material() {
+    let block = box_part(40.0, 30.0, 20.0);
+    let void = box_part(30.0, 20.0, 10.0)
+        .transformed(&nurbix_brep::Xform::translation(Vec3::new(5.0, 5.0, 5.0)));
+    let hollow = nurbix_brep::boolean(&block, &void, nurbix_mesh::csg::BoolOp::Subtract).unwrap();
+    let text = write_step(&[hollow], "bearing");
+    // the shell of the void as written, and a ball of radius 3 added to it
+    let id = |line: &str| line[1..line.find('=').unwrap()].trim().to_string();
+    let oriented = text
+        .lines()
+        .find(|l| l.contains("ORIENTED_CLOSED_SHELL"))
+        .unwrap();
+    let shell = oriented.split('#').nth(2).unwrap();
+    let shell = shell.split(',').next().unwrap();
+    let mut out = String::new();
+    for l in text.lines() {
+        if l.starts_with('#') && id(l) == shell {
+            out += &l.replace("))", ",#90050))");
+        } else if l == "ENDSEC;" && out.contains("\nDATA;") {
+            out += BALL;
+            out += l;
+        } else {
+            out += l;
+        }
+        out.push('\n');
+    }
+    let m = read_step(&out).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.parts.len(), 1);
+    let ball = 4.0 / 3.0 * std::f64::consts::PI * 27.0;
+    let want = 24_000.0 - 6_000.0 + ball;
+    let (mesh, tags, rep) = tessellate_part_healed(&m.parts[0], &TessParams::for_part(&m.parts[0]));
+    assert_eq!(rep.failed_faces, 0, "{:?}", rep.failures);
+    let got = nurbix_brep::massprops::mass_props(&m.parts[0], &mesh, &tags).volume;
+    assert!((got - want).abs() < 1e-6 * want, "{got} {want}");
+}
+
+/// A ball about (20, 15, 10) of radius 3 as one face with two slits.
+const BALL: &str = "\
+#90001=CARTESIAN_POINT('',(20.,15.,10.));
+#90002=DIRECTION('',(0.,0.,1.));
+#90003=DIRECTION('',(1.,0.,0.));
+#90004=AXIS2_PLACEMENT_3D('',#90001,#90002,#90003);
+#90005=SPHERICAL_SURFACE('',#90004,3.);
+#90006=DIRECTION('',(0.,1.,0.));
+#90007=AXIS2_PLACEMENT_3D('',#90001,#90006,#90003);
+#90008=CIRCLE('',#90007,3.);
+#90011=CARTESIAN_POINT('',(23.,15.,10.));
+#90012=CARTESIAN_POINT('',(22.598076211353316,15.,8.5));
+#90013=CARTESIAN_POINT('',(17.,15.,10.));
+#90014=CARTESIAN_POINT('',(17.401923788646684,15.,11.5));
+#90021=VERTEX_POINT('',#90011);
+#90022=VERTEX_POINT('',#90012);
+#90023=VERTEX_POINT('',#90013);
+#90024=VERTEX_POINT('',#90014);
+#90031=EDGE_CURVE('',#90021,#90022,#90008,.T.);
+#90032=EDGE_CURVE('',#90023,#90024,#90008,.T.);
+#90033=ORIENTED_EDGE('',*,*,#90031,.T.);
+#90034=ORIENTED_EDGE('',*,*,#90031,.F.);
+#90035=ORIENTED_EDGE('',*,*,#90032,.T.);
+#90036=ORIENTED_EDGE('',*,*,#90032,.F.);
+#90041=EDGE_LOOP('',(#90033,#90034));
+#90042=EDGE_LOOP('',(#90035,#90036));
+#90043=FACE_BOUND('',#90041,.T.);
+#90044=FACE_BOUND('',#90042,.T.);
+#90050=ADVANCED_FACE('',(#90043,#90044),#90005,.T.);
+";

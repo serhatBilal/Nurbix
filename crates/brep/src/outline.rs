@@ -1,7 +1,7 @@
 //! The boundary of a face laid out in its surface's parameters, and whether a point is within
 //! it. The question is asked thousands of times of one face (where walls run, what hides what
-//! in a drawing), so the sides are sorted into bands across `v`: only those of the point's own
-//! band can lie beside it.
+//! in a drawing), so the sides are kept in short stretches with the box of each: those whose box is
+//! not beside the point are passed over in one look.
 
 use crate::topo::Face;
 use nurbix_nurbs::Vec3;
@@ -13,9 +13,34 @@ pub(crate) struct Outline {
     loops: Vec<Vec<[f64; 2]>>,
     /// The least and the greatest `u`, and `v`, of all.
     wide: [(f64, f64); 2],
-    /// The sides (loop, end) that reach into each band across `v`, put together when the first
-    /// point is asked for.
-    bands: OnceLock<Vec<Vec<[[f64; 2]; 2]>>>,
+    /// The sides, put together when the first point is asked for.
+    sides: OnceLock<Vec<Stretch>>,
+}
+
+/// A stretch of sixteen sides of a loop, one after another (so all near each other), and the
+/// box they lie in.
+#[derive(Clone, Debug)]
+struct Stretch {
+    sides: Vec<[[f64; 2]; 2]>,
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl Stretch {
+    fn new(sides: &[[[f64; 2]; 2]]) -> Stretch {
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for q in sides.iter().flatten() {
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        Stretch {
+            sides: sides.to_vec(),
+            lo,
+            hi,
+        }
+    }
 }
 
 impl std::ops::Deref for Outline {
@@ -37,36 +62,19 @@ impl From<Vec<Vec<[f64; 2]>>> for Outline {
         Outline {
             loops,
             wide,
-            bands: OnceLock::new(),
+            sides: OnceLock::new(),
         }
     }
 }
 
 impl Outline {
-    /// The band `v` is in, of `many`. (Rises with `v`: a side reaches into all from that of its
-    /// lower end to that of its upper one.)
-    fn band(&self, v: f64, many: usize) -> usize {
-        let (lo, hi) = self.wide[1];
-        let part = (v - lo) / (hi - lo) * many as f64;
-        (part.max(0.0) as usize).min(many - 1)
-    }
-
-    fn bands(&self) -> &[Vec<[[f64; 2]; 2]>] {
-        self.bands.get_or_init(|| {
-            let sides: usize = self.loops.iter().map(Vec::len).sum();
-            let many = (sides / 8).clamp(1, 128);
-            let mut out = vec![Vec::new(); many];
+    fn sides(&self) -> &[Stretch] {
+        self.sides.get_or_init(|| {
+            let mut out = Vec::new();
             for l in &self.loops {
-                for i in 0..l.len() {
-                    let (a, b) = (l[i], l[(i + l.len() - 1) % l.len()]);
-                    let (from, to) = (
-                        self.band(a[1].min(b[1]), many),
-                        self.band(a[1].max(b[1]), many),
-                    );
-                    for band in &mut out[from..=to] {
-                        band.push([a, b]);
-                    }
-                }
+                let around = |i: usize| [l[i], l[(i + l.len() - 1) % l.len()]];
+                let sides: Vec<[[f64; 2]; 2]> = (0..l.len()).map(around).collect();
+                out.extend(sides.chunks(16).map(Stretch::new));
             }
             out
         })
@@ -78,14 +86,36 @@ impl Outline {
         if !(y >= lo && y <= hi) {
             return false;
         }
-        let bands = self.bands();
         let mut inside = false;
-        for [a, b] in &bands[self.band(y, bands.len())] {
-            if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] {
-                inside = !inside;
+        for run in self.sides() {
+            // (a side counts whose lower end is not above the point, and whose upper one is)
+            if run.lo[1] > y || run.hi[1] <= y || run.hi[0] < x {
+                continue;
+            }
+            for [a, b] in &run.sides {
+                if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
+                {
+                    inside = !inside;
+                }
             }
         }
         inside
+    }
+
+    /// Whether the stretch from `x0` to `x1`, laid out as the loops are, crosses one of their
+    /// sides (touching at an end counts).
+    pub(crate) fn crossed(&self, x0: [f64; 2], x1: [f64; 2]) -> bool {
+        let lo = [x0[0].min(x1[0]), x0[1].min(x1[1])];
+        let hi = [x0[0].max(x1[0]), x0[1].max(x1[1])];
+        let apart = |l: [f64; 2], h: [f64; 2]| (0..2).any(|k| hi[k] < l[k] || lo[k] > h[k]);
+        if apart(self.wide.map(|w| w.0), self.wide.map(|w| w.1)) {
+            return false;
+        }
+        self.sides()
+            .iter()
+            .filter(|run| !apart(run.lo, run.hi))
+            .flat_map(|run| &run.sides)
+            .any(|[a, b]| segments_cross(x0, x1, *b, *a))
     }
 
     /// Whether the point `q` of `face`'s surface lies within its outline (a period either way).
@@ -118,11 +148,21 @@ impl Outline {
     }
 }
 
+/// Whether the segments a0-a1 and b0-b1 of the plane cross (touching at an end counts).
+fn segments_cross(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> bool {
+    let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    let (d1, d2) = (cross(b0, b1, a0), cross(b0, b1, a1));
+    let (d3, d4) = (cross(a0, a1, b0), cross(a0, a1, b1));
+    (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every side asked, as it is without the bands.
+    /// Every side asked, as it is without the stretches.
     fn plainly(loops: &[Vec<[f64; 2]>], x: f64, y: f64) -> bool {
         let mut inside = false;
         for l in loops {
@@ -138,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bands_leave_out_no_side_beside_a_point() {
+    fn no_side_beside_a_point_is_left_out() {
         // a star with a round hole, and a sliver all of whose points are nearly at one height
         let ring = |n: usize, r: &dyn Fn(usize) -> f64, flat: f64| -> Vec<[f64; 2]> {
             let at = |k: usize| (std::f64::consts::TAU * k as f64 / n as f64, r(k));
@@ -164,6 +204,29 @@ mod tests {
                 }
             }
             assert!(within > 100);
+            // stretches of all lengths, some along a side or ending in a corner
+            let mut met = [0; 2];
+            for i in 0..4000usize {
+                let f = |a: f64| (i as f64 * a).sin();
+                let from = match i % 5 {
+                    0 => loops[0][(i * 31) % (2 * n)],
+                    _ => [3.4 * f(1.3), flat * 3.4 * f(2.1)],
+                };
+                let to = match i % 7 {
+                    0 => loops[0][(i * 31 + 1) % (2 * n)],
+                    1 => [from[0], flat * 3.4 * f(0.9)],
+                    _ => {
+                        let long = 10f64.powi(-((i % 4) as i32));
+                        [from[0] + long * f(1.7), from[1] + flat * long * f(0.7)]
+                    }
+                };
+                let want = loops.iter().any(|l| {
+                    (0..l.len()).any(|i| segments_cross(from, to, l[i], l[(i + 1) % l.len()]))
+                });
+                assert_eq!(outline.crossed(from, to), want, "{from:?} {to:?} of {n}");
+                met[usize::from(want)] += 1;
+            }
+            assert!(met[0] > 100 && met[1] > 100, "{met:?}");
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Boundary-representation topology: edges, loops, faces and parts.
 
 use crate::geom::{Curve, Surface};
-use nurbix_nurbs::Vec3;
+use nurbix_nurbs::{NurbsCurve, Vec3};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -42,6 +42,27 @@ impl std::fmt::Debug for Edge {
     }
 }
 
+/// The parameters `ta → tb` of a stretch of `c` that runs along it or (`same` false) against it:
+/// where `c` closes on itself, an end at the place it does so has two, of which the points
+/// alone do not tell which.
+fn at_the_seam(c: &NurbsCurve, ta: f64, tb: f64, same: bool) -> (f64, f64) {
+    if (tb > ta) == same {
+        return (ta, tb);
+    }
+    let (lo, hi) = c.domain();
+    let (first, last) = (c.point_at(lo), c.point_at(hi));
+    if (first - last).length() > 1e-9 * (1.0 + first.length()) {
+        return (ta, tb);
+    }
+    let near = |t: f64| (t - lo).min(hi - t) <= 1e-9 * (hi - lo);
+    let (from, to) = if same { (lo, hi) } else { (hi, lo) };
+    match (near(ta), near(tb)) {
+        (true, false) => (from, tb),
+        (false, true) => (ta, to),
+        _ => (ta, tb),
+    }
+}
+
 impl Edge {
     /// `same_sense` tells whether `start → end` follows the curve's parametric direction.
     pub fn new(curve: Curve, start: Vec3, end: Vec3, same_sense: bool) -> Edge {
@@ -76,7 +97,13 @@ impl Edge {
                     (b, a)
                 }
             }
-            _ => (curve.inverse(start), curve.inverse(end)),
+            _ => {
+                let (ta, tb) = (curve.inverse(start), curve.inverse(end));
+                match &curve {
+                    Curve::Nurbs(c) => at_the_seam(c, ta, tb, same_sense),
+                    _ => (ta, tb),
+                }
+            }
         };
         Edge {
             curve,
@@ -367,6 +394,15 @@ pub struct Face {
 }
 
 impl Face {
+    /// The face facing the other way, its loops walked backwards.
+    pub fn turned_over(&self) -> Face {
+        Face {
+            surface: self.surface.clone(),
+            same_sense: !self.same_sense,
+            loops: self.loops.iter().map(Loop::reversed).collect(),
+        }
+    }
+
     /// Whether it is a face of its own triangles.
     pub(crate) fn is_mesh(&self) -> bool {
         matches!(self.surface, Surface::Mesh(_))

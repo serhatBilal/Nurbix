@@ -15,7 +15,10 @@
 //! faces along the edges its triangles leave open are tried turned, one at a time, and a turn
 //! is kept when fewer edges stay open.
 //!
-//! [`repair_orientation`] runs these on a body whose triangles do not close and keeps the
+//! [`turn_loops`]: a face whose loops alone run the wrong way (every neighbour says so, and the
+//! face has no inside as it is) gets them turned.
+//!
+//! [`repair_orientation`] runs the first two on a body whose triangles do not close and keeps the
 //! result only when they then do. On the STEP corpus (185 solids) it closes 10 of the 28 that
 //! stay open. The other 18 are open because the tessellator itself leaves gaps between faces,
 //! not because the file has errors.
@@ -39,6 +42,69 @@ pub fn orient_faces(part: &Part) -> (Part, usize) {
     (out, turned)
 }
 
+/// The faces whose loops run round the wrong side of them turned back, and how many: every edge
+/// of such a face runs the way its neighbour there runs it, which agrees with all its other
+/// neighbours, and with its loops turned the face has an inside where it had none. (FreeCAD
+/// writes the rounds of some holes so.)
+pub fn turn_loops(part: &mut Part) -> usize {
+    turn_loops_where(part, |was, now| !was && now)
+}
+
+/// [`turn_loops`] of the faces for which `turn` says so: whether the face has an inside as it
+/// is, and whether it has one with its loops turned.
+fn turn_loops_where(part: &mut Part, turn: fn(bool, bool) -> bool) -> usize {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let mut uses: HashMap<*const crate::topo::Edge, Vec<(usize, bool)>> = HashMap::new();
+    for (i, f) in part.faces.iter().enumerate() {
+        for c in f.loops.iter().flat_map(|l| &l.coedges) {
+            let at = uses.entry(Arc::as_ptr(&c.edge)).or_default();
+            at.push((i, c.forward));
+        }
+    }
+    // how many of a face's edges run the way its neighbours run them, and how many the other,
+    // those shared with `but` left out
+    let ways = |i: usize, but: usize| {
+        let (mut same, mut other) = (0, 0);
+        for c in part.faces[i].loops.iter().flat_map(|l| &l.coedges) {
+            if let [a, b] = uses[&Arc::as_ptr(&c.edge)][..] {
+                let next = if a.0 == i { b.0 } else { a.0 };
+                match (next == i || next == but, a.1 == b.1) {
+                    (true, _) => {}
+                    (false, true) => same += 1,
+                    (false, false) => other += 1,
+                }
+            }
+        }
+        (same, other)
+    };
+    let wrong = |i: &usize| {
+        let i = *i;
+        let edges = part.faces[i].loops.iter().flat_map(|l| &l.coedges);
+        let beside = edges.flat_map(|c| uses[&Arc::as_ptr(&c.edge)].iter().map(|u| u.0));
+        matches!(ways(i, i), (1.., 0)) && beside.filter(|k| *k != i).all(|k| ways(k, i).0 == 0)
+    };
+    let found: Vec<usize> = (0..part.faces.len()).filter(wrong).collect();
+    if found.is_empty() {
+        return 0;
+    }
+    let p = crate::tess::TessParams::for_part(part);
+    let mut turned = 0;
+    for i in found {
+        let mut f = part.faces[i].clone();
+        for l in &mut f.loops {
+            l.coedges.reverse();
+            l.coedges.iter_mut().for_each(|c| c.forward = !c.forward);
+        }
+        let has_inside = |f| crate::tess::tessellate_face(f, &p).is_some();
+        if turn(has_inside(&part.faces[i]), has_inside(&f)) {
+            part.faces[i] = f;
+            turned += 1;
+        }
+    }
+    turned
+}
+
 /// Whether `part`'s tessellation closes up.
 fn closes(part: &Part) -> bool {
     let (mut m, rep) = crate::tess::tessellate_part(part, &crate::tess::TessParams::for_part(part));
@@ -54,6 +120,12 @@ fn closes(part: &Part) -> bool {
 pub fn repair_orientation(part: &Part) -> Option<(Part, usize)> {
     if closes(part) {
         return None;
+    }
+    // (a ring of a torus or a tube has an inside either way: the ring, or all the rest)
+    let mut back = part.clone();
+    let n = turn_loops_where(&mut back, |_, now| now);
+    if n > 0 && closes(&back) {
+        return Some((back, n));
     }
     // faces the file gives twice kept once (which copy: the files give the copies opposite
     // senses, one of them right, so each choice is tried, at most 64), the senses then
@@ -610,6 +682,74 @@ fn mesh_agrees(f: &crate::topo::Face, size: f64) -> Option<bool> {
 mod tests {
     use super::*;
     use crate::primitives::{box_part, cylinder_part, sphere_part};
+    use crate::topo::CoEdge;
+    use std::sync::Arc;
+
+    #[test]
+    fn loops_that_run_the_wrong_way_alone_are_turned() {
+        // a drum with its rims rounded, one of the rounds' loops turned (as FreeCAD writes some)
+        let drum = cylinder_part(5.0, 8.0);
+        let rims: Vec<usize> = (0..drum.edges().len())
+            .filter(|&i| matches!(drum.edges()[i].curve, crate::geom::Curve::Circle { .. }))
+            .collect();
+        let sound = crate::fillet::fillet_edges(&drum, &rims, 1.0).unwrap();
+        assert!(closes(&sound));
+        assert_eq!(turn_loops(&mut sound.clone()), 0);
+        let round = (0..sound.faces.len())
+            .find(|&i| matches!(sound.faces[i].surface, crate::geom::Surface::Torus { .. }))
+            .unwrap();
+        let turned = |f: &mut crate::topo::Face| {
+            for l in &mut f.loops {
+                l.coedges.reverse();
+                l.coedges.iter_mut().for_each(|c| c.forward = !c.forward);
+            }
+        };
+        // bounded by its two rims alone: the rest of the torus lies between them too, and only
+        // the whole tells which it is
+        let mut part = sound.clone();
+        assert_eq!(part.faces[round].loops.len(), 2);
+        turned(&mut part.faces[round]);
+        assert!(!closes(&part));
+        let (back, n) = repair_orientation(&part).unwrap();
+        assert!(n == 1 && closes(&back));
+        // bounded by one loop, there and back along a seam: no inside the wrong way
+        let mut part = sound.clone();
+        let f = &mut part.faces[round];
+        let rims: Vec<CoEdge> = f.loops.iter().map(|l| l.coedges[0].clone()).collect();
+        let (from, to) = (rims[0].edge.start, rims[1].edge.start);
+        let crate::geom::Surface::Torus {
+            frame,
+            major,
+            minor,
+        } = f.surface.clone()
+        else {
+            unreachable!()
+        };
+        let out = (from - frame.o) - frame.z * (from - frame.o).dot(frame.z);
+        let out = out * (1.0 / out.length());
+        let o = frame.o + out * major;
+        let (a, b) = ((from - o) * (1.0 / minor), (to - o) * (1.0 / minor));
+        let circle = crate::geom::Curve::Circle {
+            frame: crate::geom::Frame::new(o, a.cross(b), a),
+            radius: minor,
+        };
+        let seam = Arc::new(crate::topo::Edge::new(circle, from, to, true));
+        let along = |forward| CoEdge {
+            edge: seam.clone(),
+            forward,
+        };
+        f.loops = vec![crate::topo::Loop {
+            coedges: vec![rims[0].clone(), along(true), rims[1].clone(), along(false)],
+        }];
+        assert!(closes(&part));
+        assert_eq!(turn_loops(&mut part.clone()), 0);
+        turned(&mut part.faces[round]);
+        assert!(!closes(&part));
+        assert_eq!(turn_loops(&mut part), 1);
+        assert!(closes(&part));
+        let same = part.faces[round].same_sense == sound.faces[round].same_sense;
+        assert!(same, "only its loops were wrong");
+    }
 
     #[test]
     fn a_face_given_twice_is_kept_once() {

@@ -175,6 +175,29 @@ fn synth_knots(kind: &str, n: usize, p: usize) -> Vec<f64> {
     }
 }
 
+/// A curve that goes on for ever, of which edges take a stretch.
+enum Conic {
+    Hyperbola(Frame, f64, f64),
+    Parabola(Frame, f64),
+}
+
+impl Conic {
+    /// The parameter of the point of it at `p`.
+    fn parameter(&self, p: Vec3) -> f64 {
+        match self {
+            Conic::Hyperbola(f, _, b) => (f.local(p).y / b).asinh(),
+            Conic::Parabola(f, focal) => f.local(p).y / (2.0 * focal),
+        }
+    }
+
+    fn between(&self, from: f64, to: f64) -> Option<Curve> {
+        match self {
+            Conic::Hyperbola(f, a, b) => Curve::hyperbola(f, *a, *b, from, to),
+            Conic::Parabola(f, focal) => Curve::parabola(f, *focal, from, to),
+        }
+    }
+}
+
 impl<'a> Reader<'a> {
     pub fn new(file: &'a StepFile) -> Self {
         let mut r = Reader {
@@ -422,6 +445,10 @@ impl<'a> Reader<'a> {
             }
             "TRIMMED_CURVE" => {
                 let r = self.rec(id, name)?;
+                if let Some(c) = self.trimmed_conic(id)? {
+                    let agree = r.params.get(4).and_then(Param::bool).unwrap_or(true);
+                    return Ok((c, agree));
+                }
                 let (c, s) = self.curve(refp(&r.params, 1)?)?;
                 let agree = r.params.get(4).and_then(Param::bool).unwrap_or(true);
                 Ok((c, s == agree))
@@ -449,6 +476,60 @@ impl<'a> Reader<'a> {
             }
             other => Err(format!("unsupported curve type {other}")),
         }
+    }
+
+    /// The hyperbola or parabola the curve `id` is or lies on (by the curves that only name
+    /// another), `None` for any other.
+    fn conic(&mut self, id: u64) -> R<Option<Conic>> {
+        let mut id = id;
+        for _ in 0..8 {
+            let e = self.ent(id)?;
+            let name = e.primary_name();
+            match name {
+                "SURFACE_CURVE"
+                | "SEAM_CURVE"
+                | "INTERSECTION_CURVE"
+                | "BOUNDED_SURFACE_CURVE"
+                | "TRIMMED_CURVE" => id = refp(&self.rec(id, name)?.params, 1)?,
+                "HYPERBOLA" => {
+                    let r = self.rec(id, name)?;
+                    let frame = self.placement(refp(&r.params, 1)?)?;
+                    let (a, b) = (num(&r.params, 2)?, num(&r.params, 3)?);
+                    return Ok(Some(Conic::Hyperbola(frame, a, b)));
+                }
+                "PARABOLA" => {
+                    let r = self.rec(id, name)?;
+                    let frame = self.placement(refp(&r.params, 1)?)?;
+                    return Ok(Some(Conic::Parabola(frame, num(&r.params, 2)?)));
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The stretch a `TRIMMED_CURVE` gives of a hyperbola or parabola.
+    fn trimmed_conic(&mut self, id: u64) -> R<Option<Curve>> {
+        let Some(conic) = self.conic(id)? else {
+            return Ok(None);
+        };
+        let r = self.rec(id, "TRIMMED_CURVE")?;
+        let mut ends = [0.0; 2];
+        for (k, end) in ends.iter_mut().enumerate() {
+            // (a point, a parameter or both)
+            let trims = list(&r.params, 2 + k)?;
+            let given = trims.iter().find_map(|t| match t {
+                Param::Typed(_, v) => v.first().and_then(Param::f64),
+                t => t.f64(),
+            });
+            *end = match (given, trims.iter().find_map(Param::reference)) {
+                (Some(t), _) => t,
+                (None, Some(p)) => conic.parameter(self.point(p)?),
+                _ => return Err("a trimmed curve without ends".into()),
+            };
+        }
+        let c = conic.between(ends[0], ends[1]);
+        c.map(Some).ok_or_else(|| "a conic without length".into())
     }
 
     fn bspline_curve(&mut self, e: &Entity) -> R<NurbsCurve> {
@@ -670,6 +751,14 @@ impl<'a> Reader<'a> {
         );
         let same = r.params.get(4).and_then(Param::bool).unwrap_or(true);
         let geometry = refp(&r.params, 3)?;
+        // (a hyperbola or parabola goes on for ever: the stretch between the ends)
+        if let Some(conic) = self.conic(geometry)? {
+            let (a, b) = (conic.parameter(s), conic.parameter(t));
+            let curve = conic.between(a, b).ok_or("a conic without length")?;
+            let e = Arc::new(Edge::new(curve, s, t, same));
+            self.edges.insert(id, e.clone());
+            return Ok(e);
+        }
         // the 3D curve, or the one its parameter curves on the faces' surfaces give
         let (curve, agree) = match self.curve(geometry) {
             Ok(c) => c,
@@ -802,20 +891,26 @@ impl<'a> Reader<'a> {
                 loops.push(l);
             }
         }
+        // a slit (an edge walked there and right back) bounds nothing: some programs cut a ball
+        // open along a few
+        let slit = |l: &Loop| match &l.coedges[..] {
+            [a, b] => Arc::ptr_eq(&a.edge, &b.edge) && a.forward != b.forward,
+            _ => false,
+        };
+        let whole = matches!(surface, Surface::Sphere { .. }) || !loops.iter().all(slit);
+        if loops.len() > 1 && whole {
+            loops.retain(|l| !slit(l));
+        }
         if loops.is_empty() {
             // a whole sphere is bounded only by a vertex loop: rebuild it from two hemispheres
             if let Surface::Sphere { frame, radius } = &surface {
                 let whole = nurbix_brep::primitives::sphere_part(*radius).transformed(
                     &nurbix_brep::Xform::from_frames(&nurbix_brep::Frame::world(), frame),
                 );
-                return Ok(whole
-                    .faces
-                    .into_iter()
-                    .map(|mut f| {
-                        f.same_sense = same_sense;
-                        f
-                    })
-                    .collect());
+                return Ok(match same_sense {
+                    true => whole.faces,
+                    false => whole.faces.iter().map(Face::turned_over).collect(),
+                });
             }
             return Err("face without edge loops".into());
         }
@@ -856,9 +951,28 @@ impl<'a> Reader<'a> {
         let Some(r) = e.record(e.primary_name()) else {
             return Vec::new();
         };
-        match r.params.get(1).and_then(Param::list) {
-            Some(l) => self.faces_of(l, used),
-            None => Vec::new(),
+        if let Some(l) = r.params.get(1).and_then(Param::list) {
+            return self.faces_of(l, used);
+        }
+        // a shell of another entity, as it is or turned over
+        if !matches!(
+            r.name.as_str(),
+            "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL"
+        ) {
+            return Vec::new();
+        }
+        let Some(of) = r.params.get(2).and_then(Param::reference) else {
+            return Vec::new();
+        };
+        let same = r.params.get(3).and_then(Param::bool).unwrap_or(true);
+        // (not on and on, where a file has them refer to each other)
+        if self.rec(of, "CLOSED_SHELL").is_err() && self.rec(of, "OPEN_SHELL").is_err() {
+            return Vec::new();
+        }
+        let faces = self.shell_faces(of, used);
+        match same {
+            true => faces,
+            false => faces.iter().map(Face::turned_over).collect(),
         }
     }
 
@@ -925,6 +1039,9 @@ impl<'a> Reader<'a> {
             let mut faces = Vec::new();
             for s in shells {
                 faces.extend(self.shell_faces(s, &mut used));
+            }
+            if name == "BREP_WITH_VOIDS" {
+                face_by_depth(&mut faces);
             }
             if !faces.is_empty() {
                 parts.push(Part {
@@ -1624,6 +1741,9 @@ impl Reader<'_> {
         for s in shells {
             faces.extend(self.shell_faces(s, used));
         }
+        if name == "BREP_WITH_VOIDS" {
+            face_by_depth(&mut faces);
+        }
         let face_colors = std::mem::take(&mut self.face_color_log);
         (!faces.is_empty()).then(|| {
             (
@@ -2163,6 +2283,46 @@ impl Reader<'_> {
             };
             for i in instances {
                 i.xform = i.xform.then(&scale);
+            }
+        }
+    }
+}
+
+/// The shells `faces` of a solid turned to face out of its material, whichever way the file has
+/// them: out where they lie within an even number of the others, into the void where odd.
+fn face_by_depth(faces: &mut [Face]) {
+    let shells = nurbix_brep::sew::components(faces);
+    let meshes: Vec<nurbix_mesh::TriMesh> = shells
+        .iter()
+        .map(|of| {
+            let part = Part {
+                faces: of.iter().map(|&i| faces[i].clone()).collect(),
+                ..Default::default()
+            };
+            let params = nurbix_brep::TessParams::for_part(&part);
+            nurbix_brep::tessellate_part(&part, &params).0
+        })
+        .collect();
+    let trees: Vec<nurbix_mesh::tree::Tree> =
+        meshes.iter().map(nurbix_mesh::tree::Tree::new).collect();
+    for (k, of) in shells.iter().enumerate() {
+        let n = meshes[k].triangles.len();
+        let volume = meshes[k].signed_volume();
+        if n == 0 || volume == 0.0 {
+            continue;
+        }
+        // (told by the middles of five triangles: shells may touch)
+        let middle = |i: usize| {
+            let t = meshes[k].triangles[i * n / 5];
+            let [a, b, c] = t.map(|v| meshes[k].vertices[v as usize]);
+            (a + b + c) * (1.0 / 3.0)
+        };
+        let within =
+            |j: &usize| *j != k && (0..5).filter(|&i| trees[*j].inside(middle(i))).count() > 2;
+        let depth = (0..shells.len()).filter(within).count();
+        if (volume > 0.0) != (depth % 2 == 0) {
+            for &i in of {
+                faces[i] = faces[i].turned_over();
             }
         }
     }

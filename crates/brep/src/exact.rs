@@ -649,9 +649,39 @@ impl Work<'_> {
             }
             ((p0 + d1 * s - (q0 + d2 * t)).length(), s, t)
         };
+        // the box of every sixteen segments of each curve: two such runs apart are passed over
+        const RUN: usize = 16;
+        let boxes: Vec<Vec<(Vec3, Vec3)>> = curves
+            .iter()
+            .map(|c| {
+                let last = c.points.len().saturating_sub(1);
+                let of = |i: usize| {
+                    let run = &c.points[i..=(i + RUN).min(last)];
+                    run.iter().fold((run[0], run[0]), |(lo, hi), p| {
+                        (
+                            Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+                            Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+                        )
+                    })
+                };
+                (0..last).step_by(RUN).map(of).collect()
+            })
+            .collect();
+        let apart = |a: &(Vec3, Vec3), b: &(Vec3, Vec3)| {
+            let gap = |al: f64, ah: f64, bl: f64, bh: f64| al - bh > reach || bl - ah > reach;
+            gap(a.0.x, a.1.x, b.0.x, b.1.x)
+                || gap(a.0.y, a.1.y, b.0.y, b.1.y)
+                || gap(a.0.z, a.1.z, b.0.z, b.1.z)
+        };
         for x in 0..curves.len() {
-            // (a curve with itself, too: one that comes through the point twice)
-            for y in x..curves.len() {
+            // (a curve with itself, too: one that comes through the point twice, as no line,
+            // circle or ellipse does)
+            use crate::geom::Curve;
+            let conic = matches!(
+                curves[x].curve,
+                Curve::Line { .. } | Curve::Circle { .. } | Curve::Ellipse { .. }
+            );
+            for y in x + usize::from(conic)..curves.len() {
                 let (cx, cy) = (&curves[x].points, &curves[y].points);
                 if cx.len() < 2 || cy.len() < 2 {
                     continue;
@@ -673,15 +703,21 @@ impl Work<'_> {
                 let mut found: Vec<(f64, f64, f64, Vec3)> = Vec::new();
                 for i in 0..cx.len() - 1 {
                     let (p0, p1) = (cx[i], cx[i + 1]);
-                    for j in if x == y { i + 2 } else { 0 }..cy.len() - 1 {
+                    let mut j = if x == y { i + 2 } else { 0 };
+                    while j < cy.len() - 1 {
+                        if apart(&boxes[x][i / RUN], &boxes[y][j / RUN]) {
+                            j = (j / RUN + 1) * RUN;
+                            continue;
+                        }
                         let (q0, q1) = (cy[j], cy[j + 1]);
+                        j += 1;
                         let span = (p1 - p0).length() + (q1 - q0).length() + reach;
                         if ((p0 + p1) - (q0 + q1)).length() * 0.5 > span {
                             continue;
                         }
                         if x == y {
-                            let way = along[j] - along[i + 1];
-                            let round = along[along.len() - 1] - along[j + 1] + along[i];
+                            let way = along[j - 1] - along[i + 1];
+                            let round = along[along.len() - 1] - along[j] + along[i];
                             let least = if curves[x].closed {
                                 way.min(round)
                             } else {
@@ -694,7 +730,7 @@ impl Work<'_> {
                         let (d, s, t) = nearest(p0, p1, q0, q1);
                         if d < reach {
                             let at = (p0 + (p1 - p0) * s + q0 + (q1 - q0) * t) * 0.5;
-                            found.push((d, i as f64 + s, j as f64 + t, at));
+                            found.push((d, i as f64 + s, (j - 1) as f64 + t, at));
                         }
                     }
                 }
@@ -2690,8 +2726,8 @@ fn sound(faces: &[Face], size: f64) -> Option<f64> {
 /// A body's triangles, as fine as the points need whose side of it is asked.
 struct Sounding<'a> {
     part: &'a Part,
-    /// The triangles, and how far they may stray from the faces.
-    mesh: Option<(nurbix_mesh::TriMesh, f64)>,
+    /// The triangles, their tree, and how far they may stray from the faces.
+    mesh: Option<(nurbix_mesh::TriMesh, nurbix_mesh::tree::Tree, f64)>,
 }
 
 impl<'a> Sounding<'a> {
@@ -2705,21 +2741,17 @@ impl<'a> Sounding<'a> {
     fn at(&mut self, at: &[Vec3]) -> Result<(&nurbix_mesh::TriMesh, Vec<f64>), Exact> {
         let usual = TessParams::for_part(self.part);
         let least = 0.01 * usual.deflection;
-        let apart = |mesh: &nurbix_mesh::TriMesh| -> Vec<f64> {
-            at.iter()
-                .map(|p| {
-                    let near = (0..mesh.triangles.len()).map(|t| {
-                        let [a, b, c] = mesh.triangle_vertices(t);
-                        let q = nurbix_mesh::deviation::closest_on_triangle(*p, a, b, c).0;
-                        (*p - q).length()
-                    });
-                    near.fold(f64::MAX, f64::min)
-                })
-                .collect()
+        let apart = |tree: &nurbix_mesh::tree::Tree| -> Vec<f64> {
+            let off = |p: &Vec3| {
+                tree.near(*p, 0.0, f64::MAX)
+                    .first()
+                    .map_or(f64::MAX, |x| x.0)
+            };
+            at.iter().map(off).collect()
         };
         let mut wanted = usual.deflection;
         loop {
-            if self.mesh.as_ref().is_none_or(|m| m.1 > wanted) {
+            if self.mesh.as_ref().is_none_or(|m| m.2 > wanted) {
                 let params = TessParams {
                     deflection: wanted,
                     ..usual
@@ -2728,18 +2760,17 @@ impl<'a> Sounding<'a> {
                 if report.failed_faces > 0 {
                     return Err(Exact::Unfit("an operand could not be tessellated"));
                 }
-                self.mesh = Some((mesh, wanted));
+                let tree = nurbix_mesh::tree::Tree::new(&mesh);
+                self.mesh = Some((mesh, tree, wanted));
             }
-            let (mesh, stray) = self.mesh.as_ref().unwrap();
-            let far = apart(mesh);
+            let (_, tree, stray) = self.mesh.as_ref().unwrap();
+            let far = apart(tree);
             let most = far.iter().fold(0.0, |m: f64, d| m.max(*d));
             if most >= 4.0 * stray || *stray <= least {
-                break;
+                return Ok((&self.mesh.as_ref().unwrap().0, far));
             }
             wanted = (most / 8.0).max(least);
         }
-        let mesh = &self.mesh.as_ref().unwrap().0;
-        Ok((mesh, apart(mesh)))
     }
 }
 

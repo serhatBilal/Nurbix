@@ -381,3 +381,39 @@ fn decimation_keeps_a_sphere_closed_and_round() {
     let (v0, v1) = (m.signed_volume(), lean.signed_volume());
     assert!((v1 - v0).abs() / v0.abs() < 0.01, "{v1} vs {v0}");
 }
+
+/// Two boxes that touch along an edge bound a volume, though four triangles meet there; with a
+/// triangle gone, or turned, they do not.
+#[test]
+fn bodies_that_touch_along_an_edge_are_closed() {
+    let cube = |x: f64, y: f64| {
+        let at = |i: usize| Vec3::new(x + (i & 1) as f64, y + (i >> 1 & 1) as f64, (i >> 2) as f64);
+        let quads = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let triangles = quads
+            .iter()
+            .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+        TriMesh {
+            vertices: (0..8).map(at).collect(),
+            normals: Vec::new(),
+            triangles: triangles.collect(),
+        }
+    };
+    let mut m = cube(0.0, 0.0);
+    assert!(m.is_watertight() && m.is_closed());
+    m.append(&cube(1.0, 1.0));
+    m.weld(1e-9);
+    assert!(!m.is_watertight() && m.is_closed());
+    assert!((m.signed_volume() - 2.0).abs() < 1e-12);
+    let mut turned = m.clone();
+    turned.triangles[3].swap(0, 1);
+    assert!(!turned.is_closed());
+    m.triangles.pop();
+    assert!(!m.is_closed());
+}

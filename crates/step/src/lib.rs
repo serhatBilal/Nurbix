@@ -67,7 +67,12 @@ pub fn read_step(text: &str) -> Result<StepModel, Error> {
         .unwrap_or("")
         .to_string();
     let mut rd = reader::Reader::new(&file);
-    let (parts, instances) = rd.read_model();
+    let (mut parts, instances) = rd.read_model();
+    let turned: usize = parts.iter_mut().map(nurbix_brep::repair::turn_loops).sum();
+    if turned > 0 {
+        let said = format!("{turned} faces whose bounds ran the wrong way round were turned");
+        rd.warnings.push(said);
+    }
     if parts.is_empty() {
         return Err(Error::Empty);
     }

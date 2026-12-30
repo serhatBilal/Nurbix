@@ -144,6 +144,32 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   with the whole force or torque given.
 - **A hole beside a wall is told as open to the drill only where the drill's edge passes too**, not its axis alone.
 - **A screw in its tapped hole, and a nut on its bolt, are no longer told as overlapping.**
+- **A corner where edges of both kinds meet is rounded at once.** Where a block stands on a plate level with its
+  side, or a rib meets a bracket, an edge that stands out and two hollow ones come together; with all edges
+  picked, each of the three waited for the others and the step was refused. The hollow rounds now run
+  round the foot of the third, as a ball rolls there.
+- **Many edges in one step come out faster and more often.** The check of the result looks at far fewer
+  places, a step is not made again another way where its result is sound, and it no longer matters which
+  edge of a chain was picked first. A round may run up to a face that another round of the same step cuts back.
+- **Joining, cutting and crossing large bodies is faster**, and where the exact way finds no answer the triangles
+  are cut along their crossing instead of being split over and over: such results are closed far more often.
+  A cut that runs over the last bit of a round before its edge is found.
+- **Hyperbolas and parabolas in STEP and BREP files are read exactly**: a cone or a hexagon head cut along
+  its axis. Those edges were left out or came in as short straight lines, and the part was open.
+- **More STEP files come in closed.** An edge that ends where its closed curve begins goes the way the file says,
+  and faces whose outline runs the wrong way round are turned, with a note.
+- **The tip of a drilled hole is written to STEP so that other programs find the face.** They read the part as broken.
+- **Voids inside a solid are read from STEP and written as voids.** A closed box with a hollow inside came in
+  as a full one, without a word: its volume and mass were too large. Balls loose in a bearing's race
+  come in whole. Written, such parts are one solid with its voids for other programs too.
+- **A body that touches itself along an edge is told as closed**, as it bounds a volume.
+- **Strength studies follow round walls exactly.** The elements stood on the flat triangles a round face is
+  drawn with; the highest stress in a thick tube under pressure came out 2 % too high, now 0.3 %.
+- **Hollowing a large imported part takes a second or two** where it took up to half a minute: the way that
+  suits parts out of files is tried first, and what cannot come to an end is given up early.
+- **The Python module measures exactly**: volume, area, centre and the areas of faces come from the faces
+  themselves, not from triangles. Several edges are rounded or bevelled in one call, and STEP files are
+  repaired on reading as the program does.
 
 ## 0.1.0-beta.9 (2026-12-29)
 

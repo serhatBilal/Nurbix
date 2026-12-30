@@ -121,6 +121,77 @@ impl Tracer<'_> {
             && (whole(patch.surface.period_v(), v0, v1) || (v >= v0 - sv && v <= v1 + sv))
     }
 
+    /// Which of the points `place`, `n + 1` rows of as many on another patch, can end a stretch
+    /// of the grid's lines that crosses `patch`: the distance to a plain surface changes by no
+    /// more than the way gone, so that a few of them tell of most of the others.
+    fn worth_asking(patch: &Patch, place: &[Vec3], n: usize) -> Vec<bool> {
+        let far = |p: Vec3| match patch.surface {
+            Surface::Plane(f) => (p - f.o).dot(f.z).abs(),
+            Surface::Cylinder { frame, radius } => {
+                let q = frame.local(p);
+                (q.x.hypot(q.y) - radius).abs()
+            }
+            Surface::Sphere { frame, radius } => ((p - frame.o).length() - radius).abs(),
+            Surface::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let q = frame.local(p);
+                ((q.x.hypot(q.y) - major).hypot(q.z) - minor).abs()
+            }
+            _ => 0.0,
+        };
+        let plain = matches!(
+            patch.surface,
+            Surface::Plane(_)
+                | Surface::Cylinder { .. }
+                | Surface::Sphere { .. }
+                | Surface::Torus { .. }
+        );
+        if !plain {
+            return vec![true; place.len()];
+        }
+        const STEP: usize = 4;
+        let at = |i: usize, j: usize| i * (n + 1) + j;
+        // (the last row and column stand for those left over)
+        let coarse = |i: usize| (i / STEP * STEP).min(n);
+        let known: Vec<f64> = (0..place.len())
+            .map(|k| {
+                let (i, j) = (k / (n + 1), k % (n + 1));
+                match (coarse(i), coarse(j)) == (i, j) {
+                    true => far(place[k]),
+                    false => 0.0,
+                }
+            })
+            .collect();
+        // no nearer than this, and on the side that corner of its block is on
+        let least: Vec<f64> = (0..place.len())
+            .map(|k| {
+                let (i, j) = (coarse(k / (n + 1)), coarse(k % (n + 1)));
+                let c = at(i, j);
+                known[c] - (place[k] - place[c]).length()
+            })
+            .collect();
+        let mut asked = vec![false; place.len()];
+        for i in 0..=n {
+            for j in 0..=n {
+                for (i2, j2) in [(i + 1, j), (i, j + 1)] {
+                    if i2 > n || j2 > n {
+                        continue;
+                    }
+                    let (k, l) = (at(i, j), at(i2, j2));
+                    // (neither can be zero between them: they are on one side too)
+                    let way = 1.6 * (place[l] - place[k]).length();
+                    if least[k].min(least[l]) <= way {
+                        (asked[k], asked[l]) = (true, true);
+                    }
+                }
+            }
+        }
+        asked
+    }
+
     /// The parameters as the patch has them: a periodic direction counted from the range's
     /// start.
     fn wrapped(patch: &Patch, (u, v): (f64, f64)) -> (f64, f64) {
@@ -679,15 +750,21 @@ impl Tracer<'_> {
                 let m = other.surface.normal(foot.0, foot.1);
                 ((d[0] - q).dot(m), foot, [d[1].dot(m), d[2].dot(m)])
             };
+            let place: Vec<Vec3> = (0..(n + 1) * (n + 1))
+                .map(|k| at(k / (n + 1), k % (n + 1)))
+                .map(|(u, v)| own.surface.point(u, v))
+                .collect();
+            let asked = Tracer::worth_asking(other, &place, n);
             let mut side: Vec<Option<Side>> = Vec::with_capacity((n + 1) * (n + 1));
-            let mut place: Vec<Vec3> = Vec::with_capacity((n + 1) * (n + 1));
             for i in 0..=n {
                 let mut hint = None;
                 for j in 0..=n {
-                    let (u, v) = at(i, j);
-                    let here = side_at((u, v), hint);
+                    if !asked[i * (n + 1) + j] {
+                        side.push(None);
+                        continue;
+                    }
+                    let here = side_at(at(i, j), hint);
                     hint = Some(here.1);
-                    place.push(own.surface.point(u, v));
                     // (a foot far outside the other patch says nothing of its side)
                     side.push(Tracer::within(other, here.1, 0.5).then_some(here));
                 }
@@ -1333,15 +1410,24 @@ fn faces_meet(a: &Face, b: &Face, tol: f64, at: Option<&[Vec3]>) -> Vec<SsiCurve
     };
     // (from a point on a face's border the curve may set out beside the range)
     let wider = |f: &Face, [u0, u1, v0, v1]: [f64; 4]| {
-        let by = |on: bool, lo: f64, hi: f64| if on { 0.05 * (hi - lo) } else { 0.0 };
+        // (round a surface no further than to where the range begins again)
+        let by = |on: bool, lo: f64, hi: f64, turn: Option<f64>| match (on, turn) {
+            (true, None) => 0.05 * (hi - lo),
+            (_, Some(turn)) => (0.05 * (hi - lo)).min(0.5 * (turn - (hi - lo))).max(0.0),
+            _ => 0.0,
+        };
         let plane = matches!(f.surface, Surface::Plane(_));
+        let tube = matches!(f.surface, Surface::Cylinder { .. });
+        let round = |per: Option<f64>| match f.surface {
+            Surface::Cylinder { .. }
+            | Surface::Cone { .. }
+            | Surface::Sphere { .. }
+            | Surface::Torus { .. } => per,
+            _ => None,
+        };
         let (du, dv) = (
-            by(plane, u0, u1),
-            by(
-                plane || matches!(f.surface, Surface::Cylinder { .. }),
-                v0,
-                v1,
-            ),
+            by(plane, u0, u1, round(f.surface.period_u())),
+            by(plane || tube, v0, v1, round(f.surface.period_v())),
         );
         match at {
             Some(_) => [u0 - du, u1 + du, v0 - dv, v1 + dv],
@@ -1437,14 +1523,9 @@ fn faces_meet(a: &Face, b: &Face, tol: f64, at: Option<&[Vec3]>) -> Vec<SsiCurve
                     None => vec![0.0],
                 };
                 shifts(pu).iter().any(|du| {
-                    shifts(pv).iter().any(|dv| {
-                        let (x0, x1) = ([p0.0 + du, p0.1 + dv], [p1.0 + du, p1.1 + dv]);
-                        o.iter().any(|poly| {
-                            (0..poly.len()).any(|i| {
-                                segments_cross(x0, x1, poly[i], poly[(i + 1) % poly.len()])
-                            })
-                        })
-                    })
+                    shifts(pv)
+                        .iter()
+                        .any(|dv| o.crossed([p0.0 + du, p0.1 + dv], [p1.0 + du, p1.1 + dv]))
                 })
             })
     };
@@ -1629,16 +1710,6 @@ fn run_on(
     if closed {
         within[n - 1] = within[0];
     }
-}
-
-/// Whether the segments a0-a1 and b0-b1 of the plane cross (touching at an end counts).
-fn segments_cross(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> bool {
-    let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
-        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
-    };
-    let (d1, d2) = (cross(b0, b1, a0), cross(b0, b1, a1));
-    let (d3, d4) = (cross(a0, a1, b0), cross(a0, a1, b1));
-    (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
 }
 
 /// A curve in which a face of one part meets a face of another.
@@ -2331,6 +2402,75 @@ mod tests {
 
     /// A file's border can stray from its faces towards its ends (a twentieth of a millimetre
     /// on a ball of 7 mm): the curve below it goes where the moved surfaces meet, and forward.
+    /// Where a cut runs over the last hundredth of a round before the edge that ends it, and lies
+    /// on the border of the other round too, that bit of curve is found from its own ends, which
+    /// lie a hair without.
+    #[test]
+    fn a_short_curve_is_followed_from_the_borders_of_round_faces() {
+        let v = Vec3::new;
+        // the piece of a cylinder between the corners `c`: two arcs and two lines
+        let face = |frame: Frame, radius: f64, c: [Vec3; 4], same: [bool; 4]| {
+            let side = |k: usize| {
+                let (p, q) = (c[k], c[(k + 1) % 4]);
+                let curve = if k.is_multiple_of(2) {
+                    let o = frame.o + frame.z * (p - frame.o).dot(frame.z);
+                    let frame = Frame { o, ..frame };
+                    Curve::Circle { frame, radius }
+                } else {
+                    let dir = unit(q - p);
+                    Curve::Line { o: p, dir }
+                };
+                crate::CoEdge {
+                    edge: std::sync::Arc::new(Edge::new(curve, p, q, same[k])),
+                    forward: true,
+                }
+            };
+            let coedges = (0..4).map(side).collect();
+            Face {
+                surface: Surface::Cylinder { frame, radius },
+                same_sense: true,
+                loops: vec![crate::Loop { coedges }],
+            }
+        };
+        let (o, x) = (
+            v(22.94427190999916, 24.0, 37.5),
+            v(-0.6666666666666652, -0.7453559924999312, 0.0),
+        );
+        let (sharp, low, high) = (
+            [21.950463919999255, 23.88888888888889],
+            -36.5,
+            -6.9282032302755,
+        );
+        let corners = [
+            v(sharp[0], sharp[1], low),
+            v(o.x, 23.0, low),
+            v(o.x, 23.0, high),
+            v(sharp[0], sharp[1], high),
+        ];
+        let sides = [true, true, false, true];
+        let a = face(Frame::new(o, v(0.0, 0.0, 1.0), x), 1.0, corners, sides);
+        let (o, z) = (v(12.929829, 23.878449, -17.672931), v(1.0, 0.0, 0.0));
+        let corners = [
+            v(30.429829, o.y, o.z - 2.0),
+            v(30.429829, o.y + 2.0, o.z),
+            v(-43.570171, o.y + 2.0, o.z),
+            v(-43.570171, o.y, o.z - 2.0),
+        ];
+        let b = face(Frame::new(o, z, v(0.0, 1.0, -1.0)), 2.0, corners, sides);
+        let ends = [
+            v(21.9504639199983, 23.888888888897434, -19.67290375199434),
+            v(21.951686722525224, 23.878448999973784, -19.672931),
+        ];
+        for tol in [3.852e-4, 3.852e-5] {
+            let got = intersect_faces_at(&a, &b, tol, &ends);
+            assert_eq!(got.len(), 1, "{tol}");
+            let mut found = [got[0].points[0], *got[0].points.last().unwrap()];
+            found.sort_by(|p, q| q.y.total_cmp(&p.y));
+            let off = |k: usize| (found[k] - ends[k]).length();
+            assert!(off(0).max(off(1)) < 0.05 * tol, "{tol}: {found:?}");
+        }
+    }
+
     #[test]
     fn a_curve_through_points_off_the_surfaces_does_not_turn_back() {
         let r = 6.9;

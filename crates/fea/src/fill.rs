@@ -24,32 +24,97 @@ pub struct Filled {
 }
 
 impl Filled {
-    /// Where the middle of the surface's side `a`–`b` is on the surface.
-    fn middle(&self, a: u32, b: u32, faces: &HashMap<(u32, u32), u32>) -> Option<Vec3> {
-        let face = faces.get(&key(a, b))?;
-        let mid = (self.mesh.nodes[a as usize] + self.mesh.nodes[b as usize]) * 0.5;
-        Some(match self.lines.has(a, b) {
-            true => self.shape.on_line(mid),
-            false => self.shape.on_face(*face, mid),
-        })
+    /// The faces on both sides of every side of the surface's triangles.
+    fn beside(&self) -> HashMap<(u32, u32), [u32; 2]> {
+        let mut out: HashMap<(u32, u32), [u32; 2]> = HashMap::new();
+        for (t, f) in self.skin.tris.iter().zip(&self.skin.face) {
+            for i in 0..3 {
+                let both = out.entry(key(t[i], t[(i + 1) % 3])).or_insert([*f; 2]);
+                both[1] = *f;
+            }
+        }
+        out
     }
 
     /// With nodes in the middle of the sides, those outside on the surface.
     pub fn quadratic(&self) -> crate::Tet10Mesh {
-        let mut faces = HashMap::new();
-        for (t, f) in self.skin.tris.iter().zip(&self.skin.face) {
-            for i in 0..3 {
-                faces.insert(key(t[i], t[(i + 1) % 3]), *f);
+        self.quadratic_on(&|_, _| None, 0.0)
+    }
+
+    /// [`Filled::quadratic`] with the nodes of the outside put where the body's own faces are,
+    /// not the triangles it was given as: `on` tells the point of a face nearest to another,
+    /// where it is no further than `reach`.
+    pub fn quadratic_on(
+        &self,
+        on: &(dyn Fn(u32, Vec3) -> Option<Vec3> + Sync),
+        reach: f64,
+    ) -> crate::Tet10Mesh {
+        // (on an edge: on both of its faces)
+        let settle = |faces: &[u32], p: Vec3| -> Vec3 {
+            let mut q = p;
+            for _ in 0..40 {
+                let was = q;
+                for f in faces {
+                    q = on(*f, q).unwrap_or(q);
+                }
+                if faces.len() < 2 || (q - was).length() < 1e-6 * reach {
+                    break;
+                }
             }
-        }
-        // (a side through a round wall bends as the wall does)
+            if (q - p).length() <= reach {
+                q
+            } else {
+                p
+            }
+        };
+        let beside = self.beside();
         let outer = self.skin.nodes.len() as u32;
         let mut face = vec![0; outer as usize];
         for (t, f) in self.skin.tris.iter().zip(&self.skin.face) {
             t.iter().for_each(|n| face[*n as usize] = *f);
         }
+        let mut across = vec![None; outer as usize];
+        for (side, both) in &beside {
+            if self.lines.has(side.0, side.1) {
+                across[side.0 as usize] = Some(*both);
+                across[side.1 as usize] = Some(*both);
+            }
+        }
+        let mut mesh = self.mesh.clone();
+        if reach > 0.0 {
+            let own = self.mesh.nodes[..outer as usize].par_iter().enumerate();
+            let put: Vec<Vec3> = own
+                .map(|(n, p)| match (self.lines.on[n], across[n]) {
+                    (On::Face, _) => settle(&[face[n]], *p),
+                    (On::Line, Some([a, b])) if a != b => settle(&[a, b], *p),
+                    (On::Line, Some([a, _])) => settle(&[a], *p),
+                    _ => *p,
+                })
+                .collect();
+            mesh.nodes[..outer as usize].copy_from_slice(&put);
+            // (not where an element would be pressed flat)
+            loop {
+                let six = |nodes: &[Vec3], t: &[u32; 4]| {
+                    let [a, b, c, d] = t.map(|n| nodes[n as usize]);
+                    tet_volume(a, b, c, d)
+                };
+                let flat = |t: &&[u32; 4]| {
+                    six(&mesh.nodes, t) < 0.5 * six(&self.mesh.nodes, t)
+                        && t.iter()
+                            .any(|n| mesh.nodes[*n as usize] != self.mesh.nodes[*n as usize])
+                };
+                let back: Vec<u32> = (mesh.tets.iter().filter(flat).flatten().copied()).collect();
+                if back.is_empty() {
+                    break;
+                }
+                for n in back {
+                    mesh.nodes[n as usize] = self.mesh.nodes[n as usize];
+                }
+            }
+        }
+        let at = |n: u32| mesh.nodes[n as usize];
+        // (a side through a round wall bends as the wall does)
         let through = |a: u32, b: u32| {
-            let at = |n: u32| self.mesh.nodes[n as usize];
             let ends = [a, b]
                 .into_iter()
                 .filter(|n| self.lines.on[*n as usize] == On::Face);
@@ -59,8 +124,26 @@ impl Filled {
             let sum = sags.iter().fold(Vec3::ZERO, |a, b| a + *b);
             (!sags.is_empty()).then(|| (at(a) + at(b)) * 0.5 + sum / sags.len() as f64)
         };
-        crate::Tet10Mesh::bent(&self.mesh, &|a, b, outside| match outside {
-            true => self.middle(a, b, &faces),
+        // the middles of the outside's sides
+        let sides: Vec<_> = beside.iter().collect();
+        let middles: HashMap<(u32, u32), Vec3> = (sides.par_iter())
+            .map(|((a, b), [f, g])| {
+                let mid = (at(*a) + at(*b)) * 0.5;
+                let line = self.lines.has(*a, *b);
+                let near = match line {
+                    true => self.shape.on_line(mid),
+                    false => self.shape.on_face(*g, mid),
+                };
+                let put = match reach > 0.0 {
+                    true if line && f != g => settle(&[*f, *g], near),
+                    true => settle(&[*g], near),
+                    false => near,
+                };
+                ((*a, *b), put)
+            })
+            .collect();
+        crate::Tet10Mesh::bent(&mesh, &|a, b, outside| match outside {
+            true => middles.get(&key(a, b)).copied(),
             false if a < outer && b < outer => through(a, b),
             false => None,
         })
@@ -1374,13 +1457,20 @@ mod tests {
         assert!((f.mesh.volume() - 26_000.0).abs() < 1e-6);
     }
 
-    #[test]
-    fn a_tube_under_pressure_is_as_lame_has_it() {
-        // 10 outside, 5 inside, held between two walls: the bore's skin is pulled round it by
-        // p (b² + a²) / (b² - a²)
-        let s = tube(10.0, 5.0, 8.0, 160);
-        let f = fill(&s, &|_| 2.0, crate::skin::FINE, 2.0).unwrap();
-        let mesh = f.quadratic();
+    /// A tube 10 outside, 5 inside, held between two walls, 30 of pressure in it, given as so
+    /// many `sides` and (`exact`) meshed as the round one it is: the least, usual and most pull
+    /// round the bore's skin.
+    fn pulled(sides: u32, size: f64, exact: bool) -> [f64; 3] {
+        let s = tube(10.0, 5.0, 8.0, sides);
+        let f = fill(&s, &|_| size, crate::skin::FINE, size).unwrap();
+        let round = |face: u32, p: Vec3| {
+            let r = [10.0, 5.0].get(face as usize)? / p.x.hypot(p.y);
+            Some(Vec3::new(p.x * r, p.y * r, p.z))
+        };
+        let mesh = match exact {
+            true => f.quadratic_on(&round, 0.1),
+            false => f.quadratic(),
+        };
         let outside = f.mesh.boundary();
         let face_of = f.faces_of(&outside);
         let on = |k: u32| -> Vec<crate::BoundaryFace> {
@@ -1429,18 +1519,33 @@ mod tests {
         };
         let out = crate::solve(&p, 1e-9).unwrap();
         let bore = nodes(1);
-        let hoop: f64 = bore
-            .iter()
-            .map(|n| {
-                let q = mesh.nodes[*n as usize];
-                let r = q.x.hypot(q.y);
-                let (c, s) = (-q.y / r, q.x / r);
-                let t = out.stress[*n as usize];
-                t[0] * c * c + t[1] * s * s + 2.0 * t[3] * s * c
-            })
-            .sum::<f64>()
-            / bore.len() as f64;
-        assert!((hoop - 50.0).abs() < 1.0, "{hoop}");
+        let hoop = bore.iter().map(|n| {
+            let q = mesh.nodes[*n as usize];
+            let r = q.x.hypot(q.y);
+            let (c, s) = (-q.y / r, q.x / r);
+            let t = out.stress[*n as usize];
+            t[0] * c * c + t[1] * s * s + 2.0 * t[3] * s * c
+        });
         assert!(out.iterations < 60, "{} steps", out.iterations);
+        let hoop: Vec<f64> = hoop.collect();
+        let end = |to: fn(f64, f64) -> f64| hoop.iter().copied().reduce(to).unwrap();
+        let usual = hoop.iter().sum::<f64>() / hoop.len() as f64;
+        [end(f64::min), usual, end(f64::max)]
+    }
+
+    #[test]
+    fn a_tube_under_pressure_is_as_lame_has_it() {
+        // the bore's skin is pulled round it by p (b² + a²) / (b² - a²)
+        let [_, usual, _] = pulled(160, 2.0, false);
+        assert!((usual - 50.0).abs() < 1.0, "{usual}");
+    }
+
+    #[test]
+    fn a_round_wall_is_meshed_as_round_as_it_is() {
+        // everywhere, though the body was given by flat triangles a hundredth off
+        let [least, usual, most] = pulled(48, 1.0, true);
+        println!("{least} {usual} {most}, flat {:?}", pulled(48, 1.0, false));
+        assert!((usual - 50.0).abs() < 0.2, "{usual}");
+        assert!(least > 49.0 && most < 51.0, "{least} {most}");
     }
 }

@@ -75,9 +75,9 @@ pub(super) fn as_the_ball_rolls(
     let least = 1e-5 * super::diag_of(part);
     fine.deflection = fine.deflection.min((0.01 * size).max(least));
     let mesh = |p: &Part| tessellate_part(p, &fine).0;
-    let tree = |p: &Part| Tree::new(&mesh(p));
+    let tree = |p: &Part| Tree::of_solid(&mesh(p));
     let (given, new) = rayon::join(|| mesh(part), || tree(made));
-    let (old, count) = (Tree::new(&given), given.triangles.len());
+    let (old, count) = (Tree::of_solid(&given), given.triangles.len());
     let good =
         chamfer || (picked.par_iter()).all(|&i| !overdone(part, &old, &new, &edges[i], size));
     if !good {
@@ -247,7 +247,7 @@ pub(super) fn within_the_ball(part: &Part, made: &Part, picked: &[usize], size: 
     let mut fine = TessParams::for_part(part);
     let least = 1e-5 * super::diag_of(part);
     fine.deflection = fine.deflection.min((0.01 * size).max(least));
-    let tree = |p: &Part| Tree::new(&tessellate_part(p, &fine).0);
+    let tree = |p: &Part| Tree::of_solid(&tessellate_part(p, &fine).0);
     let (old, new) = rayon::join(|| tree(part), || tree(made));
     (picked.par_iter()).all(|&i| !overdone(part, &old, &new, &edges[i], size))
 }
@@ -379,9 +379,14 @@ fn overhangs(part: &Part, old: &Tree, new: &Tree, edge: &Edge, size: f64) -> boo
                 // (a cutter reaches a tenth of the size through the face, into what is there)
                 let by = [0.04, 0.16].map(|h| n * (h * size));
                 // (right at a skin, another face's too, the meshes tell nothing)
-                let clear = |p: Vec3| [old, new].iter().all(|t| off(t, p) > 0.025 * size);
-                let gone = |p: Vec3| old.inside(p) && !new.inside(p) && clear(p);
-                let filled = |p: Vec3| !old.inside(p) && new.inside(p) && clear(p);
+                let turned = |p: Vec3, from: bool| {
+                    [(old, from), (new, !from)].iter().all(|(t, within)| {
+                        let (inside, off) = t.side(p);
+                        inside == *within && off > 0.025 * size
+                    })
+                };
+                let gone = |p: Vec3| turned(p, true);
+                let filled = |p: Vec3| turned(p, false);
                 by.iter().any(|d| gone(p - *d)) && by.iter().any(|d| filled(p + *d))
             })
         })
@@ -422,17 +427,25 @@ impl Changed {
             };
             let v = spread.ball() * (reach * size);
             let p = edge.curve.point(a + (b - a) * t) + v;
-            let far = |t: &Tree| off(t, p) > 0.03 * size;
-            let was = old.inside(p);
-            let changed = alone.iter().any(|t| t.inside(p) != was);
-            let kept = new.inside(p) == was;
-            if !changed && kept || !far(old) || !alone.iter().all(|t| far(t)) {
+            let least = 0.03 * size;
+            let (was, by) = old.side(p);
+            if by <= least {
+                continue;
+            }
+            let sides: Vec<(bool, f64)> = alone.iter().map(|t| t.side(p)).collect();
+            if sides.iter().any(|x| x.1 <= least) {
+                continue;
+            }
+            let changed = sides.iter().any(|x| x.0 != was);
+            let (now, by) = new.side(p);
+            let kept = now == was;
+            if !changed && kept {
                 continue;
             }
             if changed {
                 found.places.push((p, was));
             }
-            if changed != kept || !far(new) {
+            if changed != kept || by <= least {
                 continue;
             }
             if kept {
@@ -499,9 +512,9 @@ fn held(
         }
     }
     let feet = [foot(f, c).0, foot(g, c).0];
-    let stands = solid.inside(c) == inside
-        && off(solid, c) > 0.97 * size
-        && feet.iter().all(|p| off(solid, *p) < 0.02 * size);
+    let (within, by) = solid.side(c);
+    let stands =
+        within == inside && by > 0.97 * size && feet.iter().all(|p| off(solid, *p) < 0.02 * size);
     stands.then_some(c)
 }
 
@@ -541,10 +554,14 @@ fn overdone(part: &Part, old: &Tree, new: &Tree, edge: &Edge, size: f64) -> bool
         };
         let t = (if k % 8 == 2 { 1.0 - t } else { t }).clamp(0.0, 1.0);
         let p = edge.curve.point(a + (b - a) * t) + v;
-        let inside = old.inside(p);
         // (right at a face the meshes tell nothing)
-        let far = |t: &Tree| off(t, p) > 0.03 * size;
-        if inside == new.inside(p) || !far(old) || !far(new) {
+        let least = 0.03 * size;
+        let (inside, by) = old.side(p);
+        if by <= least {
+            continue;
+        }
+        let (now, by) = new.side(p);
+        if now == inside || by <= least {
             continue;
         }
         let Some((_, q, along)) = nearest(p) else {
@@ -566,10 +583,10 @@ fn overdone(part: &Part, old: &Tree, new: &Tree, edge: &Edge, size: f64) -> bool
             let foot = nearest(c).map(|(_, f, _)| (f - q).length());
             foot.is_some_and(|d| d < 0.25 * size)
         };
-        let reached = |c: Vec3| old.inside(c) == inside && beside(c) && by_it(c);
+        let reached = |c: Vec3| old.side(c).0 == inside && beside(c) && by_it(c);
         let fits = |_| {
             let mut c = p + spread.ball() * (0.95 * reach);
-            if old.inside(c) != inside {
+            if old.side(c).0 != inside {
                 return false;
             }
             for k in 0..40 {

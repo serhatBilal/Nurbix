@@ -10,7 +10,8 @@
 //! faces are laid out from their edges' curves), degenerate edges are left out.
 //!
 //! Curves: lines, circles, ellipses, Bézier and B-spline curves (periodic ones unrolled),
-//! trimmed curves (their basis); parabolas, hyperbolas and offset curves as polylines.
+//! trimmed curves (their basis), parabolas and hyperbolas (as rational splines); offset curves
+//! as polylines.
 //! Surfaces: planes, cylinders, cones, spheres, tori, extrusions, revolutions, Bézier and
 //! B-spline surfaces (periodic ones unrolled), trimmed (their basis) and offset surfaces.
 //!
@@ -379,6 +380,14 @@ fn nurbs_curve(s: &Spline) -> R<NurbsCurve> {
     NurbsCurve::new(s.degree, k, &pts, &w).map_err(|e| e.to_string())
 }
 
+/// `c` with its parameters stretched evenly to `[a, b]`.
+fn over(c: &NurbsCurve, a: f64, b: f64) -> R<NurbsCurve> {
+    let (lo, hi) = c.domain();
+    let knots = c.knots().iter().map(|k| a + (b - a) * (k - lo) / (hi - lo));
+    NurbsCurve::from_homogeneous(c.degree(), knots.collect(), c.control_points().to_vec())
+        .map_err(|e| e.to_string())
+}
+
 /// The curve, moved by `x`, with its parameter range `[a, b]` kept where it can be.
 fn to_curve(g: &GCurve, a: f64, b: f64) -> R<Curve> {
     Ok(match g {
@@ -397,7 +406,19 @@ fn to_curve(g: &GCurve, a: f64, b: f64) -> R<Curve> {
         },
         GCurve::Spline(s) => Curve::Nurbs(Arc::new(nurbs_curve(s)?)),
         GCurve::Trimmed(c) => to_curve(c, a, b)?,
-        GCurve::Parabola(..) | GCurve::Hyperbola(..) | GCurve::Offset(..) => {
+        // (the file's parameter of a parabola is the length along its y)
+        GCurve::Parabola(ax, focal) => {
+            let of = |t: f64| t / (2.0 * focal);
+            let c = Curve::parabola(&ax.frame(), *focal, of(a), of(b)).ok_or("bad parabola")?;
+            match c {
+                Curve::Nurbs(c) => Curve::Nurbs(Arc::new(over(&c, a, b)?)),
+                c => c,
+            }
+        }
+        GCurve::Hyperbola(ax, ra, rb) => {
+            Curve::hyperbola(&ax.frame(), *ra, *rb, a, b).ok_or("bad hyperbola")?
+        }
+        GCurve::Offset(..) => {
             // sampled over the edge's range: the parameter becomes the sample's index
             let n = 64;
             let pts: Vec<Vec3> = (0..=n)
@@ -1182,6 +1203,26 @@ mod tests {
             if let Some(w) = want {
                 assert!((v - w).abs() < 1e-3 * w);
             }
+        }
+    }
+
+    /// Hyperbolas and parabolas come in exactly, with the volumes FreeCAD gives.
+    #[test]
+    fn cones_cut_in_conics_read_exactly() {
+        for (file, want) in [
+            ("cone_hyperbola.brep", 117.30407640262902),
+            ("cone_parabola.brep", 202.83430215215105),
+        ] {
+            let text = String::from_utf8(data(file)).unwrap();
+            let (parts, errors) = read_brep(&text).unwrap();
+            assert!(errors.is_empty(), "{file}: {errors:?}");
+            let p = &parts[0];
+            assert!(measured(p).1, "{file}");
+            let bent = |e: &Arc<Edge>| matches!(e.curve, Curve::Nurbs(_));
+            assert!(p.edges().iter().any(bent), "{file}");
+            let (m, tags, _) = crate::tess::tessellate_part_healed(p, &TessParams::for_part(p));
+            let v = crate::massprops::mass_props(p, &m, &tags).volume;
+            assert!((v - want).abs() < 1e-5 * want, "{file}: {v}");
         }
     }
 

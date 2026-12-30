@@ -2074,20 +2074,24 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled
                 | Surface::Sphere { .. }
         )
     });
-    if told {
-        let made = crate::trim_shell::shell_trimmed(part, thickness, open);
-        if let Some(p) = taken(made, "shell_trimmed").filter(|p| right(p, "shell_trimmed")) {
-            return Ok(even(p));
-        }
-    }
+    let trimmed = || {
+        let made = told.then(|| crate::trim_shell::shell_trimmed(part, thickness, open))?;
+        taken(made, "shell_trimmed").filter(|p| right(p, "shell_trimmed"))
+    };
     // (a part whose faces are free-form, or meet only as well as a file's do)
-    let loose = part.faces.len() <= 1000;
-    if loose {
+    let faces = part.faces.len();
+    let loosely = || {
         let made = crate::trim_shell::shell_loose(part, thickness, open);
-        let made = taken(made, "shell_loose");
-        if let Some(p) = made.filter(|p| within(p, "shell_loose", 1e-3, true)) {
-            return Ok(even(p));
-        }
+        taken(made, "shell_loose").filter(|p| within(p, "shell_loose", 1e-3, true))
+    };
+    let made = match faces {
+        // (large ones come out of files, and take the first way long to fail)
+        61..=1000 => loosely().or_else(trimmed),
+        0..=60 => trimmed().or_else(loosely),
+        _ => trimmed(),
+    };
+    if let Some(p) = made {
+        return Ok(even(p));
     }
     let simple = analytic && part.faces.len() <= 40;
     // the wall face by face, exact with sharp inner corners, or from its definition, exact
@@ -2123,7 +2127,7 @@ fn shell_body_new(part: &Part, thickness: f64, open: &[usize]) -> Result<Shelled
         let made = crate::erode::shell_erode(part, thickness, open)?;
         let part = whole(made)?;
         // (what erosion makes is a little off everywhere: that is not worth a word)
-        let uneven = !within(&part, "shell_erode", 0.02, !told && loose);
+        let uneven = !within(&part, "shell_erode", 0.02, !told && faces <= 1000);
         Ok(Shelled { part, uneven })
     };
     if simple {

@@ -1758,6 +1758,41 @@ pub enum Curve {
 }
 
 impl Curve {
+    /// The stretch `from ..= to` (either way round) of the hyperbola `a·cosh t` along the x of
+    /// `frame`, `b·sinh t` along its y, exactly, with those as the ends of its parameters.
+    pub fn hyperbola(frame: &Frame, a: f64, b: f64, from: f64, to: f64) -> Option<Curve> {
+        let (lo, hi) = (from.min(to), from.max(to));
+        let on = |t: f64, k: f64| frame.at(a * t.cosh() * k, b * t.sinh() * k, 0.0);
+        // (pieces short enough for an even parameter)
+        let n = ((hi - lo) / 0.5).ceil().clamp(1.0, 256.0) as usize;
+        let step = (hi - lo) / n as f64;
+        let w = (0.5 * step).cosh();
+        let (mut points, mut weights) = (vec![on(lo, 1.0)], vec![1.0]);
+        let mut knots = vec![lo; 3];
+        for k in 0..n {
+            let at = lo + step * k as f64;
+            let next = if k + 1 == n { hi } else { at + step };
+            points.extend([on(at + 0.5 * step, 1.0 / w), on(next, 1.0)]);
+            weights.extend([w, 1.0]);
+            knots.extend([next; 2]);
+        }
+        knots.push(hi);
+        let c = nurbix_nurbs::NurbsCurve::new(2, knots, &points, &weights).ok()?;
+        (hi > lo && w.is_finite()).then(|| Curve::Nurbs(Arc::new(c)))
+    }
+
+    /// The stretch `from ..= to` (either way round) of the parabola `focal·t²` along the x of
+    /// `frame`, `2·focal·t` along its y, exactly, with those as the ends of its parameters.
+    pub fn parabola(frame: &Frame, focal: f64, from: f64, to: f64) -> Option<Curve> {
+        let (lo, hi) = (from.min(to), from.max(to));
+        // (the tangents at both ends meet at the middle control point)
+        let pole = |s: f64, t: f64| frame.at(focal * s * t, focal * (s + t), 0.0);
+        let knots = vec![lo, lo, lo, hi, hi, hi];
+        let points = [pole(lo, lo), pole(lo, hi), pole(hi, hi)];
+        let c = nurbix_nurbs::NurbsCurve::new_bspline(2, knots, &points).ok()?;
+        (hi > lo).then(|| Curve::Nurbs(Arc::new(c)))
+    }
+
     pub fn period(&self) -> Option<f64> {
         matches!(self, Curve::Circle { .. } | Curve::Ellipse { .. }).then_some(TAU)
     }
@@ -2150,6 +2185,43 @@ mod tests {
 
     /// The nearest sample of a curve is the one that looking at every one finds (of several as
     /// near, the first), and no point of the run it is in is passed over.
+    #[test]
+    fn stretches_of_hyperbolas_and_parabolas_are_exact() {
+        let f = Frame::new(
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(0.3, -0.5, 0.8),
+            Vec3::new(1.0, 0.2, 0.1),
+        );
+        let points = |c: &Curve, lo: f64, hi: f64| -> Vec<Vec3> {
+            (0..=60)
+                .map(|k| f.local(c.point(lo + (hi - lo) * k as f64 / 60.0)))
+                .collect()
+        };
+        for (from, to) in [(-0.2f64, 0.1f64), (3.0, -1.5), (0.0, 7.0)] {
+            let (lo, hi) = (from.min(to), from.max(to));
+            let c = Curve::hyperbola(&f, 3.0, 2.0, from, to).unwrap();
+            for p in points(&c, lo, hi) {
+                let off = (p.x / 3.0).powi(2) - (p.y / 2.0).powi(2) - 1.0;
+                assert!(
+                    off.abs() < 1e-9 * (p.x * p.x).max(1.0) && p.z.abs() < 1e-9,
+                    "{p:?}"
+                );
+            }
+            let end = f.at(3.0 * hi.cosh(), 2.0 * hi.sinh(), 0.0);
+            assert!((c.point(hi) - end).length() < 1e-9 * end.length());
+            let c = Curve::parabola(&f, 1.5, from, to).unwrap();
+            for p in points(&c, lo, hi) {
+                assert!(
+                    (p.y * p.y - 6.0 * p.x).abs() < 1e-9 * (p.x * 6.0).max(1.0),
+                    "{p:?}"
+                );
+            }
+            let start = f.at(1.5 * lo * lo, 3.0 * lo, 0.0);
+            assert!((c.point(lo) - start).length() < 1e-9);
+        }
+        assert!(Curve::hyperbola(&f, 3.0, 2.0, 1.0, 1.0).is_none());
+    }
+
     #[test]
     fn the_nearest_sample_of_a_curve_is_found_by_its_runs() {
         let at = |k: usize| {

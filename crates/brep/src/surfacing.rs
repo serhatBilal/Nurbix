@@ -205,29 +205,6 @@ fn through(pts: &[Vec3]) -> Result<nurbix_nurbs::NurbsCurve, SurfError> {
     interpolate_curve_at(pts, &params, 3).map_err(|_| SurfError::Failed("edge curve"))
 }
 
-/// `f` facing the other way.
-fn turned(f: &Face) -> Face {
-    Face {
-        surface: f.surface.clone(),
-        same_sense: !f.same_sense,
-        loops: f
-            .loops
-            .iter()
-            .map(|l| Loop {
-                coedges: l
-                    .coedges
-                    .iter()
-                    .rev()
-                    .map(|c| CoEdge {
-                        edge: c.edge.clone(),
-                        forward: !c.forward,
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
-}
-
 /// The body parallel to `part` at distance `d` along its faces' outward directions (inwards
 /// when negative): planes, cylinders and spheres stay what they are, other surfaces become
 /// their exact parallels. Faces that meet at an angle are refused.
@@ -291,11 +268,11 @@ pub fn thicken(part: &Part, d: f64) -> Result<Part, SurfError> {
         let far = par.face(fi)?;
         // the material lies on the side the parallel is on
         if d > 0.0 {
-            faces.push(turned(f));
+            faces.push(f.turned_over());
             faces.push(far);
         } else {
             faces.push(f.clone());
-            faces.push(turned(&far));
+            faces.push(far.turned_over());
         }
     }
     let mut rails: HashMap<Key, Arc<Edge>> = HashMap::new();

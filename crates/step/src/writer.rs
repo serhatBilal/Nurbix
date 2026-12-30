@@ -4,7 +4,7 @@ use crate::given::Given;
 use crate::part21::{Entity, Param, Record};
 use crate::reader::{records, references, Anchor, Annotation, PmiSource, SavedView};
 use crate::{Product, Tree};
-use nurbix_brep::{Curve, Edge, Frame, Part, Surface, Xform};
+use nurbix_brep::{Curve, Edge, Face, Frame, Part, Surface, Xform};
 use nurbix_nurbs::Vec3;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -759,7 +759,12 @@ impl W {
         let mut face_ids = Vec::new();
         self.face_ids.clear();
         self.edge_at.clear();
+        // the faces of voids go out facing away from them, in shells that are turned over
+        let voids = voids(p);
+        let turned = |fi: &usize| voids.iter().any(|v| v.contains(fi));
         for (fi, f) in p.faces.iter().enumerate() {
+            let over = turned(&fi).then(|| f.turned_over());
+            let f = over.as_ref().unwrap_or(f);
             let mut bounds = Vec::new();
             for (i, l) in f.loops.iter().enumerate() {
                 let oes: Vec<String> = l
@@ -768,7 +773,11 @@ impl W {
                     .enumerate()
                     .map(|(ci, ce)| {
                         let e = self.edge(&ce.edge);
-                        self.edge_at.entry((fi, i, ci)).or_insert(e);
+                        let own = match over {
+                            Some(_) => l.coedges.len() - 1 - ci,
+                            None => ci,
+                        };
+                        self.edge_at.entry((fi, i, own)).or_insert(e);
                         format!(
                             "#{}",
                             self.emit(format!(
@@ -785,6 +794,14 @@ impl W {
                     "FACE_BOUND"
                 };
                 bounds.push(format!("#{}", self.emit(format!("{kind}('',#{lp},.T.)"))));
+            }
+            if let Some(tip) = tip_inside(f) {
+                let v = self.vertex(tip);
+                let lp = self.emit(format!("VERTEX_LOOP('',#{v})"));
+                bounds.push(format!(
+                    "#{}",
+                    self.emit(format!("FACE_BOUND('',#{lp},.T.)"))
+                ));
             }
             // STEP has no screw surface: written as the B-spline it is all but exactly
             let screw_as_nurbs;
@@ -817,9 +834,27 @@ impl W {
                 "SHELL_BASED_SURFACE_MODEL('{}',(#{shell}))",
                 esc(&p.name)
             ))
-        } else {
+        } else if voids.is_empty() {
             let shell = self.emit(format!("CLOSED_SHELL('',({list}))"));
             self.emit(format!("MANIFOLD_SOLID_BREP('{}',#{shell})", esc(&p.name)))
+        } else {
+            let shell = |of: &[usize]| {
+                let ids: Vec<&str> = of.iter().map(|&i| face_ids[i].as_str()).collect();
+                format!("CLOSED_SHELL('',({}))", ids.join(","))
+            };
+            let rest: Vec<usize> = (0..p.faces.len()).filter(|i| !turned(i)).collect();
+            let outer = self.emit(shell(&rest));
+            let mut within = Vec::new();
+            for v in &voids {
+                let id = self.emit(shell(v));
+                let over = format!("ORIENTED_CLOSED_SHELL('',*,#{id},.F.)");
+                within.push(format!("#{}", self.emit(over)));
+            }
+            let within = within.join(",");
+            self.emit(format!(
+                "BREP_WITH_VOIDS('{}',#{outer},({within}))",
+                esc(&p.name)
+            ))
         };
         if let Some(c) = p.color {
             self.style(c, solid);
@@ -831,6 +866,29 @@ impl W {
             }
         }
         solid
+    }
+}
+
+/// The faces of each void of a solid in one piece; none for any other part.
+fn voids(p: &Part) -> Vec<Vec<usize>> {
+    let shells = nurbix_brep::sew::components(&p.faces);
+    if shells.len() < 2 || p.is_sheet() {
+        return Vec::new();
+    }
+    let volume = |of: &Vec<usize>| {
+        let part = Part {
+            faces: of.iter().map(|&i| p.faces[i].clone()).collect(),
+            ..Default::default()
+        };
+        let params = nurbix_brep::TessParams::for_part(&part);
+        nurbix_brep::tessellate_part(&part, &params)
+            .0
+            .signed_volume()
+    };
+    let (voids, solid): (Vec<_>, Vec<_>) = shells.into_iter().partition(|of| volume(of) < 0.0);
+    match solid.len() {
+        1 => voids,
+        _ => Vec::new(),
     }
 }
 
@@ -1198,4 +1256,26 @@ fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<PmiOut>, name: &str) -
         esc(name),
         w.out
     )
+}
+
+/// The tip of a cone the face `f` reaches without an edge there (the bottom of a drilled hole):
+/// a bound of its own in STEP, without which other programs find no inside.
+fn tip_inside(f: &Face) -> Option<Vec3> {
+    let Surface::Cone {
+        frame,
+        radius,
+        semi_angle,
+    } = &f.surface
+    else {
+        return None;
+    };
+    let tip = frame.at(0.0, 0.0, -radius / semi_angle.tan());
+    let edges = || f.loops.iter().flat_map(|l| &l.coedges).map(|c| &c.edge);
+    let far = edges().fold(0.0f64, |m, e| m.max((e.start - tip).length()));
+    let at_tip = |p: Vec3| (p - tip).length() < 1e-9 * far;
+    if far <= 0.0 || edges().any(|e| at_tip(e.start) || at_tip(e.end)) {
+        return None;
+    }
+    let turns = nurbix_brep::tess::diagnose_loops(f, 0.01 * far);
+    (turns.iter().map(|t| t.1).sum::<i32>() != 0).then_some(tip)
 }

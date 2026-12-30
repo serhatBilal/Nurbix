@@ -4,8 +4,8 @@
 use nurbix_brep::primitives::{box_part, cylinder_part};
 use nurbix_brep::profile::{extrude_local, Loop2, Profile, Seg2};
 use nurbix_brep::{
-    boolean, continuity, fillet_edges, fillet_edges_smooth, mass_props, tessellate_part,
-    FilletError, Part, TessParams, Xform,
+    boolean, chamfer_edges, continuity, fillet_edges, fillet_edges_smooth, mass_props,
+    tessellate_part, FilletError, Part, TessParams, Xform,
 };
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
@@ -354,5 +354,117 @@ fn curvature_continuous_rounds_past_narrow_corners_are_hollowed() {
             (got - hollow).abs() < 1e-4 * hollow,
             "{size}: {got}, not {hollow}"
         );
+    }
+}
+
+/// A plate (60 x 5 x 50) with a block (20 x 10 x 20) on its front, level with its top.
+fn plate_with_block() -> Part {
+    let block = moved(box_part(20.0, 10.0, 20.0), 20.0, 5.0, 30.0);
+    let plate = box_part(60.0, 5.0, 50.0);
+    nurbix_brep::unify(&boolean(&plate, &block, BoolOp::Union).unwrap())
+}
+
+/// The corners where the block stands out of the plate have two edges that turn one way and
+/// one that turns the other, and each of them waits for the next: all are made at once.
+#[test]
+fn a_block_on_a_plate_level_with_its_top_is_rounded_all_over() {
+    let p = plate_with_block();
+    assert_eq!(p.edges().len(), 24);
+    for r in [0.5, 2.0] {
+        let out = fillet_edges(&p, &all(&p), r).unwrap();
+        // the straight stretches, short of the corners by the ball's radius; twelve corners in
+        // which the ball stands; of the four others two add what the two others take
+        let section = (1.0 - PI / 4.0) * r * r;
+        let straight = section * ((60.0 - 6.0 * r) - (560.0 - 42.0 * r));
+        let want =
+            60.0 * 5.0 * 50.0 + 20.0 * 10.0 * 20.0 + straight - 12.0 * (1.0 - PI / 6.0) * r * r * r;
+        let got = volume(&out);
+        assert!((got - want).abs() < 1e-6 * want, "{r}: {got} {want}");
+        assert_eq!(out.faces.len(), p.faces.len() + 24 + 16, "{r}");
+        // (each pair of the four by itself: round the foot of the upright one)
+        let foot = |v: Vec3| (v.y - 5.0).abs() < 1e-9 && (20.0..=40.0).contains(&v.x);
+        let low = |v: Vec3| (v.z - 30.0).abs() < 1e-9;
+        let edges = p.edges();
+        let picks: Vec<usize> = (0..edges.len())
+            .filter(|&i| {
+                let ends = [edges[i].start, edges[i].end];
+                let corner = |v: Vec3| foot(v) && low(v);
+                ends.into_iter().any(corner)
+            })
+            .collect();
+        assert_eq!(picks.len(), 5);
+        let out = volume(&fillet_edges(&p, &picks, r).unwrap());
+        // (the two uprights run up to the plate's top, the two others to the block's front)
+        let turned = r * r * r * (PI / 4.0 * (14.0 / 3.0 - PI) - 1.0);
+        let want = 19_000.0 + section * ((60.0 - 4.0 * r) - (20.0 - 2.0 * r)) + 2.0 * turned;
+        assert!((out - want).abs() < 1e-6 * want, "{r}: {out} {want}");
+    }
+}
+
+/// Three edges in a corner, one of which runs on round an arc to a face that stands over it.
+#[test]
+fn a_corner_of_three_with_a_chain_up_to_a_wall_is_rounded_at_once() {
+    let p = plate_with_block();
+    let at = |v: Vec3, x: f64, y: f64| (v.x - x).abs() < 1e-9 && (v.y - y).abs() < 1e-9;
+    let upright = edges_where(&p, |v| at(v, 20.0, 15.0));
+    let p = fillet_edges(&p, &upright, 3.0).unwrap();
+    let mut picks = edges_where(&p, |v| at(v, 40.0, 15.0));
+    picks.extend(edges_where(&p, |v| {
+        at(v, 40.0, 15.0) || at(v, 40.0, 5.0) && v.z > 49.0
+    }));
+    picks.extend(edges_where(&p, |v| v.y > 14.9 && v.z > 49.0));
+    picks.sort_unstable();
+    picks.dedup();
+    assert_eq!(picks.len(), 3);
+    let r: f64 = 1.0;
+    let section = (1.0 - PI / 4.0) * r * r;
+    // how deep under the wall the middle of what the ball leaves out lies
+    let deep = (0.5 * r * r * r - PI / 4.0 * r * r * (r - 4.0 * r / (3.0 * PI))) / section;
+    let long = (17.0 - r) + 7.0 + (10.0 - r) + (20.0 - r) + FRAC_PI_2 * (3.0 - deep);
+    let want = volume(&p) - section * long - (1.0 - PI / 6.0) * r * r * r;
+    let got = volume(&fillet_edges(&p, &picks, r).unwrap());
+    assert!((got - want).abs() < 1e-6 * want, "{got} {want}");
+}
+
+/// The rim of a block that stands on a plate, with round corners, and what else meets it, bevelled
+/// at once: the same solid whichever edge of the rim is named, and named first.
+#[test]
+fn a_bevelled_chain_is_the_same_whichever_edge_names_it() {
+    let block = moved(box_part(20.0, 12.0, 10.0), 10.0, 8.0, 5.0);
+    let p = boolean(&box_part(40.0, 28.0, 5.0), &block, BoolOp::Union).unwrap();
+    let p = nurbix_brep::unify(&p);
+    let upright = |p: &Part| -> Vec<usize> {
+        let edges = p.edges();
+        let on = |i: &usize| {
+            let (a, b) = (edges[*i].start, edges[*i].end);
+            (a.z - b.z).abs() > 9.0
+        };
+        (0..edges.len()).filter(on).collect()
+    };
+    // (three corners round, one sharp)
+    let three = upright(&p)[..3].to_vec();
+    let p = fillet_edges(&p, &three, 3.0).unwrap();
+    let rim = edges_where(&p, |v| (v.z - 15.0).abs() < 1e-9);
+    assert_eq!(rim.len(), 7);
+    let sharp: Vec<usize> = {
+        let edges = p.edges();
+        let corner = |v: Vec3| {
+            let at = |a: f64, b: f64| (a - b).abs() < 1e-9;
+            (at(v.x, 10.0) || at(v.x, 30.0)) && (at(v.y, 8.0) || at(v.y, 20.0))
+        };
+        let on = |i: &usize| corner(edges[*i].start) && corner(edges[*i].end);
+        let all = (0..edges.len()).filter(on);
+        all.filter(|i| (edges[*i].start.z - edges[*i].end.z).abs() > 9.0)
+            .collect()
+    };
+    assert_eq!(sharp.len(), 1);
+    let mut found: Vec<f64> = Vec::new();
+    for &k in &rim {
+        for picks in [vec![k, sharp[0]], vec![sharp[0], k]] {
+            found.push(volume(&chamfer_edges(&p, &picks, 1.0).unwrap()));
+        }
+    }
+    for v in &found {
+        assert!((v - found[0]).abs() < 1e-7 * v, "{found:?}");
     }
 }

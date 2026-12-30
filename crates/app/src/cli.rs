@@ -725,7 +725,7 @@ fn info(args: &[String]) -> Result<String, String> {
         let mut m = (*built.mesh).clone();
         let diag = (c - a).length().max(1e-9);
         m.weld(diag * 1e-6); // as `closure_sweep` judges it
-        if m.is_watertight() {
+        if m.is_closed() {
             closed += 1;
         } else {
             open.push(&b.name);

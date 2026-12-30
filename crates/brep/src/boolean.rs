@@ -1166,12 +1166,18 @@ fn boolean_tol(
     // an operand with no surface near the other one may enclose it (or be enclosed): the BSP
     // then needs everything
     let nested = ma_near.triangles.is_empty() || mb_near.triangles.is_empty();
-    let (mut mesh, mut tags) = if nested {
-        boolean_tagged_within(&ma, &ta, &mb, &tb, op, CSG_BUDGET)
+    // the two meshes cut along their crossing (exact predicates, time by the size of the cut)
+    // where they do not touch in special position; the BSP otherwise
+    let crossed = nurbix_mesh::corefine::boolean_tagged(&ma, &ta, &mb, &tb, op);
+    let nested = nested || crossed.is_ok();
+    let (mut mesh, mut tags) = if let Ok(m) = crossed {
+        m
+    } else if nested {
+        boolean_tagged_within(&ma, &ta, &mb, &tb, op, CSG_BUDGET).ok_or(BoolError::TooCostly)?
     } else {
         boolean_tagged_within(&ma_near, &ta_near, &mb_near, &tb_near, op, CSG_BUDGET)
-    }
-    .ok_or(BoolError::TooCostly)?;
+            .ok_or(BoolError::TooCostly)?
+    };
     // a shattered cut cannot be rebuilt, and conforming its slivers alone takes many seconds:
     // given up at once. Sound cuts leave at most some thirteen times the triangles they were
     // given (fillet cutters and drills on the corpus), a shattered one of NIST FTC-06 73 times
@@ -1618,7 +1624,16 @@ pub(crate) fn rebuild_tagged(
         } else {
             // drop near-duplicate and almost collinear chain vertices: they only create sliver
             // triangles when the shared edge is tessellated again
-            let kept = crate::topo::simplify(&pts, diag * 2e-4);
+            let mut kept = crate::topo::simplify(&pts, diag * 2e-4);
+            // (a short bent chain left as its chord would run along another border between the
+            // same ends, and the narrow face between the two would close to nothing)
+            if kept.len() == 2 && l2 > 0.0 {
+                let off = |p: &Vec3| (*p - (s + d * ((*p - s).dot(d) / l2))).length();
+                let far = pts[1..pts.len() - 1]
+                    .iter()
+                    .max_by(|a, b| off(a).total_cmp(&off(b)));
+                kept.splice(1..1, far.copied());
+            }
             let kept = match (&refine, owners) {
                 (Refine::Surfaces, (Some(g1), Some(g2))) => refine_chain(
                     &kept,

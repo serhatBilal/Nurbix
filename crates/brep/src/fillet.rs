@@ -7,7 +7,7 @@ use crate::boolean::{boolean, boolean_told, BoolError};
 use crate::geom::{Curve, Frame, Surface};
 use crate::hull::hull_part;
 use crate::profile::{extrude, revolve, Loop2, Profile, ProfileAxis, Seg2};
-use crate::topo::{Edge, Part};
+use crate::topo::{Edge, Face, Part};
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 use std::sync::Arc;
@@ -3004,15 +3004,21 @@ fn plainest(
         .count();
     let mixed = known && some > 0 && some < edges.len();
     // (a face for each edge and those that run on from it)
+    let mut run: Vec<usize> = Vec::new();
     let faces = match mixed {
         true => {
-            let mut of: Vec<usize> = Vec::new();
+            let of = &mut run;
             for &i in edges {
                 of.extend(tangent_chain(part, i));
             }
             of.sort_unstable();
             of.dedup();
-            part.faces.len() + of.len()
+            // (and one for each corner three rounds meet in)
+            let corners = match chamfer {
+                true => 0,
+                false => picked_corners(part, of).len(),
+            };
+            part.faces.len() + of.len() + corners
         }
         false => usize::MAX,
     };
@@ -3027,7 +3033,37 @@ fn plainest(
         Ok(done) => done,
         Err(e) => return two().ok_or(e),
     };
-    if !mixed || done.faces.len() <= faces {
+    // (chips are smaller than the ball, and lie where the two kinds meet: with none there, what is
+    // more are faces cut in two)
+    let tol = 1e-7 * diag_of(part);
+    let ends = |i: usize| [all[i].start, all[i].end];
+    let mut meet: Vec<Vec3> = Vec::new();
+    for v in run.iter().flat_map(|&i| ends(i)) {
+        let mut here = run
+            .iter()
+            .filter(|&&i| ends(i).iter().any(|w| (*w - v).length() < tol));
+        let first = here.next().map(|&i| sticks_out(part, &all[i]));
+        if here.any(|&i| Some(sticks_out(part, &all[i])) != first) {
+            meet.push(v);
+        }
+    }
+    let small = |p: &Part| {
+        let chip = |f: &&Face| {
+            let edges = f.loops.iter().flat_map(|l| &l.coedges);
+            let Some((lo, hi)) = edges.map(|c| c.edge.extent()).reduce(|a, b| {
+                (
+                    Vec3::new(a.0.x.min(b.0.x), a.0.y.min(b.0.y), a.0.z.min(b.0.z)),
+                    Vec3::new(a.1.x.max(b.1.x), a.1.y.max(b.1.y), a.1.z.max(b.1.z)),
+                )
+            }) else {
+                return false;
+            };
+            let middle = (lo + hi) * 0.5;
+            (hi - lo).length() < size && meet.iter().any(|v| (*v - middle).length() < 4.0 * size)
+        };
+        p.faces.iter().filter(chip).count()
+    };
+    if !mixed || done.faces.len() <= faces || (!chamfer && small(&done) <= small(part)) {
         return Ok(done);
     }
     // (of two bevels with as many faces the one with fewer edges: a chip has more of them)
@@ -3535,14 +3571,19 @@ fn one_by_one(
     let mut last = None;
     // the order tried before, and the solid after each of its steps up to the one that failed:
     // what the next one begins with alike is not made again
-    let mut before: (&[(usize, bool)], Vec<Part>) = (&[], Vec::new());
+    let mut before: (Vec<(usize, bool)>, Vec<Part>) = (Vec::new(), Vec::new());
     let mut plainest: Option<Part> = None;
-    for steps in &orders {
+    // (once all have failed: the edge the last one failed at before the others, a few times)
+    let mut more = 3;
+    let mut next = 0;
+    while next < orders.len() {
+        let steps = orders[next].clone();
+        next += 1;
         // (many edges take long: another order for them only where their rounds run together)
         if picked.len() > 24 && !matches!(last, None | Some(FilletError::RunTogether)) {
             break;
         }
-        let alike = steps.iter().zip(before.0).take_while(|(a, b)| a == b);
+        let alike = steps.iter().zip(&before.0).take_while(|(a, b)| a == b);
         let alike = alike.count();
         if alike > before.1.len() {
             // (it would fail at the same step)
@@ -3573,6 +3614,14 @@ fn one_by_one(
             continue;
         };
         last = last.or(Some(e));
+        if next == orders.len() && plainest.is_none() && more > 0 && made.len() < steps.len() {
+            more -= 1;
+            let mut sooner = steps.clone();
+            sooner[..=made.len()].rotate_right(1);
+            if !orders.contains(&sooner) {
+                orders.push(sooner);
+            }
+        }
         before = (steps, made);
     }
     plainest.ok_or(last.unwrap_or(FilletError::Degenerate))
