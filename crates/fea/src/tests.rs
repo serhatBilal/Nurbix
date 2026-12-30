@@ -1031,10 +1031,11 @@ fn a_bar_on_slides_is_pulled_warmed_weighed_and_spun() {
     assert_eq!(hold.loose(&mesh.nodes).len(), 3);
     let loose = Problem {
         slides: only.clone(),
-        loads: vec![(end, Load::Force(Vec3::new(1.0, 0.0, 0.0)))],
+        loads: vec![(end, Load::Force(Vec3::new(1.0, 0.0, 1.0)))],
         ..problem(&base)
     };
-    assert!(solve(&loose, 1e-8).unwrap_err().contains("as a whole"));
+    let why = solve(&loose, 1e-8).map(|s| s.floats).unwrap_err();
+    assert!(why.contains("as a whole"), "{why}");
     // it swings along its length as a quarter of a wave
     let sound = (e / steel.density).sqrt();
     let f = crate::modes(&mesh, steel, &[], &base.slides, 1, 1e-6).unwrap();
@@ -1091,12 +1092,14 @@ fn moments_and_pins_put_on_what_they_should() {
         let turn = (mesh.nodes.iter().zip(&f)).fold(Vec3::ZERO, |a, (p, v)| a + p.cross(*v));
         (force, turn)
     };
-    let (_, turn) = sums(Load::Torque {
+    let (force, turn) = sums(Load::Torque {
         at: Vec3::new(0.0, 0.0, 7.0),
         axis: up * 3.0,
         moment: 5000.0,
     });
     close(turn.z, 5000.0, 1e-4);
+    // (a moment, and no force beside it, though the faces do not go round)
+    assert!(force.length() < 1e-9 * 5000.0, "{force:?}");
     // a pin pressing at the middle of the quarter: all of the force, none of it turning
     let e = Vec3::new(1.0, 1.0, 0.0) / 2f64.sqrt();
     let (force, turn) = sums(Load::Bearing(e * 800.0));
@@ -1105,6 +1108,11 @@ fn moments_and_pins_put_on_what_they_should() {
         force.cross(e).length() < 1.0 && turn.z.abs() < 20.0,
         "{force:?} {turn:?}"
     );
+    // to one side of the middle: that force too, though more of the quarter lies on the other
+    let e = Vec3::new(0.35f64.cos(), 0.35f64.sin(), 0.0);
+    let (force, turn) = sums(Load::Bearing(e * 800.0));
+    assert!((force - e * 800.0).length() < 1e-3, "{force:?}");
+    assert!(turn.z.abs() < 20.0, "{turn:?}");
     // pulled the other way it does not touch this quarter
     assert!(sums(Load::Bearing(e * -800.0)).0.length() == 0.0);
 }
@@ -1184,4 +1192,73 @@ fn a_thick_tube_gives_way_at_its_limit_pressure() {
         s.stress[i.unwrap()][1]
     };
     assert!(hoop(&out.after) < -0.5 * yields, "{}", hoop(&out.after));
+}
+
+#[test]
+fn what_balances_needs_no_holding() {
+    let long = 100.0;
+    let (mesh, left, right) = box_bar([long, 10.0, 10.0], [20, 4, 4]);
+    let along = Vec3::new(1.0, 0.0, 0.0);
+    let with = |loads: Vec<(Vec<crate::mesh::BoundaryFace>, Load)>| Problem {
+        mesh: &mesh,
+        material: Material::STEEL,
+        fixed: Vec::new(),
+        slides: Vec::new(),
+        bulk: Default::default(),
+        loads,
+    };
+    // nothing holds it, pulled at both ends: it stretches evenly to both sides
+    let pull = |f: f64| Load::Force(along * f);
+    let s = solve(
+        &with(vec![
+            (left.clone(), pull(-1000.0)),
+            (right.clone(), pull(1000.0)),
+        ]),
+        1e-10,
+    )
+    .unwrap();
+    assert_eq!(s.floats, 6);
+    let want = 1000.0 * long / (210_000.0 * 100.0);
+    let (a, b) = (
+        mean_at_x(&mesh, &s.displacement, 0.0),
+        mean_at_x(&mesh, &s.displacement, long),
+    );
+    close(b.x, 0.5 * want, 0.01);
+    close(-a.x, 0.5 * want, 0.01);
+    assert!(s.reaction.length() < 1e-4, "{:?}", s.reaction);
+    // on slides at its ends and along it, twisted there and back: only its turning is free
+    let turn = |moment: f64| Load::Torque {
+        at: Vec3::new(0.0, 5.0, 5.0),
+        axis: along,
+        moment,
+    };
+    let twisted = |back: f64| {
+        let mut p = with(vec![(left.clone(), turn(back)), (right.clone(), turn(1e4))]);
+        let axis = |i: &u32| {
+            let q = mesh.nodes[*i as usize];
+            (q.y - 5.0).abs() < 1e-9 && (q.z - 5.0).abs() < 1e-9
+        };
+        let on: Vec<u32> = (0..mesh.nodes.len() as u32).filter(axis).collect();
+        for i in on {
+            p.slides.push((i, Vec3::new(0.0, 1.0, 0.0)));
+            p.slides.push((i, Vec3::new(0.0, 0.0, 1.0)));
+        }
+        p.slides.push((nodes_at_x(&mesh, 0.0)[0], along));
+        solve(&p, 1e-10)
+    };
+    let s = twisted(-1e4).unwrap();
+    assert_eq!(s.floats, 1);
+    // the shear of a twisted square bar: T / (0.208 a³), at the middle of its sides
+    let mid = (0..mesh.nodes.len()).filter(|i| {
+        let q = mesh.nodes[*i];
+        (q.x - 50.0).abs() < 1e-9 && (q.y - 5.0).abs() < 1e-9 && q.z < 1e-9
+    });
+    for i in mid {
+        close(s.stress[i][3].abs(), 1e4 / (0.208 * 1000.0), 0.06);
+    }
+    // a quarter of the moment too little: it would turn
+    let e = twisted(-0.75e4).err().unwrap();
+    assert!(e.contains("does not balance"), "{e}");
+    let e = twisted(1e4).err().unwrap();
+    assert!(e.contains("still move as a whole"), "{e}");
 }

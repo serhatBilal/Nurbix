@@ -2,6 +2,8 @@
 //! whether it can run come from the command's own tables, the same for the ribbon, the menus,
 //! the right-click menu and the command search.
 
+use super::leave::Go;
+use super::lessons::At;
 use super::palette::{Cmd, COMMANDS};
 use super::NurbixApp;
 use crate::i18n::{tr, tr_path};
@@ -14,6 +16,7 @@ use eframe::egui;
 /// What a command does, for its tooltip ("" where the name says it).
 pub(super) fn help(c: Cmd) -> &'static str {
     match c {
+        Cmd::Templates => "this project kept as what others begin with, and what every new model starts from",
         Cmd::Pattern => "copies of the whole selected body, as new bodies",
         Cmd::FeaturePattern => "a cut, boss or hole of the selected body repeated in a row, a grid or a circle, or mirrored, as one step of its history",
         Cmd::Thread => "a modelled ISO metric thread cut from the picked circular edge into its shaft (at the major diameter) or hole (at the tap drill); size and length in Properties",
@@ -134,7 +137,7 @@ pub(super) fn name_and_keys(c: Cmd) -> (String, String) {
 
 /// A submenu's name, in line with the entries that have an icon.
 fn sub(name: &str) -> String {
-    format!("      {}", tr(name))
+    format!("        {}", tr(name))
 }
 
 impl NurbixApp {
@@ -181,7 +184,7 @@ impl NurbixApp {
         let pal = crate::ui::palette(ui.ctx());
         let resp = ui.add_enabled(
             enabled,
-            egui::Button::new(format!("      {name}"))
+            egui::Button::new(format!("        {name}"))
                 .shortcut_text(keys)
                 .min_size(egui::vec2(210.0, 24.0)),
         );
@@ -200,6 +203,9 @@ impl NurbixApp {
             };
             icons::paint(ui.painter(), at, i, color);
         }
+        if self.lesson_at() == At::Do(c) {
+            crate::ui::strip::ring(ui, resp.rect);
+        }
         let resp = self.cmd_tip(c, resp);
         if resp.clicked() {
             ui.close();
@@ -214,6 +220,9 @@ impl NurbixApp {
             None,
             SketchOp::Extrude { depth: 5.0 },
         ));
+        if let Some(s) = &mut self.sketch {
+            s.first = self.bodies.is_empty();
+        }
         self.status =
             tr("Sketch: draw with Line / Rectangle / Circle, add constraints, then Finish").into();
     }
@@ -233,7 +242,7 @@ impl NurbixApp {
             ui.separator();
         }
         for (name, id, plane) in planes {
-            if ui.button(format!("      {name}")).clicked() {
+            if ui.button(format!("        {name}")).clicked() {
                 self.sketch_on(plane);
                 if let Some(s) = &mut self.sketch {
                     let was = crate::place::flat(&plane);
@@ -249,7 +258,10 @@ impl NurbixApp {
             ui.menu_button(tr("File"), |ui| {
                 self.items(ui, &[Cmd::New, Cmd::OpenProject]);
                 self.sample_and_recent_menus(ui);
-                self.items(ui, &[Cmd::Save, Cmd::SaveAs, Cmd::Revisions]);
+                self.items(
+                    ui,
+                    &[Cmd::Save, Cmd::SaveAs, Cmd::Templates, Cmd::Revisions],
+                );
                 ui.separator();
                 self.items(ui, &[Cmd::Import]);
                 ui.menu_button(sub("Export"), |ui| {
@@ -473,11 +485,12 @@ impl NurbixApp {
     }
 
     fn sample_and_recent_menus(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(sub("New from template"), |ui| self.templates_menu(ui));
         ui.menu_button(sub("Open sample"), |ui| {
-            for (k, &(name, what, _)) in super::samples::SAMPLES.iter().enumerate() {
-                if ui.button(tr(name)).on_hover_text(tr(what)).clicked() {
+            for (k, s) in super::samples::SAMPLES.iter().enumerate() {
+                if ui.button(tr(s.name)).on_hover_text(tr(s.what)).clicked() {
                     ui.close();
-                    self.open_sample(k);
+                    self.leave(Go::Sample(k));
                 }
             }
         });
@@ -492,7 +505,7 @@ impl NurbixApp {
                     let r = ui.button(name).on_hover_text(p.display().to_string());
                     if r.clicked() {
                         ui.close();
-                        self.open_project_path(&p);
+                        self.leave(Go::File(p));
                     }
                 }
             });
@@ -569,6 +582,14 @@ impl NurbixApp {
     }
 
     fn help_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(sub("Lessons"), |ui| {
+            for (k, l) in super::lessons::LESSONS.iter().enumerate() {
+                if ui.button(tr(l.name)).on_hover_text(tr(l.what)).clicked() {
+                    ui.close();
+                    self.leave(Go::Lesson(k));
+                }
+            }
+        });
         self.items(ui, &[Cmd::Guide, Cmd::Shortcuts, Cmd::Report]);
         if let Some(site) = crate::links::SITE {
             if ui.button(sub("Web site")).clicked() {

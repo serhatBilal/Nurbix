@@ -129,7 +129,8 @@ fn tools() -> Value {
     let plane = json!({"type": "string", "enum": ["xy", "xz", "yz"], "description": "default xy"});
     let profile = json!({"type": "object", "description":
         "one of: {\"rectangle\": [w, h]}, {\"rounded_rectangle\": [w, h, r]}, {\"circle\": r}, \
-         {\"regular\": [sides, r]}, {\"slot\": [length, width]}, {\"polygon\": [[x, y], ...]}; \
+         {\"regular\": [sides, r]}, {\"slot\": [length, width]}, {\"polygon\": [[x, y], ...]}, a round side of it as \
+         {\"through\": [x, y], \"to\": [x, y]} in place of a point; \
          with \"center\": [x, y] (a rectangle from the origin without one) and \"holes\": \
          [profiles taken out]. Its numbers may be expressions over the parameters."});
     let on = json!({"type": "object", "properties": {"body": body, "face": {"type": "integer"},
@@ -329,20 +330,81 @@ fn title(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The closed outline through `points`, counter-clockwise.
-fn polygon_loop(points: &[[f64; 2]]) -> Result<nurbix_brep::Loop2, String> {
+/// The centre of the arc from `a` through `m` to `b`, and whether it runs counter-clockwise.
+pub(crate) fn round_through(a: [f64; 2], m: [f64; 2], b: [f64; 2]) -> Option<([f64; 2], bool)> {
+    let (u, v) = ([m[0] - a[0], m[1] - a[1]], [b[0] - a[0], b[1] - a[1]]);
+    let d = 2.0 * (u[0] * v[1] - u[1] * v[0]);
+    let (uu, vv) = (u[0].hypot(u[1]), v[0].hypot(v[1]));
+    if d.abs() <= 1e-9 * uu * vv {
+        return None;
+    }
+    let (uu, vv) = (uu * uu, vv * vv);
+    let c = [(v[1] * uu - u[1] * vv) / d, (u[0] * vv - v[0] * uu) / d];
+    Some(([a[0] + c[0], a[1] + c[1]], d > 0.0))
+}
+
+/// The corners of a polygon's JSON, and the point the side after each goes through where it is
+/// an arc: `[x, y]` for a straight side, `{"through": [x, y], "to": [x, y]}` for a round one.
+/// One that comes back to its first point is closed there.
+pub(crate) type Corners<T> = (Vec<[T; 2]>, Vec<Option<[T; 2]>>);
+
+pub(crate) fn corners<T: Clone>(
+    list: &[Value],
+    read: &dyn Fn(&Value) -> Option<[T; 2]>,
+    same: &dyn Fn(&[T; 2], &[T; 2]) -> bool,
+) -> Result<Corners<T>, String> {
+    let bad =
+        "polygon: a list of [x, y] points, a round side as {\"through\": [x, y], \"to\": [x, y]}";
+    let (mut at, mut via) = (Vec::new(), Vec::new());
+    for p in list {
+        match (p.get("through"), p.get("to")) {
+            (Some(m), Some(b)) if !at.is_empty() => {
+                let last: &mut Option<[T; 2]> = via.last_mut().ok_or(bad)?;
+                *last = Some(read(m).ok_or(bad)?);
+                at.push(read(b).ok_or(bad)?);
+            }
+            (None, None) => at.push(read(p).ok_or(bad)?),
+            _ => return Err(bad.into()),
+        }
+        via.push(None);
+    }
+    if at.len() > 2 && same(&at[0], &at[at.len() - 1]) {
+        at.pop();
+        via.pop();
+    }
+    Ok((at, via))
+}
+
+/// The closed outline through `points`, counter-clockwise; `via` as [`corners`] has it.
+fn polygon_loop(
+    points: &[[f64; 2]],
+    via: &[Option<[f64; 2]>],
+) -> Result<nurbix_brep::Loop2, String> {
     use nurbix_brep::{Loop2, Seg2};
-    if points.len() < 3 {
+    let n = points.len();
+    if n < 3 && !(n == 2 && via.iter().any(Option::is_some)) {
         return Err("an outline needs three points".into());
     }
-    let n = points.len();
+    let side = |i: usize| -> Result<Seg2, String> {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        let Some(m) = via[i] else {
+            return Ok(Seg2::Line { a, b });
+        };
+        let (center, turn) = round_through(a, m, b).ok_or("an arc's three points lie in line")?;
+        let to = |p: [f64; 2]| (p[1] - center[1]).atan2(p[0] - center[0]);
+        let (a0, mut a1) = (to(a), to(b));
+        let whole = std::f64::consts::TAU;
+        while turn && a1 <= a0 {
+            a1 += whole;
+        }
+        while !turn && a1 >= a0 {
+            a1 -= whole;
+        }
+        let r = (a[0] - center[0]).hypot(a[1] - center[1]);
+        Ok(Seg2::Arc { center, r, a0, a1 })
+    };
     let l = Loop2 {
-        segs: (0..n)
-            .map(|i| Seg2::Line {
-                a: points[i],
-                b: points[(i + 1) % n],
-            })
-            .collect(),
+        segs: (0..n).map(side).collect::<Result<_, _>>()?,
     };
     if l.signed_area().abs() < 1e-12 {
         return Err("the outline has no area".into());
@@ -416,20 +478,13 @@ pub(crate) fn profile(v: &Value) -> Result<nurbix_brep::Profile, String> {
             _ => return Err("slot: [length, width], longer than wide".into()),
         }
     } else if let Some(pts) = v.get("polygon").and_then(Value::as_array) {
-        let pts: Vec<[f64; 2]> = pts
-            .iter()
-            .map(|p| {
-                match p
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>())
-                {
-                    Some(a) if a.len() == 2 => Ok([a[0], a[1]]),
-                    _ => Err("polygon: a list of [x, y] points".to_string()),
-                }
-            })
-            .collect::<Result<_, _>>()?;
+        let read = |p: &Value| match p.as_array().map(Vec::as_slice) {
+            Some([x, y]) => Some([x.as_f64()?, y.as_f64()?]),
+            _ => None,
+        };
+        let (pts, via) = corners(pts, &read, &|a, b| a == b)?;
         Profile {
-            outer: polygon_loop(&pts)?,
+            outer: polygon_loop(&pts, &via)?,
             holes: Vec::new(),
         }
     } else {
@@ -643,6 +698,8 @@ impl Session {
             "strength" => self.strength(args),
             "gears" => self.gears(args),
             "element" => self.element(args),
+            "fastener" => self.fastener(args),
+            "look" => self.look(args),
             "tolerance_chain" => self.tolerance_chain(args),
             "compare" => self.compare(args),
             "repair" | "smooth" => self.heal(string(args, "body")?, name == "smooth"),

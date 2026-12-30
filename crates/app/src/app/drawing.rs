@@ -326,33 +326,36 @@ fn parts_list(
         .enumerate()
         .map(|(i, l)| {
             // the first of its bodies with a point in sight, nearest its middle in the view
-            let anchor = mesh_of
-                .iter()
-                .enumerate()
-                .filter(|(_, &bi)| of[bi] == Some(i))
-                .find_map(|(k, _)| {
-                    let (m, _) = &meshes[k];
-                    let (lo, hi) = bounds[k]?;
-                    let mid = (lo + hi) * 0.5;
-                    let flat = |p: &Vec3| {
-                        let d = *p - mid;
-                        d.dot(right).hypot(d.dot(up))
-                    };
-                    let mut pts: Vec<Vec3> = m.vertices.clone();
-                    pts.sort_by(|a, b| flat(a).total_cmp(&flat(b)));
-                    pts.dedup_by(|a, b| (*a - *b).length() < 1e-9 * size);
-                    pts.iter()
-                        .take(60)
-                        .copied()
-                        .find(|p| seen(*p))
-                        .or(pts.first().copied())
-                });
+            let its: Vec<usize> = (0..mesh_of.len())
+                .filter(|&k| of[mesh_of[k]] == Some(i))
+                .collect();
+            let mut first: Option<(Vec3, bool)> = None;
+            for &k in &its {
+                let (Some((lo, hi)), (m, _)) = (bounds[k], &meshes[k]) else {
+                    continue;
+                };
+                let mid = (lo + hi) * 0.5;
+                let flat = |p: &Vec3| {
+                    let d = *p - mid;
+                    d.dot(right).hypot(d.dot(up))
+                };
+                let mut pts: Vec<Vec3> = m.vertices.clone();
+                pts.sort_by(|a, b| flat(a).total_cmp(&flat(b)));
+                pts.dedup_by(|a, b| (*a - *b).length() < 1e-9 * size);
+                if let Some(p) = pts.iter().take(60).find(|p| seen(**p)) {
+                    first = Some((*p, true));
+                    break;
+                }
+                first = first.or(pts.first().map(|p| (*p, false)));
+            }
             nurbix_mesh::drawing::PartRow {
                 item: i + 1,
                 qty: l.qty,
                 name: l.name.clone(),
                 material: super::properties::material_name(l.density).to_string(),
-                anchor,
+                anchor: first.map(|p| p.0),
+                seen: first.is_some_and(|p| p.1),
+                bodies: its,
             }
         })
         .collect()
@@ -1148,6 +1151,7 @@ impl NurbixApp {
         else {
             return;
         };
+        self.lesson_saw = Some("drawing");
         let format = DrawingFormat::of_path(&path);
         self.when_built(move |app| {
             let (bodies, cache) = app.model_copy();

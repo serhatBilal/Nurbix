@@ -1,12 +1,14 @@
 //! The assistant's tools for machine elements: `gears` (a pair worked out, checked for strength
 //! and put in mesh) and `element` (a bearing, key, retaining ring, pin, seal or a single gear,
-//! on a shaft or in a bore; see [`crate::element`]).
+//! on a shaft or in a bore; see [`crate::element`]), `fastener` (bolts, screws, nuts and washers
+//! in the holes of a body) and `look` (colour, material, shown or hidden).
 
 use crate::element::bearing::{Bearing, BearingKind};
 use crate::element::insert::{held, key_on, pair, put, On, Round};
 use crate::element::mesh_of::Pair;
 use crate::element::wear::{carried, Work, STEELS};
 use crate::element::{shaft::ring_for, Element, Pin};
+use crate::fastener::{Fastener, FastenerKind, DIMS};
 use crate::mcp::{num, round, text, vec3, Session};
 use crate::model::{Geometry, Operand};
 use nurbix_brep::{Frame, Xform};
@@ -33,6 +35,15 @@ pub(crate) fn tools() -> Vec<Value> {
             "at": {"type": "number"}, "other_end": {"type": "boolean"}, "turned": {"type": "number"},
             "seat": {"type": "boolean"}, "name": {"type": "string"},
             "load": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}}}}),
+        json!({"name": "fastener", "description": "Standard parts with exact sizes: a `kind` of \"hex_bolt\" (ISO 4017), \"socket_screw\" (ISO 4762), \"hex_nut\" (ISO 4032) or \"washer\" (ISO 7089), M3 to M24. With `in` they are put into the holes of a body made with `hole`: the one whose mouth is nearest `at`, or all of a `size` with `every`; the thread size comes from the hole, the length from what it holds (or `length`), a screw's head sinks into its counterbore, a nut goes to the far side, and what sits there already (a washer) is stacked on. Without `in` one of `size` and `length` is made at `at`, its head along `dir` (default +Z).",
+         "inputSchema": {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {
+            "kind": {"enum": ["hex_bolt", "socket_screw", "hex_nut", "washer"]}, "size": {"type": "string"}, "length": {"type": "number"},
+            "in": {"type": "string", "description": "a body's name"}, "every": {"type": "boolean"},
+            "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+            "dir": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "name": {"type": "string"}}}}),
+        json!({"name": "look", "description": "How bodies look and what they are of: `colour` (\"#rrggbb\"), `material` (steel, stainless steel, aluminium, copper, brass, titanium, abs: their weight in masses, parts lists and motion), `shown` (false hides them). `bodies` are names of bodies or components.",
+         "inputSchema": {"type": "object", "additionalProperties": false, "required": ["bodies"], "properties": {
+            "bodies": {"type": "array", "items": {"type": "string"}}, "colour": {"type": "string"}, "material": {"type": "string"}, "shown": {"type": "boolean"}}}}),
     ]
 }
 
@@ -205,6 +216,145 @@ impl Session {
         }
         Ok(text(said.join("\n")))
     }
+
+    /// The bolts, screws, nuts or washers asked for, at a place or in the holes of a body.
+    pub(crate) fn fastener(&mut self, args: &Value) -> Result<Value, String> {
+        let kind = match crate::mcp::string(args, "kind")? {
+            "hex_bolt" => FastenerKind::HexBolt,
+            "socket_screw" => FastenerKind::SocketScrew,
+            "hex_nut" => FastenerKind::HexNut,
+            "washer" => FastenerKind::Washer,
+            other => return Err(format!("no kind '{other}'")),
+        };
+        let size = args.get("size").and_then(Value::as_str);
+        let known = |s: &str| DIMS.iter().find(|d| d.name == s);
+        if let Some(s) = size.filter(|s| known(s).is_none()) {
+            let all: Vec<&str> = DIMS.iter().map(|d| d.name).collect();
+            return Err(format!("no size '{s}' ({})", all.join(", ")));
+        }
+        let long = args
+            .get("length")
+            .map(|_| num(args, "length"))
+            .transpose()?;
+        let at = vec3(args.get("at"), "at")?;
+        let mut places = Vec::new();
+        if let Some(name) = args.get("in").and_then(Value::as_str) {
+            let i = self.index(name)?;
+            self.refresh();
+            let b = &self.bodies[i];
+            let wx = b.world_xform();
+            let mut holes = crate::hole::holes(&b.geom, &wx);
+            holes.retain(|(_, h)| size.is_none_or(|s| h.size == s) && known(&h.size).is_some());
+            if args.get("every").and_then(Value::as_bool) != Some(true) {
+                let at = at.unwrap_or(Vec3::ZERO);
+                holes.sort_by(|a, b| {
+                    let off = |n: &crate::hole::HoleNote| (n.mouth - at).length();
+                    off(&a.0).total_cmp(&off(&b.0))
+                });
+                holes.truncate(1);
+            }
+            if holes.is_empty() {
+                return Err(format!("'{name}' has no such hole made for a metric size"));
+            }
+            let built = self.cache.get(b.id).ok_or("not built")?;
+            for (note, spec) in &holes {
+                let depth = crate::fastener::depth_of(built, &wx, note);
+                let dims = known(&spec.size).ok_or("no such size")?;
+                let fit = crate::fastener::length_for(kind, dims, spec, depth);
+                let (at, up) = crate::fastener::seat_in(kind, note, spec, depth);
+                places.push((spec.size.clone(), long.unwrap_or(fit), at, up));
+            }
+        } else {
+            let z = Vec3::new(0.0, 0.0, 1.0);
+            let up = vec3(args.get("dir"), "dir")?.unwrap_or(z);
+            if up.length() < 1e-9 {
+                return Err("'dir' has no length".into());
+            }
+            let size = size.ok_or("a 'size' is needed (or 'in' a body with holes)")?;
+            let d = known(size).ok_or("no such size")?;
+            let fit = crate::fastener::length_at_least(3.0 * d.d);
+            let up = up * (1.0 / up.length());
+            places.push((
+                size.into(),
+                long.unwrap_or(fit),
+                at.unwrap_or(Vec3::ZERO),
+                up,
+            ));
+        }
+        let mut made = Vec::new();
+        for (size, length, at, up) in places {
+            let f = Fastener { kind, size, length };
+            f.part().ok_or("no such standard part")?;
+            let at = crate::fastener::seat_on(&self.bodies, at, up);
+            let x = crate::model::rotation_between(Vec3::new(0.0, 0.0, 1.0), up)
+                .then(&Xform::translation(at));
+            self.next_id += 1;
+            // (as an element is held, with nothing to hold it to)
+            let pin = Element::Pin(Pin {
+                size: "1".into(),
+                length: 5.0,
+            });
+            let mut b = held(&pin, &x, None, self.next_id);
+            b.name = self.unique(
+                args.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&f.name()),
+            );
+            b.geom = Geometry::Fastener(f);
+            (b.color, b.density) = ([0.62, 0.64, 0.68], 7.85e-3);
+            made.push(format!(
+                "{} at {:?}",
+                b.name,
+                [round(at.x), round(at.y), round(at.z)]
+            ));
+            self.bodies.push(b);
+        }
+        self.refresh();
+        Ok(text(made.join("\n")))
+    }
+
+    /// Colour, material and whether bodies are shown.
+    pub(crate) fn look(&mut self, args: &Value) -> Result<Value, String> {
+        let names: Vec<String> = read(args, "bodies")?.ok_or("'bodies' is needed")?;
+        let mut ids = Vec::new();
+        let all = self.names();
+        for name in &names {
+            match self.component(name) {
+                Some(_) => {
+                    let of = |n: &String| {
+                        n.strip_prefix(name.as_str())
+                            .is_some_and(|r| r.starts_with('/'))
+                    };
+                    let its = (all.bodies.iter().zip(self.bodies.iter())).filter(|(n, _)| of(n));
+                    ids.extend(its.map(|(_, b)| b.id));
+                }
+                None => ids.push(self.bodies[self.index(name)?].id),
+            }
+        }
+        let colour = args.get("colour").and_then(Value::as_str).map(|c| {
+            let hex = c.trim_start_matches('#');
+            let part = |k: usize| u8::from_str_radix(hex.get(2 * k..2 * k + 2)?, 16).ok();
+            let rgb = (hex.len() == 6)
+                .then(|| Some([part(0)?, part(1)?, part(2)?]))
+                .flatten();
+            rgb.map(|v| v.map(|x| f32::from(x) / 255.0))
+                .ok_or_else(|| format!("no colour '{c}' (\"#rrggbb\")"))
+        });
+        let colour = colour.transpose()?;
+        let density = args
+            .get("material")
+            .and_then(Value::as_str)
+            .map(crate::mcp_more::density_of)
+            .transpose()?;
+        let shown = args.get("shown").and_then(Value::as_bool);
+        for b in self.bodies.iter_mut().filter(|b| ids.contains(&b.id)) {
+            b.color = colour.unwrap_or(b.color);
+            b.density = density.unwrap_or(b.density);
+            b.visible = shown.unwrap_or(b.visible);
+        }
+        self.refresh();
+        Ok(text(format!("{} bodies set", ids.len())))
+    }
 }
 
 fn life(b: &Bearing, [radial, axial, speed]: [f64; 3]) -> Result<String, String> {
@@ -343,5 +493,65 @@ mod tests {
         let study = json!({"seconds": 0.2, "joints": [{"body": "pinion", "motor": "speed", "speed": 300, "within": 0.05}, {"body": "wheel", "mate": 0, "brake": 6}]});
         let said = call(&mut s, "motion", json!({"study": study})).unwrap();
         assert!(said.contains("100"), "{said}");
+    }
+
+    #[test]
+    fn bolts_go_into_holes_and_bodies_get_colour_and_material() {
+        let mut s = Session::default();
+        call(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [60, 40, 12], "name": "plate"}),
+        )
+        .unwrap();
+        for x in [15, 45] {
+            call(
+                &mut s,
+                "hole",
+                json!({"body": "plate", "at": [x, 20, 12], "size": "M8", "kind": "counterbore"}),
+            )
+            .unwrap();
+        }
+        let made = call(
+            &mut s,
+            "fastener",
+            json!({"kind": "socket_screw", "in": "plate", "every": true}),
+        )
+        .unwrap();
+        assert_eq!(made.lines().count(), 2, "{made}");
+        assert!(made.contains("ISO 4762 M8x"), "{made}");
+        // sunk into the counterbore: nothing overlaps
+        assert!(call(&mut s, "interference", json!({}))
+            .unwrap()
+            .contains("no"));
+        let made = call(
+            &mut s,
+            "fastener",
+            json!({"kind": "hex_nut", "in": "plate", "at": [45, 20, 12]}),
+        )
+        .unwrap();
+        assert!(
+            made.contains("ISO 4032 M8") && made.contains("45") && made.contains("0.0]"),
+            "{made}"
+        );
+        assert!(
+            call(&mut s, "fastener", json!({"kind": "washer", "size": "M7"}))
+                .unwrap_err()
+                .contains("M8")
+        );
+        call(
+            &mut s,
+            "look",
+            json!({"bodies": ["plate"], "colour": "#3366cc", "material": "aluminium"}),
+        )
+        .unwrap();
+        let b = &s.bodies[0];
+        assert!((b.color[2] - 0.8).abs() < 1e-6 && b.density == 2.70e-3 && b.visible);
+        assert!(call(
+            &mut s,
+            "look",
+            json!({"bodies": ["plate"], "colour": "blue"})
+        )
+        .is_err());
     }
 }

@@ -50,13 +50,51 @@ fn area_for(ann: &Annotations) -> [f64; 4] {
     let mut list = if ann.parts.is_empty() {
         0.0
     } else {
-        6.0 * (ann.parts.len() + 1) as f64
+        LIST_ROW * (list_columns(ann)[0] + 1) as f64
     };
     let notes = given::notes(ann).len();
     if notes > 0 {
         list += given::NOTE_STEP * notes as f64 + 2.0;
     }
     [15.0, (y0 + list).min((y1 - 60.0).max(y0)), w - 15.0, y1]
+}
+
+/// The height of a row of the parts list, and how wide the list is (as the title block).
+pub(super) const LIST_ROW: f64 = 6.0;
+pub(super) const LIST_WIDE: f64 = 120.0;
+
+/// The rows of the parts list in each of its columns, from the right: more than one where the
+/// paper is not high enough for all of them.
+pub(super) fn list_columns(ann: &Annotations) -> Vec<usize> {
+    let high = ann.format.size()[1] - 10.0 - (10.0 + FIELDS + fields_above(ann));
+    let most = ((high / LIST_ROW).floor() as usize)
+        .saturating_sub(1)
+        .max(1);
+    let n = ann.parts.len();
+    (0..n.div_ceil(most).max(1))
+        .map(|k| n.saturating_sub(k * most).min(most))
+        .collect()
+}
+
+/// Where the views may go: over the title block and the parts list, or, where there is a list,
+/// beside it.
+fn areas(ann: &Annotations) -> Vec<[f64; 4]> {
+    let over = area_for(ann);
+    if ann.parts.is_empty() {
+        return vec![over];
+    }
+    let [w, h] = ann.format.size();
+    let fields = has_fields(ann) && fields_above(ann) == 0.0;
+    let y0 = if fields { 10.0 + FIELDS + 5.0 } else { 15.0 };
+    let columns = list_columns(ann);
+    let x1 = w - 10.0 - LIST_WIDE * columns.len() as f64 - 8.0;
+    let beside = [15.0, y0, x1, h - 15.0];
+    let clear = over[1] >= 10.0 + FIELDS + fields_above(ann) + LIST_ROW * (columns[0] + 1) as f64;
+    match (clear, x1 - 15.0 >= 60.0) {
+        (true, true) => vec![over, beside],
+        (false, true) => vec![beside],
+        _ => vec![over],
+    }
 }
 
 /// The scale and the label of the view `v`.
@@ -119,9 +157,22 @@ pub(super) fn arranged<'c, 'a>(
         .map(|s| [s]);
     let scales: &[f64] = fixed.as_ref().map_or(&SCALES, |s| s);
     let slots = slots(views, ann);
-    let place = |c: &Ctx| match &slots {
-        Some(s) => place(views, s, c, scales),
-        None => arrange(views, c, scales, false),
+    let areas = areas(ann);
+    let place = |c: &Ctx| {
+        let mut best: Option<Placement> = None;
+        for area in &areas {
+            // (only what is larger than what another place gives)
+            let left = scales
+                .iter()
+                .take_while(|s| best.as_ref().is_none_or(|b| **s > b.scale));
+            let scales = &scales[..left.count()];
+            let p = match &slots {
+                Some(s) => place(views, s, c, scales, *area),
+                None => arrange(views, c, scales, *area, false),
+            };
+            best = p.or(best);
+        }
+        best
     };
     let last = &levels[levels.len() - 1];
     let bare = place(last);
@@ -135,7 +186,8 @@ pub(super) fn arranged<'c, 'a>(
         .unwrap_or_else(|| {
             // too large even bare: at the scale asked for, or the smallest there is
             let c = if fixed.is_some() { &levels[0] } else { last };
-            let p = arrange(views, c, &scales[scales.len() - 1..], true).unwrap_or(Placement {
+            let least = &scales[scales.len() - 1..];
+            let p = arrange(views, c, least, areas[0], true).unwrap_or(Placement {
                 scale: scales[scales.len() - 1],
                 iso_scale: scales[scales.len() - 1],
                 origins: vec![[20.0, 60.0]; views.len()],
@@ -159,11 +211,16 @@ fn cell(name: &str, third: bool) -> Option<(i32, i32)> {
     })
 }
 
-/// Any number of views, at the largest of `scales` at which they fit the drawing area (or
+/// Any number of views, at the largest of `scales` at which they fit the `area` (or
 /// `over` it, at the first): those in projection in line with each other, the others one by
 /// one where they make the whole grow least, beside the view they line up with if they can.
-fn arrange(views: &[View], ctx: &Ctx, scales: &[f64], over: bool) -> Option<Placement> {
-    let area = area_for(ctx.ann);
+fn arrange(
+    views: &[View],
+    ctx: &Ctx,
+    scales: &[f64],
+    area: [f64; 4],
+    over: bool,
+) -> Option<Placement> {
     let third = ctx.ann.format.third_angle;
     let iso = views.iter().position(|v| v.name == Side::Isometric.name());
     for &scale in scales {
@@ -352,12 +409,13 @@ fn pack(
 }
 
 /// The largest scale (and the isometric view's, at most two steps smaller) at which the views
-/// with `ctx`'s annotations fit the drawing area.
+/// with `ctx`'s annotations fit the `area`.
 fn place(
     views: &[View],
     slots: &[Option<usize>; SLOTS],
     ctx: &Ctx,
     scales: &[f64],
+    area: [f64; 4],
 ) -> Option<Placement> {
     let gap = GAP;
     for &scale in scales {
@@ -439,7 +497,7 @@ fn place(
                 } else {
                     0.0
                 };
-            let [ax0, ay0, ax1, ay1] = area_for(ctx.ann);
+            let [ax0, ay0, ax1, ay1] = area;
             if need_w > ax1 - ax0 || need_h > ay1 - ay0 {
                 continue;
             }

@@ -2,6 +2,7 @@
 //! under it ([`crate::ui::strip`]). While a sketch is drawn its own tab stands in their place.
 //! Also what stands at the right of the menu bar and of the tabs, and the Settings window.
 
+use super::lessons::At;
 use super::palette::Cmd;
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
@@ -234,7 +235,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     "Inspect",
                     vec![
                         (Run(Cmd::Measure), Icon::Measure, "Measure"),
-                        (Run(Cmd::Section), Icon::Section, "Section"),
+                        (Run(Cmd::Section), Icon::Section, "Section view"),
                         (Run(Cmd::Interference), Icon::Interference, "Interference"),
                         (Run(Cmd::Chain), Icon::Chain, "Tolerances"),
                         (Run(Cmd::Changes), Icon::Changes, "Compare"),
@@ -343,7 +344,27 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
     ]
 }
 
+/// Whether the button `act` runs `c`, or has it in its menu.
+fn has(act: Act, c: Cmd) -> bool {
+    match act {
+        Act::Run(x) => x == c,
+        Act::Planes => matches!(c, Cmd::SketchXy | Cmd::SketchXz | Cmd::SketchYz),
+        Act::List(l) => l.iter().any(|x| x.0 == c),
+        Act::Curves => false,
+    }
+}
+
+/// The tab with the command's button.
+pub(super) fn tab_of(c: Cmd) -> Option<usize> {
+    let on = |t: &(&str, Vec<Section>)| t.1.iter().flat_map(|s| &s.1).any(|b| has(b.0, c));
+    tabs().iter().position(on)
+}
+
 impl Host<Act> for NurbixApp {
+    fn wanted(&self, act: Act, _name: &str) -> bool {
+        matches!(self.lesson_at(), At::Do(c) if has(act, c))
+    }
+
     fn tip(&self, act: Act, resp: egui::Response) -> egui::Response {
         match act {
             Act::Run(c) => self.cmd_tip(c, resp),
@@ -366,7 +387,7 @@ impl Host<Act> for NurbixApp {
 }
 
 /// The tabs' names in a row, the one chosen underlined; returns the one clicked.
-fn tab_row(ui: &mut egui::Ui, names: &[&str], chosen: usize) -> Option<usize> {
+pub(super) fn tab_row(ui: &mut egui::Ui, names: &[&str], chosen: usize) -> Option<usize> {
     let pal = crate::ui::palette(ui.ctx());
     let mut hit = None;
     ui.spacing_mut().item_spacing.x = 2.0;
@@ -477,6 +498,9 @@ impl NurbixApp {
                 );
             }
             let r = icons::button(ui, icon, None, 16.0, false, self.cmd_enabled(cmd));
+            if self.lesson_at() == At::Do(cmd) {
+                strip::ring(ui, r.rect);
+            }
             if self.cmd_tip(cmd, r).clicked() {
                 self.run_cmd(cmd);
             }

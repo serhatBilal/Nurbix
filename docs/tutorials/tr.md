@@ -1,6 +1,6 @@
 # Eğitimler
 
-Kısa, uygulamalı dersler. Her biri birkaç dakika sürer ve sonunda kaydedebileceğiniz, basabileceğiniz ya da işleyebileceğiniz bir şey çıkar. Görüntüler Nurbix'in kendisinden alındı.
+Kısa, uygulamalı dersler. Her biri birkaç dakika sürer ve sonunda kaydedebileceğiniz, basabileceğiniz ya da işleyebileceğiniz bir şey çıkar. Görüntüler Nurbix'in kendisinden alındı. İlk konular programın içinde de, düğmeler çerçevelenerek adım adım yapılabilir: **Yardım ▸ Dersler**.
 
 ## 1. İki delikli bir plaka
 Ölçülü ve kısıtlı bir sketch çizip onu katıya çevireceksiniz.

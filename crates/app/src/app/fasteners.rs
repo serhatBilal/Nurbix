@@ -107,28 +107,7 @@ impl NurbixApp {
             .collect();
         // the bore's own cylinder says how deep it reaches
         let built = self.cache.get(id)?;
-        let depth = built.part.as_ref().and_then(|part| {
-            nurbix_brep::drawing_features(part, &built.mesh, &wx)
-                .iter()
-                .filter_map(|f| match f {
-                    nurbix_mesh::drawing::Feature::Cylinder {
-                        a,
-                        b,
-                        radius,
-                        hole: true,
-                        ..
-                    } if (radius - note.bore).abs() < 1e-6 * note.bore.max(1e-9) => {
-                        let t = |v: Vec3| (v - note.mouth).dot(note.dir);
-                        let off = |v: Vec3| {
-                            let q = v - note.mouth;
-                            (q - note.dir * q.dot(note.dir)).length()
-                        };
-                        (off(*a) < tol && off(*b) < tol).then(|| t(*a).max(t(*b)))
-                    }
-                    _ => None,
-                })
-                .reduce(f64::max)
-        });
+        let depth = crate::fastener::depth_of(built, &wx, &note);
         Some(PickedHole {
             note,
             spec,
@@ -271,22 +250,7 @@ impl NurbixApp {
                 };
                 notes
                     .iter()
-                    .map(|n| {
-                        let out = n.dir * -1.0;
-                        match part.kind {
-                            // a nut at the far side of a plate it goes through
-                            FastenerKind::HexNut => match (h.spec.depth, h.depth) {
-                                (None, Some(t)) => (n.mouth + n.dir * t, n.dir),
-                                _ => (n.mouth, out),
-                            },
-                            FastenerKind::Washer => (n.mouth, out),
-                            // a head sinks into its counterbore
-                            _ => match h.spec.kind {
-                                HoleKind::Counterbore => (n.mouth + n.dir * h.spec.cbore[1], out),
-                                _ => (n.mouth, out),
-                            },
-                        }
-                    })
+                    .map(|n| crate::fastener::seat_in(part.kind, n, &h.spec, h.depth))
                     .collect()
             }
             _ => vec![(Vec3::ZERO, z)],

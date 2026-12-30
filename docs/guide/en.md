@@ -7,6 +7,14 @@ This guide walks through the program from the first start to finished files. Men
 
 Nurbix is free and open source software, in beta. If something does not work, **Help ▸ Report a problem…** prepares a report for you.
 
+### The start card
+An empty model shows the start card. On its left: a new sketch, a first body, opening and importing, and the last projects. On its right:
+- **Lessons:** seven short ones done in the program itself. A card says what to do, the button to press is ringed, and the lesson goes on by itself when it is done. Begin with *A plate with two holes*. They are also under **Help ▸ Lessons**.
+- **Sample projects:** finished models to look at and take apart, also under **File ▸ Open sample**. The **gear reducer** has everything one project can hold: 68 parts with mates, a motion simulation, a strength study, a tolerance chain, drawings, a milling and a turning job.
+- **Templates:** new models with their drawing sheets, title block and tolerances set up, also under **File ▸ New from template**. **File ▸ Templates…** keeps the open project as a template of your own and chooses what every new model starts from.
+
+If the open project has changes that are not saved, Nurbix asks what to do with them before another takes its place.
+
 ## The window
 - **Menu bar** at the top: File, Edit, Create, Modify, Assembly, CAM, Analysis, Plugins, View, Help. At its right: command search, the light/dark switch and the switches of the two side panels.
 - **Ribbon** under it: the commands as buttons, in tabs (Model, Assembly, Surface, Mesh, Analysis, Drawing, CAM, View), each with its name under it; on a narrow window the last groups fold into one button each. Point at a button to read what it does and what it needs. At the ribbon's right: new, open, save, import, export, undo and redo. While you sketch, the ribbon holds the sketch's tools.
@@ -36,14 +44,12 @@ A plate with a hole and rounded corners:
 
 1. **Create ▸ Sketch on plane ▸ XY (top)**. The sketch canvas opens.
 2. Choose **Rectangle** and click two opposite corners.
-3. Give it sizes: press **Esc**, select the bottom line, press **D** (Dimension), type `80` and Enter; select a side line, **D**, `50`. Double-click a dimension to change it later. Lines that can still move are blue; what is fully defined turns the colour of the text.
+3. Give it sizes: press **Esc**, select the bottom line, press **D** (Dimension), type `80` and Enter; select a side line, **D**, `50`. The first size scales the whole drawing with it. Double-click a dimension to change it later. Lines that can still move are blue; what is fully defined turns the colour of the text.
 4. Choose **Circle**, click in the middle, then click again for its size; select it and give it a **Dimension** of `6` (the radius).
 5. In the panel on the right leave **Extrude** and set **Depth** to `8`.
 6. Press **Finish sketch**. The plate appears; the circle became a hole.
 7. Press **E** (or **View ▸ Select edges**) and click one of the four vertical corner edges. Then **Modify ▸ Fillet edge…**, click the other three as well, radius `4`, apply.
 8. **File ▸ Save** (Ctrl+S) writes a `.nbx` project. **File ▸ Export ▸ Export STEP…** writes a file any CAD program opens.
-
-The **samples** on the welcome card (and in **File ▸ Open sample**) are finished models to look at and take apart.
 
 ## Sketches
 A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it). A sketch on a face or a reference plane goes with it when it moves; a plane can be made a distance from a face, and the distance can be a parameter.

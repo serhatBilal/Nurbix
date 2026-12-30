@@ -18,7 +18,7 @@ OUT = os.path.join(ROOT, "site", "src", "assets", "img")
 
 # picture: (demo, theme)
 SHOTS = {
-    "hero": ("sample-4", "dark"),
+    "hero": ("sample-plastic-case", "dark"),
     "g-part": ("fillet", "dark"),
     "g-assembly": ("mates", "dark"),
     "g-drawing": ("drawing", "dark"),

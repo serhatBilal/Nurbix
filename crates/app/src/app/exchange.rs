@@ -173,7 +173,7 @@ impl NurbixApp {
         });
         for p in paths {
             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nbx")) {
-                self.open_project_path(&p);
+                self.leave(super::leave::Go::File(p));
             } else {
                 self.import_later(&p);
             }

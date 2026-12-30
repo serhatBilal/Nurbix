@@ -273,6 +273,62 @@ pub fn seat_on(
     at
 }
 
+/// Where a part of `kind` sits in a hole and the way its own z looks there; `depth` is how far
+/// the hole's bore reaches, when known.
+pub fn seat_in(
+    kind: FastenerKind,
+    note: &crate::hole::HoleNote,
+    spec: &crate::hole::HoleSpec,
+    depth: Option<f64>,
+) -> (nurbix_nurbs::Vec3, nurbix_nurbs::Vec3) {
+    use crate::hole::HoleKind;
+    let out = note.dir * -1.0;
+    match kind {
+        // a nut at the far side of a plate it goes through
+        FastenerKind::HexNut => match (spec.depth, depth) {
+            (None, Some(t)) => (note.mouth + note.dir * t, note.dir),
+            _ => (note.mouth, out),
+        },
+        FastenerKind::Washer => (note.mouth, out),
+        // a head sinks into its counterbore
+        _ => match spec.kind {
+            HoleKind::Counterbore => (note.mouth + note.dir * spec.cbore[1], out),
+            _ => (note.mouth, out),
+        },
+    }
+}
+
+/// How deep the bore of a hole reaches from its mouth, as its cylinder says.
+pub fn depth_of(
+    built: &crate::model::Built,
+    wx: &nurbix_brep::Xform,
+    note: &crate::hole::HoleNote,
+) -> Option<f64> {
+    use nurbix_nurbs::Vec3;
+    let tol = 1e-6 * (built.bounds.1 - built.bounds.0).length().max(1.0);
+    let part = built.part.as_ref()?;
+    nurbix_brep::drawing_features(part, &built.mesh, wx)
+        .iter()
+        .filter_map(|f| match f {
+            nurbix_mesh::drawing::Feature::Cylinder {
+                a,
+                b,
+                radius,
+                hole: true,
+                ..
+            } if (radius - note.bore).abs() < 1e-6 * note.bore.max(1e-9) => {
+                let t = |v: Vec3| (v - note.mouth).dot(note.dir);
+                let off = |v: Vec3| {
+                    let q = v - note.mouth;
+                    (q - note.dir * q.dot(note.dir)).length()
+                };
+                (off(*a) < tol && off(*b) < tol).then(|| t(*a).max(t(*b)))
+            }
+            _ => None,
+        })
+        .reduce(f64::max)
+}
+
 /// A standard part: what it is, its thread size ("M8") and, for a bolt or a screw, its length
 /// under the head.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

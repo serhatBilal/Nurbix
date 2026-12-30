@@ -237,6 +237,8 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     // --- analysis
     ("no parts", "parça yok"),
     ("nothing holds the assembly: fix at least one face", "montajı tutan bir şey yok: en az bir yüzü sabitleyin"),
+    ("nothing holds it against moving as a whole some way, but what acts on it balances that way", "bir yönde bütün olarak hareket etmesini tutan bir şey yok ama üzerine etkiyenler o yönde birbirini dengeliyor"),
+    ("nothing holds the part against moving as a whole some way, and what acts on it does not balance that way: {} % is left over", "parçanın bir yönde bütün olarak hareket etmesini tutan bir şey yok ve üzerine etkiyenler o yönde birbirini dengelemiyor: % {} artıyor"),
     ("nothing holds the part: fix at least one face", "parçayı tutan bir şey yok: en az bir yüzü sabitleyin"),
     ("an element is turned inside out", "bir eleman ters dönmüş"),
     ("an element is turned inside out (mesh too coarse for the curvature)", "bir eleman ters dönmüş (ağ bu eğrilik için çok kaba)"),
@@ -520,4 +522,5 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("the two axes are one: there is no distance between them", "iki eksen aynı: aralarında uzaklık yok"),
     ("no way leads from the one face to the other through parts that touch: bring them into contact, or type what lies between as links", "değen parçalar üzerinden bir yüzden ötekine giden yol yok: parçaları değdirin ya da arada kalanı halka olarak girin"),
     ("the two faces must be flat or round, and parallel to one another", "iki yüz düz ya da silindirik ve birbirine paralel olmalı"),
+    ("no folder for the preferences", "tercihler için klasör yok"),
 ];

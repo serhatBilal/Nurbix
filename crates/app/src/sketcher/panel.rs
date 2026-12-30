@@ -227,7 +227,19 @@ const CONSTRAINTS: &[(&str, Icon, &str, Option<egui::Key>, &str)] = &[
     ("free-end", Icon::SkFreeEnd, "Free end", None, "a spline"),
 ];
 
+/// Whether the ribbon has a button of that name.
+#[cfg(test)]
+pub fn has_button(name: &str) -> bool {
+    let tool = TOOLS.iter().any(|t| t.2 == name);
+    tool || CONSTRAINTS.iter().any(|c| c.2 == name)
+        || ["Finish", "Cancel", "Dimension"].contains(&name)
+}
+
 impl Host<Act> for SketchSession {
+    fn wanted(&self, _act: Act, name: &str) -> bool {
+        self.shown_button == Some(name)
+    }
+
     fn tip(&self, act: Act, resp: egui::Response) -> egui::Response {
         let (name, key, what, select) = match act {
             Act::Tool(t) => {

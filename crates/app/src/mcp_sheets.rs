@@ -8,7 +8,8 @@ use crate::app::sheet_pmi::standing;
 use crate::mcp::{num, string, text, vec3, Session};
 use nurbix_mesh::drawing::placed::{self, Measured, Placed, Way};
 use nurbix_mesh::drawing::{
-    scale_label, Broken, Detail, DimStyle, Drawing, Drawn, Paper, Section, Setup, Shown, Side,
+    scale_label, Broken, Detail, DimStyle, Drawing, Drawn, HiddenLines, Paper, Section, Setup,
+    Shown, Side,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -44,6 +45,7 @@ pub(crate) fn tools() -> Vec<Value> {
             "portrait": {"type": "boolean"},
             "scale": {"description": "as 0.5 or \"1:2\"; the largest standard scale that fits if left out"},
             "projection": {"type": "string", "enum": ["first", "third"]},
+            "hidden": {"type": "string", "enum": HiddenLines::ALL.map(HiddenLines::name), "description": "lines behind the model, dashed; usual (if left out): on the sides of a single part, not on its isometric view nor on an assembly's sheet"},
             "bodies": names,
             "views": {"type": "array", "items": view},
             "dimensions": {"type": "string", "enum": ["baseline", "chain", "ordinate"]},
@@ -224,6 +226,10 @@ impl Session {
             Some("third") => true,
             Some(p) => return Err(format!("projection '{p}': first or third")),
         };
+        if let Some(h) = word(v, "hidden") {
+            s.format.hidden = HiddenLines::of_name(&h)
+                .ok_or_else(|| format!("hidden '{h}': usual, everywhere or nowhere"))?;
+        }
         if v.get("bodies").is_some_and(|b| !b.is_null()) {
             s.bodies = Some(self.chosen(v)?.iter().map(|b| b.id).collect());
         }

@@ -324,6 +324,9 @@ pub struct Sim {
     /// Where the tool's tip is (an axis not known yet is NaN).
     pos: [f64; 3],
     report: Report,
+    /// The rapid moves of the program run that came straight down into material: which move,
+    /// and how high it stood there.
+    met: Vec<(usize, f64)>,
 }
 
 impl Sim {
@@ -360,6 +363,7 @@ impl Sim {
             },
             pos: [f64::NAN; 3],
             report: Report::default(),
+            met: Vec::new(),
         }
     }
 
@@ -372,10 +376,49 @@ impl Sim {
     /// a tool change.
     pub fn run(&mut self, prog: &Program, tools: &[(u32, Tool)], first: Tool) {
         self.take(first);
-        for m in &prog.moves {
+        for (k, m) in prog.moves.iter().enumerate() {
             nurbix_nurbs::work::checkpoint();
+            let (from, hits) = (self.pos, self.report.rapid_hits);
+            let r = 0.5 * self.tool.diameter;
+            // (a rapid takes nothing off: how high it stands can be seen after it)
             self.make(m, tools);
+            let down = matches!(m, Move::Rapid { z: Some(_), .. })
+                && self.pos[..2] == from[..2]
+                && self.pos[2] < from[2];
+            if down && self.report.rapid_hits > hits {
+                self.met.push((k, self.stock.highest(from[0], from[1], r)));
+            }
         }
+    }
+
+    /// `prog`, just run, with its rapid moves that came straight down into material (a sliver
+    /// beside a cut, narrower than the paths were worked out to) stopped `gap` over it and
+    /// going on at `feed`; `None` where there was no such move.
+    pub fn eased(&self, prog: &Program, gap: f64, feed: f64) -> Option<Program> {
+        if self.met.is_empty() {
+            return None;
+        }
+        let mut out = prog.clone();
+        for &(k, top) in self.met.iter().rev() {
+            let Move::Rapid { z: Some(z), .. } = out.moves[k] else {
+                continue;
+            };
+            let (x, y) = (None, None);
+            let slow = Move::Cut {
+                x,
+                y,
+                z: Some(z),
+                feed,
+                restate: true,
+            };
+            let over = Move::Rapid {
+                x,
+                y,
+                z: Some(z.max(top + gap)),
+            };
+            out.moves.splice(k..=k, [over, slow]);
+        }
+        Some(out)
     }
 
     /// Another tool in the spindle.
@@ -945,6 +988,24 @@ mod tests {
             r.gouge_area
         );
         assert_eq!(r.rapid_hits, 0);
+        // a rapid down into it: it stops over the stock and goes on slowly
+        let mut sim = Sim::new(&part, 0.0, 2.0, 0.25, 0.01).unwrap();
+        let down = program(vec![
+            rapid(20.0, 15.0, 20.0),
+            Move::Rapid {
+                x: None,
+                y: None,
+                z: Some(11.0),
+            },
+        ]);
+        sim.run(&down, &[], flat(4.0));
+        assert_eq!(sim.report().rapid_hits, 1);
+        let eased = sim.eased(&down, 0.5, 100.0).unwrap();
+        assert_eq!(eased.moves.len(), down.moves.len() + 1);
+        let mut sim = Sim::new(&part, 0.0, 2.0, 0.25, 0.01).unwrap();
+        sim.run(&eased, &[], flat(4.0));
+        assert_eq!(sim.report().rapid_hits, 0);
+        assert!(sim.eased(&eased, 0.5, 100.0).is_none());
         // a rapid across the uncut stock
         let mut sim = Sim::new(&part, 0.0, 2.0, 0.25, 0.01).unwrap();
         sim.run(

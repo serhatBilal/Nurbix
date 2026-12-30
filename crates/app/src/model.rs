@@ -2483,6 +2483,19 @@ pub fn bom_groups(
         while let Some(n) = name.strip_suffix(" copy") {
             name = n.trim_end();
         }
+        // (a standard part numbered so that its name is its own: "ISO 4032 M8-3")
+        let standard = match &b.geom {
+            Geometry::Fastener(f) => f.name(),
+            Geometry::Element(e) => e.name(),
+            _ => String::new(),
+        };
+        let number = |s: &str| {
+            let n = s.strip_prefix(['-', ' ']);
+            s.is_empty() || n.is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+        };
+        if !standard.is_empty() && name.strip_prefix(standard.as_str()).is_some_and(number) {
+            name = &standard;
+        }
         let mass = mass_of(b);
         let same = |l: &BomLine| {
             l.name == name
@@ -4085,8 +4098,10 @@ pub fn push_flat(tris: &mut Vec<Vertex>, indices: &mut Vec<u32>, mesh: &TriMesh,
     }
 }
 
-/// How far the faces of two solids go into one another where their triangles overlap.
-fn goes_in(a: &Part, b: &Part, overlap: &TriMesh) -> f64 {
+/// Whether the faces of two solids go into one another by more than `least` where their
+/// triangles overlap.
+fn goes_in(a: &Part, b: &Part, overlap: &TriMesh, least: f64) -> bool {
+    use nurbix_brep::deviation::feet_within;
     let n = overlap.triangles.len();
     let every = n.div_ceil(300).max(1);
     let middles = (0..n).step_by(every).map(|t| {
@@ -4094,16 +4109,44 @@ fn goes_in(a: &Part, b: &Part, overlap: &TriMesh) -> f64 {
         (p + q + r) * (1.0 / 3.0)
     });
     let points: Vec<Vec3> = middles.collect();
+    let fine = 0.2 * least;
     let into = |own: &Part, other: &Part| {
         // (each point taken onto the face it is of)
-        let on: Vec<Vec3> = nurbix_brep::deviation::feet(own, &points)
-            .into_iter()
-            .map(|f| f.2)
-            .collect();
-        let (deep, _) = nurbix_brep::deviation::distances(other, &on);
-        deep.into_iter().fold(0.0f64, |m, d| m.max(-d))
+        let on = feet_within(own, &points, fine).into_iter().map(|f| f.2);
+        let on: Vec<Vec3> = on.collect();
+        let deep = feet_within(other, &on, fine);
+        deep.into_iter().any(|f| f.0 < -least)
     };
-    into(a, b).max(into(b, a))
+    into(a, b) || into(b, a)
+}
+
+/// Whether what a bolt or a screw and another body share is its thread in a tapped hole made
+/// for it: the hole is drawn as it is drilled, the thread as wide as it is outside.
+fn in_its_thread(bolt: &Body, other: &Body, shared: &TriMesh) -> bool {
+    let Geometry::Fastener(f) = &bolt.geom else {
+        return false;
+    };
+    let Some(d) = f.dims().filter(|_| f.kind.has_length()) else {
+        return false;
+    };
+    let wx = bolt.world_xform();
+    let (at, up) = (wx.point(Vec3::ZERO), wx.dir(Vec3::new(0.0, 0.0, 1.0)));
+    let near = 1e-3 * d.d;
+    crate::hole::holes(&other.geom, &other.world_xform())
+        .iter()
+        .filter(|(_, h)| h.kind == crate::hole::HoleKind::Tapped && h.size == f.size)
+        .any(|(n, _)| {
+            let beside = |p: Vec3| {
+                let q = p - n.mouth;
+                (q - n.dir * q.dot(n.dir)).length()
+            };
+            n.dir.cross(up).length() < 1e-6
+                && beside(at) < near
+                && shared
+                    .vertices
+                    .iter()
+                    .all(|v| beside(*v) < 0.5 * d.d + near)
+        })
 }
 
 /// `m` moved by `d` along a direction no part's faces are likely to keep to.
@@ -4221,8 +4264,16 @@ pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
             let thin = 2.0 * volume < 0.02 * least * mesh.surface_area();
             if let (true, true, Some(x), Some(y)) = (volume > sliver, thin, &a.exact, &b.exact) {
                 let at = |(p, wx): &(Arc<Part>, Xform)| p.transformed(wx);
-                if goes_in(&at(x), &at(y), &mesh) < 1e-3f64.min(1e-4 * least) {
+                if !goes_in(&at(x), &at(y), &mesh, 1e-3f64.min(1e-4 * least)) {
                     return Some(None);
+                }
+            }
+            if volume > sliver {
+                let of = |id: u64| bodies.iter().find(|b| b.id == id);
+                if let (Some(x), Some(y)) = (of(a.id), of(b.id)) {
+                    if in_its_thread(x, y, &mesh) || in_its_thread(y, x, &mesh) {
+                        return Some(None);
+                    }
                 }
             }
             Some((volume > sliver).then_some(Clash {
@@ -6418,6 +6469,27 @@ mod tests {
         let mut hidden = a.clone();
         hidden.id = 4;
         hidden.visible = false;
+        // standard parts told apart by a number are the same part
+        let nut = crate::fastener::Fastener {
+            kind: crate::fastener::FastenerKind::HexNut,
+            size: "M8".into(),
+            length: 0.0,
+        };
+        let named = |id: u64, name: String| {
+            let mut n = body(id, Geometry::Fastener(nut.clone()), [0.0; 3]);
+            n.name = name;
+            n
+        };
+        let own = nut.name();
+        let nuts = [
+            named(5, own.clone()),
+            named(6, format!("{own}-2")),
+            named(7, format!("{own}-13")),
+            named(8, format!("{own} of the lid")),
+        ];
+        let lines = bom_lines(&nuts, |_| Some(1.0));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!((lines[0].name.as_str(), lines[0].qty), (own.as_str(), 3));
         let all = [a, b, c, hidden];
         let lines = bom_lines(&all, |b| Some(if b.id == 3 { 5.0 } else { 2.0 }));
         assert_eq!(lines.len(), 2);

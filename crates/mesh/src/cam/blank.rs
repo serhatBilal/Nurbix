@@ -25,6 +25,9 @@ pub struct Blank<'a> {
 pub(super) struct Now {
     /// Its top over each cell (`-∞` where none ever was).
     top: Vec<f64>,
+    /// The same, lowered only where a cell was cut all over: along the edge of a cut a sliver
+    /// narrower than a cell may stand, which nothing may run into at rapid.
+    sure: Vec<f64>,
     /// How far off the edge of what stands may be (the height map's cells).
     blur: f64,
     /// What stands no higher than this above a depth is not worth cutting there.
@@ -49,8 +52,10 @@ impl Now {
             }
             top
         });
+        let top: Vec<f64> = top.collect();
         Now {
-            top: top.collect(),
+            sure: top.clone(),
+            top,
             blur: s.cell.max(g.cell),
             thin: (0.02 * stepdown).clamp(0.002, 0.05).max(1.2 * s.blur),
             slack: s.blur,
@@ -78,7 +83,7 @@ impl Now {
     pub(super) fn under(&self, g: &Grid, path: &[[f64; 2]], r: f64) -> f64 {
         let mut top = f64::NEG_INFINITY;
         each_segment(path, |a, b| {
-            g.capsule(a, b, r + g.cell, |k| top = top.max(self.top[k]));
+            g.capsule(a, b, r + g.cell, |k| top = top.max(self.sure[k]));
         });
         top + self.slack
     }
@@ -86,7 +91,7 @@ impl Now {
     /// Whether a tool of radius `r` standing at `q` touches nothing above `z`.
     fn clear_at(&self, g: &Grid, q: [f64; 2], r: f64, z: f64) -> bool {
         let mut clear = true;
-        g.capsule(q, q, r + g.cell, |k| clear &= self.top[k] <= z + self.thin);
+        g.capsule(q, q, r + g.cell, |k| clear &= self.sure[k] <= z + self.thin);
         clear
     }
 
@@ -122,6 +127,10 @@ impl Now {
     pub(super) fn cut(&mut self, g: &Grid, path: &[[f64; 2]], r: f64, z: f64) {
         each_segment(path, |a, b| {
             g.capsule(a, b, r, |k| self.top[k] = self.top[k].min(z));
+            let whole = r - g.cell * std::f64::consts::FRAC_1_SQRT_2;
+            if whole > 0.0 {
+                g.capsule(a, b, whole, |k| self.sure[k] = self.sure[k].min(z));
+            }
         });
     }
 }

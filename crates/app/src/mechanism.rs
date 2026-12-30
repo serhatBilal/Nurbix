@@ -258,9 +258,22 @@ pub struct Made {
     pub notes: Vec<String>,
 }
 
+/// Whether a hinge or a slider has no way to go: its limits are one and the same, as what is
+/// put on a shaft (a key, a bearing) is held.
+fn stands(m: &crate::model::Mate) -> bool {
+    matches!(m.kind, MateKind::Revolute | MateKind::Slider)
+        && m.follow.is_none()
+        && m.limits.is_some_and(|[a, b]| (a - b).abs() < 1e-9)
+}
+
 /// Whether a mate has a freedom that can be driven here, and which.
 pub fn way_of(b: &Body, mate: usize) -> Option<Way> {
-    match b.mates.get(mate)?.kind {
+    let m = b.mates.get(mate)?;
+    (!stands(m)).then(|| kind_way(m.kind))?
+}
+
+fn kind_way(kind: MateKind) -> Option<Way> {
+    match kind {
         MateKind::Revolute | MateKind::Axis => Some(Way::Turn),
         MateKind::Slider => Some(Way::Slide),
         _ => None,
@@ -435,6 +448,10 @@ pub fn build(
                         false => vec![Tie::Lean(cos)],
                     }
                 }
+                MateKind::Slider | MateKind::Revolute if alone && stands(m) => {
+                    to_at = own.0;
+                    vec![Tie::Point, Tie::Parallel, Tie::Turn]
+                }
                 MateKind::Slider if alone && m.twist.is_some() => {
                     vec![Tie::OnLine, Tie::Parallel, Tie::Turn]
                 }
@@ -455,7 +472,12 @@ pub fn build(
                 body: b.id,
                 mate: k,
                 name: joint_name(bodies, b, k),
-                way: way_of(b, k),
+                // (one of several mates: its limits hold it, there is no saying it is fixed)
+                way: if alone {
+                    way_of(b, k)
+                } else {
+                    kind_way(m.kind)
+                },
                 freedom: None,
                 dir: ad,
             });
@@ -1321,5 +1343,34 @@ mod tests {
         assert_eq!(figure(1234567.0), "1234567");
         assert_eq!(figure(0.0123456), "0.012346");
         assert_eq!(figure(-2.5), "-2.5");
+    }
+
+    #[test]
+    fn what_is_fixed_on_a_shaft_turns_with_it_and_is_no_joint() {
+        // a key 15 mm beside the axis of a pinion, held by a slider with no way to go
+        let (mut b, mut cache) = train();
+        b.truncate(3);
+        let mut key = body(9, "key", block(4.0, 4.0, 10.0), [63.0, 48.0, 0.0]);
+        let axis = (Vec3::new(50.0, 50.0, 0.0), Z);
+        key = slider_mated(&key, axis, &b[1], axis);
+        let g = key.mates[0].gap;
+        key.mates[0].limits = Some([g, g]);
+        assert_eq!(way_of(&b[1], 0), Some(Way::Turn));
+        assert_eq!(way_of(&key, 0), None);
+        b.push(key);
+        refresh_cache(&b, &mut cache);
+        let mut study = Study {
+            seconds: 0.5,
+            ..Study::default()
+        };
+        study.of_mut(2, 0).motor = Motor::Speed {
+            speed: 60.0,
+            within: 0.0,
+        };
+        let o = work(&study, &b, &cache, &HashMap::new(), &|_| {}).unwrap();
+        // (half a turn: on the other side of the axis)
+        o.pose(&mut b, o.seconds());
+        let c = b[3].world_xform().point(Vec3::new(2.0, 2.0, 5.0));
+        assert!((c - Vec3::new(35.0, 50.0, 5.0)).length() < 1e-6, "{c:?}");
     }
 }

@@ -449,6 +449,43 @@ impl Sketch {
         self.x[iy] = v[1];
     }
 
+    /// The whole drawing `k` times as large about the origin, the dimension `i` with it, so
+    /// that a sketch drawn by eye keeps its proportions when it gets its first size. Not when
+    /// another length or a place away from the origin is given already: `false`, and nothing
+    /// changes.
+    pub fn scale_with(&mut self, i: usize, k: f64) -> bool {
+        use Constraint as K;
+        let given = |j: usize, c: &K| match c {
+            K::Fixed(_, p) => p[0] != 0.0 || p[1] != 0.0,
+            K::Distance(..)
+            | K::HorizontalDistance(..)
+            | K::VerticalDistance(..)
+            | K::Radius(..)
+            | K::ArcRadius(..)
+            | K::ArcLength(..)
+            | K::PointLineDistance(..) => j != i && !self.is_reference(j),
+            _ => false,
+        };
+        let length = match self.constraints.get(i) {
+            Some(
+                K::Distance(_, _, v)
+                | K::HorizontalDistance(_, _, v)
+                | K::VerticalDistance(_, _, v)
+                | K::Radius(_, v)
+                | K::ArcRadius(_, v)
+                | K::ArcLength(_, v)
+                | K::PointLineDistance(_, _, v),
+            ) => *v,
+            _ => return false,
+        };
+        let fits = k.is_finite() && k > 0.0 && !self.is_reference(i);
+        if !fits || (self.constraints.iter().enumerate()).any(|(j, c)| given(j, c)) {
+            return false;
+        }
+        self.x.iter_mut().for_each(|x| *x *= k);
+        self.set_value(i, length * k)
+    }
+
     pub fn radius(&self, c: Circle) -> f64 {
         self.x[self.circles[c.0].1]
     }

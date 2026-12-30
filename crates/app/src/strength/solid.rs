@@ -473,6 +473,9 @@ pub fn work(
                 solution.max_von_mises,
                 solution.max_displacement,
             );
+            if solution.floats > 0 {
+                out.notes.push(BALANCES.into());
+            }
             supports(&mut out, &m, &solution);
             out.skins.push(skin);
             lives(&mut out, study, &[s])?;
@@ -514,6 +517,9 @@ pub fn work(
     }
     Ok(out)
 }
+
+const BALANCES: &str =
+    "nothing holds it against moving as a whole some way, but what acts on it balances that way";
 
 /// What is to say of the loads something buckles at.
 pub(super) fn buckled(out: &mut Outcome, study: &Study) {

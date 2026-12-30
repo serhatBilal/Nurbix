@@ -6,6 +6,20 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- **Lessons.** Seven short ones on the start card and under Help ▸ Lessons: a plate with holes, rounds and
+  second thoughts, an assembly, a drawing, a strength study, a machining job, and a look round a whole
+  gear reducer. A card says what to do, the button to press is ringed, and the lesson goes on by itself
+  when it is done.
+- **A gear reducer among the samples**, 68 parts made in Nurbix from an empty project: helical gears, shafts,
+  bearings, seals, keys and screws in a split housing, with its motion simulation, the strength of its
+  output shaft, a tolerance chain, three drawing sheets, a milling job and a turning job.
+- **Templates.** File ▸ New from template starts with the sheets, title block and tolerances set up, from one of
+  four that come with the program or from a project of your own kept with File ▸ Templates. One of them can be
+  what every new model starts from.
+- **A new start card** with the last projects, the lessons, the samples with their pictures and the templates.
+- **Assistants have the tools** `fastener` (bolts, screws, nuts and washers put into holes) and `look` (colour,
+  material, shown or hidden), and can draw profiles with round sides.
+- **Drawings: hidden lines** as is usual, on every view or on none, chosen for each sheet.
 - **A machining job: from the blank to the part, in as many setups as it takes.** CAM ▸ Machining job
   keeps with the project what is machined out of what (a block, a round bar or a drawn casting), what
   holds it, the sides the tool comes from with their zeros, the tools and the operations: facing,
@@ -65,6 +79,21 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
 
 ### Changed
+- **Drawings of turned parts and assemblies say more.** The diameters of a shaft stand across it where no view
+  shows them as circles, a section carries the sizes no other view shows, and parts hidden inside an assembly
+  get their balloon in a section. Balloons stand round the view without their leaders crossing. Datums
+  are put only on faces the part can rest on, and long parts lists fit beside the views.
+- **Nothing unsaved is given up without a word.** New, Open, a sample, a template or a lesson ask first
+  whether to save the changes.
+- **The first size of a model's first sketch scales the whole drawing**, so that it keeps its proportions, and the
+  sketch stays in view.
+- **Fit shows all of the model, as large as it goes.** It cut off the lower corner of a cube and left flat parts
+  small. The first body of an empty model comes into view by itself.
+- **The outcome of a strength study is shown without the other bodies**, which hid a shaft in its housing; a
+  checkbox shows them again.
+- **A strength study works on parts that nothing holds one way when their loads balance that way**, such as a
+  shaft in two bearings with a torque in and out. It was refused. A note tells it.
+- **What is fixed on a shaft turns with it in the motion simulation:** a mate with no way to go is no joint.
 - **The interference check is quick and right for parts that fit exactly.** A shaft in a bearing of its own size
   was told to overlap, for the flats of the triangles they are shown with; now the round faces themselves
   decide. Gears in mesh are checked in a moment instead of a minute.
@@ -109,6 +138,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **A fine mesh of a bevelled shaft is closed.** At some finenesses, where the border of a face ran a
   hair past a corner and came back, a strip of triangles along it was left out, and an STL file or a
   check that fine found the body open.
+- **Adaptive roughing of a deep housing comes to an end.** Where every way on would have cut too much it went
+  back and forth for ever.
+- **A bearing load on a part of a round face, and a torque on a face that does not go all the way round,** act
+  with the whole force or torque given.
+- **A hole beside a wall is told as open to the drill only where the drill's edge passes too**, not its axis alone.
+- **A screw in its tapped hole, and a nut on its bolt, are no longer told as overlapping.**
 
 ## 0.1.0-beta.9 (2026-12-29)
 

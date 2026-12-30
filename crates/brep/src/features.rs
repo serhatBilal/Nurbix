@@ -550,7 +550,7 @@ pub fn round_hole(
 
 /// The holes a drill reaches from above (+Z) in `part` placed by `xf` (`mesh` is its
 /// tessellation in its own coordinates): round holes on vertical cylinders with no material
-/// above them on their axis. A blind hole that ends in a drill point (a cone narrowing below
+/// above them where the drill comes down. A blind hole that ends in a drill point (a cone narrowing below
 /// it on its axis) is as deep as the point's tip. A cylinder with a narrower hole on its axis
 /// below it is a counterbore and is left out (as are countersinks and other cones): a drill
 /// does not make it.
@@ -599,10 +599,24 @@ pub fn drill_holes(part: &Part, mesh: &TriMesh, xf: &Xform) -> Vec<nurbix_mesh::
                 coaxial(top, t2) && r2 < r - tol && t2.z <= bottom.z + 10.0 * tol
             })
         })
-        .filter(|&&(top, _, _, _)| {
-            // nothing above the hole on its axis
+        .filter(|&&(top, _, r, _)| {
+            // nothing above the hole on its axis, nor where the drill's edge goes
             let o = top + up * (10.0 * tol);
-            !world.iter().any(|t| ray_hits(o, up, *t))
+            let round = (0..12).map(|k| {
+                let (s, c) = (TAU * k as f64 / 12.0 + 0.1).sin_cos();
+                o + Vec3::new(c, s, 0.0) * (0.97 * r)
+            });
+            let near = |t: &&[Vec3; 3]| {
+                t.iter().any(|v| v.z > o.z)
+                    && t.iter().any(|v| v.x > o.x - r)
+                    && t.iter().any(|v| v.x < o.x + r)
+                    && t.iter().any(|v| v.y > o.y - r)
+                    && t.iter().any(|v| v.y < o.y + r)
+            };
+            let over: Vec<&[Vec3; 3]> = world.iter().filter(near).collect();
+            !std::iter::once(o)
+                .chain(round)
+                .any(|p| over.iter().any(|t| ray_hits(p, up, **t)))
         })
         .map(|&(top, bottom, r, through)| {
             // a drill point: a cone on the axis, as wide as the hole at its floor and narrowing

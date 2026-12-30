@@ -22,7 +22,8 @@ pub use annotate::{
 pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
 pub use sheets::{
-    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, Paper, Section, Setup, Shown, Side,
+    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, HiddenLines, Paper, Section, Setup,
+    Shown, Side,
 };
 
 /// One body to draw: its triangles and its model edges (polylines), in world coordinates.
@@ -763,9 +764,8 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&CutSpec>) -> View {
                         }
                     }
                 }
-                if !loops.is_empty() {
-                    regions.push(loops);
-                }
+                // (a body the planes miss has none, so that each stays the body's)
+                regions.push(loops);
             }
             held = cut_meshes
                 .iter()
@@ -1500,6 +1500,8 @@ mod tests {
             name: name.into(),
             material: "Steel".into(),
             anchor: Some(anchor),
+            seen: true,
+            bodies: vec![item - 1],
         };
         let ann = Annotations {
             parts: vec![
@@ -1534,12 +1536,130 @@ mod tests {
         assert_eq!(nums.len(), 2, "{nums:?}");
         assert!((nums[0][0] - nums[1][0]).hypot(nums[0][1] - nums[1][1]) >= 2.0 * 4.0);
         assert!(sheet.solids.len() >= 16);
+        // a list of more rows than there is room over: in columns, the views beside it, as
+        // large as before
+        let long = Annotations {
+            parts: (1..=60)
+                .map(|k| row(k, &format!("Part {k}"), Vec3::new(40.0, 30.0, 5.0)))
+                .collect(),
+            ..Annotations::default()
+        };
+        let many = layout_annotated(&views, &long, "assembly");
+        assert!(!many.overfull && many.scale >= 0.2, "{}", many.scale);
+        for k in [1, 60] {
+            let name = format!("Part {k}");
+            let t = many.texts.iter().find(|t| t.text == name).unwrap();
+            assert!(
+                t.at[1] > 42.0 && t.at[1] < many.height - 10.0,
+                "{k}: {:?}",
+                t.at
+            );
+        }
+        let heads = many.texts.iter().filter(|t| t.text == "ITEM");
+        let left = heads.map(|t| t.at[0]).fold(f64::MAX, f64::min) - 6.0;
+        for l in many.lines.iter().filter(|l| l.kind == Kind::Visible) {
+            for p in [l.a, l.b].into_iter().filter(|p| p[1] > 42.0) {
+                assert!(p[0] < left, "{p:?} {left}");
+            }
+        }
         // the views (above the title block, whose top is at 42) keep clear of the list
         for l in sheet.lines.iter().filter(|l| l.kind == Kind::Visible) {
             for p in [l.a, l.b].into_iter().filter(|p| p[1] > 42.0) {
                 assert!(p[1] > list_top || p[0] < 290.0, "{p:?}");
             }
         }
+    }
+
+    /// A turned part seen from the side only has its diameters across it; seen along its axis
+    /// too, on its circles. Its hidden lines are left out where they are not usual.
+    #[test]
+    fn a_turned_part_has_its_diameters_where_no_view_shows_circles() {
+        let rod = |r: f64, z0: f64, z1: f64| {
+            let mut m = crate::shapes::cylinder(r, z1 - z0, 96);
+            m.vertices.iter_mut().for_each(|v| v.z += z0);
+            let f = Feature::Cylinder {
+                a: Vec3::new(0.0, 0.0, z0),
+                b: Vec3::new(0.0, 0.0, z1),
+                radius: r,
+                hole: false,
+                through: false,
+                sweep: std::f64::consts::TAU,
+                mid: Vec3::new(1.0, 0.0, 0.0),
+            };
+            (m, f)
+        };
+        let steps = [
+            rod(10.0, 0.0, 30.0),
+            rod(15.0, 30.0, 60.0),
+            rod(2.0, 60.0, 64.0),
+        ];
+        let rims = |f: &Feature| -> Vec<Vec<Vec3>> {
+            let Feature::Cylinder { a, b, radius, .. } = f else {
+                return Vec::new();
+            };
+            let round = |c: &Vec3| {
+                let at = |k: usize| std::f64::consts::TAU * k as f64 / 96.0;
+                let on = |t: f64| *c + Vec3::new(t.cos(), t.sin(), 0.0) * *radius;
+                (0..=96).map(|k| on(at(k))).collect()
+            };
+            [a, b].map(round).to_vec()
+        };
+        let edges: Vec<Vec<Vec<Vec3>>> = steps.iter().map(|s| rims(&s.1)).collect();
+        let bodies: Vec<Body> = (steps.iter().zip(&edges))
+            .map(|((m, _), e)| Body { mesh: m, edges: e })
+            .collect();
+        // (a groove 6 wide in the first, a flat 4 deep on the second)
+        let plane = |normal: f64, x: f64, z: [f64; 2]| Feature::Plane {
+            normal: Vec3::new(normal, 0.0, 0.0),
+            point: Vec3::new(x, 0.0, z[0]),
+            area: 50.0,
+            rim: z.map(|z| Vec3::new(x, 0.0, z)).to_vec(),
+        };
+        let cuts = [
+            plane(1.0, -3.0, [5.0, 25.0]),
+            plane(-1.0, 3.0, [5.0, 25.0]),
+            plane(1.0, 11.0, [35.0, 55.0]),
+        ];
+        let ann = Annotations {
+            features: steps.iter().map(|s| s.1.clone()).chain(cuts).collect(),
+            gdt: true,
+            ..Annotations::default()
+        };
+        let all = standard_views().map(|s| view(&bodies, &s));
+        let says = |sheet: &Sheet, t: &str| sheet.texts.iter().filter(|x| x.text == t).count();
+        let side = layout_annotated(&all[..1], &ann, "side");
+        let wanted = [
+            ("Ø20", 1),
+            ("Ø30", 1),
+            ("Ø4", 1),
+            ("30", 0),
+            ("64", 1),
+            ("6", 1),
+            ("26", 1),
+        ];
+        for (t, n) in wanted {
+            assert_eq!(says(&side, t), n, "{t}");
+        }
+        // each value clear of the others
+        let at = |t: &str| side.texts.iter().find(|x| x.text == t).unwrap().at;
+        let (a, b, c) = (at("Ø20"), at("Ø30"), at("Ø4"));
+        for (p, q) in [(a, b), (b, c)] {
+            assert!((p[1] - q[1]).abs() > 5.0, "{p:?} {q:?}");
+        }
+        let both = layout_annotated(&all[..2], &ann, "both");
+        assert_eq!((says(&both, "Ø20"), says(&both, "Ø30")), (1, 1));
+        let row = |t: &str| both.texts.iter().find(|x| x.text == t).unwrap().angle;
+        assert_eq!((row("Ø20"), row("Ø30")), (0.0, 0.0));
+        // hidden lines: on the part's sides, not on its isometric view; everywhere if wanted
+        let dashed = |ann: &Annotations| {
+            let sheet = layout_annotated(&all[3..], ann, "iso");
+            let n = sheet.lines.iter().filter(|l| l.kind == Kind::Hidden);
+            n.count() + sheet.arcs.iter().filter(|a| a.kind == Kind::Hidden).count()
+        };
+        assert_eq!(dashed(&ann), 0);
+        let mut every = ann.clone();
+        every.format.hidden = HiddenLines::Everywhere;
+        assert!(dashed(&every) > 0);
     }
 
     #[test]

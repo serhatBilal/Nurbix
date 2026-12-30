@@ -12,7 +12,7 @@ use eframe::egui;
 #[derive(Clone, Copy, Default)]
 pub(super) struct MateTool {
     /// The face of the body that stays.
-    anchor: Option<(u64, usize)>,
+    pub anchor: Option<(u64, usize)>,
     /// Whether faces were being picked before the tool opened.
     faces_before: bool,
 }

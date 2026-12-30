@@ -64,7 +64,7 @@ impl NurbixApp {
                     }
                 }
             }
-            self.camera.fit(lo, hi);
+            self.camera.fit(lo, hi, self.view_aspect);
         }
     }
 
@@ -665,7 +665,8 @@ impl NurbixApp {
     pub(super) fn shown_bodies(&self) -> std::borrow::Cow<'_, [Body]> {
         let open = self.bodies.assembly.open;
         let moves = self.moving_shown();
-        if self.explode == 0.0 && open.is_none() && !moves {
+        let alone = self.fea_alone();
+        if self.explode == 0.0 && open.is_none() && !moves && alone.is_none() {
             return std::borrow::Cow::Borrowed(&self.bodies);
         }
         let mut out = exploded(&self.bodies, &self.cache, self.explode, self.explode_axes);
@@ -683,6 +684,11 @@ impl NurbixApp {
             for b in out.iter_mut().filter(|b| !its(b)) {
                 b.color = b.color.map(|c| 0.22 * c + 0.78 * back);
             }
+        }
+        if let Some(own) = alone {
+            (out.iter_mut())
+                .filter(|b| !own.contains(&b.id))
+                .for_each(|b| b.visible = false);
         }
         std::borrow::Cow::Owned(out)
     }

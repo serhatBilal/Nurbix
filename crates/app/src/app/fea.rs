@@ -30,6 +30,8 @@ pub struct FeaState {
     pub on: bool,
     pub lines: bool,
     pub swing: bool,
+    /// The bodies the study is not of, shown beside its outcome.
+    pub others: bool,
     /// Which joint of a frame the next condition is put on.
     pub joint: usize,
     drawn: Drawn,
@@ -49,6 +51,7 @@ impl Default for FeaState {
             on: true,
             lines: true,
             swing: true,
+            others: false,
             joint: 0,
             drawn: Drawn::default(),
             rest: Vec::new(),
@@ -269,6 +272,12 @@ impl NurbixApp {
             .fea_showing()
             .map(|s| s.outcome.skins.iter().map(|k| k.body).collect());
         own.unwrap_or_default()
+    }
+
+    /// The bodies left in view beside an outcome shown alone, none when nothing is left out.
+    pub(super) fn fea_alone(&self) -> Option<Vec<u64>> {
+        let own = self.fea_bodies();
+        (!self.fea.others && !own.is_empty()).then_some(own)
     }
 
     pub(super) fn fea_drawn(&self) -> Option<(&Solid, &[LineVertex])> {
@@ -1069,6 +1078,9 @@ fn outcome_ui(
         if !o.modes.is_empty() {
             redraw |= ui.checkbox(&mut state.swing, tr("Moving")).changed();
         }
+        redraw |= (ui.checkbox(&mut state.others, tr("Other bodies")))
+            .on_hover_text(tr("the rest of the model beside the studied body"))
+            .changed();
     });
     let has = measures(o);
     if has.first() != Some(&Measure::Shape) {

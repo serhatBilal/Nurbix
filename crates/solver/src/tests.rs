@@ -907,3 +907,27 @@ fn findings_name_constraints_as_listed_with_references_among_them() {
     s.remove_constraint(0);
     assert!(s.is_reference(r - 1) && !s.is_reference(bad - 1));
 }
+
+#[test]
+fn a_drawing_without_sizes_is_scaled_by_its_first_one() {
+    let mut s = Sketch::new();
+    let p: Vec<Pt> = [[-1.0, -1.0], [3.0, -1.0], [3.0, 1.0]]
+        .iter()
+        .map(|&[x, y]| s.add_point(x, y))
+        .collect();
+    let c = s.add_circle(p[2], 0.5);
+    s.add_constraint(Constraint::Horizontal(p[0], p[1]));
+    let i = s.add_constraint(Constraint::Distance(p[0], p[1], 4.0));
+    assert!(s.scale_with(i, 20.0));
+    assert!(s.solve().is_solved());
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(near(s.point(p[1])[0], 60.0) && near(s.point(p[2])[1], 20.0));
+    assert!(near(s.radius(c), 10.0));
+    // a second length given, or a point held away from the origin: nothing is scaled
+    let r = s.add_constraint(Constraint::Radius(c, 10.0));
+    assert!(!s.scale_with(i, 2.0));
+    s.remove_constraint(r);
+    s.add_constraint(Constraint::Fixed(p[0], [-20.0, -20.0]));
+    assert!(!s.scale_with(i, 2.0));
+    assert!(near(s.point(p[1])[0], 60.0));
+}

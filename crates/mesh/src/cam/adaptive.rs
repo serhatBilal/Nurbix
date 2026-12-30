@@ -343,14 +343,20 @@ pub(super) fn adaptive_in(
                 }
             };
             // cut on until nothing is left within reach, then on through what is cut
+            // (steps since something was cut, and ways gone since then)
+            let (mut idle, mut ways) = (0, 0);
             loop {
                 nurbix_nurbs::work::checkpoint();
                 guard += 1;
                 if guard > limit {
                     return Err("adaptive clearing did not finish".into());
                 }
-                match next_step(&d, p, heading, step0, target, least) {
+                match next_step(&d, p, heading, step0, target, least).filter(|_| idle < 40) {
                     Some((q, h)) => {
+                        idle += 1;
+                        if d.engagement(p, q) > 0 {
+                            (idle, ways) = (0, 0);
+                        }
                         d.cut(p, q, r);
                         path.push(q);
                         p = q;
@@ -363,12 +369,13 @@ pub(super) fn adaptive_in(
                         };
                         let pts: Vec<[f64; 2]> = way.iter().skip(1).map(|&k| d.centre(k)).collect();
                         // along the way while it cuts no more than the load allows: where it
-                        // would bite deeper, the steps take over
+                        // would bite deeper, the steps take over (if they can: where they
+                        // come back time and again, it goes all of the way)
                         let mut at = p;
                         for q in &pts {
                             let len = (q[0] - at[0]).hypot(q[1] - at[1]).max(1e-300);
                             let load = d.engagement(at, *q) as f64 / len;
-                            if load > 1.5 * target / step0 && at != p {
+                            if load > 1.5 * target / step0 && at != p && ways < 8 {
                                 break;
                             }
                             d.cut(at, *q, r);
@@ -377,6 +384,7 @@ pub(super) fn adaptive_in(
                             at = *q;
                         }
                         p = at;
+                        (idle, ways) = (0, ways + 1);
                     }
                 }
             }
@@ -695,5 +703,47 @@ mod tests {
             }
         }
         assert!(left < 40, "{left} cells of the pocket left");
+    }
+
+    /// A housing's half: a deep hollow, walls with bosses and ribs, on a wide foot. Every depth
+    /// is done with steps enough to cut it, not by going back and forth.
+    #[test]
+    fn it_goes_on_where_every_way_on_cuts_too_much() {
+        use crate::csg::{boolean, BoolOp};
+        let at = |x: f64, y: f64, z: f64, w: [f64; 3]| {
+            let mut c = cuboid(w[0], w[1], w[2]);
+            c.vertices.iter_mut().for_each(|v| *v += Vec3::new(x, y, z));
+            c
+        };
+        let mut part = at(0.0, 0.0, 0.0, [135.0, 74.0, 6.0]);
+        for b in [
+            at(7.0, 21.0, 5.0, [122.0, 32.0, 53.0]),
+            at(0.0, 12.0, 52.0, [135.0, 50.0, 6.0]),
+            at(11.0, 14.0, 40.0, [38.0, 46.0, 18.0]),
+            at(57.0, 14.0, 34.0, [48.0, 46.0, 24.0]),
+            at(27.5, 14.0, 5.0, [5.0, 46.0, 40.0]),
+            at(78.5, 14.0, 5.0, [5.0, 46.0, 40.0]),
+        ] {
+            part = boolean(&part, &b, BoolOp::Union);
+        }
+        part = boolean(
+            &part,
+            &at(11.0, 25.0, 10.0, [114.0, 24.0, 60.0]),
+            BoolOp::Subtract,
+        );
+        for (d, down) in [(12.0, 3.0), (10.0, 4.0), (6.0, 6.0)] {
+            let prm = CamParams {
+                tool_diameter: d,
+                stepover: 0.4,
+                stepdown: down,
+                stock_margin: 2.0,
+                allowance: 0.3,
+                ..CamParams::default()
+            };
+            let t = std::time::Instant::now();
+            let tp = adaptive(&part, &prm).unwrap();
+            assert!(tp.passes.len() > 8, "{}", tp.passes.len());
+            assert!(t.elapsed().as_secs() < 60, "{d}: {:?}", t.elapsed());
+        }
     }
 }

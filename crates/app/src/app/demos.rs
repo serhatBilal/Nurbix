@@ -10,15 +10,29 @@ impl NurbixApp {
             (_, Some("welcome")) => {}
             // a solid and its exact mirror image across YZ
             (_, Some("mirror")) => {
-                app.open_sample(1);
+                app.open_sample(super::samples::sample("rounded-box").unwrap_or(0));
                 app.selected = app.bodies.first().map(|b| b.id);
                 app.mirror_selected([1.0, 0.0, 0.0]);
             }
-            // a built-in sample, by its place in the list (for pictures of it)
+            // a built-in sample, by its file's name (for pictures of it)
             (_, Some(d)) if d.starts_with("sample-") => {
-                if let Ok(k) = d["sample-".len()..].parse::<usize>() {
+                if let Some(k) = super::samples::sample(&d["sample-".len()..]) {
                     app.open_sample(k);
                 }
+            }
+            // a lesson, by its place in the list
+            (_, Some(d)) if d.starts_with("lesson-") => {
+                if let Ok(k) = d["lesson-".len()..].parse::<usize>() {
+                    app.begin_lesson(k);
+                }
+            }
+            // the start card at its samples, its templates
+            (_, Some("welcome-samples")) => app.start_tab = 1,
+            (_, Some("welcome-templates")) => app.start_tab = 2,
+            // the question before unsaved work is left
+            (_, Some("leave")) => {
+                app.demo_scene();
+                app.leaving = Some(super::leave::Go::New);
             }
             // the Help windows (for the guide's pictures)
             (_, Some("help-guide")) => app.help.guide_open = true,

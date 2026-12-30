@@ -1,6 +1,6 @@
 # Tutorials
 
-Short, hands-on lessons. Each one takes a few minutes and ends with something you can save, print or machine. The pictures are taken from Nurbix itself.
+Short, hands-on lessons. Each one takes a few minutes and ends with something you can save, print or machine. The pictures are taken from Nurbix itself. The first of them can also be done inside the program, step by step with the buttons ringed: **Help ▸ Lessons**.
 
 ## 1. A plate with two holes
 You will draw a sketch with sizes and constraints and turn it into a solid.

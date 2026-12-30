@@ -403,7 +403,7 @@ impl NurbixApp {
             .cloned()
             .collect();
         if let Some((lo, hi)) = crate::model::world_bounds(&some, &self.cache, false) {
-            self.camera.fit(lo, hi);
+            self.camera.fit(lo, hi, self.view_aspect);
         }
     }
 }

@@ -7,6 +7,14 @@ Bu kılavuz programı ilk açılıştan bitmiş dosyalara kadar anlatır. Menü 
 
 Nurbix özgür ve açık kaynak bir yazılımdır, beta aşamasındadır. Bir şey çalışmazsa **Yardım ▸ Sorun bildir…** sizin için bir rapor hazırlar.
 
+### Başlangıç kartı
+Boş bir modelde başlangıç kartı görünür. Solunda yeni sketch, ilk gövde, açma ve içe aktarma ile son projeler durur. Sağında:
+- **Dersler:** programın içinde yapılan yedi kısa ders. Bir kart ne yapılacağını söyler, basılacak düğme çerçevelenir, adım yapılınca ders kendiliğinden ilerler. *İki delikli plaka* ile başlayın. **Yardım ▸ Dersler**'de de bulunurlar.
+- **Örnek projeler:** incelenip parçalarına ayrılabilecek hazır modeller; **Dosya ▸ Örnek aç**'ta da vardır. **Dişli redüktör**, tek projeye sığan her şeyi gösterir: eşlemeli 68 parça, hareket benzetimi, dayanım hesabı, tolerans zinciri, teknik resimler, bir frezeleme ve bir tornalama işi.
+- **Şablonlar:** teknik resim sayfaları, anteti ve toleransları hazır yeni modeller; **Dosya ▸ Şablondan yeni**'de de vardır. **Dosya ▸ Şablonlar…** açık projeyi kendi şablonunuz olarak saklar ve her yeni modelin neyle başlayacağını seçer.
+
+Açık projede kaydedilmemiş değişiklik varsa Nurbix, yerine başkası geçmeden önce bunlarla ne yapılacağını sorar.
+
 ## Pencere
 - **Menü çubuğu** en üstte: Dosya, Düzen, Oluştur, Değiştir, Montaj, CAM, Analiz, Eklentiler, Görünüm, Yardım. Sağında: komut arama, açık/koyu tema düğmesi ve iki yan panelin düğmeleri.
 - **Şerit** onun altında: komutlar sekmelerde düğme olarak (Model, Montaj, Yüzey, Ağ, Analiz, Teknik resim, CAM, Görünüm), her birinin altında adı yazar; dar pencerede son gruplar birer düğmeye katlanır. Ne yaptığını ve neye gerek duyduğunu okumak için düğmenin üstüne gelin. Şeridin sağında: yeni, aç, kaydet, içe aktar, dışa aktar, geri al ve yinele. Sketch çizerken şeritte sketch araçları durur.
@@ -42,8 +50,6 @@ Delikli ve köşeleri yuvarlatılmış bir plaka:
 6. **Sketch'i bitir**'e basın. Plaka belirir; daire delik oldu.
 7. **E**'ye basın (ya da **Görünüm ▸ Kenar seç**) ve dört düşey köşe kenarından birine tıklayın. Sonra **Değiştir ▸ Kenara radyus…**, öbür üçüne de tıklayın, yarıçap `4`, uygulayın.
 8. **Dosya ▸ Kaydet** (Ctrl+S) bir `.nbx` projesi yazar. **Dosya ▸ Dışa aktar ▸ STEP dışa aktar…** her CAD programının açtığı bir dosya yazar.
-
-Karşılama kartındaki (ve **Dosya ▸ Örnek aç**'taki) **örnek projeler**, incelenip parçalarına ayrılabilecek hazır modellerdir.
 
 ## Sketch
 Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler) başlatılır. Yüze ya da referans düzleme çizilen sketch, onlar yer değiştirince birlikte gider; düzlem bir yüzden belli bir uzaklıkta kurulabilir, uzaklık bir parametre olabilir.

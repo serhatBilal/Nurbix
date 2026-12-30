@@ -99,6 +99,9 @@ pub struct Solution {
     pub reaction: Vec3,
     /// The force of what holds the part, node by node (none where it is not worked out).
     pub holds: Vec<Vec3>,
+    /// The ways to move as a whole that nothing holds: what acts balances along them, and the
+    /// displacements are told without a motion of the whole that way.
+    pub floats: usize,
 }
 
 /// Stiffness in 3 × 3 blocks, one row of blocks per node.
@@ -458,40 +461,93 @@ impl Bulk {
     }
 }
 
+/// Which way a pin has to lean for its pressure on the part of a round face there is to add up
+/// to `force`, and how much: the pressure is that share of how squarely a bit faces it.
+/// `facing` sums n nᵀ over the area whose way out `n` is against the way given. None where no
+/// pressure on the face makes that force.
+pub(crate) fn leaning(force: Vec3, facing: &dyn Fn(Vec3) -> [[f64; 3]; 3]) -> Option<Vec3> {
+    let mut g = force;
+    for _ in 0..60 {
+        let mut a = facing(g);
+        let by = 1e-9 * (a[0][0] + a[1][1] + a[2][2]);
+        if by.is_nan() || by <= 0.0 {
+            return None;
+        }
+        (0..3).for_each(|k| a[k][k] += by);
+        let next = mul3(&inv3(&a), force);
+        let moved = (next - g).length();
+        // (halfway: which bits it touches changes with the way it leans)
+        g = if moved < 1e-3 * next.length() {
+            next
+        } else {
+            (g * (next.length() / g.length().max(1e-300)) + next) * 0.5
+        };
+        if moved <= 1e-12 * g.length() {
+            break;
+        }
+    }
+    let gives = mul3(&facing(g), g);
+    ((gives - force).length() < 1e-6 * force.length())
+        .then(|| g * (force.dot(force) / gives.dot(force)))
+}
+
+/// A moment or a pin's force as it is to be shared out over the faces, and the share: a moment
+/// turns about the middle of the faces, so that no force is left over where they do not go all
+/// the way round, and a pin leans so that its force is the one wanted.
+fn aimed(mesh: &Tet10Mesh, faces: &[BoundaryFace], load: &Load) -> (Load, f64) {
+    let over = |g: &dyn Fn(Vec3, Vec3) -> f64| -> f64 {
+        let six = |f| face_six(mesh, f).map(|i| mesh.nodes[i as usize]);
+        faces.iter().map(|f| over_face(&six(f), g)).sum()
+    };
+    let part = |v: Vec3, k: usize| [v.x, v.y, v.z][k];
+    let or_none = |share: f64| if share.is_finite() { share } else { 0.0 };
+    match *load {
+        Load::Torque { axis, moment, .. } => {
+            let n = axis / axis.length().max(1e-300);
+            let all = over(&|_, _| 1.0);
+            let mid = |k: usize| over(&|p, _| part(p, k)) / all;
+            let at = Vec3::new(mid(0), mid(1), mid(2));
+            let whole = over(&|p, _| n.cross(p - at).dot(n.cross(p - at)));
+            let turns = Load::Torque { at, axis, moment };
+            (turns, or_none(moment / whole))
+        }
+        Load::Bearing(force) => {
+            let facing = |g: Vec3| {
+                std::array::from_fn(|r| {
+                    std::array::from_fn(|c| {
+                        over(&|_, n| {
+                            if n.dot(g) < 0.0 {
+                                part(n, r) * part(n, c)
+                            } else {
+                                0.0
+                            }
+                        })
+                    })
+                })
+            };
+            if let Some(g) = leaning(force, &facing) {
+                return (Load::Bearing(g), g.length());
+            }
+            let e = force / force.length().max(1e-300);
+            let whole = over(&|_, n| (-n.dot(e)).max(0.0).powi(2));
+            (Load::Bearing(force), or_none(force.length() / whole))
+        }
+        _ => (*load, 1.0),
+    }
+}
+
 /// Nodal forces of the loads (consistent with the quadratic faces).
 pub fn nodal_loads(mesh: &Tet10Mesh, loads: &[(Vec<BoundaryFace>, Load)]) -> Vec<Vec3> {
     let mut f = vec![Vec3::ZERO; mesh.nodes.len()];
     for (faces, load) in loads {
         let total_area = faces_area(mesh, faces);
-        // what the load is for a share of one, to be brought to what it is
-        let mut whole = 0.0;
-        if let Load::Torque { at, axis, moment } = *load {
-            let n = axis / axis.length().max(1e-300);
-            for face in faces {
-                let x = face_six(mesh, face).map(|i| mesh.nodes[i as usize]);
-                whole += over_face(&x, |p, _| n.cross(p - at).dot(n.cross(p - at)));
-            }
-            whole /= moment;
-        }
-        if let Load::Bearing(force) = *load {
-            let e = force / force.length().max(1e-300);
-            for face in faces {
-                let x = face_six(mesh, face).map(|i| mesh.nodes[i as usize]);
-                whole += over_face(&x, |_, n| (-n.dot(e)).max(0.0).powi(2));
-            }
-            whole /= force.length();
-        }
-        let share = if whole != 0.0 && whole.is_finite() {
-            1.0 / whole
-        } else {
-            0.0
-        };
+        let (load, share) = &aimed(mesh, faces, load);
         for face in faces {
             let ids = face_six(mesh, face);
             let x = ids.map(|i| mesh.nodes[i as usize]);
             if let Load::Torque { .. } | Load::Bearing(_) = load {
                 for (k, v) in shared(&x, load).into_iter().enumerate() {
-                    f[ids[k] as usize] += v * share;
+                    f[ids[k] as usize] += v * *share;
                 }
                 continue;
             }
@@ -635,6 +691,105 @@ pub(crate) fn held(p: &Problem) -> Result<Hold, String> {
     Ok(hold)
 }
 
+/// The supports of a problem and the motions of the whole they leave (as [`Hold::loose`] tells
+/// them), if what acts at the nodes, `f`, balances along each of those: then a hold at a point
+/// for every one of them, which bears nothing, makes the problem one with an answer.
+fn held_or_balanced(p: &Problem, f: &[Vec3]) -> Result<(Hold, Vec<[f64; 6]>), String> {
+    let nodes = &p.mesh.nodes;
+    let hold = Hold::new(nodes.len(), &p.fixed, &p.slides);
+    let loose = hold.loose(nodes);
+    if loose.is_empty() {
+        return Ok((hold, loose));
+    }
+    let (c, size) = crate::hold::extent(nodes);
+    let moved = |m: &[f64; 6], x: Vec3| {
+        let d = (x - c) / size;
+        (0..6).fold(Vec3::ZERO, |a, k| a + crate::hold::rigid(k, d) * m[k])
+    };
+    for m in &loose {
+        let (mut work, mut all) = (0.0, 0.0);
+        for (x, f) in nodes.iter().zip(f) {
+            let w = moved(m, *x).dot(*f);
+            work += w;
+            all += w.abs();
+        }
+        let over = 100.0 * work.abs() / all.max(f64::MIN_POSITIVE);
+        if over > 50.0 {
+            return held(p).map(|h| (h, Vec::new()));
+        }
+        if over > 0.01 {
+            return Err(format!(
+                "nothing holds the part against moving as a whole some way, and what acts on it does not balance that way: {over:.2} % is left over"
+            ));
+        }
+    }
+    // a node and a direction for each: every time where most of what is left of them shows
+    let mut left = loose.clone();
+    let mut slides = p.slides.clone();
+    while !left.is_empty() {
+        let mut best = (0.0, 0, Vec3::ZERO);
+        for (i, x) in nodes.iter().enumerate().filter(|(i, _)| !hold.holds(*i)) {
+            for k in 0..3 {
+                let e = crate::hold::rigid(k, Vec3::ZERO);
+                let g: f64 = left.iter().map(|m| moved(m, *x).dot(e).powi(2)).sum();
+                if g > best.0 * (1.0 + 1e-9) {
+                    best = (g, i, e);
+                }
+            }
+        }
+        let (g, i, e) = best;
+        if g <= 0.0 {
+            return held(p).map(|h| (h, Vec::new()));
+        }
+        slides.push((i as u32, e));
+        // the motions that do not move it that way are left
+        let a: Vec<f64> = (left.iter()).map(|m| moved(m, nodes[i]).dot(e)).collect();
+        let most = (0..a.len()).max_by(|&i, &j| a[i].abs().total_cmp(&a[j].abs()));
+        let most = most.unwrap_or(0);
+        let by = left.swap_remove(most);
+        let own = a[most];
+        let mut a = a;
+        a.swap_remove(most);
+        for (m, a) in left.iter_mut().zip(&a) {
+            (0..6).for_each(|k| m[k] -= by[k] * a / own);
+            let l = m.iter().map(|v| v * v).sum::<f64>().sqrt();
+            m.iter_mut().for_each(|v| *v /= l);
+        }
+    }
+    let pinned = Hold::new(nodes.len(), &p.fixed, &slides);
+    if !pinned.loose(nodes).is_empty() {
+        return held(p).map(|h| (h, Vec::new()));
+    }
+    Ok((pinned, loose))
+}
+
+/// Takes the motions `loose` of the whole out of the displacements `x`.
+fn settle(nodes: &[Vec3], loose: &[[f64; 6]], x: &mut [Vec3]) {
+    let (c, size) = crate::hold::extent(nodes);
+    let mut ways: Vec<Vec<Vec3>> = Vec::new();
+    let dot = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).map(|(a, b)| a.dot(*b)).sum::<f64>();
+    for m in loose {
+        let at = |p: &Vec3| {
+            let d = (*p - c) / size;
+            (0..6).fold(Vec3::ZERO, |a, k| a + crate::hold::rigid(k, d) * m[k])
+        };
+        let mut w: Vec<Vec3> = nodes.iter().map(at).collect();
+        for o in &ways {
+            let s = dot(&w, o);
+            w.iter_mut().zip(o).for_each(|(a, b)| *a = *a - *b * s);
+        }
+        let l = dot(&w, &w).sqrt();
+        if l > 0.0 {
+            w.iter_mut().for_each(|a| *a = *a / l);
+            ways.push(w);
+        }
+    }
+    for w in &ways {
+        let s = dot(x, w);
+        x.iter_mut().zip(w).for_each(|(a, b)| *a = *a - *b * s);
+    }
+}
+
 /// The forces at the nodes of everything that acts on a problem, and what is applied in all.
 pub(crate) fn all_loads(p: &Problem) -> (Vec<Vec3>, Vec3) {
     loads_of(p.mesh, &p.material, &p.loads, &p.bulk)
@@ -658,10 +813,10 @@ pub(crate) fn loads_of(
 pub fn solve(p: &Problem, tol: f64) -> Result<Solution, String> {
     let mesh = p.mesh;
     let nn = mesh.nodes.len();
-    let hold = held(p)?;
+    let (f, applied) = all_loads(p);
+    let (hold, loose) = held_or_balanced(p, &f)?;
     let k = stiffness(mesh, &p.material)?;
     let d = p.material.d();
-    let (f, applied) = all_loads(p);
     let mut fitted = k.clone();
     hold.fit(&mut fitted);
     let mut left = f.clone();
@@ -680,7 +835,9 @@ pub fn solve(p: &Problem, tol: f64) -> Result<Solution, String> {
             }
         })
         .collect();
+    settle(&mesh.nodes, &loose, &mut x);
     Ok(Solution {
+        floats: loose.len(),
         iterations,
         residual: res,
         applied,

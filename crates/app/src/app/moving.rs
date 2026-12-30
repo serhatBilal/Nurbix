@@ -46,6 +46,13 @@ pub struct MotionState {
     pub rest: Option<Study>,
 }
 
+impl MotionState {
+    /// Whether there is an outcome to look at.
+    pub fn worked_out(&self) -> bool {
+        self.shown.is_some()
+    }
+}
+
 impl Default for MotionState {
     fn default() -> Self {
         MotionState {

@@ -58,11 +58,12 @@ impl NurbixApp {
                     crate::partfile::resolve(&mut bodies, dir);
                 }
                 self.settings = settings;
-                self.drawing_rest = self.settings.drawing.clone();
                 self.jobs = Default::default();
-                self.jobs.rest = self.settings.machining.clone();
                 self.lathe = Default::default();
-                self.lathe.rest = self.settings.turning.clone();
+                self.moving = Default::default();
+                self.fea = Default::default();
+                self.chains = Default::default();
+                self.studies_at_rest();
                 self.param_values.clear();
                 self.next_id = bodies.last_id() + 1;
                 self.next_rev = rev + bodies.len() as u64 + 1;

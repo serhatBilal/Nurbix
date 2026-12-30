@@ -157,6 +157,47 @@ pub struct Format {
     pub scale: Option<f64>,
     /// Third-angle projection (ISO A, ASME), else first-angle.
     pub third_angle: bool,
+    pub hidden: HiddenLines,
+}
+
+/// On which views the lines behind the model are drawn, dashed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HiddenLines {
+    /// As is usual: on the sides of a single part, not on its isometric view nor on the
+    /// drawing of an assembly.
+    #[default]
+    Usual,
+    Everywhere,
+    Nowhere,
+}
+
+impl HiddenLines {
+    pub const ALL: [HiddenLines; 3] = [
+        HiddenLines::Usual,
+        HiddenLines::Everywhere,
+        HiddenLines::Nowhere,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HiddenLines::Usual => "usual",
+            HiddenLines::Everywhere => "everywhere",
+            HiddenLines::Nowhere => "nowhere",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<HiddenLines> {
+        HiddenLines::ALL.into_iter().find(|h| h.name() == name)
+    }
+
+    /// Whether the view `name` of a `single` part or of an assembly has them.
+    pub fn on(self, name: &str, single: bool) -> bool {
+        match self {
+            HiddenLines::Usual => single && name != Side::Isometric.name(),
+            HiddenLines::Everywhere => true,
+            HiddenLines::Nowhere => false,
+        }
+    }
 }
 
 impl Format {
@@ -690,6 +731,11 @@ fn spec_along(dir: [f64; 3], up: Option<[f64; 3]>) -> Option<ViewSpec> {
     })
 }
 
+/// The least of each coordinate.
+fn least(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z))
+}
+
 /// The views of sheet `k` of `sheets`, in their order, made from `bodies` (those the sheet
 /// draws) with `project` for the ones that cut nothing and `cut` for the sections (their
 /// triangles are cut where it gives none), and the marks they and the views of
@@ -701,7 +747,11 @@ pub fn compose(
     project: &dyn Fn(&ViewSpec) -> View,
     cut: &dyn Fn(&CutSpec) -> Option<View>,
 ) -> (Vec<View>, Annotations) {
-    let mut ann = Annotations::default();
+    let of = bodies.iter().filter_map(|b| b.mesh.bounds());
+    let mut ann = Annotations {
+        bounds: of.reduce(|a, b| (least(a.0, b.0), -least(-a.1, -b.1))),
+        ..Annotations::default()
+    };
     let Some(sheet) = sheets.get(k) else {
         return (Vec::new(), ann);
     };
@@ -842,6 +892,27 @@ mod tests {
             views: all.iter().map(|s| Shown::side(*s)).collect(),
             ..Setup::default()
         }
+    }
+
+    #[test]
+    fn a_section_has_the_sizes_no_other_view_shows() {
+        let cut = || Shown::new("A", Drawn::Section(Section::default()));
+        let says = |sheet: &Setup, t: &str| {
+            let (views, ann) = made(std::slice::from_ref(sheet), 0);
+            let s = layout_annotated(&views, &ann, "t");
+            s.texts.iter().filter(|x| x.text == t).count()
+        };
+        let mut one = sides(&[Side::Front]);
+        assert_eq!(says(&one, "30"), 0);
+        one.views.push(cut());
+        assert_eq!(
+            (says(&one, "40"), says(&one, "20"), says(&one, "30")),
+            (1, 1, 1)
+        );
+        // (the top view has the depth: not twice)
+        let mut two = sides(&[Side::Front, Side::Top]);
+        two.views.push(cut());
+        assert_eq!(says(&two, "30"), 1);
     }
 
     #[test]

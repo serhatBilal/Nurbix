@@ -10,6 +10,20 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 
+/// The density of a material by name (g/mm³), as the program's list has them.
+pub(crate) fn density_of(material: &str) -> Result<f64, String> {
+    Ok(match material.to_ascii_lowercase().as_str() {
+        "steel" => 7.85e-3,
+        "stainless steel" => 8.0e-3,
+        "aluminium" | "aluminum" => 2.70e-3,
+        "copper" => 8.96e-3,
+        "brass" => 8.5e-3,
+        "titanium" => 4.51e-3,
+        "abs" | "abs plastic" => 1.04e-3,
+        other => return Err(format!("no material '{other}'")),
+    })
+}
+
 impl Session {
     /// A body's triangles where it stands (a solid's tessellation or a mesh body's mesh).
     pub(crate) fn world_mesh(&mut self, name: &str) -> Result<nurbix_mesh::TriMesh, String> {
@@ -91,16 +105,7 @@ impl Session {
             args.get("material").and_then(Value::as_str),
             args.get("density").and_then(Value::as_f64),
         ) {
-            (Some(m), _) => match m.to_ascii_lowercase().as_str() {
-                "steel" => 7.85e-3,
-                "stainless steel" => 8.0e-3,
-                "aluminium" | "aluminum" => 2.70e-3,
-                "copper" => 8.96e-3,
-                "brass" => 8.5e-3,
-                "titanium" => 4.51e-3,
-                "abs" | "abs plastic" => 1.04e-3,
-                other => return Err(format!("no material '{other}'")),
-            },
+            (Some(m), _) => density_of(m)?,
             (None, Some(d)) if d > 0.0 && d.is_finite() => d * 1e-3,
             (None, Some(_)) => return Err("the density must be positive".into()),
             (None, None) => 1e-3,

@@ -30,6 +30,21 @@ pub trait Host<A> {
     fn tip(&self, act: A, resp: Response) -> Response;
     /// The menu `act` opens.
     fn popup(&mut self, ui: &mut egui::Ui, act: A);
+    /// Whether the button `name` of `act` is what a lesson asks for: it is ringed.
+    fn wanted(&self, _act: A, _name: &str) -> bool {
+        false
+    }
+}
+
+/// The ring round what a lesson asks for.
+pub fn ring(ui: &egui::Ui, at: Rect) {
+    let pal = super::palette(ui.ctx());
+    ui.painter().rect_stroke(
+        at.shrink(1.0),
+        6.0,
+        egui::Stroke::new(2.0, pal.accent),
+        egui::StrokeKind::Inside,
+    );
 }
 
 const ICON: f32 = 24.0;
@@ -186,6 +201,9 @@ pub fn show<A: Copy + 'static>(
                         // folded: one button with the group's entries
                         let icon = g.items.first().map_or(Icon::More, |b| b.icon);
                         let r = large(ui, icon, g.name, false, true, true);
+                        if g.items.iter().any(|b| host.wanted(b.act, b.name)) {
+                            ring(ui, r.rect);
+                        }
                         egui::Popup::menu(&r)
                             .id(ui.scope_id().with((salt, "folded", gi)))
                             .show(|ui| {
@@ -204,6 +222,9 @@ pub fn show<A: Copy + 'static>(
                                 ui.horizontal(|ui| {
                                     for b in row {
                                         let r = small(ui, b.icon, b.name, b.on, b.enabled);
+                                        if host.wanted(b.act, b.name) {
+                                            ring(ui, r.rect);
+                                        }
                                         if host.tip(b.act, r).clicked() && b.enabled {
                                             clicked = Some(b.act);
                                         }
@@ -215,6 +236,9 @@ pub fn show<A: Copy + 'static>(
                             ui.horizontal(|ui| {
                                 for b in &g.items {
                                     let r = large(ui, b.icon, b.name, b.on, b.enabled, b.menu);
+                                    if host.wanted(b.act, b.name) {
+                                        ring(ui, r.rect);
+                                    }
                                     let r = host.tip(b.act, r);
                                     if b.menu {
                                         egui::Popup::menu(&r)
@@ -252,10 +276,13 @@ pub fn show<A: Copy + 'static>(
 fn entry<A: Copy + 'static>(ui: &mut egui::Ui, b: &Btn<A>, host: &mut dyn Host<A>) -> Option<A> {
     let name = crate::i18n::tr(b.name);
     if b.menu {
-        ui.menu_button(format!("      {name}"), |ui| host.popup(ui, b.act));
+        ui.menu_button(format!("        {name}"), |ui| host.popup(ui, b.act));
         return None;
     }
     let r = ui.add_enabled_ui(b.enabled, |ui| icons::row(ui, b.icon, name, b.on));
+    if host.wanted(b.act, b.name) {
+        ring(ui, r.inner.rect);
+    }
     if r.inner.clicked() {
         ui.close();
         return Some(b.act);

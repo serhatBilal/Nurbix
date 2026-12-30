@@ -1,6 +1,7 @@
 //! Command search (Ctrl+K): the menu commands by name (English, or Turkish words), run from
 //! the keyboard: type, pick with ↑ ↓, run with Enter, leave with Esc.
 
+use super::leave::Go;
 use super::NurbixApp;
 use crate::i18n::tr;
 use crate::model::{world_bounds, Analysis, Geometry};
@@ -16,6 +17,7 @@ pub(super) enum Cmd {
     Save,
     SaveAs,
     Revisions,
+    Templates,
     Plugins,
     Render,
     Mold,
@@ -165,6 +167,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::OpenProject, "File > Open project…  Ctrl+O", "aç proje"),
     (Cmd::Save, "File > Save  Ctrl+S", "kaydet"),
     (Cmd::SaveAs, "File > Save as…", "farklı kaydet"),
+    (
+        Cmd::Templates,
+        "File > Templates…",
+        "template start şablon başlangıç antet",
+    ),
     (
         Cmd::Revisions,
         "File > Revisions…",
@@ -960,25 +967,15 @@ impl NurbixApp {
             app.push_undo(before);
         };
         match c {
-            Cmd::OpenProject => self.open_project(),
+            Cmd::OpenProject => self.leave(Go::Open),
             Cmd::Save => self.save(),
             Cmd::SaveAs => self.save_as(),
             Cmd::Revisions => self.revisions_open = true,
+            Cmd::Templates => self.templates.open = true,
             Cmd::Plugins => self.plugins_open = true,
             Cmd::Render => self.render.open = true,
             Cmd::Mold => self.open_mold(),
-            Cmd::New => {
-                let (before, was) = (self.bodies.clone(), self.param_state());
-                self.bodies.clear();
-                // (nothing of the old project stays, and saving asks where: its file is not
-                // written over)
-                self.settings = Default::default();
-                self.param_values.clear();
-                self.path = None;
-                self.selected = None;
-                self.upload_pending = true;
-                self.push_undo_with(before, was);
-            }
+            Cmd::New => self.leave(Go::New),
             Cmd::Import => self.import(),
             Cmd::ExportStep => self.export_cad(false),
             Cmd::ExportIges => self.export_cad(true),
@@ -1021,14 +1018,7 @@ impl NurbixApp {
                     Cmd::SketchXz => SketchPlane::Xz,
                     _ => SketchPlane::Yz,
                 };
-                self.sketch = Some(SketchSession::new(
-                    SketchData::new(plane),
-                    None,
-                    SketchOp::Extrude { depth: 5.0 },
-                ));
-                self.status =
-                    tr("Sketch: draw with Line / Rectangle / Circle, add constraints, then Finish")
-                        .into();
+                self.sketch_on(plane);
             }
             Cmd::Reference => self.open_references(),
             Cmd::StandardPart => self.open_standard_part(),

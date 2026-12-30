@@ -108,6 +108,29 @@ impl Laid {
     }
 }
 
+/// Which way is out at `q`, a point of an edge between two of the `faces`: the sum of their
+/// normals there, whose side of `q` a point nearest to it lies on tells whether it is in or
+/// out. None where fewer or more faces meet.
+fn out_of_edge<'a>(q: Vec3, faces: impl Iterator<Item = &'a Laid>, near: f64) -> Option<Vec3> {
+    let mut all: Vec<Vec3> = Vec::new();
+    for l in faces {
+        if matches!(l.face.surface, Surface::Mesh(_)) || (l.nearest(q, q).0 - q).length() > near {
+            continue;
+        }
+        let (u, v) = l.face.surface.inverse(q, None);
+        let n = l.face.surface.normal(u, v) * if l.face.same_sense { 1.0 } else { -1.0 };
+        if n.length() < 0.5 {
+            return None;
+        }
+        all.push(n * (1.0 / n.length()));
+    }
+    let sum = match all[..] {
+        [a, b] => a + b,
+        _ => return None,
+    };
+    (sum.length() > 1e-3).then_some(sum)
+}
+
 /// The signed distance of each of `points` to `part` (positive outside; of an open surface, on
 /// the side its normals point to) and the part's outward normal nearest each.
 pub fn distances(part: &Part, points: &[Vec3]) -> (Vec<f64>, Vec<Vec3>) {
@@ -117,6 +140,12 @@ pub fn distances(part: &Part, points: &[Vec3]) -> (Vec<f64>, Vec<Vec3>) {
 
 /// [`distances`] with the point of the part nearest each.
 pub fn feet(part: &Part, points: &[Vec3]) -> Vec<(f64, Vec3, Vec3)> {
+    feet_within(part, points, f64::INFINITY)
+}
+
+/// [`feet`] with the borders of the faces followed to `fine` at least: how far beside its border
+/// a point may still count as on a face.
+pub fn feet_within(part: &Part, points: &[Vec3], fine: f64) -> Vec<(f64, Vec3, Vec3)> {
     let params = TessParams::for_part(part);
     let (mut mesh, tags, _) = tessellate_part_tagged(part, &params);
     // (faces have the very same points along an edge they share: one each, the triangles
@@ -137,7 +166,8 @@ pub fn feet(part: &Part, points: &[Vec3]) -> Vec<(f64, Vec3, Vec3)> {
     }
     let reference = Reference::new(&mesh);
     let laid: Vec<OnceLock<Laid>> = part.faces.iter().map(|_| OnceLock::new()).collect();
-    let fine = 0.02 * params.deflection;
+    let fine = fine.min(0.02 * params.deflection);
+    let size = mesh.bounds().map_or(1.0, |(l, h)| (h - l).length());
     points
         .par_iter()
         .map(|&p| {
@@ -159,7 +189,14 @@ pub fn feet(part: &Part, points: &[Vec3]) -> Vec<(f64, Vec3, Vec3)> {
             }
             match best {
                 Some((off, q, Some(m))) => (if (p - q).dot(m) < 0.0 { -off } else { off }, m, q),
-                Some((off, q, None)) => (off.copysign(d), n, q),
+                Some((off, q, None)) => {
+                    // (triangles cut across a round edge: beside one the faces themselves say
+                    // which side it is)
+                    let of = asked.iter().filter_map(|f| laid[*f as usize].get());
+                    let side = out_of_edge(q, of, 1e-7 * size);
+                    let d = side.map_or(d, |out| (p - q).dot(out));
+                    (off.copysign(d), n, q)
+                }
                 None => (d, n, p - n * d),
             }
         })
@@ -173,9 +210,12 @@ mod tests {
     use crate::primitives::{box_part, cylinder_part, sphere_part};
     use crate::profile::Profile;
 
+    fn off(part: &Part, p: [f64; 3]) -> f64 {
+        distances(part, &[Vec3::new(p[0], p[1], p[2])]).0[0]
+    }
+
     #[test]
     fn points_are_measured_to_the_faces_themselves() {
-        let off = |part: &Part, p: [f64; 3]| distances(part, &[Vec3::new(p[0], p[1], p[2])]).0[0];
         // round a cylinder of radius 10: exactly on it, and 0.001 either way
         let part = cylinder_part(10.0, 30.0);
         let (lo, hi) = part.bounds().unwrap();
@@ -256,5 +296,21 @@ mod tests {
         assert!((got - 3f64.sqrt()).abs() < 1e-9, "{got}");
         let got = off(&part, [hi.x - 1.0, hi.y - 3.0, hi.z - 4.0]);
         assert!((got + 1.0).abs() < 1e-9, "{got}");
+    }
+
+    #[test]
+    fn beside_a_round_edge_the_faces_tell_in_from_out() {
+        // a hair from the rim of a cylinder's top, in and out, where triangles cut across
+        let part = cylinder_part(40.0, 30.0);
+        let (lo, hi) = part.bounds().unwrap();
+        let c = (lo + hi) * 0.5;
+        for k in 0..40 {
+            let a = 0.05 + k as f64 * 0.157;
+            let at = |r: f64, z: f64| [c.x + r * a.cos(), c.y + r * a.sin(), z];
+            let near = |x: f64, want: f64| assert!((x - want).abs() < 1e-7, "{k}: {x}, not {want}");
+            near(off(&part, at(40.01, hi.z + 1e-6)), 0.01);
+            near(off(&part, at(40.0 + 3e-3, hi.z + 4e-3)), 5e-3);
+            near(off(&part, at(39.99, hi.z - 0.02)), -0.01);
+        }
     }
 }

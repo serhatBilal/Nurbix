@@ -1,67 +1,100 @@
-//! The sample projects built into the program (assets/samples, saved from the demo scenes with
-//! NURBIX_SAVE): opened from the welcome card or File ▸ Open sample, each showing a part of
+//! The sample projects built into the program (assets/samples; most saved from the demo scenes
+//! with NURBIX_SAVE, the gear reducer made through the tools for assistants): opened from the welcome card or File ▸ Open sample, each showing a part of
 //! what Nurbix does. Opened samples have no file: saving asks where.
 
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
 
-/// (name, what it shows, the project).
-pub const SAMPLES: &[(&str, &str, &str)] = &[
-    (
+/// A project built into the program.
+pub struct Sample {
+    pub name: &'static str,
+    /// What it shows.
+    pub what: &'static str,
+    /// Its file's name.
+    pub file: &'static str,
+    pub text: &'static str,
+    /// A small picture of it (JPEG).
+    pub picture: &'static [u8],
+}
+
+macro_rules! sample {
+    ($file:literal, $name:literal, $what:literal) => {
+        Sample {
+            name: $name,
+            what: $what,
+            file: $file,
+            text: include_str!(concat!("../../../../assets/samples/", $file, ".nbx")),
+            picture: include_bytes!(concat!("../../../../assets/samples/", $file, ".jpg")),
+        }
+    };
+}
+
+pub const SAMPLES: &[Sample] = &[
+    sample!(
+        "gear-reducer",
+        "Gear reducer",
+        "a whole machine: gears, shafts, bearings and housing, its motion, strength, tolerances, machining and drawings"
+    ),
+    sample!(
+        "drilled-block",
         "Drilled block",
-        "booleans: a block cut by cylinders and a sphere",
-        include_str!("../../../../assets/samples/drilled-block.nbx"),
+        "booleans: a block cut by cylinders and a sphere"
     ),
-    (
+    sample!(
+        "rounded-box",
         "Rounded box",
-        "fillets and a chamfer, editable in the history",
-        include_str!("../../../../assets/samples/rounded-box.nbx"),
+        "fillets and a chamfer, editable in the history"
     ),
-    (
+    sample!(
+        "spring",
         "Spring",
-        "a helix swept from a sketch",
-        include_str!("../../../../assets/samples/spring.nbx"),
+        "a helix swept from a sketch"
     ),
-    (
+    sample!(
+        "ribbed-bracket",
         "Ribbed bracket",
-        "sketch features: an L bracket with a rib",
-        include_str!("../../../../assets/samples/ribbed-bracket.nbx"),
+        "sketch features: an L bracket with a rib"
     ),
-    (
+    sample!(
+        "plastic-case",
         "Plastic case",
-        "a shelled case with bosses and a lip",
-        include_str!("../../../../assets/samples/plastic-case.nbx"),
+        "a shelled case with bosses and a lip"
     ),
-    (
+    sample!(
+        "sheet-metal",
         "Sheet metal",
-        "flanges bent from a sketch, and the flat pattern",
-        include_str!("../../../../assets/samples/sheet-metal.nbx"),
+        "flanges bent from a sketch, and the flat pattern"
     ),
-    (
+    sample!(
+        "assembly",
         "Assembly",
-        "parts placed by mates",
-        include_str!("../../../../assets/samples/assembly.nbx"),
+        "parts placed by mates"
     ),
-    (
+    sample!(
+        "hex-bolt",
         "Hex bolt family",
-        "one model and a table of its sizes, any of them for an assembly",
-        include_str!("../../../../assets/samples/hex-bolt.nbx"),
+        "one model and a table of its sizes, any of them for an assembly"
     ),
-    (
+    sample!(
+        "mouse",
         "Computer mouse",
-        "free-form surfaces, trimmed, blended with continuous curvature and knit into a solid",
-        include_str!("../../../../assets/samples/mouse.nbx"),
+        "free-form surfaces, trimmed, blended with continuous curvature and knit into a solid"
     ),
 ];
+
+/// The place of the sample `file`.
+pub fn sample(file: &str) -> Option<usize> {
+    SAMPLES.iter().position(|s| s.file == file)
+}
 
 impl NurbixApp {
     /// Open the `k`th sample in place of the model.
     pub(super) fn open_sample(&mut self, k: usize) {
-        let Some(&(name, _, text)) = SAMPLES.get(k) else {
+        let Some(s) = SAMPLES.get(k) else {
             return;
         };
-        if self.load_project_text(text, None) {
-            self.status = tf!("Sample opened: {}", tr(name));
+        if self.load_project_text(s.text, None) {
+            self.status = tf!("Sample opened: {}", tr(s.name));
         }
     }
 }
@@ -72,7 +105,7 @@ mod tests {
 
     #[test]
     fn every_sample_opens_and_builds_without_a_failed_body() {
-        for &(name, _, text) in SAMPLES {
+        for &Sample { name, text, .. } in SAMPLES {
             let (bodies, _) =
                 crate::doc::load_project(text, 1).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(!bodies.is_empty(), "{name}");
@@ -97,7 +130,7 @@ mod tests {
     /// with one curvature, through the points it was drawn by.
     #[test]
     fn the_mouse_is_a_solid_of_continuous_curvature_through_its_points() {
-        let text = SAMPLES.last().unwrap().2;
+        let text = SAMPLES[sample("mouse").unwrap()].text;
         let (bodies, _) = crate::doc::load_project(text, 1).unwrap();
         let mouse = bodies.iter().find(|b| b.name == "Mouse").unwrap();
         let part = mouse.geom.part().unwrap();
@@ -132,9 +165,12 @@ mod tests {
     fn every_sample_has_its_turkish() {
         let keys: std::collections::HashSet<&str> =
             crate::i18n::turkish::PAIRS.iter().map(|p| p.0).collect();
-        for &(name, what, _) in SAMPLES {
-            assert!(keys.contains(name), "{name}");
-            assert!(keys.contains(what), "{what}");
+        for s in SAMPLES {
+            assert!(keys.contains(s.name), "{}", s.name);
+            assert!(keys.contains(s.what), "{}", s.what);
+            // (and a picture the welcome card can show)
+            let p = image::load_from_memory(s.picture).unwrap();
+            assert_eq!((p.width(), p.height()), (288, 180), "{}", s.name);
         }
     }
 }

@@ -1597,6 +1597,9 @@ struct FormatDto {
     scale: Option<f64>,
     #[serde(default)]
     third_angle: bool,
+    /// "everywhere" or "nowhere"; as is usual when empty
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    hidden: String,
 }
 
 /// A view on a sheet: what kind it is ("front" … "isometric", "section", "detail",
@@ -1743,6 +1746,10 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
             portrait: f.portrait,
             scale: f.scale,
             third_angle: f.third_angle,
+            hidden: match f.hidden {
+                nurbix_mesh::drawing::HiddenLines::Usual => String::new(),
+                h => h.name().into(),
+            },
         }),
         bodies: d.bodies.clone(),
         views: (d.views != usual.views).then(|| d.views.iter().map(shown_dto).collect()),
@@ -1792,7 +1799,8 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
 
 fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
     use nurbix_mesh::drawing::{
-        Broken, DimStyle, Drawn, Edit, Format, Paper, Setup, Shown, Side, TitleBlock, Tolerances,
+        Broken, DimStyle, Drawn, Edit, Format, HiddenLines, Paper, Setup, Shown, Side, TitleBlock,
+        Tolerances,
     };
     let mut views = match d.views {
         Some(v) => v.into_iter().filter_map(shown_of).collect(),
@@ -1833,6 +1841,7 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
             portrait: f.portrait,
             scale: f.scale.filter(|s| s.is_finite() && *s > 0.0),
             third_angle: f.third_angle,
+            hidden: HiddenLines::of_name(&f.hidden).unwrap_or_default(),
         }),
         bodies: d.bodies,
         views,
@@ -4249,7 +4258,7 @@ mod tests {
         assert!(!plain.contains("drawing"), "{plain}");
         assert_eq!(load_project(&plain, 0).unwrap().1, Settings::default());
         use nurbix_mesh::drawing::{
-            Broken, Detail, Drawing, Drawn, Format, Paper, Section, Setup, Shown, Side,
+            Broken, Detail, Drawing, Drawn, Format, HiddenLines, Paper, Section, Setup, Shown, Side,
         };
         // a second sheet with views of every kind
         let views = vec![
@@ -4311,6 +4320,7 @@ mod tests {
                             portrait: true,
                             scale: Some(0.5),
                             third_angle: true,
+                            hidden: HiddenLines::Everywhere,
                         },
                         name: "Plate".into(),
                         bodies: Some(vec![3]),

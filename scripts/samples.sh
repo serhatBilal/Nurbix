@@ -1,6 +1,8 @@
 #!/bin/sh
 # Regenerates the built-in sample projects (assets/samples/*.nbx) from the app's demo scenes.
 # Names are written in English (--lang en) so a sample reads the same in either interface.
+# The gear reducer, the plate of the lessons and the mouse are models of their own, kept as they are;
+# the pictures beside them (288 x 180) are renders of each.
 #   sh scripts/samples.sh   (after cargo build --release -p nurbix)
 set -e
 repo=${1:-$(cd "$(dirname "$0")/.." && pwd)}

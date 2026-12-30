@@ -142,10 +142,24 @@ impl Camera {
         o + d * ((self.target - o).dot(f) / d.dot(f))
     }
 
-    pub fn fit(&mut self, lo: Vec3, hi: Vec3) {
+    /// Looks at the middle of the box, from as near as shows all of it in a view `aspect` times
+    /// as wide as high, with a margin for what lies over the view's edges.
+    pub fn fit(&mut self, lo: Vec3, hi: Vec3, aspect: f64) {
+        const FILLS: f64 = 0.84;
         self.target = (lo + hi) * 0.5;
-        let radius = ((hi - lo).length() * 0.5).max(1e-3);
-        self.dist = radius / (self.fov_y / 2.0).sin() * 0.9;
+        let (f, r, u) = self.basis();
+        let high = FILLS * (self.fov_y / 2.0).tan();
+        let wide = high * aspect.max(1e-3);
+        let mut dist = 0.0f64;
+        for k in 0..8 {
+            let at = |bit: usize, lo: f64, hi: f64| if k & bit == 0 { lo } else { hi };
+            let p = Vec3::new(at(1, lo.x, hi.x), at(2, lo.y, hi.y), at(4, lo.z, hi.z));
+            let p = p - self.target;
+            // (in perspective what is nearer looks larger)
+            let nearer = if self.ortho { 0.0 } else { -p.dot(f) };
+            dist = dist.max((p.dot(r).abs() / wide).max(p.dot(u).abs() / high) + nearer);
+        }
+        self.dist = dist.max(1e-3);
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
@@ -224,6 +238,35 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fitted_box_fills_the_view_and_is_not_cut() {
+        let boxes = [[2.0, 2.0, 2.0], [80.0, 50.0, 5.0], [1.0, 1.0, 90.0]];
+        for size in boxes {
+            for (aspect, ortho) in [(1.7, false), (0.6, false), (1.7, true), (0.6, true)] {
+                let mut c = Camera {
+                    ortho,
+                    ..Default::default()
+                };
+                let (lo, hi) = (
+                    Vec3::new(3.0, 4.0, 5.0),
+                    Vec3::new(size[0], size[1], size[2]),
+                );
+                c.fit(lo, lo + hi, aspect);
+                let mut most = 0.0f64;
+                for k in 0..8usize {
+                    let on = |bit: usize| (k & bit != 0) as usize as f64;
+                    let p = Vec3::new(on(1) * hi.x, on(2) * hi.y, on(4) * hi.z);
+                    let [x, y] = c.project(lo + p, aspect * 2.0, 2.0).unwrap();
+                    most = most.max((x / aspect - 1.0).abs()).max((y - 1.0).abs());
+                }
+                assert!(
+                    (most - 0.84).abs() < 1e-3,
+                    "{size:?} {aspect} {ortho}: {most}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn target_projects_to_screen_centre_with_valid_depth() {

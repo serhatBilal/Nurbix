@@ -363,7 +363,17 @@ impl SketchSession {
                 });
             });
         if take {
+            let before = self.spread(rect);
             self.set_dimension(t.constraint, &t.text);
+            // a drawing in full view stays so: its first size may make it many times larger, or
+            // smaller
+            let after = self.spread(rect);
+            if rect.contains_rect(before)
+                && (!rect.contains_rect(after)
+                    || after.size().max_elem() < 0.2 * before.size().max_elem())
+            {
+                self.fit();
+            }
         } else if !leave {
             self.typing = Some(t);
         }
@@ -393,7 +403,14 @@ impl SketchSession {
         self.data.sk.set_expr(i, expr);
         // (the solver holds angles in radians and a distance to a line with its side)
         let c = self.data.sk.constraints()[i];
+        let drawn = self.dimension_label(&c).map_or(0.0, |(v, ..)| v.abs());
+        let scaled = self.first
+            && !angle
+            && drawn > 0.0
+            && value > 0.0
+            && self.data.sk.scale_with(i, value / drawn);
         match c {
+            _ if scaled => {}
             Constraint::Angle(a, b, _) => self
                 .data
                 .sk
@@ -741,6 +758,29 @@ mod tests {
         // a box crossed by the long line only, holding neither of its ends
         s.pick_box([6.0, 2.0], [5.0, 1.0], false);
         assert_eq!(s.sel, [Item::L(Line(1))]);
+    }
+
+    #[test]
+    fn the_first_size_of_the_first_sketch_scales_the_drawing() {
+        let drawn = |first: bool| {
+            let mut s = session();
+            s.first = first;
+            s.tool = Tool::Rect;
+            s.draw_click([-3.0, -2.0], false);
+            s.draw_click([5.0, 2.0], false);
+            for l in 0..2 {
+                s.sel = vec![Item::L(Line(l))];
+                s.apply("dimension");
+            }
+            // (only one size is there when the first is typed)
+            let n = s.data.sk.constraints().len();
+            s.data.sk.remove_constraint(n - 1);
+            s.set_dimension(n - 2, "80");
+            let [lo, hi] = s.extent().unwrap();
+            [hi[0] - lo[0], hi[1] - lo[1]].map(|v| (v * 1e6).round() / 1e6)
+        };
+        assert_eq!(drawn(true), [80.0, 40.0]);
+        assert_eq!(drawn(false), [80.0, 4.0]);
     }
 
     #[test]

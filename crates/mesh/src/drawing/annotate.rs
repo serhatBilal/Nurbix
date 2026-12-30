@@ -95,8 +95,9 @@ pub struct HoleNote {
 }
 
 /// A row of an assembly drawing's parts list: its item number, how many, the part's name and
-/// material, and a point on one of them (in the views' coordinates, seen in the isometric view)
-/// its balloon points at.
+/// material, and a point on one of them (in the views' coordinates) its balloon in the isometric
+/// view points at. What is not `seen` there has its balloon in a section that cuts one of its
+/// `bodies` (their places among those drawn), if there is one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartRow {
     pub item: usize,
@@ -104,6 +105,8 @@ pub struct PartRow {
     pub name: String,
     pub material: String,
     pub anchor: Option<Vec3>,
+    pub seen: bool,
+    pub bodies: Vec<usize>,
 }
 
 /// The tolerance values written on the drawing.
@@ -138,6 +141,9 @@ pub struct Annotations {
     pub holes: Vec<HoleNote>,
     /// An assembly drawing's parts list, with balloons in the isometric view.
     pub parts: Vec<PartRow>,
+    /// The corners of the box about all that is drawn: a size only a section shows is written
+    /// when the section shows all of it.
+    pub bounds: Option<(Vec3, Vec3)>,
     /// Datums and geometric tolerances (for the drawing of a single part).
     pub gdt: bool,
     pub tolerances: Tolerances,
@@ -244,6 +250,8 @@ struct Step {
     coord: f64,
     horizontal: bool,
     start: f64,
+    /// Where it ends along that other axis.
+    end: f64,
 }
 
 /// `v` along a world axis: the axis and the sign.
@@ -269,7 +277,15 @@ pub(super) fn text_width(text: &str, h: f64) -> f64 {
 
 /// The datums A, B and C among the axis-aligned planes: the largest, then the largest square
 /// to it, then the largest square to both; of equal areas the one facing down its axis.
-fn pick_datums(features: &[Feature], tol: &Tolerances) -> Vec<Datum> {
+fn pick_datums(features: &[Feature], tol: &Tolerances, lo: &[f64; 3], hi: &[f64; 3]) -> Vec<Datum> {
+    let size = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
+    // whether the part can lie on it: all of the part is on its material's side
+    let rests = |normal: &Vec3, point: &Vec3| {
+        axis_of(*normal).is_some_and(|(k, sign)| {
+            let end = if sign > 0.0 { hi[k] } else { lo[k] };
+            (comp(*point, k) - end).abs() < 1e-4 * size
+        })
+    };
     let mut planes: Vec<(Vec3, Vec3, f64, &Vec<Vec3>)> = features
         .iter()
         .filter_map(|f| match f {
@@ -278,7 +294,7 @@ fn pick_datums(features: &[Feature], tol: &Tolerances) -> Vec<Datum> {
                 point,
                 area,
                 rim,
-            } if axis_of(*normal).is_some() && *area > 0.0 && !rim.is_empty() => {
+            } if rests(normal, point) && *area > 0.0 && !rim.is_empty() => {
                 Some((*normal, *point, *area, rim))
             }
             _ => None,
@@ -339,6 +355,10 @@ pub(super) struct Ctx<'a> {
     pub(super) ann: &'a Annotations,
     /// Per view: its right, up and viewing directions as world axes (principal views only).
     principal: Vec<Option<[(usize, f64); 3]>>,
+    /// Per view: a section, which has only the sizes no other view shows.
+    cut: Vec<bool>,
+    /// The bodies of the parts list the sections cut: view, body and a point inside its cut face.
+    cuts: Vec<(usize, usize, [f64; 2])>,
     /// The model's extent along each world axis: the views' (from triangles) made exact where
     /// a boss or round of the features reaches it.
     lo: [f64; 3],
@@ -352,6 +372,9 @@ pub(super) struct Ctx<'a> {
     datum_in: Vec<Vec<usize>>,
     /// Per view: the features called out on it.
     callouts: Vec<Vec<usize>>,
+    /// Per view: the round faces no view shows as circles, whose diameter stands across them
+    /// where they are seen from the side (a turned part's).
+    across: Vec<Vec<usize>>,
     /// Per view: the planar steps dimensioned on it.
     steps: Vec<Vec<Step>>,
     /// Per feature: its position tolerance.
@@ -362,11 +385,18 @@ pub(super) struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     fn new(views: &[View], ann: &'a Annotations) -> Ctx<'a> {
         let n = views.len();
-        // (sections and details show what the views they are taken from dimension)
+        let cut: Vec<bool> = views.iter().map(|v| !v.planes.is_empty()).collect();
+        // (sections and details show what the views they are taken from dimension; only what
+        // lies in one plane, or planes side by side, is as long there as it is)
         let principal: Vec<Option<[(usize, f64); 3]>> = views
             .iter()
             .map(|v| {
-                if !v.regions.is_empty() || v.round.is_some() || extra(v) {
+                if !v.planes.is_empty() {
+                    let flat = v.breaks.is_empty() && v.round.is_none();
+                    if !flat || v.planes.iter().any(|p| p.turn.is_some()) {
+                        return None;
+                    }
+                } else if !v.regions.is_empty() || v.round.is_some() || extra(v) {
                     return None;
                 }
                 Some([axis_of(v.right)?, axis_of(v.up)?, axis_of(v.dir)?])
@@ -379,10 +409,13 @@ impl<'a> Ctx<'a> {
             .filter(|&i| principal[i].is_some())
             .collect();
         for (i, p) in principal.iter().enumerate() {
-            if p.is_some() && !order.contains(&i) {
+            if p.is_some() && !cut[i] && !order.contains(&i) {
                 order.push(i);
             }
         }
+        let sections: Vec<usize> = (0..n)
+            .filter(|&i| cut[i] && principal[i].is_some())
+            .collect();
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for &i in &order {
             let v = &views[i];
@@ -394,6 +427,16 @@ impl<'a> Ctx<'a> {
                 let (a, b) = (v.min[h] * sg, v.max[h] * sg);
                 lo[k] = lo[k].min(a.min(b));
                 hi[k] = hi[k].max(a.max(b));
+            }
+        }
+        // (what only sections show)
+        if let Some((a, b)) = ann.bounds {
+            for &i in &sections {
+                for (k, _) in &principal[i].unwrap()[..2] {
+                    if hi[*k] < lo[*k] {
+                        (lo[*k], hi[*k]) = (comp(a, *k), comp(b, *k));
+                    }
+                }
             }
         }
         let size = (0..3)
@@ -463,16 +506,31 @@ impl<'a> Ctx<'a> {
             });
             flat.collect()
         } else if ann.gdt {
-            pick_datums(&ann.features, &ann.tolerances)
+            pick_datums(&ann.features, &ann.tolerances, &lo, &hi)
         } else {
             Vec::new()
         };
+        let mut cuts = Vec::new();
+        let within = ann.parts.iter().filter(|r| !r.seen).flat_map(|r| &r.bodies);
+        let within: Vec<usize> = within.copied().collect();
+        for (vi, v) in views.iter().enumerate().filter(|(vi, _)| cut[*vi]) {
+            for &k in &within {
+                if let Some(p) = v.regions.get(k).and_then(|l| inside_of(l)) {
+                    cuts.push((vi, k, p));
+                }
+            }
+        }
         let mut extents = vec![[false; 2]; n];
         let mut done = [false; 3];
-        for &i in &order {
+        for &i in order.iter().chain(&sections) {
             let [r, u, _] = principal[i].unwrap();
-            for (h, (k, _)) in [r, u].into_iter().enumerate() {
-                if !done[k] && hi[k] > lo[k] {
+            for (h, (k, sg)) in [r, u].into_iter().enumerate() {
+                // (a section past the end of the part is shorter)
+                let v = &views[i];
+                let (a, b) = (v.min[h] * sg, v.max[h] * sg);
+                let whole =
+                    !cut[i] || (a.min(b) - lo[k]).abs().max((a.max(b) - hi[k]).abs()) < 2e-3 * size;
+                if !done[k] && hi[k] > lo[k] && whole {
                     extents[i][h] = true;
                     done[k] = true;
                 }
@@ -488,6 +546,7 @@ impl<'a> Ctx<'a> {
             }
         }
         let mut callouts = vec![Vec::new(); n];
+        let mut across = vec![Vec::new(); n];
         let mut position = vec![None; ann.features.len()];
         let sphere_view = views
             .iter()
@@ -502,11 +561,14 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     let ax = (*b - *a) / l;
-                    if let Some(&i) = order
-                        .iter()
-                        .find(|&&i| ax.dot(views[i].dir).abs() > 1.0 - 1e-6)
-                    {
+                    let looks = |least: f64, most: f64| {
+                        let mut all = order.iter().copied();
+                        all.find(|&i| (least..=most).contains(&ax.dot(views[i].dir).abs()))
+                    };
+                    if let Some(i) = looks(1.0 - 1e-6, 2.0) {
                         callouts[i].push(fi);
+                    } else if let (true, Some(i)) = (*sweep > PI, looks(0.0, 1e-6)) {
+                        across[i].push(fi);
                     }
                     if full(*sweep) && datums.len() >= 2 && !told.gdt {
                         // the datum the axis is square to first
@@ -583,6 +645,7 @@ impl<'a> Ctx<'a> {
             }
             let cands: Vec<(usize, bool)> = order
                 .iter()
+                .chain(&sections)
                 .filter_map(|&i| {
                     let [r, u, _] = principal[i].unwrap();
                     if r.0 == k {
@@ -621,11 +684,14 @@ impl<'a> Ctx<'a> {
                 coord: point.dot(along),
                 horizontal,
                 start: rim.iter().map(|p| p.dot(other)).fold(f64::MAX, f64::min),
+                end: rim.iter().map(|p| p.dot(other)).fold(f64::MIN, f64::max),
             });
         }
         Ctx {
             ann,
             principal,
+            cut,
+            cuts,
             lo,
             hi,
             locate: true,
@@ -633,6 +699,7 @@ impl<'a> Ctx<'a> {
             extents,
             datum_in,
             callouts,
+            across,
             steps,
             position,
             told,
@@ -653,6 +720,7 @@ impl Ctx<'_> {
         }
         if level >= 3 {
             c.callouts.iter_mut().for_each(Vec::clear);
+            c.across.iter_mut().for_each(Vec::clear);
             c.datum_in.iter_mut().for_each(Vec::clear);
             c.datums.clear();
             c.position.iter_mut().for_each(|p| *p = None);
@@ -689,6 +757,13 @@ impl Ctx<'_> {
     fn more(&self, i: usize) -> Option<String> {
         let mut its = (0..self.told.sized.len()).filter(|fi| self.told.sized[*fi] == Some(i));
         its.find_map(|fi| self.beside(fi).filter(|t| !t.is_empty()))
+    }
+
+    /// The first section that cuts one of the bodies of `r`, and a point of it there (in the
+    /// view's coordinates).
+    fn shown_cut(&self, r: &PartRow) -> Option<(usize, [f64; 2])> {
+        let of = |(_, k, _): &&(usize, usize, [f64; 2])| r.bodies.contains(k);
+        self.cuts.iter().find(of).map(|(vi, _, p)| (*vi, *p))
     }
 
     /// The model's extent along the view's sheet x (`h` 0) or y, in view coordinates.
@@ -906,19 +981,19 @@ fn dim(
         arrow(sh, pt(hi, at), pt(hi + ext, at));
     }
     // the value centred over the line, or beyond its upper end when it does not fit
+    let hits = |mid: f64| {
+        let (a, b) = if vertical {
+            ([at - 5.0, mid - 0.5 * tw], [at, mid + 0.5 * tw])
+        } else {
+            ([mid - 0.5 * tw, at], [mid + 0.5 * tw, at + 5.0])
+        };
+        let r = [a[0], a[1], b[0], b[1]];
+        sh.clear.iter().any(|c| overlaps(c, &r))
+    };
     let mid = if hi - lo >= tw + 2.0 {
         // (aside when a cutting line's end stands there)
         let half = 0.5 * (lo + hi);
         let room = 0.5 * (hi - lo - tw) - 1.0;
-        let hits = |mid: f64| {
-            let (a, b) = if vertical {
-                ([at - 5.0, mid - 0.5 * tw], [at, mid + 0.5 * tw])
-            } else {
-                ([mid - 0.5 * tw, at], [mid + 0.5 * tw, at + 5.0])
-            };
-            let r = [a[0], a[1], b[0], b[1]];
-            sh.clear.iter().any(|c| overlaps(c, &r))
-        };
         (0..20)
             .flat_map(|k| [-(k as f64), k as f64])
             .filter(|d| d.abs() <= room)
@@ -926,7 +1001,13 @@ fn dim(
             .find(|m| !hits(*m))
             .unwrap_or(half)
     } else {
-        hi + ARROW + 3.0 + 0.5 * tw
+        // (beyond the other end when a cutting line's end stands past the first)
+        let (up, down) = (hi + ARROW + 3.0 + 0.5 * tw, lo - ARROW - 3.0 - 0.5 * tw);
+        if hits(up) && !hits(down) {
+            down
+        } else {
+            up
+        }
     };
     // over the line: +y for horizontal dimensions, -x (to the left) for vertical ones
     let over = |d: f64| if vertical { at - d } else { at + d };
@@ -1028,10 +1109,10 @@ fn datum_marks(
     };
     d.fcf.draw(sh, lower_left);
     [
-        lower_left[0].min(b[0]),
-        lower_left[1].min(b[1]),
-        (lower_left[0] + fw).max(b[2]),
-        (lower_left[1] + FRAME).max(b[3]),
+        lower_left[0].min(b[0]).min(at[0]),
+        lower_left[1].min(b[1]).min(at[1]),
+        (lower_left[0] + fw).max(b[2]).max(at[0]),
+        (lower_left[1] + FRAME).max(b[3]).max(at[1]),
     ]
 }
 
@@ -1726,10 +1807,11 @@ pub(super) fn annotate_view(
     let map = |p: Vec3| mapv(p.dot(v.right), p.dot(v.up));
     let (w, h) = ((v.max[0] - v.min[0]) * s, (v.max[1] - v.min[1]) * s);
     if lines {
-        for l in &v.lines {
+        let behind = ctx.ann.format.hidden.on(&v.name, ctx.ann.gdt);
+        for l in v.lines.iter().filter(|l| behind || l.kind != Kind::Hidden) {
             line(&mut sh, mapv(l.a[0], l.a[1]), mapv(l.b[0], l.b[1]), l.kind);
         }
-        for a in &v.arcs {
+        for a in v.arcs.iter().filter(|a| behind || a.kind != Kind::Hidden) {
             sh.arcs.push(a.mapped(s, [-v.min[0] * s, -v.min[1] * s]));
         }
     } else {
@@ -1764,8 +1846,18 @@ pub(super) fn annotate_view(
             let _ = placed::draw(&mut sh, v, s, d, held, *k);
         }
     }
-    if v.name == "Isometric" && !ctx.ann.parts.is_empty() {
-        balloons(&mut sh, &ctx.ann.parts, w, h, &map);
+    let (parts, mut to) = (&ctx.ann.parts, Vec::new());
+    if v.name == "Isometric" {
+        let here = |r: &PartRow| (r.seen || ctx.shown_cut(r).is_none()).then_some(r.anchor?);
+        to.extend(parts.iter().filter_map(|r| Some((r.item, map(here(r)?)))));
+    }
+    let inside = parts.iter().filter(|r| !r.seen).filter_map(|r| {
+        let (_, p) = ctx.shown_cut(r).filter(|c| c.0 == vi)?;
+        Some((r.item, mapv(p[0], p[1])))
+    });
+    to.extend(inside);
+    if !to.is_empty() {
+        balloons(&mut sh, &to, w, h);
     }
     // a section's cut faces hatched; a detail's circle
     if lines && !v.regions.is_empty() {
@@ -1870,8 +1962,10 @@ fn annotate_principal(
     bare: bool,
 ) {
     let feats = &ctx.ann.features;
+    // (a section has its axes and threads of its own)
+    let plain = !ctx.cut[vi];
     // centre marks on circles seen end-on, centre lines along axes seen side-on
-    for f in feats {
+    for f in feats.iter().filter(|_| plain) {
         let Feature::Cylinder {
             a,
             b,
@@ -1904,7 +1998,7 @@ fn annotate_principal(
     }
     // cosmetic threads at their nominal diameter: a thin three-quarter circle seen end-on from
     // the mouth (a hidden circle from behind), hidden lines along the thread seen side-on
-    for hole in &ctx.ann.holes {
+    for hole in ctx.ann.holes.iter().filter(|_| plain) {
         let Some((major, len)) = hole.thread else {
             continue;
         };
@@ -1975,8 +2069,9 @@ fn annotate_principal(
         // (to, where its extension line starts, boxed, size of the feature)
         let mut entries: Vec<(f64, f64, bool, f64)> = Vec::new();
         let span = (v.max[hx] - v.min[hx]).max(1e-9);
-        // those measured from a datum given: from, to, and where their extension lines start
-        let mut from_datum: Vec<[f64; 4]> = Vec::new();
+        // those measured from a datum given, and those across a turned part: from, to, where
+        // their extension lines start, and whether the value is exact
+        let mut from_datum: Vec<([f64; 4], bool)> = Vec::new();
         for &fi in ctx.callouts[vi].iter().filter(|_| ctx.locate) {
             let (c, start, size) = match &feats[fi] {
                 Feature::Cylinder {
@@ -2001,11 +2096,11 @@ fn annotate_principal(
                 let near = |a: f64, b: f64| (a - b).abs() <= span * 1e-6;
                 match from_datum
                     .iter_mut()
-                    .find(|d| near(d[0], from) && near(d[1], to))
+                    .find(|(d, _)| near(d[0], from) && near(d[1], to))
                 {
-                    Some(d) => d[3] = d[3].min(start),
+                    Some((d, _)) => d[3] = d[3].min(start),
                     None if near(from, to) => {}
-                    None => from_datum.push([from, to, begin, start]),
+                    None => from_datum.push(([from, to, begin, start], true)),
                 }
                 continue;
             }
@@ -2016,12 +2111,51 @@ fn annotate_principal(
             });
             entries.push((c.dot(along), start, basic, size));
         }
-        for st in ctx.steps[vi]
-            .iter()
+        // (on a turned part a groove or a flat is measured across: from its other side when it
+        // lies about the axis, from the round face opposite when it does not)
+        let rounds: Vec<[f64; 4]> = (ctx.across.iter().flatten())
+            .filter(|_| base.is_none())
+            .filter_map(|&fi| match &feats[fi] {
+                Feature::Cylinder {
+                    a,
+                    b,
+                    radius,
+                    hole: false,
+                    ..
+                } if (*b - *a).dot(other).abs() > (1.0 - 1e-6) * (*b - *a).length() => {
+                    let (p, q) = (a.dot(other), b.dot(other));
+                    Some([a.dot(along), *radius, p.min(q), p.max(q)])
+                }
+                _ => None,
+            })
+            .collect();
+        let steps: Vec<&Step> = (ctx.steps[vi].iter())
             .filter(|st| st.horizontal == horizontal)
-        {
-            entries.push((st.coord, st.start, false, 0.0));
+            .collect();
+        for (i, st) in steps.iter().enumerate() {
+            let slack = span * 1e-6;
+            let round = (rounds.iter())
+                .filter(|r| (st.coord - r[0]).abs() < r[1] - slack)
+                .filter(|r| st.start > r[2] - slack && st.end < r[3] + slack)
+                .min_by(|a, b| a[1].total_cmp(&b[1]));
+            let Some(&[c, r, ..]) = round else {
+                entries.push((st.coord, st.start, false, 0.0));
+                continue;
+            };
+            let pair = |t: &&Step| (t.coord - c + st.coord - c).abs() < slack;
+            match steps.iter().position(pair) {
+                Some(j) if j > i => {
+                    let t = steps[j];
+                    from_datum.push(([st.coord, t.coord, st.start, t.start], false));
+                }
+                Some(j) if j < i => {}
+                _ => {
+                    let from = c - (st.coord - c).signum() * r;
+                    from_datum.push(([from, st.coord, st.start, st.start], false));
+                }
+            }
         }
+        from_datum.retain(|(d, exact)| *exact || !given::told(ctx.ann, along, d[0], d[1]));
         entries.retain(|e| (e.0 - b0).abs() > span * 1e-6 && !given::told(ctx.ann, along, b0, e.0));
         // one per position (boxed first), the largest features first when there are too many
         entries.sort_by(|a, b| b.2.cmp(&a.2).then(b.3.total_cmp(&a.3)));
@@ -2131,10 +2265,10 @@ fn annotate_principal(
             }
             _ => {}
         }
-        // exact distances from the datums given, side by side where they do not overlap
-        from_datum.sort_by(|a, b| (a[1] - a[0]).abs().total_cmp(&(b[1] - b[0]).abs()));
+        // exact distances from the datums given, and those across a turned part, side by side where they do not overlap
+        from_datum.sort_by(|(a, _), (b, _)| (a[1] - a[0]).abs().total_cmp(&(b[1] - b[0]).abs()));
         let mut rows: Vec<Vec<[f64; 2]>> = Vec::new();
-        for [from, to, begin, start] in from_datum.into_iter().take(MAX_DIMS) {
+        for ([from, to, begin, start], exact) in from_datum.into_iter().take(MAX_DIMS) {
             let (a, b) = (from.min(to), from.max(to));
             let gap = span * 1e-6;
             let clear = |r: &Vec<[f64; 2]>| r.iter().all(|x| b <= x[0] + gap || a >= x[1] - gap);
@@ -2152,12 +2286,19 @@ fn annotate_principal(
                 m(start, 1 - hx),
                 -(DIM_FIRST + DIM_STEP * (level + row) as f64),
                 b - a,
-                true,
+                exact,
             );
         }
         level += rows.len();
         let (lo, hi) = ctx.span(vi, hx);
-        if ctx.extents[vi][hx] && !given::told(ctx.ann, along, lo, hi) {
+        let round = ctx.across.iter().flatten().any(|&fi| match &feats[fi] {
+            Feature::Cylinder { a, b, radius, .. } => {
+                (*b - *a).dot(along).abs() < 1e-6 * (*b - *a).length()
+                    && (hi - lo - 2.0 * radius).abs() < 1e-6 * radius
+            }
+            _ => false,
+        });
+        if ctx.extents[vi][hx] && !round && !given::told(ctx.ann, along, lo, hi) {
             let at = -(DIM_FIRST + DIM_STEP * level as f64);
             let (across, _) = ctx.span(vi, 1 - hx);
             let edge = m(across, 1 - hx);
@@ -2174,6 +2315,7 @@ fn annotate_principal(
             );
         }
     }
+    diameters_across(sh, v, vi, ctx, s, [w, h], map);
     // datum feature indicators (ISO 5459) and the datum faces' own tolerance frames, on the
     // faces' extension lines: past the view's right side for horizontal edges, above its top
     // for vertical ones
@@ -2318,6 +2460,135 @@ fn annotate_principal(
         if let Feature::Sphere { centre, .. } = &feats[fi] {
             centre_mark(sh, map(*centre), 0.0);
         }
+    }
+}
+
+/// The diameters of the round faces no view shows as circles: across each where it is seen from
+/// the side, its value beyond the view.
+fn diameters_across(
+    sh: &mut Sheet,
+    v: &View,
+    vi: usize,
+    ctx: &Ctx,
+    s: f64,
+    size: [f64; 2],
+    map: &dyn Fn(Vec3) -> [f64; 2],
+) {
+    let feats = &ctx.ann.features;
+    // (on the sheet: along the axis from where to where, the axis' place across, the radius and
+    // what is written; upright: the axis lies along the sheet's x)
+    type Seen = (bool, [f64; 2], f64, f64, String);
+    let mut all: Vec<Seen> = Vec::new();
+    for &fi in &ctx.across[vi] {
+        let Feature::Cylinder { a, b, radius, .. } = &feats[fi] else {
+            continue;
+        };
+        if ctx.beside(fi).is_some() {
+            continue;
+        }
+        let said = label(&feats[fi], feats, &ctx.ann.holes);
+        if said.is_empty() {
+            continue;
+        }
+        let (p, q) = (map(*a), map(*b));
+        let upright = (*b - *a).dot(v.up).abs() < 1e-6 * (*b - *a).length();
+        let (k, o) = if upright { (0, 1) } else { (1, 0) };
+        if (p[o] - q[o]).abs() > 1e-6 {
+            continue;
+        }
+        let run = [p[k].min(q[k]), p[k].max(q[k])];
+        all.push((upright, run, p[o], radius * s, said));
+    }
+    // on each piece no larger one about the same axis stands round
+    let whole = all.clone();
+    let mut all: Vec<Seen> = (whole.iter())
+        .flat_map(|f| {
+            let mut left = vec![f.1];
+            for g in &whole {
+                if g.0 != f.0 || (g.2 - f.2).abs() > 1e-6 || g.3 <= f.3 + 1e-6 {
+                    continue;
+                }
+                let beside = |[a, b]: [f64; 2]| [[a, b.min(g.1[0])], [a.max(g.1[1]), b]];
+                left = left
+                    .into_iter()
+                    .flat_map(beside)
+                    .filter(|r| r[1] > r[0] + 1e-6)
+                    .collect();
+            }
+            // (one inside another all along, a bore, where it is)
+            if left.is_empty() {
+                left.push(f.1);
+            }
+            left.into_iter()
+                .map(move |r| (f.0, r, f.2, f.3, f.4.clone()))
+        })
+        .collect();
+    all.sort_by(|a, b| {
+        (a.0, a.1[0])
+            .partial_cmp(&(b.0, b.1[0]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    all.dedup_by(|a, b| {
+        a.0 == b.0
+            && (a.1[0] - b.1[0]).abs() < 1e-6
+            && (a.2 - b.2).abs() < 1e-6
+            && (a.3 - b.3).abs() < 1e-6
+    });
+    all.truncate(MAX_CALLOUTS);
+    // where values stand already: along the axis, and how far out they end
+    let mut used: Vec<(bool, f64, f64)> = Vec::new();
+    const APART: f64 = TEXT + 2.5;
+    for (upright, [from, to], axis, r, said) in all {
+        let stem = format!("D{said}");
+        if begin_item(sh, &stem, false, false).is_none() {
+            continue;
+        }
+        let near = |x: f64| {
+            let own = used.iter().filter(|u| u.0 == upright);
+            own.filter(|u| (u.1 - x).abs() < APART)
+                .map(|u| u.2)
+                .fold(0.0, f64::max)
+        };
+        // the middle of the face, or beside it where there is a value over it already
+        let half = 0.5 * (to - from);
+        let mid = from + half;
+        let aside = (0..12)
+            .flat_map(|k| [-(k as f64), k as f64])
+            .map(|k| k * 0.5 * APART);
+        let at = aside
+            .filter(|d| d.abs() <= 0.9 * half)
+            .map(|d| mid + d)
+            .find(|x| near(*x) == 0.0)
+            .unwrap_or(mid);
+        let pt = |u: f64, w: f64| if upright { [u, w] } else { [w, u] };
+        let (lo, hi) = (axis - r, axis + r);
+        let edge = size[usize::from(upright)];
+        let tw = text_width(&said, TEXT);
+        let start = near(at)
+            .max(edge + 3.0)
+            .max(if 2.0 * r < 2.0 * ARROW + 1.0 {
+                hi + ARROW + 3.0
+            } else {
+                0.0
+            });
+        let end = start + tw + 1.0;
+        used.push((upright, at, end + 2.0));
+        if 2.0 * r >= 2.0 * ARROW + 1.0 {
+            arrow(sh, pt(at, lo), pt(at, hi));
+            arrow(sh, pt(at, hi), pt(at, lo));
+            line(sh, pt(at, lo), pt(at, end), Kind::Thin);
+        } else {
+            arrow(sh, pt(at, lo), pt(at, lo - ARROW));
+            arrow(sh, pt(at, hi), pt(at, hi + ARROW));
+            line(sh, pt(at, lo - ARROW - 2.0), pt(at, end), Kind::Thin);
+        }
+        let c = start + 0.5 * tw;
+        if upright {
+            text(sh, [at - 1.3, c], &said, true, 90.0);
+        } else {
+            text(sh, [c, at + 1.3], &said, true, 0.0);
+        }
+        end_item(sh);
     }
 }
 
@@ -2494,11 +2765,16 @@ const BALLOON_OUT: f64 = 10.0;
 /// The balloons of the parts list round a view of size `w` × `h`: each on the line from the
 /// view's middle through its part's anchor, just outside the view, moved along round it so
 /// none overlap, its leader ending in a dot on the part.
-fn balloons(sh: &mut Sheet, parts: &[PartRow], w: f64, h: f64, map: &dyn Fn(Vec3) -> [f64; 2]) {
+fn balloons(sh: &mut Sheet, to: &[(usize, [f64; 2])], w: f64, h: f64) {
     let (cx, cy) = (0.5 * w, 0.5 * h);
-    let (x0, y0, x1, y1) = (-BALLOON_OUT, -BALLOON_OUT, w + BALLOON_OUT, h + BALLOON_OUT);
+    let step = 2.0 * BALLOON + 2.0;
+    // (farther out where there are more than fit round the view, but not far from it)
+    let around = 1.2 * step * to.len() as f64;
+    let out = ((0.5 * around - w - h) / 4.0).clamp(BALLOON_OUT, 2.5 * BALLOON_OUT);
+    let (x0, y0, x1, y1) = (-out, -out, w + out, h + out);
     let (bw, bh) = (x1 - x0, y1 - y0);
     let perimeter = 2.0 * (bw + bh);
+    let step = step.min(perimeter / (1.2 * to.len() as f64));
     // a point of the ring as its distance along it from the lower left corner, counterclockwise
     let to_s = |p: [f64; 2]| {
         if (p[1] - y0).abs() < 1e-9 {
@@ -2523,55 +2799,75 @@ fn balloons(sh: &mut Sheet, parts: &[PartRow], w: f64, h: f64, map: &dyn Fn(Vec3
             [x0, y1 - (t - 2.0 * bw - bh)]
         }
     };
-    let mut placed: Vec<(f64, [f64; 2], usize)> = parts
+    let apart = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut to = to.to_vec();
+    let mut placed: Vec<f64> = to
         .iter()
-        .filter_map(|r| {
-            let p = map(r.anchor?);
+        .map(|(_, p)| {
             let (dx, dy) = (p[0] - cx, p[1] - cy);
             let (dx, dy) = if dx.hypot(dy) < 1e-9 {
                 (0.0, 1.0)
             } else {
                 (dx, dy)
             };
-            // where the ray from the middle through the anchor leaves the ring
-            let tx = if dx > 0.0 {
-                (x1 - cx) / dx
-            } else if dx < 0.0 {
-                (x0 - cx) / dx
-            } else {
-                f64::MAX
+            // where the ray from the middle through the point leaves the ring
+            let reach = |d: f64, lo: f64, hi: f64, c: f64| match d {
+                d if d > 0.0 => (hi - c) / d,
+                d if d < 0.0 => (lo - c) / d,
+                _ => f64::MAX,
             };
-            let ty = if dy > 0.0 {
-                (y1 - cy) / dy
-            } else if dy < 0.0 {
-                (y0 - cy) / dy
-            } else {
-                f64::MAX
-            };
-            let t = tx.min(ty);
-            let q = [(cx + dx * t).clamp(x0, x1), (cy + dy * t).clamp(y0, y1)];
-            Some((to_s(q), p, r.item))
+            let t = reach(dx, x0, x1, cx).min(reach(dy, y0, y1, cy));
+            to_s([(cx + dx * t).clamp(x0, x1), (cy + dy * t).clamp(y0, y1)])
         })
         .collect();
-    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // spread out round the ring: at least two radii and a gap apart
-    let step = 2.0 * BALLOON + 2.0;
-    if placed.len() as f64 * step < perimeter {
-        for _ in 0..placed.len() {
-            let mut moved = false;
-            for i in 1..placed.len() {
-                if placed[i].0 - placed[i - 1].0 < step {
-                    placed[i].0 = placed[i - 1].0 + step;
-                    moved = true;
-                }
-            }
-            if !moved {
-                break;
+    let mut order: Vec<usize> = (0..to.len()).collect();
+    order.sort_by(|&a, &b| placed[a].total_cmp(&placed[b]));
+    to = order.iter().map(|&i| to[i]).collect();
+    placed = order.iter().map(|&i| placed[i]).collect();
+    // spread out round the ring: each two too near pushed apart, the last and the first over
+    // the ring's start too (nearer across a corner than along it)
+    let n = placed.len();
+    for _ in 0..if n > 1 { 200 * n } else { 0 } {
+        let mut moved = false;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let round = if j == 0 { perimeter } else { 0.0 };
+            let along = placed[j] + round - placed[i];
+            let away = if along > 0.0 && along < 2.0 * step {
+                apart(at_s(placed[i]), at_s(placed[j]))
+            } else {
+                along
+            };
+            let short = step - away;
+            if short > 1e-6 {
+                placed[i] -= 0.5 * short;
+                placed[j] += 0.5 * short;
+                moved = true;
             }
         }
+        if !moved {
+            break;
+        }
     }
-    for (t, p, item) in placed {
-        let c = at_s(t);
+    // no two leaders cross where the balloons at their ends are the other way round
+    let at: Vec<[f64; 2]> = placed.iter().map(|t| at_s(*t)).collect();
+    for _ in 0..n {
+        let mut better = false;
+        for i in 0..n {
+            for j in i + 1..n {
+                let (p, q) = (to[i].1, to[j].1);
+                let now = apart(at[i], p) + apart(at[j], q);
+                if apart(at[i], q) + apart(at[j], p) < now - 1e-9 {
+                    to.swap(i, j);
+                    better = true;
+                }
+            }
+        }
+        if !better {
+            break;
+        }
+    }
+    for (c, (item, p)) in at.into_iter().zip(to) {
         circle(sh, c, BALLOON);
         text(sh, [c[0], c[1] - 1.25], &item.to_string(), true, 0.0);
         let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
@@ -2582,6 +2878,44 @@ fn balloons(sh: &mut Sheet, parts: &[PartRow], w: f64, h: f64, map: &dyn Fn(Vec3
             dot(sh, p, 0.5);
         }
     }
+}
+
+/// A point well inside the area the `loops` bound (holes among them): the middle of the longest
+/// piece of a line across it, a little shorter pieces counting where there is room about them.
+fn inside_of(loops: &[Vec<[f64; 2]>]) -> Option<[f64; 2]> {
+    let all = || loops.iter().flatten();
+    let (lo, hi) = all().fold((f64::MAX, f64::MIN), |b, p| (b.0.min(p[1]), b.1.max(p[1])));
+    if hi <= lo {
+        return None;
+    }
+    let sides = || loops.iter().flat_map(|l| l.windows(2));
+    let room = |p: [f64; 2]| {
+        let from = |w: &[[f64; 2]]| {
+            let (d, e) = (
+                [w[1][0] - w[0][0], w[1][1] - w[0][1]],
+                [p[0] - w[0][0], p[1] - w[0][1]],
+            );
+            let l = d[0] * d[0] + d[1] * d[1];
+            let t = ((d[0] * e[0] + d[1] * e[1]) / l.max(1e-300)).clamp(0.0, 1.0);
+            (e[0] - t * d[0]).hypot(e[1] - t * d[1])
+        };
+        sides().map(from).fold(f64::MAX, f64::min)
+    };
+    const LINES: usize = 24;
+    let middles = (0..LINES).flat_map(|k| {
+        let y = lo + (hi - lo) * (k as f64 + 0.4731) / LINES as f64;
+        let mut xs: Vec<f64> = sides()
+            .filter(|w| (w[0][1] > y) != (w[1][1] > y))
+            .map(|w| w[0][0] + (w[1][0] - w[0][0]) * (y - w[0][1]) / (w[1][1] - w[0][1]))
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        let pieces: Vec<[f64; 2]> = xs
+            .chunks_exact(2)
+            .map(|c| [0.5 * (c[0] + c[1]), y])
+            .collect();
+        pieces
+    });
+    middles.max_by(|a, b| room(*a).total_cmp(&room(*b)))
 }
 
 /// A filled dot of radius `r` at `c`.
@@ -2598,7 +2932,7 @@ fn dot(sh: &mut Sheet, c: [f64; 2], r: f64) {
 /// The parts list above the title block (ISO 7573): the header next to the title block, item
 /// 1 above it and the others upwards, as wide as the title block.
 fn parts_list(sheet: &mut Sheet, parts: &[PartRow], x0: f64, x1: f64, y0: f64) {
-    const ROW: f64 = 6.0;
+    const ROW: f64 = arrange::LIST_ROW;
     let cols = [x0, x0 + 12.0, x0 + 24.0, x1 - 30.0, x1];
     let rows = parts.len() + 1;
     let top = y0 + ROW * rows as f64;
@@ -2789,7 +3123,14 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     // (the block of fields stands on the title block where the paper is too narrow for both)
     let above = arrange::fields_above(ann);
     if !ann.parts.is_empty() {
-        parts_list(&mut sheet, &ann.parts, tx0, tx1, ty1 + above);
+        // (in columns side by side where the paper is not high enough)
+        let mut from = 0;
+        for (k, n) in arrange::list_columns(ann).into_iter().enumerate() {
+            let aside = arrange::LIST_WIDE * k as f64;
+            let own = &ann.parts[from..from + n];
+            parts_list(&mut sheet, own, tx0 - aside, tx1 - aside, ty1 + above);
+            from += n;
+        }
     }
     // the notes given to the whole part, over the title block
     let notes = given::notes(ann);

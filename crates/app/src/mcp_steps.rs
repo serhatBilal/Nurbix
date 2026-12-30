@@ -217,14 +217,30 @@ impl Drawing {
         Ok(())
     }
 
-    fn polygon(&mut self, at: &[[Amount; 2]]) {
+    /// `via`: the point a round side after each corner goes through.
+    fn polygon(&mut self, at: &[[Amount; 2]], via: &[Option<[Amount; 2]>]) {
         let n = at.len();
         let p: Vec<Pt> = at
             .iter()
             .map(|a| self.sk.add_point(a[0].v, a[1].v))
             .collect();
-        for k in 0..n {
-            self.sk.add_line(p[k], p[(k + 1) % n]);
+        let to = |a: &[Amount; 2]| [a[0].v, a[1].v];
+        for (a, round) in via.iter().enumerate() {
+            let b = (a + 1) % n;
+            match round
+                .as_ref()
+                .and_then(|m| crate::mcp::round_through(to(&at[a]), to(m), to(&at[b])))
+            {
+                Some((c, turn)) => {
+                    let c = self.sk.add_point(c[0], c[1]);
+                    // (an arc runs counter-clockwise from its first end)
+                    let (from, on) = if turn { (a, b) } else { (b, a) };
+                    self.sk.add_arc(c, p[from], p[on]);
+                }
+                None => {
+                    self.sk.add_line(p[a], p[b]);
+                }
+            }
         }
         // points that go by expressions leave the others where they are
         if at.iter().flatten().any(|a| a.expr.is_some()) {
@@ -233,7 +249,7 @@ impl Drawing {
             }
             return;
         }
-        for k in 0..n {
+        for (k, _) in via.iter().enumerate().filter(|(_, v)| v.is_none()) {
             let (a, b) = (&at[k], &at[(k + 1) % n]);
             if a[1].v == b[1].v {
                 self.sk.add_constraint(K::Horizontal(p[k], p[(k + 1) % n]));
@@ -338,19 +354,10 @@ impl Session {
         } else if let Some([l, w]) = of("slot")?.as_deref() {
             on.slot(l, w, c)?;
         } else if let Some(points) = v.get("polygon").and_then(Value::as_array) {
-            let mut at = Vec::new();
-            for p in points {
-                let p = <[Amount; 2]>::try_from(self.amounts(p, "polygon")?);
-                at.push(p.map_err(|_| "polygon: a list of [x, y] points")?);
-            }
-            // (one that comes back to its first point is closed anyway)
-            if at.len() > 3 {
-                let (a, b) = (&at[0], &at[at.len() - 1]);
-                if a[0].v == b[0].v && a[1].v == b[1].v {
-                    at.pop();
-                }
-            }
-            on.polygon(&at);
+            let read = |p: &Value| <[Amount; 2]>::try_from(self.amounts(p, "polygon").ok()?).ok();
+            let same = |a: &[Amount; 2], b: &[Amount; 2]| a[0].v == b[0].v && a[1].v == b[1].v;
+            let (at, via) = crate::mcp::corners(points, &read, &same)?;
+            on.polygon(&at, &via);
         }
         Ok(())
     }
@@ -1527,5 +1534,44 @@ mod tests {
         let gone = v - volume(&s, "rod");
         // (both measured on the triangles shown, which leave out a little of the rod each)
         assert!((gone - PI * 20.0).abs() < 2.0, "{gone}");
+    }
+
+    #[test]
+    fn a_polygon_may_have_round_sides() {
+        let mut s = Session::default();
+        let half = std::f64::consts::PI * 50.0;
+        // bulging out, bitten in, given clockwise, and a whole round one of two halves
+        let cases = [
+            (
+                json!([[0, 0], [20, 0], {"through": [30, 10], "to": [20, 20]}, [0, 20]]),
+                400.0 + half,
+            ),
+            (
+                json!([[0, 0], [20, 0], {"through": [10, 10], "to": [20, 20]}, [0, 20], [0, 0]]),
+                400.0 - half,
+            ),
+            (
+                json!([[0, 20], [20, 20], {"through": [30, 10], "to": [20, 0]}, [0, 0]]),
+                400.0 + half,
+            ),
+            (
+                json!([[0, 0], {"through": [10, -10], "to": [20, 0]}, {"through": [10, 10], "to": [0, 0]}]),
+                2.0 * half,
+            ),
+        ];
+        for (k, (p, area)) in cases.iter().enumerate() {
+            let name = format!("p{k}");
+            let args = json!({"profile": {"polygon": p}, "depth": 10, "name": name});
+            ok(&mut s, "extrude", args);
+            let v = volume(&s, &name);
+            assert!(
+                (v / (area * 10.0) - 1.0).abs() < 5e-3,
+                "{p}: {v}, not {}",
+                area * 10.0
+            );
+        }
+        let line = json!([[0, 0], {"through": [10, 0], "to": [20, 0]}, [0, 20]]);
+        let args = json!({"profile": {"polygon": line}, "depth": 10});
+        assert!(crate::mcp::tests::tool(&mut s, "extrude", args).1);
     }
 }

@@ -36,6 +36,8 @@ mod inspector;
 mod jobs;
 mod knit;
 mod lathes;
+mod leave;
+mod lessons;
 mod loft;
 mod mates;
 mod menus;
@@ -73,6 +75,7 @@ mod sketching;
 mod solids;
 mod surfaces;
 mod sweeps;
+mod templates;
 mod tolerances;
 mod tools;
 mod tree;
@@ -399,6 +402,8 @@ pub struct NurbixApp {
     /// A shell being worked out in the background (a large free-form body takes a while).
     shell_job: Option<ShellJob>,
     fit_pending: bool,
+    /// The model was empty in the last frame: its first body comes into view.
+    was_empty: bool,
     edge_mode: bool,
     /// The Mate tool, while open.
     mate_tool: Option<mates::MateTool>,
@@ -441,6 +446,16 @@ pub struct NurbixApp {
     plugin_job: Option<std::sync::mpsc::Receiver<(String, Result<crate::plugins::Run, String>)>>,
     /// Help ▸ About.
     about_open: bool,
+    /// The lesson being done, and what its step was told of (a file written).
+    lesson: Option<lessons::Running>,
+    lesson_saw: Option<&'static str>,
+    /// Where to go once it is said what becomes of the changes.
+    leaving: Option<leave::Go>,
+    templates: templates::TemplatesState,
+    /// The start card put away, the tab it shows, and the lessons done (read once).
+    start_hidden: bool,
+    start_tab: usize,
+    lessons_done: Option<Vec<bool>>,
     /// The look in force, and whether it changed this frame (to apply and keep it).
     theme: crate::ui::theme::Theme,
     theme_changed: bool,
@@ -730,6 +745,7 @@ impl NurbixApp {
             imports: Vec::new(),
             shell_job: None,
             fit_pending: false,
+            was_empty: false,
             edge_mode: false,
             mate_tool: None,
             bom_open: false,
@@ -756,6 +772,13 @@ impl NurbixApp {
             plugin_log: String::new(),
             plugin_job: None,
             about_open: false,
+            lesson: None,
+            lesson_saw: None,
+            leaving: None,
+            templates: Default::default(),
+            start_hidden: false,
+            start_tab: 0,
+            lessons_done: None,
             theme: crate::ui::theme::Theme::saved(),
             theme_changed: false,
             settings_open: false,
@@ -963,16 +986,22 @@ impl NurbixApp {
         self.settings.clone()
     }
 
+    /// The drawing, the jobs and the studies as they are now: the next change of one of them is
+    /// a step of its own.
+    fn studies_at_rest(&mut self) {
+        self.drawing_rest = self.settings.drawing.clone();
+        self.jobs.rest = self.settings.machining.clone();
+        self.lathe.rest = self.settings.turning.clone();
+        self.moving.rest = self.settings.motion.clone();
+        self.fea.rest = self.settings.strength.clone();
+        self.chains.rest = self.settings.chains.clone();
+    }
+
     /// Changes of the drawing or the machining job alone become an undo step, once a drag is
     /// let go and a field left.
     fn drawing_step(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.drawing_stepped) {
-            self.drawing_rest = self.settings.drawing.clone();
-            self.jobs.rest = self.settings.machining.clone();
-            self.lathe.rest = self.settings.turning.clone();
-            self.moving.rest = self.settings.motion.clone();
-            self.fea.rest = self.settings.strength.clone();
-            self.chains.rest = self.settings.chains.clone();
+            self.studies_at_rest();
             return;
         }
         let same = self.settings.drawing == self.drawing_rest
@@ -986,12 +1015,7 @@ impl NurbixApp {
         }
         self.push_undo_with(self.bodies.clone(), self.settings.clone());
         self.drawing_stepped = false;
-        self.drawing_rest = self.settings.drawing.clone();
-        self.jobs.rest = self.settings.machining.clone();
-        self.lathe.rest = self.settings.turning.clone();
-        self.moving.rest = self.settings.motion.clone();
-        self.fea.rest = self.settings.strength.clone();
-        self.chains.rest = self.settings.chains.clone();
+        self.studies_at_rest();
     }
 
     /// Bodies and parameters back as `step` has them; what they were goes into the returned
@@ -1003,12 +1027,7 @@ impl NurbixApp {
             std::mem::replace(&mut self.bodies, bodies),
             std::mem::replace(&mut self.settings, settings),
         );
-        self.drawing_rest = self.settings.drawing.clone();
-        self.jobs.rest = self.settings.machining.clone();
-        self.lathe.rest = self.settings.turning.clone();
-        self.moving.rest = self.settings.motion.clone();
-        self.fea.rest = self.settings.strength.clone();
-        self.chains.rest = self.settings.chains.clone();
+        self.studies_at_rest();
         self.evaluate_parameters();
         self.upload_pending = true;
         was
@@ -1498,6 +1517,9 @@ impl eframe::App for NurbixApp {
         self.help_ui(ctx);
         self.pmi_ui(ctx);
         self.round_dialog_ui(ctx);
+        self.templates_ui(ctx);
+        self.leave_ui(ctx);
+        self.lesson_ui(ctx, ui.available_rect_before_wrap());
         let mut outcome = Outcome::Continue;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(crate::ui::palette(ctx).view_bottom))
@@ -1524,6 +1546,10 @@ impl eframe::App for NurbixApp {
             self.push_undo_with(before, params_before);
         }
         self.drawing_step(ctx);
+        let empty = self.bodies.is_empty();
+        if std::mem::replace(&mut self.was_empty, empty) && !empty {
+            self.fit_view();
+        }
         self.rules_tick(ctx);
         let title = format!(
             "{}{} — Nurbix",

@@ -14,6 +14,8 @@ use std::f64::consts::PI;
 mod marks;
 mod panel;
 pub use panel::end_combo;
+#[cfg(test)]
+pub use panel::has_button;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -384,6 +386,8 @@ pub struct SketchSession {
     /// Model edges to bring into the sketch (the picked face's outline, the picked edges),
     /// projected onto its plane: polylines in sketch coordinates and whether each closes.
     pub reference: Vec<(Vec<[f64; 2]>, bool)>,
+    /// The first sketch of an empty model, drawn by eye: its first size scales all of it.
+    pub first: bool,
     /// Whether `reference` was asked for (once, when a new sketch starts).
     pub reference_asked: bool,
     /// Distance of Offset.
@@ -404,6 +408,8 @@ pub struct SketchSession {
     corner: f64,
     sides: u32,
     pub tool: Tool,
+    /// The ribbon's button a lesson asks for.
+    pub shown_button: Option<&'static str>,
     center: [f64; 2],
     scale: f64,
     sel: Vec<Item>,
@@ -450,6 +456,7 @@ impl SketchSession {
             levels: Vec::new(),
             edge_hints: EdgeHints::default(),
             reference: Vec::new(),
+            first: false,
             reference_asked: false,
             offset: 1.0,
             gap: 0.05,
@@ -470,6 +477,7 @@ impl SketchSession {
             corner: 2.0,
             sides: 6,
             tool,
+            shown_button: None,
             center: [0.0, 0.0],
             scale: 30.0,
             sel: Vec::new(),
@@ -544,16 +552,14 @@ impl SketchSession {
         }
     }
 
-    fn fit(&mut self) {
+    /// The least and the greatest coordinates of what is drawn; none for an empty sketch.
+    fn extent(&self) -> Option<[[f64; 2]; 2]> {
         let sk = &self.data.sk;
         let mut pts: Vec<[f64; 2]> = (0..sk.num_points()).map(|i| sk.point(Pt(i))).collect();
         // circles reach past their centres
         for c in (0..sk.num_circles()).map(nurbix_solver::Circle) {
             let ([x, y], r) = (sk.point(sk.center(c)), sk.radius(c));
             pts.extend([[x - r, y - r], [x + r, y + r]]);
-        }
-        if pts.is_empty() {
-            return;
         }
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
         for p in &pts {
@@ -562,6 +568,19 @@ impl SketchSession {
                 hi[k] = hi[k].max(p[k]);
             }
         }
+        (!pts.is_empty()).then_some([lo, hi])
+    }
+
+    /// Where on the screen the drawing lies.
+    fn spread(&self, rect: Rect) -> Rect {
+        let [lo, hi] = self.extent().unwrap_or([self.center; 2]);
+        Rect::from_two_pos(self.to_screen(rect, lo), self.to_screen(rect, hi))
+    }
+
+    fn fit(&mut self) {
+        let Some([lo, hi]) = self.extent() else {
+            return;
+        };
         self.center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
         // (as far out as a large drawing needs: the grid follows the scale)

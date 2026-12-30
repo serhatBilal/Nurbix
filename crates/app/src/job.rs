@@ -39,8 +39,11 @@ pub struct Job {
     /// The bodies that hold the work: the tool keeps off them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holding: Vec<u64>,
+    #[serde(default)]
     pub blank: BlankShape,
+    #[serde(default)]
     pub tools: Vec<ToolDef>,
+    #[serde(default)]
     pub setups: Vec<Setup>,
     #[serde(default)]
     pub turning: Turning,
@@ -227,10 +230,12 @@ pub struct Setup {
     /// The way from the work to the spindle, and the program's X, in the world.
     pub toward: [f64; 3],
     pub x: [f64; 3],
+    #[serde(default)]
     pub zero: Zero,
     /// The work offset: 0 is `G54`, 5 is `G59`.
     #[serde(default)]
     pub offset: u32,
+    #[serde(default)]
     pub ops: Vec<Op>,
 }
 
@@ -1515,12 +1520,20 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
                         notes: made.notes,
                     });
                 }
-                let program = bench.work(op, &op.title(&job.tools))?;
-                let mut sim = Sim::on((*now).clone(), &mesh, 0.02_f64.max(0.05 * cell));
-                if !holding.triangles.is_empty() {
-                    sim.keep_off(&holding);
+                let mut program = bench.work(op, &op.title(&job.tools))?;
+                let run = |program: &Program| {
+                    let mut sim = Sim::on((*now).clone(), &mesh, 0.02_f64.max(0.05 * cell));
+                    if !holding.triangles.is_empty() {
+                        sim.keep_off(&holding);
+                    }
+                    sim.run(program, &[], tool.solid());
+                    sim
+                };
+                let mut sim = run(&program);
+                if let Some(eased) = sim.eased(&program, 0.5, op.plunge) {
+                    sim = run(&eased);
+                    program = eased;
                 }
-                sim.run(&program, &[], tool.solid());
                 let report = sim.report();
                 if let Some(under) = &under {
                     opened.extend(sim.stock.open(under));

@@ -3,7 +3,9 @@
 
 use crate::i18n::{tf, tr};
 use eframe::egui;
-use nurbix_mesh::drawing::{Broken, Detail, Drawing, Drawn, Paper, Section, Setup, Shown, Side};
+use nurbix_mesh::drawing::{
+    Broken, Detail, Drawing, Drawn, HiddenLines, Paper, Section, Setup, Shown, Side,
+};
 
 /// The scales offered: enlargements and reductions of ISO 5455.
 const SCALES: [(f64, &str); 14] = [
@@ -134,6 +136,23 @@ pub(super) fn format_ui(
                 ui.radio_value(&mut s.format.third_angle, true, tr("third angle"))
                     .on_hover_text(tr("ASME: the view from the left stands on the left"));
             });
+            ui.end_row();
+            ui.label(tr("Hidden lines"));
+            let said = |h: HiddenLines| match h {
+                HiddenLines::Usual => "as is usual",
+                HiddenLines::Everywhere => "on every view",
+                HiddenLines::Nowhere => "on none",
+            };
+            egui::ComboBox::from_id_salt("sheet-hidden")
+                .selected_text(tr(said(s.format.hidden)))
+                .show_ui(ui, |ui| {
+                    for h in HiddenLines::ALL {
+                        let r = ui.selectable_value(&mut s.format.hidden, h, tr(said(h)));
+                        if h == HiddenLines::Usual {
+                            r.on_hover_text(tr("on the sides of a single part, not on its isometric view nor on an assembly's sheet"));
+                        }
+                    }
+                });
             ui.end_row();
             ui.label(tr("Bodies"));
             bodies_ui(ui, &mut s.bodies, chosen, all);

@@ -23,6 +23,36 @@ pub struct ShellMesh {
     pub thick: Vec<f64>,
 }
 
+/// A moment or a pin's force on bits of a wall (each a point, the way out there and its size) as
+/// it is to be shared out over them: see [`crate::solve::leaning`].
+/// With it the force wanted of a pin, which its pressure adds up to along that force.
+fn aimed(load: &Load, bits: &[(Vec3, Vec3, f64)]) -> (Load, Vec3) {
+    let wanted = match *load {
+        Load::Bearing(f) => f,
+        _ => Vec3::ZERO,
+    };
+    let own = match *load {
+        Load::Torque { axis, moment, .. } => {
+            let all: f64 = bits.iter().map(|b| b.2).sum();
+            let at = bits.iter().fold(Vec3::ZERO, |a, b| a + b.0 * (b.2 / all));
+            Load::Torque { at, axis, moment }
+        }
+        Load::Bearing(force) => {
+            let facing = |g: Vec3| {
+                let mut a = [[0.0; 3]; 3];
+                for (_, n, l) in bits.iter().filter(|b| b.1.dot(g) < 0.0) {
+                    let v = [n.x, n.y, n.z];
+                    (0..9).for_each(|k| a[k / 3][k % 3] += v[k / 3] * v[k % 3] * l);
+                }
+                a
+            };
+            Load::Bearing(crate::solve::leaning(force, &facing).unwrap_or(force))
+        }
+        other => other,
+    };
+    (own, wanted)
+}
+
 /// A load shared out along edges of the mesh, each given with the way out of the wall there (the
 /// force and the moment on each, for [`ShellProblem::edges`]); `area` the face stands for.
 pub fn along(
@@ -32,6 +62,11 @@ pub fn along(
     load: &Load,
 ) -> Result<Vec<([u32; 2], Vec3, Vec3)>, String> {
     let ends = |e: &[u32; 2]| e.map(|n| mesh.nodes[n as usize]);
+    let bits: Vec<(Vec3, Vec3, f64)> = (on.iter())
+        .map(|(e, out)| (ends(e), *out))
+        .map(|([a, b], out)| ((a + b) * 0.5, out, (b - a).length()))
+        .collect();
+    let (load, wanted) = &aimed(load, &bits);
     // the pull on a stretch of an edge, for a share of 1, and what it does of what is wanted
     let one = |e: &[u32; 2], out: Vec3| {
         let [a, b] = ends(e);
@@ -46,7 +81,7 @@ pub fn along(
             }
             Load::Bearing(f) => {
                 let pull = out * out.dot(f / f.length().max(1e-300)).min(0.0);
-                (pull * l, pull.dot(f) * l)
+                (pull * l, pull.dot(*wanted) * l)
             }
         }
     };
@@ -55,7 +90,7 @@ pub fn along(
         Load::Force(_) => 1.0 / all,
         Load::Pressure(_) => area / all,
         Load::Torque { moment, .. } => moment / all,
-        Load::Bearing(f) => f.length().powi(2) / all,
+        Load::Bearing(_) => wanted.length().powi(2) / all,
     };
     if on.is_empty() || !share.is_finite() {
         return Err("a load is on nothing".into());
@@ -512,6 +547,8 @@ impl<'a> Set<'a> {
                     })
                 })
                 .collect();
+            let bits: Vec<_> = points.iter().map(|p| (p.2, p.3, p.4)).collect();
+            let (load, wanted) = &aimed(load, &bits);
             // the pull at a point, for a share of 1, and what all of it does of what is wanted
             let pull = |at: Vec3, out: Vec3| match *load {
                 Load::Force(f) => f,
@@ -528,7 +565,7 @@ impl<'a> Set<'a> {
                 Load::Force(_) => 1.0 / sum(&|_, _| 1.0),
                 Load::Pressure(_) => 1.0,
                 Load::Torque { moment, .. } => moment / sum(&|a, o| pull(a, o).length().powi(2)),
-                Load::Bearing(f) => f.length().powi(2) / sum(&|a, o| pull(a, o).dot(f)),
+                Load::Bearing(_) => wanted.length().powi(2) / sum(&|a, o| pull(a, o).dot(*wanted)),
             };
             if points.is_empty() || !share.is_finite() {
                 return Err("a load is on nothing".into());
