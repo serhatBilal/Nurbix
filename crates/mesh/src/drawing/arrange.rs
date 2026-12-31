@@ -2,8 +2,8 @@
 //! them.
 
 use super::annotate::{annotate_view, bbox, Ctx};
-use super::given;
-use super::{scale_label, Annotations, Scaled, Side, View};
+use super::tables::{self, Col, ROW};
+use super::{given, scale_label, Annotations, Scaled, Side, View};
 
 /// Where the views go: the scale of the sheet and of the isometric view, and the place of
 /// each view's lower left corner.
@@ -27,9 +27,18 @@ pub(super) const FIELDS: f64 = 32.0;
 /// Whether any field of the title block is filled in.
 pub(super) fn has_fields(ann: &Annotations) -> bool {
     let t = &ann.title;
-    [&t.drawn_by, &t.date, &t.material, &t.number, &t.revision]
+    [&t.drawn_by, &t.date, &t.material, &t.number, revision(ann)]
         .iter()
         .any(|v| !v.trim().is_empty())
+}
+
+/// The revision written in the title block: the last of the table where none is given.
+pub(super) fn revision(ann: &Annotations) -> &String {
+    let own = &ann.title.revision;
+    match ann.revisions.last().filter(|_| own.trim().is_empty()) {
+        Some(r) => &r.mark,
+        None => own,
+    }
 }
 
 /// How high the block of fields stands on the title block: nothing when there is room for it
@@ -42,26 +51,36 @@ pub(super) fn fields_above(ann: &Annotations) -> f64 {
     }
 }
 
-/// The drawing area for `ann`: inside the border, above the title block and the parts list
-/// and the notes when there are any.
-fn area_for(ann: &Annotations) -> [f64; 4] {
+/// How high the notes given to the whole part stand on the title block.
+pub(super) fn notes_high(ann: &Annotations) -> f64 {
+    match given::notes(ann).len() {
+        0 => 0.0,
+        n => given::NOTE_STEP * n as f64 + 2.0,
+    }
+}
+
+/// The rows of the list over the title block: the parts of an assembly, or the holes of a part.
+fn listed(ctx: &Ctx) -> usize {
+    match &ctx.holes {
+        Some(t) => t.rows.len(),
+        None => ctx.ann.parts.len(),
+    }
+}
+
+/// The drawing area for `ctx`: inside the border, above the title block and the list and the
+/// notes when there are any.
+fn area_for(ctx: &Ctx) -> [f64; 4] {
+    let ann = ctx.ann;
     let [w, h] = ann.format.size();
     let (y0, y1) = (10.0 + FIELDS + 5.0 + fields_above(ann), h - 15.0);
-    let mut list = if ann.parts.is_empty() {
-        0.0
-    } else {
-        LIST_ROW * (list_columns(ann)[0] + 1) as f64
-    };
-    let notes = given::notes(ann).len();
-    if notes > 0 {
-        list += given::NOTE_STEP * notes as f64 + 2.0;
+    let mut list = notes_high(ann);
+    if listed(ctx) > 0 {
+        list += ROW * (list_columns(ctx)[0] + 1) as f64;
     }
     [15.0, (y0 + list).min((y1 - 60.0).max(y0)), w - 15.0, y1]
 }
 
-/// The height of a row of the parts list, and how wide the list is at least (as the title
-/// block).
-pub(super) const LIST_ROW: f64 = 6.0;
+/// How wide the list is at least (as the title block).
 const LIST_WIDE: f64 = 120.0;
 
 /// The columns of the parts list.
@@ -75,65 +94,106 @@ pub(super) enum Column {
     Material,
 }
 
-/// The columns of the parts list with their widths, and the width of it all: a column for the
-/// part numbers and one for the descriptions where there are any, to the left of the title
-/// block where the paper has room, else the others made narrower.
-pub(super) fn list_wide(ann: &Annotations) -> (Vec<(Column, f64)>, f64) {
+/// The columns of the parts list with their widths: a column for the part numbers and one for
+/// the descriptions where there are any, to the left of the title block where the paper has
+/// room, else the others made narrower.
+pub(super) fn parts_wide(ctx: &Ctx) -> Vec<(Column, Col)> {
+    let ann = ctx.ann;
     let any =
         |f: &dyn Fn(&super::PartRow) -> &str| ann.parts.iter().any(|p| !f(p).trim().is_empty());
-    let mut columns = vec![(Column::Item, 12.0), (Column::Qty, 12.0)];
+    let mut columns = vec![
+        (Column::Item, Col("ITEM", 12.0, true)),
+        (Column::Qty, Col("QTY", 12.0, true)),
+    ];
     if any(&|p| &p.number) {
-        columns.push((Column::Number, 28.0));
+        columns.push((Column::Number, Col("PART NO.", 28.0, false)));
     }
-    columns.push((Column::Part, 66.0));
+    columns.push((Column::Part, Col("PART", 66.0, false)));
     if any(&|p| &p.description) {
-        columns.push((Column::Description, 42.0));
+        columns.push((Column::Description, Col("DESCRIPTION", 42.0, false)));
     }
-    columns.push((Column::Material, 30.0));
-    let all: f64 = columns.iter().map(|c| c.1).sum();
+    columns.push((Column::Material, Col("MATERIAL", 30.0, false)));
+    let all: f64 = columns.iter().map(|c| c.1 .1).sum();
     let room = ann.format.size()[0] - 20.0;
-    let wide = match all * list_columns(ann).len() as f64 <= room {
+    let wide = match all * list_columns(ctx).len() as f64 <= room {
         true => all,
         false => LIST_WIDE,
     };
     // (the numbers of the items stay as wide as they are)
     let k = (wide - 24.0) / (all - 24.0);
-    columns[2..].iter_mut().for_each(|c| c.1 *= k);
-    (columns, wide)
+    columns[2..].iter_mut().for_each(|c| c.1 .1 *= k);
+    columns
 }
 
-/// The rows of the parts list in each of its columns, from the right: more than one where the
+/// The columns of the table of holes with their widths.
+pub(super) fn holes_wide(ctx: &Ctx) -> Vec<Col> {
+    let room = ctx.ann.format.size()[0] - 20.0;
+    let most = room / list_columns(ctx).len() as f64;
+    let holes = ctx.holes.as_ref();
+    holes.map_or(Vec::new(), |t| t.cols(LIST_WIDE, most))
+}
+
+/// The rows of the list in each of its columns, from the title block: more than one where the
 /// paper is not high enough for all of them.
-pub(super) fn list_columns(ann: &Annotations) -> Vec<usize> {
-    let high = ann.format.size()[1] - 10.0 - (10.0 + FIELDS + fields_above(ann));
-    let most = ((high / LIST_ROW).floor() as usize)
-        .saturating_sub(1)
-        .max(1);
-    let n = ann.parts.len();
+pub(super) fn list_columns(ctx: &Ctx) -> Vec<usize> {
+    let ann = ctx.ann;
+    let foot = 10.0 + FIELDS + fields_above(ann) + notes_high(ann);
+    let high = ann.format.size()[1] - 10.0 - tables::revisions_high(ann) - foot;
+    let most = ((high / ROW).floor() as usize).saturating_sub(1).max(1);
+    let n = listed(ctx);
     (0..n.div_ceil(most).max(1))
         .map(|k| n.saturating_sub(k * most).min(most))
         .collect()
 }
 
-/// Where the views may go: over the title block and the parts list, or, where there is a list,
-/// beside it.
-fn areas(ann: &Annotations) -> Vec<[f64; 4]> {
-    let over = area_for(ann);
-    if ann.parts.is_empty() {
-        return vec![over];
-    }
+/// Where the views may go: over the title block and the list, or, where there is one, beside
+/// it; under the table of revisions or beside that.
+fn areas(ctx: &Ctx) -> Vec<[f64; 4]> {
+    let ann = ctx.ann;
+    let over = area_for(ctx);
     let [w, h] = ann.format.size();
-    let fields = has_fields(ann) && fields_above(ann) == 0.0;
-    let y0 = if fields { 10.0 + FIELDS + 5.0 } else { 15.0 };
-    let columns = list_columns(ann);
-    let x1 = w - 10.0 - list_wide(ann).1 * columns.len() as f64 - 8.0;
-    let beside = [15.0, y0, x1, h - 15.0];
-    let clear = over[1] >= 10.0 + FIELDS + fields_above(ann) + LIST_ROW * (columns[0] + 1) as f64;
-    match (clear, x1 - 15.0 >= 60.0) {
-        (true, true) => vec![over, beside],
-        (false, true) => vec![beside],
-        _ => vec![over],
+    let all = if listed(ctx) == 0 {
+        vec![over]
+    } else {
+        let fields = has_fields(ann) && fields_above(ann) == 0.0;
+        let y0 = if fields { 10.0 + FIELDS + 5.0 } else { 15.0 };
+        let columns = list_columns(ctx);
+        let wide: f64 = match ctx.holes {
+            Some(_) => holes_wide(ctx).iter().map(|c| c.1).sum(),
+            None => parts_wide(ctx).iter().map(|c| c.1 .1).sum(),
+        };
+        let x1 = w - 10.0 - wide * columns.len() as f64 - 8.0;
+        let beside = [15.0, y0, x1, h - 15.0];
+        let top = 10.0 + FIELDS + fields_above(ann) + notes_high(ann);
+        let clear = over[1] >= top + ROW * (columns[0] + 1) as f64;
+        match (clear, x1 - 15.0 >= 60.0) {
+            (true, true) => vec![over, beside],
+            (false, true) => vec![beside],
+            _ => vec![over],
+        }
+    };
+    let high = tables::revisions_high(ann);
+    if high == 0.0 {
+        return all;
     }
+    let (top, side) = (h - 10.0 - high, w - 10.0 - tables::REVISIONS - 8.0);
+    let mut out = Vec::new();
+    for a in &all {
+        if a[2] <= side {
+            out.push(*a);
+            continue;
+        }
+        if top - a[1] >= 60.0 {
+            out.push([a[0], a[1], a[2], a[3].min(top)]);
+        }
+        if side - a[0] >= 60.0 {
+            out.push([a[0], a[1], side, a[3]]);
+        }
+    }
+    if out.is_empty() {
+        out.push(all[0]);
+    }
+    out
 }
 
 /// The scale and the label of the view `v`.
@@ -196,7 +256,7 @@ pub(super) fn arranged<'c, 'a>(
         .map(|s| [s]);
     let scales: &[f64] = fixed.as_ref().map_or(&SCALES, |s| s);
     let slots = slots(views, ann);
-    let areas = areas(ann);
+    let areas = areas(&levels[0]);
     let place = |c: &Ctx| {
         let mut best: Option<Placement> = None;
         for area in &areas {

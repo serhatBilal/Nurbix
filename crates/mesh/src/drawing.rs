@@ -15,6 +15,7 @@ mod given;
 mod pdf;
 pub mod placed;
 mod sheets;
+mod tables;
 pub use annotate::{
     layout_annotated, Annotations, ArrowMark, DetailMark, Feature, HoleNote, PartRow, SectionMark,
     Tolerances,
@@ -23,7 +24,7 @@ pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
 pub use sheets::{
     compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, Half, HiddenLines, Opening, Paper,
-    Section, Setup, Shown, Side,
+    Revision, Section, Setup, Shown, Side,
 };
 
 /// One body to draw: its triangles and its model edges (polylines), in world coordinates.

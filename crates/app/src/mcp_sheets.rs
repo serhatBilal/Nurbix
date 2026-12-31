@@ -9,7 +9,7 @@ use crate::mcp::{num, string, text, vec3, Session};
 use nurbix_mesh::drawing::placed::{self, Measured, Placed, Way};
 use nurbix_mesh::drawing::{
     scale_label, Broken, Detail, DimStyle, Drawing, Drawn, Half, HiddenLines, Opening, Paper,
-    Section, Setup, Shown, Side,
+    Revision, Section, Setup, Shown, Side,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -58,7 +58,10 @@ pub(crate) fn tools() -> Vec<Value> {
             "tolerances": {"type": "object", "properties": {"position": {"type": "number"}, "flatness": {"type": "number"},
                 "perpendicularity": {"type": "number"}, "general": {"type": "string"}}},
             "title": {"type": "object", "properties": {"title": {"type": "string"}, "drawn_by": {"type": "string"},
-                "date": {"type": "string"}, "material": {"type": "string"}, "number": {"type": "string"}, "revision": {"type": "string"}}}
+                "date": {"type": "string"}, "material": {"type": "string"}, "number": {"type": "string"}, "revision": {"type": "string"}}},
+            "hole_table": {"description": "the round holes of a view in a table (tag, X and Y from its corner, size, depth) in place of their callouts: a side's name, or true for the one with the most (a sheet of a single part)"},
+            "revisions": {"type": "array", "description": "the table of revisions, the first first; the last stands in the title block when `title` has none", "items": {"type": "object", "properties": {
+                "mark": {"type": "string", "description": "as A or 1"}, "description": {"type": "string"}, "date": {"type": "string"}, "by": {"type": "string"}}, "required": ["mark"]}}
         }
     });
     let schema = |p: Value, required: &[&str]| json!({"type": "object", "properties": p, "required": required});
@@ -315,6 +318,31 @@ impl Session {
                 ("revision", &mut s.title.revision),
             ] {
                 *to = word(t, key).unwrap_or_default();
+            }
+        }
+        s.hole_table = match v.get("hole_table") {
+            None | Some(Value::Null | Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(String::new()),
+            Some(n) => {
+                let n = n.as_str().unwrap_or("").trim();
+                let mut flat = Side::ALL.into_iter().filter(|s| s.flat());
+                let side = flat.find(|s| s.name().eq_ignore_ascii_case(n));
+                let side = side.ok_or(
+                    "'hole_table' is true or a side: front, top, left, right, bottom or back",
+                )?;
+                Some(side.name().into())
+            }
+        };
+        if let Some(list) = v.get("revisions").filter(|l| !l.is_null()) {
+            let list = list.as_array().ok_or("'revisions' must be a list")?;
+            for r in list {
+                let of = |key: &str| word(r, key).unwrap_or_default();
+                s.revisions.push(Revision {
+                    mark: string(r, "mark")?.trim().into(),
+                    what: of("description"),
+                    date: of("date"),
+                    by: of("by"),
+                });
             }
         }
         Ok(s)
@@ -863,6 +891,25 @@ mod tests {
         let mut again = Session::default();
         call(&mut again, "open", json!({"path": file("o.nbx")}));
         assert_eq!(again.settings.drawing, s.settings.drawing);
+        // a table of its holes and the revisions
+        let tables = json!({"sheets": [{"hole_table": true, "revisions": [
+            {"mark": "A", "description": "first", "date": "2027-01-04", "by": "ab"}, {"mark": "B"}]}]});
+        let (t, e) = call(&mut s, "sheets", tables);
+        assert!(!e, "{t}");
+        let (t, e) = call(&mut s, "drawing", json!({"path": file("t.svg")}));
+        assert!(!e, "{t}");
+        let svg = std::fs::read_to_string(file("t.svg")).unwrap();
+        for said in [">HOLE<", ">A1<", ">Ø16 THRU<", ">REV<", ">first<"] {
+            assert!(svg.contains(said), "{said}");
+        }
+        for bad in [
+            json!({"hole_table": "isometric"}),
+            json!({"hole_table": 3}),
+            json!({"revisions": [{"date": "x"}]}),
+        ] {
+            let (t, e) = call(&mut s, "sheets", json!({"sheets": [bad]}));
+            assert!(e, "{t}");
+        }
         // an outline over itself: the view as it is, and it is said
         let bow = json!({"kind": "front", "open": [{"outline": [[0.1, 0.1], [0.9, 0.9], [0.9, 0.1], [0.1, 0.9]]}]});
         let (t, e) = call(&mut s, "sheets", sheet(bow, json!(true)));

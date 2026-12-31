@@ -537,6 +537,13 @@ Every warning gives the first place it was seen. *Add the stock as a body* adds 
 
 Sections, details, auxiliary and broken views take the next free letter of the whole drawing (I, O and Q are left out). The cutting line, the circle or the arrow with that letter is put on the view they are taken from; if that view is on another sheet of the same bodies, it is marked there. A view in projection has the scale of its sheet; the others can have their own, written by their name. Views in projection line up with each other; the rest go where they make the whole grow least, in line with a view they share a direction with where they can.
 
+**Tables** (in the Drawing tab, under the views):
+
+- **Holes:** the round holes of one view of a single part in a table over the title block: the tag of each, how far it is in X and Y from the corner marked *X0 Y0* (or from the datums of the part), its size and depth with its counterbore or countersink, and its position tolerance. On the view every hole has its tag in place of a callout and of its two places. Holes of one kind share a letter (A1, A2 …), the smallest first. Choose the view, or leave it to the one with the most holes.
+- **Revisions:** **+ Revision** adds a row to the table in the sheet's upper right corner: its mark (the next letter or number), what was changed, the date and by whom. The last one is written in the title block when no revision is typed there.
+
+The views make room for the tables. What is too long for its cell is written smaller.
+
 **Export:** a PDF holds every sheet, each page of its own size. SVG and DXF hold one sheet: the open one from the window, all of them from the command line (`plate.svg`, `plate-2.svg` …). Drawings made before sheets existed open as they were, on one sheet.
 
 **Dimensions placed by hand:** **Add dimension** at the top of the Drawing tab, then on the sheet:

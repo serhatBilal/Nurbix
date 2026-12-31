@@ -80,6 +80,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Half and broken-out sections on drawings.** A section can cut one half of the view and leave the other as it is
   seen from outside; or open a piece of any flat view: click round it on the sheet and the model is cut there down
   to the axis of the hole in it, or as deep as you say.
+- **Tables on drawings.** The holes of a view in a table with their places, sizes and depths, a tag on each in place of
+  the callouts; and a table of revisions, whose last one goes into the title block.
 - **More hole and thread sizes.** Holes come in M1.6 to M36 and in inch sizes with their own clearances, counterbores
   and 82° countersinks; tapped ones also in metric fine, UNF and the pipe threads G and NPT. Modify ▸ Thread cuts
   metric fine, UNC and UNF too.

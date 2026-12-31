@@ -112,6 +112,8 @@ pub(crate) fn sheet_of(
         bare: setup.bare,
         placed: held.to_vec(),
         given: on_sheet(given, k),
+        hole_table: setup.hole_table.clone(),
+        revisions: setup.revisions.clone(),
         ..ann.clone()
     };
     layout_annotated(views, &ann, title)
@@ -807,6 +809,7 @@ impl NurbixApp {
                 sheet_pmi::given_ui(ui, drawing, &preview);
                 super::sheets::format_ui(ui, drawing, preview.at, &chosen, &drawn, overfull);
                 super::sheets::views_ui(ui, drawing, &mut preview, &look);
+                super::sheet_tables::tables_ui(ui, &mut drawing.sheets[preview.at], &preview);
                 let views: Vec<String> = drawing.sheets[preview.at]
                     .views
                     .iter()

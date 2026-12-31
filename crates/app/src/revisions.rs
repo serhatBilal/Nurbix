@@ -60,6 +60,12 @@ pub fn text_of(project: &Path, number: u32) -> Result<String, String> {
     std::fs::read_to_string(file_of(project, number)).map_err(|e| e.to_string())
 }
 
+/// Today's date (UTC), `2026-11-15`.
+pub fn today() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    utc(now.map_or(0, |d| d.as_secs()))[..10].to_string()
+}
+
 /// `secs` since 1970 as a UTC date and time, `2026-11-15 10:55`.
 pub fn utc(secs: u64) -> String {
     let (days, rem) = (secs / 86_400, secs % 86_400);

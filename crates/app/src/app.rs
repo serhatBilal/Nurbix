@@ -80,6 +80,7 @@ mod samples;
 mod scales;
 mod script;
 pub(crate) mod sheet_pmi;
+mod sheet_tables;
 mod sheets;
 mod shots;
 mod sketching;

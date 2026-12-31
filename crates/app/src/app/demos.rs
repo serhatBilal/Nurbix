@@ -1825,6 +1825,51 @@ impl NurbixApp {
             (_, Some("tolerances")) => app.demo_tolerances(false),
             (_, Some("tolerances-face")) => app.demo_tolerances(true),
             // (the callouts of the model on its drawing)
+            // a plate of holes: their table, and the sheet's revisions
+            (_, Some("drawing-tables")) => {
+                use nurbix_mesh::drawing::{Revision, Side};
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 140.0,
+                        sy: 90.0,
+                        sz: 14.0,
+                    },
+                    [0.0; 3],
+                );
+                for (x, y, r, z) in [
+                    (12.0, 12.0, 4.5, -10.0),
+                    (128.0, 12.0, 4.5, -10.0),
+                    (12.0, 78.0, 4.5, -10.0),
+                    (128.0, 78.0, 4.5, -10.0),
+                    (45.0, 45.0, 11.0, -10.0),
+                    (45.0, 45.0, 16.0, 8.0),
+                    (80.0, 30.0, 3.0, 4.0),
+                    (80.0, 60.0, 3.0, 4.0),
+                    (105.0, 30.0, 3.0, 4.0),
+                    (105.0, 60.0, 3.0, 4.0),
+                ] {
+                    let part = app.bodies.last().map_or(plate, |b| b.id);
+                    let hole = app.add(Geometry::Cylinder { r, h: 80.0 }, [x, y, z]);
+                    app.apply_boolean(part, hole, BoolOp::Subtract);
+                }
+                app.selected = None;
+                app.drawing_open = true;
+                let sheet = &mut app.settings.drawing.sheets[0];
+                sheet.title.title = "Mounting plate".into();
+                sheet.title.drawn_by = "Nurbix".into();
+                sheet.hole_table = Some(Side::Top.name().into());
+                for (mark, what, date) in [
+                    ("A", "First issue", "2026-11-02"),
+                    ("B", "Holes of 6 made deeper", "2026-12-14"),
+                ] {
+                    sheet.revisions.push(Revision {
+                        mark: mark.into(),
+                        what: what.into(),
+                        date: date.into(),
+                        by: "Nurbix".into(),
+                    });
+                }
+            }
             // a flanged bush: a half section, and its front view opened round a hole
             (_, Some("drawing-open")) => {
                 use nurbix_mesh::drawing::{Drawn, Half, Opening, Section, Shown, Side};

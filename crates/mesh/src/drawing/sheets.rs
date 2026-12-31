@@ -411,6 +411,22 @@ pub struct Setup {
     pub without_model: bool,
     /// Where of that something stands otherwise than by itself.
     pub given: Vec<GivenAt>,
+    /// The round holes of this view in a table, tagged on the view, in place of their callouts
+    /// and places; those of the view with the most when it names none.
+    pub hole_table: Option<String>,
+    /// The table of revisions, the first first.
+    pub revisions: Vec<Revision>,
+}
+
+/// A row of the table of revisions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Revision {
+    /// Its letter or number.
+    pub mark: String,
+    /// What was changed.
+    pub what: String,
+    pub date: String,
+    pub by: String,
 }
 
 /// Which view something given to the model's faces stands on (by its [`super::Given::key`]),
@@ -441,6 +457,8 @@ impl Default for Setup {
             placed: Vec::new(),
             without_model: false,
             given: Vec::new(),
+            hole_table: None,
+            revisions: Vec::new(),
         }
     }
 }

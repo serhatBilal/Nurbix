@@ -13,7 +13,7 @@ use super::gdt::{Characteristic, Frame, Material};
 use super::given::{self, Given, Told};
 use super::placed::{self, Held, Placed};
 use super::{
-    arrange, fmt_num, scale_label, CutPlane, DimStyle, Kind, Line, Removal, Sheet, Symbol,
+    arrange, fmt_num, scale_label, tables, CutPlane, DimStyle, Kind, Line, Removal, Sheet, Symbol,
     SymbolKind, Text, View, WeldKind,
 };
 use nurbix_nurbs::Vec3;
@@ -178,6 +178,10 @@ pub struct Annotations {
     /// What was given to the faces of the part in the model. Its datums and tolerances stand in
     /// for those the program makes, its sizes for the dimensions that say the same.
     pub given: Vec<Given>,
+    /// The round holes of a view in a table: see [`super::Setup::hole_table`].
+    pub hole_table: Option<String>,
+    /// The table of revisions.
+    pub revisions: Vec<super::Revision>,
 }
 
 /// Where a section cuts the view it is taken from, in that view's coordinates.
@@ -360,9 +364,9 @@ fn pick_datums(features: &[Feature], tol: &Tolerances, lo: &[f64; 3], hi: &[f64;
 pub(super) struct Ctx<'a> {
     pub(super) ann: &'a Annotations,
     /// Per view: its right, up and viewing directions as world axes (principal views only).
-    principal: Vec<Option<[(usize, f64); 3]>>,
+    pub(super) principal: Vec<Option<[(usize, f64); 3]>>,
     /// Per view: a section, which has only the sizes no other view shows.
-    cut: Vec<bool>,
+    pub(super) cut: Vec<bool>,
     /// The bodies of the parts list the sections cut: view, body and a point inside its cut face.
     cuts: Vec<(usize, usize, [f64; 2])>,
     /// The model's extent along each world axis: the views' (from triangles) made exact where
@@ -377,15 +381,17 @@ pub(super) struct Ctx<'a> {
     /// Per view: the datums shown on it.
     datum_in: Vec<Vec<usize>>,
     /// Per view: the features called out on it.
-    callouts: Vec<Vec<usize>>,
+    pub(super) callouts: Vec<Vec<usize>>,
     /// Per view: the round faces no view shows as circles, whose diameter stands across them
     /// where they are seen from the side (a turned part's).
     across: Vec<Vec<usize>>,
     /// Per view: the planar steps dimensioned on it.
     steps: Vec<Vec<Step>>,
     /// Per feature: its position tolerance.
-    position: Vec<Option<Frame>>,
+    pub(super) position: Vec<Option<Frame>>,
     told: Told,
+    /// The holes of a view that are in a table.
+    pub(super) holes: Option<tables::Holes>,
 }
 
 impl<'a> Ctx<'a> {
@@ -693,7 +699,7 @@ impl<'a> Ctx<'a> {
                 end: rim.iter().map(|p| p.dot(other)).fold(f64::MIN, f64::max),
             });
         }
-        Ctx {
+        let mut ctx = Ctx {
             ann,
             principal,
             cut,
@@ -709,7 +715,10 @@ impl<'a> Ctx<'a> {
             steps,
             position,
             told,
-        }
+            holes: None,
+        };
+        tables::list_holes(&mut ctx, views);
+        ctx
     }
 }
 
@@ -732,6 +741,14 @@ impl Ctx<'_> {
             c.position.iter_mut().for_each(|p| *p = None);
         }
         c
+    }
+
+    /// The place dimensions are measured from along the sheet's x (`h` 0) or y of the view `vi`,
+    /// which lies `along` in the model: the datum square to it, else the model's end.
+    pub(super) fn base(&self, vi: usize, h: usize, along: Vec3) -> f64 {
+        let square = |d: &&Datum| d.normal.dot(along).abs() > 1.0 - 1e-6;
+        let datum = self.datums.iter().find(square);
+        datum.map_or_else(|| self.span(vi, h).0, |d| d.point.dot(along))
     }
 
     /// What the callout of feature `fi` says beside its size, when that size is given and can
@@ -773,7 +790,7 @@ impl Ctx<'_> {
     }
 
     /// The model's extent along the view's sheet x (`h` 0) or y, in view coordinates.
-    fn span(&self, vi: usize, h: usize) -> (f64, f64) {
+    pub(super) fn span(&self, vi: usize, h: usize) -> (f64, f64) {
         let Some(axes) = self.principal[vi] else {
             return (0.0, 0.0);
         };
@@ -790,7 +807,7 @@ pub(super) fn line(sh: &mut Sheet, a: [f64; 2], b: [f64; 2], kind: Kind) {
     sh.lines.push(Line { a, b, kind });
 }
 
-fn text(sh: &mut Sheet, at: [f64; 2], s: &str, centred: bool, angle: f64) {
+pub(super) fn text(sh: &mut Sheet, at: [f64; 2], s: &str, centred: bool, angle: f64) {
     sh.texts.push(Text {
         at,
         height: TEXT,
@@ -1147,7 +1164,7 @@ fn datum_marks(
     ]
 }
 
-fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
+pub(super) fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
@@ -1299,7 +1316,7 @@ fn meet(p: Vec3, q: Vec3, d: Vec3, tol: f64) -> bool {
 }
 
 /// The axis direction and the tolerance of a full hole cylinder (its two ends and radius).
-fn hole_axis(f: &Feature) -> Option<(Vec3, Vec3, f64, Vec3, f64)> {
+pub(super) fn hole_axis(f: &Feature) -> Option<(Vec3, Vec3, f64, Vec3, f64)> {
     let Feature::Cylinder {
         a,
         b,
@@ -1325,11 +1342,11 @@ fn hole_axis(f: &Feature) -> Option<(Vec3, Vec3, f64, Vec3, f64)> {
 }
 
 /// A countersink (wide radius, included angle in degrees) and a counterbore (radius, depth).
-type HoleEnds = (Option<(f64, f64)>, Option<(f64, f64)>);
+pub(super) type HoleEnds = (Option<(f64, f64)>, Option<(f64, f64)>);
 
 /// What sits at the ends of hole cylinder `f` on its axis: a countersink (its wide radius and
 /// included angle in degrees) and a counterbore (its radius and depth).
-fn hole_ends(f: &Feature, feats: &[Feature]) -> HoleEnds {
+pub(super) fn hole_ends(f: &Feature, feats: &[Feature]) -> HoleEnds {
     let Some((a, b, radius, d, tol)) = hole_axis(f) else {
         return (None, None);
     };
@@ -1416,7 +1433,7 @@ fn part_of_hole(f: &Feature, feats: &[Feature]) -> bool {
 /// The size text of a feature (without the count): a hole made to a standard is called out on
 /// its bore as a whole, its other cylinders not at all (empty); a hole found in the geometry
 /// carries its countersink or counterbore; a shaft's cone is its chamfer, a torus its round.
-fn label(f: &Feature, feats: &[Feature], holes: &[HoleNote]) -> String {
+pub(super) fn label(f: &Feature, feats: &[Feature], holes: &[HoleNote]) -> String {
     if let (Some(h), Feature::Cylinder { radius, .. }) = (hole_of(f, holes), f) {
         let same = (radius - h.bore).abs() < 1e-6 * h.bore.max(1e-9);
         return if same {
@@ -2133,6 +2150,9 @@ fn annotate_principal(
                 );
             }
         }
+    }
+    if let Some(holes) = ctx.holes.as_ref().filter(|t| t.view == vi) {
+        tables::tags(sh, holes, s, [w, h], v, map);
     }
     if bare {
         return;
@@ -3019,85 +3039,19 @@ fn dot(sh: &mut Sheet, c: [f64; 2], r: f64) {
     }
 }
 
-/// The parts list above the title block (ISO 7573): the header next to the title block, item
-/// 1 above it and the others upwards, in the columns `cols` with their widths.
-fn parts_list(
-    sheet: &mut Sheet,
-    parts: &[PartRow],
-    columns: &[(arrange::Column, f64)],
-    x1: f64,
-    y0: f64,
-) {
+/// The rows of the parts list in the columns `cols`.
+fn part_cells(parts: &[PartRow], cols: &[arrange::Column]) -> Vec<Vec<String>> {
     use arrange::Column;
-    const ROW: f64 = arrange::LIST_ROW;
-    let mut cols = vec![x1 - columns.iter().map(|c| c.1).sum::<f64>()];
-    for (_, wide) in columns {
-        cols.push(cols[cols.len() - 1] + wide);
-    }
-    let x0 = cols[0];
-    let rows = parts.len() + 1;
-    let top = y0 + ROW * rows as f64;
-    rect(sheet, [x0, y0], [x1, top]);
-    for k in 1..rows {
-        line(
-            sheet,
-            [x0, y0 + ROW * k as f64],
-            [x1, y0 + ROW * k as f64],
-            Kind::Thin,
-        );
-    }
-    for &x in &cols[1..columns.len()] {
-        line(sheet, [x, y0], [x, top], Kind::Thin);
-    }
-    let fit = |t: &str, width: f64| {
-        let most = (width / (0.62 * 3.0)).floor() as usize;
-        if t.chars().count() <= most {
-            t.to_string()
-        } else {
-            let cut: String = t.chars().take(most.saturating_sub(1)).collect();
-            format!("{cut}…")
-        }
+    let cell = |p: &PartRow, c: &Column| match c {
+        Column::Item => p.item.to_string(),
+        Column::Qty => p.qty.to_string(),
+        Column::Number => p.number.trim().to_string(),
+        Column::Part => p.name.clone(),
+        Column::Description => p.description.trim().to_string(),
+        Column::Material => p.material.clone(),
     };
-    let row = |k: usize, cell: &dyn Fn(Column) -> String, sheet: &mut Sheet| {
-        let y = y0 + ROW * k as f64 + 1.9;
-        for (i, (column, _)) in columns.iter().enumerate() {
-            let c = cell(*column);
-            let width = cols[i + 1] - cols[i] - 2.0;
-            let centred = matches!(column, Column::Item | Column::Qty);
-            let at = if centred {
-                [0.5 * (cols[i] + cols[i + 1]), y]
-            } else {
-                [cols[i] + 1.5, y]
-            };
-            sheet.texts.push(Text {
-                at,
-                height: 3.0,
-                text: fit(&c, width),
-                centred,
-                angle: 0.0,
-            });
-        }
-    };
-    let head = |c: Column| match c {
-        Column::Item => "ITEM",
-        Column::Qty => "QTY",
-        Column::Number => "PART NO.",
-        Column::Part => "PART",
-        Column::Description => "DESCRIPTION",
-        Column::Material => "MATERIAL",
-    };
-    row(0, &|c| head(c).into(), sheet);
-    for (k, p) in parts.iter().enumerate() {
-        let cell = |c: Column| match c {
-            Column::Item => p.item.to_string(),
-            Column::Qty => p.qty.to_string(),
-            Column::Number => p.number.trim().to_string(),
-            Column::Part => p.name.clone(),
-            Column::Description => p.description.trim().to_string(),
-            Column::Material => p.material.clone(),
-        };
-        row(k + 1, &cell, sheet);
-    }
+    let row = |p: &PartRow| cols.iter().map(|c| cell(p, c)).collect();
+    parts.iter().map(row).collect()
 }
 
 /// The views laid out on the sheet `ann.format` asks for, in first- or third-angle
@@ -3222,24 +3176,42 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     }
     // (the block of fields stands on the title block where the paper is too narrow for both)
     let above = arrange::fields_above(ann);
-    if !ann.parts.is_empty() {
+    let notes = given::notes(ann);
+    let (cols, cells) = match &ctx.holes {
+        // the parts list (ISO 7573): the header next to the title block, item 1 above it and
+        // the others upwards
+        None if !ann.parts.is_empty() => {
+            let columns: Vec<_> = arrange::parts_wide(ctx);
+            let names: Vec<_> = columns.iter().map(|c| c.0).collect();
+            (
+                columns.iter().map(|c| c.1).collect(),
+                part_cells(&ann.parts, &names),
+            )
+        }
+        Some(holes) => (arrange::holes_wide(ctx), holes.cells()),
+        None => (Vec::new(), Vec::new()),
+    };
+    if !cells.is_empty() {
         // (in columns side by side where the paper is not high enough)
-        let mut from = 0;
-        let (columns, wide) = arrange::list_wide(ann);
-        for (k, n) in arrange::list_columns(ann).into_iter().enumerate() {
-            let own = &ann.parts[from..from + n];
-            parts_list(
-                &mut sheet,
-                own,
-                &columns,
-                tx1 - wide * k as f64,
-                ty1 + above,
-            );
+        let wide: f64 = cols.iter().map(|c: &tables::Col| c.1).sum();
+        let runs = arrange::list_columns(ctx);
+        let (mut from, up) = (0, ctx.holes.is_none());
+        let foot = ty1 + above + arrange::notes_high(ann);
+        for (k, n) in runs.iter().enumerate() {
+            let own = &cells[from..from + n];
+            // (the parts from the title block to the left, the holes as they are read)
+            let place = if up { k } else { runs.len() - 1 - k };
+            let y = if up {
+                foot
+            } else {
+                foot + tables::ROW * (n + 1) as f64
+            };
+            tables::draw(&mut sheet, &cols, own, [tx1 - wide * place as f64, y], up);
             from += n;
         }
     }
+    tables::revisions(&mut sheet, ann);
     // the notes given to the whole part, over the title block
-    let notes = given::notes(ann);
     let first = ty1 + above + given::NOTE_STEP * notes.len() as f64;
     for (i, t) in notes.into_iter().enumerate() {
         sheet.texts.push(Text {
@@ -3252,10 +3224,11 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     }
     // the fields filled in by hand: a block of cells left of the title block
     let t = &ann.title;
+    let revision = arrange::revision(ann);
     let cells = [
         [("Drawn by", &t.drawn_by), ("Date", &t.date)],
         [("Material", &t.material), ("Drawing no.", &t.number)],
-        [("Revision", &t.revision), ("", &t.revision)],
+        [("Revision", revision), ("", revision)],
     ];
     if arrange::has_fields(ann) {
         let (x0, x1, y0) = if above > 0.0 {

@@ -1397,6 +1397,21 @@ struct DrawingDto {
     /// The view and the place given by hand to some of that.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     given: Vec<GivenAtDto>,
+    /// The view whose holes are in a table (the one with most of them when empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hole_table: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    revisions: Vec<RevisionDto>,
+}
+
+/// A row of a sheet's table of revisions.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct RevisionDto {
+    mark: String,
+    what: String,
+    date: String,
+    by: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1907,6 +1922,15 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
                 place: g.place,
             })
             .collect(),
+        hole_table: d.hole_table.clone(),
+        revisions: (d.revisions.iter())
+            .map(|r| RevisionDto {
+                mark: r.mark.clone(),
+                what: r.what.clone(),
+                date: r.date.clone(),
+                by: r.by.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -1992,6 +2016,15 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
         symbols: d.symbols.into_iter().filter_map(symbol_of).collect(),
         bare: d.bare,
         placed: d.placed.into_iter().filter_map(placed_of).collect(),
+        hole_table: d.hole_table,
+        revisions: (d.revisions.into_iter())
+            .map(|r| nurbix_mesh::drawing::Revision {
+                mark: r.mark,
+                what: r.what,
+                date: r.date,
+                by: r.by,
+            })
+            .collect(),
         without_model: d.without_model,
         given: d
             .given
@@ -4727,6 +4760,13 @@ mod tests {
                             },
                         ],
                         dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
+                        hole_table: Some("Top".into()),
+                        revisions: vec![nurbix_mesh::drawing::Revision {
+                            mark: "B".into(),
+                            what: "Holes moved".into(),
+                            date: "2027-01-04".into(),
+                            by: "ab".into(),
+                        }],
                         symbols: vec![
                             nurbix_mesh::drawing::Symbol {
                                 view: "Front".into(),

@@ -805,6 +805,132 @@ mod tests {
     }
 
     #[test]
+    fn the_holes_of_a_view_go_into_a_table_with_tags_on_the_view() {
+        use nurbix_mesh::drawing::{
+            compose, layout_annotated, Annotations, Body, Drawing, Format, Kind, Paper, Revision,
+        };
+        let plate = box_part(100.0, 60.0, 12.0);
+        let cut = |a: &Part, b: Part| boolean(a, &b, nurbix_mesh::csg::BoolOp::Subtract).unwrap();
+        // four Ø6 through, two Ø10 5 deep, one of them under a counterbore of Ø16
+        let mut p = plate;
+        for (x, y) in [(10.0, 10.0), (90.0, 10.0), (10.0, 50.0), (90.0, 50.0)] {
+            p = cut(&p, at(cylinder_part(3.0, 30.0), x, y, -5.0));
+        }
+        p = cut(&p, at(cylinder_part(5.0, 20.0), 35.0, 30.0, 7.0));
+        p = cut(&p, at(cylinder_part(5.0, 20.0), 65.0, 30.0, -5.0));
+        p = cut(&p, at(cylinder_part(8.0, 20.0), 65.0, 30.0, 8.0));
+        let (mesh, _) = tessellate_part(&p, &TessParams::for_part(&p));
+        let bodies = [Body {
+            mesh: &mesh,
+            edges: &[],
+        }];
+        let solid = [crate::hlr::HlrBody::Brep(&p)];
+        let scene = crate::hlr::prepare(&solid);
+        let project = |s: &_| crate::hlr::view(&scene, s);
+        let sheets = Drawing::default().sheets;
+        let (views, marks) = compose(&bodies, &sheets, 0, &project, &|_| None, &|_, _| None);
+        let with = |table: Option<&str>, gdt: bool, revisions: usize, paper: Paper| {
+            let ann = Annotations {
+                features: drawing_features(&p, &mesh, &Xform::IDENTITY),
+                gdt,
+                hole_table: table.map(String::from),
+                revisions: (0..revisions)
+                    .map(|k| Revision {
+                        mark: ["A", "B", "C"][k % 3].into(),
+                        what: format!("change {k}"),
+                        date: "2027-01-04".into(),
+                        by: "ab".into(),
+                    })
+                    .collect(),
+                format: Format {
+                    paper,
+                    ..Format::default()
+                },
+                ..marks.clone()
+            };
+            layout_annotated(&views, &ann, "t")
+        };
+        let count = |s: &nurbix_mesh::drawing::Sheet, t: &str| {
+            s.texts.iter().filter(|x| x.text == t).count()
+        };
+        let plain = with(None, false, 0, Paper::A3);
+        assert_eq!((count(&plain, "4× Ø6 THRU"), count(&plain, "HOLE")), (1, 0));
+        for (table, gdt) in [("", false), ("Top", true)] {
+            let s = with(Some(table), gdt, 0, Paper::A3);
+            // no callout left; every tag once in the table and once on the view
+            assert!(!s.texts.iter().any(|t| t.text.contains('×')));
+            for tag in ["A1", "A2", "A3", "A4", "B1", "C1"] {
+                assert_eq!(count(&s, tag), 2, "{tag}");
+            }
+            assert_eq!((count(&s, "Ø6 THRU"), count(&s, "X0 Y0")), (4, 1));
+            assert_eq!(count(&s, "POSITION"), usize::from(gdt));
+            // A4 is the last of its kind: its row says where it is
+            let row = |tag: &str| -> Vec<&str> {
+                let y = s.texts.iter().filter(|t| t.text == tag && t.at[0] > 280.0);
+                let y = y.map(|t| t.at[1]).next().unwrap();
+                let mut all: Vec<_> = (s.texts.iter())
+                    .filter(|t| (t.at[1] - y).abs() < 0.6 && t.at[0] > 280.0)
+                    .collect();
+                all.sort_by(|a, b| a.at[0].total_cmp(&b.at[0]));
+                all.iter().map(|t| t.text.as_str()).collect()
+            };
+            assert_eq!(row("A4")[..4], ["A4", "90", "50", "Ø6 THRU"]);
+            assert_eq!(row("B1")[..4], ["B1", "35", "30", "Ø10 DEPTH 5"]);
+            assert_eq!(row("C1")[..3], ["C1", "65", "30"]);
+            assert!(
+                row("C1")[3].ends_with("CBORE Ø16 DEPTH 4"),
+                "{:?}",
+                row("C1")
+            );
+            assert!(
+                !gdt || row("A4")[4].starts_with("Ø0.1 A"),
+                "{:?}",
+                row("A4")
+            );
+            // each tag beside its own hole, clear of every circle
+            let f = s.frames.iter().find(|f| f.name == "Top").unwrap();
+            let k = (f.max[0] - f.min[0]) / 100.0;
+            for (tag, x, y, r) in [("A1", 10.0, 10.0, 3.0), ("C1", 65.0, 30.0, 8.0)] {
+                let t = s
+                    .texts
+                    .iter()
+                    .find(|t| t.text == tag && t.at[0] < f.max[0] + 9.0);
+                let t = t.unwrap().at;
+                let from = [t[0] - f.min[0] - x * k, t[1] + 1.75 - f.min[1] - y * k];
+                let far = from[0].hypot(from[1]);
+                assert!(far > r * k && far < r * k + 9.0, "{tag} {far}");
+            }
+        }
+        // a view with no holes has no table and keeps nothing back
+        let front = with(Some("Front"), false, 0, Paper::A3);
+        assert_eq!((count(&front, "HOLE"), count(&front, "4× Ø6 THRU")), (0, 1));
+        // the revisions hang in the corner over the views, the last one goes in the title block
+        for paper in [Paper::A4, Paper::A3] {
+            let s = with(Some(""), true, 3, paper);
+            assert_eq!(
+                (count(&s, "REV"), count(&s, "change 2")),
+                (1, 1),
+                "{paper:?}"
+            );
+            assert_eq!(
+                count(&s, "C"),
+                2 + s
+                    .texts
+                    .iter()
+                    .filter(|t| t.text == "C" && t.height == 3.5)
+                    .count()
+            );
+            let low = s.height - 10.0 - 4.0 * 6.0;
+            let left = s.width - 130.0;
+            let under = |p: [f64; 2]| p[0] < left || p[1] < low;
+            let own = |t: &&nurbix_mesh::drawing::Text| t.height > 3.2;
+            assert!(s.texts.iter().filter(own).all(|t| under(t.at)), "{paper:?}");
+            let thick = s.lines.iter().filter(|l| l.kind == Kind::Visible);
+            assert!(thick.flat_map(|l| [l.a, l.b]).all(under), "{paper:?}");
+        }
+    }
+
+    #[test]
     fn holes_rounds_and_datum_planes_are_found() {
         let part = block();
         let (mesh, _) = tessellate_part(&part, &TessParams::for_part(&part));
