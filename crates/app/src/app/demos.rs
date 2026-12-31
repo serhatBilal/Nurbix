@@ -2211,6 +2211,8 @@ impl NurbixApp {
                 app.camera.set_view(-55.0, 35.0);
             }
             (_, Some("flat-pattern")) => app.demo_flat(),
+            (_, Some("solid-to-sheet")) => app.demo_walls(false),
+            (_, Some("solid-to-sheet-made")) => app.demo_walls(true),
             (_, Some(d @ ("flat-drawing" | "flat-table"))) => {
                 app.demo_flat();
                 app.settings.drawing.sheets[0].bend_table = d == "flat-table";
@@ -2625,6 +2627,37 @@ impl NurbixApp {
         self.flat_pattern(id, None);
         self.selected = Some(id);
         self.fit_view();
+    }
+
+    /// The block of a desk console, the window open that makes it sheet metal; or that made.
+    fn demo_walls(&mut self, made: bool) {
+        use nurbix_brep::Xform;
+        use nurbix_nurbs::Vec3;
+        let of = |geom, xf| Arc::new(crate::model::Operand { geom, xf });
+        let cut = |a, b, xf| Geometry::Boolean {
+            a: of(a, Xform::IDENTITY),
+            b: of(b, xf),
+            op: nurbix_mesh::csg::BoolOp::Subtract,
+        };
+        let block = |sx, sy, sz| Geometry::Box { sx, sy, sz };
+        let tilt = Xform::rotation_about(Vec3::new(1.0, 0.0, 0.0), 25f64.to_radians());
+        let front = tilt.then(&Xform::translation(Vec3::new(-10.0, 0.0, 25.0)));
+        let geom = cut(block(160.0, 100.0, 60.0), block(180.0, 160.0, 80.0), front);
+        let hole = Geometry::Cylinder { r: 8.0, h: 80.0 };
+        let at = Xform::translation(Vec3::new(120.0, 50.0, -10.0));
+        let id = self.add(cut(geom, hole, at), [0.0; 3]);
+        self.rename(id, "Console".into());
+        self.selected = Some(id);
+        self.fit_view();
+        self.open_walls();
+        let Some(d) = self.walls.take() else { return };
+        if made {
+            if let Some(edit) = d.edit() {
+                self.commit_face_edit(id, edit);
+            }
+        } else {
+            self.walls = Some(d);
+        }
     }
 
     /// A drilled bracket of sheet metal and its flat pattern, that selected.

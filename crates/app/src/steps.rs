@@ -378,6 +378,9 @@ impl Names {
                 | FaceEdit::Lip { face, .. }
                 | FaceEdit::Sculpt { face, .. } => self.face(face),
                 FaceEdit::Move { faces, .. } | FaceEdit::Draft { faces, .. } => any(faces),
+                FaceEdit::ToSheet { face, bends, .. } => {
+                    (bends.iter_mut()).fold(self.face(face), |any, e| any | self.edge(e))
+                }
                 FaceEdit::Extend { edge, .. } | FaceEdit::Match { edge, .. } => self.edge(edge),
                 FaceEdit::Mirror(MirrorPlane { face, .. }) => {
                     face.as_mut().is_some_and(|f| self.face(f))

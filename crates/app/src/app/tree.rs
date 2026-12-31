@@ -84,6 +84,7 @@ fn body_icon(label: &str) -> Icon {
         "Skin surface" | "Coons surface" | "Gordon surface" | "Fill" | "Blend surface"
         | "Offset surface" | "Extend surface" | "Trim surface" | "Match surface" => Icon::Plane,
         "Thicken" => Icon::Thicken,
+        "Solid to sheet metal" => Icon::Sheet,
         "Scale" => Icon::Scale,
         "Bend" | "Twist" | "Taper" | "Stretch" => Icon::Flex,
         "Mirror image" | "Mirror and join" => Icon::Mirror,
@@ -112,6 +113,9 @@ fn feature_icon(name: &str) -> Icon {
     }
     if name == "Full round" {
         return Icon::FullRound;
+    }
+    if name.starts_with("Solid to sheet") {
+        return Icon::Sheet;
     }
     if name.starts_with("Split faces") {
         return Icon::SplitFace;

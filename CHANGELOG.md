@@ -90,6 +90,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Flat pattern of any bent sheet** (Create ▸ Flat pattern): of a sheet metal body with the holes cut in it since,
   or of a part read from a STEP file. Holes across a bend are rolled out with it, conical bends too; dimples and
   pockets are marked, not cut. Properties lists the bends; the DXF has layers for bends up and bends down.
+- **Solid to sheet metal** (Create menu): draw a housing as a block, choose the face to begin with and the edges to bend,
+  on marks in the view or in a list; walls that meet without a bend are cut apart with a gap, bend ends and corners
+  get reliefs. The sheet is drawn over the solid while you choose, and follows it afterwards.
 - **Bend tables**: K-factors, allowances or deductions by thickness, radius and angle, typed in or read from a CSV
   file, in place of one K-factor.
 - **Bends on drawings**: a flat pattern's bend lines say `UP 90° R2`, or have tags and a table.

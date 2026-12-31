@@ -853,6 +853,17 @@ enum FaceEditDto {
     Thicken {
         d: f64,
     },
+    /// The body made sheet metal.
+    ToSheet {
+        face: FaceDto,
+        bends: Vec<EdgeDto>,
+        thickness: f64,
+        radius: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outside: bool,
+        gap: f64,
+        relief: f64,
+    },
     /// The body made larger or smaller, by one factor (the first) or with `each` by three.
     Scale {
         about: [f64; 3],
@@ -2479,6 +2490,15 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         outside: lip.outside,
                     },
                     E::Thicken { d } => FaceEditDto::Thicken { d: *d },
+                    E::ToSheet { face, bends, how } => FaceEditDto::ToSheet {
+                        face: f(face),
+                        bends: bends.iter().map(edge_to).collect(),
+                        thickness: how.thickness,
+                        radius: how.radius,
+                        outside: how.outside,
+                        gap: how.gap,
+                        relief: how.relief,
+                    },
                     E::Scale { about, by, each } => FaceEditDto::Scale {
                         about: *about,
                         by: *by,
@@ -2893,6 +2913,25 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                             rib_thickness,
                             rib_length,
                             rib_offset,
+                        },
+                    },
+                    FaceEditDto::ToSheet {
+                        face,
+                        bends,
+                        thickness,
+                        radius,
+                        outside,
+                        gap,
+                        relief,
+                    } => E::ToSheet {
+                        face: f(face),
+                        bends: bends.into_iter().map(edge_from).collect(),
+                        how: nurbix_brep::to_sheet::ToSheet {
+                            thickness,
+                            radius,
+                            outside,
+                            gap,
+                            relief,
                         },
                     },
                     FaceEditDto::Lip {
@@ -4651,6 +4690,17 @@ mod tests {
                     groove: true,
                     gap: 0.15,
                     outside: false,
+                },
+            },
+            FaceEdit::ToSheet {
+                face: face(5),
+                bends: vec![nurbix_brep::EdgeRef::index(3)],
+                how: nurbix_brep::to_sheet::ToSheet {
+                    thickness: 1.2,
+                    radius: 2.5,
+                    outside: true,
+                    gap: 0.3,
+                    relief: 1.0,
                 },
             },
         ] {

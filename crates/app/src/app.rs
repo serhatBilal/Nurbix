@@ -99,6 +99,7 @@ mod tools;
 mod tree;
 mod viewcube;
 mod viewport;
+mod walls;
 mod welcome;
 mod wires;
 mod work;
@@ -532,6 +533,7 @@ pub struct NurbixApp {
     /// Modify ▸ Hole…, while open.
     hole_dialog: Option<holes::HoleDialog>,
     plastic: Option<plastic::PlasticDialog>,
+    walls: Option<walls::WallsDialog>,
     /// Modify ▸ Feature pattern…, while open.
     feature_pattern: Option<patterns::FeaturePatternDialog>,
     /// Create ▸ Standard part…, while open.
@@ -896,6 +898,7 @@ impl NurbixApp {
             ref_dialog: None,
             hole_dialog: None,
             plastic: None,
+            walls: None,
             feature_pattern: None,
             standard_part: None,
             gears: None,
@@ -1545,6 +1548,7 @@ impl eframe::App for NurbixApp {
         self.member_pick_ui(ctx);
         self.hole_dialog_ui(ctx);
         self.plastic_dialog_ui(ctx);
+        self.walls_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.gears_ui(ctx);

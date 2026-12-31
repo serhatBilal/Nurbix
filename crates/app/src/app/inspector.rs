@@ -80,6 +80,7 @@ impl NurbixApp {
         let mut geom_changed = false;
         let mut open_net = false;
         let mut open_own = false;
+        let mut open_walls = false;
         let mut look_changed = false;
 
         let mut track = |r: &egui::Response, flag: &mut bool| {
@@ -202,6 +203,14 @@ impl NurbixApp {
                             };
                             dv(ui, name, by, least, &mut geom_changed);
                         }
+                    }
+                    crate::model::FaceEdit::ToSheet { bends, how, .. } => {
+                        geom_changed |= super::walls::values(ui, how);
+                        ui.label(tr("Bends"));
+                        if ui.button(tf!("{} chosen…", bends.len())).clicked() {
+                            open_walls = true;
+                        }
+                        ui.end_row();
                     }
                     crate::model::FaceEdit::Thicken { d } => {
                         dv(ui, "Thickness", d, f64::MIN, &mut geom_changed);
@@ -1273,6 +1282,8 @@ impl NurbixApp {
         }
         if open_own {
             self.open_own_edit(id, top_at);
+        } else if open_walls {
+            self.open_walls_of(id, top_at);
         }
         self.part_data_section(ui, id);
         self.component_section(ui, id);

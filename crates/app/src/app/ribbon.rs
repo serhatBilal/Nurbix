@@ -56,6 +56,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                                 (Cmd::AddTorus, Icon::Torus),
                                 (Cmd::SheetMetal, Icon::Sheet),
                                 (Cmd::SheetFromSketch, Icon::Sheet),
+                                (Cmd::ToSheet, Icon::Sheet),
                                 (Cmd::FlatPattern, Icon::Sheet),
                                 (Cmd::Relief, Icon::Relief),
                             ]),

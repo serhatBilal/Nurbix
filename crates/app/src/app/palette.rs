@@ -140,6 +140,7 @@ pub(super) enum Cmd {
     SheetMetal,
     SheetFromSketch,
     FlatPattern,
+    ToSheet,
     MoveFace,
     DraftFaces,
     DeleteFace,
@@ -675,6 +676,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "sac metal eskiz",
     ),
     (
+        Cmd::ToSheet,
+        "Create > Solid to sheet metal…",
+        "sac katı çevir dönüştür büküm kutu tava convert rip",
+    ),
+    (
         Cmd::FlatPattern,
         "Create > Flat pattern",
         "sac açınım unfold aç dxf lazer büküm",
@@ -1126,6 +1132,7 @@ impl NurbixApp {
             | Cmd::RepairMesh
             | Cmd::Mold
             | Cmd::FlatPattern
+            | Cmd::ToSheet
             | Cmd::SurfOffset
             | Cmd::SurfThicken
             | Cmd::Scale
@@ -1481,6 +1488,7 @@ impl NurbixApp {
             ),
             Cmd::SheetFromSketch => self.sheet_from_sketch(),
             Cmd::FlatPattern => self.flat_of_selected(),
+            Cmd::ToSheet => self.open_walls(),
             Cmd::MoveFace => self.open_face_tool(super::faces::FaceToolKind::Move),
             Cmd::DraftFaces => self.open_face_tool(super::faces::FaceToolKind::Draft),
             Cmd::DeleteFace => self.delete_picked_face(),

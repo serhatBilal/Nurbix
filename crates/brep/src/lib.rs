@@ -54,6 +54,7 @@ pub mod surfacing;
 pub mod sweep;
 pub mod tess;
 pub mod thread;
+pub mod to_sheet;
 pub mod topo;
 pub mod tree;
 mod trim_shell;
