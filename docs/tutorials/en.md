@@ -43,10 +43,10 @@ An assembly is several bodies in one project; mates say how they sit on each oth
 **Assembly ▸ Interference check** shows any overlap; **Assembly ▸ Bill of materials** lists the parts.
 
 ## 4. A technical drawing
-1. Open or make a part, then **File ▸ Export drawing (PDF / SVG / DXF)…**.
+1. Open or make a part, then **File ▸ Export drawing (PDF / SVG / DXF / DWG)…**.
 2. The drawing shows the front, top, side and isometric views with dimensions and a title block.
 3. Tick **Section view A-A** for a section through the middle; choose a detail view if a small feature needs it.
-4. Set the tolerances (they are kept with the project) and save as PDF, SVG or DXF.
+4. Set the tolerances (they are kept with the project) and save as PDF, SVG, DXF or DWG.
 
 ![The drawing window with a section view](g-drawing)
 

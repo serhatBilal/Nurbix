@@ -44,13 +44,13 @@ usage:
 
 input:  .step .stp .igs .iges .x_t .x_b (Parasolid) .jt (JT 9/10) .FCStd (FreeCAD) .brep .brp .3dm (Rhino)
         (OCCT) .stl .obj .3mf .nbx
-output: .step .stp .igs .iges .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf,
+output: .step .stp .igs .iges .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf .dwg,
         a 3D PDF (.pdf with --3d)
 window options: --open <file>  --screenshot <png>  --demo <name>  --lang <en|tr>";
 
 /// The formats `convert` writes.
-const OUTPUTS: [&str; 12] = [
-    "step", "stp", "igs", "iges", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf",
+const OUTPUTS: [&str; 13] = [
+    "step", "stp", "igs", "iges", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf", "dwg",
 ];
 
 /// The version with the commit it is built from, e.g. `0.1.0 (1a2b3c4d5)`.
@@ -485,7 +485,7 @@ fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String
                 format!("Exported {n} bodies to {}", output.display()),
             )
         }
-        "pdf" | "svg" | "dxf" => {
+        "pdf" | "svg" | "dxf" | "dwg" => {
             use crate::app::drawing::{drawing_files_of, sheet_path, DrawingFormat};
             let mut files = drawing_files_of(
                 &loaded.bodies,
@@ -498,7 +498,7 @@ fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String
             .into_iter();
             let first = files.next().ok_or(NOTHING)?;
             let mut done = format!("Drawing written to {}", output.display());
-            // (an SVG or a DXF is one sheet: the others in files beside it)
+            // (all but a PDF are of one sheet: the others in files beside it)
             for (i, bytes) in files.enumerate() {
                 let path = sheet_path(output, i + 2);
                 std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -856,15 +856,16 @@ mod tests {
                 continue;
             }
             // a drawing: its sizes written on it
-            if matches!(ext, "pdf" | "svg" | "dxf") {
+            if matches!(ext, "pdf" | "svg" | "dxf" | "dwg") {
                 let bytes = std::fs::read(&out).unwrap();
                 let head: &[u8] = match ext {
                     "pdf" => b"%PDF-1.4",
                     "svg" => b"<svg",
+                    "dwg" => b"AC1015",
                     _ => b"0\nSECTION",
                 };
                 assert!(bytes.starts_with(head), "{ext}");
-                if ext != "pdf" {
+                if !matches!(ext, "pdf" | "dwg") {
                     let text = String::from_utf8(bytes).unwrap();
                     assert!(text.contains("30") && text.contains("20"), "{ext}");
                 }

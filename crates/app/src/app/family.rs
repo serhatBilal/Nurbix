@@ -35,7 +35,7 @@ const CELL_WIDTH: f32 = 96.0;
 const ROW_HEIGHT: f32 = 24.0;
 
 /// The formats every member can be written in: (extension, name).
-const FORMATS: [(&str, &str); 9] = [
+const FORMATS: [(&str, &str); 10] = [
     ("step", "STEP"),
     ("iges", "IGES"),
     ("stl", "STL"),
@@ -45,6 +45,7 @@ const FORMATS: [(&str, &str); 9] = [
     ("nbx", "Nurbix project"),
     ("pdf", "Drawing (PDF)"),
     ("dxf", "Drawing (DXF)"),
+    ("dwg", "Drawing (DWG)"),
 ];
 
 /// What the window asks for.

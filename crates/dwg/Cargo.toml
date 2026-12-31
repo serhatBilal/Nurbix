@@ -1,6 +1,6 @@
 [package]
 name = "nurbix-dwg"
-description = "DWG (R14 to R2018) reader for Nurbix: the lines, arcs, circles and polylines of a drawing"
+description = "DWG reader (R14 to R2018: the lines, arcs, circles and polylines of a drawing) and writer (R2000) for Nurbix"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true

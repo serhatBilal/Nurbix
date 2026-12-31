@@ -1,7 +1,7 @@
 //! Technical drawings: orthographic views of triangle meshes with their model edges and
 //! silhouettes, split into visible and hidden lines, laid out first-angle (ISO E) on a sheet
 //! with dimensions and geometric tolerances (see [`layout_annotated`]), and written as SVG,
-//! DXF or PDF.
+//! DXF, DWG or PDF.
 
 use crate::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 mod annotate;
 mod arrange;
+mod dwg;
 pub mod gdt;
 mod given;
 mod pdf;
@@ -20,6 +21,7 @@ pub use annotate::{
     layout_annotated, Annotations, ArrowMark, DetailMark, Feature, HoleNote, PartRow, SectionMark,
     Tolerances,
 };
+pub use dwg::to_dwg;
 pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
 pub use sheets::{
@@ -43,6 +45,27 @@ pub enum Kind {
     Center,
     /// What is there at another time: the other position of what moves (long dash, two dots).
     Phantom,
+}
+
+impl Kind {
+    const ALL: [Kind; 5] = [
+        Kind::Visible,
+        Kind::Hidden,
+        Kind::Thin,
+        Kind::Center,
+        Kind::Phantom,
+    ];
+
+    /// The layer its lines are on in a DXF.
+    fn layer(self) -> &'static str {
+        match self {
+            Kind::Visible => "VISIBLE",
+            Kind::Hidden => "HIDDEN",
+            Kind::Thin => "THIN",
+            Kind::Center => "CENTER",
+            Kind::Phantom => "PHANTOM",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1508,10 +1531,32 @@ pub fn to_svg(sheet: &Sheet) -> String {
     s
 }
 
+/// How high the capitals of a text are for its height here, that of the font (DXF and DWG tell
+/// that of the capitals).
+const CAPITALS: f64 = 0.72;
+
+/// A text as DXF and DWG have it: the diameter, plus-minus and degree signs as AutoCAD's codes,
+/// any other letter outside ASCII by its number.
+fn cad_text(says: &str) -> String {
+    let mut text = String::new();
+    for c in says.chars() {
+        match c {
+            'Ø' | '⌀' => text.push_str("%%c"),
+            '±' => text.push_str("%%p"),
+            '°' => text.push_str("%%d"),
+            '×' => text.push('x'),
+            '\u{2044}' => text.push('/'),
+            c if c.is_ascii() => text.push(c),
+            c => {
+                let _ = write!(text, "\\U+{:04X}", c as u32);
+            }
+        }
+    }
+    text
+}
+
 /// The sheet as DXF (R12): layers VISIBLE, HIDDEN (dashed) and THIN, texts on TEXT.
 pub fn to_dxf(sheet: &Sheet) -> String {
-    // (a DXF gives the height of the capitals, the texts here that of the font)
-    const CAPITALS: f64 = 0.72;
     let mut s = String::from(
         "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
          0\nSECTION\n2\nTABLES\n\
@@ -1533,28 +1578,34 @@ pub fn to_dxf(sheet: &Sheet) -> String {
         let _ = write!(s, "0\nLAYER\n2\n{name}\n70\n0\n62\n{color}\n6\n{ltype}\n");
     }
     s.push_str("0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
-    for l in &sheet.lines {
-        let layer = match l.kind {
-            Kind::Visible => "VISIBLE",
-            Kind::Hidden => "HIDDEN",
-            Kind::Thin => "THIN",
-            Kind::Center => "CENTER",
-            Kind::Phantom => "PHANTOM",
-        };
-        let _ = write!(
-            s,
-            "0\nLINE\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n",
-            l.a[0], l.a[1], l.b[0], l.b[1]
-        );
+    for kind in Kind::ALL {
+        let layer = kind.layer();
+        for (_, p) in runs(sheet, kind) {
+            if let [a, b] = p[..] {
+                let _ = write!(
+                    s,
+                    "0\nLINE\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n",
+                    a[0], a[1], b[0], b[1]
+                );
+                continue;
+            }
+            // a dashed curve as one polyline, its pattern going on over the corners
+            let _ = write!(
+                s,
+                "0\nPOLYLINE\n8\n{layer}\n66\n1\n10\n0.0\n20\n0.0\n30\n0.0\n70\n128\n"
+            );
+            for q in p {
+                let _ = write!(
+                    s,
+                    "0\nVERTEX\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n",
+                    q[0], q[1]
+                );
+            }
+            let _ = write!(s, "0\nSEQEND\n8\n{layer}\n");
+        }
     }
     for a in &sheet.arcs {
-        let layer = match a.kind {
-            Kind::Visible => "VISIBLE",
-            Kind::Hidden => "HIDDEN",
-            Kind::Thin => "THIN",
-            Kind::Center => "CENTER",
-            Kind::Phantom => "PHANTOM",
-        };
+        let layer = a.kind.layer();
         if a.full() {
             let _ = write!(
                 s,
@@ -1581,22 +1632,7 @@ pub fn to_dxf(sheet: &Sheet) -> String {
         );
     }
     for t in &sheet.texts {
-        // the diameter, plus-minus and degree signs as AutoCAD control codes
-        let mut text = String::new();
-        for c in t.text.chars() {
-            match c {
-                'Ø' | '⌀' => text.push_str("%%c"),
-                '±' => text.push_str("%%p"),
-                '°' => text.push_str("%%d"),
-                '×' => text.push('x'),
-                '\u{2044}' => text.push('/'),
-                c if c.is_ascii() => text.push(c),
-                // (any other letter by its number, as the format has it)
-                c => {
-                    let _ = write!(text, "\\U+{:04X}", c as u32);
-                }
-            }
-        }
+        let text = cad_text(&t.text);
         let _ = write!(
             s,
             "0\nTEXT\n8\nTEXT\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n{}\n1\n{}\n",

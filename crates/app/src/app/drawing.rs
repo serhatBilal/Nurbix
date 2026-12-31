@@ -1,5 +1,5 @@
-//! File ▸ Export drawing: technical drawing of the bodies on any number of sheets (SVG, DXF or
-//! PDF), dimensioned from their exact faces, with datums and geometric tolerances for a single
+//! File ▸ Export drawing: technical drawing of the bodies on any number of sheets (SVG, DXF,
+//! DWG or PDF), dimensioned from their exact faces, with datums and geometric tolerances for a single
 //! part. The sheets are the project's (saved with it), set in the Drawing window.
 
 use super::sheet_pmi::{self, on_sheet, standing, Standing};
@@ -9,9 +9,9 @@ use crate::model::{refresh_cache, BuiltCache};
 use eframe::egui;
 use nurbix_mesh::drawing::placed::{Held, Placed, Target};
 use nurbix_mesh::drawing::{
-    compose, layout_annotated, to_dxf, to_pdf_pages, to_svg, Annotations, Body, CircArc, DimStyle,
-    Drawing, Edit, Kind, Line, Removal, Setup, Sheet, Side, Symbol, SymbolKind, Tolerances, View,
-    WeldKind,
+    compose, layout_annotated, to_dwg, to_dxf, to_pdf_pages, to_svg, Annotations, Body, CircArc,
+    DimStyle, Drawing, Edit, Kind, Line, Removal, Setup, Sheet, Side, Symbol, SymbolKind,
+    Tolerances, View, WeldKind,
 };
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -24,11 +24,12 @@ const GENERAL: [&str; 4] = ["ISO 2768-fH", "ISO 2768-mK", "ISO 2768-cL", "ISO 27
 pub(crate) enum DrawingFormat {
     Svg,
     Dxf,
+    Dwg,
     Pdf,
 }
 
 impl DrawingFormat {
-    /// The format a file's name asks for: by its extension, SVG unless DXF or PDF.
+    /// The format a file's name asks for: by its extension, SVG unless DXF, DWG or PDF.
     pub(crate) fn of_path(p: &std::path::Path) -> Self {
         let ext = p
             .extension()
@@ -36,6 +37,7 @@ impl DrawingFormat {
             .unwrap_or_default();
         match ext.as_str() {
             "dxf" => DrawingFormat::Dxf,
+            "dwg" => DrawingFormat::Dwg,
             "pdf" => DrawingFormat::Pdf,
             _ => DrawingFormat::Svg,
         }
@@ -43,7 +45,7 @@ impl DrawingFormat {
 }
 
 /// The files (`format`) of the drawing's sheets, or of the one `only`: a PDF holds them all, an
-/// SVG or a DXF one each. Sheets with nothing on them are left out; no file when that leaves
+/// SVG, a DXF or a DWG one each. Sheets with nothing on them are left out; no file when that leaves
 /// none. `cache` must be up to date.
 pub(crate) fn drawing_files_of(
     bodies: &[crate::model::Body],
@@ -68,6 +70,11 @@ pub(crate) fn drawing_files_of(
     match format {
         DrawingFormat::Svg => sheets.iter().map(|s| to_svg(s).into_bytes()).collect(),
         DrawingFormat::Dxf => sheets.iter().map(|s| to_dxf(s).into_bytes()).collect(),
+        DrawingFormat::Dwg => {
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let now = since.map_or(0, |d| d.as_secs());
+            sheets.iter().map(|s| to_dwg(s, now)).collect()
+        }
         DrawingFormat::Pdf => vec![to_pdf_pages(&sheets, title)],
     }
 }
@@ -1154,7 +1161,7 @@ impl NurbixApp {
                     if ui.button(tr("Defaults")).clicked() {
                         *t = Tolerances::default();
                     }
-                    if ui.button(tr("Export PDF / SVG / DXF…")).clicked() {
+                    if ui.button(tr("Export PDF / SVG / DXF / DWG…")).clicked() {
                         export = true;
                     }
                 });
@@ -1295,6 +1302,7 @@ impl NurbixApp {
             .add_filter(tr("PDF drawing"), &["pdf"])
             .add_filter(tr("SVG drawing"), &["svg"])
             .add_filter(tr("DXF drawing"), &["dxf"])
+            .add_filter(tr("DWG drawing"), &["dwg"])
             .set_file_name("drawing.pdf")
             .save_file()
         else {
@@ -1305,7 +1313,7 @@ impl NurbixApp {
         self.when_built(move |app| {
             let (bodies, cache) = app.model_copy();
             let drawing = app.settings.drawing.clone();
-            // a PDF holds every sheet, an SVG or a DXF the one open
+            // a PDF holds every sheet, the other formats the one open
             let only = (format != DrawingFormat::Pdf).then_some(app.drawing_preview.at);
             app.export_task(path, move |path| {
                 let title = path
@@ -1379,6 +1387,36 @@ mod tests {
         let mut cache = BuiltCache::default();
         refresh_cache(&bodies, &mut cache);
         (bodies, cache)
+    }
+
+    /// A DWG holds what the DXF of the same drawing does.
+    #[test]
+    fn a_dwg_is_the_same_drawing_as_the_dxf() {
+        let bodies = vec![ModelBody {
+            geom: Geometry::Cylinder { r: 20.0, h: 30.0 },
+            rot: [25.0, 0.0, 0.0],
+            ..block().0[0].clone()
+        }];
+        let mut cache = BuiltCache::default();
+        refresh_cache(&bodies, &mut cache);
+        let of = |f| drawing_file_of(&bodies, &cache, &Setup::default(), "a", f).unwrap();
+        let dxf = String::from_utf8(of(DrawingFormat::Dxf)).unwrap();
+        let d = nurbix_dwg::read_dwg(&of(DrawingFormat::Dwg)).unwrap();
+        assert_eq!(d.insunits, Some(4));
+        let count = |kind: &str| dxf.matches(&format!("\n0\n{kind}\n")).count();
+        let has =
+            |f: &dyn Fn(&nurbix_dwg::Entity) -> bool| d.entities.iter().filter(|e| f(e)).count();
+        use nurbix_dwg::Entity as E;
+        assert_eq!(has(&|e| matches!(e, E::Line { .. })), count("LINE"));
+        assert_eq!(has(&|e| matches!(e, E::Arc { .. })), count("ARC"));
+        assert_eq!(has(&|e| matches!(e, E::Circle { .. })), count("CIRCLE"));
+        // the hidden halves of the tilted rims are dashed curves
+        let bent = has(&|e| matches!(e, E::Poly { verts, .. } if verts.len() > 2));
+        assert_eq!(bent, count("POLYLINE"));
+        assert!(bent > 0);
+        let skipped = |k: &str| d.skipped.get(k).copied().unwrap_or(0);
+        assert_eq!(skipped("TEXT"), count("TEXT"));
+        assert_eq!(skipped("SOLID"), count("SOLID"));
     }
 
     #[test]
@@ -1505,6 +1543,7 @@ mod tests {
             assert!(svg.contains(want), "{want} missing");
         }
         let of = |p: &str| DrawingFormat::of_path(std::path::Path::new(p));
+        assert_eq!(of("e.DWG"), DrawingFormat::Dwg);
         assert_eq!(
             (of("a.PDF"), of("b.dxf"), of("c.svg"), of("d")),
             (

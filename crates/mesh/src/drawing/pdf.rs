@@ -61,6 +61,11 @@ fn width(b: u8) -> f64 {
     })
 }
 
+/// The width of `text` in a font `height` high.
+pub(super) fn text_width(text: &str, height: f64) -> f64 {
+    pdf_string(text).1 / 1000.0 * height
+}
+
 /// `text` as a PDF string of WinAnsi codes, and its width in thousandths of the font size.
 fn pdf_string(text: &str) -> (String, f64) {
     let mut s = String::from("(");

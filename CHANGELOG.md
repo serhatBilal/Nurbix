@@ -80,6 +80,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Half and broken-out sections on drawings.** A section can cut one half of the view and leave the other as it is
   seen from outside; or open a piece of any flat view: click round it on the sheet and the model is cut there down
   to the axis of the hole in it, or as deep as you say.
+- **Drawings as DWG** (R2000, which every CAD program of today opens): lines on layers with their widths and dash
+  patterns, arcs whole, texts as texts. Dashed curves in a DXF are one polyline now, their dashes even all along.
 - **The other position of what moves on drawings:** an open lid or the far end of a stroke, in thin dash and two dots,
   worked out from a hinge, slider or angle mate at another value.
 - **Tables on drawings.** The holes of a view in a table with their places, sizes and depths, a tag on each in place of

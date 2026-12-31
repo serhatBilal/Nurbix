@@ -284,7 +284,7 @@ pub(super) const LESSONS: &[Lesson] = &[
                 }),
             },
             Step {
-                text: "A dimension can be dragged where it reads best, a view too. Then press Export PDF / SVG / DXF… and save the sheet.",
+                text: "A dimension can be dragged where it reads best, a view too. Then press Export PDF / SVG / DXF / DWG… and save the sheet.",
                 at: At::Nowhere,
                 done: Some(|a, _| a.lesson_saw == Some("drawing")),
             },

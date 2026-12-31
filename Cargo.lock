@@ -1950,6 +1950,7 @@ version = "0.1.0-beta.10"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.8.9",
+ "nurbix-dwg",
  "nurbix-nurbs",
  "rayon",
  "robust",

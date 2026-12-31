@@ -327,3 +327,196 @@ fn fit_points_make_the_control_points_autocad_keeps() {
     assert!(interpolate(&[[0.0; 3]], None, None, Param::Chord).is_none());
     assert!(interpolate(&[[0.0; 3], [0.0; 3]], None, None, Param::Chord).is_none());
 }
+
+/// A page with every kind of thing on it, and `more` lines beside.
+fn a_page(more: usize) -> crate::Page {
+    use crate::{Item, Layer, Page};
+    let layer = |name, color, width, dashes| Layer {
+        name,
+        color,
+        width,
+        dashes,
+    };
+    let text = |at, angle, centred, text: &str| Item::Text {
+        at,
+        height: 2.5,
+        angle,
+        centred,
+        text: text.into(),
+    };
+    let mut items = vec![
+        (
+            0,
+            Item::Line {
+                a: [10.0, 20.0],
+                b: [110.0, 20.0],
+            },
+        ),
+        (
+            1,
+            Item::Path(vec![[0.0, 0.0], [5.0, 1.0], [9.0, 3.5], [9.0, 8.0]]),
+        ),
+        (
+            0,
+            Item::Circle {
+                c: [50.0, 60.0],
+                r: 12.5,
+            },
+        ),
+        (
+            1,
+            Item::Arc {
+                c: [80.0, 60.0],
+                r: 7.0,
+                a0: -0.5,
+                a1: 1.25,
+            },
+        ),
+        (0, Item::Fill([[1.0, 1.0], [2.0, 1.0], [1.5, 3.0]])),
+        (0, text([30.0, 40.0], 0.0, None, "%%c12 H7")),
+        (0, text([60.0, 40.0], 1.0, Some(14.0), "Şaft \u{1f600}")),
+        // what is no drawing at all is left out
+        (
+            0,
+            Item::Line {
+                a: [f64::NAN, 0.0],
+                b: [1.0, 0.0],
+            },
+        ),
+        (
+            7,
+            Item::Circle {
+                c: [0.0, 0.0],
+                r: 1.0,
+            },
+        ),
+    ];
+    items.extend((0..more).map(|k| {
+        let x = k as f64;
+        (
+            k % 2,
+            Item::Line {
+                a: [x, 0.0],
+                b: [x, 1.0],
+            },
+        )
+    }));
+    Page {
+        size: [420.0, 297.0],
+        layers: vec![
+            layer("VISIBLE", 7, 50, &[]),
+            layer("HIDDEN", 8, 25, &[1.5, -1.0]),
+        ],
+        items,
+        when: [2_461_041, 43_200_000],
+    }
+}
+
+#[test]
+fn a_drawing_written_reads_back() {
+    let d = read_dwg(&crate::write_dwg(&a_page(0))).unwrap();
+    assert_eq!((d.version.as_str(), d.insunits), ("R2000", Some(4)));
+    assert_eq!(
+        kinds(&d),
+        BTreeMap::from([("arc", 1), ("circle", 1), ("line", 1), ("poly", 1)])
+    );
+    // the filled triangle and the texts are kinds the reader counts alone
+    let of = |k: &str| d.skipped.get(k).copied().unwrap_or(0);
+    assert_eq!(
+        (of("SOLID"), of("TEXT"), d.skipped.len()),
+        (1, 2, 2),
+        "{:?}",
+        d.skipped
+    );
+    let up = [0.0, 0.0, 1.0];
+    assert!(d.entities.contains(&Entity::Line {
+        a: [10.0, 20.0, 0.0],
+        b: [110.0, 20.0, 0.0],
+        ext: up
+    }));
+    assert!(d.entities.contains(&Entity::Circle {
+        c: [50.0, 60.0, 0.0],
+        r: 12.5,
+        ext: up
+    }));
+    assert!(d
+        .entities
+        .iter()
+        .any(|e| matches!(e, Entity::Arc { r, a0, a1, .. }
+        if *r == 7.0 && (a0 - (std::f64::consts::TAU - 0.5)).abs() < 1e-12 && *a1 == 1.25)));
+    let bent: Vec<_> = [[0.0, 0.0], [5.0, 1.0], [9.0, 3.5], [9.0, 8.0]]
+        .map(|p| (p, 0.0))
+        .into();
+    assert!(d
+        .entities
+        .iter()
+        .any(|e| matches!(e, Entity::Poly { verts, closed: false, .. }
+        if *verts == bent)));
+    // nothing on it, and more than one piece of the object map holds
+    assert!(read_dwg(&crate::write_dwg(&crate::Page::default()))
+        .unwrap()
+        .entities
+        .is_empty());
+    let d = read_dwg(&crate::write_dwg(&a_page(5000))).unwrap();
+    assert_eq!(kinds(&d)["line"], 5001);
+}
+
+/// Every checksum of the file, by the places its header tells, as `tests/data`'s file made by
+/// AutoCAD has them.
+#[test]
+fn what_is_written_is_put_together_as_autocad_does() {
+    use crate::write::crc;
+    let le = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+    let short = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    for (b, name) in [
+        (R2000.to_vec(), "sample"),
+        (crate::write_dwg(&a_page(3000)), "own"),
+    ] {
+        let n = le(&b, 0x15);
+        let end = 0x19 + 9 * n;
+        assert_eq!(short(&b, end), crc(&b[..end]), "{name}");
+        let at = |k: usize| (le(&b, 0x1a + 9 * k), le(&b, 0x1e + 9 * k));
+        // the variables and the classes, between marks that are each other turned over
+        for k in [0, 1] {
+            let (o, size) = at(k);
+            let data = le(&b, o + 16);
+            assert_eq!(size, data + 38, "{name} {k}");
+            assert_eq!(short(&b, o + 20 + data), crc(&b[o + 16..o + 20 + data]));
+            let (from, to) = (&b[o..o + 16], &b[o + size - 16..o + size]);
+            assert!(from.iter().zip(to).all(|(x, y)| *x == !*y));
+        }
+        // the map of the objects, and each of them
+        let (mut o, size) = at(2);
+        let end = o + size;
+        loop {
+            let n = usize::from(u16::from_be_bytes([b[o], b[o + 1]]));
+            assert_eq!(
+                u16::from_be_bytes([b[o + n], b[o + n + 1]]),
+                crc(&b[o..o + n])
+            );
+            assert!(n <= 2034);
+            o += n + 2;
+            if n == 2 {
+                break;
+            }
+        }
+        assert_eq!(o, end, "{name}");
+        let map = crate::container::r15(&b).unwrap().map;
+        for (h, o) in &map {
+            let mut bits = crate::bits::Bits::at(&b, *o);
+            let size = bits.ms().unwrap() as usize;
+            let end = bits.p / 8 + size;
+            assert_eq!(short(&b, end), crc(&b[*o..end]), "{name} {h:x}");
+        }
+        // the second header
+        let mark = [0xD4, 0x7B, 0x21, 0xCE, 0x28, 0x93, 0x9F, 0xBF];
+        let o = b.windows(8).rposition(|w| w == mark).unwrap();
+        let size = le(&b, o + 16);
+        assert_eq!(b[o + 16 + size], !mark[0]);
+        assert_eq!(
+            short(&b, o + size + 6),
+            crc(&b[o + 16..o + size + 6]),
+            "{name}"
+        );
+    }
+}

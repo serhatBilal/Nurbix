@@ -597,7 +597,7 @@ impl Session {
                         or extrude / revolve / roof a profile; combine with boolean, drill with \
                         hole, copy with pattern or mirror. List edges or faces before rounding \
                         or shelling. Check with measure, mass, section, interference and render; \
-                        write files with export, drawing (PDF/SVG/DXF) and cam (G-code); drive \
+                        write files with export, drawing (PDF/SVG/DXF/DWG) and cam (G-code); drive \
                         sizes with parameters and make a family of parts from a table; undo \
                         takes back a change."
                 })

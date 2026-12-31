@@ -409,14 +409,14 @@ pub fn minkowski(py: Python<'_>, a: &PyPart, b: &PyPart) -> PyResult<PyPart> {
     Ok(faceted(&sum, "minkowski"))
 }
 
-/// A technical drawing of `parts` written to `path` (.pdf, .svg or .dxf by the extension):
+/// A technical drawing of `parts` written to `path` (.pdf, .svg, .dxf or .dwg by the extension):
 /// front, top, side and isometric views with their visible and hidden lines, dimensions and a
 /// title block.
 #[pyfunction]
 #[pyo3(signature = (parts, path, title = None))]
 pub fn drawing(parts: Vec<PyRef<'_, PyPart>>, path: &str, title: Option<String>) -> PyResult<()> {
     use nurbix_mesh::drawing::{
-        layout_annotated, standard_views, to_dxf, to_pdf, to_svg, Annotations,
+        layout_annotated, standard_views, to_dwg, to_dxf, to_pdf, to_svg, Annotations,
     };
     if parts.is_empty() {
         return Err(PyValueError::new_err("no parts to draw"));
@@ -426,9 +426,9 @@ pub fn drawing(parts: Vec<PyRef<'_, PyPart>>, path: &str, title: Option<String>)
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !matches!(ext.as_str(), "pdf" | "svg" | "dxf") {
+    if !matches!(ext.as_str(), "pdf" | "svg" | "dxf" | "dwg") {
         return Err(PyValueError::new_err(
-            "the drawing is written as .pdf, .svg or .dxf",
+            "the drawing is written as .pdf, .svg, .dxf or .dwg",
         ));
     }
     let title = title.unwrap_or_else(|| {
@@ -459,6 +459,10 @@ pub fn drawing(parts: Vec<PyRef<'_, PyPart>>, path: &str, title: Option<String>)
     let bytes = match ext.as_str() {
         "pdf" => to_pdf(&sheet, &title),
         "svg" => to_svg(&sheet).into_bytes(),
+        "dwg" => {
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            to_dwg(&sheet, since.map_or(0, |d| d.as_secs()))
+        }
         _ => to_dxf(&sheet).into_bytes(),
     };
     std::fs::write(path, bytes).map_err(|e| PyIOError::new_err(format!("{path}: {e}")))

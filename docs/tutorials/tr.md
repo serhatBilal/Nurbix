@@ -43,10 +43,10 @@ Montaj tek projedeki birkaç gövdedir; eşleşmeler birbirinin üstünde nasıl
 **Montaj ▸ Girişim kontrolü** varsa çakışmayı, **Montaj ▸ Malzeme listesi** parçaları gösterir.
 
 ## 4. Bir teknik resim
-1. Bir parça açın ya da yapın, sonra **Dosya ▸ Teknik resim dışa aktar (PDF / SVG / DXF)…**.
+1. Bir parça açın ya da yapın, sonra **Dosya ▸ Teknik resim dışa aktar (PDF / SVG / DXF / DWG)…**.
 2. Teknik resim ölçülü ön, üst, yan ve izometrik görünüşleri ve anteti gösterir.
 3. Ortadan bir kesit için **Kesit görünüşü A-A**'yı işaretleyin; küçük bir ayrıntı gerekiyorsa bir detay görünüşü seçin.
-4. Toleransları girin (projeyle saklanır) ve PDF, SVG ya da DXF olarak kaydedin.
+4. Toleransları girin (projeyle saklanır) ve PDF, SVG, DXF ya da DWG olarak kaydedin.
 
 ![Kesit görünüşlü teknik resim penceresi](g-drawing)
 

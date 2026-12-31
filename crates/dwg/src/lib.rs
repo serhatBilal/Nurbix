@@ -1,4 +1,4 @@
-//! DWG reader (`.dwg`, R14 to R2018): the lines, arcs, circles and polylines drawn in model and
+//! DWG reader (`.dwg`, R14 to R2018) and writer (R2000, see [`write_dwg`]). Read are the lines, arcs, circles and polylines drawn in model and
 //! paper space, ellipses and splines, and the drawing's units — what a 2D sketch is made from.
 //!
 //! The three containers are read: R13–R15 (sections at fixed places), R2004 and later
@@ -8,7 +8,7 @@
 //!
 //! Written from the Open Design Specification for .dwg files, Version 5.4.1 (© Open Design
 //! Alliance), which the Open Design Alliance makes public for information. DWG is a trademark
-//! of Autodesk, Inc.; this reader is not associated with Autodesk or the Open Design Alliance.
+//! of Autodesk, Inc.; this crate is not associated with Autodesk or the Open Design Alliance.
 //! Where files disagree with the specification the files are followed (noted in the code).
 #![forbid(unsafe_code)]
 
@@ -16,6 +16,7 @@ mod bits;
 mod container;
 mod header;
 mod objects;
+mod write;
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ mod tests;
 use objects::Geo;
 pub use objects::{interpolate, Insert, Param, Spline};
 use std::collections::{BTreeMap, HashMap};
+pub use write::{write_dwg, Item, Layer, Page};
 
 /// An entity read, in the file's units. Arcs, circles and polylines are in their object
 /// coordinate system (`ext` its normal), lines in world coordinates — as in DXF.

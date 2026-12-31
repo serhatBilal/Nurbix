@@ -266,7 +266,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::ExportDrawing,
-        "File > Export drawing (PDF / SVG / DXF)…",
+        "File > Export drawing (PDF / SVG / DXF / DWG)…",
         "teknik resim çizim tolerans pdf",
     ),
     (Cmd::Undo, "Edit > Undo", "geri al"),

@@ -89,7 +89,7 @@ pub(crate) fn tools() -> Vec<Value> {
                    "model": {"type": "boolean", "description": "whether what `tolerances` gave to the part's faces stands on the sheet, in place of the program's own datums and tolerances"},
                    "automatic": {"type": "boolean", "description": "whether the program's own dimensions, callouts and tolerances stand on the sheet too"}
                }), &[])}),
-        json!({"name": "drawing", "description": "Write the technical drawing to `path`, as .pdf (every sheet a page), .svg or .dxf (a file for each sheet: name.svg, name-2.svg): the sheets set with `sheets`, or with `bodies` one sheet of those bodies, with dimensions and a title block.",
+        json!({"name": "drawing", "description": "Write the technical drawing to `path`, as .pdf (every sheet a page), .svg, .dxf or .dwg (a file for each sheet: name.svg, name-2.svg): the sheets set with `sheets`, or with `bodies` one sheet of those bodies, with dimensions and a title block.",
                "inputSchema": schema(json!({"path": {"type": "string"}, "bodies": names}), &["path"])}),
     ]
 }
@@ -699,8 +699,8 @@ impl Session {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "pdf" | "svg" | "dxf") {
-            return Err("the drawing is written as .pdf, .svg or .dxf".into());
+        if !matches!(ext.as_str(), "pdf" | "svg" | "dxf" | "dwg") {
+            return Err("the drawing is written as .pdf, .svg, .dxf or .dwg".into());
         }
         self.refresh();
         let drawing = if args.get("bodies").is_some() {

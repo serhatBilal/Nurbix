@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 nurbix-nurbs = { path = "../nurbs" }
+nurbix-dwg = { path = "../dwg" }
 # 3MF packages are ZIP archives
 miniz_oxide = "0.8"
 crc32fast = "1"
