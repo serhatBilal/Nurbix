@@ -853,6 +853,45 @@ enum FaceEditDto {
     Thicken {
         d: f64,
     },
+    /// Walls bent up on edges of a sheet.
+    EdgeWalls {
+        edges: Vec<EdgeDto>,
+        angle: f64,
+        radius: f64,
+        length: f64,
+        inset: [f64; 2],
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        within: bool,
+        relief: f64,
+    },
+    /// A wall of a sheet bent along a line beside an edge; `lies` tells where in the bend the
+    /// line is (0 its middle, 1 its beginning, 2 its end).
+    Bent {
+        edge: EdgeDto,
+        away: f64,
+        angle: f64,
+        radius: f64,
+        #[serde(default)]
+        lies: u8,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        other: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jog: Option<f64>,
+        rule: crate::flat::RuleDto,
+    },
+    Tabs {
+        edge: EdgeDto,
+        count: usize,
+        width: f64,
+        length: f64,
+        margin: f64,
+        chamfer: f64,
+    },
+    Slots {
+        face: FaceDto,
+        through: SourceDto,
+        room: f64,
+    },
     /// The body made sheet metal.
     ToSheet {
         face: FaceDto,
@@ -2490,6 +2529,49 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         outside: lip.outside,
                     },
                     E::Thicken { d } => FaceEditDto::Thicken { d: *d },
+                    E::EdgeWalls { edges, how } => FaceEditDto::EdgeWalls {
+                        edges: edges.iter().map(edge_to).collect(),
+                        angle: how.angle,
+                        radius: how.radius,
+                        length: how.length,
+                        inset: how.inset,
+                        within: how.within,
+                        relief: how.relief,
+                    },
+                    E::Bent { edge, how } => {
+                        use nurbix_brep::bending::Lies;
+                        FaceEditDto::Bent {
+                            edge: edge_to(edge),
+                            away: how.away,
+                            angle: how.angle,
+                            radius: how.radius,
+                            lies: match how.lies {
+                                Lies::Middle => 0,
+                                Lies::Start => 1,
+                                Lies::End => 2,
+                            },
+                            other: how.other,
+                            jog: how.jog,
+                            rule: crate::flat::rule_to(&how.rule),
+                        }
+                    }
+                    E::Tabs { edge, how } => FaceEditDto::Tabs {
+                        edge: edge_to(edge),
+                        count: how.count,
+                        width: how.width,
+                        length: how.length,
+                        margin: how.margin,
+                        chamfer: how.chamfer,
+                    },
+                    E::Slots {
+                        face,
+                        through,
+                        room,
+                    } => FaceEditDto::Slots {
+                        face: f(face),
+                        through: source_to(through, live),
+                        room: *room,
+                    },
                     E::ToSheet { face, bends, how } => FaceEditDto::ToSheet {
                         face: f(face),
                         bends: bends.iter().map(edge_to).collect(),
@@ -2914,6 +2996,80 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                             rib_length,
                             rib_offset,
                         },
+                    },
+                    FaceEditDto::EdgeWalls {
+                        edges,
+                        angle,
+                        radius,
+                        length,
+                        inset,
+                        within,
+                        relief,
+                    } => E::EdgeWalls {
+                        edges: edges.into_iter().map(edge_from).collect(),
+                        how: nurbix_brep::bending::EdgeWall {
+                            angle,
+                            radius,
+                            length,
+                            inset,
+                            within,
+                            relief,
+                        },
+                    },
+                    FaceEditDto::Bent {
+                        edge,
+                        away,
+                        angle,
+                        radius,
+                        lies,
+                        other,
+                        jog,
+                        rule,
+                    } => {
+                        use nurbix_brep::bending::Lies;
+                        E::Bent {
+                            edge: edge_from(edge),
+                            how: nurbix_brep::bending::Bent {
+                                away,
+                                angle,
+                                radius,
+                                lies: match lies {
+                                    1 => Lies::Start,
+                                    2 => Lies::End,
+                                    _ => Lies::Middle,
+                                },
+                                other,
+                                jog,
+                                rule: crate::flat::rule_from(rule)
+                                    .ok_or("a bend table that cannot be read")?,
+                            },
+                        }
+                    }
+                    FaceEditDto::Tabs {
+                        edge,
+                        count,
+                        width,
+                        length,
+                        margin,
+                        chamfer,
+                    } => E::Tabs {
+                        edge: edge_from(edge),
+                        how: nurbix_brep::tabs::Tabs {
+                            count,
+                            width,
+                            length,
+                            margin,
+                            chamfer,
+                        },
+                    },
+                    FaceEditDto::Slots {
+                        face,
+                        through,
+                        room,
+                    } => E::Slots {
+                        face: f(face),
+                        through: source_from(through)?,
+                        room,
                     },
                     FaceEditDto::ToSheet {
                         face,
@@ -4690,6 +4846,42 @@ mod tests {
                     groove: true,
                     gap: 0.15,
                     outside: false,
+                },
+            },
+            FaceEdit::EdgeWalls {
+                edges: vec![
+                    nurbix_brep::EdgeRef::index(3),
+                    nurbix_brep::EdgeRef::index(4),
+                ],
+                how: nurbix_brep::bending::EdgeWall {
+                    angle: -80.0,
+                    radius: 1.5,
+                    length: 12.0,
+                    inset: [1.0, 2.0],
+                    within: true,
+                    relief: 0.8,
+                },
+            },
+            FaceEdit::Bent {
+                edge: nurbix_brep::EdgeRef::index(2),
+                how: nurbix_brep::bending::Bent {
+                    away: 7.0,
+                    angle: 45.0,
+                    radius: 1.0,
+                    lies: nurbix_brep::bending::Lies::End,
+                    other: true,
+                    jog: Some(6.0),
+                    rule: nurbix_brep::bend_rule::BendRule::K(0.4),
+                },
+            },
+            FaceEdit::Tabs {
+                edge: nurbix_brep::EdgeRef::index(1),
+                how: nurbix_brep::tabs::Tabs {
+                    count: 3,
+                    width: 8.0,
+                    length: 2.0,
+                    margin: 5.0,
+                    chamfer: 0.5,
                 },
             },
             FaceEdit::ToSheet {

@@ -2212,6 +2212,9 @@ impl NurbixApp {
             }
             (_, Some("flat-pattern")) => app.demo_flat(),
             (_, Some("solid-to-sheet")) => app.demo_walls(false),
+            (_, Some(d @ ("sheet-wall" | "sheet-step" | "sheet-tabs" | "sheet-tabs-made"))) => {
+                app.demo_bends(d);
+            }
             (_, Some("solid-to-sheet-made")) => app.demo_walls(true),
             (_, Some(d @ ("flat-drawing" | "flat-table"))) => {
                 app.demo_flat();
@@ -2627,6 +2630,59 @@ impl NurbixApp {
         self.flat_pattern(id, None);
         self.selected = Some(id);
         self.fit_view();
+    }
+
+    /// A plate with the window open that puts a wall on its edges, steps it, or gives it tabs
+    /// that go through a second plate.
+    fn demo_bends(&mut self, what: &str) {
+        use super::bends::Kind;
+        let plate = |sx, sy, sz| Geometry::Box { sx, sy, sz };
+        let tabs = what.starts_with("sheet-tabs");
+        let (geom, at) = match tabs {
+            true => (plate(90.0, 1.5, 50.0), [15.0, 30.0, 0.0]),
+            false => (plate(120.0, 70.0, 1.5), [0.0; 3]),
+        };
+        let id = self.add(geom, at);
+        self.rename(id, "Plate".into());
+        let into = tabs.then(|| {
+            let id = self.add(plate(120.0, 60.0, 2.0), [0.0, 0.0, -2.0]);
+            self.rename(id, "Base".into());
+            id
+        });
+        refresh_cache(&self.bodies, &mut self.cache);
+        let Some(part) = self.part_of(id) else { return };
+        let of = |on: &dyn Fn(nurbix_nurbs::Vec3) -> bool| -> Vec<usize> {
+            let edges = part.edges();
+            let both = |i: &usize| on(edges[*i].start) && on(edges[*i].end);
+            (0..edges.len()).filter(both).collect()
+        };
+        let edges = match what {
+            "sheet-wall" => [
+                of(&|p| p.z > 1.4 && p.x > 119.0),
+                of(&|p| p.z > 1.4 && p.y < 0.1),
+            ]
+            .concat(),
+            "sheet-step" => of(&|p| p.z > 1.4 && p.x > 119.0),
+            _ => of(&|p| p.z < 0.1 && p.y < 0.1),
+        };
+        let rev = self.bodies.iter().find(|b| b.id == id).map_or(0, |b| b.rev);
+        self.selected = Some(id);
+        self.selected_edge = edges.last().map(|e| (id, *e));
+        self.edge_set = Some((id, rev, edges));
+        self.fit_view();
+        self.open_bends(match what {
+            "sheet-wall" => Kind::Wall,
+            "sheet-step" => Kind::Bend,
+            _ => Kind::Tabs,
+        });
+        let Some(mut d) = self.bends.take() else {
+            return;
+        };
+        d.show(what == "sheet-step", into);
+        match what {
+            "sheet-tabs-made" => self.apply_bends(d),
+            _ => self.bends = Some(d),
+        }
     }
 
     /// The block of a desk console, the window open that makes it sheet metal; or that made.

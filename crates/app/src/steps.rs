@@ -381,7 +381,14 @@ impl Names {
                 FaceEdit::ToSheet { face, bends, .. } => {
                     (bends.iter_mut()).fold(self.face(face), |any, e| any | self.edge(e))
                 }
-                FaceEdit::Extend { edge, .. } | FaceEdit::Match { edge, .. } => self.edge(edge),
+                FaceEdit::EdgeWalls { edges, .. } => {
+                    (edges.iter_mut()).fold(false, |any, e| any | self.edge(e))
+                }
+                FaceEdit::Extend { edge, .. }
+                | FaceEdit::Match { edge, .. }
+                | FaceEdit::Bent { edge, .. }
+                | FaceEdit::Tabs { edge, .. } => self.edge(edge),
+                FaceEdit::Slots { face, .. } => self.face(face),
                 FaceEdit::Mirror(MirrorPlane { face, .. }) => {
                     face.as_mut().is_some_and(|f| self.face(f))
                 }

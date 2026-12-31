@@ -1131,7 +1131,7 @@ impl Piece {
 
 /// The thickness of the sheet at face `i`: how far behind it the next face lies that looks the
 /// other way.
-fn thickness_at(part: &Part, i: usize) -> Option<f64> {
+pub(crate) fn thickness_at(part: &Part, i: usize) -> Option<f64> {
     let (s, out) = plain(&part.faces[i])?;
     let single = |i: usize| {
         let one = Part {

@@ -15,6 +15,7 @@ use eframe::egui_wgpu;
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 
+mod bends;
 mod bevels;
 mod cam;
 mod cards;
@@ -534,6 +535,7 @@ pub struct NurbixApp {
     hole_dialog: Option<holes::HoleDialog>,
     plastic: Option<plastic::PlasticDialog>,
     walls: Option<walls::WallsDialog>,
+    bends: Option<bends::BendDialog>,
     /// Modify ▸ Feature pattern…, while open.
     feature_pattern: Option<patterns::FeaturePatternDialog>,
     /// Create ▸ Standard part…, while open.
@@ -899,6 +901,7 @@ impl NurbixApp {
             hole_dialog: None,
             plastic: None,
             walls: None,
+            bends: None,
             feature_pattern: None,
             standard_part: None,
             gears: None,
@@ -1549,6 +1552,7 @@ impl eframe::App for NurbixApp {
         self.hole_dialog_ui(ctx);
         self.plastic_dialog_ui(ctx);
         self.walls_ui(ctx);
+        self.bends_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.gears_ui(ctx);

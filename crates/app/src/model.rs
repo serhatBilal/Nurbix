@@ -279,6 +279,27 @@ pub enum FaceEdit {
         bends: Vec<nurbix_brep::EdgeRef>,
         how: nurbix_brep::to_sheet::ToSheet,
     },
+    /// Walls bent up on edges of the sheet.
+    EdgeWalls {
+        edges: Vec<nurbix_brep::EdgeRef>,
+        how: nurbix_brep::bending::EdgeWall,
+    },
+    /// A wall of the sheet bent along a line beside `edge`.
+    Bent {
+        edge: nurbix_brep::EdgeRef,
+        how: nurbix_brep::bending::Bent,
+    },
+    /// Tabs on an edge of the sheet.
+    Tabs {
+        edge: nurbix_brep::EdgeRef,
+        how: nurbix_brep::tabs::Tabs,
+    },
+    /// Slots in the wall `face` wherever another body goes into it, larger by `room` all round.
+    Slots {
+        face: FaceRef,
+        through: crate::derived::Source,
+        room: f64,
+    },
     /// A surface made a solid: between it and its parallel at `d`.
     Thicken { d: f64 },
     /// A surface run on past its free edge `edge`.
@@ -326,6 +347,7 @@ impl FaceEdit {
         match self {
             FaceEdit::Trim { tool, .. } => Some(tool),
             FaceEdit::Match { to, .. } => Some(to),
+            FaceEdit::Slots { through, .. } => Some(through),
             _ => None,
         }
     }
@@ -334,6 +356,7 @@ impl FaceEdit {
         match self {
             FaceEdit::Trim { tool, .. } => Some(tool),
             FaceEdit::Match { to, .. } => Some(to),
+            FaceEdit::Slots { through, .. } => Some(through),
             _ => None,
         }
     }
@@ -344,6 +367,33 @@ impl FaceEdit {
             FaceEdit::Offset { d, .. } | FaceEdit::Extend { d, .. } => vec![("Distance", d)],
             FaceEdit::Draft { angle, .. } => vec![("Draft (°)", angle)],
             FaceEdit::Thicken { d } => vec![("Thickness", d)],
+            FaceEdit::EdgeWalls { how, .. } => {
+                let [start, end] = &mut how.inset;
+                vec![
+                    ("Wall angle (°)", &mut how.angle),
+                    ("Bend radius", &mut how.radius),
+                    ("Wall length", &mut how.length),
+                    ("Away from the start", start),
+                    ("Away from the end", end),
+                    ("Bend relief", &mut how.relief),
+                ]
+            }
+            FaceEdit::Bent { how, .. } => {
+                let mut values = vec![
+                    ("Away from the edge", &mut how.away),
+                    ("Bend angle (°)", &mut how.angle),
+                    ("Bend radius", &mut how.radius),
+                ];
+                values.extend(how.jog.as_mut().map(|j| ("Step height", j)));
+                values
+            }
+            FaceEdit::Tabs { how, .. } => vec![
+                ("Tab width", &mut how.width),
+                ("Tab length", &mut how.length),
+                ("Away from the ends", &mut how.margin),
+                ("Corners cut off", &mut how.chamfer),
+            ],
+            FaceEdit::Slots { room, .. } => vec![("Room round a tab", room)],
             FaceEdit::ToSheet { how, .. } => vec![
                 ("Thickness", &mut how.thickness),
                 ("Bend radius", &mut how.radius),
@@ -376,6 +426,13 @@ impl FaceEdit {
             }
             FaceEdit::Thicken { .. } => "Thicken",
             FaceEdit::ToSheet { .. } => "Solid to sheet metal",
+            FaceEdit::EdgeWalls { .. } => "Sheet wall",
+            FaceEdit::Bent { how, .. } => match how.jog {
+                Some(_) => "Sheet step",
+                None => "Sheet bend",
+            },
+            FaceEdit::Tabs { .. } => "Sheet tabs",
+            FaceEdit::Slots { .. } => "Sheet slots",
             FaceEdit::Scale { .. } => "Scale",
             FaceEdit::Flex(f) => f.kind.label(),
             FaceEdit::Extend { .. } => "Extend surface",
@@ -416,6 +473,28 @@ impl FaceEdit {
             }
             FaceEdit::Lip { face, lip } => {
                 return nurbix_brep::plastic::lip(part, find(face)?, lip).map_err(|e| e.to_string())
+            }
+            FaceEdit::EdgeWalls { edges, how } => {
+                let found: Option<Vec<usize>> = edges.iter().map(|e| e.resolve(part)).collect();
+                let edges = found.ok_or("the edge is no longer found")?;
+                return nurbix_brep::bending::edge_walls(part, &edges, how)
+                    .map_err(|e| e.to_string());
+            }
+            FaceEdit::Bent { edge, how } => {
+                let i = edge.resolve(part).ok_or("the edge is no longer found")?;
+                return nurbix_brep::bending::bend(part, i, how).map_err(|e| e.to_string());
+            }
+            FaceEdit::Tabs { edge, how } => {
+                let i = edge.resolve(part).ok_or("the edge is no longer found")?;
+                return nurbix_brep::tabs::tabs(part, i, how).map_err(|e| e.to_string());
+            }
+            FaceEdit::Slots {
+                face,
+                through,
+                room,
+            } => {
+                return nurbix_brep::tabs::slots(part, find(face)?, &through.part()?, *room)
+                    .map_err(|e| e.to_string())
             }
             FaceEdit::ToSheet { face, bends, how } => {
                 let found: Option<Vec<usize>> = bends.iter().map(|e| e.resolve(part)).collect();
@@ -503,6 +582,15 @@ impl FaceEdit {
                 format!("{} (left out)", history(&step.0).pop().unwrap_or_default())
             }
             FaceEdit::Thicken { d } => format!("Thicken {d:.3}"),
+            FaceEdit::EdgeWalls { how, .. } => {
+                format!("Sheet wall {:.3} × {:.1}°", how.length, how.angle)
+            }
+            FaceEdit::Bent { how, .. } => match how.jog {
+                Some(j) => format!("Sheet step {j:.3}"),
+                None => format!("Sheet bend {:.1}°", how.angle),
+            },
+            FaceEdit::Tabs { how, .. } => format!("Sheet tabs {} × {:.3}", how.count, how.width),
+            FaceEdit::Slots { .. } => "Sheet slots".to_string(),
             FaceEdit::ToSheet { bends, how, .. } => format!(
                 "Solid to sheet metal {:.3} ({} bends)",
                 how.thickness,
@@ -768,7 +856,10 @@ impl Geometry {
                 }
                 let mut out = edit.apply(&part).ok()?;
                 // faces moved or tilted are the faces they were: same number, same order
-                let anew = matches!(edit, FaceEdit::ToSheet { .. });
+                let anew = matches!(
+                    edit,
+                    FaceEdit::ToSheet { .. } | FaceEdit::EdgeWalls { .. } | FaceEdit::Bent { .. }
+                );
                 if !anew
                     && out.faces.len() == part.faces.len()
                     && part.names.len() == part.faces.len()
@@ -1029,7 +1120,7 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
                 for (what, v) in edit.values_mut() {
                     let name = match what {
                         "Thickness" if name.starts_with("Solid") => "Sheet thickness",
-                        "Gap" | "Bend radius" | "Bend relief" => what,
+                        _ if name.starts_with("Solid") || name.starts_with("Sheet") => what,
                         "Factor X" => "Scale X",
                         "Factor Y" => "Scale Y",
                         "Factor Z" => "Scale Z",

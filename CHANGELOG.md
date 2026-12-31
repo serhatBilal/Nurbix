@@ -87,12 +87,17 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   place on its sheet. Also on the command line (`nurbix check part.nbx --drawing`) and for AI assistants.
 - **Print a drawing** (Ctrl+P): all sheets or the open one, on a printer of the system, at their scale or made to fit
   another paper.
-- **Flat pattern of any bent sheet** (Create ▸ Flat pattern): of a sheet metal body with the holes cut in it since,
+- **Flat pattern of any bent sheet** (Create ▸ Sheet metal ▸ Flat pattern): of a sheet metal body with the holes cut in it since,
   or of a part read from a STEP file. Holes across a bend are rolled out with it, conical bends too; dimples and
   pockets are marked, not cut. Properties lists the bends; the DXF has layers for bends up and bends down.
 - **Solid to sheet metal** (Create menu): draw a housing as a block, choose the face to begin with and the edges to bend,
   on marks in the view or in a list; walls that meet without a bend are cut apart with a gap, bend ends and corners
   get reliefs. The sheet is drawn over the solid while you choose, and follows it afterwards.
+- **Walls on the edges of any sheet**: one or several edges picked, each wall with its angle, radius and length, narrower
+  than its edge if wanted; the sheet grows by the bend or keeps its size, with reliefs. 180° makes a hem.
+- **Bends along a line** across a wall, and **steps** of two bends (jogs); the flat sheet keeps its size.
+- **Tabs and slots**: tabs along an edge, and slots in a second part that follow them.
+- **A Sheet metal tab** in the ribbon and a submenu under Create.
 - **Bend tables**: K-factors, allowances or deductions by thickness, radius and angle, typed in or read from a CSV
   file, in place of one K-factor.
 - **Bends on drawings**: a flat pattern's bend lines say `UP 90° R2`, or have tags and a table.

@@ -252,17 +252,17 @@ pub fn suggested(part: &Part, first: usize, how: &ToSheet) -> Vec<usize> {
 
 /// A side of a wall as it is walked, the wall on its left.
 #[derive(Clone)]
-struct Side {
-    edge: Edge,
+pub(crate) struct Side {
+    pub(crate) edge: Edge,
     /// How far it is set back.
-    back: f64,
+    pub(crate) back: f64,
     /// The bend along it.
-    bend: Option<usize>,
+    pub(crate) bend: Option<usize>,
 }
 
-struct Wall {
-    n: Vec3,
-    loops: Vec<Vec<Side>>,
+pub(crate) struct Wall {
+    pub(crate) n: Vec3,
+    pub(crate) loops: Vec<Vec<Side>>,
 }
 
 /// Where a bend lies on one of its walls: the loop and the side of it.
@@ -317,7 +317,7 @@ fn crosses(e: &Edge, from: f64, g: impl Fn(Vec3) -> f64) -> Option<f64> {
     None
 }
 
-fn line(a: Vec3, b: Vec3) -> Edge {
+pub(crate) fn line(a: Vec3, b: Vec3) -> Edge {
     Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true)
 }
 
@@ -815,7 +815,16 @@ pub fn to_sheet(part: &Part, first: usize, bends: &[usize], how: &ToSheet) -> R<
             how.radius + t
         };
         pieces.push(
-            sector(near, w.n * b.towards, unit(deep), b, [r, other]).ok_or(ToSheetError::Broken)?,
+            ring(
+                near,
+                w.n * b.towards,
+                unit(deep),
+                b.dir,
+                b.to - b.from,
+                b.turn,
+                [r, other],
+            )
+            .ok_or(ToSheetError::Broken)?,
         );
     }
     let touch = |i: usize, j: usize| {
@@ -903,7 +912,7 @@ fn across(n: Vec3) -> Vec3 {
 }
 
 /// A wall as a plate, without its sides at the bends.
-fn slab(w: &Wall, t: f64) -> Option<Part> {
+pub(crate) fn slab(w: &Wall, t: f64) -> Option<Part> {
     let face = Face {
         surface: Surface::Plane(Frame::new(
             w.loops.first()?.first()?.edge.start,
@@ -945,26 +954,29 @@ fn without(mut p: Part, gone: impl Iterator<Item = bool>) -> Part {
 }
 
 /// A bend as a piece of a ring, without the ends that touch the walls: from the point `near` of
-/// the first wall, the axis lying towards `up` and the wall towards `back`; `r` is the radius on
-/// the side of `near` and that on the other.
-fn sector(near: Vec3, up: Vec3, back: Vec3, b: &Bend, r: [f64; 2]) -> Option<Part> {
+/// the first wall on, `long` along `dir`, the axis lying towards `up` and the wall towards
+/// `back`; `r` is the radius on the side of `near` and that on the other.
+pub(crate) fn ring(
+    near: Vec3,
+    up: Vec3,
+    back: Vec3,
+    dir: Vec3,
+    long: f64,
+    turn: f64,
+    r: [f64; 2],
+) -> Option<Part> {
     let c = near + up * r[0];
     let x = up * -1.0;
     let z = unit(x.cross(back * -1.0));
     // (the axis may run against the edge: then the piece begins at its other end)
-    let (c, along) = if z.dot(b.dir) > 0.0 {
-        (c, z)
-    } else {
-        (c + b.dir * (b.to - b.from), z)
-    };
-    let frame = Frame::new(c, along, x);
+    let c = if z.dot(dir) > 0.0 { c } else { c + dir * long };
+    let frame = Frame::new(c, z, x);
     let at = |r: f64, a: f64| frame.at(r * a.cos(), r * a.sin(), 0.0);
     let arc = |r: f64, a: f64, b: f64| {
         let circle = Curve::Circle { frame, radius: r };
         Edge::spanning(circle, at(r, a), at(r, b), a, b)
     };
     let (big, small) = (r[0].max(r[1]), r[0].min(r[1]));
-    let turn = b.turn;
     let edges = [
         arc(big, 0.0, turn),
         line(at(big, turn), at(small, turn)),
@@ -990,13 +1002,13 @@ fn sector(near: Vec3, up: Vec3, back: Vec3, b: &Bend, r: [f64; 2]) -> Option<Par
             ..Default::default()
         },
         0,
-        b.to - b.from,
+        long,
     )?;
     Some(without(ring, [false, true, false, true].into_iter()))
 }
 
 /// Whether an edge of one piece goes through a face of another it is not joined to.
-fn collide(pieces: &[Part], touch: &dyn Fn(usize, usize) -> bool, tol: f64) -> bool {
+pub(crate) fn collide(pieces: &[Part], touch: &dyn Fn(usize, usize) -> bool, tol: f64) -> bool {
     let boxes: Vec<_> = pieces.iter().map(Part::bounds).collect();
     let apart = |i: usize, j: usize| match (&boxes[i], &boxes[j]) {
         (Some((a, b)), Some((c, d))) => {

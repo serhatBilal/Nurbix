@@ -32,6 +32,9 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Chain => "how much the distance between two faces of an assembly varies when every part keeps to its tolerances: worst case, likely spread, and which part counts for how much",
         Cmd::SheetMetal => "a flat base with flanges bent from its edges; sizes, bends and the flat pattern in Properties",
         Cmd::ToSheet => "a solid drawn as a block made sheet metal: a flat face becomes the first wall, the edges chosen are bent, and walls that meet without a bend are cut apart",
+        Cmd::EdgeWall => "a wall bent from each picked edge of a sheet: angle, radius and length, narrower than the edge if wanted, the sheet growing by the bend or keeping its size; 180° folds the edge over",
+        Cmd::BendLine => "a wall of a sheet bent along a line beside the picked edge, or stepped by two bends there and back",
+        Cmd::SheetTabs => "tabs on the picked edge of a sheet, and slots for them in another body that follow them",
         Cmd::FlatPattern => "the selected body laid flat, with its holes and bend lines: sheet metal or any solid that is bent sheet, one read from a file too; seen from the face picked, or its largest",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
         Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
@@ -103,6 +106,9 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::Shell => "Select a solid with planar faces (optionally pick a face with F2 to open)",
         Cmd::Fillet | Cmd::Chamfer => {
             "Click an edge (View > Select edges) or a face, for all its edges (View > Select faces)"
+        }
+        Cmd::EdgeWall | Cmd::BendLine | Cmd::SheetTabs => {
+            "Click a straight edge of the sheet first"
         }
         Cmd::Thread => "Enable View > Select edges and click an edge",
         Cmd::RoundCorner => "Select edges, then click an edge close to the corner you want",
@@ -359,13 +365,28 @@ impl NurbixApp {
                         Cmd::StandardPart,
                         Cmd::Gears,
                         Cmd::MachineElement,
-                        Cmd::SheetMetal,
-                        Cmd::SheetFromSketch,
-                        Cmd::ToSheet,
-                        Cmd::FlatPattern,
                         Cmd::Relief,
                     ],
                 );
+                ui.menu_button(sub("Sheet metal"), |ui| {
+                    for (c, i) in [
+                        (Cmd::SheetMetal, Icon::Sheet),
+                        (Cmd::SheetFromSketch, Icon::Sketch),
+                        (Cmd::ToSheet, Icon::ToSheet),
+                    ] {
+                        self.item(ui, c, Some(i));
+                    }
+                    ui.separator();
+                    for (c, i) in [
+                        (Cmd::EdgeWall, Icon::EdgeWall),
+                        (Cmd::BendLine, Icon::BendLine),
+                        (Cmd::SheetTabs, Icon::SheetTabs),
+                    ] {
+                        self.item(ui, c, Some(i));
+                    }
+                    ui.separator();
+                    self.item(ui, Cmd::FlatPattern, Some(Icon::Unfold));
+                });
                 ui.separator();
                 ui.menu_button(sub("Curves in space"), |ui| {
                     self.items(

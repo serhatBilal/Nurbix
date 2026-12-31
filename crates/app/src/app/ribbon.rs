@@ -54,10 +54,6 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                                 (Cmd::AddSphere, Icon::Sphere),
                                 (Cmd::AddCone, Icon::Cone),
                                 (Cmd::AddTorus, Icon::Torus),
-                                (Cmd::SheetMetal, Icon::Sheet),
-                                (Cmd::SheetFromSketch, Icon::Sheet),
-                                (Cmd::ToSheet, Icon::Sheet),
-                                (Cmd::FlatPattern, Icon::Sheet),
                                 (Cmd::Relief, Icon::Relief),
                             ]),
                             Icon::Sphere,
@@ -217,6 +213,42 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::Gaussian), Icon::Curvature, "Curvature"),
                         (Run(Cmd::Draft), Icon::Draft, "Draft"),
                         (Run(Cmd::AnalysisOff), Icon::Shaded, "Plain"),
+                    ],
+                ),
+            ],
+        ),
+        (
+            "Sheet metal",
+            vec![
+                (
+                    "Base",
+                    vec![
+                        (Run(Cmd::SheetMetal), Icon::Sheet, "Flanged base"),
+                        (Run(Cmd::SheetFromSketch), Icon::Sketch, "From sketch"),
+                        (Run(Cmd::ToSheet), Icon::ToSheet, "From solid"),
+                    ],
+                ),
+                (
+                    "Bend",
+                    vec![
+                        (Run(Cmd::SelectEdges), Icon::EdgePick, "Pick edges"),
+                        (Run(Cmd::EdgeWall), Icon::EdgeWall, "Edge wall"),
+                        (Run(Cmd::BendLine), Icon::BendLine, "Bend, step"),
+                        (Run(Cmd::SheetTabs), Icon::SheetTabs, "Tabs"),
+                    ],
+                ),
+                (
+                    "Cut",
+                    vec![
+                        (Run(Cmd::SketchCut), Icon::Pocket, "Cut"),
+                        (Run(Cmd::Hole), Icon::Hole, "Hole"),
+                    ],
+                ),
+                (
+                    "Lay flat",
+                    vec![
+                        (Run(Cmd::FlatPattern), Icon::Unfold, "Flat pattern"),
+                        (Run(Cmd::ExportDrawing), Icon::Drawing, "Drawing"),
                     ],
                 ),
             ],

@@ -182,7 +182,33 @@ fn table_of(k: f64, thickness: f64, radius: f64) -> Arc<BendTable> {
 /// The rows of Properties that say what the bends of a sheet metal body take: its K-factor or a
 /// table in place of it.
 pub(super) fn sheet_rule_ui(ui: &mut egui::Ui, s: &mut nurbix_brep::sheet::SheetMetal) -> bool {
-    let mut by_table = s.table.is_some();
+    let mut rule = match &s.table {
+        Some(t) => BendRule::Table(t.clone()),
+        None => BendRule::K(s.k_factor),
+    };
+    let changed = rule_rows(ui, &mut rule, s.thickness, s.radius);
+    if changed {
+        s.table = match rule {
+            BendRule::K(k) => {
+                s.k_factor = k;
+                None
+            }
+            BendRule::Table(t) => Some(t),
+        };
+    }
+    changed
+}
+
+/// The rows of what a bend takes of a sheet `thickness` thick: a K-factor, or a table that
+/// begins with what the K-factor gives for the inside radius `radius`.
+pub(super) fn rule_rows(
+    ui: &mut egui::Ui,
+    rule: &mut BendRule,
+    thickness: f64,
+    radius: f64,
+) -> bool {
+    let was = matches!(rule, BendRule::Table(_));
+    let mut by_table = was;
     ui.label(tr("Bends by"));
     egui::ComboBox::from_id_salt("sheet-rule")
         .selected_text(tr(if by_table { "Bend table" } else { "K-factor" }))
@@ -191,18 +217,21 @@ pub(super) fn sheet_rule_ui(ui: &mut egui::Ui, s: &mut nurbix_brep::sheet::Sheet
             ui.selectable_value(&mut by_table, true, tr("Bend table"));
         });
     ui.end_row();
-    let mut changed = by_table != s.table.is_some();
+    let mut changed = by_table != was;
     if changed {
-        s.table = by_table.then(|| table_of(s.k_factor, s.thickness, s.radius));
+        *rule = match rule {
+            BendRule::K(k) => BendRule::Table(table_of(*k, thickness, radius)),
+            BendRule::Table(_) => BendRule::default(),
+        };
     }
-    match &mut s.table {
-        Some(t) => {
+    match rule {
+        BendRule::Table(t) => {
             ui.label(tr("Bend table"));
             changed |= table_ui(ui, t);
         }
-        None => {
+        BendRule::K(k) => {
             ui.label(tr("K-factor"));
-            changed |= k_ui(ui, &mut s.k_factor);
+            changed |= k_ui(ui, k);
         }
     }
     ui.end_row();

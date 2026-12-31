@@ -84,7 +84,10 @@ fn body_icon(label: &str) -> Icon {
         "Skin surface" | "Coons surface" | "Gordon surface" | "Fill" | "Blend surface"
         | "Offset surface" | "Extend surface" | "Trim surface" | "Match surface" => Icon::Plane,
         "Thicken" => Icon::Thicken,
-        "Solid to sheet metal" => Icon::Sheet,
+        "Solid to sheet metal" => Icon::ToSheet,
+        "Sheet wall" => Icon::EdgeWall,
+        "Sheet bend" | "Sheet step" => Icon::BendLine,
+        "Sheet tabs" | "Sheet slots" => Icon::SheetTabs,
         "Scale" => Icon::Scale,
         "Bend" | "Twist" | "Taper" | "Stretch" => Icon::Flex,
         "Mirror image" | "Mirror and join" => Icon::Mirror,
@@ -100,7 +103,7 @@ fn body_icon(label: &str) -> Icon {
         "Extruded curves" => Icon::Thicken,
         "Loft" => Icon::Loft,
         "Sweep" => Icon::Sweep,
-        "Flat pattern" => Icon::Sheet,
+        "Flat pattern" => Icon::Unfold,
         "Sheet metal" => Icon::Sheet,
         _ => Icon::Box,
     }
@@ -114,8 +117,12 @@ fn feature_icon(name: &str) -> Icon {
     if name == "Full round" {
         return Icon::FullRound;
     }
-    if name.starts_with("Solid to sheet") {
-        return Icon::Sheet;
+    match name.split_whitespace().take(2).collect::<Vec<_>>()[..] {
+        ["Solid", "to"] => return Icon::ToSheet,
+        ["Sheet", "wall"] => return Icon::EdgeWall,
+        ["Sheet", "bend" | "step"] => return Icon::BendLine,
+        ["Sheet", "tabs" | "slots"] => return Icon::SheetTabs,
+        _ => {}
     }
     if name.starts_with("Split faces") {
         return Icon::SplitFace;

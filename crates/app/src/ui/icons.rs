@@ -139,6 +139,11 @@ pub enum Icon {
     SketchYz,
     Pocket,
     Sheet,
+    ToSheet,
+    EdgeWall,
+    BendLine,
+    SheetTabs,
+    Unfold,
     MoveFace,
     Move,
     Axes,
@@ -1008,6 +1013,82 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.80, 0.44), (0.90, 0.18), (0.66, 0.36), (0.56, 0.62)]);
             line(&[(0.10, 0.62), (0.10, 0.70), (0.56, 0.70), (0.56, 0.62)]);
         }
+        Icon::ToSheet => {
+            closed(&[
+                (0.10, 0.36),
+                (0.46, 0.18),
+                (0.88, 0.34),
+                (0.88, 0.72),
+                (0.50, 0.90),
+                (0.10, 0.74),
+            ]);
+            line(&[(0.10, 0.36), (0.50, 0.54), (0.88, 0.34)]);
+            line(&[(0.50, 0.54), (0.50, 0.90)]);
+            let mouth = [(0.22, 0.36), (0.46, 0.25), (0.75, 0.35), (0.50, 0.47)];
+            fill(&mouth, soft);
+            thin_line(&[mouth[0], mouth[1], mouth[2], mouth[3], mouth[0]]);
+        }
+        Icon::EdgeWall => {
+            closed(&[(0.06, 0.80), (0.28, 0.62), (0.68, 0.62), (0.46, 0.80)]);
+            let wall = [(0.46, 0.80), (0.68, 0.62), (0.68, 0.24), (0.46, 0.42)];
+            fill(&wall, soft);
+            closed(&wall);
+            line(&[(0.88, 0.62), (0.88, 0.22)]);
+            line(&[(0.79, 0.33), (0.88, 0.22), (0.97, 0.33)]);
+        }
+        Icon::BendLine => {
+            closed(&[(0.06, 0.74), (0.24, 0.56), (0.56, 0.56), (0.38, 0.74)]);
+            let up = [(0.38, 0.74), (0.56, 0.56), (0.92, 0.26), (0.74, 0.44)];
+            fill(&up, soft);
+            closed(&up);
+            line(&[(0.30, 0.40), (0.36, 0.26), (0.52, 0.20)]);
+            line(&[(0.42, 0.14), (0.54, 0.19), (0.47, 0.30)]);
+        }
+        Icon::SheetTabs => {
+            let tabs = [
+                (0.12, 0.10),
+                (0.88, 0.10),
+                (0.88, 0.44),
+                (0.74, 0.44),
+                (0.74, 0.62),
+                (0.58, 0.62),
+                (0.58, 0.44),
+                (0.42, 0.44),
+                (0.42, 0.62),
+                (0.26, 0.62),
+                (0.26, 0.44),
+                (0.12, 0.44),
+            ];
+            closed(&tabs);
+            closed(&[(0.06, 0.74), (0.94, 0.74), (0.94, 0.90), (0.06, 0.90)]);
+            for x in [0.26, 0.58] {
+                fill(
+                    &[(x, 0.74), (x + 0.16, 0.74), (x + 0.16, 0.90), (x, 0.90)],
+                    soft,
+                );
+                thin_line(&[(x, 0.74), (x, 0.90)]);
+                thin_line(&[(x + 0.16, 0.74), (x + 0.16, 0.90)]);
+            }
+        }
+        Icon::Unfold => {
+            let square = [(0.34, 0.34), (0.66, 0.34), (0.66, 0.66), (0.34, 0.66)];
+            fill(&square, soft);
+            closed(&[
+                (0.34, 0.08),
+                (0.66, 0.08),
+                (0.66, 0.34),
+                (0.92, 0.34),
+                (0.92, 0.66),
+                (0.66, 0.66),
+                (0.66, 0.92),
+                (0.34, 0.92),
+                (0.34, 0.66),
+                (0.08, 0.66),
+                (0.08, 0.34),
+                (0.34, 0.34),
+            ]);
+            thin_line(&[square[0], square[1], square[2], square[3], square[0]]);
+        }
         Icon::Move => {
             line(&[(0.5, 0.08), (0.5, 0.92)]);
             line(&[(0.08, 0.5), (0.92, 0.5)]);
@@ -1255,7 +1336,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 145] = [
+pub const ALL: [Icon; 150] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1388,6 +1469,11 @@ pub const ALL: [Icon; 145] = [
     Icon::SketchYz,
     Icon::Pocket,
     Icon::Sheet,
+    Icon::ToSheet,
+    Icon::EdgeWall,
+    Icon::BendLine,
+    Icon::SheetTabs,
+    Icon::Unfold,
     Icon::MoveFace,
     Icon::Move,
     Icon::Axes,

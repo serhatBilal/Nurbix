@@ -141,6 +141,9 @@ pub(super) enum Cmd {
     SheetFromSketch,
     FlatPattern,
     ToSheet,
+    EdgeWall,
+    BendLine,
+    SheetTabs,
     MoveFace,
     DraftFaces,
     DeleteFace,
@@ -669,20 +672,35 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "Assembly > Exploded view",
         "patlatılmış görünüm montaj",
     ),
-    (Cmd::SheetMetal, "Create > Sheet metal", "sac metal büküm"),
+    (Cmd::SheetMetal, "Create > Sheet metal > Base with flanges", "sac metal büküm"),
     (
         Cmd::SheetFromSketch,
-        "Create > Sheet metal from sketch",
+        "Create > Sheet metal > Base from sketch",
         "sac metal eskiz",
     ),
     (
         Cmd::ToSheet,
-        "Create > Solid to sheet metal…",
+        "Create > Sheet metal > Solid to sheet metal…",
         "sac katı çevir dönüştür büküm kutu tava convert rip",
     ),
     (
+        Cmd::EdgeWall,
+        "Create > Sheet metal > Wall on an edge…",
+        "sac flanş kenar büküm hem katlama edge flange",
+    ),
+    (
+        Cmd::BendLine,
+        "Create > Sheet metal > Bend along a line…",
+        "sac çizgi büküm basamak jog sketched bend offset",
+    ),
+    (
+        Cmd::SheetTabs,
+        "Create > Sheet metal > Tabs and slots…",
+        "sac tırnak yuva kaynak tab slot",
+    ),
+    (
         Cmd::FlatPattern,
-        "Create > Flat pattern",
+        "Create > Sheet metal > Flat pattern",
         "sac açınım unfold aç dxf lazer büküm",
     ),
     (
@@ -1048,6 +1066,11 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::SplitFaces
             | Cmd::Unify
             | Cmd::Knit
+            | Cmd::FlatPattern
+            | Cmd::ToSheet
+            | Cmd::EdgeWall
+            | Cmd::BendLine
+            | Cmd::SheetTabs
             | Cmd::Loft
             | Cmd::Sweep
             | Cmd::Mold
@@ -1149,7 +1172,12 @@ impl NurbixApp {
             Cmd::Fillet | Cmd::Chamfer => {
                 self.selected_edge.is_some() || self.selected_face.is_some()
             }
-            Cmd::Thread | Cmd::SurfExtend | Cmd::EdgesLike => self.selected_edge.is_some(),
+            Cmd::Thread
+            | Cmd::SurfExtend
+            | Cmd::EdgesLike
+            | Cmd::EdgeWall
+            | Cmd::BendLine
+            | Cmd::SheetTabs => self.selected_edge.is_some(),
             Cmd::MoveFace
             | Cmd::DraftFaces
             | Cmd::DeleteFace
@@ -1489,6 +1517,9 @@ impl NurbixApp {
             Cmd::SheetFromSketch => self.sheet_from_sketch(),
             Cmd::FlatPattern => self.flat_of_selected(),
             Cmd::ToSheet => self.open_walls(),
+            Cmd::EdgeWall => self.open_bends(super::bends::Kind::Wall),
+            Cmd::BendLine => self.open_bends(super::bends::Kind::Bend),
+            Cmd::SheetTabs => self.open_bends(super::bends::Kind::Tabs),
             Cmd::MoveFace => self.open_face_tool(super::faces::FaceToolKind::Move),
             Cmd::DraftFaces => self.open_face_tool(super::faces::FaceToolKind::Draft),
             Cmd::DeleteFace => self.delete_picked_face(),

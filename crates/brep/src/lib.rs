@@ -3,6 +3,7 @@
 
 pub mod along;
 pub mod bend_rule;
+pub mod bending;
 pub mod boolean;
 pub mod circles;
 pub mod clearance;
@@ -52,6 +53,7 @@ pub mod ssi;
 pub mod stretch;
 pub mod surfacing;
 pub mod sweep;
+pub mod tabs;
 pub mod tess;
 pub mod thread;
 pub mod to_sheet;

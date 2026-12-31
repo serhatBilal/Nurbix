@@ -81,6 +81,7 @@ impl NurbixApp {
         let mut open_net = false;
         let mut open_own = false;
         let mut open_walls = false;
+        let mut open_bends = false;
         let mut look_changed = false;
 
         let mut track = |r: &egui::Response, flag: &mut bool| {
@@ -203,6 +204,24 @@ impl NurbixApp {
                             };
                             dv(ui, name, by, least, &mut geom_changed);
                         }
+                    }
+                    crate::model::FaceEdit::EdgeWalls { edges, how } => {
+                        geom_changed |= super::bends::wall_rows(ui, how);
+                        ui.label(tr("Edges"));
+                        open_bends |= ui.button(tf!("{} chosen…", edges.len())).clicked();
+                        ui.end_row();
+                    }
+                    crate::model::FaceEdit::Bent { how, .. } => {
+                        geom_changed |= super::bends::bent_rows(ui, how, 1.0);
+                        ui.label("");
+                        open_bends |= ui.button(tr("Show while changing…")).clicked();
+                        ui.end_row();
+                    }
+                    crate::model::FaceEdit::Tabs { how, .. } => {
+                        geom_changed |= super::bends::tab_rows(ui, how);
+                    }
+                    crate::model::FaceEdit::Slots { room, .. } => {
+                        dv(ui, "Room round a tab", room, 0.0, &mut geom_changed);
                     }
                     crate::model::FaceEdit::ToSheet { bends, how, .. } => {
                         geom_changed |= super::walls::values(ui, how);
@@ -1284,6 +1303,8 @@ impl NurbixApp {
             self.open_own_edit(id, top_at);
         } else if open_walls {
             self.open_walls_of(id, top_at);
+        } else if open_bends {
+            self.open_bends_of(id, top_at);
         }
         self.part_data_section(ui, id);
         self.component_section(ui, id);
