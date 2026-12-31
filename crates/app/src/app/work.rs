@@ -279,6 +279,9 @@ impl NurbixApp {
 
     /// Does `f` with every body built: now if they are, else once they are.
     pub(super) fn when_built(&mut self, f: impl FnOnce(&mut NurbixApp) + 'static) {
+        if self.work.inline {
+            crate::model::refresh_cache(&self.bodies, &mut self.cache);
+        }
         if self.work.inline || self.cache.missing(&self.bodies).is_empty() {
             f(self);
         } else {

@@ -82,6 +82,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   to the axis of the hole in it, or as deep as you say.
 - **Drawings as DWG** (R2000, which every CAD program of today opens): lines on layers with their widths and dash
   patterns, arcs whole, texts as texts. Dashed curves in a DXF are one polyline now, their dashes even all along.
+- **Check a drawing.** File ▸ Check drawing lists what a drawing lacks, gives twice or shows badly: holes without a size
+  or a place, faces without a dimension, texts over one another, views off the paper, empty fields. A click shows the
+  place on its sheet. Also on the command line (`nurbix check part.nbx --drawing`) and for AI assistants.
+- **Print a drawing** (Ctrl+P): all sheets or the open one, on a printer of the system, at their scale or made to fit
+  another paper.
+- **More dimensions where there is room.** On a sheet large enough every dimension and callout is written, not only the
+  first eight on a side and twelve on a view. Curves drawn beside a part no longer make its drawing an assembly's
+  without dimensions, and the parts list of a sheet has only the parts that are on it.
 - **The other position of what moves on drawings:** an open lid or the far end of a stroke, in thin dash and two dots,
   worked out from a hinge, slider or angle mate at another value.
 - **Tables on drawings.** The holes of a view in a table with their places, sizes and depths, a tag on each in place of

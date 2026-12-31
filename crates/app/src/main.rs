@@ -73,6 +73,7 @@ mod picture;
 mod place;
 mod plugins;
 mod prefs;
+mod printing;
 mod puck;
 mod revisions;
 mod rules;

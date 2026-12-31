@@ -1727,6 +1727,38 @@ impl NurbixApp {
                 app.camera.dist = 140.0;
                 app.camera.set_view(-50.0, 30.0);
             }
+            (_, Some(name @ ("drawing-check" | "drawing-print"))) => {
+                // a plate with holes, one callout and one place hidden, looked over
+                let mut plate = app.add(
+                    Geometry::Box {
+                        sx: 60.0,
+                        sy: 40.0,
+                        sz: 10.0,
+                    },
+                    [0.0; 3],
+                );
+                for (x, y, r) in [(15.0, 12.0, 4.0), (45.0, 12.0, 4.0), (30.0, 28.0, 6.0)] {
+                    let hole = app.add(Geometry::Cylinder { r, h: 30.0 }, [x, y, -10.0]);
+                    app.apply_boolean(plate, hole, BoolOp::Subtract);
+                    plate = app.bodies.last().map_or(plate, |b| b.id);
+                }
+                app.selected = None;
+                app.drawing_open = true;
+                let d = &mut app.settings.drawing.sheets[0];
+                d.title.title = "Plate".into();
+                for key in ["C2× Ø8 THRU#0", "V28#0"] {
+                    d.edits.push(nurbix_mesh::drawing::Edit {
+                        view: "Top".into(),
+                        key: key.into(),
+                        hidden: true,
+                        shift: 0.0,
+                    });
+                }
+                match name {
+                    "drawing-check" => app.check_drawing(),
+                    _ => app.open_print(),
+                }
+            }
             (_, Some("drawing-aligned")) => {
                 // a block with two cross holes, one on an arm 30° off: an aligned section
                 let mut block = app.add(

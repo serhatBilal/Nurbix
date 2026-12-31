@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 mod annotate;
 mod arrange;
+mod check;
 mod dwg;
 pub mod gdt;
 mod given;
@@ -21,6 +22,7 @@ pub use annotate::{
     layout_annotated, Annotations, ArrowMark, DetailMark, Feature, HoleNote, PartRow, SectionMark,
     Tolerances,
 };
+pub use check::{check, Checked, Field, Finding, What};
 pub use dwg::to_dwg;
 pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
@@ -1321,6 +1323,13 @@ pub struct Sheet {
     pub overfull: bool,
     /// Room of the view being drawn that the dimensions' values keep clear of.
     pub(crate) clear: Vec<[f64; 4]>,
+    /// How much of the dimensions was left out for want of room: 1 those of steps, 2 the places
+    /// too, 3 all but the overall sizes.
+    pub(crate) left_out: usize,
+    /// The room of the title block and the tables.
+    pub(crate) rooms: Vec<[f64; 4]>,
+    /// What it says of the part (see [`check`]).
+    pub(crate) gives: check::Gives,
 }
 
 /// A dimension or a callout of a view: what it draws on the sheet, as ranges of the sheet's

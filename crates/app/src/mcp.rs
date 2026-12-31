@@ -319,7 +319,8 @@ fn tools() -> Value {
 }
 
 /// The tools that change nothing in the session.
-const READ_ONLY: [&str; 12] = [
+const READ_ONLY: [&str; 13] = [
+    "check_drawing",
     "compare",
     "joins",
     "list",
@@ -706,6 +707,7 @@ impl Session {
             "steps" => self.steps(args),
             "exchange" => self.exchange(args),
             "drawing" => self.drawing(args),
+            "check_drawing" => self.check_drawing(),
             "cam" => self.cam(args),
             "machining" => self.machining(args),
             "turning" => self.turning(args),

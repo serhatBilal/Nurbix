@@ -16,6 +16,8 @@ use eframe::egui;
 /// What a command does, for its tooltip ("" where the name says it).
 pub(super) fn help(c: Cmd) -> &'static str {
     match c {
+        Cmd::CheckDrawing => "what the drawing lacks, gives twice or shows badly: holes without a size or a place, dimensions given more than once, texts over one another, views off the paper, empty fields",
+        Cmd::PrintDrawing => "the sheets of the drawing on paper, at their scale",
         Cmd::Templates => "this project kept as what others begin with, and what every new model starts from",
         Cmd::EdgesLike => "the other edges of the body that are the same picked too, as the rims of all holes of one size",
         Cmd::Halo => "the commands most used for what is picked, in a ring round the pointer: hold the key, move towards one and let go",
@@ -133,6 +135,7 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::ReleaseMate => "Select a mated body first",
         Cmd::Undo | Cmd::Redo | Cmd::Again => "",
         Cmd::EdgesLike => "Pick an edge first",
+        Cmd::PrintDrawing | Cmd::CheckDrawing => "Nothing to draw",
         _ => "Select a body first",
     }
 }
@@ -309,7 +312,10 @@ impl NurbixApp {
                     );
                 });
                 ui.separator();
-                self.items(ui, &[Cmd::ExportDrawing]);
+                self.items(
+                    ui,
+                    &[Cmd::ExportDrawing, Cmd::CheckDrawing, Cmd::PrintDrawing],
+                );
             });
             ui.menu_button(tr("Edit"), |ui| {
                 self.items(ui, &[Cmd::Undo, Cmd::Redo, Cmd::Again]);

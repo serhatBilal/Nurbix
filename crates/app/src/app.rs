@@ -28,6 +28,7 @@ mod demos;
 mod deviation;
 mod dims;
 pub(crate) mod drawing;
+pub(crate) mod drawing_check;
 mod elements;
 mod equations;
 mod exchange;
@@ -64,6 +65,7 @@ mod picking;
 mod plastic;
 mod pointing;
 mod positions;
+mod print;
 mod project;
 mod properties;
 mod quality;
@@ -430,6 +432,10 @@ pub struct NurbixApp {
     settings: crate::doc::Settings,
     /// File ▸ Export drawing: the window of tolerance values before the file dialog.
     drawing_open: bool,
+    /// File ▸ Print drawing, while it is open.
+    print: Option<print::PrintWindow>,
+    /// What was found when the drawing was looked over.
+    drawing_check: Option<drawing_check::Checkup>,
     /// The sheet shown in the Drawing window.
     drawing_preview: drawing::Preview,
     /// Draft analysis: the pull direction (index into [`PULLS`]) and the minimum draft (degrees).
@@ -828,6 +834,8 @@ impl NurbixApp {
             cards: Default::default(),
             settings: Default::default(),
             drawing_open: false,
+            print: None,
+            drawing_check: None,
             drawing_preview: Default::default(),
             draft_pull: 0,
             draft_min: 1.0,
@@ -1510,6 +1518,7 @@ impl eframe::App for NurbixApp {
         self.section_ui(ctx);
         self.bom_ui(ctx);
         self.drawing_ui(ctx);
+        self.print_ui(ctx);
         self.draft_ui(ctx);
         self.interference_ui(ctx);
         self.palette_ui(ctx);

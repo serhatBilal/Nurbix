@@ -32,6 +32,8 @@ pub(super) enum Cmd {
     ExportGlb,
     ExportPdf3d,
     ExportDrawing,
+    PrintDrawing,
+    CheckDrawing,
     Undo,
     Redo,
     Again,
@@ -268,6 +270,16 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::ExportDrawing,
         "File > Export drawing (PDF / SVG / DXF / DWG)…",
         "teknik resim çizim tolerans pdf",
+    ),
+    (
+        Cmd::PrintDrawing,
+        "File > Print drawing…",
+        "yazdır bas çıktı yazıcı plotter kağıt teknik resim",
+    ),
+    (
+        Cmd::CheckDrawing,
+        "File > Check drawing",
+        "teknik resim denetle kontrol eksik ölçü çakışan",
     ),
     (Cmd::Undo, "Edit > Undo", "geri al"),
     (Cmd::Redo, "Edit > Redo", "yinele ileri al"),
@@ -868,6 +880,7 @@ const FIRST_KEYS: &[(Cmd, &str)] = &[
     (Cmd::NextProject, "Ctrl+Tab"),
     (Cmd::PreviousProject, "Ctrl+Shift+Tab"),
     (Cmd::Save, "Ctrl+S"),
+    (Cmd::PrintDrawing, "Ctrl+P"),
     (Cmd::Undo, "Ctrl+Z"),
     (Cmd::Redo, "Ctrl+Shift+Z"),
     (Cmd::Duplicate, "Ctrl+D"),
@@ -1153,6 +1166,7 @@ impl NurbixApp {
             Cmd::RoundCorner => self.selected_corner.is_some(),
             Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit => self.picked_seat().is_some(),
             Cmd::Hole => self.picked_face_plane().is_some(),
+            Cmd::PrintDrawing | Cmd::CheckDrawing => self.bodies.iter().any(|b| b.visible),
             _ => true,
         }
     }
@@ -1238,6 +1252,8 @@ impl NurbixApp {
             Cmd::ExportGlb => self.export_glb(),
             Cmd::ExportPdf3d => self.export_pdf3d(),
             Cmd::ExportDrawing => self.drawing_open = true,
+            Cmd::PrintDrawing => self.open_print(),
+            Cmd::CheckDrawing => self.check_drawing(),
             Cmd::Undo => self.do_undo(),
             Cmd::Redo => self.do_redo(),
             Cmd::Again => {

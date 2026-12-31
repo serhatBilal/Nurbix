@@ -2,6 +2,7 @@
 //! DWG or PDF), dimensioned from their exact faces, with datums and geometric tolerances for a single
 //! part. The sheets are the project's (saved with it), set in the Drawing window.
 
+use super::drawing_check::Asked;
 use super::sheet_pmi::{self, on_sheet, standing, Standing};
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
@@ -55,15 +56,8 @@ pub(crate) fn drawing_files_of(
     title: &str,
     format: DrawingFormat,
 ) -> Vec<Vec<u8>> {
-    let given = standing(bodies, cache, drawing);
-    let sheets: Vec<Sheet> = (0..drawing.sheets.len())
-        .filter(|k| only.is_none_or(|o| o == *k))
-        .filter_map(|k| {
-            let (views, ann) = drawing_views_of(bodies, cache, drawing, k)?;
-            let held = held_of(bodies, cache, &drawing.sheets[k]);
-            Some(sheet_of(&views, &ann, drawing, k, title, &held, &given))
-        })
-        .collect();
+    let made = sheets_of(bodies, cache, drawing, only, title);
+    let sheets: Vec<Sheet> = made.into_iter().map(|m| m.sheet).collect();
     if sheets.is_empty() {
         return Vec::new();
     }
@@ -77,6 +71,42 @@ pub(crate) fn drawing_files_of(
         }
         DrawingFormat::Pdf => vec![to_pdf_pages(&sheets, title)],
     }
+}
+
+/// A sheet of the drawing with all it was laid out from.
+pub(crate) struct Made {
+    /// Which of the drawing's it is.
+    pub at: usize,
+    pub views: Vec<View>,
+    pub ann: Annotations,
+    pub sheet: Sheet,
+}
+
+/// The drawing's sheets, or the one `only`, those with nothing on them left out. `cache` must be
+/// up to date.
+pub(crate) fn sheets_of(
+    bodies: &[crate::model::Body],
+    cache: &BuiltCache,
+    drawing: &Drawing,
+    only: Option<usize>,
+    title: &str,
+) -> Vec<Made> {
+    let given = standing(bodies, cache, drawing);
+    (0..drawing.sheets.len())
+        .filter(|k| only.is_none_or(|o| o == *k))
+        .filter_map(|at| {
+            let (views, ann) = drawing_views_of(bodies, cache, drawing, at)?;
+            let held = held_of(bodies, cache, &drawing.sheets[at]);
+            let ann = dressed(&ann, drawing, at, &held, &given);
+            let sheet = layout_annotated(&views, &ann, title);
+            Some(Made {
+                at,
+                views,
+                ann,
+                sheet,
+            })
+        })
+        .collect()
 }
 
 /// The file of the `n`-th sheet beside the first one's: `plate.svg`, `plate-2.svg`.
@@ -101,6 +131,18 @@ pub(crate) fn sheet_of(
     held: &[Placement],
     given: &[Standing],
 ) -> Sheet {
+    layout_annotated(views, &dressed(ann, drawing, k, held, given), title)
+}
+
+/// What the sheet `k` is laid out with: `ann`, what its views are annotated with, and all that
+/// was set on it by hand.
+fn dressed(
+    ann: &Annotations,
+    drawing: &Drawing,
+    k: usize,
+    held: &[Placement],
+    given: &[Standing],
+) -> Annotations {
     let setup = &drawing.sheets[k];
     let many = drawing.sheets.len();
     // (a part's own number stands where none is written)
@@ -108,7 +150,7 @@ pub(crate) fn sheet_of(
     if fields.number.trim().is_empty() {
         fields.number.clone_from(&ann.title.number);
     }
-    let ann = Annotations {
+    Annotations {
         tolerances: setup.tolerances.clone(),
         title: fields,
         offsets: setup.offsets.clone(),
@@ -123,8 +165,7 @@ pub(crate) fn sheet_of(
         hole_table: setup.hole_table.clone(),
         revisions: setup.revisions.clone(),
         ..ann.clone()
-    };
-    layout_annotated(views, &ann, title)
+    }
 }
 
 /// A dimension placed by hand: which of its sheet's, and what it holds to as it lies now.
@@ -223,13 +264,22 @@ pub(crate) fn drawing_views_of(
     );
     // one part gets its features dimensioned and toleranced; several, as an assembly
     // drawing, only their overall sizes
-    ann.gdt = meshes.len() == 1;
+    // (curves drawn beside a part are none themselves)
+    let mut solid = (0..meshes.len()).filter(|k| !meshes[*k].0.triangles.is_empty());
+    let first = solid.next().unwrap_or(0);
+    ann.gdt = solid.next().is_none();
     if ann.gdt {
         (ann.features, ann.holes) = (features, holes);
-        ann.title.number = bodies[mesh_of[0]].card.number.trim().to_string();
+        ann.title.number = bodies[mesh_of[first]].card.number.trim().to_string();
     } else if setup.view(Side::Isometric.name()).is_some() {
         // (the list belongs beside the view its balloons stand in)
-        ann.parts = parts_list(bodies, cache, &meshes, &mesh_of);
+        // (of the parts that are on the sheet; what is nothing but curves is none)
+        let mut drawn = bodies.to_vec();
+        drawn.iter_mut().for_each(|b| b.visible = false);
+        for (k, i) in mesh_of.iter().enumerate() {
+            drawn[*i].visible = !meshes[k].0.triangles.is_empty();
+        }
+        ann.parts = parts_list(&drawn, cache, &meshes, &mesh_of);
     }
     for (i, o) in setup.others.iter().enumerate() {
         if !other_position(bodies, cache, setup, o, &mut views) {
@@ -359,6 +409,8 @@ pub(crate) struct Preview {
     pub(super) at: usize,
     /// The item picked: its view and key.
     pub(super) picked: Option<(String, String)>,
+    /// The places of what was found wrong that is shown.
+    pub(super) marks: Vec<[f64; 4]>,
     /// What is being dragged: a view (its name and offset at the start) or an item (its
     /// index in the sheet and shift at the start), and the pointer's place then (sheet mm).
     drag: Option<(Dragged, [f64; 2])>,
@@ -726,6 +778,13 @@ impl Preview {
             .as_ref()
             .and_then(|(v, key)| sheet.items.iter().find(|i| i.view == *v && i.key == *key));
         paint(&painter, sheet, k, &to, Color32::from_gray(30), picked);
+        for b in &self.marks {
+            let room = egui::Rect::from_two_pos(to([b[0], b[1]]), to([b[2], b[3]])).expand(3.0);
+            let colour = Color32::from_rgb(214, 90, 0);
+            painter.rect_filled(room, 3.0, colour.gamma_multiply(0.12));
+            let line = egui::Stroke::new(1.6, colour);
+            painter.rect_stroke(room, 3.0, line, egui::StrokeKind::Outside);
+        }
         if self.tool.is_some() || self.cutter.is_some() {
             let on = super::dims::Paper {
                 painter: &painter,
@@ -898,8 +957,9 @@ impl NurbixApp {
             return;
         }
         let mut open = true;
-        let mut export = false;
+        let (mut export, mut print, mut check) = (false, false, false);
         let before = self.settings.drawing.clone();
+        let old = self.check_is_old();
         self.refresh_preview();
         let mut preview = std::mem::take(&mut self.drawing_preview);
         let chosen = self.picked_bodies();
@@ -921,10 +981,19 @@ impl NurbixApp {
         let joints = super::positions::joints(&self.bodies);
         let overfull = preview.sheet.overfull;
         let drawing = &mut self.settings.drawing;
+        let checkup = &mut self.drawing_check;
         crate::ui::task_window(tr("Drawing"))
             .open(&mut open)
             .show(ctx, |ui| {
                 super::sheets::sheet_tabs(ui, drawing, &mut preview.at);
+                // (first of all what was found, as long as it is open)
+                if let Some(c) = checkup {
+                    match super::drawing_check::found_ui(ui, c, old, &mut preview, drawing) {
+                        Asked::Again => check = true,
+                        Asked::Close => *checkup = None,
+                        Asked::Nothing => {}
+                    }
+                }
                 super::dims::dims_ui(ui, &mut drawing.sheets[preview.at], &mut preview);
                 sheet_pmi::given_ui(ui, drawing, &preview);
                 super::sheets::format_ui(ui, drawing, preview.at, &chosen, &drawn, overfull);
@@ -1164,6 +1233,11 @@ impl NurbixApp {
                     if ui.button(tr("Export PDF / SVG / DXF / DWG…")).clicked() {
                         export = true;
                     }
+                    print = ui.button(tr("Print…")).clicked();
+                    check |= ui
+                        .button(tr("Check"))
+                        .on_hover_text(tr(super::menus::help(super::palette::Cmd::CheckDrawing)))
+                        .clicked();
                 });
             });
         self.drawing_preview = preview;
@@ -1173,6 +1247,12 @@ impl NurbixApp {
         if export {
             self.export_drawing();
         }
+        if print {
+            self.open_print();
+        }
+        if check {
+            self.check_drawing();
+        }
         self.drawing_open = open && !export;
     }
 
@@ -1181,6 +1261,7 @@ impl NurbixApp {
         let before = self.settings.drawing.clone();
         let mut preview = std::mem::take(&mut self.drawing_preview);
         preview.near_up_to_date(&self.bodies, &self.cache, &self.settings.drawing);
+        preview.marks = super::drawing_check::marks(self.drawing_check.as_ref(), preview.at);
         let (bodies, cache) = (&self.bodies, &self.cache);
         let key = |id: u64, piece: crate::holding::Piece| {
             let part = cache.get(id)?.part.as_ref()?;
@@ -1289,7 +1370,7 @@ impl NurbixApp {
     }
 
     /// The drawing's title when the title block gives none: the project's name.
-    fn drawing_title(&self) -> String {
+    pub(super) fn drawing_title(&self) -> String {
         self.path
             .as_ref()
             .and_then(|p| p.file_stem())

@@ -91,6 +91,8 @@ pub(crate) fn tools() -> Vec<Value> {
                }), &[])}),
         json!({"name": "drawing", "description": "Write the technical drawing to `path`, as .pdf (every sheet a page), .svg, .dxf or .dwg (a file for each sheet: name.svg, name-2.svg): the sheets set with `sheets`, or with `bodies` one sheet of those bodies, with dimensions and a title block.",
                "inputSchema": schema(json!({"path": {"type": "string"}, "bodies": names}), &["path"])}),
+        json!({"name": "check_drawing", "description": "Look the drawing set with `sheets` over: holes and faces without a size or a place, dimensions given more than once, texts over one another, views off the paper or over the title block, fields left empty, positions that cannot be reached. Says what is wrong sheet by sheet, first what has to be put right.",
+               "inputSchema": schema(json!({}), &[])}),
     ]
 }
 
@@ -268,6 +270,22 @@ fn shown(v: &Value, letter: &str) -> Result<Shown, String> {
 }
 
 impl Session {
+    /// `check_drawing`: what is wrong with the drawing.
+    pub(crate) fn check_drawing(&mut self) -> Result<Value, String> {
+        use crate::app::drawing_check::{findings, said};
+        self.refresh();
+        let found = findings(&self.bodies, &self.cache, &self.settings.drawing);
+        if found.is_empty() {
+            return Ok(text("nothing found"));
+        }
+        let line = |f: &nurbix_mesh::drawing::Finding| {
+            let how = if f.what.grave() { "wrong" } else { "look at" };
+            format!("sheet {}, {how}: {}", f.sheet + 1, said(&f.what))
+        };
+        let all: Vec<String> = found.iter().map(line).collect();
+        Ok(text(all.join("\n")))
+    }
+
     /// The sheet `v` asks for, without its views.
     fn sheet(&self, v: &Value) -> Result<Setup, String> {
         let mut s = Setup::default();

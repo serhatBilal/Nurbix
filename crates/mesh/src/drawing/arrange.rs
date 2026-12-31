@@ -243,10 +243,12 @@ fn slots(views: &[View], ann: &Annotations) -> Option<[Option<usize>; SLOTS]> {
 }
 
 /// Where the views go with the most written on them there is room for (`levels`, fullest
-/// first), and whether they run over the paper all the same.
+/// first), and whether they run over the paper all the same. `roomy`: with more on them still,
+/// for where that makes them no smaller.
 pub(super) fn arranged<'c, 'a>(
     views: &[View],
     levels: &'c [Ctx<'a>],
+    roomy: Option<&'c Ctx<'a>>,
 ) -> (&'c Ctx<'a>, Placement, bool) {
     let ann = levels[0].ann;
     let fixed = ann
@@ -280,6 +282,14 @@ pub(super) fn arranged<'c, 'a>(
         bare.as_ref()
             .is_none_or(|b| p.scale >= b.scale / 2.6)
             .then_some((c, p, false))
+    });
+    let best = best.map(|(c, p, over)| {
+        let more = roomy.filter(|_| std::ptr::eq(c, &levels[0]));
+        let better = more.and_then(|r| Some((r, place(r)?)));
+        match better.filter(|(_, q)| q.scale >= p.scale) {
+            Some((r, q)) => (r, q, false),
+            None => (c, p, over),
+        }
     });
     best.or_else(|| bare.map(|b| (last, b, false)))
         .unwrap_or_else(|| {

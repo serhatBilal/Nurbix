@@ -32,6 +32,7 @@ pub(super) fn draw(
     let x0 = x1 - cols.iter().map(|c| c.1).sum::<f64>();
     let end = y + way * ROW * (rows.len() + 1) as f64;
     rect(sheet, [x0, y.min(end)], [x1, y.max(end)]);
+    sheet.rooms.push([x0, y.min(end), x1, y.max(end)]);
     for k in 1..=rows.len() {
         let at = y + way * ROW * k as f64;
         line(sheet, [x0, at], [x1, at], Kind::Thin);
@@ -77,6 +78,8 @@ pub(super) struct HoleRow {
     pub size: String,
     /// Its position tolerance.
     pub position: String,
+    /// The hole among the features.
+    pub feature: usize,
     /// Where it is, its radius, and that of the widest circle about it.
     centre: Vec3,
     radius: f64,
@@ -139,6 +142,7 @@ pub(super) fn list_holes(ctx: &mut Ctx, views: &[View]) {
             let (a, _, radius, ..) = hole_axis(&feats[fi])?;
             let (sink, bore) = hole_ends(&feats[fi], feats);
             Some(HoleRow {
+                feature: fi,
                 tag: String::new(),
                 at: [a.dot(v.right) - origin[0], a.dot(v.up) - origin[1]],
                 size,
@@ -270,7 +274,7 @@ fn round_in(c: [f64; 2], r: f64, b: &[f64; 4]) -> bool {
 }
 
 /// Whether the segment `l` runs through the box `b`.
-fn crosses(l: &[[f64; 2]; 2], b: &[f64; 4]) -> bool {
+pub(super) fn crosses(l: &[[f64; 2]; 2], b: &[f64; 4]) -> bool {
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
     for k in 0..2 {
         let (p, d) = (l[0][k], l[1][k] - l[0][k]);

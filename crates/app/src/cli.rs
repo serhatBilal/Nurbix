@@ -26,6 +26,9 @@ usage:
   nurbix check <project.nbx> [--members]
                                    the project's rules (of every member of its family); fails when
                                    one is broken
+  nurbix check <project.nbx> --drawing
+                                   its drawing looked over for what it lacks, gives twice or shows
+                                   badly; fails when something has to be put right
   nurbix machine <project.nbx> <output.nc>
                                    the project's machining job worked out, checked and written
                                    as G-code; fails when an operation runs into something
@@ -379,7 +382,11 @@ fn broken(m: &Model, s: &crate::doc::Settings, cache: &BuiltCache) -> Option<Str
 /// The rules of a project, each with what became of it; an error when one that must hold does
 /// not.
 fn check(args: &[String]) -> Result<String, String> {
-    const USAGE: &str = "usage: nurbix check <project.nbx> [--members]";
+    const USAGE: &str = "usage: nurbix check <project.nbx> [--members | --drawing]";
+    match args {
+        [f, d] | [d, f] if d == "--drawing" => return check_drawing(f),
+        _ => {}
+    }
     let (file, all) = match args {
         [f] => (f, false),
         [f, m] | [m, f] if m == "--members" => (f, true),
@@ -431,6 +438,29 @@ fn check(args: &[String]) -> Result<String, String> {
         Ok(text)
     } else {
         Err(text)
+    }
+}
+
+/// What is wrong with the project's drawing; an error when some of it has to be put right.
+fn check_drawing(file: &str) -> Result<String, String> {
+    let loaded = load(Path::new(file))?;
+    let drawing = &loaded.settings.drawing;
+    let found = crate::app::drawing_check::findings(&loaded.bodies, &loaded.cache, drawing);
+    if found.is_empty() {
+        return Ok(format!("{file}: nothing found"));
+    }
+    let lines = crate::app::drawing_check::listed(&found, drawing.sheets.len() > 1);
+    let of = |f: &nurbix_mesh::drawing::Finding| match f.what.grave() {
+        true => "WRONG",
+        false => "look ",
+    };
+    let rows: Vec<String> = (found.iter().zip(lines))
+        .map(|(f, l)| format!("  {}  {l}", of(f)))
+        .collect();
+    let text = format!("{file}: {} things found\n{}", found.len(), rows.join("\n"));
+    match found.iter().any(|f| f.what.grave()) {
+        true => Err(text),
+        false => Ok(text),
     }
 }
 

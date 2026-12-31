@@ -125,6 +125,14 @@ impl Paper {
         }
     }
 
+    /// The next larger paper of the same kind.
+    pub fn larger(self) -> Option<Paper> {
+        let k = Paper::ALL.iter().position(|p| *p == self)?;
+        let next = *Paper::ALL.get(k + 1)?;
+        // (from A0 on the American ones begin)
+        (next != Paper::AnsiA).then_some(next)
+    }
+
     pub fn of_name(name: &str) -> Option<Paper> {
         let plain = |s: &str| s.to_ascii_lowercase().replace([' ', '-', '_'], "");
         Paper::ALL

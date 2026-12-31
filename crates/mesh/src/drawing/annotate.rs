@@ -9,6 +9,7 @@
 //! with their indicators and form tolerances (ISO 5459), and holes and bosses get a position
 //! tolerance whose locating dimensions are theoretically exact, boxed (ISO 1101).
 
+use super::check::{gives_given, gives_placed, gives_size, gives_span, End, Span};
 use super::gdt::{Characteristic, Frame, Material};
 use super::given::{self, Given, Told};
 use super::placed::{self, Held, Placed};
@@ -241,9 +242,10 @@ pub(super) const FRAME: f64 = 7.0;
 /// Leader shoulders above a view: the first this far above it, the next rows this much higher.
 const ROW_FIRST: f64 = 13.0;
 const ROW_STEP: f64 = 15.0;
-/// At most this many dimensions in a stack and callouts on a view (largest first).
-const MAX_DIMS: usize = 8;
-const MAX_CALLOUTS: usize = 12;
+/// At most this many dimensions in a stack and callouts on a view (largest first): so that a
+/// sheet stays easy to read, and where there is room for more without drawing it smaller.
+const MOST: [usize; 2] = [8, 12];
+const MOST_ROOMY: [usize; 2] = [30, 36];
 
 #[derive(Clone)]
 struct Datum {
@@ -394,6 +396,10 @@ pub(super) struct Ctx<'a> {
     told: Told,
     /// The holes of a view that are in a table.
     pub(super) holes: Option<tables::Holes>,
+    /// At most this many dimensions in a stack and callouts on a view.
+    most: [usize; 2],
+    /// How much was left out (see [`Sheet::left_out`]).
+    level: usize,
 }
 
 impl<'a> Ctx<'a> {
@@ -718,6 +724,8 @@ impl<'a> Ctx<'a> {
             position,
             told,
             holes: None,
+            most: MOST,
+            level: 0,
         };
         tables::list_holes(&mut ctx, views);
         ctx
@@ -729,6 +737,7 @@ impl Ctx<'_> {
     /// planar steps, 2 the locating dimensions too, 3 everything but the overall sizes.
     fn degraded(&self, level: usize) -> Self {
         let mut c = self.clone();
+        c.level = level;
         if level >= 1 {
             c.steps.iter_mut().for_each(Vec::clear);
         }
@@ -743,6 +752,18 @@ impl Ctx<'_> {
             c.position.iter_mut().for_each(|p| *p = None);
         }
         c
+    }
+
+    /// The context with all there is on it, when that is more than usual.
+    fn roomy(&self) -> Option<Self> {
+        let more = |i: usize| {
+            let (calls, rest) = (self.callouts[i].len(), self.steps[i].len());
+            calls + rest > MOST[0] || calls.max(self.across[i].len()) > MOST[1]
+        };
+        (0..self.callouts.len()).any(more).then(|| Ctx {
+            most: MOST_ROOMY,
+            ..self.clone()
+        })
     }
 
     /// The place dimensions are measured from along the sheet's x (`h` 0) or y of the view `vi`,
@@ -782,6 +803,22 @@ impl Ctx<'_> {
     fn more(&self, i: usize) -> Option<String> {
         let mut its = (0..self.told.sized.len()).filter(|fi| self.told.sized[*fi] == Some(i));
         its.find_map(|fi| self.beside(fi).filter(|t| !t.is_empty()))
+    }
+
+    /// Note down what those given to the model's faces that stand on `sh` say.
+    fn given_says(&self, sh: &mut Sheet, v: &View) {
+        for i in 0..sh.items.len() {
+            let Some(key) = sh.items[i].given.as_ref().map(|g| &g.key) else {
+                continue;
+            };
+            let own = |g: &Given| g.key == *key && g.block.size.is_some();
+            let Some(k) = self.ann.given.iter().position(own) else {
+                continue;
+            };
+            let sized = (0..self.told.sized.len()).filter(|f| self.told.sized[*f] == Some(k));
+            let sized: Vec<usize> = sized.collect();
+            gives_given(sh, i, v, &self.ann.given[k].held, &sized);
+        }
     }
 
     /// The first section that cuts one of the bodies of `r`, and a point of it there (in the
@@ -1202,7 +1239,7 @@ pub(super) fn bbox(sh: &Sheet) -> [f64; 4] {
 }
 
 /// The room a text takes (estimated).
-fn text_box(t: &super::Text) -> [f64; 4] {
+pub(super) fn text_box(t: &super::Text) -> [f64; 4] {
     let w = text_width(&t.text, t.height);
     let (a0, a1) = if t.centred {
         (-0.5 * w, 0.5 * w)
@@ -1276,6 +1313,8 @@ struct Callout {
     tip: [f64; 2],
     knee: [f64; 2],
     text: String,
+    /// The features it says the size of.
+    of: Vec<usize>,
     fcf: Option<Frame>,
     width: f64,
     /// The feature's size, to keep the largest when there are too many.
@@ -1936,12 +1975,15 @@ pub(super) fn annotate_view(
     }
     if !ctx.ann.given.is_empty() {
         given::put_on(&mut sh, v, s, own, ctx.ann, &|i| ctx.more(i), lines);
+        ctx.given_says(&mut sh, v);
     }
     // (like the changes by hand they leave the views where they are)
     for (k, d, held) in ctx.ann.placed.iter().filter(|_| lines) {
         if d.view == v.name {
             // (one that cannot be measured in the view is told of where it is placed)
-            let _ = placed::draw(&mut sh, v, s, d, held, *k);
+            if placed::draw(&mut sh, v, s, d, held, *k).is_ok() {
+                gives_placed(&mut sh, v, d, held, &ctx.ann.features);
+            }
         }
     }
     let (parts, mut to) = (&ctx.ann.parts, Vec::new());
@@ -1956,6 +1998,7 @@ pub(super) fn annotate_view(
     to.extend(inside);
     if !to.is_empty() {
         balloons(&mut sh, &to, w, h);
+        sh.gives.balloons.extend(to.iter().map(|t| t.0));
     }
     // a section's cut faces hatched; a detail's circle
     if lines && !v.regions.is_empty() {
@@ -2290,16 +2333,24 @@ fn annotate_principal(
         entries.sort_by(|a, b| b.2.cmp(&a.2).then(b.3.total_cmp(&a.3)));
         let mut kept: Vec<(f64, f64, bool, f64)> = Vec::new();
         for e in entries {
-            if kept.len() < MAX_DIMS && kept.iter().all(|k| (k.0 - e.0).abs() > span * 1e-6) {
+            if kept.len() < ctx.most[0] && kept.iter().all(|k| (k.0 - e.0).abs() > span * 1e-6) {
                 kept.push(e);
             }
         }
         kept.sort_by(|a, b| (a.0 - b0).abs().total_cmp(&(b.0 - b0).abs()));
         let m = |x: f64, k: usize| (x - v.min[k]) * s;
+        // (what a dimension ends at: an axis square to the view, or a face)
+        let kind = |size: f64| {
+            if size > 0.0 {
+                End::of_axis(v.dir)
+            } else {
+                End::Face
+            }
+        };
         let mut level = 0;
         match ctx.ann.dim_style {
             DimStyle::Baseline => {
-                for (to, start, basic, _) in &kept {
+                for (to, start, basic, size) in &kept {
                     let at = -(first + DIM_STEP * level as f64);
                     dim(
                         sh,
@@ -2312,17 +2363,18 @@ fn annotate_principal(
                         (to - b0).abs(),
                         *basic,
                     );
+                    gives_span(sh, along, [b0, *to], [End::Face, kind(*size)]);
                     level += 1;
                 }
             }
             DimStyle::Chain if !kept.is_empty() => {
                 // one row, each from the one before, in order along the side
-                let mut pts: Vec<(f64, f64, bool)> = kept.iter().map(|e| (e.0, e.1, e.2)).collect();
-                pts.push((b0, b_start, false));
+                let mut pts = kept.clone();
+                pts.push((b0, b_start, false, 0.0));
                 pts.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let at = -first;
                 for w in pts.windows(2) {
-                    let ((p, ps, pb), (q, qs, qb)) = (w[0], w[1]);
+                    let ((p, ps, pb, pr), (q, qs, qb, qr)) = (w[0], w[1]);
                     dim(
                         sh,
                         !horizontal,
@@ -2334,6 +2386,7 @@ fn annotate_principal(
                         q - p,
                         pb && qb,
                     );
+                    gives_span(sh, along, [p, q], [kind(pr), kind(qr)]);
                 }
                 level = 1;
             }
@@ -2341,9 +2394,9 @@ fn annotate_principal(
                 // an extension line from each to a common line, its distance from the datum
                 // written at the end; the datum marked 0
                 let at = -first;
-                let mut pts: Vec<(f64, f64, bool)> = kept.iter().map(|e| (e.0, e.1, e.2)).collect();
-                pts.push((b0, b_start, false));
-                for (x, start, basic) in pts {
+                let mut pts = kept.clone();
+                pts.push((b0, b_start, false, 0.0));
+                for (x, start, basic, size) in pts {
                     let value = (x - b0).abs();
                     let label = fmt_num(value);
                     let stem = format!("{}{label}", if horizontal { 'O' } else { 'P' });
@@ -2384,6 +2437,9 @@ fn annotate_principal(
                         }
                     }
                     end_item(sh);
+                    if value != 0.0 {
+                        gives_span(sh, along, [b0, x], [End::Face, kind(size)]);
+                    }
                 }
                 // the overall size beyond the longest value
                 let longest = kept
@@ -2397,7 +2453,7 @@ fn annotate_principal(
         // exact distances from the datums given, and those across a turned part, side by side where they do not overlap
         from_datum.sort_by(|(a, _), (b, _)| (a[1] - a[0]).abs().total_cmp(&(b[1] - b[0]).abs()));
         let mut rows: Vec<Vec<[f64; 2]>> = Vec::new();
-        for ([from, to, begin, start], exact) in from_datum.into_iter().take(MAX_DIMS) {
+        for ([from, to, begin, start], exact) in from_datum.into_iter().take(ctx.most[0]) {
             let (a, b) = (from.min(to), from.max(to));
             let gap = span * 1e-6;
             let clear = |r: &Vec<[f64; 2]>| r.iter().all(|x| b <= x[0] + gap || a >= x[1] - gap);
@@ -2417,6 +2473,14 @@ fn annotate_principal(
                 b - a,
                 exact,
             );
+            let to = |x: f64| {
+                if exact && x == to {
+                    kind(1.0)
+                } else {
+                    End::Face
+                }
+            };
+            gives_span(sh, along, [a, b], [to(a), to(b)]);
         }
         level += rows.len();
         let (lo, hi) = ctx.span(vi, hx);
@@ -2442,6 +2506,7 @@ fn annotate_principal(
                 hi - lo,
                 false,
             );
+            gives_span(sh, along, [lo, hi], [End::Face; 2]);
         }
     }
     diameters_across(sh, v, vi, ctx, s, [w, h], map);
@@ -2529,14 +2594,15 @@ fn annotate_principal(
             tip,
             knee,
             text,
+            of: members.clone(),
             fcf,
             width,
             size,
         });
     }
-    if calls.len() > MAX_CALLOUTS {
+    if calls.len() > ctx.most[1] {
         calls.sort_by(|a, b| b.size.total_cmp(&a.size));
-        calls.truncate(MAX_CALLOUTS);
+        calls.truncate(ctx.most[1]);
     }
     calls.sort_by(|a, b| a.knee[0].total_cmp(&b.knee[0]));
     // from the right: a callout whose text reaches over a leader further right sits higher,
@@ -2583,6 +2649,7 @@ fn annotate_principal(
             f.draw(sh, [c.knee[0] + 2.0, y - 1.0 - FRAME]);
         }
         end_item(sh);
+        gives_size(sh, &c.of);
     }
     // spheres get their centre marked where they are called out
     for &fi in &ctx.callouts[vi] {
@@ -2605,8 +2672,8 @@ fn diameters_across(
 ) {
     let feats = &ctx.ann.features;
     // (on the sheet: along the axis from where to where, the axis' place across, the radius and
-    // what is written; upright: the axis lies along the sheet's x)
-    type Seen = (bool, [f64; 2], f64, f64, String);
+    // what is written, and of which features; upright: the axis lies along the sheet's x)
+    type Seen = (bool, [f64; 2], f64, f64, String, Vec<usize>);
     let mut all: Vec<Seen> = Vec::new();
     for &fi in &ctx.across[vi] {
         let Feature::Cylinder { a, b, radius, .. } = &feats[fi] else {
@@ -2626,7 +2693,7 @@ fn diameters_across(
             continue;
         }
         let run = [p[k].min(q[k]), p[k].max(q[k])];
-        all.push((upright, run, p[o], radius * s, said));
+        all.push((upright, run, p[o], radius * s, said, vec![fi]));
     }
     // on each piece no larger one about the same axis stands round
     let whole = all.clone();
@@ -2649,7 +2716,7 @@ fn diameters_across(
                 left.push(f.1);
             }
             left.into_iter()
-                .map(move |r| (f.0, r, f.2, f.3, f.4.clone()))
+                .map(move |r| (f.0, r, f.2, f.3, f.4.clone(), f.5.clone()))
         })
         .collect();
     all.sort_by(|a, b| {
@@ -2658,16 +2725,20 @@ fn diameters_across(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     all.dedup_by(|a, b| {
-        a.0 == b.0
+        let one = a.0 == b.0
             && (a.1[0] - b.1[0]).abs() < 1e-6
             && (a.2 - b.2).abs() < 1e-6
-            && (a.3 - b.3).abs() < 1e-6
+            && (a.3 - b.3).abs() < 1e-6;
+        if one {
+            b.5.append(&mut a.5);
+        }
+        one
     });
-    all.truncate(MAX_CALLOUTS);
+    all.truncate(ctx.most[1]);
     // where values stand already: along the axis, and how far out they end
     let mut used: Vec<(bool, f64, f64)> = Vec::new();
     const APART: f64 = TEXT + 2.5;
-    for (upright, [from, to], axis, r, said) in all {
+    for (upright, [from, to], axis, r, said, of) in all {
         let stem = format!("D{said}");
         if begin_item(sh, &stem, false, false).is_none() {
             continue;
@@ -2718,6 +2789,7 @@ fn diameters_across(
             text(sh, [c, at + 1.3], &said, true, 0.0);
         }
         end_item(sh);
+        gives_size(sh, &of);
     }
 }
 
@@ -3083,13 +3155,15 @@ fn part_cells(parts: &[PartRow], cols: &[arrange::Column]) -> Vec<Vec<String>> {
 pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet {
     let full = Ctx::new(views, ann);
     let levels: Vec<Ctx> = (0..4).map(|l| full.degraded(l)).collect();
-    let (ctx, placed, overfull) = arrange::arranged(views, &levels);
+    let roomy = full.roomy();
+    let (ctx, placed, overfull) = arrange::arranged(views, &levels, roomy.as_ref());
     let (scale, iso_scale) = (placed.scale, placed.iso_scale);
     let mut sheet = Sheet {
         width: ann.format.size()[0],
         height: ann.format.size()[1],
         scale,
         overfull,
+        left_out: ctx.level,
         ..Sheet::default()
     };
     for (i, o) in placed.origins.into_iter().enumerate() {
@@ -3104,6 +3178,7 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
         let o = [o[0] + by_hand[0], o[1] + by_hand[1]];
         let mv = |p: [f64; 2]| [p[0] + o[0], p[1] + o[1]];
         let (l0, t0, s0) = (sheet.lines.len(), sheet.texts.len(), sheet.solids.len());
+        sheet.gives.take(part.gives, sheet.items.len());
         sheet
             .items
             .extend(part.items.into_iter().map(|it| super::Item {
@@ -3148,6 +3223,7 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     rect(&mut sheet, [10.0, 10.0], [sheet_w - 10.0, sheet_h - 10.0]);
     let (tx0, tx1, ty1) = (sheet_w - 130.0, sheet_w - 10.0, 42.0);
     rect(&mut sheet, [tx0, 10.0], [tx1, ty1]);
+    sheet.rooms.push([tx0, 10.0, tx1, ty1]);
     line(
         &mut sheet,
         [tx1 - 36.0, 10.0],
@@ -3229,6 +3305,20 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
             from += n;
         }
     }
+    if let Some(h) = &ctx.holes {
+        let v = &views[h.view];
+        for r in &h.rows {
+            sheet.gives.sizes.push((r.feature, None));
+            for (k, along) in [v.right, v.up].into_iter().enumerate() {
+                sheet.gives.spans.push(Span {
+                    along,
+                    ends: [h.origin[k], h.origin[k] + r.at[k]],
+                    of: [End::Face, End::of_axis(v.dir)],
+                    item: None,
+                });
+            }
+        }
+    }
     tables::revisions(&mut sheet, ann);
     // the notes given to the whole part, over the title block
     let first = ty1 + above + given::NOTE_STEP * notes.len() as f64;
@@ -3257,6 +3347,7 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
         };
         let (row, ty1) = (arrange::FIELDS / 3.0, y0 + arrange::FIELDS);
         rect(&mut sheet, [x0, y0], [x1, ty1]);
+        sheet.rooms.push([x0, y0, x1, ty1]);
         line(
             &mut sheet,
             [x0 + 42.0, y0 + row],
