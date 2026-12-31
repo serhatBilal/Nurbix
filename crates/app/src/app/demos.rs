@@ -2212,6 +2212,9 @@ impl NurbixApp {
             }
             (_, Some("flat-pattern")) => app.demo_flat(),
             (_, Some("solid-to-sheet")) => app.demo_walls(false),
+            (_, Some(d @ ("sheet-loft" | "sheet-loft-made" | "sheet-loft-flat"))) => {
+                app.demo_lofted(d);
+            }
             (_, Some(d @ ("sheet-wall" | "sheet-step" | "sheet-tabs" | "sheet-tabs-made"))) => {
                 app.demo_bends(d);
             }
@@ -2629,6 +2632,69 @@ impl NurbixApp {
         }
         self.flat_pattern(id, None);
         self.selected = Some(id);
+        self.fit_view();
+    }
+
+    /// A square outline and a round one above it, the window open that makes the sheet between
+    /// them, the sheet made, or laid flat beside it.
+    fn demo_lofted(&mut self, what: &str) {
+        use nurbix_brep::{wire::wire_part, Curve as C, Edge, Frame};
+        use nurbix_nurbs::Vec3;
+        let c = [[-60.0, -45.0], [60.0, -45.0], [60.0, 45.0], [-60.0, 45.0]];
+        let line = |i: usize| {
+            let [p, q] = [c[i], c[(i + 1) % 4]].map(|p| Vec3::new(p[0], p[1], 0.0));
+            Edge::new(C::Line { o: p, dir: q - p }, p, q, true)
+        };
+        let frame = Frame {
+            o: Vec3::new(10.0, 0.0, 80.0),
+            ..Frame::world()
+        };
+        let p = frame.at(28.0, 0.0, 0.0);
+        let round = Edge::new(
+            C::Circle {
+                frame,
+                radius: 28.0,
+            },
+            p,
+            p,
+            true,
+        );
+        for (edges, name) in [((0..4).map(line).collect(), "Mouth"), (vec![round], "Pipe")] {
+            let id = self.add(
+                Geometry::Brep(Arc::new(wire_part(edges, "curves"))),
+                [0.0; 3],
+            );
+            self.rename(id, name.into());
+        }
+        self.selected = None;
+        self.fit_view();
+        self.open_lofted();
+        self.show_lofted(nurbix_brep::loft_sheet::LoftedSheet {
+            radius: 6.0,
+            gap: 2.0,
+            ..Default::default()
+        });
+        if what == "sheet-loft" {
+            return;
+        }
+        if let Some(d) = self.lofted.take() {
+            self.apply_lofted(d);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        if what == "sheet-loft-flat" {
+            self.flat_of_selected();
+            for b in &mut self.bodies {
+                if let Geometry::Linked {
+                    make: crate::derived::Make::Flat(how),
+                    ..
+                } = &mut b.geom
+                {
+                    how.strokes = 5;
+                    b.rev += 1;
+                }
+            }
+            refresh_cache(&self.bodies, &mut self.cache);
+        }
         self.fit_view();
     }
 

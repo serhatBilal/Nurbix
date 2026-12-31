@@ -40,9 +40,10 @@ usage:
   nurbix strength <project.nbx> [study] [output.vtk|.inp]
                                    its strength studies worked out, or the one named; fails when
                                    a part does not bear its loads
-  nurbix flat <input> <output.dxf> [--k 0.44 | --table bends.csv]
+  nurbix flat <input> <output.dxf> [--k 0.44 | --table bends.csv] [--strokes 8]
                                    the bent sheets of a file laid flat, with their bend lines; of
-                                   several each in a file of its own (out.dxf: out-Bracket.dxf, ...)
+                                   several each in a file of its own (out.dxf: out-Bracket.dxf, ...);
+                                   wide bends in so many strokes
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -641,32 +642,44 @@ fn motion(args: &[String]) -> Result<String, String> {
     }
 }
 
-/// The strength studies of a project, worked out and told.
+/// The bent sheets of a file laid flat.
 fn flat(args: &[String]) -> Result<String, String> {
     use nurbix_brep::bend_rule::{BendRule, BendTable};
-    let usage = "usage: nurbix flat <input> <output.dxf> [--k 0.44 | --table bends.csv]";
-    let (files, rule) = match args {
-        [a, b] => ([a, b], None),
-        [a, b, how, v] | [how, v, a, b] if how == "--k" => {
-            let k = v.parse::<f64>().ok().filter(|k| (0.0..=1.0).contains(k));
-            (
-                [a, b],
-                Some(BendRule::K(k.ok_or("--k wants a number from 0 to 1")?)),
-            )
+    let usage =
+        "usage: nurbix flat <input> <output.dxf> [--k 0.44 | --table bends.csv] [--strokes 8]";
+    let mut how = crate::flat::FlatHow::default();
+    let mut files: Vec<&String> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        let mut value = || rest.next().ok_or(usage);
+        match a.as_str() {
+            "--k" => {
+                let k = value()?.parse::<f64>().ok();
+                let k = k.filter(|k| (0.0..=1.0).contains(k));
+                how.rule = Some(BendRule::K(k.ok_or("--k wants a number from 0 to 1")?));
+            }
+            "--table" => {
+                let v = value()?;
+                let text = std::fs::read_to_string(v).map_err(|e| format!("{v}: {e}"))?;
+                let table = BendTable::parse(v, &text).map_err(|e| format!("{v}: {e}"))?;
+                how.rule = Some(BendRule::Table(Arc::new(table)));
+            }
+            "--strokes" => {
+                let n = value()?.parse::<usize>().ok();
+                let n = n.filter(|n| (1..=60).contains(n));
+                how.strokes = n.ok_or("--strokes wants a whole number from 1 to 60")?;
+            }
+            _ => files.push(a),
         }
-        [a, b, how, v] | [how, v, a, b] if how == "--table" => {
-            let text = std::fs::read_to_string(v).map_err(|e| format!("{v}: {e}"))?;
-            let table = BendTable::parse(v, &text).map_err(|e| format!("{v}: {e}"))?;
-            ([a, b], Some(BendRule::Table(Arc::new(table))))
-        }
-        _ => return Err(usage.into()),
+    }
+    let [input, output] = files[..] else {
+        return Err(usage.into());
     };
-    let [input, output] = files.map(Path::new);
+    let (input, output) = (Path::new(input), Path::new(output));
     if extension(output) != "dxf" {
         return Err(usage.into());
     }
     let loaded = load(input)?;
-    let how = crate::flat::FlatHow { face: None, rule };
     let (mut sheets, mut why) = (Vec::new(), String::new());
     for b in loaded.bodies.iter().filter(|b| b.visible) {
         let source = crate::derived::Source::new(b, nurbix_brep::Xform::IDENTITY);
@@ -747,6 +760,7 @@ fn flat(args: &[String]) -> Result<String, String> {
     Ok(said.join("\n"))
 }
 
+/// The strength studies of a project, worked out and told.
 fn strength(args: &[String]) -> Result<String, String> {
     let usage = "usage: nurbix strength <project.nbx> [study] [output.vtk|output.inp]";
     let Some((file, rest)) = args.split_first() else {

@@ -523,6 +523,13 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
             }
             curves(guides, f);
         }
+        Make::LoftedSheet { ends, .. } => {
+            for (k, face) in ends {
+                if let Some(face) = face {
+                    f(*k, Hold::Face(face));
+                }
+            }
+        }
         Make::Flat(how) => how.face.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Sweep(s) => {
             match &mut s.section {

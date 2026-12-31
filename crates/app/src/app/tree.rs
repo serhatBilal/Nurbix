@@ -102,6 +102,7 @@ fn body_icon(label: &str) -> Icon {
         "Extruded surface" => Icon::Plane,
         "Extruded curves" => Icon::Thicken,
         "Loft" => Icon::Loft,
+        "Lofted sheet" => Icon::LoftedSheet,
         "Sweep" => Icon::Sweep,
         "Flat pattern" => Icon::Unfold,
         "Sheet metal" => Icon::Sheet,

@@ -140,6 +140,7 @@ pub enum Icon {
     Pocket,
     Sheet,
     ToSheet,
+    LoftedSheet,
     EdgeWall,
     BendLine,
     SheetTabs,
@@ -1028,6 +1029,24 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             fill(&mouth, soft);
             thin_line(&[mouth[0], mouth[1], mouth[2], mouth[3], mouth[0]]);
         }
+        Icon::LoftedSheet => {
+            let side = [(0.08, 0.78), (0.46, 0.92), (0.50, 0.34), (0.34, 0.24)];
+            fill(&side, soft);
+            closed(&[(0.08, 0.78), (0.52, 0.64), (0.92, 0.76), (0.46, 0.92)]);
+            closed(&[
+                (0.34, 0.20),
+                (0.42, 0.14),
+                (0.56, 0.13),
+                (0.68, 0.18),
+                (0.68, 0.26),
+                (0.58, 0.32),
+                (0.44, 0.32),
+                (0.34, 0.27),
+            ]);
+            line(&[(0.08, 0.78), (0.34, 0.24)]);
+            line(&[(0.46, 0.92), (0.50, 0.32)]);
+            line(&[(0.92, 0.76), (0.68, 0.22)]);
+        }
         Icon::EdgeWall => {
             closed(&[(0.06, 0.80), (0.28, 0.62), (0.68, 0.62), (0.46, 0.80)]);
             let wall = [(0.46, 0.80), (0.68, 0.62), (0.68, 0.24), (0.46, 0.42)];
@@ -1336,7 +1355,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 150] = [
+pub const ALL: [Icon; 151] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1470,6 +1489,7 @@ pub const ALL: [Icon; 150] = [
     Icon::Pocket,
     Icon::Sheet,
     Icon::ToSheet,
+    Icon::LoftedSheet,
     Icon::EdgeWall,
     Icon::BendLine,
     Icon::SheetTabs,

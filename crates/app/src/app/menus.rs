@@ -32,6 +32,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Chain => "how much the distance between two faces of an assembly varies when every part keeps to its tolerances: worst case, likely spread, and which part counts for how much",
         Cmd::SheetMetal => "a flat base with flanges bent from its edges; sizes, bends and the flat pattern in Properties",
         Cmd::ToSheet => "a solid drawn as a block made sheet metal: a flat face becomes the first wall, the edges chosen are bent, and walls that meet without a bend are cut apart",
+        Cmd::LoftedSheet => "a sheet from one outline to another in a parallel plane: a hopper, a square mouth going over into a round one; it can be laid flat without being stretched",
         Cmd::EdgeWall => "a wall bent from each picked edge of a sheet: angle, radius and length, narrower than the edge if wanted, the sheet growing by the bend or keeping its size; 180° folds the edge over",
         Cmd::BendLine => "a wall of a sheet bent along a line beside the picked edge, or stepped by two bends there and back",
         Cmd::SheetTabs => "tabs on the picked edge of a sheet, and slots for them in another body that follow them",
@@ -107,6 +108,7 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::Fillet | Cmd::Chamfer => {
             "Click an edge (View > Select edges) or a face, for all its edges (View > Select faces)"
         }
+        Cmd::LoftedSheet => "Two outlines are needed: sketches left as curves or as a flat face, or flat faces of bodies",
         Cmd::EdgeWall | Cmd::BendLine | Cmd::SheetTabs => {
             "Click a straight edge of the sheet first"
         }
@@ -373,6 +375,7 @@ impl NurbixApp {
                         (Cmd::SheetMetal, Icon::Sheet),
                         (Cmd::SheetFromSketch, Icon::Sketch),
                         (Cmd::ToSheet, Icon::ToSheet),
+                        (Cmd::LoftedSheet, Icon::LoftedSheet),
                     ] {
                         self.item(ui, c, Some(i));
                     }

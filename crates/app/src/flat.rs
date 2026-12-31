@@ -4,7 +4,7 @@
 use crate::derived::{sheet_of, Source};
 use crate::model::{FaceRef, Geometry};
 use nurbix_brep::bend_rule::{BendRule, BendTable, Gives, Row};
-use nurbix_brep::unfold::{main_face, unfold, Unfolded};
+use nurbix_brep::unfold::{main_face, unfold_in, Unfolded};
 use nurbix_brep::Xform;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -16,6 +16,8 @@ pub struct FlatHow {
     pub face: Option<FaceRef>,
     /// How much its bends take; none: as the sheet metal body itself has it.
     pub rule: Option<BendRule>,
+    /// In how many strokes of the press brake a wide bend is made (0 and 1: in one).
+    pub strokes: usize,
 }
 
 /// The rule a body brings along: that of the sheet metal body its history begins with.
@@ -31,7 +33,7 @@ pub fn laid(how: &FlatHow, from: &Source) -> Result<Unfolded, String> {
     let whole = from.part()?;
     let mut own = None;
     let flat = match (&of.geom, &how.face) {
-        (Geometry::SheetMetal(s), None) => {
+        (Geometry::SheetMetal(s), None) if how.strokes < 2 => {
             let mut s = s.clone();
             match rule {
                 BendRule::K(k) => (s.k_factor, s.table) = (k, None),
@@ -46,7 +48,7 @@ pub fn laid(how: &FlatHow, from: &Source) -> Result<Unfolded, String> {
                 None => main_face(&whole),
             };
             let face = face.ok_or("the body is not a bent sheet")?;
-            unfold(&whole, face, &rule).map_err(|e| e.to_string())?
+            unfold_in(&whole, face, &rule, how.strokes).map_err(|e| e.to_string())?
         }
     };
     // beside the body, on the near side of it
@@ -214,6 +216,7 @@ mod tests {
         let how = FlatHow {
             face: None,
             rule: Some(BendRule::K(0.24)),
+            strokes: 0,
         };
         let shorter = laid(&how, &source).unwrap();
         let long = |f: &Unfolded| size(f)[1];
@@ -234,6 +237,7 @@ mod tests {
         let how = FlatHow {
             face: FaceRef::of(&source.part().unwrap(), face),
             rule: Some(BendRule::Table(Arc::new(table))),
+            strokes: 8,
         };
         for how in [FlatHow::default(), how] {
             let flat = body(

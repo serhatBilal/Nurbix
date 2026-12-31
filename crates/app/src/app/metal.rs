@@ -316,6 +316,15 @@ pub(super) fn flat_ui(
             }
             _ => {}
         }
+        ui.label(tr("Strokes of a wide bend"));
+        let mut n = how.strokes.max(1);
+        let hint = tr("Bends with an inside radius of more than five times the thickness are made in so many strokes of the press brake: as many lines, each with its part of the angle");
+        let v = egui::DragValue::new(&mut n).range(1..=60);
+        if ui.add(v).on_hover_text(hint).changed() {
+            how.strokes = n;
+            asked.changed = true;
+        }
+        ui.end_row();
         if let Some(Ok(f)) = flat {
             let (lo, hi) = f.bounds();
             ui.label(tr("Thickness"));
@@ -399,7 +408,10 @@ impl NurbixApp {
         let name = b.name.clone();
         self.add_linked(
             vec![source],
-            Make::Flat(FlatHow { face, rule: None }),
+            Make::Flat(FlatHow {
+                face,
+                ..FlatHow::default()
+            }),
             |e| tf!("Flat pattern: {}", crate::i18n::tr_said(&e)),
             move |app, id, _| {
                 app.rename(id, tf!("{} flat", name));

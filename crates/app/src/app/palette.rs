@@ -141,6 +141,7 @@ pub(super) enum Cmd {
     SheetFromSketch,
     FlatPattern,
     ToSheet,
+    LoftedSheet,
     EdgeWall,
     BendLine,
     SheetTabs,
@@ -684,6 +685,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "sac katı çevir dönüştür büküm kutu tava convert rip",
     ),
     (
+        Cmd::LoftedSheet,
+        "Create > Sheet metal > Sheet between outlines…",
+        "sac profil arası huni kare yuvarlak geçiş lofted bend transition hopper",
+    ),
+    (
         Cmd::EdgeWall,
         "Create > Sheet metal > Wall on an edge…",
         "sac flanş kenar büküm hem katlama edge flange",
@@ -1071,6 +1077,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::EdgeWall
             | Cmd::BendLine
             | Cmd::SheetTabs
+            | Cmd::LoftedSheet
             | Cmd::Loft
             | Cmd::Sweep
             | Cmd::Mold
@@ -1193,6 +1200,7 @@ impl NurbixApp {
                 .selected
                 .and_then(|id| self.bodies.iter().find(|b| b.id == id))
                 .is_some_and(|b| matches!(b.geom, Geometry::Sketch { .. })),
+            Cmd::LoftedSheet => self.outlines(None).len() >= 2 || self.selected_face.is_some(),
             Cmd::SurfSkin => self.curves.len() >= 2,
             Cmd::SurfCoons => self.curves.len() == 4,
             Cmd::SurfGordon => self.curves.len() >= 4,
@@ -1517,6 +1525,7 @@ impl NurbixApp {
             Cmd::SheetFromSketch => self.sheet_from_sketch(),
             Cmd::FlatPattern => self.flat_of_selected(),
             Cmd::ToSheet => self.open_walls(),
+            Cmd::LoftedSheet => self.open_lofted(),
             Cmd::EdgeWall => self.open_bends(super::bends::Kind::Wall),
             Cmd::BendLine => self.open_bends(super::bends::Kind::Bend),
             Cmd::SheetTabs => self.open_bends(super::bends::Kind::Tabs),

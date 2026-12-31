@@ -2,7 +2,8 @@
 //! holes cut since or a part read from a file.
 //!
 //! One side of the sheet is walked from the face picked, over the edges where it runs on
-//! smoothly: flat pieces, and between them bends (cylinders, cones). Every face walked must have
+//! smoothly: flat pieces, and between them bends (cylinders, cones, any surface of straight lines
+//! that can be laid flat: [`crate::developable`]). Every face walked must have
 //! its fellow on the other side, one thickness behind it. The faces are then laid into the plane
 //! of the first one after another: a flat piece is moved, a bend rolled out about the layer that
 //! keeps its length ([`BendRule`]). What bounds the faces and does not lie between two of them is
@@ -10,6 +11,7 @@
 //! is not cut but marked.
 
 use crate::bend_rule::{BendRule, RuleError};
+use crate::developable::{Developable, Laid};
 use crate::geom::{unwrap_near, Curve, Frame, Surface};
 use crate::prism::prism;
 use crate::recognize::form::EdgeForm;
@@ -94,8 +96,24 @@ fn unit(v: Vec3) -> Vec3 {
     v * (1.0 / v.length().max(1e-300))
 }
 
+/// What a face of a sheet is.
+#[derive(Clone)]
+enum Form {
+    Plane(Frame),
+    Cylinder {
+        frame: Frame,
+        radius: f64,
+    },
+    /// Opening along z of its frame from the origin of that.
+    Cone {
+        frame: Frame,
+        semi_angle: f64,
+    },
+    /// Any other surface of straight lines that can be laid flat.
+    Rolled(Arc<Developable>),
+}
+
 /// How a face of the side walked is laid flat.
-#[derive(Clone, Copy, Debug)]
 enum Place {
     /// A flat piece.
     Moved(Xform),
@@ -119,6 +137,13 @@ enum Place {
         tip: Vec3,
         along: Vec3,
         across: Vec3,
+    },
+    /// Any other bend: where it is laid in a plane of its own, and where that lies.
+    Laid {
+        laid: Laid,
+        at: Vec3,
+        x: Vec3,
+        y: Vec3,
     },
 }
 
@@ -158,6 +183,10 @@ impl Place {
                 let far = (p - about.o).length() + more;
                 *tip + (*along * turn.cos() + *across * turn.sin()) * far
             }
+            Place::Laid { laid, at, x, y } => {
+                let q = laid.point(p, laid.of.at(p, Some(u)));
+                *at + *x * q[0] + *y * q[1]
+            }
         }
     }
 
@@ -196,6 +225,15 @@ impl Place {
                     &Frame::new(there, flat.cross(over), flat),
                 )
             }
+            Place::Laid { laid, x, y, .. } => {
+                let line = laid.of.line(laid.of.at(p, Some(u)));
+                let (s, c) = laid.line(line.u).1.sin_cos();
+                let (flat, over) = (*x * c + *y * s, *y * c - *x * s);
+                Xform::from_frames(
+                    &Frame::new(p, line.normal, line.along),
+                    &Frame::new(there, flat.cross(over), flat),
+                )
+            }
         }
     }
 }
@@ -206,12 +244,14 @@ const STEPS: usize = 24;
 /// A face of the side walked.
 struct Piece {
     face: usize,
-    surface: Surface,
+    form: Form,
     /// Whether its normal looks out of the solid.
     out: bool,
-    /// Of a bend: the angle about its axis along each edge of each loop, all on one turn.
+    /// Of a bend: the angle about its axis along each edge of each loop, all on one turn (of
+    /// one that has no axis the parameter of its line).
     turns: Vec<Vec<[f64; STEPS + 1]>>,
-    /// Of a bend: how far it reaches along its axis (of a cone, along its lines from the tip).
+    /// Of a bend: how far it reaches along its axis (of a cone, along its lines from the tip; of
+    /// one that is neither, in shares of its lines).
     along: (f64, f64),
     /// The loop that goes round it.
     outer: usize,
@@ -223,6 +263,8 @@ type At = (usize, usize, usize);
 
 struct Walk<'a> {
     part: &'a Part,
+    /// What each face is, and whether its normal looks out of the solid.
+    forms: Vec<Option<(Form, bool)>>,
     thickness: f64,
     tol: f64,
     pieces: Vec<Piece>,
@@ -234,18 +276,28 @@ struct Walk<'a> {
     at: HashMap<*const Edge, Vec<At>>,
 }
 
-/// The plane, cylinder or cone a face is, its axis taken so that a cone opens along it from
-/// its tip; and whether the normal looks out of the solid.
-fn plain(f: &Face) -> Option<(Surface, bool)> {
-    let (s, turned) = f.surface.plain()?;
+/// The flat piece or bend a face is, the axis of a cone taken so that it opens along it from its
+/// tip; and whether the normal looks out of the solid.
+fn plain(f: &Face) -> Option<(Form, bool)> {
+    let Some((s, turned)) = f.surface.plain() else {
+        let of = Arc::new(match &f.surface {
+            Surface::Nurbs(n) => Developable::of(n.inner())?,
+            _ => return None,
+        });
+        let (from, to) = of.domain();
+        let line = of.line(0.5 * (from + to));
+        let (u, v) = (f.surface).inverse((line.ends[0] + line.ends[1]) * 0.5, None);
+        let out = (f.surface.normal(u, v).dot(line.normal) > 0.0) == f.same_sense;
+        return Some((Form::Rolled(of), out));
+    };
     let out = f.same_sense != turned;
     match &*s {
-        Surface::Plane(_) => Some((s.into_owned(), out)),
+        Surface::Plane(frame) => Some((Form::Plane(*frame), out)),
         Surface::Cylinder { frame, radius } => {
             // (a frame may come with a tilted x: its own angle is measured here)
             let frame = Frame::new(frame.o, frame.z, frame.x);
             let radius = *radius;
-            Some((Surface::Cylinder { frame, radius }, out))
+            Some((Form::Cylinder { frame, radius }, out))
         }
         Surface::Cone {
             frame,
@@ -258,54 +310,49 @@ fn plain(f: &Face) -> Option<(Surface, bool)> {
             }
             let tip = frame.o - frame.z * (radius / slope);
             let z = frame.z * slope.signum();
-            Some((
-                Surface::Cone {
-                    frame: Frame::new(tip, z, frame.x),
-                    radius: 0.0,
-                    semi_angle: semi_angle.abs(),
-                },
-                out,
-            ))
+            let form = Form::Cone {
+                frame: Frame::new(tip, z, frame.x),
+                semi_angle: semi_angle.abs(),
+            };
+            Some((form, out))
         }
         _ => None,
     }
 }
 
-/// The normal of a plain surface at its point `p`, away from the axis of a round one.
-fn normal_at(s: &Surface, p: Vec3) -> Vec3 {
+/// The normal of a form at its point `p`, away from the axis of a bend.
+fn normal_at(s: &Form, p: Vec3) -> Vec3 {
     match s {
-        Surface::Plane(f) => f.z,
-        Surface::Cylinder { frame, .. } => {
+        Form::Plane(f) => f.z,
+        Form::Cylinder { frame, .. } => {
             let d = p - frame.o;
             unit(d - frame.z * d.dot(frame.z))
         }
-        Surface::Cone {
-            frame, semi_angle, ..
-        } => {
+        Form::Cone { frame, semi_angle } => {
             let d = p - frame.o;
             let away = unit(d - frame.z * d.dot(frame.z));
             away * semi_angle.cos() - frame.z * semi_angle.sin()
         }
-        _ => Vec3::ZERO,
+        Form::Rolled(of) => of.foot(p).1.normal,
     }
 }
 
-/// The foot of `p` on a plain surface.
-fn foot(s: &Surface, p: Vec3) -> Vec3 {
+/// The foot of `p` on a form.
+fn foot(s: &Form, p: Vec3) -> Vec3 {
     let n = normal_at(s, p);
     let high = match s {
-        Surface::Cylinder { frame, radius } => {
+        Form::Cylinder { frame, radius } => {
             let d = p - frame.o;
             (d - frame.z * d.dot(frame.z)).length() - radius
         }
-        Surface::Plane(f) | Surface::Cone { frame: f, .. } => (p - f.o).dot(n),
-        _ => 0.0,
+        Form::Plane(f) | Form::Cone { frame: f, .. } => (p - f.o).dot(n),
+        Form::Rolled(of) => return of.foot(p).0,
     };
     p - n * high
 }
 
-/// How far `p` is off a plain surface.
-fn off(s: &Surface, p: Vec3) -> f64 {
+/// How far `p` is off a form.
+fn off(s: &Form, p: Vec3) -> f64 {
     (foot(s, p) - p).length()
 }
 
@@ -313,8 +360,8 @@ impl<'a> Walk<'a> {
     /// The normal out of the solid of face `i` at its point `p`.
     fn outward(&self, i: usize, p: Vec3) -> Vec3 {
         let f = &self.part.faces[i];
-        let n = match plain(f) {
-            Some((s, out)) => return normal_at(&s, p) * if out { 1.0 } else { -1.0 },
+        let n = match &self.forms[i] {
+            Some((s, out)) => return normal_at(s, p) * if *out { 1.0 } else { -1.0 },
             None => {
                 let (u, v) = f.surface.inverse(p, None);
                 f.surface.normal(u, v)
@@ -334,7 +381,7 @@ impl<'a> Walk<'a> {
 
     /// The faces one thickness behind face `i` (its plain surface `s`), when it has any; empty
     /// for the outside of a bend with no inside radius.
-    fn fellows(&self, i: usize, s: &Surface, out: bool) -> Option<Vec<usize>> {
+    fn fellows(&self, i: usize, s: &Form, out: bool) -> Option<Vec<usize>> {
         let inward = |p: Vec3| normal_at(s, p) * if out { -1.0 } else { 1.0 };
         // three places that lie well apart on its outline
         let points: Vec<Vec3> = self.part.faces[i].loops[0]
@@ -357,7 +404,7 @@ impl<'a> Walk<'a> {
         };
         let second = far(&|p| (p - first).length());
         let third = far(&|p| (p - first).cross(second - first).length());
-        if let Surface::Cylinder { radius, .. } = s {
+        if let Form::Cylinder { radius, .. } = s {
             if out && (radius - self.thickness).abs() <= self.tol {
                 return Some(Vec::new());
             }
@@ -367,15 +414,15 @@ impl<'a> Walk<'a> {
         }
         // (files of real parts have the two sides of a bend a little off each other)
         let near = self.tol.max(0.03 * self.thickness);
-        let same: Vec<usize> = (self.part.faces.iter().enumerate())
+        let same: Vec<usize> = (self.forms.iter().enumerate())
             .filter(|(j, f)| {
                 *j != i
-                    && plain(f).is_some_and(|(g, side)| {
-                        std::mem::discriminant(&g) == std::mem::discriminant(s)
+                    && f.as_ref().is_some_and(|(g, side)| {
+                        std::mem::discriminant(g) == std::mem::discriminant(s)
                             && [first, second, third].into_iter().all(|p| {
                                 let q = p + inward(p) * self.thickness;
-                                let n = normal_at(&g, q) * if side { 1.0 } else { -1.0 };
-                                off(&g, q) <= near && n.dot(inward(p)) > 0.999
+                                let n = normal_at(g, q) * if *side { 1.0 } else { -1.0 };
+                                off(g, q) <= near && n.dot(inward(p)) > 0.999
                             })
                     })
             })
@@ -390,10 +437,10 @@ impl<'a> Walk<'a> {
         let mut next = VecDeque::from([first]);
         while let Some(i) = next.pop_front() {
             let f = &self.part.faces[i];
-            let Some((surface, out)) = plain(f) else {
+            let Some((form, out)) = self.forms[i].clone() else {
                 continue;
             };
-            let Some(fellows) = self.fellows(i, &surface, out) else {
+            let Some(fellows) = self.fellows(i, &form, out) else {
                 if i == first {
                     return Err(UnfoldError::NotSheet);
                 }
@@ -415,7 +462,7 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
-            self.pieces.push(Piece::of(i, f, surface, out)?);
+            self.pieces.push(Piece::of(i, f, form, out)?);
         }
         // (a face on both sides: the sheet runs back over its own edge)
         let both = |p: &Piece| self.behind.contains(&p.face);
@@ -459,8 +506,8 @@ impl<'a> Walk<'a> {
     fn lay(&mut self, rule: &BendRule) -> Result<(), UnfoldError> {
         let mut next = VecDeque::from([0]);
         let first = &self.pieces[0];
-        let start = match &first.surface {
-            Surface::Plane(_) => Place::Moved(Xform::IDENTITY),
+        let start = match &first.form {
+            Form::Plane(_) => Place::Moved(Xform::IDENTITY),
             _ => {
                 // the plane that touches the bend in the middle
                 let (lo, hi) = first.reach();
@@ -532,8 +579,8 @@ impl<'a> Walk<'a> {
             let k = rule.k(piece.bent(), inside.max(0.0), t)?;
             Ok(if piece.out { (k - 1.0) * t } else { k * t })
         };
-        Ok(match &piece.surface {
-            Surface::Cylinder { frame, radius } => Place::Rolled {
+        Ok(match &piece.form {
+            Form::Cylinder { frame, radius } => Place::Rolled {
                 about: *frame,
                 rolls: radius + k(*radius)?,
                 from: (u, frame.local(p).z),
@@ -541,9 +588,7 @@ impl<'a> Walk<'a> {
                 along: motion.dir(frame.z),
                 across: motion.dir(unit(frame.z.cross(p - frame.o))),
             },
-            Surface::Cone {
-                frame, semi_angle, ..
-            } => {
+            Form::Cone { frame, semi_angle } => {
                 let more = k(piece.radius())? / semi_angle.tan();
                 let along = motion.dir(unit(p - frame.o));
                 Place::Fanned {
@@ -556,7 +601,16 @@ impl<'a> Walk<'a> {
                     across: motion.dir(unit(frame.z.cross(p - frame.o))),
                 }
             }
-            _ => Place::Moved(*motion),
+            Form::Rolled(of) => {
+                let laid = Laid::new(of.clone(), k(piece.radius())?);
+                let line = of.line(u);
+                let ([a, b], (s, c)) = (laid.point(p, u), laid.line(u).1.sin_cos());
+                let (along, over) = (motion.dir(line.along), motion.dir(line.over()));
+                let (x, y) = (along * c - over * s, along * s + over * c);
+                let at = motion.point(p) - x * a - y * b;
+                Place::Laid { laid, at, x, y }
+            }
+            Form::Plane(_) => Place::Moved(*motion),
         })
     }
 
@@ -711,7 +765,7 @@ impl<'a> Walk<'a> {
             let face = &self.part.faces[self.pieces[p].face];
             for (l, lp) in face.loops.iter().enumerate() {
                 let inner = l != self.pieces[p].outer
-                    && matches!(self.pieces[p].surface, Surface::Plane(_))
+                    && matches!(self.pieces[p].form, Form::Plane(_))
                     && (0..lp.coedges.len()).all(|k| self.twin((p, l, k)).is_none());
                 let round = inner.then(|| self.round_loop(p, l));
                 let (mut only_mark, mut narrow) = (false, None);
@@ -743,7 +797,9 @@ impl<'a> Walk<'a> {
                             }
                             edges.extend(flat.into_iter().map(|e| (e, c.forward)));
                         }
-                        at = self.after(at).ok_or(UnfoldError::Broken)?;
+                        let (next, round) = self.after(at).ok_or(UnfoldError::Broken)?;
+                        edges.extend(round.into_iter().map(|e| (e, true)));
+                        at = next;
                         if at == first {
                             break;
                         }
@@ -793,20 +849,51 @@ impl<'a> Walk<'a> {
         (self.on[&Arc::as_ptr(e)].iter()).any(|j| *j != mine && self.smooth(mine, *j, e))
     }
 
-    /// The edge of the outline that comes after one: over the pieces that meet at its end.
-    fn after(&self, (p, l, k): At) -> Option<At> {
-        let next = |(p, l, k): At| {
+    /// The edge of the outline that comes after one: over the pieces that meet at its end. With
+    /// what lies between them where the lines of a bend run together in a point there, the layer
+    /// that keeps its length one stretch away from it.
+    fn after(&self, (p, l, k): At) -> Option<(At, Vec<Edge>)> {
+        let mut round = Vec::new();
+        let mut next = |(p, l, k): At| {
             let n = self.part.faces[self.pieces[p].face].loops[l].coedges.len();
-            (p, l, (k + 1) % n)
+            let after = (p, l, (k + 1) % n);
+            if let Some(Place::Laid { .. }) = &self.pieces[p].place {
+                let share = |at: At, end: bool| {
+                    if self.edge(at).forward == end {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                };
+                let (a, b) = ((p, l, k), after);
+                let ends = [self.turn(a, share(a, true)), self.turn(b, share(b, false))];
+                round.extend(self.about(p, self.edge(a), ends));
+            }
+            after
         };
         let mut at = next((p, l, k));
         for _ in 0..10_000 {
             match self.twin(at) {
                 Some(b) => at = next(b),
-                None => return Some(at),
+                None => return Some((at, round)),
             }
         }
         None
+    }
+
+    /// Where the end of `c` lies in the plane while the line of piece `p` through it turns about
+    /// it from `u` to `v`: nothing where that is one point.
+    fn about(&self, p: usize, c: &CoEdge, [u, v]: [f64; 2]) -> Option<Edge> {
+        let q = if c.forward { c.edge.end } else { c.edge.start };
+        let place = self.pieces[p].place.as_ref()?;
+        let at = |s: f64| place.point(q, u + (v - u) * s);
+        let points: Vec<Vec3> = (0..=16).map(|i| at(i as f64 / 16.0)).collect();
+        if (points[16] - points[0]).length() < self.tol {
+            return None;
+        }
+        let c = nurbix_nurbs::fit::interpolate_curve(&points, 3).ok()?;
+        let curve = Curve::Nurbs(Arc::new(c));
+        Some(Edge::new(curve, points[0], points[16], true))
     }
 
     /// The edges as a loop: ends brought together, straight ones in one line made one.
@@ -865,10 +952,18 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// The bends as they lie in the flat sheet, pieces of one bend together.
-    fn bends(&self, frame: &Frame) -> Vec<FlatBend> {
+    /// The bends as they lie in the flat sheet, pieces of one bend together; the wide ones in so
+    /// many strokes.
+    fn bends(&self, frame: &Frame, strokes: usize) -> Vec<FlatBend> {
         let mut bends: Vec<FlatBend> = Vec::new();
+        let inside = |p: &Piece| (p.radius() - if p.out { self.thickness } else { 0.0 }).max(0.0);
+        let mut all: Vec<(usize, &Piece, usize, usize)> = Vec::new();
         for (i, p) in self.pieces.iter().enumerate() {
+            let wide = inside(p) > WIDE * self.thickness;
+            let n = if wide { strokes.max(1) } else { 1 };
+            all.extend((0..n).map(|k| (i, p, k, n)));
+        }
+        for (i, p, stroke, of) in all {
             let Some(place) = &p.place else { continue };
             let across = match place {
                 Place::Moved(_) => continue,
@@ -877,8 +972,9 @@ impl<'a> Walk<'a> {
                     let s = p.radius() / half.tan();
                     (p.reach().1 - p.reach().0) * half.sin() * (s + more)
                 }
+                Place::Laid { laid, .. } => laid.across(p.reach(), p.middle()),
             };
-            let u = 0.5 * (p.reach().0 + p.reach().1);
+            let u = p.share((stroke as f64 + 0.5) / of as f64);
             let motion = place.motion(p.at(u), u);
             let (o, along) = (place.point(p.at(u), u), motion.dir(p.ruling(u)));
             // across the outline of the piece
@@ -907,8 +1003,8 @@ impl<'a> Walk<'a> {
             if lines.is_empty() {
                 continue;
             }
-            let angle = p.bent() * if p.out { -1.0 } else { 1.0 };
-            let radius = (p.radius() - if p.out { self.thickness } else { 0.0 }).max(0.0);
+            let angle = p.bent() * if p.out { -1.0 } else { 1.0 } / of as f64;
+            let radius = inside(p);
             let same = bends.iter_mut().find(|b| {
                 let [a, c] = b.lines[0];
                 let d = unit(c - a);
@@ -922,7 +1018,7 @@ impl<'a> Walk<'a> {
                     lines,
                     angle,
                     radius,
-                    allowance: across,
+                    allowance: across / of as f64,
                 }),
             }
         }
@@ -946,6 +1042,10 @@ impl<'a> Walk<'a> {
         bends
     }
 }
+
+/// A bend whose inside radius is more than so many times the thickness is made in several
+/// strokes.
+const WIDE: f64 = 5.0;
 
 /// See [`Walk::round_loop`].
 struct Round {
@@ -991,52 +1091,76 @@ fn set_end((e, forward): &mut (Edge, bool), p: Vec3) {
 }
 
 impl Piece {
-    fn of(face: usize, f: &Face, surface: Surface, out: bool) -> Result<Piece, UnfoldError> {
-        let flat = matches!(surface, Surface::Plane(_));
+    fn of(face: usize, f: &Face, form: Form, out: bool) -> Result<Piece, UnfoldError> {
         let mut piece = Piece {
             face,
-            surface,
+            form,
             out,
             turns: Vec::new(),
             along: (f64::MAX, f64::MIN),
             outer: 0,
             place: None,
         };
-        let frame = *piece.frame();
-        let cone = matches!(piece.surface, Surface::Cone { .. });
+        let flat = matches!(piece.form, Form::Plane(_));
+        // the angle about the axis and the place along that, of one point after another
+        let place = |q: Vec3, near: Option<f64>| -> [f64; 2] {
+            let round = |frame: &Frame| {
+                let raw = angle(frame, q);
+                near.map_or(raw, |u| unwrap_near(raw, u, TAU))
+            };
+            match &piece.form {
+                Form::Plane(f) => [f.local(q).x, f.local(q).y],
+                Form::Cylinder { frame, .. } => [round(frame), frame.local(q).z],
+                Form::Cone { frame, .. } => [round(frame), (q - frame.o).length()],
+                Form::Rolled(of) => {
+                    let l = of.line(of.at(q, near));
+                    [l.u, (q - l.ends[0]).dot(l.along) / l.long()]
+                }
+            }
+        };
+        // (lines may run together in a point, where there is no telling which it is on: each
+        // edge of such a bend is followed from its middle)
+        let single = matches!(piece.form, Form::Rolled(_));
+        let mut reached = (f64::MAX, f64::MIN);
         let mut widest = -1.0;
         let mut middles = Vec::new();
         for (l, lp) in f.loops.iter().enumerate() {
             let mut turns = Vec::new();
             let mut ring: Vec<[f64; 2]> = Vec::new();
-            let mut u: Option<f64> = None;
+            let mut near: Option<f64> = None;
             for c in &lp.coedges {
                 let (a, b) = c.edge.range();
-                let mut row = [0.0; STEPS + 1];
+                let at = |k: usize| c.edge.curve.point(a + (b - a) * k as f64 / STEPS as f64);
+                let mut row = [[0.0; 2]; STEPS + 1];
+                if single {
+                    let half = STEPS / 2;
+                    row[half] = place(at(half), None);
+                    for k in half + 1..=STEPS {
+                        row[k] = place(at(k), Some(row[k - 1][0]));
+                    }
+                    for k in (0..half).rev() {
+                        row[k] = place(at(k), Some(row[k + 1][0]));
+                    }
+                }
                 // (followed the way the loop goes, kept the way the edge runs)
                 for i in 0..=STEPS {
                     let k = if c.forward { i } else { STEPS - i };
-                    let q = c.edge.curve.point(a + (b - a) * k as f64 / STEPS as f64);
-                    let here = frame.local(q);
-                    if flat {
-                        ring.push([here.x, here.y]);
-                        continue;
+                    if !single {
+                        row[k] = place(at(k), near);
                     }
-                    let raw = here.y.atan2(here.x);
-                    let at = u.map_or(raw, |u| unwrap_near(raw, u, TAU));
-                    u = Some(at);
-                    row[k] = at;
-                    let h = if cone { (q - frame.o).length() } else { here.z };
-                    piece.along = (piece.along.0.min(h), piece.along.1.max(h));
-                    ring.push([at, h]);
+                    near = Some(row[k][0]);
+                    reached = (reached.0.min(row[k][1]), reached.1.max(row[k][1]));
+                    ring.push(row[k]);
                 }
-                turns.push(row);
+                if !flat {
+                    turns.push(row.map(|r| r[0]));
+                }
             }
             let (Some(first), Some(last)) = (ring.first(), ring.last()) else {
                 continue;
             };
             // a loop that goes once round the axis: the bend closes on itself
-            if !flat && (first[0] - last[0]).abs() > 1.0 {
+            if !flat && !single && (first[0] - last[0]).abs() > 1.0 {
                 return Err(UnfoldError::Closed);
             }
             let twice = |r: &[[f64; 2]]| -> f64 {
@@ -1057,7 +1181,8 @@ impl Piece {
         }
         // what is cut out of a bend is brought onto the turn its outline is on
         let about = (middles.iter()).find_map(|(l, m)| (*l == piece.outer).then_some(*m));
-        if let (false, Some(about)) = (flat, about) {
+        piece.along = reached;
+        if let (false, Some(about)) = (flat || single, about) {
             for (l, m) in middles {
                 let shift = unwrap_near(m, about, TAU) - m;
                 (piece.turns[l].iter_mut().flatten()).for_each(|u| *u += shift);
@@ -1066,39 +1191,47 @@ impl Piece {
         Ok(piece)
     }
 
-    fn frame(&self) -> &Frame {
-        match &self.surface {
-            Surface::Cylinder { frame, .. } | Surface::Cone { frame, .. } => frame,
-            Surface::Plane(f) => f,
-            _ => unreachable!("only plain faces are walked"),
-        }
-    }
-
     /// The angles about its axis it reaches over.
     fn reach(&self) -> (f64, f64) {
         let all = self.turns.iter().flatten().flatten();
         all.fold((f64::MAX, f64::MIN), |(lo, hi), u| (lo.min(*u), hi.max(*u)))
     }
 
+    /// The angle at the share `s` of the way it is bent.
+    fn share(&self, s: f64) -> f64 {
+        let (lo, hi) = self.reach();
+        match &self.form {
+            Form::Rolled(of) => of.share(lo, hi, s),
+            _ => lo + (hi - lo) * s,
+        }
+    }
+
     /// The direction of its straight lines at the angle `u`.
     fn ruling(&self, u: f64) -> Vec3 {
-        let f = self.frame();
-        match &self.surface {
-            Surface::Cone { semi_angle, .. } => {
+        match &self.form {
+            Form::Cone {
+                frame: f,
+                semi_angle,
+            } => {
                 let away = f.x * u.cos() + f.y * u.sin();
                 away * semi_angle.sin() + f.z * semi_angle.cos()
             }
-            _ => f.z,
+            Form::Rolled(of) => of.line(u).along,
+            Form::Plane(f) | Form::Cylinder { frame: f, .. } => f.z,
         }
     }
 
     /// A point of the surface at the angle `u`, about where the face is.
     fn at(&self, u: f64) -> Vec3 {
-        let f = self.frame();
-        let away = f.x * u.cos() + f.y * u.sin();
-        match &self.surface {
-            Surface::Cylinder { radius, .. } => f.o + away * *radius + f.z * self.middle(),
-            _ => f.o + self.ruling(u) * self.middle(),
+        match &self.form {
+            Form::Cylinder { frame: f, radius } => {
+                f.o + (f.x * u.cos() + f.y * u.sin()) * *radius + f.z * self.middle()
+            }
+            Form::Rolled(of) => {
+                let [a, b] = of.line(u).ends;
+                a + (b - a) * self.middle()
+            }
+            Form::Plane(f) | Form::Cone { frame: f, .. } => f.o + self.ruling(u) * self.middle(),
         }
     }
 
@@ -1109,21 +1242,23 @@ impl Piece {
 
     /// The radius it is bent with, halfway along.
     fn radius(&self) -> f64 {
-        match &self.surface {
-            Surface::Cylinder { radius, .. } => *radius,
-            Surface::Cone { semi_angle, .. } => self.middle() * semi_angle.tan(),
-            _ => 0.0,
+        match &self.form {
+            Form::Cylinder { radius, .. } => *radius,
+            Form::Cone { semi_angle, .. } => self.middle() * semi_angle.tan(),
+            Form::Rolled(of) => of.radius(self.reach().0, self.reach().1, self.middle()),
+            Form::Plane(_) => 0.0,
         }
     }
 
     /// How far it is bent, in degrees.
     fn bent(&self) -> f64 {
         let (lo, hi) = self.reach();
-        match &self.surface {
-            Surface::Cone { .. } => {
-                let n = |u: f64| normal_at(&self.surface, self.at(u));
+        match &self.form {
+            Form::Cone { .. } => {
+                let n = |u: f64| normal_at(&self.form, self.at(u));
                 n(lo).dot(n(hi)).clamp(-1.0, 1.0).acos().to_degrees()
             }
+            Form::Rolled(of) => of.bent(lo, hi).to_degrees(),
             _ => (hi - lo).to_degrees(),
         }
     }
@@ -1132,7 +1267,8 @@ impl Piece {
 /// The thickness of the sheet at face `i`: how far behind it the next face lies that looks the
 /// other way.
 pub(crate) fn thickness_at(part: &Part, i: usize) -> Option<f64> {
-    let (s, out) = plain(&part.faces[i])?;
+    let forms: Vec<Option<(Form, bool)>> = part.faces.iter().map(plain).collect();
+    let (s, out) = forms[i].clone()?;
     let single = |i: usize| {
         let one = Part {
             faces: vec![part.faces[i].clone()],
@@ -1153,16 +1289,16 @@ pub(crate) fn thickness_at(part: &Part, i: usize) -> Option<f64> {
     big.sort_by(|a, b| b.0.total_cmp(&a.0));
     big.truncate(6);
     let mut best: Option<f64> = None;
-    for (j, f) in part.faces.iter().enumerate() {
-        let Some((g, side)) = plain(f) else { continue };
-        if j == i || std::mem::discriminant(&g) != std::mem::discriminant(&s) {
+    for (j, f) in forms.iter().enumerate() {
+        let Some((g, side)) = f else { continue };
+        if j == i || std::mem::discriminant(g) != std::mem::discriminant(&s) {
             continue;
         }
         let mut mesh = None;
         for (_, p) in &big {
             let inward = normal_at(&s, *p) * if out { -1.0 } else { 1.0 };
-            let d = match &g {
-                Surface::Plane(f) => {
+            let d = match g {
+                Form::Plane(f) => {
                     let along = f.z.dot(inward);
                     if along.abs() < 0.999 {
                         break;
@@ -1170,13 +1306,13 @@ pub(crate) fn thickness_at(part: &Part, i: usize) -> Option<f64> {
                     (f.o - *p).dot(f.z) / along
                 }
                 // (round about the same axis: the point's foot on it)
-                _ => off(&g, *p),
+                _ => off(g, *p),
             };
             if d <= 1e-6 || best.is_some_and(|b| d >= b) {
                 continue;
             }
             let q = *p + inward * d;
-            let n = normal_at(&g, q) * if side { 1.0 } else { -1.0 };
+            let n = normal_at(g, q) * if *side { 1.0 } else { -1.0 };
             if n.dot(inward) < 0.999 {
                 continue;
             }
@@ -1199,35 +1335,52 @@ pub(crate) fn thickness_at(part: &Part, i: usize) -> Option<f64> {
 }
 
 /// The face a sheet is best looked at from: the largest flat one that has another side; of two
-/// as large as each other the one that looks up (or else back, or else to the right).
+/// as large as each other the one that looks up (or else back, or else to the right). Of a sheet
+/// that is bent all over, the largest of its bends.
 pub fn main_face(part: &Part) -> Option<usize> {
     let (mesh, tags, _) =
         crate::tess::tessellate_part_tagged(part, &crate::TessParams::for_part(part));
     let areas = crate::massprops::face_areas(part, &mesh, &tags);
-    let mut flat: Vec<usize> = (0..part.faces.len())
-        .filter(|i| matches!(plain(&part.faces[*i]), Some((Surface::Plane(_), _))))
-        .collect();
+    let forms: Vec<Option<(Form, bool)>> = part.faces.iter().map(plain).collect();
     let up = |i: usize| {
-        let Some((Surface::Plane(f), out)) = plain(&part.faces[i]) else {
+        let Some((Form::Plane(f), out)) = &forms[i] else {
             return false;
         };
-        let n = f.z * if out { 1.0 } else { -1.0 };
+        let n = f.z * if *out { 1.0 } else { -1.0 };
         let first = [n.z, n.y, n.x].into_iter().find(|c| c.abs() > 1e-6);
         first.is_some_and(|c| c > 0.0)
     };
-    // (areas are measured on triangles: the two sides of a drilled sheet differ by what those
-    // are off)
-    flat.sort_by(|a, b| areas[*b].total_cmp(&areas[*a]));
-    let least = 0.998 * flat.first().map_or(0.0, |i| areas[*i]);
-    let as_large = flat.partition_point(|i| areas[*i] >= least);
-    flat[..as_large].sort_by_key(|i| !up(*i));
-    flat.into_iter()
-        .take(8)
-        .find(|i| thickness_at(part, *i).is_some())
+    let largest = |flat: bool| {
+        let mut all: Vec<usize> = (0..forms.len())
+            .filter(|i| match &forms[*i] {
+                Some((form, _)) => matches!(form, Form::Plane(_)) == flat,
+                None => false,
+            })
+            .collect();
+        // (areas are measured on triangles: the two sides of a drilled sheet differ by what
+        // those are off)
+        all.sort_by(|a, b| areas[*b].total_cmp(&areas[*a]));
+        let least = 0.998 * all.first().map_or(0.0, |i| areas[*i]);
+        let as_large = all.partition_point(|i| areas[*i] >= least);
+        all[..as_large].sort_by_key(|i| !up(*i));
+        (all.into_iter().take(8)).find(|i| thickness_at(part, *i).is_some())
+    };
+    largest(true).or_else(|| largest(false))
 }
 
 /// Lays the sheet `part` is made of flat, seen from its face `fixed`, which stays where it is.
 pub fn unfold(part: &Part, fixed: usize, rule: &BendRule) -> Result<Unfolded, UnfoldError> {
+    unfold_in(part, fixed, rule, 1)
+}
+
+/// [`unfold`], the wide bends (an inside radius of more than five times the thickness) in
+/// `strokes` of the press brake each: as many lines, each with its part of the angle.
+pub fn unfold_in(
+    part: &Part,
+    fixed: usize,
+    rule: &BendRule,
+    strokes: usize,
+) -> Result<Unfolded, UnfoldError> {
     let (lo, hi) = part.bounds().ok_or(UnfoldError::NotSheet)?;
     let size = (hi - lo).length();
     let mut sewn;
@@ -1253,6 +1406,7 @@ pub fn unfold(part: &Part, fixed: usize, rule: &BendRule) -> Result<Unfolded, Un
     }
     let thickness = thickness_at(part, fixed).ok_or(UnfoldError::NotSheet)?;
     let mut walk = Walk {
+        forms: part.faces.iter().map(plain).collect(),
         part,
         thickness,
         tol: (1e-6 * size).max(1e-5 * thickness),
@@ -1266,8 +1420,8 @@ pub fn unfold(part: &Part, fixed: usize, rule: &BendRule) -> Result<Unfolded, Un
     let (loops, marks) = walk.outlines()?;
     // the plane, and which of the loops is the outline
     let first = &walk.pieces[0];
-    let p = match &first.surface {
-        Surface::Plane(_) => part.faces[fixed].loops[0].coedges[0].edge.start,
+    let p = match &first.form {
+        Form::Plane(_) => part.faces[fixed].loops[0].coedges[0].edge.start,
         _ => first.at(0.5 * (first.reach().0 + first.reach().1)),
     };
     let up = walk.outward(fixed, p);
@@ -1305,7 +1459,7 @@ pub fn unfold(part: &Part, fixed: usize, rule: &BendRule) -> Result<Unfolded, Un
         });
     }
     round.extend(cut);
-    let bends = walk.bends(&frame);
+    let bends = walk.bends(&frame, strokes);
     let flat = Unfolded {
         frame,
         loops: round,
@@ -1333,8 +1487,8 @@ impl Walk<'_> {
         let sheet: f64 = (self.pieces.iter())
             .map(|p| {
                 let (r, a) = (p.radius(), areas[p.face]);
-                match (&p.surface, p.out) {
-                    (Surface::Plane(_), _) => a * t,
+                match (&p.form, p.out) {
+                    (Form::Plane(_), _) => a * t,
                     (_, true) => a * t * (r - 0.5 * t) / r,
                     (_, false) => a * t * (r + 0.5 * t) / r,
                 }
@@ -1582,7 +1736,7 @@ mod tests {
     fn level(part: &Part, z: f64, up: bool) -> usize {
         (part.faces.iter())
             .position(|f| match plain(f) {
-                Some((Surface::Plane(p), out)) => {
+                Some((Form::Plane(p), out)) => {
                     (p.o.z - z).abs() < 1e-9
                         && (p.z.z * if out { 1.0 } else { -1.0 } > 0.9) == up
                         && p.z.z.abs() > 0.999
@@ -1773,7 +1927,7 @@ mod tests {
         )
         .unwrap();
         let outside = (part.faces.iter())
-            .position(|f| matches!(plain(f), Some((Surface::Cone { .. }, true))))
+            .position(|f| matches!(plain(f), Some((Form::Cone { .. }, true))))
             .unwrap();
         let flat = unfold(&part, outside, &BendRule::K(0.5)).unwrap();
         // the middle layer is a cone of slant 50 to 120 more cot 30 = 1.732
@@ -1806,7 +1960,7 @@ mod tests {
         )
         .unwrap();
         let wall = (tube.faces.iter())
-            .position(|f| matches!(plain(f), Some((Surface::Cylinder { .. }, true))))
+            .position(|f| matches!(plain(f), Some((Form::Cylinder { .. }, true))))
             .unwrap();
         assert_eq!(unfold(&tube, wall, &k).unwrap_err(), UnfoldError::Closed);
         let table = BendRule::Table(Arc::new(

@@ -60,6 +60,10 @@ fn radius_of(g: &Geometry) -> Option<f64> {
             FaceEdit::Bent { how, .. } => Some(how.radius),
             _ => radius_of(&base.geom),
         },
+        Geometry::Linked {
+            make: crate::derived::Make::LoftedSheet { how, .. },
+            ..
+        } => Some(how.radius),
         Geometry::Boolean { a, .. } => radius_of(&a.geom),
         Geometry::Fillet { base, .. } => radius_of(&base.geom),
         _ => None,
@@ -67,7 +71,7 @@ fn radius_of(g: &Geometry) -> Option<f64> {
 }
 
 /// The lines of a part's edges, placed by `x`.
-fn lines_of(p: &Part, x: &Xform) -> Vec<Vec<Vec3>> {
+pub(super) fn lines_of(p: &Part, x: &Xform) -> Vec<Vec<Vec3>> {
     let size = p.bounds().map_or(1.0, |(a, b)| (b - a).length());
     let line = |e: &Arc<nurbix_brep::Edge>| {
         let pts = e.polyline(1e-3 * size);
@@ -431,7 +435,13 @@ impl NurbixApp {
 
     /// The lines of what would be made, over the bodies.
     pub(super) fn draw_bends(&self, ui: &egui::Ui, rect: Rect) {
-        let Some(d) = &self.bends else { return };
+        if let Some(BendDialog { lines: Ok(l), .. }) = &self.bends {
+            self.draw_over(ui, rect, l);
+        }
+    }
+
+    /// Lines of the world over the bodies.
+    pub(super) fn draw_over(&self, ui: &egui::Ui, rect: Rect, lines: &[Vec<Vec3>]) {
         let (w, h) = (rect.width() as f64, rect.height() as f64);
         let on = |p: Vec3| -> Option<Pos2> {
             let p = self.camera.project(p, w, h)?;
@@ -442,17 +452,15 @@ impl NurbixApp {
         };
         let painter = ui.painter_at(rect);
         let line = Stroke::new(1.5_f32, Color32::from_rgb(255, 170, 40));
-        for l in d.lines.iter().flatten() {
-            for two in l.windows(2) {
-                if let (Some(a), Some(b)) = (on(two[0]), on(two[1])) {
-                    painter.line_segment([a, b], line);
-                }
+        for two in lines.iter().flat_map(|l| l.windows(2)) {
+            if let (Some(a), Some(b)) = (on(two[0]), on(two[1])) {
+                painter.line_segment([a, b], line);
             }
         }
     }
 }
 
-fn len_row(ui: &mut egui::Ui, name: &str, v: &mut f64, least: f64) {
+pub(super) fn len_row(ui: &mut egui::Ui, name: &str, v: &mut f64, least: f64) {
     ui.label(tr(name));
     ui.add(crate::units::len(v).speed(0.05).range(least..=1e5));
     ui.end_row();

@@ -93,6 +93,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Solid to sheet metal** (Create menu): draw a housing as a block, choose the face to begin with and the edges to bend,
   on marks in the view or in a list; walls that meet without a bend are cut apart with a gap, bend ends and corners
   get reliefs. The sheet is drawn over the solid while you choose, and follows it afterwards.
+- **Sheet metal between two outlines**: hoppers, square-to-round transitions, channels that widen; bent without
+  stretching, slit where wanted, following its outlines, and laid flat exactly.
+- **Flat patterns take every surface that can be rolled out** (oblique cones and cylinders of imported parts too), and
+  **wide bends in several strokes** of the press brake.
 - **Walls on the edges of any sheet**: one or several edges picked, each wall with its angle, radius and length, narrower
   than its edge if wanted; the sheet grows by the bend or keeps its size, with reliefs. 180° makes a hem.
 - **Bends along a line** across a wall, and **steps** of two bends (jogs); the flat sheet keeps its size.

@@ -82,6 +82,7 @@ impl NurbixApp {
         let mut open_own = false;
         let mut open_walls = false;
         let mut open_bends = false;
+        let mut open_lofted = false;
         let mut look_changed = false;
 
         let mut track = |r: &egui::Response, flag: &mut bool| {
@@ -504,6 +505,12 @@ impl NurbixApp {
                             if ui.button(tr("Sections…")).clicked() {
                                 self.loft_wanted = Some(id);
                             }
+                            ui.end_row();
+                        }
+                        M::LoftedSheet { how, .. } => {
+                            geom_changed |= super::lofted::lofted_rows(ui, how);
+                            ui.label("");
+                            open_lofted |= ui.button(tr("Outlines…")).clicked();
                             ui.end_row();
                         }
                         M::Trim { ahead, other } => {
@@ -1305,6 +1312,8 @@ impl NurbixApp {
             self.open_walls_of(id, top_at);
         } else if open_bends {
             self.open_bends_of(id, top_at);
+        } else if open_lofted {
+            self.open_lofted_of(id);
         }
         self.part_data_section(ui, id);
         self.component_section(ui, id);

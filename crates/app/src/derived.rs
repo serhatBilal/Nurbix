@@ -281,6 +281,12 @@ pub enum Make {
         /// Curves that lead its sides from section to section.
         guides: Vec<Curve>,
     },
+    /// Sheet metal between two outlines, each a flat face of a source, or all of its curves (or
+    /// its one face).
+    LoftedSheet {
+        ends: [(usize, Option<FaceRef>); 2],
+        how: nurbix_brep::loft_sheet::LoftedSheet,
+    },
     /// A section carried along a smooth curve.
     Sweep(Box<Sweep>),
     /// The first source's surface cut by the second (a surface, a solid, or curves laid on it)
@@ -349,6 +355,7 @@ impl Make {
             Make::Mold { .. } => "Mold cavity",
             Make::Flat(_) => "Flat pattern",
             Make::Loft { .. } => "Loft",
+            Make::LoftedSheet { .. } => "Lofted sheet",
             Make::Sweep(_) => "Sweep",
             Make::Trim { .. } => "Trim surface",
         }
@@ -454,6 +461,14 @@ impl Make {
                     .map(|c| guide_of(c, from, &parts))
                     .collect::<Result<_, _>>()?;
                 loft_sections(&sections, how, &guides).map_err(|e| e.to_string())
+            }
+            Make::LoftedSheet { ends, how } => {
+                let end = |(k, face): &(usize, Option<FaceRef>)| {
+                    let part = from.get(*k).ok_or("an outline's body is missing")?.part()?;
+                    outline_of(&part, face.as_ref())
+                };
+                nurbix_brep::loft_sheet::lofted_sheet(&end(&ends[0])?, &end(&ends[1])?, how)
+                    .map_err(|e| e.to_string())
             }
             Make::Sweep(s) => s.part(from),
             Make::Trim { ahead, other } => {
@@ -654,6 +669,33 @@ fn guide_of(c: &Curve, from: &[Source], parts: &[Part]) -> Result<Guide, String>
 }
 
 /// The curves as edges.
+/// The curves of a part, or the outer edges of its face `face` (of its only one).
+fn outline_of(part: &Part, face: Option<&FaceRef>) -> Result<Vec<Edge>, String> {
+    if part.is_wire() && face.is_none() {
+        return Ok(part.wires.iter().map(|e| (**e).clone()).collect());
+    }
+    let i = match face {
+        Some(f) => f.resolve(part).ok_or("an outline is no longer found")?,
+        None => 0,
+    };
+    let of = part.faces.get(i).ok_or("an outline is no longer found")?;
+    let long = |l: &nurbix_brep::Loop| {
+        let (lo, hi) = (l.coedges.iter()).flat_map(|c| c.edge.polyline(1.0)).fold(
+            (v3([f64::MAX; 3]), v3([f64::MIN; 3])),
+            |(a, b), p| {
+                (
+                    Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)),
+                    Vec3::new(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z)),
+                )
+            },
+        );
+        (hi - lo).length()
+    };
+    let outer = (of.loops.iter()).max_by(|a, b| long(a).total_cmp(&long(b)));
+    let outer = outer.ok_or("an outline is no longer found")?;
+    Ok(outer.coedges.iter().map(|c| (*c.edge).clone()).collect())
+}
+
 fn edges_of(curves: &[Curve], from: &[Source]) -> Result<Vec<Arc<Edge>>, String> {
     let mut parts: HashMap<usize, Part> = HashMap::new();
     let mut out = Vec::with_capacity(curves.len());
@@ -2011,5 +2053,36 @@ mod tests {
         (bodies[2].geom, bodies[2].rev) = (flat(12.0, 10.0, true), 53);
         assert!(update(&mut bodies, 300));
         assert!(crate::model::explain_failure(&bodies[3].geom).contains("reaches through"));
+    }
+}
+
+/// What tests of what is made of other bodies share.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+
+    /// A square with half its side `r`, or a circle of that radius, at the height `z`: curves of
+    /// a body `id`.
+    pub fn outline(id: u64, r: f64, z: f64, round: bool) -> Source {
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            let [p, q] = [a, b].map(|p| Vec3::new(p[0] * r, p[1] * r, z));
+            Edge::new(nurbix_brep::Curve::Line { o: p, dir: q - p }, p, q, true)
+        };
+        let c = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let edges: Vec<Edge> = match round {
+            true => {
+                let frame = nurbix_brep::Frame {
+                    o: Vec3::new(0.0, 0.0, z),
+                    ..nurbix_brep::Frame::world()
+                };
+                let p = Vec3::new(r, 0.0, z);
+                let circle = nurbix_brep::Curve::Circle { frame, radius: r };
+                vec![Edge::new(circle, p, p, true)]
+            }
+            false => (0..4).map(|i| line(c[i], c[(i + 1) % 4])).collect(),
+        };
+        let part = wire::wire_part(edges, "curves");
+        let b = crate::holding::body(id, Geometry::Brep(Arc::new(part)));
+        Source::new(&b, Xform::IDENTITY)
     }
 }

@@ -226,6 +226,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::SheetMetal), Icon::Sheet, "Flanged base"),
                         (Run(Cmd::SheetFromSketch), Icon::Sketch, "From sketch"),
                         (Run(Cmd::ToSheet), Icon::ToSheet, "From solid"),
+                        (Run(Cmd::LoftedSheet), Icon::LoftedSheet, "Between outlines"),
                     ],
                 ),
                 (

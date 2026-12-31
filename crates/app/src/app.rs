@@ -48,6 +48,7 @@ mod lathes;
 mod leave;
 mod lessons;
 mod loft;
+mod lofted;
 mod mates;
 mod menus;
 mod metal;
@@ -536,6 +537,7 @@ pub struct NurbixApp {
     plastic: Option<plastic::PlasticDialog>,
     walls: Option<walls::WallsDialog>,
     bends: Option<bends::BendDialog>,
+    lofted: Option<lofted::LoftedDialog>,
     /// Modify ▸ Feature pattern…, while open.
     feature_pattern: Option<patterns::FeaturePatternDialog>,
     /// Create ▸ Standard part…, while open.
@@ -902,6 +904,7 @@ impl NurbixApp {
             plastic: None,
             walls: None,
             bends: None,
+            lofted: None,
             feature_pattern: None,
             standard_part: None,
             gears: None,
@@ -1553,6 +1556,7 @@ impl eframe::App for NurbixApp {
         self.plastic_dialog_ui(ctx);
         self.walls_ui(ctx);
         self.bends_ui(ctx);
+        self.lofted_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.gears_ui(ctx);

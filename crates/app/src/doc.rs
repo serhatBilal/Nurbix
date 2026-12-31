@@ -336,6 +336,8 @@ enum MakeDto {
         face: Option<FaceDto>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rule: Option<crate::flat::RuleDto>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        strokes: usize,
     },
     Loft {
         faces: Vec<(usize, FaceDto)>,
@@ -349,6 +351,16 @@ enum MakeDto {
         ring: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         guides: Vec<CurveDto>,
+    },
+    LoftedSheet {
+        ends: [(usize, Option<FaceDto>); 2],
+        thickness: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inside: bool,
+        radius: f64,
+        gap: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slit: Option<f64>,
     },
     Sweep(Box<SweepDto>),
     Trim {
@@ -515,6 +527,14 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             ring: how.ring,
             guides: curves(guides),
         },
+        M::LoftedSheet { ends, how } => MakeDto::LoftedSheet {
+            ends: (ends.each_ref()).map(|(k, f)| (*k, f.as_ref().map(face_to))),
+            thickness: how.thickness,
+            inside: !how.outside,
+            radius: how.radius,
+            gap: how.gap,
+            slit: how.slit,
+        },
         M::Sweep(s) => {
             let (face, of) = match &s.section {
                 Carried::Face(k, f) => (Some((*k, face_to(f))), Vec::new()),
@@ -602,6 +622,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
         },
         M::Flat(how) if *how == crate::flat::FlatHow::default() => MakeDto::Flat,
         M::Flat(how) => MakeDto::FlatFrom {
+            strokes: how.strokes,
             face: how.face.as_ref().map(face_to),
             rule: how.rule.as_ref().map(crate::flat::rule_to),
         },
@@ -688,6 +709,23 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
                 ring,
             },
             guides: curves(guides)?,
+        },
+        MakeDto::LoftedSheet {
+            ends,
+            thickness,
+            inside,
+            radius,
+            gap,
+            slit,
+        } => M::LoftedSheet {
+            ends: ends.map(|(k, f)| (k, f.map(face_from))),
+            how: nurbix_brep::loft_sheet::LoftedSheet {
+                thickness,
+                outside: !inside,
+                radius,
+                gap,
+                slit,
+            },
         },
         MakeDto::Sweep(s) => M::Sweep(Box::new(crate::derived::Sweep {
             section: match s.face {
@@ -778,7 +816,12 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             core,
         },
         MakeDto::Flat => M::Flat(Default::default()),
-        MakeDto::FlatFrom { face, rule } => M::Flat(crate::flat::FlatHow {
+        MakeDto::FlatFrom {
+            face,
+            rule,
+            strokes,
+        } => M::Flat(crate::flat::FlatHow {
+            strokes,
             face: face.map(face_from),
             rule: rule.and_then(crate::flat::rule_from),
         }),
