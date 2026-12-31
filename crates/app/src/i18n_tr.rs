@@ -3487,4 +3487,26 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("Flat head socket screw", "Havşa başlı imbus cıvata"),
     ("Hex jam nut", "İnce altı köşe somun"),
     ("Plain washer, narrow", "Düz pul, dar"),
+    ("Part data", "Parça bilgisi"),
+    ("Coating", "Kaplama"),
+    ("zinc", "çinko"),
+    ("Bolted joint DN 50", "Cıvatalı bağlantı DN 50"),
+    ("S235, turned", "S235, tornalanmış"),
+    ("Part number", "Parça numarası"),
+    ("Description", "Açıklama"),
+    ("Supplier, finish…", "Tedarikçi, kaplama…"),
+    ("Add a field", "Alan ekle"),
+    (
+        "a field of your own for every part, also in the lists",
+        "her parça için kendi alanınız; listelerde de görünür",
+    ),
+    (
+        "It is written in the part's own file.",
+        "Parçanın kendi dosyasında yazılıdır.",
+    ),
+    (
+        "the first number; the others count on from it",
+        "ilk numara; ötekiler ondan sayılarak gider",
+    ),
+    ("Number those without one", "Numarasızları numarala"),
 ];

@@ -28,6 +28,7 @@ fn body(id: u64, geom: Geometry, xf: Xform) -> Body {
         rot: [0.0; 3],
         pos: [0.0; 3],
         color: [0.6; 3],
+        card: Default::default(),
         density: 1.0,
         mates: Vec::new(),
         visible: true,

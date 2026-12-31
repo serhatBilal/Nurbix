@@ -72,6 +72,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   studs, nuts, washers and pins by ISO, EN and DIN, and the inch ones of ASME B18, each in all its sizes and lengths
   and with fine threads where they come so. They have their chamfers, sockets, points and domes now, or only their
   outer sizes for big assemblies, or the thread itself cut as a solid. Parts in existing projects stay as they were.
+- **Part numbers, descriptions and fields of your own.** Properties ▸ Part data keeps with a body or a component
+  its number, a description and whatever else you want to say of it (supplier, coating). The bill of materials is a
+  table to fill them in, and numbers all parts that have none in the pattern you give. They go to its CSV file, to
+  columns of the parts list on assembly drawings, to the drawing number of a part's own sheet, and to STEP files,
+  from which they are also read. Also for the assistant (`part_data`, `bill_of_materials`).
 - **More hole and thread sizes.** Holes come in M1.6 to M36 and in inch sizes with their own clearances, counterbores
   and 82° countersinks; tapped ones also in metric fine, UNF and the pipe threads G and NPT. Modify ▸ Thread cuts
   metric fine, UNC and UNF too.

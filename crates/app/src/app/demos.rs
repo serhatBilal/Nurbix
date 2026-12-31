@@ -1271,6 +1271,38 @@ impl NurbixApp {
                 }
             }
             (_, Some(d)) if d.starts_with("components") => app.demo_components(d),
+            (_, Some(d)) if d.starts_with("part-data") => {
+                // what is written about the parts of the flange joints: in the inspector, in
+                // the bill of materials ("part-data-list"), on a drawing ("part-data-sheet")
+                use crate::card::DESCRIPTION;
+                app.demo_components("components");
+                for b in app.bodies.iter_mut() {
+                    b.density = 7.85e-3;
+                    if let Geometry::Fastener(f) = &b.geom {
+                        b.name = f.name();
+                    }
+                }
+                app.settle_components();
+                let lines = crate::model::bom_tree(&app.bodies, |_| None);
+                crate::assembly::number_lines(&mut app.bodies, &lines, "FJ-101");
+                for (_, l) in &lines {
+                    let text = match l.name.as_str() {
+                        n if n == tr("Flange joint") => tr("Bolted joint DN 50"),
+                        n if n.starts_with("ISO") => "8.8",
+                        n if n == tr("Bolt set") => "",
+                        _ => tr("S235, turned"),
+                    };
+                    let m = &mut app.bodies;
+                    crate::assembly::write_field(m, l.def, &l.bodies, DESCRIPTION, text);
+                    if l.name.starts_with("ISO") {
+                        let (name, text) = (tr("Coating"), tr("zinc"));
+                        crate::assembly::write_field(m, l.def, &l.bodies, name, text);
+                    }
+                }
+                app.settle_components();
+                app.bom_open = d == "part-data-list";
+                app.drawing_open = d == "part-data-sheet";
+            }
             (_, Some(d)) if d.starts_with("cam-curve") => {
                 // a cam by its formula, made a solid that follows it; cam-curve-ui: the curve
                 // with the window open

@@ -255,6 +255,10 @@ pub fn put(
     }
     let was = m.assembly.def(top).map(|d| (d.name.clone(), d.within));
     let (was, within) = was.unzip();
+    // (what was written here about one of several bodies stays, one body has its own with it)
+    let card = m.assembly.def(top).map(|d| d.card.clone());
+    let card = card.filter(|_| read.def.only_body().is_none());
+    let card = card.unwrap_or_default().over(&read.def.card);
     let mut new: Vec<Def> = Vec::with_capacity(read.subs.len() + 1);
     for d in read.subs {
         new.push(Def {
@@ -269,6 +273,7 @@ pub fn put(
     new.push(Def {
         id: top,
         name: was.unwrap_or(read.def.name),
+        card,
         file: read.link,
         within: within.flatten(),
         ..read.def

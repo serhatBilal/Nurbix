@@ -53,6 +53,7 @@ pub fn grid(n: usize, parts: &[Arc<Part>], first_id: u64) -> Vec<Body> {
                 rot: [0.0; 3],
                 pos: [0.0; 3],
                 color: crate::files::PALETTE[i % crate::files::PALETTE.len()],
+                card: Default::default(),
                 density: 1.0,
                 mates: Vec::new(),
                 visible: true,

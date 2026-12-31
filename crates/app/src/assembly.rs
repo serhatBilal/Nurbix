@@ -12,9 +12,10 @@
 //! ([`Assembly::open`]) is not: what is moved, added or deleted in it is a change of the
 //! definition.
 
+use crate::card::{next_number, Card, NUMBER};
 use crate::derived::{followed, near, taken, Taken};
 use crate::doc::Binding;
-use crate::model::{euler_from_matrix, whole_geometry, Body, Geometry, Mate};
+use crate::model::{euler_from_matrix, whole_geometry, Body, BomLine, Geometry, Mate};
 use nurbix_brep::Xform;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -80,6 +81,9 @@ pub struct Joint {
 pub struct Def {
     pub id: u64,
     pub name: String,
+    /// Its number, description and other fields; of one that is a single body they are kept
+    /// on that as well (see [`Assembly::card`]).
+    pub card: Card,
     pub pieces: Vec<Piece>,
     pub parts: Vec<Place>,
     pub joints: Vec<Joint>,
@@ -210,6 +214,15 @@ pub fn place(b: &mut Body, at: &Xform) {
     b.pos = [at.t.x, at.t.y, at.t.z];
 }
 
+impl Def {
+    /// The body it is, where it is one body and nothing else.
+    pub fn only_body(&self) -> Option<&Piece> {
+        let mut pieces = self.pieces.iter().filter(|p| !p.body.used);
+        let first = pieces.next().filter(|_| self.parts.is_empty())?;
+        pieces.next().is_none().then_some(first)
+    }
+}
+
 impl Assembly {
     pub fn comp(&self, id: u64) -> Option<&Comp> {
         self.comps.iter().find(|c| c.id == id)
@@ -222,6 +235,34 @@ impl Assembly {
     /// The definition of component `id`.
     pub fn def_of(&self, id: u64) -> Option<&Def> {
         self.def(self.comp(id)?.def)
+    }
+
+    /// The body the definition is, where it is one body and nothing else.
+    pub fn only_body(&self, def: u64) -> Option<&Piece> {
+        self.def(def)?.only_body()
+    }
+
+    /// The number, description and other fields of a definition: its own and those of the one
+    /// body it is.
+    pub fn card(&self, def: u64) -> Card {
+        let own = self.def(def).map_or_else(Card::default, |d| d.card.clone());
+        match self.only_body(def) {
+            Some(p) => own.over(&p.body.card),
+            None => own,
+        }
+    }
+
+    /// Whether a component's body is as a file has it, with what is written about it there.
+    pub fn body_in_file(&self, def: u64) -> bool {
+        self.def(def)
+            .is_some_and(|d| d.within.is_some() || d.file.is_some())
+    }
+
+    /// Whether what is written about a definition is kept in a file (it is changed there).
+    pub fn card_in_file(&self, def: u64) -> bool {
+        self.def(def).is_some_and(|d| {
+            d.within.is_some() || d.file.is_some() && self.only_body(def).is_some()
+        })
     }
 
     /// How many components there are of definition `def`.
@@ -435,6 +476,7 @@ fn same_shape(a: &Body, b: &Body) -> bool {
         && a.density == b.density
         && a.xf == b.xf
         && a.callouts == b.callouts
+        && a.card == b.card
 }
 
 fn same_bindings(a: &[Binding], b: &[&Binding]) -> bool {
@@ -662,6 +704,7 @@ fn shapes(m: &mut Model, bindings: &mut Vec<Binding>) -> bool {
                 density: from.density,
                 mates: b.mates.clone(),
                 callouts: from.callouts.clone(),
+                card: from.card.clone(),
                 visible: if used { from.visible } else { b.visible },
                 used: if used { from.used } else { b.used },
                 rev: from.rev,
@@ -1548,6 +1591,7 @@ pub struct Brought {
 #[derive(Default)]
 pub struct BroughtDef {
     pub name: String,
+    pub card: Card,
     /// Placed in the definition's frame, each with the shape's own number (`rev`).
     pub bodies: Vec<Body>,
     pub parts: Vec<(usize, String, Xform)>,
@@ -1601,6 +1645,7 @@ pub fn bring_in(
         a.defs.push(Def {
             id: first + k as u64,
             name: d.name,
+            card: d.card,
             pieces,
             parts,
             joints: Vec::new(),
@@ -1699,6 +1744,87 @@ pub fn shift(m: &mut Model, comp: u64, x: &Xform) {
     for c in a.comps.iter_mut().filter(|c| all.contains(&c.id)) {
         c.at = c.at.then(x);
     }
+}
+
+/// Writes a field of the definition `def` or, without one, of `bodies` (see [`Card`]); what is
+/// a component of one body and that body have the same. What a file keeps is left as it is.
+pub fn write_field(m: &mut Model, def: Option<u64>, bodies: &[u64], name: &str, value: &str) {
+    let a = &m.assembly;
+    // (the definitions written on, and the places in them of the bodies that are)
+    let mut defs: Vec<u64> = def.into_iter().collect();
+    let mut at: HashSet<(u64, u32)> = HashSet::new();
+    if let Some(d) = def {
+        at.extend(a.only_body(d).map(|p| (d, p.slot)));
+    }
+    for b in m.list.iter().filter(|b| bodies.contains(&b.id)) {
+        let Some(p) = b.member else {
+            continue;
+        };
+        at.insert((p.def, p.slot));
+        if a.only_body(p.def).is_some_and(|q| q.slot == p.slot) {
+            defs.push(p.def);
+        }
+    }
+    defs.retain(|d| !a.card_in_file(*d));
+    at.retain(|(d, _)| !a.body_in_file(*d));
+    for b in &mut m.list {
+        let here = match b.member {
+            Some(p) => at.contains(&(p.def, p.slot)),
+            None => bodies.contains(&b.id),
+        };
+        if here {
+            b.card.set(name, value);
+        }
+    }
+    if !defs.is_empty() {
+        let a = Arc::make_mut(&mut m.assembly);
+        for d in a.defs.iter_mut().filter(|d| defs.contains(&d.id)) {
+            d.card.set(name, value);
+        }
+    }
+}
+
+/// Whether what a line of the bill of materials stands for is written about in a file of its
+/// own.
+pub fn line_in_file(m: &Model, l: &BomLine) -> bool {
+    let a = &m.assembly;
+    match l.def {
+        Some(def) => a.card_in_file(def),
+        None => (m.list.iter())
+            .filter(|b| l.bodies.contains(&b.id))
+            .all(|b| b.member.is_some_and(|p| a.body_in_file(p.def))),
+    }
+}
+
+/// Gives what each of `lines` without a part number stands for the next one that looks like
+/// `like` (see [`next_number`]). How many got one.
+pub fn number_lines(m: &mut Model, lines: &[(usize, BomLine)], like: &str) -> usize {
+    let mut count = 0;
+    for (_, l) in lines {
+        // (as it is by now: a component of one body has its number)
+        let now = match l.def {
+            Some(def) => m.assembly.card(def).number,
+            None => {
+                let first = m.list.iter().find(|b| l.bodies.contains(&b.id));
+                first.map_or_else(String::new, |b| b.card.number.clone())
+            }
+        };
+        if !now.trim().is_empty() || line_in_file(m, l) {
+            continue;
+        }
+        let of_defs = m.assembly.defs.iter().flat_map(|d| {
+            let inside = d.pieces.iter().map(|p| &p.body.card);
+            std::iter::once(&d.card).chain(inside)
+        });
+        let all = m.list.iter().map(|b| &b.card).chain(of_defs);
+        let used: Vec<&str> = all.map(|c| c.number.trim()).collect();
+        let Some(number) = next_number(like, &used) else {
+            break;
+        };
+        write_field(m, l.def, &l.bodies, NUMBER, &number);
+        count += 1;
+    }
+    count
 }
 
 /// Renames the part `comp` is of, and all of it by number.
@@ -1835,6 +1961,7 @@ pub(crate) mod tests {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            card: Default::default(),
             member: None,
         }
     }
@@ -2397,6 +2524,105 @@ pub(crate) mod tests {
         let csv = crate::model::bom_tree_csv(&lines, |_| "steel".into());
         assert!(csv.starts_with("Level,Item,Name,Qty"));
         assert!(csv.contains("\n1,1,Pair,5,steel"));
+    }
+
+    #[test]
+    fn what_is_written_about_a_part_is_on_every_component_of_it() {
+        use crate::card::DESCRIPTION;
+        let mut s = Shop::new(vec![
+            body(1, block(4.0, 2.0, 2.0), [10.0, 0.0, 0.0]),
+            body(2, Geometry::Sphere { r: 1.25 }, [0.0; 3]),
+            body(3, block(50.0, 50.0, 1.0), [0.0; 3]),
+        ]);
+        let ball = s.make(&[2], &[], "Ball");
+        let pair = s.make(&[1], &[ball], "Pair");
+        s.insert(pair, turned(20.0, 100.0));
+        let def = |s: &Shop, name: &str| {
+            let all = s.m.assembly.defs.iter();
+            all.clone().find(|d| d.name == name).unwrap().id
+        };
+        let (ball, pair) = (def(&s, "Ball"), def(&s, "Pair"));
+        let on = |s: &Shop, name: &str| -> Vec<String> {
+            let its = s.m.iter().filter(|b| b.name == name);
+            its.map(|b| b.card.number.clone()).collect()
+        };
+        // a part of one body and that body have the same, whichever it is written on
+        write_field(&mut s.m, Some(ball), &[], NUMBER, "B-1");
+        s.settle();
+        assert_eq!(on(&s, "b2"), ["B-1", "B-1"]);
+        let one = s.m.iter().find(|b| b.name == "b2").unwrap().id;
+        write_field(&mut s.m, None, &[one], NUMBER, "B-2");
+        s.settle();
+        assert_eq!(on(&s, "b2"), ["B-2", "B-2"]);
+        assert_eq!(s.m.assembly.card(ball).number, "B-2");
+        // cleared, it is gone from both
+        write_field(&mut s.m, Some(ball), &[], NUMBER, "");
+        s.settle();
+        assert_eq!(on(&s, "b2"), ["", ""]);
+        assert_eq!(s.m.assembly.card(ball).number, "");
+        // of one of several it is that body's alone, in every component
+        let one = s.m.iter().find(|b| b.name == "b1").unwrap().id;
+        write_field(&mut s.m, None, &[one], DESCRIPTION, "a block");
+        write_field(&mut s.m, Some(pair), &[], "Finish", "zinc");
+        s.settle();
+        let said = |b: &&Body| b.card.description == "a block";
+        assert_eq!(s.m.iter().filter(said).count(), 2);
+        assert_eq!(s.m.assembly.card(pair).description, "");
+        assert_eq!(s.m.assembly.card(pair).get("Finish"), "zinc");
+        // numbers for all without one, line by line
+        let lines = crate::model::bom_tree(&s.m, |_| Some(1.0));
+        let count = number_lines(&mut s.m, &lines, "P-008");
+        s.settle();
+        // (the pair, its ball and block, the plate)
+        assert_eq!(count, 4);
+        let lines = crate::model::bom_tree(&s.m, |_| Some(1.0));
+        let mut numbers: Vec<&str> = lines.iter().map(|(_, l)| &*l.card.number).collect();
+        assert_eq!(numbers[0], "P-008");
+        numbers.sort_unstable();
+        assert_eq!(numbers, ["P-008", "P-009", "P-010", "P-011"]);
+        assert_eq!(number_lines(&mut s.m, &lines, "P-008"), 0);
+        // it is in the project, and one with nothing written has nothing of it
+        let text = crate::doc::save_project(&s.m, &Default::default());
+        let (again, _) = crate::doc::load_project(&text, 1).unwrap();
+        let cards = |m: &Model| m.iter().map(|b| b.card.clone()).collect::<Vec<_>>();
+        assert_eq!(cards(&again), cards(&s.m));
+        for d in &s.m.assembly.defs {
+            assert_eq!(again.assembly.card(d.id), s.m.assembly.card(d.id));
+        }
+        let bare = Shop::new(vec![body(1, block(4.0, 2.0, 2.0), [0.0; 3])]);
+        let text = crate::doc::save_project(&bare.m, &Default::default());
+        assert!(!text.contains("card"));
+        // and in STEP, there and back
+        let mut cache = crate::model::BuiltCache::default();
+        crate::model::refresh_cache(&s.m, &mut cache);
+        let pmi = Default::default();
+        let file = crate::files::cad_file(&s.m, &s.m.assembly, &cache, &pmi, "all", false);
+        let path = std::env::temp_dir().join(format!("nurbix-card-{}.step", std::process::id()));
+        std::fs::write(&path, file.unwrap().text).unwrap();
+        let read = crate::files::import_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        let read = read.unwrap();
+        let mut back = Shop::new(Vec::new());
+        let next = (&mut back.next, &mut back.rev);
+        let loose = crate::files::put_components(
+            &read.tree.unwrap(),
+            read.bodies,
+            &mut back.m,
+            &mut back.bindings,
+            next,
+            &mut Default::default(),
+        );
+        assert!(loose.is_empty());
+        back.settle();
+        for (name, d) in [("Pair", pair), ("Ball", ball)] {
+            let (a, b) = (s.m.assembly.card(d), back.m.assembly.card(def(&back, name)));
+            assert_eq!((&a.number, &a.description), (&b.number, &b.description));
+        }
+        let mut a: Vec<String> = s.m.iter().map(|b| b.card.number.clone()).collect();
+        let mut b: Vec<String> = back.m.iter().map(|b| b.card.number.clone()).collect();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
     }
 
     #[test]

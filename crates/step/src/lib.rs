@@ -40,6 +40,9 @@ pub struct StepModel {
     /// the products in it, are the `instances` in their order. `None` when the file has no
     /// assembly in it.
     pub tree: Option<Tree>,
+    /// The part number and description of the product each part is, "" where the file has none
+    /// or the product has several parts.
+    pub cards: Vec<(String, String)>,
     pub warnings: Vec<String>,
     pub schema: String,
     /// Graphical PMI: the callouts drawn on the parts.
@@ -90,10 +93,13 @@ pub fn read_step(text: &str) -> Result<StepModel, Error> {
     }
     let views = rd.read_views();
     let pmi_source = rd.read_pmi_source(&parts);
+    let mut cards = std::mem::take(&mut rd.cards);
+    cards.resize(parts.len(), Default::default());
     Ok(StepModel {
         parts,
         instances,
         tree: rd.tree.take(),
+        cards,
         warnings: std::mem::take(&mut rd.warnings),
         schema,
         annotations,

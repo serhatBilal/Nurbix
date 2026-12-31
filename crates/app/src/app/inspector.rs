@@ -1268,6 +1268,7 @@ impl NurbixApp {
         if open_own {
             self.open_own_edit(id, top_at);
         }
+        self.part_data_section(ui, id);
         self.component_section(ui, id);
         self.mates_ui(ui, id);
         self.measurements_ui(ui, id);

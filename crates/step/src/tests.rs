@@ -1351,6 +1351,7 @@ fn an_assembly_is_written_as_a_tree_and_read_back() {
         name: name.into(),
         parts,
         kids,
+        ..Default::default()
     };
     let tree = Tree {
         products: vec![
@@ -1416,6 +1417,64 @@ fn an_assembly_is_written_as_a_tree_and_read_back() {
         .xform
         .then(&tree.products[0].kids[1].xform);
     assert!(model.instances.iter().any(|i| near(&i.xform, &want)));
+}
+
+#[test]
+fn part_numbers_and_descriptions_go_out_and_come_back() {
+    use crate::{read_step, write_step_tree, PmiOut, Product, Tree, Use};
+    use nurbix_brep::Xform;
+    let part = |name: &str, x: f64| {
+        let mut p = nurbix_brep::primitives::box_part(x, 2.0, 3.0);
+        p.name = name.into();
+        p
+    };
+    let product = |name: &str, number: &str, description: &str, parts: Vec<usize>| Product {
+        name: name.into(),
+        number: number.into(),
+        description: description.into(),
+        parts,
+        ..Default::default()
+    };
+    let parts = [part("Lid", 5.0), part("Base", 7.0), part("Pin", 1.0)];
+    let mut tree = Tree {
+        products: vec![
+            product("Lid", " P-001 ", "a lid, 'thin' ş", vec![0]),
+            product("Base", "", "", vec![1]),
+            product("Pin", "Pin", "", vec![2]),
+        ],
+        roots: vec![0, 1, 2],
+    };
+    // side by side: told of each part
+    let text = write_step_tree(&parts, &tree, &PmiOut::default(), "m");
+    let back = read_step(&text).unwrap();
+    assert!(back.tree.is_none() && back.warnings.is_empty());
+    let names: Vec<&str> = back.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Lid", "Base", "Pin"]);
+    let card = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let want = [card("P-001", "a lid, 'thin' ş"), card("", ""), card("", "")];
+    assert_eq!(back.cards, want);
+    // in an assembly: told of its products as well
+    let mut all = product("All", "A-100", "the whole", vec![]);
+    all.kids = (0..3)
+        .map(|k| Use {
+            product: k,
+            name: String::new(),
+            xform: Xform::IDENTITY,
+        })
+        .collect();
+    tree.products.push(all);
+    tree.roots = vec![3];
+    let text = write_step_tree(&parts, &tree, &PmiOut::default(), "m");
+    let back = read_step(&text).unwrap();
+    let read = back.tree.unwrap();
+    let said = |name: &str| {
+        let p = read.products.iter().find(|p| p.name == name).unwrap();
+        (p.number.as_str(), p.description.as_str())
+    };
+    assert_eq!(said("All"), ("A-100", "the whole"));
+    assert_eq!(said("Lid"), ("P-001", "a lid, 'thin' ş"));
+    assert_eq!(said("Base"), ("", ""));
+    assert_eq!(back.cards, want);
 }
 
 #[test]

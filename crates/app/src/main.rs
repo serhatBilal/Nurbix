@@ -11,6 +11,7 @@ mod autosave;
 mod bench;
 mod callout;
 mod camera;
+mod card;
 mod chain;
 mod changes;
 mod cli;

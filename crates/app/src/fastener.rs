@@ -1683,6 +1683,7 @@ mod tests {
             rot: [0.0; 3],
             pos: [5.0, 5.0, 10.0],
             color: [0.5; 3],
+            card: Default::default(),
             density: 1.0,
             mates: Vec::new(),
             visible: true,

@@ -59,9 +59,48 @@ fn area_for(ann: &Annotations) -> [f64; 4] {
     [15.0, (y0 + list).min((y1 - 60.0).max(y0)), w - 15.0, y1]
 }
 
-/// The height of a row of the parts list, and how wide the list is (as the title block).
+/// The height of a row of the parts list, and how wide the list is at least (as the title
+/// block).
 pub(super) const LIST_ROW: f64 = 6.0;
-pub(super) const LIST_WIDE: f64 = 120.0;
+const LIST_WIDE: f64 = 120.0;
+
+/// The columns of the parts list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Column {
+    Item,
+    Qty,
+    Number,
+    Part,
+    Description,
+    Material,
+}
+
+/// The columns of the parts list with their widths, and the width of it all: a column for the
+/// part numbers and one for the descriptions where there are any, to the left of the title
+/// block where the paper has room, else the others made narrower.
+pub(super) fn list_wide(ann: &Annotations) -> (Vec<(Column, f64)>, f64) {
+    let any =
+        |f: &dyn Fn(&super::PartRow) -> &str| ann.parts.iter().any(|p| !f(p).trim().is_empty());
+    let mut columns = vec![(Column::Item, 12.0), (Column::Qty, 12.0)];
+    if any(&|p| &p.number) {
+        columns.push((Column::Number, 28.0));
+    }
+    columns.push((Column::Part, 66.0));
+    if any(&|p| &p.description) {
+        columns.push((Column::Description, 42.0));
+    }
+    columns.push((Column::Material, 30.0));
+    let all: f64 = columns.iter().map(|c| c.1).sum();
+    let room = ann.format.size()[0] - 20.0;
+    let wide = match all * list_columns(ann).len() as f64 <= room {
+        true => all,
+        false => LIST_WIDE,
+    };
+    // (the numbers of the items stay as wide as they are)
+    let k = (wide - 24.0) / (all - 24.0);
+    columns[2..].iter_mut().for_each(|c| c.1 *= k);
+    (columns, wide)
+}
 
 /// The rows of the parts list in each of its columns, from the right: more than one where the
 /// paper is not high enough for all of them.
@@ -87,7 +126,7 @@ fn areas(ann: &Annotations) -> Vec<[f64; 4]> {
     let fields = has_fields(ann) && fields_above(ann) == 0.0;
     let y0 = if fields { 10.0 + FIELDS + 5.0 } else { 15.0 };
     let columns = list_columns(ann);
-    let x1 = w - 10.0 - LIST_WIDE * columns.len() as f64 - 8.0;
+    let x1 = w - 10.0 - list_wide(ann).1 * columns.len() as f64 - 8.0;
     let beside = [15.0, y0, x1, h - 15.0];
     let clear = over[1] >= 10.0 + FIELDS + fields_above(ann) + LIST_ROW * (columns[0] + 1) as f64;
     match (clear, x1 - 15.0 >= 60.0) {

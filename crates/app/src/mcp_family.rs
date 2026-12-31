@@ -57,6 +57,8 @@ pub(crate) fn only_asks(name: &str, args: &Value) -> bool {
         "rules" => none(&["set", "remove"]),
         "steps" => none(&["set", "remove"]),
         "feature" => none(&["place", "step", "make"]),
+        "part_data" => none(&["number", "description", "fields"]),
+        "bill_of_materials" => none(&["like"]),
         _ => false,
     }
 }

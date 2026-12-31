@@ -1,5 +1,6 @@
 //! Document model: bodies, their parametric definition, and scene assembly.
 
+use crate::card::Card;
 use crate::gpu::{Instance, Instanced, LineVertex, SceneCpu, Vertex};
 use nurbix_brep::{primitives as prim, Part, TessParams, Xform};
 use nurbix_mesh::TriMesh;
@@ -2617,10 +2618,14 @@ pub fn leaf_name(name: &str) -> &str {
 }
 
 /// One line of the bill of materials: identical bodies (same name apart from copy suffixes,
-/// same density and mass) counted together.
-#[derive(Clone, Debug, PartialEq)]
+/// same density, mass and fields) counted together.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BomLine {
     pub name: String,
+    pub card: Card,
+    /// The bodies counted, or the definition of the components that are.
+    pub bodies: Vec<u64>,
+    pub def: Option<u64>,
     pub qty: usize,
     pub density: f64,
     /// Mass of one piece, if its volume is known.
@@ -2676,16 +2681,21 @@ pub fn bom_groups(
                     (None, None) => true,
                     _ => false,
                 }
+                && l.card.agrees(&b.card)
         };
         match lines.iter().position(same) {
             Some(i) => {
                 lines[i].qty += 1;
+                lines[i].bodies.push(b.id);
                 of[bi] = Some(i);
             }
             None => {
                 of[bi] = Some(lines.len());
                 lines.push(BomLine {
                     name: name.to_string(),
+                    card: b.card.clone(),
+                    bodies: vec![b.id],
+                    def: None,
                     qty: 1,
                     density: b.density,
                     unit_mass: mass,
@@ -2747,6 +2757,13 @@ pub fn bom_tree(
                 depth,
                 BomLine {
                     name,
+                    // (what holds one thing alone stands for that)
+                    card: match inside.as_slice() {
+                        [(_, only)] => a.card(c.def).over(&only.card),
+                        _ => a.card(c.def),
+                    },
+                    bodies: Vec::new(),
+                    def: Some(c.def),
                     qty: 1,
                     density: if one { of_one } else { f64::NAN },
                     unit_mass: mass,
@@ -2791,20 +2808,42 @@ pub fn bom_csv(lines: &[BomLine], material: impl Fn(f64) -> String) -> String {
             t.to_string()
         }
     };
-    let mut out = String::from("Item,Name,Qty,Material,Unit mass,Total mass\n");
+    // the fields something is written in: the number before the name, the description after it,
+    // the user's own at the end
+    use crate::card::{DESCRIPTION, NUMBER};
+    let fields = crate::card::fields(lines.iter().map(|l| &l.card));
+    let has = |name: &str| fields.iter().any(|f| f == name);
+    let own = |f: &&String| *f != NUMBER && *f != DESCRIPTION;
+    let row = |item: &str, number: &str, name: &str, description: &str, rest: [String; 4]| {
+        let mut cells = vec![item.to_string()];
+        cells.extend(has(NUMBER).then(|| number.to_string()));
+        cells.push(name.to_string());
+        cells.extend(has(DESCRIPTION).then(|| description.to_string()));
+        cells.extend(rest);
+        cells
+    };
+    let words = ["Qty", "Material", "Unit mass", "Total mass"].map(String::from);
+    let mut head = row("Item", NUMBER, "Name", DESCRIPTION, words);
+    head.extend(fields.iter().filter(own).cloned());
+    let mut rows = vec![head];
     for (i, l) in lines.iter().enumerate() {
         let num = |m: Option<f64>| m.map_or(String::new(), |m| format!("{m:.6}"));
-        out += &format!(
-            "{},{},{},{},{},{}\n",
-            i + 1,
-            quote(&l.name),
-            l.qty,
-            quote(&material(l.density)),
+        let rest = [
+            l.qty.to_string(),
+            material(l.density),
             num(l.unit_mass),
-            num(l.total_mass())
-        );
+            num(l.total_mass()),
+        ];
+        let item = (i + 1).to_string();
+        let mut cells = row(&item, &l.card.number, &l.name, &l.card.description, rest);
+        cells.extend(fields.iter().filter(own).map(|f| l.card.get(f).to_string()));
+        rows.push(cells);
     }
-    out
+    let line = |cells: Vec<String>| {
+        let cells: Vec<String> = cells.iter().map(|c| quote(c)).collect();
+        cells.join(",") + "\n"
+    };
+    rows.into_iter().map(line).collect()
 }
 
 /// Why the mate of body `id` cannot hold, if it cannot: the anchor is gone, or the mates
@@ -2901,6 +2940,8 @@ pub struct Body {
     pub mates: Vec<Mate>,
     /// PMI given to its faces.
     pub callouts: Vec<crate::callout::Callout>,
+    /// Its number, description and other fields.
+    pub card: Card,
     pub visible: bool,
     /// Bumped whenever `geom` changes so cached meshes are rebuilt.
     pub rev: u64,
@@ -5468,6 +5509,7 @@ mod tests {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            card: Default::default(),
             member: None,
         }
     }
@@ -6802,6 +6844,25 @@ mod tests {
         );
         assert_eq!(it.next(), Some("1,\"Bolt, M6\",2,Steel,2.000000,4.000000"));
         assert_eq!(it.next(), Some("2,Plate,1,Steel,5.000000,5.000000"));
+        // what is written about them: columns of its own, and lines apart where it differs
+        let mut all = all;
+        all[0].card.set(crate::card::NUMBER, "P-1");
+        all[2].card.set(crate::card::DESCRIPTION, "a \"base\"");
+        all[2].card.set("Finish", "zinc, blue");
+        let lines = bom_lines(&all, |b| Some(if b.id == 3 { 5.0 } else { 2.0 }));
+        assert_eq!(lines.iter().map(|l| l.qty).collect::<Vec<_>>(), [1, 1, 1]);
+        let csv = bom_csv(&lines, |_| "Steel".into());
+        let head = "Item,Part number,Name,Description,Qty,Material,Unit mass,Total mass,Finish";
+        let mut it = csv.lines();
+        assert_eq!(it.next(), Some(head));
+        let first = "1,P-1,\"Bolt, M6\",,1,Steel,2.000000,2.000000,";
+        assert_eq!(it.next(), Some(first));
+        let last = "3,,Plate,\"a \"\"base\"\"\",1,Steel,5.000000,5.000000,\"zinc, blue\"";
+        assert_eq!(it.next_back(), Some(last));
+        // the same on both: one line again
+        all[1].card.set(crate::card::NUMBER, "P-1 ");
+        let lines = bom_lines(&all, |b| Some(if b.id == 3 { 5.0 } else { 2.0 }));
+        assert_eq!((lines.len(), lines[0].bodies.len()), (2, 2));
     }
 
     #[test]

@@ -51,6 +51,8 @@ pub struct Reader<'a> {
     rep_parts: HashMap<u64, usize>,
     /// The products as they are nested, once the model is read.
     pub tree: Option<Tree>,
+    /// The part number and description of the product each part is, if it is all of one.
+    pub cards: Vec<(String, String)>,
 }
 
 /// What a callout of graphical PMI draws: its lines and filled areas (arrowheads, letters), in
@@ -1834,21 +1836,36 @@ impl Reader<'_> {
         }
     }
 
+    /// The id, name and description of the `PRODUCT` of a `PRODUCT_DEFINITION` id.
+    fn product_words(&self, pd: u64) -> Option<[&str; 3]> {
+        let def = self.rec(pd, "PRODUCT_DEFINITION").ok()?;
+        let form = self.ent(def.params.get(2)?.reference()?).ok()?;
+        let form = form.record(form.primary_name())?;
+        let prod = self.rec(form.params.get(2)?.reference()?, "PRODUCT").ok()?;
+        Some([0, 1, 2].map(|k| prod.params.get(k).and_then(Param::str).unwrap_or("")))
+    }
+
     /// Product name for a `PRODUCT_DEFINITION` id.
     fn product_name(&self, pd: u64) -> String {
-        let name = (|| {
-            let def = self.rec(pd, "PRODUCT_DEFINITION").ok()?;
-            let form = self.ent(def.params.get(2)?.reference()?).ok()?;
-            let form = form.record(form.primary_name())?;
-            let prod = self.rec(form.params.get(2)?.reference()?, "PRODUCT").ok()?;
-            prod.params
-                .get(1)?
-                .str()
-                .map(str::to_string)
-                .filter(|s| !s.is_empty())
-                .or_else(|| prod.params.first()?.str().map(str::to_string))
-        })();
-        name.unwrap_or_default()
+        let [id, name, _] = self.product_words(pd).unwrap_or_default();
+        if name.is_empty() { id } else { name }.to_string()
+    }
+
+    /// The part number and the description of the product of a `PRODUCT_DEFINITION` id: its id
+    /// where that is not its name again, and "" for the words written where there is none.
+    fn product_card(&self, pd: u64) -> (String, String) {
+        let [id, name, said] = self.product_words(pd).unwrap_or_default().map(str::trim);
+        let number = if name.is_empty() || id == name {
+            ""
+        } else {
+            id
+        };
+        let stock = ["not specified", "none", "unknown", "$"];
+        let said = match stock.contains(&said.to_lowercase().as_str()) || said == name {
+            true => "",
+            false => said,
+        };
+        (number.to_string(), said.to_string())
     }
 
     /// The name of the solid `id`, if it has a proper one.
@@ -2005,6 +2022,13 @@ impl Reader<'_> {
                         }
                     }
                 }
+            }
+        }
+        self.cards = vec![Default::default(); parts.len()];
+        for (&pd, of) in &parts_of_pd {
+            // (of a product of several solids none is what the number says)
+            if let [only] = of.as_slice() {
+                self.cards[*only] = self.product_card(pd);
             }
         }
         self.pd_parts = parts_of_pd.clone();
@@ -2242,8 +2266,11 @@ impl Reader<'_> {
                     xform: Xform { t: x.t * k, ..*x },
                 });
             }
+            let (number, description) = self.product_card(pd);
             products.push(Product {
                 name: self.product_name(pd),
+                number,
+                description,
                 parts: parts_of.get(&pd).cloned().unwrap_or_default(),
                 kids,
             });

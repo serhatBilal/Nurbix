@@ -1127,7 +1127,7 @@ fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<PmiOut>, name: &str) -
                     own => own.to_string(),
                 },
                 parts: vec![i],
-                kids: Vec::new(),
+                ..Product::default()
             })
             .collect(),
     };
@@ -1196,9 +1196,16 @@ fn write(parts: &[Part], tree: Option<&Tree>, pmi: Option<PmiOut>, name: &str) -
             "SHAPE_REPRESENTATION"
         };
         let rep = w.emit(format!("{kind}('',({}),#{ctx})", items.join(",")));
+        // (the id is its part number, or its name again)
+        let number = match product.number.trim() {
+            "" => &product.name,
+            own => own,
+        };
         let prod = w.emit(format!(
-            "PRODUCT('{0}','{0}','',(#{pctx}))",
-            esc(&product.name)
+            "PRODUCT('{}','{}','{}',(#{pctx}))",
+            esc(number),
+            esc(&product.name),
+            esc(product.description.trim())
         ));
         let form = w.emit(format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
         let def = w.emit(format!("PRODUCT_DEFINITION('design','',#{form},#{pdctx})"));

@@ -1484,6 +1484,57 @@ mod tests {
     }
 
     #[test]
+    fn a_parts_list_has_columns_for_what_is_written_and_stays_on_the_paper() {
+        let (m, e) = boxed(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 5.0));
+        let bodies = [Body {
+            mesh: &m,
+            edges: &e,
+        }];
+        let views: Vec<_> = standard_views().iter().map(|s| view(&bodies, s)).collect();
+        let row = |item: usize, number: &str, description: &str| PartRow {
+            item,
+            qty: 1,
+            name: format!("Part {item}"),
+            number: number.into(),
+            description: description.into(),
+            material: "Steel".into(),
+            anchor: None,
+            seen: false,
+            bodies: Vec::new(),
+        };
+        let sheet = |parts: Vec<PartRow>, paper: Paper| {
+            let mut ann = Annotations {
+                parts,
+                ..Annotations::default()
+            };
+            ann.format.paper = paper;
+            layout_annotated(&views, &ann, "assembly")
+        };
+        let at = |s: &Sheet, t: &str| s.texts.iter().find(|x| x.text == t).map(|x| x.at);
+        // nothing written: the columns there always are, as wide as the title block
+        let plain = sheet(vec![row(1, "", " ")], Paper::A3);
+        assert!(at(&plain, "PART NO.").is_none() && at(&plain, "DESCRIPTION").is_none());
+        assert!(at(&plain, "PART").unwrap()[0] > plain.width - 130.0);
+        // written on one of them: a column for all, left of where the list began
+        let both = sheet(vec![row(1, "P-001", ""), row(2, "", "a lid")], Paper::A3);
+        let heads = ["ITEM", "QTY", "PART NO.", "PART", "DESCRIPTION", "MATERIAL"];
+        let xs: Vec<f64> = heads.iter().map(|h| at(&both, h).unwrap()[0]).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
+        assert!(xs[0] < both.width - 130.0);
+        let (number, lid) = (at(&both, "P-001").unwrap(), at(&both, "a lid").unwrap());
+        assert!(number[0] == xs[2] && lid[0] == xs[4] && lid[1] > number[1]);
+        // more rows than one column holds, on paper too narrow for wide ones side by side: all
+        // of them within the border
+        for paper in [Paper::A4, Paper::A3] {
+            let rows = (1..=50).map(|k| row(k, &format!("P-{k:03}"), "a lid of many"));
+            let many = sheet(rows.collect(), paper);
+            let left = many.texts.iter().map(|t| t.at[0]).fold(f64::MAX, f64::min);
+            assert!(left > 10.0, "{paper:?} {left}");
+            assert!(at(&many, "P-001").is_some() && at(&many, "P-050").is_some());
+        }
+    }
+
+    #[test]
     fn a_parts_list_sits_on_the_title_block_and_balloons_point_at_the_parts() {
         let (m1, e1) = boxed(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 5.0));
         let (m2, e2) = boxed(Vec3::new(10.0, 10.0, 5.0), Vec3::new(14.0, 14.0, 20.0));
@@ -1502,6 +1553,8 @@ mod tests {
             item,
             qty: item,
             name: name.into(),
+            number: String::new(),
+            description: String::new(),
             material: "Steel".into(),
             anchor: Some(anchor),
             seen: true,

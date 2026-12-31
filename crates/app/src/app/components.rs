@@ -695,6 +695,7 @@ impl NurbixApp {
         if count > 1 {
             ui.weak(tf!("A change of its shape changes all {}.", count));
         }
+        self.component_card(ui, id, def);
         let file = self.bodies.assembly.def(def).and_then(|d| d.file.clone());
         ui.horizontal_wrapped(|ui| match file {
             Some(link) => {

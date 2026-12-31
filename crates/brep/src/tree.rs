@@ -23,6 +23,9 @@ pub struct Tree {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Product {
     pub name: String,
+    /// Its part number and what it is described as ("" where nothing is said).
+    pub number: String,
+    pub description: String,
     pub parts: Vec<usize>,
     pub kids: Vec<Use>,
 }
@@ -375,7 +378,12 @@ impl Settling<'_> {
             })
         };
         let parts = parts.into_iter().map(&mut number).collect();
-        self.tree.products.push(Product { name, parts, kids });
+        self.tree.products.push(Product {
+            name,
+            parts,
+            kids,
+            ..Product::default()
+        });
         self.bodies.push(bodies);
         let k = self.tree.products.len() - 1;
         self.same.insert(content, k);

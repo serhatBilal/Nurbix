@@ -103,6 +103,9 @@ pub struct PartRow {
     pub item: usize,
     pub qty: usize,
     pub name: String,
+    /// Its part number and description; a column each where any row has one.
+    pub number: String,
+    pub description: String,
     pub material: String,
     pub anchor: Option<Vec3>,
     pub seen: bool,
@@ -2930,10 +2933,21 @@ fn dot(sh: &mut Sheet, c: [f64; 2], r: f64) {
 }
 
 /// The parts list above the title block (ISO 7573): the header next to the title block, item
-/// 1 above it and the others upwards, as wide as the title block.
-fn parts_list(sheet: &mut Sheet, parts: &[PartRow], x0: f64, x1: f64, y0: f64) {
+/// 1 above it and the others upwards, in the columns `cols` with their widths.
+fn parts_list(
+    sheet: &mut Sheet,
+    parts: &[PartRow],
+    columns: &[(arrange::Column, f64)],
+    x1: f64,
+    y0: f64,
+) {
+    use arrange::Column;
     const ROW: f64 = arrange::LIST_ROW;
-    let cols = [x0, x0 + 12.0, x0 + 24.0, x1 - 30.0, x1];
+    let mut cols = vec![x1 - columns.iter().map(|c| c.1).sum::<f64>()];
+    for (_, wide) in columns {
+        cols.push(cols[cols.len() - 1] + wide);
+    }
+    let x0 = cols[0];
     let rows = parts.len() + 1;
     let top = y0 + ROW * rows as f64;
     rect(sheet, [x0, y0], [x1, top]);
@@ -2945,7 +2959,7 @@ fn parts_list(sheet: &mut Sheet, parts: &[PartRow], x0: f64, x1: f64, y0: f64) {
             Kind::Thin,
         );
     }
-    for &x in &cols[1..4] {
+    for &x in &cols[1..columns.len()] {
         line(sheet, [x, y0], [x, top], Kind::Thin);
     }
     let fit = |t: &str, width: f64| {
@@ -2957,11 +2971,12 @@ fn parts_list(sheet: &mut Sheet, parts: &[PartRow], x0: f64, x1: f64, y0: f64) {
             format!("{cut}…")
         }
     };
-    let row = |k: usize, cells: [String; 4], sheet: &mut Sheet| {
+    let row = |k: usize, cell: &dyn Fn(Column) -> String, sheet: &mut Sheet| {
         let y = y0 + ROW * k as f64 + 1.9;
-        for (i, c) in cells.into_iter().enumerate() {
+        for (i, (column, _)) in columns.iter().enumerate() {
+            let c = cell(*column);
             let width = cols[i + 1] - cols[i] - 2.0;
-            let centred = i < 2;
+            let centred = matches!(column, Column::Item | Column::Qty);
             let at = if centred {
                 [0.5 * (cols[i] + cols[i + 1]), y]
             } else {
@@ -2976,27 +2991,25 @@ fn parts_list(sheet: &mut Sheet, parts: &[PartRow], x0: f64, x1: f64, y0: f64) {
             });
         }
     };
-    row(
-        0,
-        [
-            "ITEM".into(),
-            "QTY".into(),
-            "PART".into(),
-            "MATERIAL".into(),
-        ],
-        sheet,
-    );
+    let head = |c: Column| match c {
+        Column::Item => "ITEM",
+        Column::Qty => "QTY",
+        Column::Number => "PART NO.",
+        Column::Part => "PART",
+        Column::Description => "DESCRIPTION",
+        Column::Material => "MATERIAL",
+    };
+    row(0, &|c| head(c).into(), sheet);
     for (k, p) in parts.iter().enumerate() {
-        row(
-            k + 1,
-            [
-                p.item.to_string(),
-                p.qty.to_string(),
-                p.name.clone(),
-                p.material.clone(),
-            ],
-            sheet,
-        );
+        let cell = |c: Column| match c {
+            Column::Item => p.item.to_string(),
+            Column::Qty => p.qty.to_string(),
+            Column::Number => p.number.trim().to_string(),
+            Column::Part => p.name.clone(),
+            Column::Description => p.description.trim().to_string(),
+            Column::Material => p.material.clone(),
+        };
+        row(k + 1, &cell, sheet);
     }
 }
 
@@ -3125,10 +3138,16 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     if !ann.parts.is_empty() {
         // (in columns side by side where the paper is not high enough)
         let mut from = 0;
+        let (columns, wide) = arrange::list_wide(ann);
         for (k, n) in arrange::list_columns(ann).into_iter().enumerate() {
-            let aside = arrange::LIST_WIDE * k as f64;
             let own = &ann.parts[from..from + n];
-            parts_list(&mut sheet, own, tx0 - aside, tx1 - aside, ty1 + above);
+            parts_list(
+                &mut sheet,
+                own,
+                &columns,
+                tx1 - wide * k as f64,
+                ty1 + above,
+            );
             from += n;
         }
     }

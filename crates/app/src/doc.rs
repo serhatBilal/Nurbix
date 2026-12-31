@@ -1,6 +1,7 @@
 //! Native project file (`.nbx`): JSON with parametric definitions; B-Rep solids are embedded as STEP.
 
 use crate::assembly::{Assembly, Comp, Def, Joint, Member, Model, Piece, Place};
+use crate::card::Card;
 use crate::derived::Carried;
 use crate::law::Law;
 use crate::model::{Body, Coupling, Follow, Geometry, Mate, MateKind, Operand};
@@ -1108,6 +1109,8 @@ struct BodyDto {
     mates: Vec<MateDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     callouts: Vec<CalloutDto>,
+    #[serde(default, skip_serializing_if = "Card::is_empty")]
+    card: Card,
     visible: bool,
     /// Hidden because a boolean took the body in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1131,6 +1134,8 @@ struct AssemblyDto {
 struct DefDto {
     id: u64,
     name: String,
+    #[serde(default, skip_serializing_if = "Card::is_empty")]
+    card: Card,
     /// Its bodies, in its own frame, each numbered by its place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bodies: Vec<BodyDto>,
@@ -3166,6 +3171,7 @@ fn body_to(b: &Body, live: &Live, thin: bool) -> BodyDto {
         mate: None,
         mates: b.mates.iter().map(mate_to).collect(),
         callouts: b.callouts.iter().map(callout_to).collect(),
+        card: b.card.clone(),
         visible: b.visible,
         used: b.used,
         rolled_back: if thin { 0 } else { b.tail.len() },
@@ -3194,6 +3200,7 @@ fn body_from(b: BodyDto) -> Result<(Body, usize), String> {
             .into_iter()
             .map(callout_from)
             .collect::<Result<_, _>>()?,
+        card: b.card,
         visible: b.visible,
         // (a passing one: see `wake`)
         rev: u64::MAX,
@@ -3247,6 +3254,7 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
         DefDto {
             id: d.id,
             name: d.name.clone(),
+            card: d.card.clone(),
             bodies: d
                 .pieces
                 .iter()
@@ -3312,6 +3320,7 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
         Ok(Def {
             id: d.id,
             name: d.name,
+            card: d.card,
             pieces: bodies.into_iter().map(piece).collect(),
             parts: d
                 .parts
@@ -3582,6 +3591,7 @@ mod tests {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            card: Default::default(),
             member: None,
         }
     }

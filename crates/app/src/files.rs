@@ -1,6 +1,7 @@
 //! Files without the window: the bodies a file brings in, and the files the bodies are written
 //! to. The File menu and the command line (`nurbix convert`, `nurbix info`) both go through here.
 
+use crate::card::Card;
 use crate::model::{export_mesh, Body, BuiltCache, Geometry, PartPmi, Pmi};
 use nurbix_brep::{Part, Xform};
 use nurbix_mesh::render::{self, View};
@@ -45,6 +46,8 @@ pub struct NewBody {
     pub color: Option<[f32; 3]>,
     /// Placement in the file (an assembly instance).
     pub xf: Xform,
+    /// The number and description of its product.
+    pub card: Card,
     /// The PMI of its part, shared by the part's instances.
     pub pmi: Option<Arc<PartPmi>>,
 }
@@ -61,12 +64,22 @@ pub struct Imported {
     pub facts: Vec<(&'static str, String)>,
 }
 
+/// What a STEP file says of a product.
+fn said(number: &str, description: &str) -> Card {
+    Card {
+        number: number.into(),
+        description: description.into(),
+        more: Vec::new(),
+    }
+}
+
 fn new_body(geom: Geometry, name: String, color: Option<[f32; 3]>) -> NewBody {
     NewBody {
         geom,
         name,
         color,
         xf: Xform::IDENTITY,
+        card: Card::default(),
         pmi: None,
     }
 }
@@ -577,6 +590,7 @@ fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
             },
             color: Some(color),
             xf: inst.xform,
+            card: said(&model.cards[inst.part].0, &model.cards[inst.part].1),
             pmi: has_pmi.then(|| p.clone()),
         });
     }
@@ -857,6 +871,7 @@ pub fn components(
         } else {
             p.name.clone()
         };
+        def.card = said(&p.number, &p.description);
         let kids = p.kids.iter().filter(|u| holds(u.product));
         def.parts = kids.map(|u| (u.product, u.name.clone(), u.xform)).collect();
         for nb in &bodies[first..first + p.parts.len()] {
@@ -883,6 +898,7 @@ pub fn components(
                 tail: Default::default(),
                 used: false,
                 callouts: Vec::new(),
+                card: nb.card.clone(),
                 member: None,
             });
         }
@@ -924,8 +940,11 @@ pub fn put_components(
 /// parts as they are nested, their bodies by number.
 struct Nested {
     bodies: Vec<Body>,
-    products: Vec<(String, Vec<u64>, Vec<nurbix_step::Use>)>,
+    products: Vec<Made>,
 }
+
+/// A product to write: its name, what is written about it, its bodies and those in it.
+type Made = (String, Card, Vec<u64>, Vec<nurbix_step::Use>);
 
 /// The visible bodies as the components of `a` nest them, below a product `stem` of all of it.
 /// Components of one definition are one product, unless other bodies of them are hidden.
@@ -943,7 +962,7 @@ fn nested(
     struct Walk<'a> {
         kids: HashMap<Option<u64>, Vec<&'a Comp>>,
         own: HashMap<Option<u64>, Vec<&'a Body>>,
-        names: HashMap<u64, &'a str>,
+        a: &'a crate::assembly::Assembly,
         known: HashMap<Key, usize>,
         alone: &'a dyn Fn(u64) -> bool,
         out: Nested,
@@ -957,8 +976,8 @@ fn nested(
             let mut uses = Vec::new();
             let mut slots = Vec::new();
             for kid in self.kids.get(&id).cloned().unwrap_or_default() {
-                let name = self.names.get(&kid.def).copied().unwrap_or("").to_string();
-                let Some(product) = self.of(Some(kid), &name) else {
+                let name = self.a.def(kid.def).map_or("", |d| d.name.as_str());
+                let Some(product) = self.of(Some(kid), name) else {
                     continue;
                 };
                 slots.push((kid.slot, product));
@@ -985,18 +1004,22 @@ fn nested(
                 place(&mut b, &there);
                 self.out.bodies.push(b);
             }
-            // bodies beside components, and those that need it, are parts of their own
+            // bodies beside components, and those that need it, are parts of their own; so are
+            // those with a number or a description of theirs
             let ids: Vec<u64> = own.iter().map(|b| b.id).collect();
-            let split = comp.is_none()
-                || !uses.is_empty()
-                || (ids.len() > 1 && ids.iter().any(|&i| (self.alone)(i)));
+            let needs = |b: &&Body| (self.alone)(b.id) || told(&b.card);
+            let split =
+                comp.is_none() || !uses.is_empty() || (ids.len() > 1 && own.iter().any(needs));
             let mut solids = ids;
             if split {
                 for b in &own {
                     let name = b.name.rsplit('/').next().unwrap_or(&b.name);
-                    self.out
-                        .products
-                        .push((name.to_string(), vec![b.id], Vec::new()));
+                    self.out.products.push((
+                        name.to_string(),
+                        b.card.clone(),
+                        vec![b.id],
+                        Vec::new(),
+                    ));
                     uses.push(Use {
                         product: self.out.products.len() - 1,
                         name: String::new(),
@@ -1005,7 +1028,10 @@ fn nested(
                 }
                 solids = Vec::new();
             }
-            self.out.products.push((name.to_string(), solids, uses));
+            let card = comp.map_or_else(Card::default, |c| self.a.card(c.def));
+            self.out
+                .products
+                .push((name.to_string(), card, solids, uses));
             let made = self.out.products.len() - 1;
             if let Some(k) = key {
                 self.known.insert(k, made);
@@ -1028,7 +1054,7 @@ fn nested(
     let mut walk = Walk {
         kids,
         own,
-        names: a.defs.iter().map(|d| (d.id, d.name.as_str())).collect(),
+        a,
         known: HashMap::new(),
         alone,
         out: Nested {
@@ -1042,16 +1068,13 @@ fn nested(
 
 /// The tree of `products` with their bodies as the parts written for them (`ids`), without
 /// those nothing is written of. The last product is the whole.
-fn product_tree(
-    products: Vec<(String, Vec<u64>, Vec<nurbix_step::Use>)>,
-    ids: &[u64],
-) -> nurbix_step::Tree {
+fn product_tree(products: Vec<Made>, ids: &[u64]) -> nurbix_step::Tree {
     use std::collections::HashMap;
     let part: HashMap<u64, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let mut tree = nurbix_step::Tree::default();
     // (what is in a product comes before it)
     let mut at: Vec<Option<usize>> = Vec::with_capacity(products.len());
-    for (name, bodies, uses) in products {
+    for (name, card, bodies, uses) in products {
         let parts: Vec<usize> = bodies.iter().filter_map(|b| part.get(b).copied()).collect();
         let kids: Vec<nurbix_step::Use> = uses
             .into_iter()
@@ -1060,12 +1083,52 @@ fn product_tree(
         let empty = parts.is_empty() && kids.is_empty();
         at.push((!empty).then_some(tree.products.len()));
         if !empty {
-            tree.products
-                .push(nurbix_step::Product { name, parts, kids });
+            tree.products.push(nurbix_step::Product {
+                name,
+                number: card.number,
+                description: card.description,
+                parts,
+                kids,
+            });
         }
     }
     tree.roots = at.last().copied().flatten().into_iter().collect();
     tree
+}
+
+/// Whether something is written on the card that a STEP file has a place for.
+fn told(card: &Card) -> bool {
+    !card.number.trim().is_empty() || !card.description.trim().is_empty()
+}
+
+/// The bodies as products side by side, where one has a number or a description.
+fn numbered(
+    bodies: &[Body],
+    parts: &[nurbix_brep::Part],
+    ids: &[u64],
+    stem: &str,
+) -> Option<nurbix_step::Tree> {
+    let card = |id: &u64| bodies.iter().find(|b| b.id == *id).map(|b| &b.card);
+    if !ids.iter().filter_map(card).any(told) {
+        return None;
+    }
+    let products = parts.iter().zip(ids).enumerate().map(|(i, (part, id))| {
+        let card = card(id).cloned().unwrap_or_default();
+        nurbix_step::Product {
+            name: match part.name.as_str() {
+                "" => format!("{stem}_{}", i + 1),
+                own => own.to_string(),
+            },
+            number: card.number,
+            description: card.description,
+            parts: vec![i],
+            kids: Vec::new(),
+        }
+    });
+    Some(nurbix_step::Tree {
+        products: products.collect(),
+        roots: (0..parts.len()).collect(),
+    })
 }
 
 /// STEP (AP214; AP242 with the bodies' PMI) or, with `iges`, IGES 5.3 of the visible bodies,
@@ -1115,8 +1178,11 @@ pub fn cad_file(
             semantic: &semantic,
             given: &given,
         };
-        if let Some(products) = products {
-            let tree = product_tree(products, &ids);
+        let tree = match products {
+            Some(products) => Some(product_tree(products, &ids)),
+            None => numbered(bodies, &parts, &ids, stem),
+        };
+        if let Some(tree) = tree {
             (nurbix_step::write_step_tree(&parts, &tree, &out, stem), 0)
         } else if out.is_empty() {
             (nurbix_step::write_step(&parts, stem), 0)

@@ -45,6 +45,13 @@ pub(crate) fn tools() -> Vec<Value> {
         json!({"name": "look", "description": "How bodies look and what they are of: `colour` (\"#rrggbb\"), `material` (steel, stainless steel, aluminium, copper, brass, titanium, abs: their weight in masses, parts lists and motion), `shown` (false hides them). `bodies` are names of bodies or components.",
          "inputSchema": {"type": "object", "additionalProperties": false, "required": ["bodies"], "properties": {
             "bodies": {"type": "array", "items": {"type": "string"}}, "colour": {"type": "string"}, "material": {"type": "string"}, "shown": {"type": "boolean"}}}}),
+        json!({"name": "part_data", "description": "What is written about parts beside their names: `number` (part number), `description` and `fields` of the user's own ({\"Supplier\": \"…\"}); \"\" clears one. It goes to the bill of materials, the parts list and title block of drawings and STEP files. `of` are names of bodies or components; every component of the same part gets the same. Tells what is written about them now; without anything to write it only tells.",
+         "inputSchema": {"type": "object", "additionalProperties": false, "required": ["of"], "properties": {
+            "of": {"type": "array", "items": {"type": "string"}}, "number": {"type": "string"}, "description": {"type": "string"},
+            "fields": {"type": "object", "additionalProperties": {"type": "string"}}}}}),
+        json!({"name": "bill_of_materials", "description": "The visible parts counted, as CSV: number, name, description, quantity, material, mass (g) and the user's own fields. `by_component` lists each component with what one of it holds (the first column is the level). `like` (\"P-001\") first gives every line without a part number the next one of that pattern.",
+         "inputSchema": {"type": "object", "additionalProperties": false, "properties": {
+            "by_component": {"type": "boolean"}, "like": {"type": "string"}}}}),
     ]
 }
 
@@ -337,6 +344,111 @@ impl Session {
         Ok(text(made.join("\n")))
     }
 
+    /// The definition a component is of, or the number of a body, by name.
+    fn part_named(&self, name: &str) -> Result<(Option<u64>, Vec<u64>), String> {
+        let def = self.component(name);
+        let def = def.and_then(|c| Some(self.bodies.assembly.comp(c)?.def));
+        match def {
+            Some(def) => Ok((Some(def), Vec::new())),
+            None => Ok((None, vec![self.bodies[self.index(name)?].id])),
+        }
+    }
+
+    /// Writes and tells the number, the description and the user's own fields of parts.
+    pub(crate) fn part_data(&mut self, args: &Value) -> Result<Value, String> {
+        use crate::card::{fields, DESCRIPTION, NUMBER};
+        let names: Vec<String> = read(args, "of")?.ok_or("'of' is needed")?;
+        let mut write: Vec<(String, String)> = Vec::new();
+        for (key, field) in [("number", NUMBER), ("description", DESCRIPTION)] {
+            let given: Option<String> = read(args, key)?;
+            write.extend(given.map(|v| (field.to_string(), v)));
+        }
+        let own: Option<std::collections::BTreeMap<String, String>> = read(args, "fields")?;
+        for (name, value) in own.unwrap_or_default() {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                return Err("a field needs a name".into());
+            }
+            write.push((name, value));
+        }
+        let parts: Result<Vec<_>, String> = names.iter().map(|n| self.part_named(n)).collect();
+        let parts = parts?;
+        for (name, (def, bodies)) in names.iter().zip(&parts) {
+            let a = &self.bodies.assembly;
+            let filed = match def {
+                Some(def) => a.card_in_file(*def),
+                None => (self.bodies.iter())
+                    .filter(|b| bodies.contains(&b.id))
+                    .any(|b| b.member.is_some_and(|p| a.body_in_file(p.def))),
+            };
+            if filed && !write.is_empty() {
+                return Err(format!("'{name}' follows a file: write it there"));
+            }
+        }
+        for (def, bodies) in &parts {
+            for (field, value) in &write {
+                crate::assembly::write_field(&mut self.bodies, *def, bodies, field, value);
+            }
+        }
+        self.refresh();
+        let mut out = serde_json::Map::new();
+        for (name, (def, bodies)) in names.iter().zip(&parts) {
+            let card = match def {
+                Some(def) => self.bodies.assembly.card(*def),
+                None => {
+                    let b = self.bodies.iter().find(|b| bodies.contains(&b.id));
+                    b.map(|b| b.card.clone()).unwrap_or_default()
+                }
+            };
+            let said = fields([&card]).into_iter().map(|f| {
+                let value = Value::from(card.get(&f));
+                (f, value)
+            });
+            out.insert(name.clone(), Value::Object(said.collect()));
+        }
+        Ok(text(Value::Object(out).to_string()))
+    }
+
+    /// The bill of materials as CSV, those without a number given one first where asked.
+    pub(crate) fn bill_of_materials(&mut self, args: &Value) -> Result<Value, String> {
+        use crate::app::{material_name, UNSET};
+        use crate::model::{bom_csv, bom_lines, bom_tree, bom_tree_csv, Body};
+        self.refresh();
+        let by_component: Option<bool> = read(args, "by_component")?;
+        let by_component = by_component.unwrap_or(false);
+        let like: Option<String> = read(args, "like")?;
+        if let Some(like) = &like {
+            if crate::card::next_number(like, &[]).is_none() {
+                return Err(format!("no digits to count on in '{like}'"));
+            }
+        }
+        let mass = |s: &Session, b: &Body| {
+            let built = s.cache.get(b.id).filter(|_| b.density != UNSET)?;
+            Some(built.measures().volume * b.xf.s.powi(3) * b.density)
+        };
+        let list = |s: &Session| match by_component {
+            true => bom_tree(&s.bodies, |b| mass(s, b)),
+            false => {
+                let lines = bom_lines(&s.bodies, |b| mass(s, b));
+                lines.into_iter().map(|l| (0, l)).collect()
+            }
+        };
+        let mut lines = list(self);
+        if let Some(like) = like {
+            crate::assembly::number_lines(&mut self.bodies, &lines, &like);
+            self.refresh();
+            lines = list(self);
+        }
+        let material = |d: f64| material_name(d).to_string();
+        Ok(text(match by_component {
+            true => bom_tree_csv(&lines, material),
+            false => {
+                let flat: Vec<_> = lines.into_iter().map(|(_, l)| l).collect();
+                bom_csv(&flat, material)
+            }
+        }))
+    }
+
     /// Colour, material and whether bodies are shown.
     pub(crate) fn look(&mut self, args: &Value) -> Result<Value, String> {
         let names: Vec<String> = read(args, "bodies")?.ok_or("'bodies' is needed")?;
@@ -619,5 +731,45 @@ mod tests {
             json!({"bodies": ["plate"], "colour": "blue"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn parts_are_written_about_and_counted() {
+        let mut s = Session::default();
+        for (name, size) in [("plate", 40), ("lid", 30), ("cap", 20)] {
+            let args = json!({"shape": "box", "size": [size, 20, 5], "name": name});
+            call(&mut s, "create", args).unwrap();
+        }
+        let args = json!({"of": ["lid"], "number": "P-002", "description": "a lid", "fields": {"Finish": "zinc"}});
+        let said = call(&mut s, "part_data", args).unwrap();
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let want =
+            json!({"lid": {"Part number": "P-002", "Description": "a lid", "Finish": "zinc"}});
+        assert_eq!(said, want);
+        call(
+            &mut s,
+            "look",
+            json!({"bodies": ["lid"], "material": "steel"}),
+        )
+        .unwrap();
+        // the others get what is free
+        let csv = call(&mut s, "bill_of_materials", json!({"like": "P-001"})).unwrap();
+        let rows: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            rows,
+            [
+                "Item,Part number,Name,Description,Qty,Material,Unit mass,Total mass,Finish",
+                "1,P-001,plate,,1,Not set,,,",
+                "2,P-002,lid,a lid,1,Steel,23.550000,23.550000,zinc",
+                "3,P-003,cap,,1,Not set,,,",
+            ]
+        );
+        assert!(call(&mut s, "bill_of_materials", json!({"like": "P"})).is_err());
+        assert!(call(&mut s, "part_data", json!({"of": ["nothing"]})).is_err());
+        // cleared: the column is gone with it
+        let clear = json!({"of": ["lid"], "description": "", "fields": {"Finish": ""}});
+        call(&mut s, "part_data", clear).unwrap();
+        let csv = call(&mut s, "bill_of_materials", json!({})).unwrap();
+        assert!(csv.starts_with("Item,Part number,Name,Qty,"), "{csv}");
     }
 }

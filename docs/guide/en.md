@@ -121,7 +121,7 @@ Mates may close a loop, as in a four-bar linkage: change the **Turn** of its cra
 
 **Analysis ▸ Tolerance chain…** tells how much a gap in the assembly varies when every part keeps to its tolerances: pick the two faces of the gap, and the parts between them are found. Say how large the gap may be and it tells whether that holds, and which part matters most.
 
-**Assembly ▸ Interference check** shows where bodies overlap, **Assembly ▸ Bill of materials** lists the parts, and the motion study and exploded view show how the assembly moves and comes apart.
+**Assembly ▸ Interference check** shows where bodies overlap, **Assembly ▸ Bill of materials** lists the parts and is where their numbers, descriptions and fields of your own are filled in (also in **Properties ▸ Part data**; the drawing's parts list and STEP files take them over), and the motion study and exploded view show how the assembly moves and comes apart.
 
 ## Technical drawings
 **File ▸ Export drawing (PDF / SVG / DXF)…** opens the drawing in place of the model, its settings in the panel on the right: front, top, side and isometric views with dimensions, a title block, sections (also stepped and aligned), detail and auxiliary views, and GD&T. Tolerances are set there and kept with the project. Save the drawing as PDF, SVG or DXF.

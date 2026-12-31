@@ -95,9 +95,14 @@ pub(crate) fn sheet_of(
 ) -> Sheet {
     let setup = &drawing.sheets[k];
     let many = drawing.sheets.len();
+    // (a part's own number stands where none is written)
+    let mut fields = setup.title.clone();
+    if fields.number.trim().is_empty() {
+        fields.number.clone_from(&ann.title.number);
+    }
     let ann = Annotations {
         tolerances: setup.tolerances.clone(),
-        title: setup.title.clone(),
+        title: fields,
         offsets: setup.offsets.clone(),
         edits: setup.edits.clone(),
         dim_style: setup.dim_style,
@@ -210,6 +215,7 @@ pub(crate) fn drawing_views_of(
     ann.gdt = meshes.len() == 1;
     if ann.gdt {
         (ann.features, ann.holes) = (features, holes);
+        ann.title.number = bodies[mesh_of[0]].card.number.trim().to_string();
     } else if setup.view(Side::Isometric.name()).is_some() {
         // (the list belongs beside the view its balloons stand in)
         ann.parts = parts_list(bodies, cache, &meshes, &mesh_of);
@@ -352,6 +358,8 @@ fn parts_list(
                 item: i + 1,
                 qty: l.qty,
                 name: l.name.clone(),
+                number: l.card.number.clone(),
+                description: l.card.description.clone(),
                 material: super::properties::material_name(l.density).to_string(),
                 anchor: first.map(|p| p.0),
                 seen: first.is_some_and(|p| p.1),
@@ -966,8 +974,12 @@ impl NurbixApp {
                         ("Drawing no.", &mut title.number),
                         ("Revision", &mut title.revision),
                     ] {
+                        // (the number of the part drawn stands where none is written)
+                        let part = preview.views.as_ref().map(|(_, a)| a.title.number.as_str());
+                        let hint = part.filter(|_| label == "Drawing no.").unwrap_or("");
                         ui.label(tr(label));
-                        ui.add(egui::TextEdit::singleline(value).desired_width(170.0));
+                        let field = egui::TextEdit::singleline(value).desired_width(170.0);
+                        ui.add(field.hint_text(hint));
                         ui.end_row();
                     }
                 });
@@ -1076,7 +1088,7 @@ impl NurbixApp {
             self.bodies
                 .iter()
                 .filter(|b| draws(setup, b))
-                .map(|b| (b.id, b.rev, b.world_xform()))
+                .map(|b| (b.id, b.rev, b.world_xform(), &b.card))
                 .collect::<Vec<_>>(),
             drawing
                 .sheets
@@ -1222,6 +1234,7 @@ mod tests {
             rot: [0.0; 3],
             pos: [0.0; 3],
             color: [0.5; 3],
+            card: Default::default(),
             density: 1.0,
             mates: Vec::new(),
             visible: true,

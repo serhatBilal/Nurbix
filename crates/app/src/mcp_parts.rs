@@ -257,6 +257,9 @@ impl Session {
             }
             for nb in loose {
                 self.push(&nb.name, nb.geom, nb.xf, nb.color);
+                if let Some(b) = self.bodies.last_mut() {
+                    b.card = nb.card;
+                }
                 if let Some(p) = nb.pmi {
                     self.pmi.insert(self.next_id, p);
                 }

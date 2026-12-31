@@ -39,6 +39,7 @@ fn fresh(id: u64, name: String, geom: Geometry, at: &Xform, color: [f32; 3]) -> 
         density: DENSE,
         mates: Vec::new(),
         callouts: Vec::new(),
+        card: Default::default(),
         visible: true,
         rev: id,
         tail: Default::default(),

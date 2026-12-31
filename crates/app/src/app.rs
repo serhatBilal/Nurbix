@@ -2,7 +2,7 @@
 
 pub use tabs::Projects;
 
-use self::properties::material_name;
+pub(crate) use self::properties::{material_name, UNSET};
 use crate::assembly::Model;
 use crate::camera::Camera;
 use crate::gpu::{GpuResources, SceneCpu, Uniforms, ViewCallback};
@@ -17,6 +17,7 @@ use nurbix_nurbs::Vec3;
 
 mod bevels;
 mod cam;
+mod cards;
 mod chains;
 mod changes;
 mod checks;
@@ -421,6 +422,7 @@ pub struct NurbixApp {
     bom_open: bool,
     /// The bill of materials by components, not by parts.
     bom_tree: bool,
+    cards: cards::Cards,
     /// Project settings saved with the bodies (drawing tolerances).
     settings: crate::doc::Settings,
     /// File ▸ Export drawing: the window of tolerance values before the file dialog.
@@ -820,6 +822,7 @@ impl NurbixApp {
             mate_tool: None,
             bom_open: false,
             bom_tree: true,
+            cards: Default::default(),
             settings: Default::default(),
             drawing_open: false,
             drawing_preview: Default::default(),
@@ -1004,6 +1007,7 @@ impl NurbixApp {
             density: 1.0,
             mates: Vec::new(),
             callouts: Vec::new(),
+            card: Default::default(),
             visible: true,
             rev,
             tail: Default::default(),

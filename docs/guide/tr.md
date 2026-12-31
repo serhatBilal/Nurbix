@@ -121,7 +121,7 @@ Eşlemeler, dört çubuk mekanizmasında olduğu gibi kapalı bir döngü kurabi
 
 **Analiz ▸ Tolerans zinciri…** her parça kendi toleransında kaldığında montajdaki bir boşluğun ne kadar değiştiğini söyler: boşluğun iki yüzünü seçin, aradaki parçaları program bulur. Boşluğun ne kadar olabileceğini yazarsanız tutup tutmadığını ve en çok hangi parçanın etkilediğini de söyler.
 
-**Montaj ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Montaj ▸ Malzeme listesi** parçaları gösterir; hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.
+**Montaj ▸ Girişim kontrolü** gövdelerin nerede çakıştığını, **Montaj ▸ Malzeme listesi** parçaları gösterir ve numaraları, açıklamaları ve kendi alanlarınız orada doldurulur (**Özellikler ▸ Parça bilgisi** bölümünde de; teknik resmin parça listesi ve STEP dosyaları bunları alır); hareket etüdü ve patlatılmış görünüş montajın nasıl hareket ettiğini ve nasıl söküldüğünü gösterir.
 
 ## Teknik resim
 **Dosya ▸ Teknik resim dışa aktar (PDF / SVG / DXF)…** teknik resmi modelin yerinde açar, ayarları sağdaki panelde durur: ölçülü ön, üst, yan ve izometrik görünüşler, antet, kesitler (kademeli ve açılı da), detay ve yardımcı görünüşler, GD&T. Toleranslar orada girilir ve projeyle saklanır. Teknik resim PDF, SVG ya da DXF olarak kaydedilir.

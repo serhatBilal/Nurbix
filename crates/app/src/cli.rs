@@ -203,6 +203,7 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
                     tail: Default::default(),
                     used: false,
                     callouts: Vec::new(),
+                    card: nb.card,
                     member: None,
                 }
             })
