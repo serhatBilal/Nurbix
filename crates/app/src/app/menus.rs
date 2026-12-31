@@ -80,7 +80,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::CurveProject => "the picked curves laid onto the selected body along a direction; they follow both",
         Cmd::CurveCombine => "the one curve in space that looks like the selected curves from their side and like another sketch's from its own",
         Cmd::CurveIso => "the parameter line of the picked face at a share of the way across it",
-        Cmd::SurfSheet => "a sheet drawn out of the picked curves along a direction",
+        Cmd::SurfSheet => "the picked curves, or those of the body selected, drawn out along a direction: a sheet, or a solid of what closed ones enclose",
         Cmd::SurfFill => "a surface filling the closed loop of the picked curves, whatever their number: a patch per corner, meeting in the middle",
         Cmd::SurfSkin => "a surface through the picked curves, in the order picked (Shift+click edges in edge mode)",
         Cmd::SurfCoons => "a surface between four picked curves that close a loop",

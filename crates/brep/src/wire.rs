@@ -33,6 +33,10 @@ pub enum WireError {
     Apart,
     /// The face is not there, or has no such line.
     Face,
+    /// They do not close, or lie in no plane: they enclose nothing.
+    Open,
+    /// They cross themselves or one another.
+    Cross,
 }
 
 impl std::fmt::Display for WireError {
@@ -45,6 +49,8 @@ impl std::fmt::Display for WireError {
             WireError::Misses => "the curves do not meet the body along this direction",
             WireError::Apart => "the two do not meet",
             WireError::Face => "the face has no such line",
+            WireError::Open => "only closed curves that lie in one plane make a solid",
+            WireError::Cross => "the curves cross themselves or one another",
         })
     }
 }
@@ -458,6 +464,141 @@ pub fn sheet(edges: &[Arc<Edge>], dir: Vec3, from: f64, to: f64) -> Result<Part,
         faces,
         ..Default::default()
     })
+}
+
+/// Whether the curves enclose a part of the plane they lie in: all of them closed, by
+/// themselves or end to end, and flat together.
+pub fn encloses(edges: &[Arc<Edge>]) -> bool {
+    !edges.is_empty() && normal_of(edges).is_some() && chains(edges).iter().all(|c| closes(c))
+}
+
+fn closes(chain: &[Edge]) -> bool {
+    let (a, b) = (chain[0].start, chain[chain.len() - 1].end);
+    (a - b).length() <= 1e-6 * length_of(chain).max(1e-6)
+}
+
+fn length_of(chain: &[Edge]) -> f64 {
+    let steps = |e: &Edge| -> f64 {
+        (0..16)
+            .map(|k| (at(e, (k + 1) as f64 / 16.0) - at(e, k as f64 / 16.0)).length())
+            .sum()
+    };
+    chain.iter().map(steps).sum()
+}
+
+/// The solid that what the curves enclose sweeps going along `dir` (its length does not count)
+/// from `from` to `to`. Curves inside others are holes, those inside a hole bodies again.
+pub fn solid(edges: &[Arc<Edge>], dir: Vec3, from: f64, to: f64) -> Result<Part, WireError> {
+    let dir = unit(dir).ok_or(WireError::NoPlane)?;
+    if edges.is_empty() {
+        return Err(WireError::Empty);
+    }
+    let n = normal_of(edges).ok_or(WireError::Open)?;
+    let up = n.dot(dir);
+    if up.abs() < 1e-3 || (to - from).abs() < 1e-9 {
+        return Err(WireError::Along);
+    }
+    let n = n * up.signum();
+    let mut chains = chains(edges);
+    if !chains.iter().all(|c| closes(c)) {
+        return Err(WireError::Open);
+    }
+    // each as a fine outline in the plane: which way round it goes, and what it lies in
+    let plane = Frame::new(edges[0].start, n, Vec3::new(1.0, 0.0, 0.0));
+    let flat = |p: Vec3| [(p - plane.o).dot(plane.x), (p - plane.o).dot(plane.y)];
+    let outline = |c: &[Edge]| -> Vec<[f64; 2]> {
+        let fine = |e: &Edge| match e.curve {
+            Curve::Line { .. } => 1,
+            _ => 256,
+        };
+        let points = |e: &Edge| {
+            let n = fine(e);
+            (0..n)
+                .map(|k| flat(at(e, k as f64 / n as f64)))
+                .collect::<Vec<_>>()
+        };
+        c.iter().flat_map(points).collect()
+    };
+    let area = |o: &[[f64; 2]]| -> f64 {
+        let next = o.iter().cycle().skip(1);
+        0.5 * (o.iter().zip(next))
+            .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+            .sum::<f64>()
+    };
+    let outlines: Vec<Vec<[f64; 2]>> = chains.iter().map(|c| outline(c)).collect();
+    let within = |a: usize, b: usize| {
+        // (by most of its points: one of them may lie on the other's outline)
+        let inside = |p: &&[f64; 2]| crate::sketch2d::contains(&outlines[b], **p);
+        2 * outlines[a].iter().filter(inside).count() > outlines[a].len()
+    };
+    let count = chains.len();
+    let around: Vec<Vec<usize>> = (0..count)
+        .map(|a| (0..count).filter(|b| *b != a && within(a, *b)).collect())
+        .collect();
+    // those that bound the material from outside go round to the left, holes to the right
+    for (k, chain) in chains.iter_mut().enumerate() {
+        let outer = around[k].len().is_multiple_of(2);
+        if (area(&outlines[k]) > 0.0) != outer {
+            *chain = chain.iter().rev().map(reversed).collect();
+        }
+    }
+    let ordered: Vec<Arc<Edge>> = chains.iter().flatten().cloned().map(Arc::new).collect();
+    let mut part = sheet(&ordered, dir, from, to)?;
+    // (the sheet has its faces chain by chain, in the way of each)
+    let mut sides = Vec::with_capacity(count);
+    let mut first = 0;
+    for chain in &chains {
+        sides.push(first..first + chain.len());
+        first += chain.len();
+    }
+    if first != part.faces.len() {
+        return Err(WireError::Open);
+    }
+    let (low, high) = (from.min(to), from.max(to));
+    let ring = |k: usize, top: bool| {
+        let side = |f: usize| {
+            let of = &part.faces[f].loops[0].coedges;
+            CoEdge {
+                edge: of[if top { 2 } else { 0 }].edge.clone(),
+                forward: top,
+            }
+        };
+        let mut coedges: Vec<CoEdge> = sides[k].clone().map(side).collect();
+        if !top {
+            coedges.reverse();
+        }
+        Loop { coedges }
+    };
+    let mut ends = Vec::new();
+    for k in (0..count).filter(|k| around[*k].len().is_multiple_of(2)) {
+        let mut own = vec![k];
+        own.extend(
+            (0..count)
+                .filter(|h| around[*h].len() == around[k].len() + 1 && around[*h].contains(&k)),
+        );
+        for top in [false, true] {
+            let (d, z) = if top { (high, n) } else { (low, n * -1.0) };
+            ends.push(Face {
+                surface: Surface::Plane(Frame::new(plane.o + dir * d, z, plane.x)),
+                same_sense: true,
+                loops: own.iter().map(|k| ring(*k, top)).collect(),
+            });
+        }
+    }
+    part.faces.extend(ends);
+    part.name = "extruded".into();
+    // it closes, and nothing of it runs through the rest
+    let params = crate::TessParams::for_part(&part);
+    let (mut mesh, report) = crate::tessellate_part(&part, &params);
+    let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+    mesh.weld(1e-7 * size);
+    if report.failed_faces > 0 || nurbix_mesh::heal::self_intersections(&mesh) > 0 {
+        return Err(WireError::Cross);
+    }
+    if !mesh.is_closed() || mesh.signed_volume() <= 0.0 {
+        return Err(WireError::Open);
+    }
+    Ok(part)
 }
 
 /// The curves put end to end: each chain in the way of its first curve, those after it turned
@@ -1101,5 +1242,63 @@ mod tests {
         assert!((ring[0].start.z - 5.0).abs() < 1e-6);
         let up = iso(&part, side.unwrap(), false, 0.5).unwrap();
         assert!((long(&up) - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn closed_flat_curves_make_a_solid() {
+        use std::f64::consts::PI;
+        let v = Vec3::new;
+        let ring = |x: f64, r: f64| {
+            let frame = Frame::new(v(x, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+            let curve = Curve::Circle { frame, radius: r };
+            let p = curve.point(0.0);
+            Arc::new(Edge::spanning(curve, p, p, 0.0, 2.0 * PI))
+        };
+        let side = |a: Vec3, b: Vec3| Arc::new(line(a, b));
+        let measured = |p: &Part| {
+            let (mesh, tags, _) =
+                crate::tess::tessellate_part_tagged(p, &crate::TessParams::for_part(p));
+            crate::mass_props(p, &mesh, &tags).volume
+        };
+        let up = v(0.0, 0.0, 1.0);
+        // a disc in the hole of a ring, and a plate beside them drawn the wrong way round, one
+        // of its sides against the others
+        let c = [
+            v(20.0, -5.0, 0.0),
+            v(20.0, 5.0, 0.0),
+            v(30.0, 5.0, 0.0),
+            v(30.0, -5.0, 0.0),
+        ];
+        let mut all = vec![ring(0.0, 10.0), ring(0.0, 6.0), ring(1.0, 3.0)];
+        all.extend([
+            side(c[0], c[1]),
+            side(c[2], c[1]),
+            side(c[2], c[3]),
+            side(c[3], c[0]),
+        ]);
+        assert!(encloses(&all));
+        for (dir, from, to) in [(up, 0.0, 4.0), (up, 3.0, -1.0), (up * -2.0, 1.0, 5.0)] {
+            let p = solid(&all, dir, from, to).unwrap();
+            assert_eq!(p.faces.len(), 7 + 6);
+            let want = 4.0 * (PI * (100.0 - 36.0 + 9.0) + 100.0);
+            assert!(
+                (measured(&p) - want).abs() < 1e-6 * want,
+                "{}",
+                measured(&p)
+            );
+        }
+        // leaning: as high, as much of it
+        let p = solid(&all[..1], v(1.0, 0.0, 1.0), 0.0, 2.0f64.sqrt() * 4.0).unwrap();
+        let off = measured(&p) - 400.0 * PI;
+        assert!(off.abs() < 1e-5 * 400.0 * PI, "{off}");
+        // open, crossing, and along the plane
+        assert!(!encloses(&all[3..5]));
+        assert_eq!(solid(&all[3..5], up, 0.0, 1.0).err(), Some(WireError::Open));
+        let two = [ring(0.0, 10.0), ring(8.0, 5.0)];
+        assert_eq!(solid(&two, up, 0.0, 1.0).err(), Some(WireError::Cross));
+        assert_eq!(
+            solid(&two[..1], v(1.0, 0.0, 0.0), 0.0, 1.0).err(),
+            Some(WireError::Along)
+        );
     }
 }

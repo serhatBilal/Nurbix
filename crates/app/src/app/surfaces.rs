@@ -870,6 +870,7 @@ impl NurbixApp {
             dir: Some([0.0, 0.0, 1.0]),
             from: 0.0,
             to: 45.0,
+            solid: false,
         };
         let wall = self.add(Geometry::Linked { from, make }, [0.0; 3]);
         // the second: a curve laid on the crown parts it

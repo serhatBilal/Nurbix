@@ -40,11 +40,12 @@ pub(crate) fn tools() -> Vec<Value> {
                 "profile": {"type": "object"},
                 "plane": {"type": "string", "enum": ["xy", "xz", "yz"]}, "at": point,
                 "name": name}, "required": []}}),
-        json!({"name": "surface", "description": "A surface body from the curves of the curve bodies `curves`, in order: skin (through 2 or more), coons (4 that close a loop), gordon (a net running two ways), fill (a closed loop of any number), extrude (drawn out along `direction`, default square to their plane, `from` .. `to` mm).",
+        json!({"name": "surface", "description": "A surface body from the curves of the curve bodies `curves`, in order: skin (through 2 or more), coons (4 that close a loop), gordon (a net running two ways), fill (a closed loop of any number), extrude (drawn out along `direction`, default square to their plane, `from` .. `to` mm; with `solid` what closed flat curves enclose, those inside others as holes, made a solid).",
             "inputSchema": {"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["skin", "coons", "gordon", "fill", "extrude"]},
                 "curves": names, "direction": point, "from": {"type": "number"},
-                "to": {"type": "number"}, "name": name}, "required": ["kind", "curves"]}}),
+                "to": {"type": "number"}, "solid": {"type": "boolean"}, "name": name},
+                "required": ["kind", "curves"]}}),
         json!({"name": "sweep", "description": "A section carried along the curves of the curve bodies `path` (one smooth run, open or closed; also {\"body\", \"edges\": [numbers]} for edges of a body). `section`: {\"profile\", \"at\", \"plane\" or \"normal\"} or {\"body\", \"face\"} for a solid, {\"curves\": name} for a surface; drawn where the path starts, square to it. It turns with the path as little as it can, or keeps `up` up, or looks at the curves `guide` (`grows`: and grows with how far they are). `size` (1: as drawn) and `turn` (degrees) are a number or a law along the path: {\"linear\": [from, to]}, {\"smooth\": [from, to]}, {\"through\": [[share 0..1, value], ...]} or {\"formula\": \"1 + 0.5*s^2\"} with s the share run. `dims`: dimensions of the sketch the section's body is made of that change along the way, [{\"dimension\": number, \"value\": number or law}, ...].",
             "inputSchema": {"type": "object", "properties": {
                 "section": {"type": "object"}, "path": {"type": ["array", "object"]}, "up": point,
@@ -432,6 +433,7 @@ impl Session {
                 dir: vec3(args.get("direction"), "direction")?.map(arr),
                 from: args.get("from").and_then(Value::as_f64).unwrap_or(0.0),
                 to: num(args, "to")?,
+                solid: args.get("solid").and_then(Value::as_bool).unwrap_or(false),
             },
             other => return Err(format!("no surface kind '{other}'")),
         };
@@ -1196,5 +1198,33 @@ mod tests {
             "{said}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_closed_curve_by_a_formula_is_extruded_to_a_solid() {
+        let mut s = Session::default();
+        let cam = json!({"equation": {"radius": "r + lift*((1 + cos(360*t))/2)^3",
+            "angle": "360*t", "z": "0", "values": {"r": 20, "lift": 12}}, "name": "cam"});
+        let said = run(&mut s, "curve", cam);
+        assert!(!said.starts_with("error"), "{said}");
+        let args =
+            json!({"kind": "extrude", "curves": ["cam"], "to": 8, "solid": true, "name": "disc"});
+        let said = run(&mut s, "surface", args);
+        assert!(!said.starts_with("error"), "{said}");
+        let m: Value =
+            serde_json::from_str(&run(&mut s, "measure", json!({"body": "disc"}))).unwrap();
+        assert_eq!(m["closed"], true);
+        // half the integral of the radius squared: the means of c^3 and c^6, c = cos²(180° t)
+        let (r, lift) = (20.0f64, 12.0f64);
+        let square = r * r + 2.0 * r * lift * 5.0 / 16.0 + lift * lift * 231.0 / 1024.0;
+        let want = std::f64::consts::PI * square * 8.0;
+        let got = m["volume"].as_f64().unwrap();
+        assert!((got - want).abs() < 1e-5 * want, "{got} {want}");
+        // an open one encloses nothing
+        let arc = json!({"equation": {"x": "10*t", "y": "t^2", "z": "0"}, "name": "arc"});
+        run(&mut s, "curve", arc);
+        let args = json!({"kind": "extrude", "curves": ["arc"], "to": 8, "solid": true});
+        let said = run(&mut s, "surface", args);
+        assert!(said.contains("only closed curves"), "{said}");
     }
 }

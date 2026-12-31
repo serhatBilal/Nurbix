@@ -1243,6 +1243,44 @@ impl NurbixApp {
                 }
             }
             (_, Some(d)) if d.starts_with("components") => app.demo_components(d),
+            (_, Some(d)) if d.starts_with("cam-curve") => {
+                // a cam by its formula, made a solid that follows it; cam-curve-ui: the curve
+                // with the window open
+                use crate::derived::{Curve, Make, Source};
+                let cam = crate::equation::READY.len() - 1;
+                let eq = Box::new(crate::equation::Equation::ready(cam));
+                let curve = app.add(
+                    Geometry::Linked {
+                        from: Vec::new(),
+                        make: Make::Wires(crate::derived::Wires::Equation(eq)),
+                    },
+                    [0.0; 3],
+                );
+                app.selected = Some(curve);
+                if d == "cam-curve" {
+                    refresh_cache(&app.bodies, &mut app.cache);
+                    if let Some(b) = app.bodies.iter().find(|b| b.id == curve) {
+                        let make = Make::Sheet {
+                            curves: vec![Curve::Edge {
+                                from: 0,
+                                edge: nurbix_brep::EdgeRef::index(0),
+                            }],
+                            dir: None,
+                            from: 0.0,
+                            to: 8.0,
+                            solid: true,
+                        };
+                        let from = vec![Source::new(b, nurbix_brep::Xform::IDENTITY)];
+                        let id = app.add(Geometry::Linked { from, make }, [0.0; 3]);
+                        app.selected = Some(id);
+                    }
+                }
+                app.camera.set_view(-60.0, 35.0);
+                app.fit_view();
+                if d == "cam-curve-ui" {
+                    app.run_cmd(super::palette::Cmd::SurfSheet);
+                }
+            }
             (_, Some("curve-points")) => {
                 app.demo_curves(false);
                 app.wire_wanted = app

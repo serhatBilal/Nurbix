@@ -225,6 +225,14 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ),
     ("the body is empty", "gövde boş"),
     (
+        "only closed curves that lie in one plane make a solid",
+        "yalnız aynı düzlemdeki kapalı eğriler katı oluşturur",
+    ),
+    (
+        "the curves cross themselves or one another",
+        "eğriler kendilerini ya da birbirini kesiyor",
+    ),
+    (
         "the mesh would get too fine",
         "ağ çok sıklaşırdı",
     ),

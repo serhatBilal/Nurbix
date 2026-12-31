@@ -4,12 +4,13 @@
 
 use super::palette::Cmd;
 use super::NurbixApp;
-use crate::derived::{Make, Source, Wires};
+use crate::derived::{Curve, Make, Source, Wires};
 use crate::i18n::{tf, tr};
 use crate::model::{FaceRef, Geometry};
 use eframe::egui;
-use nurbix_brep::{wire, Part, Xform};
+use nurbix_brep::{wire, EdgeRef, Part, Xform};
 use nurbix_nurbs::Vec3;
+use std::sync::Arc;
 
 /// The ways a direction is chosen, and the direction of each.
 const WAYS: [(&str, Option<[f64; 3]>); 4] = [
@@ -42,6 +43,8 @@ pub struct WireTool {
     along_u: bool,
     at: f64,
     reach: [f64; 2],
+    /// Closed flat curves make a solid.
+    solid: bool,
     /// The spline changed.
     edit: Option<u64>,
 }
@@ -59,6 +62,7 @@ impl WireTool {
             along_u: true,
             at: 0.5,
             reach: [0.0, 10.0],
+            solid: true,
             edit: None,
         }
     }
@@ -143,6 +147,16 @@ impl NurbixApp {
         self.wire_tool = Some(d);
     }
 
+    fn picked_edges_of_curves(&self) -> Vec<Arc<nurbix_brep::Edge>> {
+        let edge = |c: &nurbix_nurbs::NurbsCurve| {
+            let (a, b) = c.domain();
+            let (p, q) = (c.point_at(a), c.point_at(b));
+            let curve = nurbix_brep::Curve::Nurbs(Arc::new(c.clone()));
+            Arc::new(nurbix_brep::Edge::spanning(curve, p, q, a, b))
+        };
+        self.curves.iter().map(|c| edge(&c.curve)).collect()
+    }
+
     /// Opens the window on the spline `id`, to change its points.
     fn change_spline(&mut self, id: u64) {
         let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
@@ -197,7 +211,7 @@ impl NurbixApp {
             Kind::Intersect => "Intersection curves",
             Kind::Combine => "Combined curve",
             Kind::Iso => "Face curve",
-            Kind::Sheet => "Extruded surface",
+            Kind::Sheet => "Extrude curves",
         };
         let wires_only = d.kind == Kind::Combine;
         let part_of = |id: u64| self.cache.get(id).and_then(|c| c.part.as_ref());
@@ -212,7 +226,17 @@ impl NurbixApp {
             .selected
             .and_then(|id| self.bodies.iter().find(|b| b.id == id))
             .map(|b| b.name.clone());
-        let picked = self.curves.len();
+        // (with none picked, all the curves of the body selected)
+        let whole = match (d.kind, self.curves.len()) {
+            (Kind::Sheet, 0) => self.selected.and_then(part_of).filter(|p| p.is_wire()),
+            _ => None,
+        };
+        let picked = whole.map_or(self.curves.len(), |p| p.wires.len());
+        let encloses = d.kind == Kind::Sheet
+            && match whole {
+                Some(p) => wire::encloses(&p.wires),
+                None => wire::encloses(&self.picked_edges_of_curves()),
+            };
         let face = self.selected_face.is_some();
         let own_fits = self
             .selected
@@ -293,7 +317,10 @@ impl NurbixApp {
                         }
                     }
                     Kind::Sheet => {
-                        ui.label(tf!("{} curves picked", picked));
+                        ui.label(match whole {
+                            Some(_) => tf!("Curves of the selected body: {}", picked),
+                            None => tf!("{} curves picked", picked),
+                        });
                         ui.horizontal(|ui| {
                             ui.label(tr("Direction"));
                             way_combo(ui, "wire-way", &mut d.dir);
@@ -304,6 +331,13 @@ impl NurbixApp {
                                 ui.add(crate::units::len(v).speed(0.1));
                             });
                         }
+                        ui.add_enabled_ui(encloses, |ui| {
+                            let mut on = d.solid && encloses;
+                            let text = tr("Solid, from what the curves enclose");
+                            if ui.checkbox(&mut on, text).changed() {
+                                d.solid = on;
+                            }
+                        });
                     }
                 }
                 if matches!(d.kind, Kind::Project | Kind::Sheet) && picked == 0 {
@@ -375,12 +409,24 @@ impl NurbixApp {
                 Some((vec![source(self, Some(id))?], Make::Wires(make)))
             }),
             Kind::Sheet => {
-                let (from, curves) = self.picked_sources();
+                let (mut from, mut curves) = self.picked_sources();
+                let mut solid = d.solid && wire::encloses(&self.picked_edges_of_curves());
+                let part = self.selected.and_then(|id| self.world_part(id));
+                if let (true, Some(part), Some(own)) = (curves.is_empty(), part, own) {
+                    let edge = |k| Curve::Edge {
+                        from: 0,
+                        edge: EdgeRef::of(&part, k),
+                    };
+                    curves = (0..part.wires.len()).map(edge).collect();
+                    solid = d.solid && wire::encloses(&part.wires);
+                    from = vec![own];
+                }
                 let make = Make::Sheet {
                     curves,
                     dir: d.dir,
                     from: d.reach[0],
                     to: d.reach[1],
+                    solid,
                 };
                 Some((from, make))
             }

@@ -36,8 +36,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   you type, as a step of its history. The new outline is drawn while you choose; faces stay exact, so a round hole
   scaled along one axis is an exact ellipse. Also for the assistant (`scale`) and in Python (`stretched`).
 - **Equation curves** (Create ▸ Curves in space): a curve by formulas for x, y and z, or for a radius, an angle and
-  a height, drawn while you type. Ten are ready to begin with, from a helix to a torus knot; the values in the
+  a height, drawn while you type. Eleven are ready to begin with, from a helix to a cam disc; the values in the
   formulas can be parameters. Sweep a section along one for a spring, a cable or a thread of your own.
+- **Solids from closed curves.** Extrude curves… fills closed flat curves, those inside others as holes: a cam or a
+  wing's section given by formulas is a solid that follows them. With no curve picked it takes those of the body
+  selected. Also for the assistant (`surface` with `solid`).
 - **SVG drawings** open as sketches (File ▸ Import…, or drop the file on the window): a logo to engrave, a pattern
   to cut. Circles and arcs come in as circles and arcs, the size is true where the file says it, else your first
   dimension sets it. An SVG, DXF or DWG dropped on an open sketch is added to that sketch.

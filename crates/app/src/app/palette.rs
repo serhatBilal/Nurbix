@@ -760,7 +760,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (
         Cmd::SurfSheet,
         "Create > Surface from curves > Extrude curves…",
-        "eğriden yüzey uzat çekme",
+        "eğriden yüzey katı uzat çekme kam profil solid",
     ),
     (
         Cmd::SurfFill,
@@ -1141,7 +1141,11 @@ impl NurbixApp {
             Cmd::SurfSkin => self.curves.len() >= 2,
             Cmd::SurfCoons => self.curves.len() == 4,
             Cmd::SurfGordon => self.curves.len() >= 4,
-            Cmd::SurfFill | Cmd::SurfSheet | Cmd::ClearCurves => !self.curves.is_empty(),
+            Cmd::SurfFill | Cmd::ClearCurves => !self.curves.is_empty(),
+            Cmd::SurfSheet => {
+                let part = |id| self.cache.get(id)?.part.as_ref();
+                !self.curves.is_empty() || self.selected.and_then(part).is_some_and(|p| p.is_wire())
+            }
             Cmd::CurveProject => !self.curves.is_empty() && self.selected.is_some(),
             Cmd::SurfBlend | Cmd::SurfMatch => {
                 self.curves.len() == 2 && self.curves.iter().all(|c| c.source.is_some())

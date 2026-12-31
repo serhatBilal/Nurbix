@@ -355,6 +355,8 @@ enum MakeDto {
         dir: Option<[f64; 3]>,
         from: f64,
         to: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        solid: bool,
     },
 }
 
@@ -566,11 +568,13 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             dir,
             from,
             to,
+            solid,
         } => MakeDto::Sheet {
             curves: curves(c),
             dir: *dir,
             from: *from,
             to: *to,
+            solid: *solid,
         },
         M::Knit { tol, piece, heal } => MakeDto::Knit {
             heal: *heal,
@@ -741,11 +745,13 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             dir,
             from,
             to,
+            solid,
         } => M::Sheet {
             curves: curves(c)?,
             dir,
             from,
             to,
+            solid,
         },
         MakeDto::Knit { tol, piece, heal } => M::Knit { tol, piece, heal },
         MakeDto::Mold {

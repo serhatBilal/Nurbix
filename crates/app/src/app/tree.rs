@@ -96,6 +96,7 @@ fn body_icon(label: &str) -> Icon {
         | "Face curve"
         | "Curves" => Icon::SkSpline,
         "Extruded surface" => Icon::Plane,
+        "Extruded curves" => Icon::Thicken,
         "Loft" => Icon::Loft,
         "Sweep" => Icon::Sweep,
         "Flat pattern" => Icon::Sheet,

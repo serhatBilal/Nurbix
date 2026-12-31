@@ -233,12 +233,14 @@ impl Made {
 pub enum Make {
     /// Curves in space.
     Wires(Wires),
-    /// The sheet curves sweep along `dir` (none: square to the plane they lie in).
+    /// The sheet curves sweep along `dir` (none: square to the plane they lie in), or the
+    /// solid what they enclose does.
     Sheet {
         curves: Vec<Curve>,
         dir: Option<[f64; 3]>,
         from: f64,
         to: f64,
+        solid: bool,
     },
     /// The mirror image of the first source.
     Mirror(MirrorPlane),
@@ -331,6 +333,7 @@ impl Make {
                 Wires::Combine => "Combined curve",
                 Wires::Iso { .. } => "Face curve",
             },
+            Make::Sheet { solid: true, .. } => "Extruded curves",
             Make::Sheet { .. } => "Extruded surface",
             Make::Mirror(_) => "Mirror image",
             Make::Offset { .. } => "Offset surface",
@@ -395,11 +398,16 @@ impl Make {
                 dir,
                 from: a,
                 to: b,
+                solid,
             } => {
                 let edges = edges_of(curves, from)?;
                 let dir = dir.map(v3).or_else(|| wire::normal_of(&edges));
                 let dir = dir.ok_or_else(|| wire::WireError::NoPlane.to_string())?;
-                wire::sheet(&edges, dir, *a, *b).map_err(|e| e.to_string())
+                match solid {
+                    true => wire::solid(&edges, dir, *a, *b),
+                    false => wire::sheet(&edges, dir, *a, *b),
+                }
+                .map_err(|e| e.to_string())
             }
             Make::Mirror(plane) => plane.image(&first()?.part()?),
             Make::Offset { d } => nurbix_brep::surfacing::offset_part(&first()?.part()?, *d)

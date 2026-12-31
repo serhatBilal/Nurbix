@@ -28,7 +28,7 @@ type Ready = (
     &'static [(&'static str, f64)],
 );
 
-pub const READY: [Ready; 10] = [
+pub const READY: [Ready; 11] = [
     (
         "Helix",
         true,
@@ -102,6 +102,13 @@ pub const READY: [Ready; 10] = [
         ["r + a*cos(q*t)", "p*t", "a*sin(q*t)"],
         [0.0, 360.0],
         &[("r", 20.0), ("a", 7.0), ("p", 2.0), ("q", 3.0)],
+    ),
+    (
+        "Cam disc",
+        true,
+        ["r + lift*((1 + cos(360*t))/2)^k", "360*t", "0"],
+        [0.0, 1.0],
+        &[("r", 20.0), ("lift", 12.0), ("k", 3.0)],
     ),
 ];
 

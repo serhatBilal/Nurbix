@@ -584,7 +584,16 @@ impl NurbixApp {
                                 W::Intersect | W::Combine => {}
                             }
                         }
-                        M::Sheet { dir, from, to, .. } => {
+                        M::Sheet {
+                            dir,
+                            from,
+                            to,
+                            solid,
+                            ..
+                        } => {
+                            ui.label(tr("Solid"));
+                            geom_changed |= ui.checkbox(solid, "").changed();
+                            ui.end_row();
                             ui.label(tr("Direction"));
                             geom_changed |= super::wires::way_combo(ui, "make-way", dir);
                             ui.end_row();
