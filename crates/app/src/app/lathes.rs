@@ -45,7 +45,7 @@ pub struct LatheState {
     drawn: Option<(usize, Option<usize>, Show)>,
     /// The job as the last undo step left it.
     pub rest: Option<Job>,
-    library: Option<Vec<LatheTool>>,
+    pub library: Option<Vec<LatheTool>>,
 }
 
 impl Default for LatheState {

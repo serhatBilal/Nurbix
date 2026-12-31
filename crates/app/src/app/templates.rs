@@ -145,7 +145,8 @@ pub(super) struct TemplatesState {
 }
 
 impl NurbixApp {
-    /// An empty model, or what new models start from (one step back is the model before it).
+    /// An empty model, or what new models start from (one step back is the model before it, if
+    /// there was one).
     pub(super) fn start_new(&mut self) {
         let (before, was) = (self.bodies.clone(), self.param_state());
         // (nothing of the old project stays, and saving asks where: its file is not written
@@ -176,7 +177,9 @@ impl NurbixApp {
             }
             self.status = tf!("New model from the template: {}", name_of(&t));
         }
-        self.push_undo_with(before, was);
+        if !before.is_empty() {
+            self.push_undo_with(before, was);
+        }
         self.dirty = false;
     }
 

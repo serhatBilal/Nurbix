@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct Stopped;
 
 /// Lines of work that can be stopped apart from each other.
-pub const LINES: usize = 6;
+/// (six for each of sixteen projects open at once)
+pub const LINES: usize = 96;
 
 static STOP: [AtomicBool; LINES] = [const { AtomicBool::new(false) }; LINES];
 

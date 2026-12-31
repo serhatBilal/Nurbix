@@ -88,6 +88,8 @@ pub(super) fn help(c: Cmd) -> &'static str {
 /// What a command waits for, told on its greyed button.
 pub(super) fn needs(c: Cmd) -> &'static str {
     match c {
+        Cmd::NextProject | Cmd::PreviousProject => "Open a second project first",
+        Cmd::CloseProject => "Nothing is open yet",
         Cmd::Shell => "Select a solid with planar faces (optionally pick a face with F2 to open)",
         Cmd::Fillet | Cmd::Chamfer => {
             "Click an edge (View > Select edges) or a face, for all its edges (View > Select faces)"
@@ -132,7 +134,15 @@ pub(super) fn name_and_keys(c: Cmd) -> (String, String) {
         .find(|e| e.0 == c)
         .map_or_else(String::new, |e| tr_path(e.1));
     let last = path.rsplit(" > ").next().unwrap_or("").to_string();
-    let keys = super::palette::cmd_keys(c).map_or(String::new(), |k| k.shown());
+    // (what copies and pastes has its keys everywhere)
+    let always = match c {
+        Cmd::Copy => "Ctrl+C",
+        Cmd::Cut => "Ctrl+X",
+        Cmd::Paste => "Ctrl+V",
+        _ => "",
+    };
+    let keys = super::palette::cmd_keys(c).or_else(|| crate::keys::Keys::parse(always));
+    let keys = keys.map_or(String::new(), |k| k.shown());
     (last, keys)
 }
 
@@ -264,7 +274,13 @@ impl NurbixApp {
                 self.sample_and_recent_menus(ui);
                 self.items(
                     ui,
-                    &[Cmd::Save, Cmd::SaveAs, Cmd::Templates, Cmd::Revisions],
+                    &[
+                        Cmd::Save,
+                        Cmd::SaveAs,
+                        Cmd::CloseProject,
+                        Cmd::Templates,
+                        Cmd::Revisions,
+                    ],
                 );
                 ui.separator();
                 self.items(ui, &[Cmd::Import]);
@@ -288,7 +304,10 @@ impl NurbixApp {
             ui.menu_button(tr("Edit"), |ui| {
                 self.items(ui, &[Cmd::Undo, Cmd::Redo, Cmd::Again]);
                 ui.separator();
-                self.items(ui, &[Cmd::Duplicate, Cmd::Delete]);
+                self.items(
+                    ui,
+                    &[Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::Duplicate, Cmd::Delete],
+                );
                 ui.separator();
                 self.items(
                     ui,
@@ -490,6 +509,7 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::Explode, Cmd::Render]);
                 ui.separator();
                 self.items(ui, &[Cmd::ToggleTree, Cmd::ToggleProps, Cmd::ToggleTheme]);
+                self.items(ui, &[Cmd::NextProject, Cmd::PreviousProject]);
             });
             ui.menu_button(tr("Help"), |ui| self.help_menu(ui));
             self.bar_buttons(ui);

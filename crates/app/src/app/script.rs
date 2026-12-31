@@ -1,7 +1,8 @@
 //! `NURBIX_POINTER`: the mouse and the keyboard played before a screenshot is taken, one step
 //! a frame, so that what is done by dragging can be looked at and checked. Steps are parted by
 //! `;`: `at X Y` (points), `down`, `up`, `rdown`, `rup`, `key T`, `press T` / `release T`, `hold ctrl` / `hold shift`,
-//! `free` (the modifiers let go), `type some text`, `drop PATH` (a file let go over the window), `rest 1.5` (seconds), `now` (the picture
+//! `free` (the modifiers let go), `type some text`, `drop PATH` (a file let go over the window), `copy`, `cut`, `paste`,
+//! `rest 1.5` (seconds), `now` (the picture
 //! even while work goes on in the background), `wait`.
 
 use eframe::egui::{pos2, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
@@ -90,6 +91,10 @@ impl Script {
             "drop" => raw.dropped_files.push(std::sync::Arc::new(Dropped(
                 words.collect::<Vec<_>>().join(" ").into(),
             ))),
+            // (between the program's own projects: the person's clipboard is left alone)
+            "copy" => raw.events.push(Event::Copy),
+            "cut" => raw.events.push(Event::Cut),
+            "paste" => raw.events.push(Event::Paste(super::copying::last())),
             "rest" => {
                 let secs = words.next().and_then(|v| v.parse().ok()).unwrap_or(1.0);
                 self.until =

@@ -1,6 +1,6 @@
 //! Long work off the window's thread: each kind of it runs in a line of its own (threads of
 //! its own, `nurbix_nurbs::work`), is shown in the status bar with the time it has taken and
-//! how far it is, and can be cancelled there.
+//! how far it is, and can be cancelled there. Every project open has lines of its own.
 //!
 //! What needs every body built ([`NurbixApp::when_built`]) waits for the bodies being built
 //! in the background instead of building them again on the window's thread.
@@ -20,6 +20,8 @@ pub(crate) const TASK: usize = 1;
 pub(crate) const SHELL: usize = 2;
 pub(crate) const SHEET: usize = 3;
 pub(crate) const RENDER: usize = 4;
+/// How many lines a project has.
+const OWN: usize = 6;
 
 /// How far a piece of work is.
 #[derive(Default)]
@@ -64,7 +66,9 @@ struct Task {
 
 #[derive(Default)]
 pub(super) struct Work {
-    lines: [Option<Line>; stops::LINES],
+    lines: [Option<Line>; OWN],
+    /// Where this project's lines begin among all.
+    first: usize,
     task: Option<Task>,
     /// What waits for the bodies to be built.
     after: Vec<Later>,
@@ -100,9 +104,11 @@ fn on_line<T: Send>(line: usize, f: impl FnOnce() -> T + Send) -> std::thread::R
 }
 
 impl Work {
-    pub fn new(ctx: egui::Context, inline: bool) -> Self {
+    /// Of the project opened as number `project`.
+    pub fn new(ctx: egui::Context, project: usize, inline: bool) -> Self {
         Self {
             ctx,
+            first: project * OWN % stops::LINES,
             inline,
             ..Self::default()
         }
@@ -130,8 +136,20 @@ impl Work {
     /// Tells the work in `line` to give up; its channel closes without an answer.
     pub fn stop(&mut self, line: usize) {
         if self.running(line) {
-            stops::stop(line, true);
+            stops::stop(self.first + line, true);
         }
+    }
+
+    /// Every line given up (the project is closed).
+    pub fn stop_all(&mut self) {
+        for line in 0..OWN {
+            self.stop(line);
+        }
+    }
+
+    /// Whether anything goes on.
+    pub fn any(&self) -> bool {
+        (0..OWN).any(|l| self.running(l))
     }
 
     /// Whether work (other than building the bodies) goes on or waits.
@@ -149,7 +167,8 @@ impl Work {
         failed: impl FnOnce() -> T + Send + 'static,
     ) -> Receiver<T> {
         let (tx, rx) = std::sync::mpsc::channel();
-        stops::stop(line, false);
+        let all = self.first + line;
+        stops::stop(all, false);
         let running = Arc::new(AtomicBool::new(true));
         let progress = Arc::new(Progress::default());
         self.lines[line] = Some(Line {
@@ -161,9 +180,9 @@ impl Work {
         });
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let out = on_line(line, || f(&progress));
+            let out = on_line(all, || f(&progress));
             // (before the answer is sent: whoever takes it may start the next work at once)
-            stops::stop(line, false);
+            stops::stop(all, false);
             running.store(false, Ordering::Release);
             let answer = match out {
                 Ok(v) => Some(v),

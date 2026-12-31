@@ -10,7 +10,7 @@ use crate::family::{self, Column};
 pub(super) struct FamilyTool {
     pub open: bool,
     /// The clipboard was asked for: the next paste is for the table.
-    pasting: bool,
+    pub pasting: bool,
     job: Option<Writing>,
     /// What came of the members written last.
     told: Vec<Result<String, String>>,

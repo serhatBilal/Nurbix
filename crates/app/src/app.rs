@@ -1,5 +1,7 @@
 //! Application shell: menus, feature tree, properties and the 3D viewport.
 
+pub use tabs::Projects;
+
 use self::properties::material_name;
 use crate::assembly::Model;
 use crate::camera::Camera;
@@ -18,6 +20,7 @@ mod chains;
 mod changes;
 mod checks;
 mod components;
+mod copying;
 mod cut2d;
 mod demos;
 mod deviation;
@@ -77,6 +80,7 @@ mod sketching;
 mod solids;
 mod surfaces;
 mod sweeps;
+mod tabs;
 mod templates;
 mod tolerances;
 mod tools;
@@ -452,7 +456,12 @@ pub struct NurbixApp {
     lesson: Option<lessons::Running>,
     lesson_saw: Option<&'static str>,
     /// Where to go once it is said what becomes of the changes.
-    leaving: Option<leave::Go>,
+    /// Asked to be closed with changes not saved: what becomes of them is asked.
+    closing: bool,
+    /// Which of the projects opened since the start this is.
+    number: usize,
+    /// The projects open beside this one.
+    strip: tabs::Strip,
     templates: templates::TemplatesState,
     /// The start card put away, the tab it shows, and the lessons done (read once).
     start_hidden: bool,
@@ -701,6 +710,45 @@ impl NurbixApp {
         }
 
         let screenshot_free = screenshot.is_none();
+        let mut app = Self::empty(&cc.egui_ctx, gpu_info, 0);
+        app.work.inline = demo.is_some();
+        app.bench = crate::bench::Bench::from_env();
+        app.shot = screenshot.map(|path| Shot {
+            path,
+            frame: 0,
+            script: script::Script::from_env(),
+            image: Default::default(),
+        });
+        let autosave = (screenshot_free && demo.is_none() && crate::autosave::enabled())
+            || crate::autosave::forced();
+        app.set_scene(open, demo.as_deref());
+        // NURBIX_BENCH_GRID: a large made-up assembly to measure on
+        if let Some(grid) = crate::bench::grid_from_env(app.next_id) {
+            app.next_id += grid.len() as u64;
+            app.bodies.extend(grid);
+            app.upload_pending = true;
+            // built in the background as an opened file is, the view fitted once it is
+            app.fit_pending = true;
+        }
+        if let Some(dir) = crate::autosave::folder().filter(|_| autosave) {
+            app.recover = crate::autosave::leftovers(&dir);
+            app.autosave = crate::autosave::Session::start(&dir).ok();
+        }
+        // a real session is told of an earlier crash's report
+        if screenshot_free && demo.is_none() {
+            app.crash_notice = crate::crash::unseen_report();
+        }
+        // a real session (not a demo or a screenshot) hears of newer releases
+        if screenshot_free && demo.is_none() && crate::update::enabled() {
+            app.update = crate::update::known();
+            app.update_rx = crate::update::start(false);
+        }
+        app.work.inline = false;
+        app
+    }
+
+    /// A project with nothing in it, the `number`th opened.
+    fn empty(ctx: &egui::Context, gpu_info: String, number: usize) -> Self {
         let mut app = Self {
             bodies: Model::default(),
             at_rest: Default::default(),
@@ -710,13 +758,14 @@ impl NurbixApp {
             also: Default::default(),
             tree: Default::default(),
             next_id: 1,
-            next_rev: 1,
+            // (what is known by its revision is not taken for another project's)
+            next_rev: ((number as u64) << 40) + 1,
             undo: Vec::new(),
             redo: Vec::new(),
             camera: Camera::default(),
             scene: None,
             upload_pending: true,
-            scene_gen: 0,
+            scene_gen: (number as u64) << 40,
             show_faces: true,
             show_edges: true,
             show_grid: true,
@@ -734,13 +783,8 @@ impl NurbixApp {
             pmi_view: None,
             view_aspect: 1.5,
             status: tr("Ready").into(),
-            bench: crate::bench::Bench::from_env(),
-            shot: screenshot.map(|path| Shot {
-                path,
-                frame: 0,
-                script: script::Script::from_env(),
-                image: Default::default(),
-            }),
+            bench: None,
+            shot: None,
             edit_started: false,
             sketch: None,
             bool_dialog: None,
@@ -751,7 +795,7 @@ impl NurbixApp {
             measure: Vec::new(),
             section: None,
             build_rx: None,
-            work: work::Work::new(cc.egui_ctx.clone(), demo.is_some()),
+            work: work::Work::new(ctx.clone(), number, false),
             imports: Vec::new(),
             shell_job: None,
             fit_pending: false,
@@ -784,7 +828,9 @@ impl NurbixApp {
             about_open: false,
             lesson: None,
             lesson_saw: None,
-            leaving: None,
+            closing: false,
+            number,
+            strip: Default::default(),
             templates: Default::default(),
             start_hidden: false,
             start_tab: 0,
@@ -891,8 +937,6 @@ impl NurbixApp {
             autosave_job: None,
             recover: Vec::new(),
         };
-        let autosave = (screenshot_free && demo.is_none() && crate::autosave::enabled())
-            || crate::autosave::forced();
         // NURBIX_POST=grbl|linuxcnc|mach3|fanuc|haas picks the controller G-code is written for
         if let Some(d) = std::env::var("NURBIX_POST")
             .ok()
@@ -900,29 +944,6 @@ impl NurbixApp {
         {
             app.cam.post.dialect = d;
         }
-        app.set_scene(open, demo.as_deref());
-        // NURBIX_BENCH_GRID: a large made-up assembly to measure on
-        if let Some(grid) = crate::bench::grid_from_env(app.next_id) {
-            app.next_id += grid.len() as u64;
-            app.bodies.extend(grid);
-            app.upload_pending = true;
-            // built in the background as an opened file is, the view fitted once it is
-            app.fit_pending = true;
-        }
-        if let Some(dir) = crate::autosave::folder().filter(|_| autosave) {
-            app.recover = crate::autosave::leftovers(&dir);
-            app.autosave = crate::autosave::Session::start(&dir).ok();
-        }
-        // a real session is told of an earlier crash's report
-        if screenshot_free && demo.is_none() {
-            app.crash_notice = crate::crash::unseen_report();
-        }
-        // a real session (not a demo or a screenshot) hears of newer releases
-        if screenshot_free && demo.is_none() && crate::update::enabled() {
-            app.update = crate::update::known();
-            app.update_rx = crate::update::start(false);
-        }
-        app.work.inline = false;
         app
     }
 
@@ -1191,6 +1212,16 @@ impl NurbixApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        // (to another project also from a sketch or a field)
+        if !crate::keys::waiting() {
+            for (k, held) in crate::keys::pressed(ctx) {
+                match palette::cmd_of_keys(k) {
+                    Some(palette::Cmd::NextProject) if !held => self.turn_tabs(true),
+                    Some(palette::Cmd::PreviousProject) if !held => self.turn_tabs(false),
+                    _ => {}
+                }
+            }
+        }
         if self.sketch.is_some()
             || self.halo.is_some()
             || ctx.egui_wants_keyboard_input()
@@ -1206,6 +1237,7 @@ impl NurbixApp {
             ctx.copy_text(measure_text(&self.measure));
             self.status = tr("Measurement copied").into();
         }
+        self.clipboard_keys(ctx);
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             let idle = !self.mover.on && self.net_tool.is_none() && self.tol_tool.is_none();
             self.mover.on = false;
@@ -1221,6 +1253,9 @@ impl NurbixApp {
             };
             // (a key held down goes on undoing, but does not switch a mode to and fro)
             if held && !matches!(c, palette::Cmd::Undo | palette::Cmd::Redo) {
+                continue;
+            }
+            if matches!(c, palette::Cmd::NextProject | palette::Cmd::PreviousProject) {
                 continue;
             }
             if c == palette::Cmd::Delete {
@@ -1299,6 +1334,7 @@ impl eframe::App for NurbixApp {
                     .inner_margin(egui::Margin::symmetric(8, 2)),
             )
             .show(ui, |ui| self.ribbon_ui(ui));
+        self.tabs_ui(ui);
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 self.work_ui(ui);
@@ -1540,10 +1576,7 @@ impl eframe::App for NurbixApp {
         self.rules_tick(ctx);
         let title = format!(
             "{}{} — Nurbix",
-            self.path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned()),
+            self.project_name(),
             if self.dirty { " •" } else { "" }
         );
         if title != self.last_title {
@@ -1555,22 +1588,6 @@ impl eframe::App for NurbixApp {
         self.part_files_tick(ctx);
         self.handle_screenshot(ctx);
         self.bench_tick(ctx, started);
-    }
-
-    fn on_exit(&mut self) {
-        let Some(session) = self.autosave.take() else {
-            return;
-        };
-        if let Some(j) = self.autosave_job.take() {
-            let _ = j.join();
-        }
-        // unsaved work is written once more and kept for the next start
-        let keep = self.dirty && !self.bodies.is_empty();
-        if keep {
-            let (text, meta) = self.autosave_content();
-            let _ = session.write(&text, &meta);
-        }
-        session.end(keep);
     }
 }
 

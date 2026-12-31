@@ -21,6 +21,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **A picture under a sketch:** drop a photo, a scan or a catalogue page on the sketch and draw over it. Two points
   and the distance between them bring it to its true size, two points on a line straighten it. It is kept in the
   project.
+- **Several projects at once, in tabs.** What is opened or started comes beside the open project instead of in its
+  place. Ctrl+Tab goes round them, Ctrl+W closes one; each has its own undo steps, view, background work and
+  autosave. The file of a part opens in a tab too.
+- **Copy, cut and paste** bodies and components, within a project, between tabs or to another Nurbix: they come
+  with their features and their parts.
 
 ### Fixed
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point

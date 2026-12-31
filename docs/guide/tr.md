@@ -13,7 +13,10 @@ Boş bir modelde başlangıç kartı görünür. Solunda yeni sketch, ilk gövde
 - **Örnek projeler:** incelenip parçalarına ayrılabilecek hazır modeller; **Dosya ▸ Örnek aç**'ta da vardır. **Dişli redüktör**, tek projeye sığan her şeyi gösterir: eşlemeli 68 parça, hareket benzetimi, dayanım hesabı, tolerans zinciri, teknik resimler, bir frezeleme ve bir tornalama işi.
 - **Şablonlar:** teknik resim sayfaları, anteti ve toleransları hazır yeni modeller; **Dosya ▸ Şablondan yeni**'de de vardır. **Dosya ▸ Şablonlar…** açık projeyi kendi şablonunuz olarak saklar ve her yeni modelin neyle başlayacağını seçer.
 
-Açık projede kaydedilmemiş değişiklik varsa Nurbix, yerine başkası geçmeden önce bunlarla ne yapılacağını sorar.
+### Aynı anda birkaç proje
+Bir proje açıkken açtığınız ya da başlattığınız her şey onun yanında bir sekmeye gelir. Birinden öbürüne sekmeye tıklayarak ya da Ctrl+Tab ile geçin; her biri geri alma adımlarını, görünümünü ve kaydedilmemiş işini kendisi tutar, değişikliği olanı bir nokta gösterir. ×, farenin orta tuşu ya da Ctrl+W kapatır: kaydedilmemiş değişiklik varsa Nurbix ne yapılacağını sorar.
+
+**Projeler arasında kopyalama:** gövdeleri ya da bileşenleri seçip Ctrl+C'ye basın, öbür projeye geçip Ctrl+V'ye basın. Özelliklerini korurlar ve durdukları yere gelirler; kendi projelerinde asıllarının yanına konurlar. Parametrelerin yönettiği değerler olduğu gibi kalır, artık yönetilmez.
 
 ## Pencere
 - **Menü çubuğu** en üstte: Dosya, Düzen, Oluştur, Değiştir, Montaj, CAM, Analiz, Eklentiler, Görünüm, Yardım. Sağında: komut arama, açık/koyu tema düğmesi ve iki yan panelin düğmeleri.

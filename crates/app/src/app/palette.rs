@@ -163,6 +163,12 @@ pub(super) enum Cmd {
     Guide,
     Shortcuts,
     Report,
+    Copy,
+    Cut,
+    Paste,
+    CloseProject,
+    NextProject,
+    PreviousProject,
     ToggleProps,
 }
 
@@ -197,6 +203,21 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "kalıp maça dişi ayırma çizgisi core cavity",
     ),
     (Cmd::New, "File > New", "yeni temizle"),
+    (
+        Cmd::CloseProject,
+        "File > Close project",
+        "close tab kapat sekme",
+    ),
+    (
+        Cmd::NextProject,
+        "View > Next project",
+        "tab sekme sonraki",
+    ),
+    (
+        Cmd::PreviousProject,
+        "View > Previous project",
+        "tab sekme önceki",
+    ),
     (
         Cmd::Import,
         "File > Import STEP / IGES / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG…",
@@ -250,6 +271,9 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "son komutu tekrarla",
     ),
     (Cmd::Duplicate, "Edit > Duplicate", "çoğalt kopyala"),
+    (Cmd::Copy, "Edit > Copy", "clipboard kopyala pano"),
+    (Cmd::Cut, "Edit > Cut", "clipboard kes pano"),
+    (Cmd::Paste, "Edit > Paste", "clipboard yapıştır pano"),
     (Cmd::Delete, "Edit > Delete", "sil"),
     (
         Cmd::Parameters,
@@ -803,6 +827,10 @@ pub(super) fn search(query: &str) -> Vec<Cmd> {
 /// The keys commands come with; Help > Keyboard shortcuts changes them.
 const FIRST_KEYS: &[(Cmd, &str)] = &[
     (Cmd::OpenProject, "Ctrl+O"),
+    (Cmd::New, "Ctrl+N"),
+    (Cmd::CloseProject, "Ctrl+W"),
+    (Cmd::NextProject, "Ctrl+Tab"),
+    (Cmd::PreviousProject, "Ctrl+Shift+Tab"),
     (Cmd::Save, "Ctrl+S"),
     (Cmd::Undo, "Ctrl+Z"),
     (Cmd::Redo, "Ctrl+Shift+Z"),
@@ -824,6 +852,8 @@ const FIRST_KEYS: &[(Cmd, &str)] = &[
 /// Keys that run a command beside its own, for as long as those are the ones it came with.
 const MORE_KEYS: &[(Cmd, &str)] = &[
     (Cmd::Redo, "Ctrl+Y"),
+    (Cmd::NextProject, "Ctrl+PageDown"),
+    (Cmd::PreviousProject, "Ctrl+PageUp"),
     #[cfg(target_os = "macos")]
     (Cmd::Delete, "Backspace"),
 ];
@@ -870,6 +900,11 @@ fn repeats(c: Cmd) -> bool {
             | Cmd::Delete
             | Cmd::New
             | Cmd::OpenProject
+            | Cmd::Copy
+            | Cmd::Cut
+            | Cmd::CloseProject
+            | Cmd::NextProject
+            | Cmd::PreviousProject
             | Cmd::Save
             | Cmd::SaveAs
             | Cmd::FitAll
@@ -966,7 +1001,11 @@ impl NurbixApp {
             Cmd::Undo => !self.undo.is_empty(),
             Cmd::Redo => !self.redo.is_empty(),
             Cmd::Again => self.last_cmd.is_some_and(|c| self.cmd_enabled(c)),
+            Cmd::CloseProject => self.has_others() || !self.untouched(),
+            Cmd::NextProject | Cmd::PreviousProject => self.has_others(),
             Cmd::Duplicate
+            | Cmd::Copy
+            | Cmd::Cut
             | Cmd::Delete
             | Cmd::Pattern
             | Cmd::FeaturePattern
@@ -1080,7 +1119,7 @@ impl NurbixApp {
             app.push_undo(before);
         };
         match c {
-            Cmd::OpenProject => self.leave(Go::Open),
+            Cmd::OpenProject => self.open_project(),
             Cmd::Save => self.save(),
             Cmd::SaveAs => self.save_as(),
             Cmd::Revisions => self.revisions_open = true,
@@ -1089,6 +1128,9 @@ impl NurbixApp {
             Cmd::Render => self.render.open = true,
             Cmd::Mold => self.open_mold(),
             Cmd::New => self.leave(Go::New),
+            Cmd::CloseProject => self.close_project(),
+            Cmd::NextProject => self.turn_tabs(true),
+            Cmd::PreviousProject => self.turn_tabs(false),
             Cmd::Import => self.import(),
             Cmd::ExportStep => self.export_cad(false),
             Cmd::ExportIges => self.export_cad(true),
@@ -1106,6 +1148,19 @@ impl NurbixApp {
                 }
             }
             Cmd::Duplicate => self.duplicate_selected(),
+            Cmd::Copy => {
+                let ctx = self.work.ctx.clone();
+                self.copy_picked(&ctx);
+            }
+            Cmd::Cut => {
+                let ctx = self.work.ctx.clone();
+                self.cut_picked(&ctx);
+            }
+            // (what is on the clipboard comes as an event)
+            Cmd::Paste => {
+                let ask = egui::ViewportCommand::RequestPaste;
+                self.work.ctx.send_viewport_cmd(ask);
+            }
             Cmd::Move => self.mover.on = !self.mover.on,
             Cmd::Delete => self.delete_selected(),
             Cmd::Parameters => self.params_open = true,

@@ -76,6 +76,11 @@ pub const FIXED: &[(&str, &str, &str)] = &[
         "Ctrl+drag",
         "Select with a box: rightwards what is in it, leftwards what it touches",
     ),
+    (
+        "Model",
+        "Ctrl+C, Ctrl+X, Ctrl+V",
+        "Copy, cut and paste bodies, also between projects",
+    ),
     ("Model", "Ctrl+C", "Copy the measurement (while measuring)"),
     ("View", "Left drag", "Orbit"),
     ("View", "Middle / right drag, Shift+left drag", "Pan"),

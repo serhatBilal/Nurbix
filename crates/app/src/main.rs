@@ -14,6 +14,7 @@ mod camera;
 mod chain;
 mod changes;
 mod cli;
+mod clip;
 mod console;
 mod crash;
 mod derived;
@@ -99,7 +100,7 @@ fn main() -> eframe::Result {
     }
     let mut args = all.into_iter();
     let mut screenshot = None;
-    let mut open = None;
+    let mut open: Vec<std::path::PathBuf> = Vec::new();
     let mut demo = None;
     let mut language = None;
     let mut size = [1360.0f32, 860.0];
@@ -122,8 +123,8 @@ fn main() -> eframe::Result {
                     }
                 }
             }
-            "--open" => open = args.next().map(std::path::PathBuf::from),
-            other if !other.starts_with("--") => open = Some(std::path::PathBuf::from(other)),
+            "--open" => open.extend(args.next().map(std::path::PathBuf::from)),
+            other if !other.starts_with("--") => open.push(std::path::PathBuf::from(other)),
             _ => {}
         }
     }
@@ -167,7 +168,13 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         "Nurbix",
         options,
-        Box::new(move |cc| Ok(Box::new(app::NurbixApp::new(cc, screenshot, open, demo)))),
+        Box::new(move |cc| {
+            let mut open = open.into_iter();
+            let first = app::NurbixApp::new(cc, screenshot, open.next(), demo);
+            let mut projects = app::Projects::new(first);
+            projects.open_also(open.collect());
+            Ok(Box::new(projects))
+        }),
     );
     if let Err(e) = &result {
         // without this the program would end without a word (on Windows it has no console)

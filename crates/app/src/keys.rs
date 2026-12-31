@@ -95,6 +95,8 @@ impl Keys {
     pub fn taken_by_the_program(self) -> Option<&'static str> {
         let only_ctrl = self.ctrl && !self.shift && !self.alt;
         match self.key {
+            // (with Ctrl the tab key goes to another project)
+            Key::Tab if self.ctrl => None,
             Key::Escape | Key::Enter | Key::Tab => Some("Esc, Enter and Tab end, accept and go on"),
             Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
                 Some("the arrow keys move in lists and fields")
@@ -290,7 +292,7 @@ mod tests {
                 "{t}"
             );
         }
-        for t in ["C", "K", "Ctrl+Shift+K", "F4", "Del", "Alt+C"] {
+        for t in ["C", "K", "Ctrl+Shift+K", "F4", "Del", "Alt+C", "Ctrl+Tab"] {
             assert!(
                 Keys::parse(t).unwrap().taken_by_the_program().is_none(),
                 "{t}"

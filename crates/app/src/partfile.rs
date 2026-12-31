@@ -45,7 +45,8 @@ pub fn mark(text: &str) -> u64 {
 pub struct Read {
     pub def: Def,
     pub subs: Vec<Def>,
-    pub link: Link,
+    /// The file it is of (none: what was copied from a project).
+    pub link: Option<Link>,
 }
 
 /// The members of the family in the project at `path` (none: it is no family).
@@ -119,12 +120,19 @@ pub fn read(path: &Path, member: Option<&str>, around: &[PathBuf]) -> Result<Rea
     Ok(Read {
         def,
         subs,
-        link: Link {
+        link: Some(Link {
             path,
             mark,
             member: own,
-        },
+        }),
     })
+}
+
+/// The project `text` as a part `name`, of the file `link` if it was one there.
+pub fn read_text(text: &str, name: String, link: Option<Link>) -> Result<Read, String> {
+    let (m, _) = crate::doc::load_project(text, 1)?;
+    let (def, subs) = definition(m, name);
+    Ok(Read { def, subs, link })
 }
 
 /// Leaves out the bodies that went into others by booleans, where nothing hangs on them: the
@@ -261,7 +269,7 @@ pub fn put(
     new.push(Def {
         id: top,
         name: was.unwrap_or(read.def.name),
-        file: Some(read.link),
+        file: read.link,
         within: within.flatten(),
         ..read.def
     });

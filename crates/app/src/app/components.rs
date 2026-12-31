@@ -79,7 +79,7 @@ impl NurbixApp {
     }
 
     /// Changes the components as one undo step.
-    fn change_components(&mut self, f: impl FnOnce(&mut Self)) {
+    pub(super) fn change_components(&mut self, f: impl FnOnce(&mut Self)) {
         self.settle_components();
         let (before, params) = (self.bodies.clone(), self.param_state());
         f(self);
@@ -377,12 +377,15 @@ impl NurbixApp {
     }
 
     /// The definition `read` is, put among those of the model if it is not there as it is.
-    fn definition_of(&mut self, read: crate::partfile::Read) -> u64 {
+    pub(super) fn definition_of(&mut self, read: crate::partfile::Read) -> u64 {
         // a file that is here already is the same part
         // (written since it was read, it is taken over first)
-        let same = |d: &&assembly::Def| d.file.as_ref().is_some_and(|f| f.alike(&read.link));
+        let same = |d: &&assembly::Def| match (&d.file, &read.link) {
+            (Some(f), Some(l)) => f.alike(l),
+            _ => false,
+        };
         let known = self.bodies.assembly.defs.iter().find(same);
-        let fresh = known.is_some_and(|d| d.file.as_ref() == Some(&read.link));
+        let fresh = known.is_some_and(|d| d.file == read.link);
         let known = known.map(|d| d.id);
         known.filter(|_| fresh).unwrap_or_else(|| {
             crate::partfile::put(
@@ -537,7 +540,7 @@ impl NurbixApp {
     }
 
     /// How the files of the parts stand now.
-    fn part_stamps(&self) -> Vec<super::PartStamp> {
+    pub(super) fn part_stamps(&self) -> Vec<super::PartStamp> {
         let files = self
             .bodies
             .assembly
@@ -712,10 +715,10 @@ impl NurbixApp {
                 }
                 if ui
                     .add_enabled(there, egui::Button::new(tr("Open its file")))
-                    .on_hover_text(tr("in another window; saved there, it changes here"))
+                    .on_hover_text(tr("beside this one; saved there, it changes here"))
                     .clicked()
                 {
-                    self.open_in_window(&link.path);
+                    self.leave(super::leave::Go::File(link.path.clone()));
                 }
                 if ui
                     .button(tr("Unlink"))
@@ -737,23 +740,6 @@ impl NurbixApp {
                 }
             }
         });
-    }
-
-    /// Another Nurbix with the project at `path`.
-    fn open_in_window(&mut self, path: &std::path::Path) {
-        let started = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg("--open")
-                .arg(path)
-                .spawn()
-        });
-        match started {
-            // (waited for, or it stays among the processes when it ends)
-            Ok(mut child) => {
-                std::thread::spawn(move || child.wait());
-            }
-            Err(e) => self.status = tf!("Open failed: {}", e),
-        }
     }
 
     /// Over the view while a component is open: which, and the way out.

@@ -13,7 +13,10 @@ An empty model shows the start card. On its left: a new sketch, a first body, op
 - **Sample projects:** finished models to look at and take apart, also under **File ▸ Open sample**. The **gear reducer** has everything one project can hold: 68 parts with mates, a motion simulation, a strength study, a tolerance chain, drawings, a milling and a turning job.
 - **Templates:** new models with their drawing sheets, title block and tolerances set up, also under **File ▸ New from template**. **File ▸ Templates…** keeps the open project as a template of your own and chooses what every new model starts from.
 
-If the open project has changes that are not saved, Nurbix asks what to do with them before another takes its place.
+### Several projects at once
+Whatever you open or start while a project is open comes in a tab beside it. Click a tab or press Ctrl+Tab to go from one to another; each keeps its own undo steps, view and unsaved work, and a dot marks the ones with changes. Close one with its ×, the middle mouse button or Ctrl+W: if it has changes that are not saved, Nurbix asks what to do with them.
+
+**Copying between projects:** select bodies or components, press Ctrl+C, go to the other project and press Ctrl+V. They keep their features and come where they stood; in their own project they come beside the originals. Values that parameters drove stay as they were, no longer driven.
 
 ## The window
 - **Menu bar** at the top: File, Edit, Create, Modify, Assembly, CAM, Analysis, Plugins, View, Help. At its right: command search, the light/dark switch and the switches of the two side panels.

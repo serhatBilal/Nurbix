@@ -1,36 +1,32 @@
-//! Going on to another project: what was changed in this one is asked after first.
+//! Going on to another project, which opens beside this one, and closing a project: what was
+//! changed in it is asked after first.
 
+use super::tabs::TabAsk;
 use super::templates::Template;
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
 use eframe::egui;
 use std::path::PathBuf;
 
-/// What takes the project's place.
+/// What is to be opened.
 #[derive(Clone)]
 pub(super) enum Go {
     New,
-    /// A file to choose.
-    Open,
     File(PathBuf),
     Sample(usize),
     Template(Template),
     Lesson(usize),
+    /// Work that was not saved when Nurbix last ended.
+    Leftover(crate::autosave::Leftover),
 }
 
 impl NurbixApp {
-    /// Go on to `go`: at once when nothing would be lost, else once it is said what to do with
-    /// the changes.
+    /// Go on to `go`: here if nothing is in this project yet, else in a tab beside it.
     pub(super) fn leave(&mut self, go: Go) {
-        // (demos, pictures and tests have no work to lose, and no autosave)
-        if self.dirty && !self.bodies.is_empty() && self.autosave.is_some() {
-            self.leaving = Some(go);
-        } else {
-            self.go(go);
-        }
+        self.strip.asks.push(TabAsk::Go(go));
     }
 
-    fn go(&mut self, go: Go) {
+    pub(super) fn go(&mut self, go: Go) {
         // (the start card stands on an empty model again, but not over what a template sets up)
         self.start_hidden = matches!(go, Go::Template(_));
         if !matches!(go, Go::Lesson(_)) {
@@ -38,24 +34,20 @@ impl NurbixApp {
         }
         match go {
             Go::New => self.start_new(),
-            Go::Open => self.open_project(),
             Go::File(p) => self.open_project_path(&p),
             Go::Sample(k) => self.open_sample(k),
             Go::Template(t) => self.open_template(&t),
             Go::Lesson(k) => self.begin_lesson(k),
+            Go::Leftover(l) => self.take_back(&l),
         }
     }
 
-    /// The question.
+    /// The question asked before a project with changes is closed.
     pub(super) fn leave_ui(&mut self, ctx: &egui::Context) {
-        if self.leaving.is_none() {
+        if !self.closing {
             return;
         }
-        let name = self.path.as_ref().and_then(|p| p.file_name());
-        let name = name.map_or_else(
-            || tr("Untitled").to_string(),
-            |n| n.to_string_lossy().into(),
-        );
+        let name = self.project_name();
         let (mut save, mut drop, mut stay) = (false, false, false);
         let id = egui::Id::unique("leave");
         let area = egui::Modal::default_area(id).fade_in(false);
@@ -84,11 +76,10 @@ impl NurbixApp {
             stay |= self.dirty;
         }
         if stay {
-            self.leaving = None;
+            self.closing = false;
         } else if save || drop {
-            if let Some(go) = self.leaving.take() {
-                self.go(go);
-            }
+            self.closing = false;
+            self.strip.asks.push(TabAsk::Closed);
         }
     }
 }

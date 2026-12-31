@@ -380,7 +380,8 @@ impl NurbixApp {
             ui.separator();
         }
         cmd(ui, self, Icon::Move, Cmd::Move);
-        cmd(ui, self, Icon::Copy, Cmd::Duplicate);
+        cmd(ui, self, Icon::Copy, Cmd::Copy);
+        cmd(ui, self, Icon::Pattern, Cmd::Duplicate);
         cmd(ui, self, Icon::Shell, Cmd::Shell);
         ui.separator();
         for (icon, name, a) in [

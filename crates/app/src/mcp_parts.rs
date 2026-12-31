@@ -301,9 +301,9 @@ impl Session {
         let known = self.bodies.assembly.defs.iter();
         let known = known
             .filter_map(|d| Some((d.id, d.file.clone()?)))
-            .find(|(_, f)| f.alike(&read.link));
+            .find(|(_, f)| read.link.as_ref().is_some_and(|l| f.alike(l)));
         match known {
-            Some((def, f)) if f == read.link => def,
+            Some((def, f)) if Some(&f) == read.link.as_ref() => def,
             old => self.put_part(read, old.map(|o| o.0)),
         }
     }

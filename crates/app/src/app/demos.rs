@@ -53,7 +53,7 @@ impl NurbixApp {
             // the question before unsaved work is left
             (_, Some("leave")) => {
                 app.demo_scene();
-                app.leaving = Some(super::leave::Go::New);
+                app.closing = true;
             }
             // the Help windows (for the guide's pictures)
             (_, Some("help-guide")) => app.help.guide_open = true,

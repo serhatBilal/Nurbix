@@ -139,6 +139,31 @@ impl NurbixApp {
         self.autosaved = (self.edits, std::time::Instant::now());
     }
 
+    /// What is not saved is written now, not once it has waited.
+    pub(super) fn autosave_now(&mut self, ctx: &egui::Context) {
+        if let Some(t) = std::time::Instant::now().checked_sub(crate::autosave::interval()) {
+            self.autosaved.1 = t;
+        }
+        self.autosave_tick(ctx);
+    }
+
+    /// The project is closed, or Nurbix ends: its autosave goes, or stays for the next start
+    /// where it has unsaved work and `keep` says so.
+    pub(super) fn end(&mut self, keep: bool) {
+        let Some(session) = self.autosave.take() else {
+            return;
+        };
+        if let Some(j) = self.autosave_job.take() {
+            let _ = j.join();
+        }
+        let keep = keep && self.dirty && !self.bodies.is_empty();
+        if keep {
+            let (text, meta) = self.autosave_content();
+            let _ = session.write(&text, &meta);
+        }
+        session.end(keep);
+    }
+
     /// At start: unsaved work of a Nurbix that ended without saving it, to take back or drop.
     pub(super) fn recover_ui(&mut self, ctx: &egui::Context) {
         if self.recover.is_empty() {
@@ -187,25 +212,30 @@ impl NurbixApp {
         }
         if let Some(k) = take {
             let l = self.recover.remove(k);
-            match l.text() {
-                Ok(text) => {
-                    if self.load_project_text(&text, l.meta.original.as_deref()) {
-                        // the work is this session's now: unsaved, and autosaved as its own
-                        self.dirty = true;
-                        self.edits += 1;
-                        self.autosaved.1 = std::time::Instant::now() - crate::autosave::interval();
-                        l.discard();
-                        self.status = tr("Recovered the unsaved work").into();
-                    }
-                }
-                Err(e) => self.status = tf!("Open failed: {}", e),
-            }
+            self.leave(super::leave::Go::Leftover(l));
         }
         if let Some(k) = drop {
             self.recover.remove(k).discard();
         }
         if later {
             self.recover.clear();
+        }
+    }
+
+    /// The unsaved work `l` of an earlier start, as this project.
+    pub(super) fn take_back(&mut self, l: &crate::autosave::Leftover) {
+        match l.text() {
+            Ok(text) => {
+                if self.load_project_text(&text, l.meta.original.as_deref()) {
+                    // the work is this session's now: unsaved, and autosaved as its own
+                    self.dirty = true;
+                    self.edits += 1;
+                    self.autosaved.1 = std::time::Instant::now() - crate::autosave::interval();
+                    l.discard();
+                    self.status = tr("Recovered the unsaved work").into();
+                }
+            }
+            Err(e) => self.status = tf!("Open failed: {}", e),
         }
     }
 
@@ -359,7 +389,7 @@ impl NurbixApp {
             .add_filter(tr("Nurbix project"), &["nbx"])
             .pick_file()
         {
-            self.open_project_path(&p);
+            self.leave(super::leave::Go::File(p));
         }
     }
 }
