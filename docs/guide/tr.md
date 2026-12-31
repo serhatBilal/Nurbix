@@ -42,6 +42,8 @@ Dar pencerede yan paneller kendiliğinden katlanır; menü çubuğunun sağında
 ### Ayarlar
 **Düzen ▸ Ayarlar…** temayı (koyu ya da açık), vurgu rengini, arayüz ölçeğini, dili (English ya da Türkçe) ve açılışta yeni sürüm çıktığında haber verilip verilmeyeceğini seçer. Seçimler bir sonraki açılış için saklanır.
 
+**3B fare:** SpaceMouse modeli kapağıyla taşır, yakınlaştırır ve çevirir. Hızı ve yönleri ayarlarda, düğmeleri **Yardım ▸ Klavye kısayolları**'ndadır. Linux'ta `spacenavd` paketini kurun.
+
 ## İlk parçanız
 Delikli ve köşeleri yuvarlatılmış bir plaka:
 

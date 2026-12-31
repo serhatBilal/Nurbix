@@ -77,6 +77,7 @@ pub(crate) mod sheet_pmi;
 mod sheets;
 mod shots;
 mod sketching;
+mod solid_mouse;
 mod solids;
 mod surfaces;
 mod sweeps;
@@ -483,6 +484,8 @@ pub struct NurbixApp {
     ribbon_tab: usize,
     /// The view cube's turn under way.
     view_turn: Option<viewcube::ViewTurn>,
+    /// What the cap of a 3D mouse turns the view about, until it is let go.
+    puck_about: Option<nurbix_nurbs::Vec3>,
     /// Whether the side panels are shown, and which fitted the window when last looked at
     /// (a window grown or shrunk past a panel's room shows or hides it; the user's choice
     /// stands until then).
@@ -845,6 +848,7 @@ impl NurbixApp {
             halo_asked: false,
             ribbon_tab: 0,
             view_turn: None,
+            puck_about: None,
             tree_open: true,
             props_open: true,
             panels_fit: None,
@@ -1317,6 +1321,7 @@ impl eframe::App for NurbixApp {
         let before = self.bodies.clone();
         let params_before = self.param_state();
         self.edit_started = false;
+        self.puck_buttons(ctx);
         self.handle_keys(ctx);
         self.take_dropped_files(ctx);
         self.poll_update();

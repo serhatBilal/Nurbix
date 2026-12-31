@@ -133,6 +133,7 @@ impl NurbixApp {
 
         // --- navigation ---
         self.step_view_turn(ui, resp.dragged());
+        self.puck_moves(ui, rect);
         self.mover_input(ui, rect, &resp);
         self.net_input(ui, rect, &resp);
         self.refresh_pmi();

@@ -26,6 +26,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   autosave. The file of a part opens in a tab too.
 - **Copy, cut and paste** bodies and components, within a project, between tabs or to another Nurbix: they come
   with their features and their parts.
+- **3D mouse.** The model follows the cap of a SpaceMouse, also in sketches and on drawing sheets, and its buttons
+  run commands of your choice (Settings ▸ 3D mouse; on Linux through `spacenavd`). Not yet tried with a device in
+  hand: tell us how yours behaves.
 
 ### Fixed
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point

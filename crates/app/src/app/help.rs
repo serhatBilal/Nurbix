@@ -101,11 +101,46 @@ struct Row {
     /// Its keys work in the model, in a sketch.
     model: bool,
     sketch: bool,
+    /// The command, not of the sketcher's tools.
+    cmd: Option<Cmd>,
 }
 
 impl Row {
     fn keys(&self) -> Option<Keys> {
         crate::keys::of(&self.id, self.first)
+    }
+
+    /// The buttons of a 3D mouse that run it.
+    fn buttons(&self) -> Vec<u8> {
+        let all = 1..=200u8;
+        let Some(c) = self.cmd else { return Vec::new() };
+        // (those it comes with are of interest where there is such a mouse)
+        let there = crate::puck::found();
+        all.filter(|n| there || crate::puck::given(*n).is_some())
+            .filter(|n| palette::cmd_of_button(*n) == Some(c))
+            .collect()
+    }
+
+    /// Whether its buttons are others than it comes with.
+    fn other_buttons(&self) -> bool {
+        self.cmd.is_some_and(|c| {
+            (1..=200u8).any(|n| {
+                crate::puck::given(n).is_some()
+                    && (palette::first_of_button(n) == Some(c)
+                        || palette::cmd_of_button(n) == Some(c))
+            })
+        })
+    }
+
+    /// The keys and buttons as shown.
+    fn shown(&self) -> String {
+        let keys = self.keys().map(Keys::shown);
+        let button = |n: u8| tf!("3D mouse {}", crate::puck::button_name(n));
+        let all: Vec<String> = keys
+            .into_iter()
+            .chain(self.buttons().into_iter().map(button))
+            .collect();
+        all.join(", ")
     }
 }
 
@@ -123,6 +158,7 @@ fn rows() -> Vec<Row> {
                 first: palette::first_keys(c),
                 model: true,
                 sketch: matches!(c, Cmd::Undo | Cmd::Redo),
+                cmd: Some(c),
             }
         })
         .collect();
@@ -146,6 +182,7 @@ fn rows() -> Vec<Row> {
                 first,
                 model: false,
                 sketch: true,
+                cmd: None,
             }),
     );
     out
@@ -398,6 +435,10 @@ impl NurbixApp {
             self.help.note = tr("these keys copy, cut and paste").into();
             return;
         }
+        if let Some(&n) = crate::puck::take_pressed().first() {
+            self.take_button(&id, n);
+            return;
+        }
         let Some(k) = keys else { return };
         if k == Keys::plain(egui::Key::Escape) {
             self.help.waiting = None;
@@ -420,6 +461,24 @@ impl NurbixApp {
             None => String::new(),
         };
         crate::keys::give(&to.id, to.first, Some(k));
+    }
+
+    /// Button `n` of a 3D mouse pressed while the line `id` waits for keys.
+    fn take_button(&mut self, id: &str, n: u8) {
+        let rows = rows();
+        let Some(c) = rows.iter().find(|r| r.id == id).and_then(|r| r.cmd) else {
+            self.help.note = tr("the buttons of a 3D mouse run the commands of the menus").into();
+            return;
+        };
+        self.help.waiting = None;
+        let had = palette::cmd_of_button(n).filter(|h| *h != c);
+        let had = had.and_then(|h| rows.iter().find(|r| r.cmd == Some(h)));
+        let name = tf!("3D mouse {}", crate::puck::button_name(n));
+        self.help.note = had.map_or(String::new(), |h| {
+            tf!("{} was taken from “{}”", name, h.name)
+        });
+        let own = palette::first_of_button(n) == Some(c);
+        crate::puck::give(n, (!own).then_some(id));
     }
 
     fn shortcuts_ui(&mut self, ctx: &egui::Context) {
@@ -451,11 +510,12 @@ impl NurbixApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let back = egui::Button::new(tr("Reset all"));
                 if ui
-                    .add_enabled(crate::keys::any_changed(), back)
+                    .add_enabled(crate::keys::any_changed() || crate::puck::any_given(), back)
                     .on_hover_text(tr("every command has the keys it came with again"))
                     .clicked()
                 {
                     crate::keys::reset();
+                    crate::puck::reset_buttons();
                     h.note.clear();
                     h.waiting = None;
                 }
@@ -477,10 +537,10 @@ impl NurbixApp {
                 let mut group = String::new();
                 let mut any = false;
                 for r in rows() {
-                    let now = r.keys();
-                    let shown = now.map_or(String::new(), Keys::shown);
+                    let shown = r.shown();
+                    let changed = crate::keys::changed(&r.id) || r.other_buttons();
                     let waits = h.waiting.as_deref() == Some(&r.id);
-                    let has = now.is_some() || crate::keys::changed(&r.id) || waits;
+                    let has = !shown.is_empty() || changed || waits;
                     if !(has || h.all || !find.is_empty()) || !hit([&r.group, &r.name, &shown]) {
                         continue;
                     }
@@ -516,15 +576,18 @@ impl NurbixApp {
                                 ui.add(egui::Label::new(&r.name).truncate());
                             },
                         );
-                        if now.is_some()
+                        if !shown.is_empty()
                             && ui
                                 .small_button("×")
                                 .on_hover_text(tr("no keys for this command"))
                                 .clicked()
                         {
                             crate::keys::give(&r.id, r.first, None);
+                            for n in r.buttons() {
+                                crate::puck::give(n, Some(""));
+                            }
                         }
-                        if crate::keys::changed(&r.id)
+                        if changed
                             && ui
                                 .small_button("↺")
                                 .on_hover_text(tr("the keys it came with"))
@@ -541,6 +604,13 @@ impl NurbixApp {
                                 crate::keys::give(&had.id, had.first, None);
                             }
                             crate::keys::give(&r.id, r.first, r.first);
+                            for n in 1..=200 {
+                                if palette::first_of_button(n) == r.cmd
+                                    || palette::cmd_of_button(n) == r.cmd
+                                {
+                                    crate::puck::give(n, None);
+                                }
+                            }
                         }
                     });
                 }

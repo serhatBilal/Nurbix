@@ -42,6 +42,8 @@ On a narrow window the side panels fold away by themselves; bring them back with
 ### Settings
 **Edit ▸ Settings…** chooses the theme (dark or light), the accent colour, the interface scale and the language (English or Türkçe), and whether Nurbix tells you at start when a newer version is out. They are kept for the next start.
 
+**3D mouse:** a SpaceMouse moves, zooms and turns the model with its cap. Its speed and directions are in the settings, its buttons under **Help ▸ Keyboard shortcuts**. On Linux install the package `spacenavd`.
+
 ## Your first part
 A plate with a hole and rounded corners:
 

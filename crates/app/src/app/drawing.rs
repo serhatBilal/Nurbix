@@ -538,6 +538,11 @@ fn zoomed(
         let by = 1.0 / times - 1.0 / now;
         c = [c[0] + (off.x * by) as f64, c[1] - (off.y * by) as f64];
     }
+    if let Some(m) = crate::puck::step(ui.ctx()) {
+        now = (now * m.slide[2].exp() as f32).clamp(1.0, 30.0);
+        let high = (area.height() / (fit * now)) as f64;
+        c = [c[0] - m.slide[0] * high, c[1] - m.slide[1] * high];
+    }
     let hand = [egui::PointerButton::Middle, egui::PointerButton::Secondary];
     if hand.iter().any(|b| resp.dragged_by(*b)) {
         let d = resp.drag_delta() / (fit * now);

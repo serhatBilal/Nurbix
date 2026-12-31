@@ -679,6 +679,9 @@ impl NurbixApp {
                             ui.small(tr(shown.map_or("", |s| s.3)));
                         });
                         ui.end_row();
+                        ui.label(tr("3D mouse"));
+                        super::solid_mouse::settings(ui);
+                        ui.end_row();
                         ui.label(tr("Updates"));
                         let mut on = crate::update::enabled();
                         if ui

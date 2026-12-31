@@ -81,10 +81,16 @@ impl Camera {
     /// Look at `target` along `forward` from `dist` away, `up` up on the screen (as near as the
     /// orbit's pitch limit allows when looking straight up or down).
     pub fn aim(&mut self, target: Vec3, forward: Vec3, up: Vec3, dist: f64) {
-        let back = norm(forward) * -1.0;
-        let lim = 89.9f64.to_radians();
         self.target = target;
         self.dist = dist.clamp(1e-4, 1e7);
+        self.face(forward, up, 89.9);
+    }
+
+    /// Looks along `forward`, `up` up on the screen, never nearer to straight up or down than
+    /// `lim` degrees.
+    fn face(&mut self, forward: Vec3, up: Vec3, lim: f64) {
+        let back = norm(forward) * -1.0;
+        let lim = lim.to_radians();
         self.pitch = back.z.clamp(-1.0, 1.0).asin().clamp(-lim, lim);
         self.yaw = back.y.atan2(back.x);
         self.roll = 0.0;
@@ -109,6 +115,42 @@ impl Camera {
         self.yaw -= dx * 0.008;
         let lim = 89.9f64.to_radians();
         self.pitch = (self.pitch + dy * 0.008).clamp(-lim, lim);
+    }
+
+    /// The level turn: what is looked at seems to turn by `yaw` about the vertical and to tip
+    /// by `pitch` towards the viewer (radians).
+    pub fn turn_level(&mut self, yaw: f64, pitch: f64) {
+        self.roll = 0.0;
+        self.orbit(yaw / 0.008, pitch / 0.008);
+    }
+
+    /// Goes round the target so that what is looked at seems to turn by the vector `w` (its
+    /// axis in the world, its length in radians).
+    pub fn turn_model(&mut self, w: Vec3) {
+        let a = w.length();
+        if a == 0.0 {
+            return;
+        }
+        let (axis, (s, c)) = (w / a, (-a).sin_cos());
+        let turned = |v: Vec3| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c));
+        let (f, _, u) = self.basis();
+        // (so near the vertical that the smallest step goes over it)
+        self.face(turned(f), turned(u), 89.9999);
+    }
+
+    /// Turns by `turn` with the point `about` staying where it is seen.
+    pub fn turn_about(&mut self, about: Vec3, turn: impl FnOnce(&mut Camera)) {
+        let (f, r, u) = self.basis();
+        let d = about - self.target;
+        let (a, b, c) = (d.dot(f), d.dot(r), d.dot(u));
+        turn(self);
+        let (f, r, u) = self.basis();
+        self.target = about - f * a - r * b - u * c;
+    }
+
+    /// What is looked at is seen `e^by` times as large.
+    pub fn nearer(&mut self, by: f64) {
+        self.dist = (self.dist * (-by).exp()).clamp(1e-4, 1e7);
     }
 
     /// How long a pixel is where the camera looks at.
@@ -360,5 +402,65 @@ mod tests {
         c.pan(40.0, -25.0, 800.0);
         assert!((c.target - before).dot(f).abs() < 1e-12);
         assert!((c.target - before).length() > 0.0);
+    }
+
+    #[test]
+    fn a_turn_of_the_model_is_one_of_the_view_the_other_way() {
+        let turned = |p: Vec3, w: Vec3| {
+            let (k, a) = (w / w.length(), w.length());
+            p * a.cos() + k.cross(p) * a.sin() + k * (k.dot(p) * (1.0 - a.cos()))
+        };
+        let mut c = Camera {
+            target: Vec3::new(3.0, -2.0, 1.0),
+            ..Camera::default()
+        };
+        for ortho in [false, true] {
+            c.ortho = ortho;
+            for w in [[0.3, 0.0, 0.0], [0.0, 0.2, -0.4], [1.0, -2.0, 0.5]] {
+                let w = Vec3::new(w[0], w[1], w[2]);
+                let was = c.clone();
+                c.turn_model(w);
+                for p in [[1.0, 0.0, 0.0], [0.0, 1.5, 0.3], [-1.0, 0.7, 2.0]] {
+                    let p = Vec3::new(p[0], p[1], p[2]);
+                    let a = was
+                        .project(was.target + turned(p, w), 800.0, 600.0)
+                        .unwrap();
+                    let b = c.project(c.target + p, 800.0, 600.0).unwrap();
+                    assert!((a[0] - b[0]).abs().max((a[1] - b[1]).abs()) < 1e-3);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_steps_go_over_the_top() {
+        let mut c = Camera::default();
+        let (_, r, _) = c.basis();
+        let n = 4000;
+        for _ in 0..n {
+            c.turn_model(r * (std::f64::consts::PI / n as f64));
+        }
+        // half a turn about the screen's horizontal: seen from below, upside down
+        let (f, r2, u) = c.basis();
+        let was = Camera::default();
+        let (g, _, v) = was.basis();
+        assert!((f + g).length() < 1e-3 && (u + v).length() < 1e-3 && (r - r2).length() < 1e-3);
+    }
+
+    #[test]
+    fn the_point_turned_about_stays() {
+        for ortho in [false, true] {
+            let mut c = Camera {
+                ortho,
+                ..Camera::default()
+            };
+            let (was, p) = (c.clone(), Vec3::new(1.0, 2.0, -0.5));
+            c.turn_about(p, |c| c.turn_model(Vec3::new(0.4, -0.3, 0.8)));
+            c.turn_about(p, |c| c.turn_level(0.3, 0.2));
+            let (a, b) = (was.project(p, 800.0, 600.0), c.project(p, 800.0, 600.0));
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert!((a[0] - b[0]).abs().max((a[1] - b[1]).abs()) < 1e-3);
+            assert!((was.basis().0 - c.basis().0).length() > 0.1);
+        }
     }
 }

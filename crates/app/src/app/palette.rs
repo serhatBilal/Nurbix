@@ -874,6 +874,29 @@ pub(super) fn cmd_keys(c: Cmd) -> Option<Keys> {
     crate::keys::of(&key_id(c), first_keys(c))
 }
 
+/// The buttons of a 3D mouse that come with a command, by their numbers in [`crate::puck`].
+const FIRST_BUTTONS: &[(u8, Cmd)] = &[
+    (1, Cmd::Halo),
+    (2, Cmd::FitAll),
+    (3, Cmd::Top),
+    (5, Cmd::Right),
+    (6, Cmd::Front),
+    (11, Cmd::Isometric),
+];
+
+/// The command button `n` of a 3D mouse came with.
+pub(super) fn first_of_button(n: u8) -> Option<Cmd> {
+    FIRST_BUTTONS.iter().find(|b| b.0 == n).map(|b| b.1)
+}
+
+/// The command it runs.
+pub(super) fn cmd_of_button(n: u8) -> Option<Cmd> {
+    match crate::puck::given(n) {
+        Some(id) => COMMANDS.iter().map(|e| e.0).find(|c| key_id(*c) == id),
+        None => first_of_button(n),
+    }
+}
+
 /// The command the keys pressed run.
 pub(super) fn cmd_of_keys(k: Keys) -> Option<Cmd> {
     let own: Vec<(Cmd, Keys)> = COMMANDS

@@ -69,6 +69,7 @@ mod picture;
 mod place;
 mod plugins;
 mod prefs;
+mod puck;
 mod revisions;
 mod rules;
 mod seat;
@@ -132,6 +133,7 @@ fn main() -> eframe::Result {
     units::load();
     nav::load();
     keys::load();
+    puck::load();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         depth_buffer: 32,
@@ -170,6 +172,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut open = open.into_iter();
+            puck::start(&cc.egui_ctx, screenshot.is_some());
             let first = app::NurbixApp::new(cc, screenshot, open.next(), demo);
             let mut projects = app::Projects::new(first);
             projects.open_also(open.collect());

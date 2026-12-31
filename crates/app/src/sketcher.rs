@@ -1176,6 +1176,12 @@ impl SketchSession {
             self.center[0] -= d.x as f64 / self.scale;
             self.center[1] += d.y as f64 / self.scale;
         }
+        if let Some(m) = crate::puck::step(ui.ctx()) {
+            let high = rect.height() as f64 / self.scale;
+            self.center[0] -= m.slide[0] * high;
+            self.center[1] -= m.slide[1] * high;
+            self.scale = (self.scale * m.slide[2].exp()).clamp(1e-4, 5000.0);
+        }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
