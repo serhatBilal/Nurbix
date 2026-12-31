@@ -87,6 +87,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   place on its sheet. Also on the command line (`nurbix check part.nbx --drawing`) and for AI assistants.
 - **Print a drawing** (Ctrl+P): all sheets or the open one, on a printer of the system, at their scale or made to fit
   another paper.
+- **Flat pattern of any bent sheet** (Create ▸ Flat pattern): of a sheet metal body with the holes cut in it since,
+  or of a part read from a STEP file. Holes across a bend are rolled out with it, conical bends too; dimples and
+  pockets are marked, not cut. Properties lists the bends; the DXF has layers for bends up and bends down.
+- **Bend tables**: K-factors, allowances or deductions by thickness, radius and angle, typed in or read from a CSV
+  file, in place of one K-factor.
+- **Bends on drawings**: a flat pattern's bend lines say `UP 90° R2`, or have tags and a table.
+- **`nurbix flat`** on the command line writes the flat patterns of a file as DXF.
 - **More dimensions where there is room.** On a sheet large enough every dimension and callout is written, not only the
   first eight on a side and twelve on a view. Curves drawn beside a part no longer make its drawing an assembly's
   without dimensions, and the parts list of a sheet has only the parts that are on it.

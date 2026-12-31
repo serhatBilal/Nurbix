@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 mod annotate;
 mod arrange;
+mod bends;
 mod check;
 mod dwg;
 pub mod gdt;
@@ -22,6 +23,7 @@ pub use annotate::{
     layout_annotated, Annotations, ArrowMark, DetailMark, Feature, HoleNote, PartRow, SectionMark,
     Tolerances,
 };
+pub use bends::BendNote;
 pub use check::{check, Checked, Field, Finding, What};
 pub use dwg::to_dwg;
 pub use given::Given;

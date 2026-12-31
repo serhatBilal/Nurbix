@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::assembly::Model;
-use crate::derived::{Make, Source};
 
 impl NurbixApp {
     /// Sweep paths along the picked edges (tangent chain, outline, the Ctrl+click set), made
@@ -165,51 +164,6 @@ impl NurbixApp {
     }
 
     /// Moves the mate run between its limits to where it is now in its period.
-    /// The flat pattern of sheet metal body `id`: a new body beside it, or a DXF of its
-    /// outline and bend lines.
-    pub(super) fn flat_pattern(&mut self, id: u64, as_body: bool) {
-        let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
-            return;
-        };
-        let Geometry::SheetMetal(s) = &b.geom else {
-            return;
-        };
-        let (s, name) = (s.clone(), b.name.clone());
-        if as_body {
-            // beside the part, clear of its flanges
-            self.add_linked(
-                vec![Source::new(b, nurbix_brep::Xform::IDENTITY)],
-                Make::Flat,
-                |e| tf!("Flat pattern: {}", e),
-                move |app, id, _| {
-                    if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
-                        b.name = format!("{name} flat");
-                    }
-                    app.status = tf!("Flat pattern of {} added", name);
-                },
-            );
-            return;
-        }
-        let flat = match s.flat() {
-            Ok(f) => f,
-            Err(e) => {
-                self.status = tf!("Flat pattern: {}", e);
-                return;
-            }
-        };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("DXF", &["dxf"])
-            .set_file_name("flat.dxf")
-            .save_file()
-        else {
-            return;
-        };
-        self.status = match std::fs::write(&path, flat.to_dxf()) {
-            Ok(()) => tf!("Flat pattern written to {}", path.display()),
-            Err(e) => tf!("Export failed: {}", e),
-        };
-    }
-
     /// Puts the edges of the bodies shown behind the open sketch: of a body it is a step of, as
     /// that is before the step.
     pub(super) fn lay_behind(&mut self) {

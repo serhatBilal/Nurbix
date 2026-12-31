@@ -422,6 +422,8 @@ pub struct Setup {
     /// The round holes of this view in a table, tagged on the view, in place of their callouts
     /// and places; those of the view with the most when it names none.
     pub hole_table: Option<String>,
+    /// The bends of a flat pattern in a table, tagged on the view.
+    pub bend_table: bool,
     /// The table of revisions, the first first.
     pub revisions: Vec<Revision>,
     /// The other positions drawn.
@@ -478,6 +480,7 @@ impl Default for Setup {
             without_model: false,
             given: Vec::new(),
             hole_table: None,
+            bend_table: false,
             revisions: Vec::new(),
             others: Vec::new(),
         }

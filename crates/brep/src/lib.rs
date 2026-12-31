@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod along;
+pub mod bend_rule;
 pub mod boolean;
 pub mod circles;
 pub mod clearance;
@@ -56,6 +57,7 @@ pub mod thread;
 pub mod topo;
 pub mod tree;
 mod trim_shell;
+pub mod unfold;
 pub mod unify;
 pub mod weldment;
 pub mod wire;

@@ -183,6 +183,9 @@ pub struct Annotations {
     pub hole_table: Option<String>,
     /// The table of revisions.
     pub revisions: Vec<super::Revision>,
+    /// The bends of the flat patterns drawn, and whether they are listed in a table.
+    pub bends: Vec<super::BendNote>,
+    pub bend_table: bool,
     /// The other positions (of [`super::Setup::others`]) that cannot be reached.
     pub stuck: Vec<usize>,
 }
@@ -1943,10 +1946,17 @@ pub(super) fn annotate_view(
     let mapv = |x: f64, y: f64| [(x - v.min[0]) * s, (y - v.min[1]) * s];
     let map = |p: Vec3| mapv(p.dot(v.right), p.dot(v.up));
     let (w, h) = ((v.max[0] - v.min[0]) * s, (v.max[1] - v.min[1]) * s);
+    let square = |v: &View| (ctx.ann.bends.iter()).any(|b| b.up.dot(v.dir).abs() > 1.0 - 1e-6);
     if lines {
         let behind = ctx.ann.format.hidden.on(&v.name, ctx.ann.gdt);
         for l in v.lines.iter().filter(|l| behind || l.kind != Kind::Hidden) {
-            line(&mut sh, mapv(l.a[0], l.a[1]), mapv(l.b[0], l.b[1]), l.kind);
+            // (a bend is drawn for itself where it is seen square on)
+            let kind = match super::bends::on_bend(l, v, ctx.ann) {
+                true if square(v) => continue,
+                true => Kind::Center,
+                false => l.kind,
+            };
+            line(&mut sh, mapv(l.a[0], l.a[1]), mapv(l.b[0], l.b[1]), kind);
         }
         for a in v.arcs.iter().filter(|a| behind || a.kind != Kind::Hidden) {
             sh.arcs.push(a.mapped(s, [-v.min[0] * s, -v.min[1] * s]));
@@ -1968,6 +1978,7 @@ pub(super) fn annotate_view(
             ]
         }));
     }
+    super::bends::notes(&mut sh, v, ctx.ann, &map);
     // the room the program's own dimensions need stays when they are left out
     let bare = lines && ctx.ann.bare;
     if ctx.principal[vi].is_some() && !(v.lines.is_empty() && v.arcs.is_empty()) {
@@ -3320,6 +3331,7 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
         }
     }
     tables::revisions(&mut sheet, ann);
+    tables::bends(&mut sheet, ann);
     // the notes given to the whole part, over the title block
     let first = ty1 + above + given::NOTE_STEP * notes.len() as f64;
     for (i, t) in notes.into_iter().enumerate() {

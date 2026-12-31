@@ -163,6 +163,7 @@ fn dressed(
         placed: held.to_vec(),
         given: on_sheet(given, k),
         hole_table: setup.hole_table.clone(),
+        bend_table: setup.bend_table,
         revisions: setup.revisions.clone(),
         ..ann.clone()
     }
@@ -213,6 +214,7 @@ pub(crate) fn drawing_views_of(
     // the body each mesh is of
     let mut mesh_of: Vec<usize> = Vec::new();
     let (mut features, mut holes) = (Vec::new(), Vec::new());
+    let mut bends = Vec::new();
     for (bi, b) in bodies.iter().enumerate().filter(|(_, b)| draws(setup, b)) {
         let Some(built) = cache.get(b.id) else {
             continue;
@@ -222,6 +224,7 @@ pub(crate) fn drawing_views_of(
             features.extend(nurbix_brep::drawing_features(part, &built.mesh, &wx));
         }
         holes.extend(crate::hole::notes(&b.geom, &wx));
+        bends.extend(crate::flat::notes(&b.geom, &wx));
         let mesh = TriMesh {
             vertices: built.mesh.vertices.iter().map(|v| wx.point(*v)).collect(),
             normals: Vec::new(),
@@ -262,6 +265,7 @@ pub(crate) fn drawing_views_of(
         &|cut| nurbix_brep::cutaway::section(&hlr_bodies, cut),
         &|spec, open| nurbix_brep::cutaway::opened(&hlr_bodies, spec, open),
     );
+    ann.bends = bends;
     // one part gets its features dimensioned and toleranced; several, as an assembly
     // drawing, only their overall sizes
     // (curves drawn beside a part are none themselves)

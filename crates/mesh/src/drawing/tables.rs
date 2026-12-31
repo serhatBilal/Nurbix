@@ -332,12 +332,24 @@ impl Holes {
     }
 }
 
-/// How high the table of revisions is, with a little room under it; nothing without one.
-pub(super) fn revisions_high(ann: &Annotations) -> f64 {
-    match ann.revisions.len() {
+/// How high the tables in the upper right corner are (the revisions, the bends under them), with
+/// a little room under each; nothing without any.
+pub(super) fn corner_high(ann: &Annotations) -> f64 {
+    let high = |n: usize| match n {
         0 => 0.0,
         n => ROW * (n + 1) as f64 + 5.0,
-    }
+    };
+    high(ann.revisions.len()) + high(if ann.bend_table { ann.bends.len() } else { 0 })
+}
+
+/// The table of bends, under that of the revisions.
+pub(super) fn bends(sheet: &mut Sheet, ann: &Annotations) {
+    let Some((cols, rows)) = super::bends::table(ann) else {
+        return;
+    };
+    let under = corner_high(ann) - ROW * (rows.len() + 1) as f64 - 5.0;
+    let corner = [sheet.width - 10.0, sheet.height - 10.0 - under];
+    draw(sheet, &cols, &rows, corner, false);
 }
 
 /// The table of revisions, in the sheet's upper right corner.

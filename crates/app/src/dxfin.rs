@@ -1202,7 +1202,7 @@ mod tests {
             ..SheetMetal::default()
         };
         let flat = s.flat().unwrap();
-        let d = read_dxf(&flat.to_dxf()).unwrap();
+        let d = read_dxf(&s.unfolded().unwrap().to_dxf()).unwrap();
         assert_eq!((d.arcs, d.circles), (4, 1), "{}", d.summary());
         let (regions, _) = profiles(&d.data.sk);
         let outline = regions

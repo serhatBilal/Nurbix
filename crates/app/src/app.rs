@@ -49,6 +49,7 @@ mod lessons;
 mod loft;
 mod mates;
 mod menus;
+mod metal;
 mod minkowski;
 mod mirror;
 mod mold;
@@ -575,8 +576,10 @@ pub struct NurbixApp {
     group_moved: Option<(u64, [f64; 3], [f64; 3])>,
     /// The edit ([`Self::edits`]) after which bodies with a bound place were last put there.
     placed: u64,
-    /// The flat pattern of a sheet metal body asked for: as a body (`true`) or as a DXF.
+    /// The flat pattern of a body asked for: as a body (`true`) or as a DXF.
     sheet_flat: Option<(u64, bool)>,
+    /// The flat pattern Properties shows.
+    flat_seen: Option<metal::Seen>,
     selected_edge: Option<(u64, usize)>,
     mover: mover::Mover,
     /// The selection box being drawn in the view: where it began and where it is.
@@ -923,6 +926,7 @@ impl NurbixApp {
             group_moved: None,
             placed: 0,
             sheet_flat: None,
+            flat_seen: None,
             selected_edge: None,
             mover: mover::Mover::default(),
             select_from: None,
@@ -1442,7 +1446,11 @@ impl eframe::App for NurbixApp {
             self.lay_behind();
         }
         if let Some((id, as_body)) = self.sheet_flat.take() {
-            self.flat_pattern(id, as_body);
+            if as_body {
+                self.flat_pattern(id, None);
+            } else {
+                self.export_flat(id);
+            }
         }
         if let Some((id, pos, rot)) = self.group_moved.take() {
             crate::model::move_group(&mut self.bodies, id, pos, rot);

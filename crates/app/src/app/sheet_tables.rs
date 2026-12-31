@@ -69,6 +69,15 @@ pub(super) fn tables_ui(ui: &mut egui::Ui, setup: &mut Setup, p: &Preview) {
     })
     .response
     .on_disabled_hover_text(tr("for the sheet of a single part"));
+    if p.views
+        .as_ref()
+        .is_some_and(|(_, ann)| !ann.bends.is_empty())
+    {
+        ui.checkbox(&mut setup.bend_table, tr("Bends"))
+            .on_hover_text(tr(
+                "The bends of the flat pattern in a table: which way, angle, inside radius, length and what they take of the flat sheet. On the view each has its tag instead of a note.",
+            ));
+    }
     // the revisions: a card of two lines each
     ui.label(tr("Revisions"));
     let mut gone = None;

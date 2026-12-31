@@ -361,15 +361,7 @@ impl NurbixApp {
                     dv(ui, "Thickness", &mut s.thickness, 0.1, &mut geom_changed);
                     dv(ui, "Bend radius", &mut s.radius, 0.0, &mut geom_changed);
                     dv(ui, "Corner relief", &mut s.relief, 0.0, &mut geom_changed);
-                    ui.label(tr("K-factor"));
-                    let r = ui.add(
-                        egui::DragValue::new(&mut s.k_factor)
-                            .speed(0.005)
-                            .range(0.0..=1.0)
-                            .max_decimals(3),
-                    );
-                    track(&r, &mut geom_changed);
-                    ui.end_row();
+                    geom_changed |= super::metal::sheet_rule_ui(ui, s);
                 }
                 Geometry::Thread(t) => {
                     ui.label(tr("Thread"));
@@ -600,7 +592,7 @@ impl NurbixApp {
                                 dv(ui, "Close holes up to", holes, 0.0, &mut geom_changed);
                             }
                         }
-                        M::Mirror(_) | M::Net { .. } | M::Flat => {}
+                        M::Mirror(_) | M::Net { .. } | M::Flat(_) => {}
                     }
                 }
                 Geometry::Pattern { how, .. } => {
@@ -816,6 +808,20 @@ impl NurbixApp {
         if let (Some(was), Some(now)) = (part_name, now) {
             if was == b.name && now != was {
                 b.name = now;
+            }
+        }
+        if let Geometry::Linked {
+            from,
+            make: crate::derived::Make::Flat(how),
+        } = &mut b.geom
+        {
+            let asked = super::metal::flat_ui(ui, from, how, &mut self.flat_seen);
+            if asked.changed {
+                geom_changed = true;
+                self.edit_started = true;
+            }
+            if asked.dxf {
+                self.sheet_flat = Some((b.id, false));
             }
         }
         // sheet metal: the flange of each edge as its bends, and the flat pattern

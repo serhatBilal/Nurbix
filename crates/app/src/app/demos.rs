@@ -2204,11 +2204,18 @@ impl NurbixApp {
                     inset: [8.0, 8.0],
                 });
                 let id = app.add(Geometry::SheetMetal(s), [0.0; 3]);
-                app.flat_pattern(id, true);
+                app.flat_pattern(id, None);
                 app.selected = Some(id);
                 app.camera.target = nurbix_nurbs::Vec3::new(50.0, -20.0, 5.0);
                 app.camera.dist = 300.0;
                 app.camera.set_view(-55.0, 35.0);
+            }
+            (_, Some("flat-pattern")) => app.demo_flat(),
+            (_, Some(d @ ("flat-drawing" | "flat-table"))) => {
+                app.demo_flat();
+                app.settings.drawing.sheets[0].bend_table = d == "flat-table";
+                app.bodies[0].visible = false;
+                app.drawing_open = true;
             }
             (_, Some("sheet-sketch")) => app.demo_sheet_sketch(),
             (_, Some("plastic")) => {
@@ -2615,8 +2622,58 @@ impl NurbixApp {
         if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
             b.rev = b.rev.wrapping_add(1);
         }
-        self.flat_pattern(id, true);
+        self.flat_pattern(id, None);
         self.selected = Some(id);
+        self.fit_view();
+    }
+
+    /// A drilled bracket of sheet metal and its flat pattern, that selected.
+    fn demo_flat(&mut self) {
+        use nurbix_brep::sheet::{Bend, Flange, SheetMetal};
+        let one = |angle: f64, length: f64| Bend { angle, length };
+        let flange = |edge: usize, bends: Vec<Bend>, inset: [f64; 2]| Flange { edge, bends, inset };
+        let sheet = SheetMetal {
+            flanges: vec![
+                flange(0, vec![one(90.0, 25.0)], [0.0; 2]),
+                flange(1, vec![one(90.0, 12.0), one(-90.0, 14.0)], [8.0; 2]),
+                flange(2, vec![one(-90.0, 18.0)], [10.0, 30.0]),
+            ],
+            ..SheetMetal::default()
+        };
+        let mut geom = Geometry::SheetMetal(sheet);
+        let up = nurbix_brep::Xform::IDENTITY;
+        let lying = nurbix_brep::Xform::rotation_about(
+            nurbix_nurbs::Vec3::new(1.0, 0.0, 0.0),
+            std::f64::consts::FRAC_PI_2,
+        );
+        let holes = [
+            (up, [30.0, 30.0, -5.0], 6.0, 20.0),
+            (up, [70.0, 20.0, -5.0], 3.0, 20.0),
+            (up, [70.0, 42.0, -5.0], 3.0, 20.0),
+            (lying, [25.0, 10.0, 17.0], 4.0, 30.0),
+            (lying, [75.0, 10.0, 17.0], 4.0, 30.0),
+            // across the bend
+            (lying, [50.0, 10.0, 3.0], 5.0, 30.0),
+        ];
+        for (turn, at, r, h) in holes {
+            let t = nurbix_nurbs::Vec3::new(at[0], at[1], at[2]);
+            geom = Geometry::Boolean {
+                a: Arc::new(crate::model::Operand {
+                    geom,
+                    xf: nurbix_brep::Xform::IDENTITY,
+                }),
+                b: Arc::new(crate::model::Operand {
+                    geom: Geometry::Cylinder { r, h },
+                    xf: turn.then(&nurbix_brep::Xform::translation(t)),
+                }),
+                op: nurbix_mesh::csg::BoolOp::Subtract,
+            };
+        }
+        let id = self.add(geom, [0.0; 3]);
+        self.rename(id, "Bracket".into());
+        self.selected = Some(id);
+        self.flat_of_selected();
+        self.selected = self.bodies.last().map(|b| b.id);
         self.fit_view();
     }
 

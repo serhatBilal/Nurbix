@@ -330,6 +330,13 @@ enum MakeDto {
         core: bool,
     },
     Flat,
+    /// The same seen from a face, or with a rule of its own for the bends.
+    FlatFrom {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<FaceDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<crate::flat::RuleDto>,
+    },
     Loft {
         faces: Vec<(usize, FaceDto)>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -593,7 +600,11 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             margin: *margin,
             core: *core,
         },
-        M::Flat => MakeDto::Flat,
+        M::Flat(how) if *how == crate::flat::FlatHow::default() => MakeDto::Flat,
+        M::Flat(how) => MakeDto::FlatFrom {
+            face: how.face.as_ref().map(face_to),
+            rule: how.rule.as_ref().map(crate::flat::rule_to),
+        },
     }
 }
 
@@ -766,7 +777,11 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             margin,
             core,
         },
-        MakeDto::Flat => M::Flat,
+        MakeDto::Flat => M::Flat(Default::default()),
+        MakeDto::FlatFrom { face, rule } => M::Flat(crate::flat::FlatHow {
+            face: face.map(face_from),
+            rule: rule.and_then(crate::flat::rule_from),
+        }),
     })
 }
 
@@ -1048,6 +1063,9 @@ enum GeomDto {
         thickness: f64,
         radius: f64,
         k_factor: f64,
+        /// The shop's bend table, in place of the K-factor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<crate::flat::TableDto>,
         flanges: Vec<FlangeDto>,
         /// The base drawn in a sketch: its outer loop, then its holes, each as segments (lines
         /// `[x0, y0, x1, y1]`, arcs `[cx, cy, r, a0, a1]`); none for the rectangle.
@@ -1400,6 +1418,9 @@ struct DrawingDto {
     /// The view whose holes are in a table (the one with most of them when empty).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hole_table: Option<String>,
+    /// The bends of a flat pattern in a table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bend_table: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     revisions: Vec<RevisionDto>,
     /// What moves drawn a second time, with a mate at another value.
@@ -1933,6 +1954,7 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
             })
             .collect(),
         hole_table: d.hole_table.clone(),
+        bend_table: d.bend_table,
         others: (d.others.iter())
             .map(|o| OtherDto {
                 body: o.body,
@@ -2034,6 +2056,7 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
         bare: d.bare,
         placed: d.placed.into_iter().filter_map(placed_of).collect(),
         hole_table: d.hole_table,
+        bend_table: d.bend_table,
         others: (d.others.into_iter())
             .filter(|o| o.value.is_finite())
             .map(|o| nurbix_mesh::drawing::Other {
@@ -2530,6 +2553,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             thickness: s.thickness,
             radius: s.radius,
             k_factor: s.k_factor,
+            table: s.table.as_deref().map(crate::flat::table_to),
             flanges: s
                 .flanges
                 .iter()
@@ -2978,6 +3002,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             thickness,
             radius,
             k_factor,
+            table,
             flanges,
             base,
             relief,
@@ -2989,6 +3014,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             thickness,
             radius,
             k_factor,
+            table: table.and_then(crate::flat::table_from),
             flanges: flanges
                 .into_iter()
                 .map(|(edge, inset, bends)| nurbix_brep::sheet::Flange {
@@ -4786,6 +4812,7 @@ mod tests {
                         ],
                         dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
                         hole_table: Some("Top".into()),
+                        bend_table: true,
                         others: vec![nurbix_mesh::drawing::Other {
                             body: 3,
                             mate: 1,

@@ -15,12 +15,16 @@
 //! them to DXF as ARC and CIRCLE; one that would overlap itself (flanges meeting at an inside
 //! corner) is refused.
 
+use crate::bend_rule::{BendRule, BendTable, RuleError};
 use crate::boolean::{boolean, BoolError};
+use crate::geom::Curve;
 use crate::geom::Frame;
 use crate::profile::{extrude, Loop2, Profile, ProfileError, Seg2};
-use crate::topo::Part;
+use crate::topo::{CoEdge, Edge, Loop, Part};
+use crate::unfold::{FlatBend, Unfolded};
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
+use std::sync::Arc;
 
 /// One bend of a flange and the straight piece after it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +56,8 @@ pub struct SheetMetal {
     /// Where the length that stays the same lies across the thickness, from the inside of a
     /// bend: 0 to 1 (0.33 to 0.5 for most sheet).
     pub k_factor: f64,
+    /// The shop's own measure of its bends, in place of the K-factor.
+    pub table: Option<Arc<BendTable>>,
     pub flanges: Vec<Flange>,
     /// The base's outline (lines and arcs, holes), or `None` for the `width` × `length`
     /// rectangle.
@@ -69,6 +75,8 @@ pub enum SheetError {
     /// The flat pattern overlaps itself: two flanges meet at an inside corner of the base, or
     /// a flange runs over it.
     Overlap,
+    /// The bend table has nothing for a bend.
+    Rule(RuleError),
     Profile(ProfileError),
     Boolean(BoolError),
 }
@@ -83,6 +91,7 @@ impl std::fmt::Display for SheetError {
             SheetError::Overlap => f.write_str(
                 "the flat pattern overlaps itself (flanges meeting at an inside corner want insets)",
             ),
+            SheetError::Rule(e) => e.fmt(f),
             SheetError::Profile(e) => write!(f, "flange: {e}"),
             SheetError::Boolean(e) => write!(f, "joining a flange: {e}"),
         }
@@ -108,6 +117,7 @@ impl Default for SheetMetal {
             thickness: 1.5,
             radius: 2.0,
             k_factor: 0.44,
+            table: None,
             flanges: vec![
                 Flange {
                     edge: 0,
@@ -368,15 +378,31 @@ impl SheetMetal {
                 }
             }
         }
+        if self.table.is_some() {
+            let rule = self.rule();
+            for b in self.flanges.iter().flat_map(|f| &f.bends) {
+                (rule.k(b.angle, self.radius, self.thickness)).map_err(SheetError::Rule)?;
+            }
+        }
         if self.overlaps() {
             return Err(SheetError::Overlap);
         }
         Ok(())
     }
 
-    /// The flat length a bend takes.
+    /// By what the flat length of its bends is found.
+    pub fn rule(&self) -> BendRule {
+        match &self.table {
+            Some(t) => BendRule::Table(t.clone()),
+            None => BendRule::K(self.k_factor),
+        }
+    }
+
+    /// The flat length a bend takes. (A bend the table has nothing for is refused before.)
     fn allowance(&self, angle: f64) -> f64 {
-        angle.abs().to_radians() * (self.radius + self.k_factor * self.thickness)
+        let (r, t) = (self.radius, self.thickness);
+        let by_table = (self.table.as_ref()).and_then(|_| self.rule().allowance(angle, r, t).ok());
+        by_table.unwrap_or(angle.abs().to_radians() * (r + self.k_factor * t))
     }
 
     /// The flat length of a flange from the base's edge to its end.
@@ -622,6 +648,63 @@ impl SheetMetal {
         })
     }
 
+    /// The flat pattern as that of any other sheet, seen from above.
+    pub fn unfolded(&self) -> Result<Unfolded, SheetError> {
+        let flat = self.flat()?;
+        let t = self.thickness;
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let at = |p: [f64; 2]| Vec3::new(p[0], p[1], t);
+        let frame = Frame::new(at([0.0; 2]), up, Vec3::new(1.0, 0.0, 0.0));
+        let edge = |s: &Seg2| {
+            let (a, b) = (at(s.start()), at(s.end()));
+            let e = match *s {
+                Seg2::Line { .. } => Edge::new(Curve::Line { o: a, dir: b - a }, a, b, true),
+                Seg2::Arc { center, r, a0, a1 } => {
+                    let frame = Frame::new(at(center), up, frame.x);
+                    let whole = (a1 - a0).abs() >= std::f64::consts::TAU - 1e-9;
+                    let b = if whole { a } else { b };
+                    Edge::new(Curve::Circle { frame, radius: r }, a, b, a1 > a0)
+                }
+            };
+            CoEdge {
+                edge: Arc::new(e),
+                forward: true,
+            }
+        };
+        let outer = Loop {
+            coedges: flat.segs.iter().map(edge).collect(),
+        };
+        let holes = flat.holes.iter().map(|h| {
+            // the sheet lies on the left of what is cut out of it
+            let h = if h.signed_area() > 0.0 {
+                h.reversed()
+            } else {
+                h.clone()
+            };
+            Loop {
+                coedges: h.segs.iter().map(edge).collect(),
+            }
+        });
+        let rule = self.rule();
+        let bends = flat.bends.iter().map(|&(a, b, angle)| {
+            let allowance = rule.allowance(angle, self.radius, t);
+            Ok(FlatBend {
+                lines: vec![[at(a), at(b)]],
+                angle,
+                radius: self.radius,
+                allowance: allowance.map_err(SheetError::Rule)?,
+            })
+        });
+        Ok(Unfolded {
+            frame,
+            bends: bends.collect::<Result<_, _>>()?,
+            loops: std::iter::once(outer).chain(holes).collect(),
+            marks: Vec::new(),
+            thickness: t,
+            left_out: 0.0,
+        })
+    }
+
     /// The flat pattern as a solid: its outline with the sheet's thickness.
     pub fn flat_part(&self) -> Result<Part, SheetError> {
         let flat = self.flat()?;
@@ -648,52 +731,6 @@ impl Flat {
             holes: self.holes.clone(),
         }
         .area()
-    }
-
-    /// The outline and the bend lines as an ASCII DXF (bend lines on the layer `BEND`).
-    pub fn to_dxf(&self) -> String {
-        let mut s = String::from("0\nSECTION\n2\nENTITIES\n");
-        let mut line = |a: [f64; 2], b: [f64; 2], layer: &str| {
-            s.push_str(&format!(
-                "0\nLINE\n8\n{layer}\n10\n{:.6}\n20\n{:.6}\n11\n{:.6}\n21\n{:.6}\n",
-                a[0], a[1], b[0], b[1]
-            ));
-        };
-        let mut arcs = String::new();
-        for seg in self
-            .segs
-            .iter()
-            .chain(self.holes.iter().flat_map(|h| h.segs.iter()))
-        {
-            match *seg {
-                Seg2::Line { a, b } => line(a, b, "OUTLINE"),
-                Seg2::Arc { center, r, a0, a1 } => {
-                    // DXF arcs run counter-clockwise from 50 to 51 (degrees); a whole turn is a circle
-                    let (lo, hi) = if a1 >= a0 { (a0, a1) } else { (a1, a0) };
-                    if (hi - lo) >= std::f64::consts::TAU - 1e-9 {
-                        arcs.push_str(&format!(
-                            "0\nCIRCLE\n8\nOUTLINE\n10\n{:.6}\n20\n{:.6}\n40\n{:.6}\n",
-                            center[0], center[1], r
-                        ));
-                    } else {
-                        arcs.push_str(&format!(
-                            "0\nARC\n8\nOUTLINE\n10\n{:.6}\n20\n{:.6}\n40\n{:.6}\n50\n{:.6}\n51\n{:.6}\n",
-                            center[0],
-                            center[1],
-                            r,
-                            lo.to_degrees().rem_euclid(360.0),
-                            hi.to_degrees().rem_euclid(360.0)
-                        ));
-                    }
-                }
-            }
-        }
-        for (a, b, _) in &self.bends {
-            line(*a, *b, "BEND");
-        }
-        s.push_str(&arcs);
-        s.push_str("0\nENDSEC\n0\nEOF\n");
-        s
     }
 }
 
@@ -867,8 +904,8 @@ mod tests {
         let half = SheetMetal { k_factor: 0.5, ..s };
         let flat = half.flat().unwrap();
         assert!((flat.area() * 1.0 - half.volume()).abs() < 1e-9 * half.volume());
-        let dxf = flat.to_dxf();
-        assert_eq!(dxf.matches("\nBEND\n").count(), 6);
+        let dxf = half.unfolded().unwrap().to_dxf();
+        assert_eq!(dxf.matches("\nBEND_").count(), 6);
         assert_eq!(dxf.matches("\nOUTLINE\n").count(), flat.outline.len());
         let _ = PI;
     }
@@ -933,7 +970,7 @@ mod tests {
             "{} vs {want}",
             flat.area()
         );
-        let dxf = flat.to_dxf();
+        let dxf = s.unfolded().unwrap().to_dxf();
         assert!(
             dxf.contains("\nARC\n") && dxf.contains("\nCIRCLE\n"),
             "{dxf}"

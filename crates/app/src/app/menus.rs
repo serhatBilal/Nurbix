@@ -31,6 +31,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Changes => "what changed between two bodies, or since an earlier state of the project, face by face: new, gone and with another outline, with the volume and mass before and after",
         Cmd::Chain => "how much the distance between two faces of an assembly varies when every part keeps to its tolerances: worst case, likely spread, and which part counts for how much",
         Cmd::SheetMetal => "a flat base with flanges bent from its edges; sizes, bends and the flat pattern in Properties",
+        Cmd::FlatPattern => "the selected body laid flat, with its holes and bend lines: sheet metal or any solid that is bent sheet, one read from a file too; seen from the face picked, or its largest",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
         Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
         Cmd::SketchSplit => "lines drawn on the face part it: its pieces take a load, a draft or a round each by itself, the body stays as it is",
@@ -359,6 +360,7 @@ impl NurbixApp {
                         Cmd::MachineElement,
                         Cmd::SheetMetal,
                         Cmd::SheetFromSketch,
+                        Cmd::FlatPattern,
                         Cmd::Relief,
                     ],
                 );

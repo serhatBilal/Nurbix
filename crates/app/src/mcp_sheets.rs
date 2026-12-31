@@ -60,6 +60,7 @@ pub(crate) fn tools() -> Vec<Value> {
             "title": {"type": "object", "properties": {"title": {"type": "string"}, "drawn_by": {"type": "string"},
                 "date": {"type": "string"}, "material": {"type": "string"}, "number": {"type": "string"}, "revision": {"type": "string"}}},
             "hole_table": {"description": "the round holes of a view in a table (tag, X and Y from its corner, size, depth) in place of their callouts: a side's name, or true for the one with the most (a sheet of a single part)"},
+            "bend_table": {"type": "boolean", "description": "the bends of a flat pattern in a table, each tagged on the view, in place of a note on each"},
             "other_positions": {"type": "array", "description": "what moves drawn a second time in dash and two dots, where it stands with a mate at another value", "items": {"type": "object", "properties": {
                 "body": {"type": "string"}, "mate": {"type": "integer", "description": "which of the body's mates, counted from 0 (0 if left out): a hinge, a slider or an angle"}, "value": {"type": "number", "description": "degrees, or mm for a slider"}}, "required": ["body", "value"]}},
             "revisions": {"type": "array", "description": "the table of revisions, the first first; the last stands in the title block when `title` has none", "items": {"type": "object", "properties": {
@@ -340,6 +341,10 @@ impl Session {
                 *to = word(t, key).unwrap_or_default();
             }
         }
+        s.bend_table = v
+            .get("bend_table")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         s.hole_table = match v.get("hole_table") {
             None | Some(Value::Null | Value::Bool(false)) => None,
             Some(Value::Bool(true)) => Some(String::new()),

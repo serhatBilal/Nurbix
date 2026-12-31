@@ -138,7 +138,7 @@ pub(super) fn holes_wide(ctx: &Ctx) -> Vec<Col> {
 pub(super) fn list_columns(ctx: &Ctx) -> Vec<usize> {
     let ann = ctx.ann;
     let foot = 10.0 + FIELDS + fields_above(ann) + notes_high(ann);
-    let high = ann.format.size()[1] - 10.0 - tables::revisions_high(ann) - foot;
+    let high = ann.format.size()[1] - 10.0 - tables::corner_high(ann) - foot;
     let most = ((high / ROW).floor() as usize).saturating_sub(1).max(1);
     let n = listed(ctx);
     (0..n.div_ceil(most).max(1))
@@ -172,7 +172,7 @@ fn areas(ctx: &Ctx) -> Vec<[f64; 4]> {
             _ => vec![over],
         }
     };
-    let high = tables::revisions_high(ann);
+    let high = tables::corner_high(ann);
     if high == 0.0 {
         return all;
     }

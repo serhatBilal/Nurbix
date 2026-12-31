@@ -513,6 +513,7 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
             }
             curves(guides, f);
         }
+        Make::Flat(how) => how.face.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Sweep(s) => {
             match &mut s.section {
                 Carried::Face(k, face) => f(*k, Hold::Face(face)),
@@ -528,7 +529,6 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
         | Make::Offset { .. }
         | Make::Knit { .. }
         | Make::Mold { .. }
-        | Make::Flat
         | Make::Trim { .. } => {}
     }
 }

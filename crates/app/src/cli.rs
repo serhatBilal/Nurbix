@@ -40,6 +40,9 @@ usage:
   nurbix strength <project.nbx> [study] [output.vtk|.inp]
                                    its strength studies worked out, or the one named; fails when
                                    a part does not bear its loads
+  nurbix flat <input> <output.dxf> [--k 0.44 | --table bends.csv]
+                                   the bent sheets of a file laid flat, with their bend lines; of
+                                   several each in a file of its own (out.dxf: out-Bracket.dxf, ...)
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -76,6 +79,7 @@ pub fn is_command(first: &str) -> bool {
             | "turn"
             | "motion"
             | "strength"
+            | "flat"
             | "info"
             | "mcp"
     )
@@ -101,6 +105,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "turn" => turn(rest),
         "motion" => motion(rest),
         "strength" => strength(rest),
+        "flat" => flat(rest),
         "info" => info(rest),
         "mcp" => {
             let stdin = std::io::stdin();
@@ -637,6 +642,111 @@ fn motion(args: &[String]) -> Result<String, String> {
 }
 
 /// The strength studies of a project, worked out and told.
+fn flat(args: &[String]) -> Result<String, String> {
+    use nurbix_brep::bend_rule::{BendRule, BendTable};
+    let usage = "usage: nurbix flat <input> <output.dxf> [--k 0.44 | --table bends.csv]";
+    let (files, rule) = match args {
+        [a, b] => ([a, b], None),
+        [a, b, how, v] | [how, v, a, b] if how == "--k" => {
+            let k = v.parse::<f64>().ok().filter(|k| (0.0..=1.0).contains(k));
+            (
+                [a, b],
+                Some(BendRule::K(k.ok_or("--k wants a number from 0 to 1")?)),
+            )
+        }
+        [a, b, how, v] | [how, v, a, b] if how == "--table" => {
+            let text = std::fs::read_to_string(v).map_err(|e| format!("{v}: {e}"))?;
+            let table = BendTable::parse(v, &text).map_err(|e| format!("{v}: {e}"))?;
+            ([a, b], Some(BendRule::Table(Arc::new(table))))
+        }
+        _ => return Err(usage.into()),
+    };
+    let [input, output] = files.map(Path::new);
+    if extension(output) != "dxf" {
+        return Err(usage.into());
+    }
+    let loaded = load(input)?;
+    let how = crate::flat::FlatHow { face: None, rule };
+    let (mut sheets, mut why) = (Vec::new(), String::new());
+    for b in loaded.bodies.iter().filter(|b| b.visible) {
+        let source = crate::derived::Source::new(b, nurbix_brep::Xform::IDENTITY);
+        match crate::flat::laid(&how, &source) {
+            Ok(f) => sheets.push((b.name.clone(), f)),
+            Err(e) => why = format!("{}: {e}", b.name),
+        }
+    }
+    // (of several bodies those that are not bent sheet are no business of this)
+    let (all, mut rest) = (sheets.len(), 0);
+    if all > 1 {
+        sheets.retain(|(_, f)| f.left_out <= 0.05);
+        rest = all - sheets.len();
+        why = "none of the bodies is bent sheet".into();
+    }
+    if sheets.is_empty() {
+        return Err(match why.is_empty() {
+            true => format!("{}: there is no body in it", input.display()),
+            false => why,
+        });
+    }
+    let alone = sheets.len() == 1;
+    let mut said = Vec::new();
+    let mut taken = HashSet::new();
+    for (name, f) in &sheets {
+        let path = if alone {
+            output.to_path_buf()
+        } else {
+            let plain = |c: char| {
+                if c.is_alphanumeric() || "-_. ".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            };
+            let stem = output.file_stem().unwrap_or_default().to_string_lossy();
+            let own: String = name.chars().map(plain).collect();
+            let named = |n: usize| match n {
+                1 => format!("{stem}-{own}.dxf"),
+                n => format!("{stem}-{own}-{n}.dxf"),
+            };
+            let free = (1..).map(named).find(|n| taken.insert(n.clone()));
+            output.with_file_name(free.unwrap_or_default())
+        };
+        std::fs::write(&path, f.to_dxf()).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (lo, hi) = f.bounds();
+        said.push(format!(
+            "{}: {name}, {:.2} thick, {:.2} x {:.2} laid flat, {} cut out",
+            path.display(),
+            f.thickness,
+            hi[0] - lo[0],
+            hi[1] - lo[1],
+            f.loops.len() - 1,
+        ));
+        for b in &f.bends {
+            let long: f64 = b.lines.iter().map(|l| (l[1] - l[0]).length()).sum();
+            said.push(format!(
+                "  bend {} {:.1} degrees, radius {:.2}, {:.2} long, takes {:.3}",
+                if b.angle > 0.0 { "up" } else { "down" },
+                b.angle.abs(),
+                b.radius,
+                long,
+                b.allowance
+            ));
+        }
+        if f.left_out > 0.01 {
+            let share = 100.0 * f.left_out;
+            said.push(format!(
+                "  {share:.0} % of the body is not the sheet's and is left out"
+            ));
+        }
+    }
+    if rest > 0 {
+        said.push(format!(
+            "{rest} bodies that are not bent sheet were left out"
+        ));
+    }
+    Ok(said.join("\n"))
+}
+
 fn strength(args: &[String]) -> Result<String, String> {
     let usage = "usage: nurbix strength <project.nbx> [study] [output.vtk|output.inp]";
     let Some((file, rest)) = args.split_first() else {
@@ -949,6 +1059,38 @@ mod tests {
         let text = info(&args(&[all.to_str().unwrap()])).unwrap();
         assert!(text.contains("115 × 20 × 30 mm"), "{text}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A channel read back from a STEP file is laid flat as it was made; the table given is
+    /// what its bends take.
+    #[test]
+    fn a_bent_sheet_is_laid_flat_into_a_dxf() {
+        use nurbix_brep::sheet::SheetMetal;
+        let dir = scratch("flat");
+        let sheet = SheetMetal::default();
+        let project = dir.join("channel.nbx");
+        let body = crate::holding::body(1, crate::model::Geometry::SheetMetal(sheet.clone()));
+        std::fs::write(&project, crate::doc::save_string(&[body])).unwrap();
+        let path = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        convert(&args(&[&path("channel.nbx"), &path("channel.step")])).unwrap();
+        let said = flat(&args(&[&path("channel.step"), &path("out.dxf")])).unwrap();
+        assert!(
+            said.contains("1.50 thick, 108.36 x 100.00 laid flat"),
+            "{said}"
+        );
+        assert_eq!(said.matches("bend up 90.0 degrees").count(), 2, "{said}");
+        let dxf = std::fs::read_to_string(dir.join("out.dxf")).unwrap();
+        assert_eq!(dxf.matches("OUTLINE").count(), 4);
+        std::fs::write(
+            dir.join("t.csv"),
+            "thickness;radius;angle;deduction\n1,5;2;90;3\n",
+        )
+        .unwrap();
+        let (table, out) = (path("t.csv"), path("out.dxf"));
+        let said = flat(&args(&[&path("channel.step"), &out, "--table", &table])).unwrap();
+        // two corners of 3.5 a side less the deduction of 3 each: takes 4
+        assert_eq!(said.matches("takes 4.000").count(), 2, "{said}");
+        assert!(flat(&args(&[&out])).unwrap_err().starts_with("usage"));
     }
 
     #[test]

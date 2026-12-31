@@ -272,8 +272,8 @@ pub enum Make {
         margin: f64,
         core: bool,
     },
-    /// The flat pattern of a sheet metal body, clear of it along -Y.
-    Flat,
+    /// The first source's sheet laid flat, beside it.
+    Flat(crate::flat::FlatHow),
     /// A solid through flat faces of the sources, in this order.
     Loft {
         faces: Vec<(usize, FaceRef)>,
@@ -347,7 +347,7 @@ impl Make {
             Make::Knit { .. } => "Knit",
             Make::Mold { core: true, .. } => "Mold core",
             Make::Mold { .. } => "Mold cavity",
-            Make::Flat => "Flat pattern",
+            Make::Flat(_) => "Flat pattern",
             Make::Loft { .. } => "Loft",
             Make::Sweep(_) => "Sweep",
             Make::Trim { .. } => "Trim surface",
@@ -468,18 +468,9 @@ impl Make {
                 cut.part(Some(*ahead), Some(*other))
                     .map_err(|e| e.to_string())
             }
-            Make::Flat => {
-                let of = &first()?.of;
-                let sheet = sheet_of(&of.geom).ok_or("not a sheet metal part")?;
-                let flat = sheet.flat_part().map_err(|e| e.to_string())?;
-                Ok(match flat.bounds() {
-                    Some((lo, hi)) => {
-                        let clear = -(hi.y - lo.y) - 30.0 - lo.y;
-                        flat.transformed(&Xform::translation(Vec3::new(0.0, clear, 0.0)))
-                    }
-                    None => flat,
-                }
-                .transformed(&of.xf))
+            Make::Flat(how) => {
+                let flat = crate::flat::laid(how, first()?)?;
+                flat.part_with_bends().map_err(|e| e.to_string())
             }
         }
     }
@@ -624,7 +615,7 @@ impl Sweep {
 }
 
 /// The sheet metal a body is made of, under what was done to it since.
-fn sheet_of(g: &Geometry) -> Option<&nurbix_brep::sheet::SheetMetal> {
+pub fn sheet_of(g: &Geometry) -> Option<&nurbix_brep::sheet::SheetMetal> {
     let mut at = g;
     loop {
         match at {
