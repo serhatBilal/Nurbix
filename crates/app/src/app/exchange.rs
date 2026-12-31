@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Whether the file is a flat drawing, whose curves go into a sketch.
+fn is_drawing(path: &std::path::Path) -> bool {
+    ["dxf", "dwg", "svg"]
+        .iter()
+        .any(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e)))
+}
+
 impl NurbixApp {
     /// Runs a plugin in the background with the visible bodies as its input.
     pub(super) fn run_plugin(&mut self, plugin: crate::plugins::Plugin) {
@@ -150,7 +157,7 @@ impl NurbixApp {
                 tr("CAD and mesh files"),
                 &[
                     "step", "stp", "igs", "iges", "x_t", "xmt_txt", "x_b", "xmt_bin", "jt", "stl",
-                    "obj", "3mf", "dxf", "dwg", "FCStd", "fcstd", "brep", "brp", "3dm",
+                    "obj", "3mf", "dxf", "dwg", "svg", "FCStd", "fcstd", "brep", "brp", "3dm",
                 ],
             )
             .set_title(tr("Import"))
@@ -190,11 +197,8 @@ impl NurbixApp {
     }
 
     pub fn import_path(&mut self, path: &std::path::Path) {
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("dxf") || e.eq_ignore_ascii_case("dwg"))
-        {
-            self.import_dxf_sketch(path);
+        if is_drawing(path) {
+            self.import_drawing(path);
             return;
         }
         let read = crate::files::import_file(path);
@@ -204,11 +208,8 @@ impl NurbixApp {
     /// Read `path` in the background, the interface going on meanwhile, its bodies added when
     /// it is read (a sketch from a drawing is read at once).
     pub fn import_later(&mut self, path: &std::path::Path) {
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("dxf") || e.eq_ignore_ascii_case("dwg"))
-        {
-            self.import_dxf_sketch(path);
+        if is_drawing(path) {
+            self.import_drawing(path);
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();

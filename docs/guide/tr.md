@@ -59,7 +59,8 @@ Delikli ve köşeleri yuvarlatılmış bir plaka:
 ## Sketch
 Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler) başlatılır. Yüze ya da referans düzleme çizilen sketch, onlar yer değiştirince birlikte gider; düzlem bir yüzden belli bir uzaklıkta kurulabilir, uzaklık bir parametre olabilir.
 
-- **Araçlar:** Çizgi, Dikdörtgen, Daire, Yay, Çokgen, Kanal, Spline, Elips, Yazı, Kırp, Ofset, Ayna, Desen, köşede Radyus ve Pah.
+- **Araçlar:** Çizgi, Dikdörtgen, Daire, Yay, Çokgen, Kanal, Spline, Elips, Yazı, Kırp, Ofset, Ayna, Desen, Taşı (döndürür ve ölçekler de), köşede Radyus ve Pah.
+- **Çizimler:** açık sketch'in üstüne bırakılan bir DXF, DWG ya da SVG dosyası (örneğin bir logo) ona eklenir ve seçili kalır; **Taşı** onu yerine ve boyutuna getirir.
 - **Seçme:** tıklayın, eklemek için Shift+tık, ya da kutu çizin: sağa doğru, tümü içinde kalanları; sola doğru, değdiği her şeyi seçer.
 - **Çizme:** yataya ya da düşeye yakın çizgi oturur ve öyle kalır; başlangıç noktasına ya da başka bir noktaya yakın nokta onun üstüne düşer. Esc önce çizgiyi, sonra aracı bitirir.
 - **Kısıtlar** (şeritte; seçilene uyanlar etkin olur, işaretleri çizimin üstünde durur, tıklayınca seçilir, Delete siler): yatay, düşey, çakışık, dik, paralel, teğet, eşit, simetrik, doğrusal ve daha fazlası. **Ölçü** bir uzunluğu, yarıçapı, açıyı ya da uzaklığı sabitler. Değer, parametrelerden bir ifade olabilir (bkz. Parametreler).
@@ -142,7 +143,7 @@ Tezgâhı çalıştırmadan önce takım yollarını ve G-code'u her zaman kontr
 Analiz sonuçları tasarım için tahminlerdir, onaylı hesaplar değildir: önemli parçaları başka yollarla da doğrulayın.
 
 ## Dosyalar
-- **Dosya ▸ İçe aktar…** STEP, IGES, Parasolid XT, JT, Rhino 3dm, STL, OBJ, 3MF, DXF ve DWG okur. Dosyayı pencerenin üstüne bırakmak da olur.
+- **Dosya ▸ İçe aktar…** STEP, IGES, Parasolid XT, JT, Rhino 3dm, STL, OBJ, 3MF ile DXF, DWG ve SVG çizimlerini (sketch olarak) okur. Dosyayı pencerenin üstüne bırakmak da olur.
 - **Dosya ▸ … dışa aktar** STEP (PMI ile), IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazar.
 - Projeler `.nbx` dosyalarıdır. **Dosya ▸ Son açılanlar** en son açılanları listeler.
 - Kaydedilmemiş iş arka planda iki dakikada bir saklanır; bir çökme ya da elektrik kesintisinden sonraki açılışta geri getirilmek üzere sunulur.

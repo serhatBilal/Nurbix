@@ -18,6 +18,7 @@ pub(super) enum Act {
     TangentCircle,
     Mirror,
     Pattern,
+    Move,
     Project,
     Picture,
     Construction,
@@ -324,6 +325,12 @@ impl Host<Act> for SketchSession {
                 "the splines' curvature combs: how their bending changes along them",
                 false,
             ),
+            Act::Move => (
+                "Move",
+                None,
+                "move, turn and scale what is selected, a drawing brought in, say",
+                false,
+            ),
             Act::Picture => (
                 "Picture",
                 None,
@@ -349,7 +356,18 @@ impl Host<Act> for SketchSession {
     }
 
     fn popup(&mut self, ui: &mut egui::Ui, act: Act) {
+        // (fields and buttons, not the entries of a menu)
+        ui.reset_style();
         ui.set_min_width(220.0);
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            self.settings_of(ui, act)
+        });
+    }
+}
+
+impl SketchSession {
+    /// What a button with a window of its own asks for.
+    fn settings_of(&mut self, ui: &mut egui::Ui, act: Act) {
         match act {
             Act::Fillet | Act::Chamfer => {
                 let chamfer = act == Act::Chamfer;
@@ -403,6 +421,7 @@ impl Host<Act> for SketchSession {
                 });
             }
             Act::Pattern => self.pattern_popup(ui),
+            Act::Move => self.move_popup(ui),
             _ => {}
         }
     }
@@ -618,6 +637,7 @@ impl SketchSession {
                     menu(Act::Chamfer, Icon::Chamfer, "Chamfer"),
                     menu(Act::Offset, Icon::SkOffset, "Offset"),
                     menu(Act::Pattern, Icon::Pattern, "Pattern"),
+                    menu(Act::Move, Icon::Move, "Move"),
                     Btn {
                         enabled: any,
                         ..b(Act::Mirror, Icon::Mirror, "Mirror")
@@ -685,7 +705,12 @@ impl SketchSession {
             Act::Redo => self.redo_step(),
             Act::Finish => self.asked = Outcome::Finish,
             Act::Cancel => self.asked = Outcome::Cancel,
-            Act::Fillet | Act::Chamfer | Act::Offset | Act::CloseGaps | Act::Pattern => {}
+            Act::Fillet
+            | Act::Chamfer
+            | Act::Offset
+            | Act::CloseGaps
+            | Act::Pattern
+            | Act::Move => {}
         }
     }
 

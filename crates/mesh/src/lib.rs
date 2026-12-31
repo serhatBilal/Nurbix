@@ -42,7 +42,7 @@ pub mod turn_post;
 pub mod u3d;
 pub mod vcarve;
 pub mod weld;
-mod xml;
+pub mod xml;
 mod zip;
 pub use zip::read_zip;
 

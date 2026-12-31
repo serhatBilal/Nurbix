@@ -26,6 +26,8 @@ pub struct DxfSketch {
     pub circles: usize,
     pub ellipses: usize,
     pub splines: usize,
+    /// Whether the file says how large its drawing is.
+    pub sized: bool,
     /// Entities of kinds not read (splines, ellipses, text, blocks…), by kind.
     pub skipped: BTreeMap<String, usize>,
 }
@@ -33,31 +35,42 @@ pub struct DxfSketch {
 impl DxfSketch {
     /// One line on what was read, for the status bar.
     pub fn summary(&self) -> String {
-        let skipped = if self.skipped.is_empty() {
-            String::new()
-        } else {
+        use crate::i18n::tf;
+        let mut parts: Vec<String> = Vec::new();
+        if self.lines > 0 {
+            parts.push(tf!("{} lines", self.lines));
+        }
+        if self.arcs > 0 {
+            parts.push(tf!("{} arcs", self.arcs));
+        }
+        if self.circles > 0 {
+            parts.push(tf!("{} circles", self.circles));
+        }
+        if self.ellipses > 0 {
+            parts.push(tf!("{} ellipses", self.ellipses));
+        }
+        if self.splines > 0 {
+            parts.push(tf!("{} splines", self.splines));
+        }
+        let mut said = parts.join(", ");
+        if !self.skipped.is_empty() {
             let kinds: Vec<String> = self
                 .skipped
                 .iter()
                 .map(|(k, n)| format!("{n} {k}"))
                 .collect();
-            format!("; not read: {}", kinds.join(", "))
-        };
-        let curves = if self.ellipses + self.splines == 0 {
-            String::new()
-        } else {
-            format!(", {} ellipses, {} splines", self.ellipses, self.splines)
-        };
-        format!(
-            "{}: {} lines, {} arcs, {} circles{curves}{skipped}",
-            self.format, self.lines, self.arcs, self.circles
-        )
+            if !said.is_empty() {
+                said.push_str("; ");
+            }
+            said += &tf!("not read: {}", kinds.join(", "));
+        }
+        format!("{}: {said}", self.format)
     }
 }
 
 /// A drawn entity, in the file's units.
 #[derive(Clone, Debug)]
-enum Ent {
+pub(crate) enum Ent {
     Line([f64; 2], [f64; 2]),
     /// Centre, radius, start and end angle (radians), counter-clockwise.
     Arc([f64; 2], f64, f64, f64),
@@ -98,13 +111,13 @@ struct Block {
 
 /// A plane affine map `p ↦ m·p + t`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Aff {
-    m: [[f64; 2]; 2],
-    t: [f64; 2],
+pub(crate) struct Aff {
+    pub m: [[f64; 2]; 2],
+    pub t: [f64; 2],
 }
 
 impl Aff {
-    const ID: Aff = Aff {
+    pub const ID: Aff = Aff {
         m: [[1.0, 0.0], [0.0, 1.0]],
         t: [0.0, 0.0],
     };
@@ -116,13 +129,13 @@ impl Aff {
         ]
     }
 
-    fn at(&self, p: [f64; 2]) -> [f64; 2] {
+    pub fn at(&self, p: [f64; 2]) -> [f64; 2] {
         let d = self.dir(p);
         [d[0] + self.t[0], d[1] + self.t[1]]
     }
 
     /// `self` first, then `outer`.
-    fn then(&self, outer: &Aff) -> Aff {
+    pub fn then(&self, outer: &Aff) -> Aff {
         let c0 = outer.dir([self.m[0][0], self.m[1][0]]);
         let c1 = outer.dir([self.m[0][1], self.m[1][1]]);
         Aff {
@@ -131,16 +144,21 @@ impl Aff {
         }
     }
 
-    fn det(&self) -> f64 {
+    pub fn det(&self) -> f64 {
         self.m[0][0] * self.m[1][1] - self.m[0][1] * self.m[1][0]
     }
 
     /// The scale of a map that keeps shapes (turns, mirrors, one scale): circles stay circles.
     fn similar(&self) -> Option<f64> {
+        self.similar_within(1e-12)
+    }
+
+    /// [`Self::similar`], a share of `tol` either way forgiven.
+    pub fn similar_within(&self, tol: f64) -> Option<f64> {
         let (c0, c1) = ([self.m[0][0], self.m[1][0]], [self.m[0][1], self.m[1][1]]);
         let (l0, l1) = (c0[0].hypot(c0[1]), c1[0].hypot(c1[1]));
         let dot = c0[0] * c1[0] + c0[1] * c1[1];
-        (l0 > 0.0 && (l0 - l1).abs() <= 1e-12 * l0 && dot.abs() <= 1e-12 * l0 * l1).then_some(l0)
+        (l0 > 0.0 && (l0 - l1).abs() <= tol * l0 && dot.abs() <= tol * l0 * l1).then_some(l0)
     }
 
     /// Copy (`col`, `row`) of `ins`, block points to the insert's.
@@ -168,7 +186,7 @@ impl Aff {
 
 /// The singular values and the first left singular vector of `[a b; c d]`: the semi-axes and
 /// the major direction of the ellipse it makes of the unit circle.
-fn axes(m: [[f64; 2]; 2]) -> (f64, f64, [f64; 2]) {
+pub(crate) fn axes(m: [[f64; 2]; 2]) -> (f64, f64, [f64; 2]) {
     let (a, b, c, d) = (m[0][0], m[0][1], m[1][0], m[1][1]);
     // m mᵀ = [p q; q r]
     let (p, q, r) = (a * a + b * b, a * c + b * d, c * c + d * d);
@@ -225,7 +243,7 @@ fn arc_points(c: [f64; 2], r: f64, a0: f64, a1: f64) -> Vec<[f64; 2]> {
 
 /// `e` moved by `a`: circles and arcs stay what they are under maps that keep shapes;
 /// otherwise a circle becomes an ellipse and arcs become curves through their points.
-fn transform(e: &Ent, a: &Aff) -> Vec<Ent> {
+pub(crate) fn transform(e: &Ent, a: &Aff) -> Vec<Ent> {
     if *a == Aff::ID {
         return vec![e.clone()];
     }
@@ -876,7 +894,7 @@ impl Points {
     }
 }
 
-fn build(ents: &[Ent], unit: f64, skipped: BTreeMap<String, usize>) -> DxfSketch {
+pub(crate) fn build(ents: &[Ent], unit: f64, skipped: BTreeMap<String, usize>) -> DxfSketch {
     let s = |p: [f64; 2]| [p[0] * unit, p[1] * unit];
     // points closer than a millionth of the drawing's size are one
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -1055,6 +1073,7 @@ fn build(ents: &[Ent], unit: f64, skipped: BTreeMap<String, usize>) -> DxfSketch
         circles,
         ellipses,
         splines,
+        sized: true,
         skipped,
     }
 }

@@ -67,36 +67,52 @@ impl NurbixApp {
         hints
     }
 
-    /// Starts a sketch on the XY plane holding the lines, arcs and circles of a DXF or DWG file.
-    pub(super) fn import_dxf_sketch(&mut self, path: &std::path::Path) {
-        let dwg = path
+    /// Adds the lines, arcs, circles and curves of a DXF, DWG or SVG file to the sketch that is
+    /// open, or starts one with them on the XY plane.
+    pub(super) fn import_drawing(&mut self, path: &std::path::Path) {
+        let kind = path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+            .map_or(String::new(), |e| e.to_string_lossy().to_ascii_uppercase());
         let result = std::fs::read(path)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| {
-                if dwg {
-                    nurbix_dwg::read_dwg(&bytes).map(|d| crate::dxfin::from_dwg(&d))
-                } else {
-                    crate::dxfin::read_dxf(&String::from_utf8_lossy(&bytes))
-                }
+            .and_then(|bytes| match kind.as_str() {
+                "DWG" => nurbix_dwg::read_dwg(&bytes).map(|d| crate::dxfin::from_dwg(&d)),
+                "SVG" => crate::svgin::read_svg(&String::from_utf8_lossy(&bytes)),
+                _ => crate::dxfin::read_dxf(&String::from_utf8_lossy(&bytes)),
             });
         match result {
             Ok(d) if d.lines + d.arcs + d.circles + d.ellipses + d.splines == 0 => {
                 self.status = tf!("{} — nothing to sketch", d.summary());
             }
-            Ok(d) => {
+            Ok(d) if self.sketch.is_some() => {
                 self.status = tf!(
-                    "{}: pick a plane and an operation, then Finish sketch",
+                    "{}: added to the sketch and selected; Move places it",
                     d.summary()
                 );
-                self.sketch = Some(SketchSession::new(
-                    d.data,
-                    None,
-                    SketchOp::Extrude { depth: 5.0 },
-                ));
+                if let Some(s) = &mut self.sketch {
+                    s.add_drawing(&d.data.sk);
+                    s.status = std::mem::replace(&mut self.status, d.summary());
+                }
             }
-            Err(e) => self.status = tf!("{} import failed: {}", if dwg { "DWG" } else { "DXF" }, e),
+            Ok(d) => {
+                self.status = if d.sized {
+                    tf!(
+                        "{}: pick a plane and an operation, then Finish sketch",
+                        d.summary()
+                    )
+                } else {
+                    tf!(
+                        "{}: the file names no size: the first dimension you give scales all of it",
+                        d.summary()
+                    )
+                };
+                let mut s = SketchSession::new(d.data, None, SketchOp::Extrude { depth: 5.0 });
+                s.first = !d.sized;
+                self.sketch = Some(s);
+            }
+            Err(e) => {
+                self.status = tf!("{} import failed: {}", kind, crate::i18n::tr_said(&e));
+            }
         }
     }
 

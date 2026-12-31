@@ -129,7 +129,7 @@ impl SketchSession {
     }
 
     /// A curve or point of the sketch as a chain of points.
-    fn outline(&self, it: Item) -> Vec<[f64; 2]> {
+    pub(super) fn outline(&self, it: Item) -> Vec<[f64; 2]> {
         let sk = &self.data.sk;
         let round = |o: [f64; 2], r: f64, a0: f64, sweep: f64| {
             (0..=48)

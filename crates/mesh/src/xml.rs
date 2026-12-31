@@ -1,10 +1,10 @@
-//! A small XML reader for 3MF model files: elements and their attributes, in document order
+//! A small XML reader for 3MF models and SVG drawings: elements and their attributes, in document order
 //! (text, comments and declarations are skipped). Names lose their namespace prefix.
 
 use crate::Error;
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Event {
+pub enum Event {
     /// An element opens (`empty`: it closes at once, `<a/>`).
     Start {
         name: String,
@@ -16,7 +16,7 @@ pub(crate) enum Event {
 
 impl Event {
     /// The value of attribute `key` of a start event.
-    pub(crate) fn attr(&self, key: &str) -> Option<&str> {
+    pub fn attr(&self, key: &str) -> Option<&str> {
         match self {
             Event::Start { attrs, .. } => attrs
                 .iter()
@@ -32,7 +32,7 @@ fn local(name: &str) -> String {
 }
 
 /// Text with the five named entities and character references replaced.
-pub(crate) fn unescape(s: &str) -> String {
+pub fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -75,7 +75,7 @@ pub(crate) fn unescape(s: &str) -> String {
 }
 
 /// `s` with the characters XML gives a meaning escaped.
-pub(crate) fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -91,7 +91,7 @@ pub(crate) fn escape(s: &str) -> String {
 }
 
 /// The elements of `text`, in order.
-pub(crate) fn events(text: &str) -> Result<Vec<Event>, Error> {
+pub fn events(text: &str) -> Result<Vec<Event>, Error> {
     let b = text.as_bytes();
     let bad = |what: &str, at: usize| Error::Parse(format!("XML: {what} at byte {at}"));
     let skip_to = |from: usize, pat: &str| {

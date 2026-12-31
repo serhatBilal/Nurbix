@@ -121,6 +121,8 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("binary DXF is not read (save it as ASCII DXF)", "ikili DXF okunmuyor (ASCII DXF olarak kaydedin)"),
     ("not an ASCII DXF (line {}: '{}')", "ASCII DXF değil (satır {}: '{}')"),
     ("no ENTITIES section", "ENTITIES bölümü yok"),
+    ("this is no SVG drawing", "bu bir SVG çizimi değil"),
+    ("groups inside groups too deep", "iç içe gruplar çok derin"),
     ("unsupported file type '{}'", "desteklenmeyen dosya türü '{}'"),
     ("not a Nurbix project", "bir Nurbix projesi değil"),
     ("not a Nurbix project file", "bir Nurbix proje dosyası değil"),

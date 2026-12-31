@@ -9,8 +9,10 @@
 mod cluster;
 mod construct;
 mod linalg;
+mod moved;
 
 use linalg::{row_basis, solve_spd};
+pub use moved::{Moving, Similar};
 use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

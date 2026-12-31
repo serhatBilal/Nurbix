@@ -207,6 +207,8 @@ pub fn show<A: Copy + 'static>(
                         egui::Popup::menu(&r)
                             .id(ui.scope_id().with((salt, "folded", gi)))
                             .show(|ui| {
+                                let names = g.items.iter().map(|b| label_width(ui, b.name));
+                                ui.set_width(names.fold(70.0, f32::max) * 1.2 + 64.0);
                                 for b in &g.items {
                                     if let Some(a) = entry(ui, b, host) {
                                         clicked = Some(a);
@@ -276,7 +278,21 @@ pub fn show<A: Copy + 'static>(
 fn entry<A: Copy + 'static>(ui: &mut egui::Ui, b: &Btn<A>, host: &mut dyn Host<A>) -> Option<A> {
     let name = crate::i18n::tr(b.name);
     if b.menu {
-        ui.menu_button(format!("        {name}"), |ui| host.popup(ui, b.act));
+        // (its fields are clicked and typed in: it stays open till a click elsewhere)
+        let stay = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let (r, _) = egui::containers::menu::SubMenuButton::new(format!("          {name}"))
+            .config(stay)
+            .ui(ui, |ui| host.popup(ui, b.act));
+        let r = r.rect;
+        let at = egui::pos2(r.left() + 17.0, r.center().y);
+        let ink = super::palette(ui.ctx()).text;
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(at, egui::Vec2::splat(18.0)),
+            b.icon,
+            ink,
+        );
         return None;
     }
     let r = ui.add_enabled_ui(b.enabled, |ui| icons::row(ui, b.icon, name, b.on));

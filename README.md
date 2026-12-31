@@ -29,7 +29,7 @@
 ## Why Nurbix
 - **Exact solids.** Booleans, fillets, chamfers and shells keep exact B-Rep faces (planes, cylinders, cones, spheres, tori and NURBS), so what you export to STEP is the real geometry, not triangles.
 - **Everything in one program.** Constrained sketches, parametric features with an editable history, assemblies with mates, technical drawings, CAM toolpaths with G-code, and FEA.
-- **Opens what others send you.** STEP with PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, STL, OBJ and 3MF.
+- **Opens what others send you.** STEP with PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, SVG, STL, OBJ and 3MF.
 - **Small and private.** One download of a few tens of MB, no account, no licence server, no telemetry. Works offline.
 - **Scriptable.** A command line, a Python module and an MCP server so AI assistants can model with it.
 
@@ -79,7 +79,7 @@ The **lessons** inside the program (Help ▸ Lessons) show step by step which bu
 - **Reuse and checks:** families of parts from one table, rules watched while you work (thinnest wall, gap, mass), and features of your own to place on any part.
 - **CAM:** jobs from the blank to the part in several setups, each operation working on what the last one left, checked for collisions; four and five axis milling with a leaning tool; turning from bar with grooves, threads and parting off; 2.5D roughing and finishing, 3-axis finishing, drilling, 2D cutting and V-carving; stock simulation; G-code for GRBL, LinuxCNC, Mach3, Fanuc and Haas.
 - **Analysis:** strength studies of solids, thin walls and welded frames: stress, natural frequencies, buckling, heat, yielding and fatigue life, also of glued or touching parts; measuring, sections, zebra stripes, curvature combs, the continuity of joins and draft analysis; two versions of a part compared face by face.
-- **Files:** STEP (AP203/AP214/AP242, assemblies, colours, PMI and saved views), IGES, Parasolid XT (`.x_t`, `.x_b`), JT 9/10, Rhino `.3dm`, DXF and DWG R14–R2018 (2D), STL, OBJ, 3MF in; STEP, IGES, STL, OBJ, 3MF, glTF (`.glb`) and 3D PDF out; native `.nbx` projects. Meshes are turned back into solids with exact faces.
+- **Files:** STEP (AP203/AP214/AP242, assemblies, colours, PMI and saved views), IGES, Parasolid XT (`.x_t`, `.x_b`), JT 9/10, Rhino `.3dm`, DXF and DWG R14–R2018 (2D), SVG drawings, STL, OBJ, 3MF in; STEP, IGES, STL, OBJ, 3MF, glTF (`.glb`) and 3D PDF out; native `.nbx` projects. Meshes are turned back into solids with exact faces.
 
 ## Build and run
 Nurbix needs the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs it by itself) and a GPU with Vulkan, Metal or DirectX 12.

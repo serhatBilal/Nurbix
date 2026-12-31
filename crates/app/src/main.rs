@@ -79,6 +79,7 @@ mod sketch;
 mod sketcher;
 mod steps;
 mod strength;
+mod svgin;
 mod text;
 mod thread;
 mod tooling;

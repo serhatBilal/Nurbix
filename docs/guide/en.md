@@ -59,7 +59,8 @@ A plate with a hole and rounded corners:
 ## Sketches
 A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it). A sketch on a face or a reference plane goes with it when it moves; a plane can be made a distance from a face, and the distance can be a parameter.
 
-- **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Fillet and Chamfer at a corner.
+- **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Move (also turns and scales), Fillet and Chamfer at a corner.
+- **Drawings:** a DXF, DWG or SVG file (a logo, say) dropped on the open sketch is added to it and stays selected; **Move** brings it to its place and size.
 - **Selecting:** click, Shift+click for more, or drag a box: to the right it picks what lies wholly inside, to the left all it touches.
 - **Drawing:** a line near level or upright snaps to it and stays so; a point near the origin or another point lands on it. Esc ends the line, then the tool.
 - **Constraints** (on the ribbon, each lit when what is selected suits it; their signs stand on the drawing, a click picks one and Delete removes it): horizontal, vertical, coincident, perpendicular, parallel, tangent, equal, symmetric, collinear and more. **Dimension** fixes a length, a radius, an angle or a distance. A value can be an expression of parameters (see Parameters).
@@ -142,7 +143,7 @@ Always check toolpaths and G-code before running a machine.
 Analysis results are estimates for design, not certified calculations: check important parts by other means.
 
 ## Files
-- **File ▸ Import…** reads STEP, IGES, Parasolid XT, JT, Rhino 3dm, STL, OBJ, 3MF, DXF and DWG. You can also drop a file on the window.
+- **File ▸ Import…** reads STEP, IGES, Parasolid XT, JT, Rhino 3dm, STL, OBJ, 3MF, and DXF, DWG and SVG drawings (as sketches). You can also drop a file on the window.
 - **File ▸ Export…** writes STEP (with PMI), IGES, STL, OBJ, 3MF, glTF and 3D PDF.
 - Projects are `.nbx` files. **File ▸ Open recent** lists the latest ones.
 - Unsaved work is saved in the background every two minutes; after a crash or power cut the next start offers it back.

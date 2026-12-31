@@ -13,6 +13,7 @@ use std::f64::consts::PI;
 
 mod marks;
 mod panel;
+mod shift;
 mod underlay;
 #[cfg(test)]
 pub use panel::has_button;
@@ -406,6 +407,8 @@ pub struct SketchSession {
     pat_count: u32,
     pat_step: [f64; 2],
     pat_angle: f64,
+    /// What the Move button does to what is picked.
+    shift: shift::Shift,
     undo: Vec<Step>,
     redo: Vec<Step>,
     coalescing: bool,
@@ -478,6 +481,7 @@ impl SketchSession {
             pat_count: 3,
             pat_step: [10.0, 0.0],
             pat_angle: 360.0,
+            shift: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             coalescing: false,
@@ -822,7 +826,9 @@ impl SketchSession {
 
     fn hit(&self, w: [f64; 2]) -> Option<Item> {
         if let Some(p) = self.nearest_point(w, 9.0) {
-            return Some(Item::P(p));
+            if !self.crowded().contains(&p) {
+                return Some(Item::P(p));
+            }
         }
         let sk = &self.data.sk;
         let mut best: Option<(f64, Item)> = None;
@@ -1160,6 +1166,25 @@ impl SketchSession {
     }
 
     // ---------- drawing + input ----------
+    /// The points inside splines so full of them, at this zoom, that they would hide the
+    /// curve: neither drawn nor picked.
+    fn crowded(&self) -> std::collections::HashSet<Pt> {
+        let sk = &self.data.sk;
+        let mut all = std::collections::HashSet::new();
+        for i in 0..sk.num_splines() {
+            let through = sk.spline_points(SplineId(i));
+            let long: f64 = through
+                .windows(2)
+                .map(|w| (sk.point(w[0]), sk.point(w[1])))
+                .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+                .sum();
+            if through.len() > 2 && long * self.scale < 12.0 * (through.len() - 1) as f64 {
+                all.extend(&through[1..through.len() - 1]);
+            }
+        }
+        all
+    }
+
     pub fn canvas(&mut self, ui: &mut egui::Ui) -> Outcome {
         ui.spacing_mut().item_spacing.y = 0.0;
         self.tool_strip(ui);
@@ -1527,8 +1552,12 @@ impl SketchSession {
                 held,
             );
         }
+        let crowded = self.crowded();
         for i in 0..sk.num_points() {
             let p = Pt(i);
+            if crowded.contains(&p) && !is_sel(Item::P(p)) {
+                continue;
+            }
             let col = if is_sel(Item::P(p)) {
                 sel_col
             } else if loose(p) {
@@ -1542,6 +1571,8 @@ impl SketchSession {
                 col,
             );
         }
+        self.draw_shift(&painter, rect);
+        let sk = &self.data.sk;
         // preview of the element being drawn
         if let (Some(s), true) = (snapped, !matches!(self.pending, Pending::None)) {
             let stroke = Stroke::new(1.5_f32, pal.text.gamma_multiply(0.6));

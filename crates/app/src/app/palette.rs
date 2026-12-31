@@ -222,7 +222,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Import,
-        "File > Import STEP / IGES / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG…",
+        "File > Import STEP / IGES / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG / SVG…",
         "içe aktar dosya",
     ),
     (

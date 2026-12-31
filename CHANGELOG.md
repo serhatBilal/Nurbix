@@ -38,10 +38,18 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Equation curves** (Create ▸ Curves in space): a curve by formulas for x, y and z, or for a radius, an angle and
   a height, drawn while you type. Ten are ready to begin with, from a helix to a torus knot; the values in the
   formulas can be parameters. Sweep a section along one for a spring, a cable or a thread of your own.
+- **SVG drawings** open as sketches (File ▸ Import…, or drop the file on the window): a logo to engrave, a pattern
+  to cut. Circles and arcs come in as circles and arcs, the size is true where the file says it, else your first
+  dimension sets it. An SVG, DXF or DWG dropped on an open sketch is added to that sketch.
+- **Move** in sketches: what is selected is moved, turned and scaled together, or brought to a width you type, its
+  dimensions going along.
 - **More functions in formulas:** `exp`, `ln`, `log`, `sinh`, `cosh`, `tanh`, `atan2` and `mod`.
 
 ### Fixed
 - **Strength analysis:** a count could run over while the inside of a body was told from its outside.
+- **Sketches in a narrow window:** the sizes of Fillet, Chamfer, Offset and Pattern could not be typed once the
+  ribbon had folded them into a menu: the first click closed it. The folded menus also show their icons now.
+- **Points that crowd a spline** no longer hide it or take its clicks.
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point
   under the pointer; it was taken further along the edge.
 
