@@ -530,6 +530,13 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
                 }
             }
         }
+        Make::Frame(m) => {
+            for l in m.groups.iter_mut().flat_map(|g| &mut g.lines) {
+                if let crate::frames::Along::Edge(k, edge) = l {
+                    f(*k, Hold::Edge(edge));
+                }
+            }
+        }
         Make::Flat(how) => how.face.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Sweep(s) => {
             match &mut s.section {
@@ -540,7 +547,11 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
             curves(&mut s.guide, f);
         }
         Make::Wires(
-            Wires::Through { .. } | Wires::Equation(_) | Wires::Intersect | Wires::Combine,
+            Wires::Through { .. }
+            | Wires::Equation(_)
+            | Wires::Skeleton(_)
+            | Wires::Intersect
+            | Wires::Combine,
         )
         | Make::Mirror(_)
         | Make::Offset { .. }

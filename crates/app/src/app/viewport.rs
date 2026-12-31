@@ -186,7 +186,8 @@ impl NurbixApp {
         if taken || self.net_tool.is_some() {
             // (a click on a handle picks nothing behind it, nor one beside the control points)
         } else if resp.clicked_by(PointerButton::Primary)
-            && self.wire_tool.as_ref().is_some_and(|d| d.takes_points())
+            && (self.wire_tool.as_ref().is_some_and(|d| d.takes_points())
+                || self.skeleton_takes_points())
         {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (o, dir) = self.view_ray(rect, p);
@@ -198,8 +199,17 @@ impl NurbixApp {
                 let at = pick_snap(&shown, &self.cache, &project, cursor, 12.0, 6.0)
                     .or_else(|| pick_hit(&shown, &self.cache, o, dir).map(|(_, pt)| pt));
                 drop(shown);
-                self.wire_point(at);
+                match self.skeleton_takes_points() {
+                    true => self.skeleton_point(at),
+                    false => self.wire_point(at),
+                }
             }
+        } else if resp.clicked_by(PointerButton::Primary)
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.framing_click(rect, p))
+        {
+            // (a joint of the frame being made)
         } else if resp.clicked_by(PointerButton::Primary)
             && self.feature_pattern.is_some()
             && resp
@@ -512,6 +522,7 @@ impl NurbixApp {
         self.draw_bends(ui, rect);
         self.draw_punch(ui, rect);
         self.draw_lofted(ui, rect);
+        self.draw_framing(ui, rect);
         self.draw_pattern(ui, rect);
         self.fea_overlay(ui, rect);
 

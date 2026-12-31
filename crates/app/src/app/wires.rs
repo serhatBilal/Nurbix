@@ -510,7 +510,7 @@ fn said(name: &str, part: &Part) -> String {
 }
 
 /// The points of a spline, a row each.
-fn points_rows(ui: &mut egui::Ui, points: &mut Vec<[f64; 3]>) {
+pub(super) fn points_rows(ui: &mut egui::Ui, points: &mut Vec<[f64; 3]>) {
     let (mut away, mut up) = (None, None);
     egui::ScrollArea::vertical()
         .max_height(220.0)

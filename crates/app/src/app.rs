@@ -37,6 +37,7 @@ mod faces;
 mod family;
 mod fasteners;
 mod fea;
+mod framing;
 mod gview;
 mod halo;
 mod help;
@@ -540,6 +541,8 @@ pub struct NurbixApp {
     bends: Option<bends::BendDialog>,
     punch: Option<punch::PunchDialog>,
     lofted: Option<lofted::LoftedDialog>,
+    skeleton: Option<framing::SkeletonDialog>,
+    framing: Option<framing::FrameDialog>,
     /// Modify ▸ Feature pattern…, while open.
     feature_pattern: Option<patterns::FeaturePatternDialog>,
     /// Create ▸ Standard part…, while open.
@@ -908,6 +911,8 @@ impl NurbixApp {
             bends: None,
             punch: None,
             lofted: None,
+            skeleton: None,
+            framing: None,
             feature_pattern: None,
             standard_part: None,
             gears: None,
@@ -1561,6 +1566,8 @@ impl eframe::App for NurbixApp {
         self.bends_ui(ctx);
         self.punch_ui(ctx);
         self.lofted_ui(ctx);
+        self.skeleton_ui(ctx);
+        self.framing_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.gears_ui(ctx);

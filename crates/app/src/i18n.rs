@@ -388,7 +388,7 @@ mod tests {
     fn every_error_has_its_turkish() {
         const KERNEL: &str = "brep: boolean continuity direct features fill fillet gear helix loft \
             mold pipe plastic profile sections sections/along sheet shell surfacing sweep thread \
-            weldment wire; nurbs: construct; step: lib; iges: lib; fea: assembly buckling \
+            structure weldment wire; nurbs: construct; step: lib; iges: lib; fea: assembly buckling \
             contact fatigue fill frame hold modal plastic shell skin solve stuff thermal; mesh: lib cam cam/adaptive cut2d drill finish \
             minkowski points relief vcarve";
         // (what answers a program, not a person, and what a damaged project holds)

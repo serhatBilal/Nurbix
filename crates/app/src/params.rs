@@ -97,6 +97,11 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
                 (M::Sheet { to, .. }, "To") => Some(to),
                 (M::Wires(crate::derived::Wires::Iso { at, .. }), "Share across") => Some(at),
                 (M::Wires(crate::derived::Wires::Equation(e)), _) => e.value_mut(field),
+                (M::Wires(crate::derived::Wires::Skeleton(s)), _) => {
+                    let mut own = s.values_mut().into_iter();
+                    own.find(|(name, _)| *name == field).map(|(_, v)| v)
+                }
+                (M::Frame(f), "Gap at the joints") => Some(&mut f.gap),
                 (M::Blend { ends, .. }, "Tension 1") => Some(&mut ends[0].1),
                 (M::Blend { ends, .. }, "Tension 2") => Some(&mut ends[1].1),
                 (M::LoftedSheet { how, .. }, "Thickness") => Some(&mut how.thickness),
@@ -289,6 +294,15 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Tension 1",
         "Tension 2",
         "Slit width",
+        "Depth",
+        "Bays across",
+        "Bays deep",
+        "Levels",
+        "Span",
+        "Height at the supports",
+        "Rise in the middle",
+        "Panels",
+        "Gap at the joints",
         "Weight at the first",
         "Weight at the last",
         "Size at the start",

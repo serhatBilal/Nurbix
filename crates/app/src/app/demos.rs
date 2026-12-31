@@ -2213,6 +2213,14 @@ impl NurbixApp {
             (_, Some("flat-pattern")) => app.demo_flat(),
             (_, Some("solid-to-sheet")) => app.demo_walls(false),
             (_, Some(d @ ("sheet-form" | "sheet-form-made"))) => app.demo_punch(d),
+            (
+                _,
+                Some(
+                    d @ ("frame-lines" | "frame-members" | "frame-joints" | "frame-made" | "truss"),
+                ),
+            ) => {
+                app.demo_members(d);
+            }
             (_, Some(d @ ("sheet-loft" | "sheet-loft-made" | "sheet-loft-flat"))) => {
                 app.demo_lofted(d);
             }
@@ -2690,6 +2698,82 @@ impl NurbixApp {
             self.flat_of_selected();
             refresh_cache(&self.bodies, &mut self.cache);
         }
+        self.fit_view();
+    }
+
+    /// A machine stand in square tube and slotted rails: its lines in their window, the window
+    /// of its members, the members made; or a roof truss of angles and tubes.
+    fn demo_members(&mut self, what: &str) {
+        use crate::frames::{Along, FrameGroup, Which};
+        use crate::skeleton::{Cage, Skeleton, Truss, TrussKind};
+        self.open_skeleton();
+        if let Some(d) = &mut self.skeleton {
+            d.what = match what {
+                "truss" => Skeleton::Truss(Truss {
+                    kind: TrussKind::Pratt,
+                    span: 6000.0,
+                    height: 400.0,
+                    rise: 900.0,
+                    panels: 6.0,
+                }),
+                _ => Skeleton::Cage(Cage {
+                    size: [1200.0, 600.0, 900.0],
+                    bays: [2.0, 1.0, 2.0],
+                    floor: false,
+                    braces: what == "frame-made",
+                    ..Cage::default()
+                }),
+            };
+        }
+        if what == "frame-lines" {
+            self.camera.target = nurbix_nurbs::Vec3::new(600.0, 300.0, 400.0);
+            self.camera.dist = 2600.0;
+            return;
+        }
+        if let Some(d) = self.skeleton.take() {
+            self.apply_skeleton(d);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.open_frame();
+        let size = |g: &mut FrameGroup, name: &str| {
+            if let Some(s) = nurbix_brep::profiles::find(name) {
+                (g.size, g.is.shape) = (s.name.clone(), s.shape.clone());
+            }
+        };
+        if let Some(d) = &mut self.framing {
+            let first = d.what.groups[0].clone();
+            let groups: &[(&str, Which)] = match what {
+                "truss" => &[("CHS 48.3x3.2", Which::All), ("SHS 80x80x4", Which::All)],
+                "frame-made" => &[
+                    ("SHS 50x50x3", Which::All),
+                    ("CHS 33.7x2.6", Which::Slanted),
+                ],
+                _ => &[("SHS 50x50x3", Which::All), ("RHS 60x40x3", Which::Level)],
+            };
+            d.what.groups = (groups.iter())
+                .map(|(name, which)| {
+                    let mut g = first.clone();
+                    size(&mut g, name);
+                    g.which = *which;
+                    g
+                })
+                .collect();
+            if what == "truss" {
+                // its three chords, the lines that come first
+                let chord = |k| Along::Edge(0, nurbix_brep::EdgeRef::index(k));
+                d.what.groups[1].lines = (0..3).map(chord).collect();
+            }
+            d.at = 1;
+            (d.joints, d.knot) = (what == "frame-joints", 1);
+        }
+        self.fit_view();
+        if matches!(what, "frame-members" | "frame-joints") {
+            return;
+        }
+        if let Some(d) = self.framing.take() {
+            self.apply_frame(d);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
         self.fit_view();
     }
 

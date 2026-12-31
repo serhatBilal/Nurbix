@@ -3,7 +3,11 @@
 use super::*;
 
 /// The values of Properties that are counts and factors, not lengths.
-const PLAIN: [&str; 18] = [
+const PLAIN: [&str; 22] = [
+    "Bays across",
+    "Bays deep",
+    "Levels",
+    "Panels",
     "Factor",
     "Factor X",
     "Factor Y",
@@ -84,6 +88,10 @@ impl NurbixApp {
         let mut open_bends = false;
         let mut open_punch = false;
         let mut open_lofted = false;
+        let mut open_frame = false;
+        let mut open_skeleton = false;
+        let mut count_members = false;
+        let mut told: Option<String> = None;
         let mut look_changed = false;
 
         let mut track = |r: &egui::Response, flag: &mut bool| {
@@ -523,6 +531,20 @@ impl NurbixApp {
                             open_lofted |= ui.button(tr("Outlines…")).clicked();
                             ui.end_row();
                         }
+                        M::Frame(f) => {
+                            for (k, g) in f.groups.iter_mut().enumerate() {
+                                geom_changed |= super::framing::section_rows(
+                                    ui,
+                                    ("made", k),
+                                    &mut g.size,
+                                    &mut g.is.shape,
+                                );
+                            }
+                            dv(ui, "Gap at the joints", &mut f.gap, 0.0, &mut geom_changed);
+                            ui.label("");
+                            open_frame |= ui.button(tr("Lines and joints…")).clicked();
+                            ui.end_row();
+                        }
                         M::Trim { ahead, other } => {
                             ui.label(tr("Keep the other side"));
                             let mut back = !*ahead;
@@ -590,6 +612,20 @@ impl NurbixApp {
                                     if ui.button(tr("Formulas…")).clicked() {
                                         self.equation_wanted = Some(id);
                                     }
+                                    ui.end_row();
+                                }
+                                W::Skeleton(sk) => {
+                                    geom_changed |= super::framing::skeleton_rows(ui, sk);
+                                    for (name, v) in sk.values_mut() {
+                                        let count = super::framing::COUNTS.contains(&name);
+                                        let least = if count { 1.0 } else { 0.0 };
+                                        dv(ui, name, v, least, &mut geom_changed);
+                                    }
+                                    let path =
+                                        matches!(sk, crate::skeleton::Skeleton::Path { .. });
+                                    ui.label("");
+                                    let text = if path { "Points…" } else { "Lines…" };
+                                    open_skeleton |= ui.button(tr(text)).clicked();
                                     ui.end_row();
                                 }
                                 W::Project { dir, all, .. } => {
@@ -853,6 +889,23 @@ impl NurbixApp {
         if let (Some(was), Some(now)) = (part_name, now) {
             if was == b.name && now != was {
                 b.name = now;
+            }
+        }
+        if let Geometry::Linked {
+            from,
+            make: crate::derived::Make::Frame(f),
+        } = &b.geom
+        {
+            if crate::ui::section(ui, tr("Cut list")) {
+                match f.known(from) {
+                    Some(Ok(made)) => {
+                        let density = (b.density != self::properties::UNSET).then_some(b.density);
+                        let said = super::framing::cut_list_ui(ui, &made.rows, density);
+                        told = (!said.is_empty()).then_some(said);
+                    }
+                    Some(Err(_)) => {}
+                    None => count_members = ui.button(tr("Work it out")).clicked(),
+                }
             }
         }
         if let Geometry::Linked {
@@ -1316,6 +1369,9 @@ impl NurbixApp {
             self.selected_face = None;
             self.open_net_tool();
         }
+        if let Some(told) = told {
+            self.status = told;
+        }
         if open_own {
             self.open_own_edit(id, top_at);
         } else if open_walls {
@@ -1326,6 +1382,12 @@ impl NurbixApp {
             self.open_punch_of(id, top_at);
         } else if open_lofted {
             self.open_lofted_of(id);
+        } else if open_frame {
+            self.open_frame_of(id);
+        } else if open_skeleton {
+            self.open_skeleton_of(id);
+        } else if count_members {
+            self.count_members(id);
         }
         self.part_data_section(ui, id);
         self.component_section(ui, id);

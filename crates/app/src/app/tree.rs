@@ -104,6 +104,8 @@ fn body_icon(label: &str) -> Icon {
         "Extruded curves" => Icon::Thicken,
         "Loft" => Icon::Loft,
         "Lofted sheet" => Icon::LoftedSheet,
+        "Member frame" => Icon::Frame,
+        "Frame lines" | "Truss lines" | "Straight lines" => Icon::Skeleton,
         "Sweep" => Icon::Sweep,
         "Flat pattern" => Icon::Unfold,
         "Sheet metal" => Icon::Sheet,

@@ -141,6 +141,8 @@ pub enum Icon {
     Sheet,
     ToSheet,
     LoftedSheet,
+    Skeleton,
+    Frame,
     EdgeWall,
     BendLine,
     SheetTabs,
@@ -1048,6 +1050,38 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.46, 0.92), (0.50, 0.32)]);
             line(&[(0.92, 0.76), (0.68, 0.22)]);
         }
+        Icon::Skeleton | Icon::Frame => {
+            let low = [(0.10, 0.70), (0.42, 0.88), (0.90, 0.72), (0.58, 0.56)];
+            let up = |p: (f32, f32)| (p.0, p.1 - 0.42);
+            let draw = |a: (f32, f32), b: (f32, f32)| match icon {
+                Icon::Frame => {
+                    // (a bar as two lines)
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let l = dx.hypot(dy);
+                    let (nx, ny) = (-0.035 * dy / l, 0.035 * dx / l);
+                    fill(
+                        &[
+                            (a.0 + nx, a.1 + ny),
+                            (b.0 + nx, b.1 + ny),
+                            (b.0 - nx, b.1 - ny),
+                            (a.0 - nx, a.1 - ny),
+                        ],
+                        soft,
+                    );
+                    thin_line(&[(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny)]);
+                    thin_line(&[(a.0 - nx, a.1 - ny), (b.0 - nx, b.1 - ny)]);
+                }
+                _ => line(&[a, b]),
+            };
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                draw(up(low[i]), up(low[j]));
+                draw(low[i], up(low[i]));
+                if i < 2 || icon == Icon::Skeleton {
+                    draw(low[i], low[j]);
+                }
+            }
+        }
         Icon::EdgeWall => {
             closed(&[(0.06, 0.80), (0.28, 0.62), (0.68, 0.62), (0.46, 0.80)]);
             let wall = [(0.46, 0.80), (0.68, 0.62), (0.68, 0.24), (0.46, 0.42)];
@@ -1371,7 +1405,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 152] = [
+pub const ALL: [Icon; 154] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1506,6 +1540,8 @@ pub const ALL: [Icon; 152] = [
     Icon::Sheet,
     Icon::ToSheet,
     Icon::LoftedSheet,
+    Icon::Skeleton,
+    Icon::Frame,
     Icon::EdgeWall,
     Icon::BendLine,
     Icon::SheetTabs,

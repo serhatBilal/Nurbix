@@ -362,6 +362,7 @@ enum MakeDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slit: Option<f64>,
     },
+    Frame(Box<FrameDto>),
     Sweep(Box<SweepDto>),
     Trim {
         ahead: bool,
@@ -378,6 +379,429 @@ enum MakeDto {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         solid: bool,
     },
+}
+
+/// Members along lines (see `crate::frames::Frames`).
+#[derive(Serialize, Deserialize)]
+struct FrameDto {
+    groups: Vec<FrameGroupDto>,
+    /// Members alike end one at the other's side, not mitred.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    butt: bool,
+    /// Members are cut flat where they end, never to the shape of what they meet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    flat: bool,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    gap: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    joints: Vec<FrameJointDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FrameGroupDto {
+    size: String,
+    shape: ShapeDto,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    turned: f64,
+    #[serde(default)]
+    anchor: [f64; 2],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mirrored: bool,
+    lines: Vec<AlongDto>,
+    /// all, upright, level or slanted
+    which: String,
+}
+
+/// The lines of a source: all of them, or one.
+#[derive(Serialize, Deserialize)]
+struct AlongDto {
+    from: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge: Option<EdgeDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FrameJointDto {
+    /// The source, the line and its end.
+    at: (usize, usize, usize),
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    butt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<(usize, usize)>,
+}
+
+/// A section by its measures (see `nurbix_brep::profiles::Shape`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ShapeDto {
+    Beam {
+        h: f64,
+        b: f64,
+        tw: f64,
+        tf: f64,
+        r: f64,
+    },
+    Channel {
+        h: f64,
+        b: f64,
+        tw: f64,
+        tf: f64,
+        lean: f64,
+        at: f64,
+        r: [f64; 2],
+    },
+    Angle {
+        a: f64,
+        b: f64,
+        t: f64,
+        r: [f64; 2],
+    },
+    Tee {
+        h: f64,
+        b: f64,
+        tw: f64,
+        tf: f64,
+        lean: f64,
+        r: [f64; 3],
+    },
+    Box {
+        w: f64,
+        h: f64,
+        t: f64,
+        r: [f64; 2],
+    },
+    Round {
+        d: f64,
+        t: f64,
+    },
+    Bar {
+        w: f64,
+        h: f64,
+    },
+    Slotted {
+        n: [usize; 2],
+        size: f64,
+        slot: f64,
+        lip: f64,
+        wide: f64,
+        deep: f64,
+        bore: f64,
+    },
+    /// The outline and its holes.
+    Own(Vec<Vec<SegDto>>),
+}
+
+/// A piece of an outline: a line, or an arc by its centre, radius and angles.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SegDto {
+    Arc([f64; 5]),
+    Line([f64; 4]),
+}
+
+fn shape_to(s: &nurbix_brep::profiles::Shape) -> ShapeDto {
+    use nurbix_brep::profiles::Shape as S;
+    use nurbix_brep::Seg2;
+    match *s {
+        S::Beam { h, b, tw, tf, r } => ShapeDto::Beam { h, b, tw, tf, r },
+        S::Channel {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            at,
+            r,
+        } => ShapeDto::Channel {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            at,
+            r,
+        },
+        S::Angle { a, b, t, r } => ShapeDto::Angle { a, b, t, r },
+        S::Tee {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            r,
+        } => ShapeDto::Tee {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            r,
+        },
+        S::Box { w, h, t, r } => ShapeDto::Box { w, h, t, r },
+        S::Round { d, t } => ShapeDto::Round { d, t },
+        S::Bar { w, h } => ShapeDto::Bar { w, h },
+        S::Slotted {
+            n,
+            size,
+            slot,
+            lip,
+            wide,
+            deep,
+            bore,
+        } => ShapeDto::Slotted {
+            n,
+            size,
+            slot,
+            lip,
+            wide,
+            deep,
+            bore,
+        },
+        S::Own(ref p) => {
+            let seg = |s: &Seg2| match *s {
+                Seg2::Line { a, b } => SegDto::Line([a[0], a[1], b[0], b[1]]),
+                Seg2::Arc { center, r, a0, a1 } => SegDto::Arc([center[0], center[1], r, a0, a1]),
+            };
+            let all = std::iter::once(&p.outer).chain(&p.holes);
+            ShapeDto::Own(all.map(|l| l.segs.iter().map(seg).collect()).collect())
+        }
+    }
+}
+
+fn shape_from(s: ShapeDto) -> Result<nurbix_brep::profiles::Shape, String> {
+    use nurbix_brep::profiles::Shape as S;
+    use nurbix_brep::{Loop2, Profile, Seg2};
+    Ok(match s {
+        ShapeDto::Beam { h, b, tw, tf, r } => S::Beam { h, b, tw, tf, r },
+        ShapeDto::Channel {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            at,
+            r,
+        } => S::Channel {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            at,
+            r,
+        },
+        ShapeDto::Angle { a, b, t, r } => S::Angle { a, b, t, r },
+        ShapeDto::Tee {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            r,
+        } => S::Tee {
+            h,
+            b,
+            tw,
+            tf,
+            lean,
+            r,
+        },
+        ShapeDto::Box { w, h, t, r } => S::Box { w, h, t, r },
+        ShapeDto::Round { d, t } => S::Round { d, t },
+        ShapeDto::Bar { w, h } => S::Bar { w, h },
+        ShapeDto::Slotted {
+            n,
+            size,
+            slot,
+            lip,
+            wide,
+            deep,
+            bore,
+        } => S::Slotted {
+            n,
+            size,
+            slot,
+            lip,
+            wide,
+            deep,
+            bore,
+        },
+        ShapeDto::Own(loops) => {
+            let seg = |s: SegDto| match s {
+                SegDto::Line([a, b, c, d]) => Seg2::Line {
+                    a: [a, b],
+                    b: [c, d],
+                },
+                SegDto::Arc([x, y, r, a0, a1]) => Seg2::Arc {
+                    center: [x, y],
+                    r,
+                    a0,
+                    a1,
+                },
+            };
+            let mut all = loops.into_iter().map(|l| Loop2 {
+                segs: l.into_iter().map(seg).collect(),
+            });
+            let outer = all.next().ok_or("a section without an outline")?;
+            S::Own(Arc::new(Profile {
+                outer,
+                holes: all.collect(),
+            }))
+        }
+    })
+}
+
+fn frame_to(f: &crate::frames::Frames) -> FrameDto {
+    use crate::frames::{Along, FrameGroup, Joint};
+    use nurbix_brep::structure::Corner;
+    let along = |a: &Along| AlongDto {
+        from: a.source(),
+        edge: match a {
+            Along::All(_) => None,
+            Along::Edge(_, e) => Some(edge_to(e)),
+        },
+    };
+    let group = |g: &FrameGroup| FrameGroupDto {
+        size: g.size.clone(),
+        shape: shape_to(&g.is.shape),
+        turned: g.is.turned,
+        anchor: g.is.anchor,
+        mirrored: g.is.mirrored,
+        lines: g.lines.iter().map(along).collect(),
+        which: g.which.key().into(),
+    };
+    let joint = |j: &Joint| FrameJointDto {
+        at: (j.at.0 .0, j.at.0 .1, j.at.1),
+        butt: j.corner == Corner::Butt,
+        first: j.first,
+    };
+    FrameDto {
+        groups: f.groups.iter().map(group).collect(),
+        butt: f.corner == Corner::Butt,
+        flat: !f.fitted,
+        gap: f.gap,
+        joints: f.joints.iter().map(joint).collect(),
+    }
+}
+
+fn frame_from(f: FrameDto) -> Result<crate::frames::Frames, String> {
+    use crate::frames::{Along, FrameGroup, Frames, Joint, Which};
+    use nurbix_brep::structure::{Corner, Group};
+    let corner = |butt: bool| if butt { Corner::Butt } else { Corner::Mitre };
+    let group = |g: FrameGroupDto| -> Result<FrameGroup, String> {
+        let along = |a: AlongDto| match a.edge {
+            Some(e) => Along::Edge(a.from, edge_from(e)),
+            None => Along::All(a.from),
+        };
+        Ok(FrameGroup {
+            size: g.size,
+            is: Group {
+                shape: shape_from(g.shape)?,
+                turned: g.turned,
+                anchor: g.anchor,
+                mirrored: g.mirrored,
+            },
+            lines: g.lines.into_iter().map(along).collect(),
+            which: Which::of(&g.which).ok_or("a group of lines of an unknown kind")?,
+        })
+    };
+    let joint = |j: FrameJointDto| Joint {
+        at: ((j.at.0, j.at.1), j.at.2.min(1)),
+        corner: corner(j.butt),
+        first: j.first,
+    };
+    Ok(Frames {
+        groups: f.groups.into_iter().map(group).collect::<Result<_, _>>()?,
+        corner: corner(f.butt),
+        fitted: !f.flat,
+        gap: f.gap,
+        joints: f.joints.into_iter().map(joint).collect(),
+    })
+}
+
+/// Lines to stand members on (see `crate::skeleton::Skeleton`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SkeletonDto {
+    Path {
+        points: Vec<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+    },
+    Cage {
+        size: [f64; 3],
+        bays: [f64; 3],
+        floor: bool,
+        across: bool,
+        braces: bool,
+    },
+    Truss {
+        kind: String,
+        span: f64,
+        height: f64,
+        rise: f64,
+        panels: f64,
+    },
+}
+
+fn skeleton_to(s: &crate::skeleton::Skeleton) -> SkeletonDto {
+    use crate::skeleton::Skeleton as S;
+    match s {
+        S::Path { points, closed } => SkeletonDto::Path {
+            points: points.clone(),
+            closed: *closed,
+        },
+        S::Cage(c) => SkeletonDto::Cage {
+            size: c.size,
+            bays: c.bays,
+            floor: c.floor,
+            across: c.across,
+            braces: c.braces,
+        },
+        S::Truss(t) => SkeletonDto::Truss {
+            kind: t.kind.name().into(),
+            span: t.span,
+            height: t.height,
+            rise: t.rise,
+            panels: t.panels,
+        },
+    }
+}
+
+fn skeleton_from(s: SkeletonDto) -> Result<crate::skeleton::Skeleton, String> {
+    use crate::skeleton::{Cage, Skeleton as S, Truss, TrussKind};
+    Ok(match s {
+        SkeletonDto::Path { points, closed } => S::Path { points, closed },
+        SkeletonDto::Cage {
+            size,
+            bays,
+            floor,
+            across,
+            braces,
+        } => S::Cage(Cage {
+            size,
+            bays,
+            floor,
+            across,
+            braces,
+        }),
+        SkeletonDto::Truss {
+            kind,
+            span,
+            height,
+            rise,
+            panels,
+        } => {
+            let known = TrussKind::ALL.into_iter().find(|k| k.name() == kind);
+            S::Truss(Truss {
+                kind: known.ok_or("a truss of an unknown kind")?,
+                span,
+                height,
+                rise,
+                panels,
+            })
+        }
+    })
 }
 
 /// A sweep (see `crate::derived::Sweep`): of a face, else of curves.
@@ -467,6 +891,7 @@ enum WiresDto {
     },
     Intersect,
     Combine,
+    Skeleton(SkeletonDto),
     Iso {
         face: FaceDto,
         along_u: bool,
@@ -527,6 +952,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             ring: how.ring,
             guides: curves(guides),
         },
+        M::Frame(f) => MakeDto::Frame(Box::new(frame_to(f))),
         M::LoftedSheet { ends, how } => MakeDto::LoftedSheet {
             ends: (ends.each_ref()).map(|(k, f)| (*k, f.as_ref().map(face_to))),
             thickness: how.thickness,
@@ -585,6 +1011,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             },
             Wires::Intersect => WiresDto::Intersect,
             Wires::Combine => WiresDto::Combine,
+            Wires::Skeleton(s) => WiresDto::Skeleton(skeleton_to(s)),
             Wires::Iso { face, along_u, at } => WiresDto::Iso {
                 face: face_to(face),
                 along_u: *along_u,
@@ -710,6 +1137,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             },
             guides: curves(guides)?,
         },
+        MakeDto::Frame(f) => M::Frame(Box::new(frame_from(*f)?)),
         MakeDto::LoftedSheet {
             ends,
             thickness,
@@ -784,6 +1212,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             },
             WiresDto::Intersect => Wires::Intersect,
             WiresDto::Combine => Wires::Combine,
+            WiresDto::Skeleton(s) => Wires::Skeleton(skeleton_from(s)?),
             WiresDto::Iso { face, along_u, at } => Wires::Iso {
                 face: face_from(face),
                 along_u,

@@ -256,6 +256,33 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
             ],
         ),
         (
+            "Frames",
+            vec![
+                (
+                    "Lines",
+                    vec![
+                        (Run(Cmd::Skeleton), Icon::Skeleton, "Frame, truss"),
+                        (Run(Cmd::SelectEdges), Icon::EdgePick, "Pick edges"),
+                    ],
+                ),
+                (
+                    "Members",
+                    vec![
+                        (Run(Cmd::Frame), Icon::Frame, "Members"),
+                        (Run(Cmd::SketchCut), Icon::Pocket, "Cut"),
+                        (Run(Cmd::Hole), Icon::Hole, "Hole"),
+                    ],
+                ),
+                (
+                    "Documents",
+                    vec![
+                        (Run(Cmd::ExportDrawing), Icon::Drawing, "Drawing"),
+                        (Run(Cmd::Bom), Icon::Bom, "Parts list"),
+                    ],
+                ),
+            ],
+        ),
+        (
             "Mesh",
             vec![(
                 "Mesh",

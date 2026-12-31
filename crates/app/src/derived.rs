@@ -189,6 +189,8 @@ pub enum Wires {
         along_u: bool,
         at: f64,
     },
+    /// Straight lines members stand on.
+    Skeleton(crate::skeleton::Skeleton),
 }
 
 /// The pieces surfaces are knit into, and what healing them did.
@@ -293,6 +295,8 @@ pub enum Make {
     /// with the side ahead of it kept, or behind; and with `other` the second cut by the first
     /// likewise, the two joined along the cut.
     Trim { ahead: bool, other: Option<bool> },
+    /// Members along the lines of the sources.
+    Frame(Box<crate::frames::Frames>),
 }
 
 /// What a sweep carries: a flat face of a source (a solid), or curves (a surface).
@@ -338,6 +342,7 @@ impl Make {
                 Wires::Intersect => "Intersection curves",
                 Wires::Combine => "Combined curve",
                 Wires::Iso { .. } => "Face curve",
+                Wires::Skeleton(s) => s.label(),
             },
             Make::Sheet { solid: true, .. } => "Extruded curves",
             Make::Sheet { .. } => "Extruded surface",
@@ -358,6 +363,7 @@ impl Make {
             Make::LoftedSheet { .. } => "Lofted sheet",
             Make::Sweep(_) => "Sweep",
             Make::Trim { .. } => "Trim surface",
+            Make::Frame(_) => "Member frame",
         }
     }
 
@@ -462,6 +468,7 @@ impl Make {
                     .collect::<Result<_, _>>()?;
                 loft_sections(&sections, how, &guides).map_err(|e| e.to_string())
             }
+            Make::Frame(f) => Ok(f.made(from)?.part()),
             Make::LoftedSheet { ends, how } => {
                 let end = |(k, face): &(usize, Option<FaceRef>)| {
                     let part = from.get(*k).ok_or("an outline's body is missing")?.part()?;
@@ -747,6 +754,7 @@ fn wires(w: &Wires, from: &[Source]) -> Result<Vec<Edge>, String> {
             all,
         } => wire::project(&edges_of(curves, from)?, &source(*onto)?, dir.map(v3), *all),
         Wires::Equation(e) => return e.edges(),
+        Wires::Skeleton(s) => return s.edges(),
         Wires::Intersect => wire::intersection(&source(0)?, &source(1)?),
         Wires::Combine => wire::combined(&curves(0)?.wires, &curves(1)?.wires),
         Wires::Iso { face, along_u, at } => {

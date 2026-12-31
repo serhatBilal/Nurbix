@@ -108,6 +108,14 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   walls, bends, tabs, slots and forms, and lays sheets flat (`sheet_metal`, `sheet_from_solid`, `lofted_sheet`,
   `sheet_step`, `flat_pattern`).
 - **A Sheet metal tab** in the ribbon and a submenu under Create.
+- **Frames of members in space** (Create ▸ Frames, a tab of the ribbon): beams, tubes, angles, tees, bars and slotted
+  aluminium profiles along the lines of any body or the edges of a solid, straight or bent. More than 550 sizes of
+  EN and AISC tables with their radii, or a section of your own from a flat face.
+- **Joints of any number of members:** mitred or butted corners, members that run through, tubes notched and beams
+  coped to the shape of what they meet, crossing braces cut; each joint can be set by itself.
+- **Lines to build on:** a frame with bays, levels and braces, a roof truss, or straight lines from point to point,
+  their measures driven by parameters.
+- **Cut list** of a frame: count, section, length, end cuts and mass, to copy or to save as CSV.
 - **Bend tables**: K-factors, allowances or deductions by thickness, radius and angle, typed in or read from a CSV
   file, in place of one K-factor.
 - **Bends on drawings**: a flat pattern's bend lines say `UP 90° R2`, or have tags and a table.
