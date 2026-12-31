@@ -482,6 +482,7 @@ fn ascii(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             c if c.is_ascii() => c,
+            '\u{2044}' => '/',
             'ç' => 'c',
             'Ç' => 'C',
             'ğ' => 'g',

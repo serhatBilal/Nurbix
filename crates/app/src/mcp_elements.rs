@@ -8,7 +8,7 @@ use crate::element::insert::{held, key_on, pair, put, On, Round};
 use crate::element::mesh_of::Pair;
 use crate::element::wear::{carried, Work, STEELS};
 use crate::element::{shaft::ring_for, Element, Pin};
-use crate::fastener::{Fastener, FastenerKind, DIMS};
+use crate::fastener::{Fastener, FastenerKind, Form};
 use crate::mcp::{num, round, text, vec3, Session};
 use crate::model::{Geometry, Operand};
 use nurbix_brep::{Frame, Xform};
@@ -35,9 +35,10 @@ pub(crate) fn tools() -> Vec<Value> {
             "at": {"type": "number"}, "other_end": {"type": "boolean"}, "turned": {"type": "number"},
             "seat": {"type": "boolean"}, "name": {"type": "string"},
             "load": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}}}}),
-        json!({"name": "fastener", "description": "Standard parts with exact sizes: a `kind` of \"hex_bolt\" (ISO 4017), \"socket_screw\" (ISO 4762), \"hex_nut\" (ISO 4032) or \"washer\" (ISO 7089), M3 to M24. With `in` they are put into the holes of a body made with `hole`: the one whose mouth is nearest `at`, or all of a `size` with `every`; the thread size comes from the hole, the length from what it holds (or `length`), a screw's head sinks into its counterbore, a nut goes to the far side, and what sits there already (a washer) is stacked on. Without `in` one of `size` and `length` is made at `at`, its head along `dir` (default +Z).",
+        json!({"name": "fastener", "description": "Standard parts with exact sizes: bolts and screws, set screws, studs, nuts, washers and pins of ISO, EN and DIN, and (the `inch_` kinds) of ASME B18. `size` is written as on the sheet: \"M8\", \"M8x1\", \"1/4-20 UNC\", a washer's \"M8\" or \"1/4\", a pin's diameter \"8\"; `length` is in mm. With `in` they are put into the holes of a body made with `hole`: the one whose mouth is nearest `at`, or all of a `size` with `every`; the thread size comes from the hole, the length from what it holds (or `length`), a head sinks into its counterbore or countersink, a nut goes to the far side, and what sits there already (a washer) is stacked on. Without `in` one of `size` and `length` is made at `at`, its head along `dir` (default +Z). `detail`: \"full\" (default), \"simple\" (outer sizes alone) or \"threaded\" (the thread cut as a solid, slow).",
          "inputSchema": {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {
-            "kind": {"enum": ["hex_bolt", "socket_screw", "hex_nut", "washer"]}, "size": {"type": "string"}, "length": {"type": "number"},
+            "kind": {"enum": FastenerKind::all().map(|k| k.id()).collect::<Vec<_>>()}, "size": {"type": "string"}, "length": {"type": "number"},
+            "detail": {"enum": ["full", "simple", "threaded"]},
             "in": {"type": "string", "description": "a body's name"}, "every": {"type": "boolean"},
             "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
             "dir": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "name": {"type": "string"}}}}),
@@ -219,19 +220,31 @@ impl Session {
 
     /// The bolts, screws, nuts or washers asked for, at a place or in the holes of a body.
     pub(crate) fn fastener(&mut self, args: &Value) -> Result<Value, String> {
-        let kind = match crate::mcp::string(args, "kind")? {
-            "hex_bolt" => FastenerKind::HexBolt,
-            "socket_screw" => FastenerKind::SocketScrew,
-            "hex_nut" => FastenerKind::HexNut,
-            "washer" => FastenerKind::Washer,
-            other => return Err(format!("no kind '{other}'")),
+        let id = crate::mcp::string(args, "kind")?;
+        let kind = FastenerKind::from_id(id).ok_or_else(|| {
+            let all: Vec<&str> = FastenerKind::all().map(|k| k.id()).collect();
+            format!("no kind '{id}' ({})", all.join(", "))
+        })?;
+        let form = match args.get("detail").and_then(Value::as_str) {
+            None | Some("full") => Form::Shaped,
+            Some("simple") => Form::Simple,
+            Some("threaded") if kind.has_thread() => Form::Threaded,
+            Some("threaded") => return Err(format!("'{id}' has no thread")),
+            Some(other) => return Err(format!("detail '{other}': simple, full or threaded")),
         };
-        let size = args.get("size").and_then(Value::as_str);
-        let known = |s: &str| DIMS.iter().find(|d| d.name == s);
-        if let Some(s) = size.filter(|s| known(s).is_none()) {
-            let all: Vec<&str> = DIMS.iter().map(|d| d.name).collect();
-            return Err(format!("no size '{s}' ({})", all.join(", ")));
-        }
+        // (a size as the sheet writes it, however it is typed)
+        let plain = |s: &str| s.to_lowercase().replace(' ', "");
+        let known = |s: &str| {
+            let all = kind.sizes().into_iter();
+            all.into_iter().find(|n| plain(n) == plain(s))
+        };
+        let size =
+            match args.get("size").and_then(Value::as_str) {
+                Some(s) => Some(known(s).ok_or_else(|| {
+                    format!("no size '{s}' of '{id}' ({})", kind.sizes().join(", "))
+                })?),
+                None => None,
+            };
         let long = args
             .get("length")
             .map(|_| num(args, "length"))
@@ -244,7 +257,10 @@ impl Session {
             let b = &self.bodies[i];
             let wx = b.world_xform();
             let mut holes = crate::hole::holes(&b.geom, &wx);
-            holes.retain(|(_, h)| size.is_none_or(|s| h.size == s) && known(&h.size).is_some());
+            holes.retain(|(_, h)| {
+                let own = kind.size_for(&h.size);
+                own.is_some() && size.is_none_or(|s| own == Some(s))
+            });
             if args.get("every").and_then(Value::as_bool) != Some(true) {
                 let at = at.unwrap_or(Vec3::ZERO);
                 holes.sort_by(|a, b| {
@@ -254,15 +270,17 @@ impl Session {
                 holes.truncate(1);
             }
             if holes.is_empty() {
-                return Err(format!("'{name}' has no such hole made for a metric size"));
+                return Err(format!(
+                    "'{name}' has no such hole made for a size of '{id}'"
+                ));
             }
             let built = self.cache.get(b.id).ok_or("not built")?;
             for (note, spec) in &holes {
                 let depth = crate::fastener::depth_of(built, &wx, note);
-                let dims = known(&spec.size).ok_or("no such size")?;
-                let fit = crate::fastener::length_for(kind, dims, spec, depth);
-                let (at, up) = crate::fastener::seat_in(kind, note, spec, depth);
-                places.push((spec.size.clone(), long.unwrap_or(fit), at, up));
+                let own = kind.size_for(&spec.size).ok_or("no such size")?;
+                let fit = crate::fastener::length_for(kind, own, spec, depth);
+                let (at, up) = crate::fastener::seat_in(kind, own, note, spec, depth);
+                places.push((own.to_string(), long.unwrap_or(fit), at, up));
             }
         } else {
             let z = Vec3::new(0.0, 0.0, 1.0);
@@ -271,8 +289,8 @@ impl Session {
                 return Err("'dir' has no length".into());
             }
             let size = size.ok_or("a 'size' is needed (or 'in' a body with holes)")?;
-            let d = known(size).ok_or("no such size")?;
-            let fit = crate::fastener::length_at_least(3.0 * d.d);
+            let d = Fastener::new(kind, size, 1.0).dims();
+            let fit = kind.length_at_least(3.0 * d.ok_or("no such size")?.d);
             let up = up * (1.0 / up.length());
             places.push((
                 size.into(),
@@ -283,8 +301,14 @@ impl Session {
         }
         let mut made = Vec::new();
         for (size, length, at, up) in places {
-            let f = Fastener { kind, size, length };
-            f.part().ok_or("no such standard part")?;
+            let f = Fastener {
+                kind,
+                size,
+                length,
+                form,
+            };
+            f.part()
+                .ok_or_else(|| format!("{} is too short to be made", f.name()))?;
             let at = crate::fastener::seat_on(&self.bodies, at, up);
             let x = crate::model::rotation_between(Vec3::new(0.0, 0.0, 1.0), up)
                 .then(&Xform::translation(at));
@@ -493,6 +517,48 @@ mod tests {
         let study = json!({"seconds": 0.2, "joints": [{"body": "pinion", "motor": "speed", "speed": 300, "within": 0.05}, {"body": "wheel", "mate": 0, "brake": 6}]});
         let said = call(&mut s, "motion", json!({"study": study})).unwrap();
         assert!(said.contains("100"), "{said}");
+    }
+
+    #[test]
+    fn inch_and_countersunk_screws_and_cut_threads_are_made_by_the_assistant() {
+        let mut s = Session::default();
+        let plate = json!({"shape": "box", "size": [60, 40, 20], "name": "plate"});
+        call(&mut s, "create", plate).unwrap();
+        let hole = json!({"body": "plate", "at": [30, 20, 20], "size": "1/4-20 UNC", "kind": "countersink"});
+        call(&mut s, "hole", hole).unwrap();
+        let screw = json!({"kind": "inch_flat_screw", "in": "plate"});
+        let made = call(&mut s, "fastener", screw).unwrap();
+        assert!(
+            made.contains("ASME B18.3") && made.contains("1⁄4-20"),
+            "{made}"
+        );
+        // flush in its countersink: nothing overlaps
+        let clash = call(&mut s, "interference", json!({})).unwrap();
+        assert!(clash.contains("no"), "{clash}");
+        // (a metric kind has no size for that hole)
+        let metric = json!({"kind": "hex_nut", "in": "plate"});
+        assert!(call(&mut s, "fastener", metric).is_err());
+
+        let volume = |s: &mut Session, detail: &str| {
+            let bolt =
+                json!({"kind": "hex_bolt", "size": "m8 X 1", "length": 16, "detail": detail});
+            call(s, "fastener", bolt).map(|_| {
+                let last = s.bodies.len() - 1;
+                crate::model::build(&s.bodies[last].geom).volume
+            })
+        };
+        let [simple, full, cut] =
+            ["simple", "full", "threaded"].map(|d| volume(&mut s, d).unwrap());
+        assert!(simple > full && full > 1.05 * cut, "{simple} {full} {cut}");
+        assert!(volume(&mut s, "half").unwrap_err().contains("threaded"));
+        let washer = json!({"kind": "washer", "size": "M8", "detail": "threaded"});
+        assert!(call(&mut s, "fastener", washer)
+            .unwrap_err()
+            .contains("no thread"));
+        let short = json!({"kind": "countersunk_screw", "size": "M8", "length": 4});
+        assert!(call(&mut s, "fastener", short)
+            .unwrap_err()
+            .contains("too short"));
     }
 
     #[test]

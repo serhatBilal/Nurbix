@@ -94,13 +94,13 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Round corner:** click an edge near a corner, then **Modify ▸ Round corner…**.
 - **Full round:** click a narrow face (the top of a rib, the rim of a disc, the bottom of a groove), then **Modify ▸ Full round**: one round takes its place, with the radius that fits.
 - **Shell:** **Modify ▸ Shell…** hollows the body to a wall thickness; a face picked with **F2** stays open.
-- **Hole:** pick a flat face (**F2**), then **Modify ▸ Hole…**: simple, counterbored, countersunk or tapped, metric sizes M1.6 to M24, through or to a depth.
+- **Hole:** pick a flat face (**F2**), then **Modify ▸ Hole…**: simple, counterbored, countersunk or tapped, in metric (M1.6 to M36, fine threads too), inch (UNC, UNF) and pipe (G, NPT) sizes, through or to a depth.
 - **Thread:** pick the round edge at a shaft's or hole's end, then **Modify ▸ Thread**.
 - **Scale:** **Modify ▸ Scale…** makes a body larger or smaller: by a factor, by another along each axis, or to a size you type.
 - **Bend, twist, taper, stretch:** **Modify ▸ Bend, twist, taper, stretch…** flexes a body over all or a part of its length; the rest stays or goes along. The new shape is drawn while you choose.
 - **Curves by formulas:** **Create ▸ Curves in space ▸ Equation curve…** draws helices, spirals, waves and any curve you can write; sweep a section along it for a spring or a cable. A closed flat one becomes a solid with **Surface from curves ▸ Extrude curves…**.
 - **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…** (holes, cuts and bosses copied in a row, round an axis, along an edge, at points or all over a face; click a copy's dot to leave it out), **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…** (in two by a plane), **Split faces…** (the body stays one: part of a face then takes a load or a draft of its own).
-- **Standard parts:** **Create ▸ Standard part…** adds bolts, nuts and washers.
+- **Standard parts:** **Create ▸ Standard part…** adds bolts, screws, set screws, studs, nuts, washers and pins, by ISO and DIN in millimetres or by ASME in inches. Pick a hole first (**F2**) and the part takes its size and length from it. **Detail** says how much is shown: outer sizes, the full shape, or the thread cut as well.
 - **Gears:** **Create ▸ Gears…** makes two gears that fit each other: give the teeth, the module and the width. With power and speed it checks their strength. **Insert** puts them in mesh so that one turns the other.
 - **Bearings, keys, retaining rings, pins and seals:** pick a shaft or a bore (**F2**), then **Create ▸ Machine element…**. The sizes that fit are offered, and the keyway or groove is cut for you.
 

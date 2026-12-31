@@ -50,6 +50,35 @@ impl HoleDialog {
     }
 }
 
+/// A size index picked from a list parted by series, only those `shown`.
+pub(super) fn size_list(
+    ui: &mut egui::Ui,
+    size: &mut usize,
+    shown: impl Fn(&crate::sizes::Size) -> bool,
+) {
+    for series in crate::sizes::Series::ALL {
+        let all = SIZES.iter().enumerate();
+        let mut these = all
+            .filter(|(_, s)| s.series == series && shown(s))
+            .peekable();
+        if these.peek().is_none() {
+            continue;
+        }
+        ui.weak(tr(series.name()));
+        for (i, s) in these {
+            ui.selectable_value(size, i, s.name);
+        }
+    }
+}
+
+/// The size nearest `d` a window offers for a hole of `kind`, of the same system of units.
+fn nearest(d: f64, inch: bool, kind: HoleKind) -> usize {
+    let off = |i: &usize| (SIZES[*i].d - d).abs();
+    let fits = |i: &usize| SIZES[*i].offered(kind) && SIZES[*i].series.is_inch() == inch;
+    let all = (0..SIZES.len()).filter(fits);
+    all.min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(0)
+}
+
 impl NurbixApp {
     /// Opens Modify ▸ Hole… on the picked planar face: at the last measured point when it lies
     /// on the face, else where the face was clicked.
@@ -165,10 +194,10 @@ impl NurbixApp {
                 egui::Grid::new("hole_grid").num_columns(2).show(ui, |ui| {
                     ui.label(tr("Type"));
                     egui::ComboBox::from_id_salt("hole_kind")
-                        .selected_text(d.kind.name())
+                        .selected_text(tr(d.kind.name()))
                         .show_ui(ui, |ui| {
                             for k in HoleKind::ALL {
-                                ui.selectable_value(&mut d.kind, k, k.name());
+                                ui.selectable_value(&mut d.kind, k, tr(k.name()));
                             }
                         });
                     ui.end_row();
@@ -176,16 +205,14 @@ impl NurbixApp {
                     egui::ComboBox::from_id_salt("hole_size")
                         .selected_text(SIZES[d.size].name)
                         .show_ui(ui, |ui| {
-                            for (i, s) in SIZES.iter().enumerate() {
-                                ui.selectable_value(&mut d.size, i, s.name);
-                            }
+                            size_list(ui, &mut d.size, |s| s.offered(d.kind));
                         });
                     ui.end_row();
                     if d.kind != HoleKind::Tapped {
-                        ui.label(tr("Fit"));
+                        ui.label(tr("Clearance"));
                         ui.horizontal(|ui| {
                             for f in Fit::ALL {
-                                ui.selectable_value(&mut d.fit, f, f.name());
+                                ui.selectable_value(&mut d.fit, f, tr(f.name()));
                             }
                         });
                         ui.end_row();
@@ -209,6 +236,10 @@ impl NurbixApp {
                     });
                     ui.end_row();
                 });
+                // (a size there is no such hole for: the coarse one as wide)
+                if !SIZES[d.size].offered(d.kind) && d.choices() != d.made_for {
+                    d.size = nearest(SIZES[d.size].d, SIZES[d.size].series.is_inch(), d.kind);
+                }
                 // the tables' values for these choices, then as typed
                 if d.choices() != d.made_for {
                     d.spec = d.standard();
@@ -272,8 +303,8 @@ impl NurbixApp {
                     });
                 ui.weak(tr(
                     "On the face, at the last measured point (M) or where it was clicked. \
-                     ISO 273 clearances, DIN 974-1 counterbores (ISO 4762), ISO 10642 \
-                     countersinks, coarse threads.",
+                     Clearances of ISO 273 and ASME B18.2.8, counterbores of DIN 974-1 and ASME B18.3, \
+                     countersinks for ISO 10642 and ASME B18.3 screws.",
                 ));
                 let check = d.spec.check();
                 if let Err(e) = &check {
@@ -282,7 +313,7 @@ impl NurbixApp {
                 ui.horizontal_wrapped(|ui| {
                     let verb = if d.edit.is_some() { "Apply" } else { "Drill" };
                     if ui
-                        .add_enabled(check.is_ok(), egui::Button::new(verb))
+                        .add_enabled(check.is_ok(), egui::Button::new(tr(verb)))
                         .clicked()
                     {
                         apply = true;

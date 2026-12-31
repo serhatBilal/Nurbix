@@ -4219,14 +4219,17 @@ mod tests {
 
     #[test]
     fn a_standard_part_round_trips() {
-        let g = Geometry::Fastener(crate::fastener::Fastener {
-            kind: crate::fastener::FastenerKind::SocketScrew,
-            size: "M10".into(),
-            length: 35.0,
-        });
-        let json = serde_json::to_string(&geom_to(&g)).unwrap();
-        let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
-        assert_eq!(format!("{back:?}"), format!("{g:?}"));
+        use crate::fastener::{Fastener, FastenerKind, Form};
+        for form in Form::ALL {
+            let mut f = Fastener::new(FastenerKind::SocketScrew, "M10", 35.0);
+            f.form = form;
+            let g = Geometry::Fastener(f);
+            let json = serde_json::to_string(&geom_to(&g)).unwrap();
+            let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{g:?}"));
+            // a project from before the full shapes keeps its plain parts
+            assert_eq!(json.contains("form"), form != Form::Simple, "{json}");
+        }
     }
 
     #[test]

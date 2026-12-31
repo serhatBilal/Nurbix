@@ -94,13 +94,13 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Köşe yuvarlatma:** bir kenara köşesine yakın tıklayın, sonra **Değiştir ▸ Köşeyi yuvarlat…**.
 - **Tam yuvarlatma:** dar bir yüze tıklayın (kaburga sırtı, disk kenarı, kanal dibi), sonra **Değiştir ▸ Tam yuvarlatma**: yüzün yerini tek bir yuvarlatma alır, yarıçapı kendiliğinden bulunur.
 - **Kabuk:** **Değiştir ▸ Kabuk…** gövdeyi bir duvar kalınlığıyla oyar; **F2** ile seçilen yüz açık kalır.
-- **Delik:** düz bir yüz seçin (**F2**), sonra **Değiştir ▸ Delik…**: düz, havşa başlı, konik havşalı ya da dişli; M1.6'dan M24'e metrik ölçüler; boydan boya ya da bir derinliğe.
+- **Delik:** düz bir yüz seçin (**F2**), sonra **Değiştir ▸ Delik…**: düz, havşa başlı, konik havşalı ya da dişli; metrik (M1.6'dan M36'ya, ince dişler de), inç (UNC, UNF) ve boru (G, NPT) ölçülerinde; boydan boya ya da bir derinliğe.
 - **Diş:** bir milin ya da deliğin ucundaki dairesel kenarı seçin, sonra **Değiştir ▸ Diş**.
 - **Ölçek:** **Değiştir ▸ Ölçekle…** gövdeyi büyütür ya da küçültür: bir çarpanla, eksen eksen ayrı çarpanlarla ya da yazdığınız boyuta.
 - **Bükme, burma, daraltma, uzatma:** **Değiştir ▸ Bük, bur, daralt, uzat…** gövdeyi boyunun tamamında ya da bir bölümünde esnetir; kalanı yerinde durur ya da onunla gider. Yeni biçim siz seçerken çizilir.
 - **Formülle eğri:** **Oluştur ▸ Uzayda eğriler ▸ Denklem eğrisi…** helis, sarmal, dalga ve yazabildiğiniz her eğriyi çizer; yay ya da kablo için boyunca bir kesit süpürün. Düz ve kapalı olanı **Eğrilerden yüzey ▸ Eğrileri uzat…** ile katıya dönüşür.
 - **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…** (delik, kesim ve çıkıntıların sırayla, eksen çevresinde, kenar boyunca, noktalarda ya da bütün bir yüze kopyaları; bir kopyayı atlamak için noktasına tıklayın), **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…** (bir düzlemle ikiye), **Yüzleri böl…** (gövde tek kalır: yüzün bir kısmı kendi yükünü ya da eğimini alır).
-- **Standart parçalar:** **Oluştur ▸ Standart parça…** cıvata, somun ve pul ekler.
+- **Standart parçalar:** **Oluştur ▸ Standart parça…** cıvata, vida, setskur, saplama, somun, pul ve pim ekler: ISO ve DIN'e göre milimetre, ASME'ye göre inç ölçülerinde. Önce bir delik seçerseniz (**F2**) parça ölçüsünü ve boyunu ondan alır. **Ayrıntı** ne kadarının çizileceğini söyler: yalnız dış ölçüler, tam biçim ya da dişi de açılmış.
 - **Dişliler:** **Oluştur ▸ Dişliler…** birbirine uyan iki dişli yapar: diş sayılarını, modülü ve genişliği verin. Güç ve devir girilirse dayanımlarını denetler. **Ekle** ikisini birbirine geçmiş ve biri ötekini döndürecek biçimde yerleştirir.
 - **Rulman, kama, segman, pim ve keçe:** bir mil ya da delik seçin (**F2**), sonra **Oluştur ▸ Makine elemanı…**. Uyan boyutlar önerilir, kama yuvası ya da kanal sizin için açılır.
 

@@ -118,19 +118,24 @@ impl Outline {
             .any(|[a, b]| segments_cross(x0, x1, *b, *a))
     }
 
-    /// Whether the point `q` of `face`'s surface lies within its outline (a period either way).
+    /// Whether the point `q` of `face`'s surface lies within its outline (whole periods on).
     pub(crate) fn contains(&self, face: &Face, q: Vec3) -> bool {
         let (u, v) = face.surface.inverse(q, None);
         let periods = [face.surface.period_u(), face.surface.period_v()];
-        // the turns that bring `x` where the outline is
+        // the turns that bring `x` where the outline is (a groove wound round the face takes
+        // its outline as many turns on)
         let turned = |axis: usize, x: f64| {
             let (lo, hi) = self.wide[axis];
             let slack = 1e-6 * (hi - lo);
-            let period = periods[axis].unwrap_or(0.0);
-            [0.0, -1.0, 1.0, -2.0, 2.0]
-                .into_iter()
-                .take(if periods[axis].is_some() { 5 } else { 1 })
-                .map(move |k| x + k * period)
+            let period = periods[axis].filter(|t| *t > 0.0);
+            let (first, last) = period.map_or((0.0, 0.0), |t| {
+                (
+                    ((lo - slack - x) / t).ceil(),
+                    ((hi + slack - x) / t).floor(),
+                )
+            });
+            (first as i64..=last as i64)
+                .map(move |k| x + k as f64 * period.unwrap_or(0.0))
                 .filter(move |x| *x >= lo - slack && *x <= hi + slack)
         };
         let inside = |u: f64, v: f64| turned(0, u).any(|u| turned(1, v).any(|v| self.holds(u, v)));

@@ -4320,18 +4320,37 @@ fn goes_in(a: &Part, b: &Part, overlap: &TriMesh, least: f64) -> bool {
     into(a, b) || into(b, a)
 }
 
-/// Whether what a bolt or a screw and another body share is its thread in a tapped hole made
-/// for it: the hole is drawn as it is drilled, the thread as wide as it is outside.
+/// Whether what a bolt or a screw and another body share is its thread in a tapped hole or a
+/// nut made for it: the hole is drawn as it is drilled, the thread as wide as it is outside,
+/// and threads cut as solids are not turned to meet.
 fn in_its_thread(bolt: &Body, other: &Body, shared: &TriMesh) -> bool {
+    use crate::fastener::Group;
     let Geometry::Fastener(f) = &bolt.geom else {
         return false;
     };
-    let Some(d) = f.dims().filter(|_| f.kind.has_length()) else {
+    let screws = f.kind.has_thread() && f.kind.group() != Group::Nuts;
+    let Some(d) = f.dims().filter(|_| screws) else {
         return false;
     };
     let wx = bolt.world_xform();
     let (at, up) = (wx.point(Vec3::ZERO), wx.dir(Vec3::new(0.0, 0.0, 1.0)));
     let near = 1e-3 * d.d;
+    if let Geometry::Fastener(nut) = &other.geom {
+        let beside = |p: Vec3| {
+            let q = p - at;
+            (q - up * q.dot(up)).length()
+        };
+        let wx = other.world_xform();
+        let along = wx.dir(Vec3::new(0.0, 0.0, 1.0));
+        return nut.kind.group() == Group::Nuts
+            && nut.size == f.size
+            && along.cross(up).length() < 1e-6
+            && beside(wx.point(Vec3::ZERO)) < near
+            && shared
+                .vertices
+                .iter()
+                .all(|v| beside(*v) < 0.5 * d.d + near);
+    }
     crate::hole::holes(&other.geom, &other.world_xform())
         .iter()
         .filter(|(_, h)| h.kind == crate::hole::HoleKind::Tapped && h.size == f.size)
@@ -6749,11 +6768,8 @@ mod tests {
         hidden.id = 4;
         hidden.visible = false;
         // standard parts told apart by a number are the same part
-        let nut = crate::fastener::Fastener {
-            kind: crate::fastener::FastenerKind::HexNut,
-            size: "M8".into(),
-            length: 0.0,
-        };
+        use crate::fastener::{Fastener, FastenerKind};
+        let nut = Fastener::new(FastenerKind::HexNut, "M8", 0.0);
         let named = |id: u64, name: String| {
             let mut n = body(id, Geometry::Fastener(nut.clone()), [0.0; 3]);
             n.name = name;

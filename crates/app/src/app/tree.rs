@@ -890,14 +890,15 @@ impl NurbixApp {
                         }
                     });
                 }
-                let wanted = rows.state.filter.to_lowercase();
+                let wanted = crate::sizes::in_a_name(&rows.state.filter.to_lowercase());
                 let app = rows.app;
                 if wanted.trim().is_empty() {
                     rows.components(ui, None, 0.0);
                     rows.group(ui, &tree, 0.0);
                 } else {
                     for b in &app.bodies {
-                        if b.name.to_lowercase().contains(wanted.trim()) {
+                        let name = crate::sizes::in_a_name(&b.name.to_lowercase());
+                        if name.contains(wanted.trim()) {
                             rows.body(ui, b, 0.0);
                         }
                     }

@@ -252,10 +252,11 @@ impl Edge {
                 }
                 v
             }
-            Curve::Nurbs(_) => {
+            Curve::Nurbs(n) => {
                 let mut out = vec![self.curve.point(ta)];
                 adaptive(
                     &self.curve,
+                    n.knots(),
                     ta,
                     tb,
                     out[0],
@@ -291,9 +292,11 @@ fn arc_samples(c: &Curve, ta: f64, tb: f64, r: f64, defl: f64) -> Vec<Vec3> {
         .collect()
 }
 
+/// The points after `pa` of a chain within `defl` of the B-spline `c` from `ta` to `tb`.
 #[allow(clippy::too_many_arguments)]
 fn adaptive(
     c: &Curve,
+    knots: &[f64],
     ta: f64,
     tb: f64,
     pa: Vec3,
@@ -305,12 +308,39 @@ fn adaptive(
     let tm = 0.5 * (ta + tb);
     let pm = c.point(tm);
     let sag = (pm - (pa + pb) * 0.5).length();
-    if depth < 14 && (depth < 3 || sag > defl) {
-        adaptive(c, ta, tm, pa, pm, defl, depth + 1, out);
-        adaptive(c, tm, tb, pm, pb, defl, depth + 1, out);
+    if depth < 14 && (depth < 3 || sag > defl || comes_back(c, knots, [ta, tb], [pa, pb], defl)) {
+        adaptive(c, knots, ta, tm, pa, pm, defl, depth + 1, out);
+        adaptive(c, knots, tm, tb, pm, pb, defl, depth + 1, out);
     } else {
         out.push(pb);
     }
+}
+
+/// Whether a stretch of several of the spline's spans whose middle lies on its chord leaves the
+/// chord elsewhere: whole turns of a helix have their ends and their middles in line.
+fn comes_back(
+    c: &Curve,
+    knots: &[f64],
+    [ta, tb]: [f64; 2],
+    [pa, pb]: [Vec3; 2],
+    defl: f64,
+) -> bool {
+    let (lo, hi) = (ta.min(tb), ta.max(tb));
+    let first = knots.partition_point(|k| *k <= lo);
+    let within = knots[first..].partition_point(|k| *k < hi);
+    if within < 2 || knots[first] == knots[first + within - 1] {
+        return false;
+    }
+    // (at the golden section, which whole turns do not share out)
+    let q = c.point(ta + 0.381966 * (tb - ta)) - pa;
+    let d = pb - pa;
+    let l2 = d.dot(d);
+    let t = if l2 > 0.0 {
+        (q.dot(d) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (q - d * t).length() > defl
 }
 
 /// Douglas–Peucker simplification keeping both end points.

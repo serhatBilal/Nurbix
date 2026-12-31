@@ -68,6 +68,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   choose. Flat and round faces become exact round, ring-shaped and screw faces, and a body that would run into
   itself is refused. Also for meshes, the assistant (`flex`) and in Python (`bent`, `twisted`, `tapered`,
   `drawn_out`).
+- **Standard parts by the shelf.** Create ▸ Standard part… has 33 kinds where it had 4: bolts, screws, set screws,
+  studs, nuts, washers and pins by ISO, EN and DIN, and the inch ones of ASME B18, each in all its sizes and lengths
+  and with fine threads where they come so. They have their chamfers, sockets, points and domes now, or only their
+  outer sizes for big assemblies, or the thread itself cut as a solid. Parts in existing projects stay as they were.
+- **More hole and thread sizes.** Holes come in M1.6 to M36 and in inch sizes with their own clearances, counterbores
+  and 82° countersinks; tapped ones also in metric fine, UNF and the pipe threads G and NPT. Modify ▸ Thread cuts
+  metric fine, UNC and UNF too.
 - **The model behind the sketch.** A sketch opens on the face it is drawn on, with the edges of the bodies seen
   through it; corners and edges in its plane catch what is drawn near them.
 
@@ -79,6 +86,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   bodies it was a little off.
 - **The check for faces running through one another** takes a tenth of a second on a mesh of 50 000 triangles where it
   took ten.
+- **Threads on long shafts:** a helix whose turns came out even was drawn as a straight line, so Modify ▸ Thread
+  failed or took half a minute for some lengths. A thread cut from both ends of one rod is exact now, too.
+- **DXF drawings** left out letters such as ş, ğ or ł; they are all written now. The Hole window is in Turkish
+  throughout.
 - **Large feature patterns** are cut at once instead of one copy after another: 400 holes take about a second
   where they took minutes. Patterns in existing projects stay as they are.
 - **A ring cut through the wall of a tube** left its core on the wrong side of the hole and the cut failed.

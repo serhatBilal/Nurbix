@@ -1213,6 +1213,34 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d @ ("part-shelf" | "part-shelf-threads"))) => {
+                // every standard part once, in M8 or as near as it comes, in rows of eight
+                use crate::fastener::{Fastener, FastenerKind, Form};
+                for (i, kind) in FastenerKind::all().enumerate() {
+                    let sizes = kind.sizes();
+                    let off = |s: &str| {
+                        let d = Fastener::new(kind, s, 1.0).dims();
+                        d.map_or(f64::MAX, |d| (d.d - 8.0).abs())
+                    };
+                    let size = sizes.iter().min_by(|a, b| off(a).total_cmp(&off(b)));
+                    let mut part = Fastener::new(kind, size.copied().unwrap_or("M8"), 25.4);
+                    if d == "part-shelf-threads" && kind.has_thread() {
+                        part.form = Form::Threaded;
+                    }
+                    let (row, at) = (i / 8, i % 8);
+                    let place = [26.0 * at as f64, 44.0 * -(row as f64), 0.0];
+                    let name = part.name();
+                    let id = app.add(Geometry::Fastener(part), place);
+                    if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                        (b.name, b.color) = (name, [0.62, 0.64, 0.68]);
+                        // (heads up and towards the eye)
+                        b.rot = [-25.0, 0.0, 0.0];
+                    }
+                }
+                app.selected = None;
+                app.camera.set_view(-90.0, 48.0);
+                app.fit_view();
+            }
             (_, Some("tolerance-chain")) => app.chain_demo(),
             (_, Some("changes")) => app.changes_demo(),
             (_, Some(d)) if d.starts_with("gears") || d.starts_with("element") => {
@@ -3085,11 +3113,7 @@ impl NurbixApp {
         };
         let (upper, lower) = (pipe(self, true), pipe(self, false));
         let part = |app: &mut Self, kind, z: f64, turn: f64, color: [f32; 3]| {
-            let fastener = Fastener {
-                kind,
-                size: "M8".into(),
-                length: 35.0,
-            };
+            let fastener = Fastener::new(kind, "M8", 35.0);
             let id = app.add(Geometry::Fastener(fastener), [47.0, 0.0, z]);
             if let Some(b) = app.bodies.last_mut() {
                 (b.color, b.rot[0]) = (color, turn);

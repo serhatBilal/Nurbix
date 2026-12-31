@@ -34,14 +34,44 @@ fn a3(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
+/// The sizes a thread can be cut in, major diameter and pitch, by series.
+pub fn sizes() -> Vec<(&'static str, Vec<(f64, f64)>)> {
+    use crate::sizes::{Series, SIZES};
+    let coarse = nurbix_brep::thread::ISO_COARSE.to_vec();
+    let mut all = vec![(Series::Metric.name(), coarse)];
+    for series in [Series::MetricFine, Series::Unc, Series::Unf] {
+        let these = SIZES.iter().filter(|s| s.series == series);
+        all.push((series.name(), these.map(|s| (s.d, s.pitch)).collect()));
+    }
+    all
+}
+
+/// The size of a thread on a shaft of diameter `d`, or in a hole of it: the metric coarse one
+/// that fits best, or one of the others where that is off and theirs is exact.
+fn size_of(d: f64, external: bool) -> (f64, f64) {
+    let off = |s: &(f64, f64)| {
+        let drill = || crate::sizes::with(s.0, s.1).map_or(s.0 - s.1, |s| s.tap_drill);
+        let fit = if external { s.0 } else { drill() };
+        (fit - d).abs()
+    };
+    let all = sizes();
+    let best = |k: usize| {
+        let these = all[k].1.iter().copied();
+        these.min_by(|a, b| off(a).total_cmp(&off(b)))
+    };
+    let coarse = best(0).unwrap_or((d, 1.0));
+    let near = 0.05;
+    let mut others = (1..all.len()).filter_map(best);
+    match others.find(|s| off(s) < near) {
+        Some(s) if off(&coarse) > near => s,
+        _ => coarse,
+    }
+}
+
 impl Thread {
-    /// "M10x1.5 external, 15 long".
+    /// "M10x1.5", "1/4-20 UNC".
     pub fn name(&self) -> String {
-        let num = |x: f64| {
-            let s = format!("{:.3}", x);
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        };
-        format!("M{}x{}", num(self.major), num(self.pitch))
+        crate::sizes::callout(self.major, self.pitch)
     }
 
     pub fn part(&self) -> Option<Part> {
@@ -63,12 +93,6 @@ impl Thread {
         nurbix_brep::thread::groove(self.major, self.pitch, self.radius, self.external)
             .err()
             .map(|e| e.to_string())
-    }
-
-    /// Sets the metric size `d` with its coarse pitch.
-    pub fn set_size(&mut self, d: f64) {
-        self.major = d;
-        self.pitch = nurbix_brep::thread::coarse_pitch(d);
     }
 
     /// The thread on the cylinder that edge `ei` (of `part.edges()`) bounds at one end, `wx`
@@ -127,15 +151,7 @@ impl Thread {
             let n = f.surface.normal(u, w) * if f.same_sense { 1.0 } else { -1.0 };
             let external = n.dot(radial) > 0.0;
             let d = 2.0 * radius;
-            // the size: a shaft's diameter, or the size whose tap drill is the hole
-            let size = nurbix_brep::thread::ISO_COARSE
-                .iter()
-                .min_by(|a, b| {
-                    let fit = |s: &(f64, f64)| if external { s.0 } else { s.0 - s.1 };
-                    (fit(a) - d).abs().total_cmp(&(fit(b) - d).abs())
-                })
-                .copied()
-                .unwrap_or((d, 1.0));
+            let size = size_of(d, external);
             let x = circle.x;
             let t = Thread {
                 start: a3(wx.point(circle.o)),
@@ -150,7 +166,7 @@ impl Thread {
             };
             return match t.problem() {
                 None => Ok(t),
-                Some(_) => Err("no metric size fits this cylinder"),
+                Some(_) => Err("no size fits this cylinder"),
             };
         }
         Err(NOT)

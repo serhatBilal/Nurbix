@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// The solid of a section (distance from the z axis, height), counter-clockwise.
-pub(super) fn turned(section: &[[f64; 2]]) -> Result<Part, String> {
+pub(crate) fn turned(section: &[[f64; 2]]) -> Result<Part, String> {
     let n = section.len();
     let segs = (0..n)
         .map(|i| Seg2::Line {
@@ -25,7 +25,7 @@ pub(super) fn turned(section: &[[f64; 2]]) -> Result<Part, String> {
     })
 }
 
-pub(super) fn turned_of(p: Profile) -> Result<Part, String> {
+pub(crate) fn turned_of(p: Profile) -> Result<Part, String> {
     let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
     let plane = Frame {
         o: Vec3::ZERO,

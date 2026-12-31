@@ -1,5 +1,5 @@
-//! Holes made to a standard (Modify ▸ Hole…): simple, counterbored, countersunk and tapped ISO
-//! metric holes. A hole is cut by the revolution of its half section about its axis: a sketch
+//! Holes made to a standard (Modify ▸ Hole…): simple, counterbored, countersunk and tapped
+//! holes for the thread sizes of `crate::sizes`. A hole is cut by the revolution of its half section about its axis: a sketch
 //! tool whose sketch is made from the hole's spec, which stays with the sketch so the hole can
 //! be edited as a hole. A tapped hole keeps its thread for the cosmetic thread: a ring at the
 //! major diameter around its mouth in the 3D view, its callout and its lines on the drawing.
@@ -11,106 +11,7 @@ use nurbix_nurbs::Vec3;
 use nurbix_solver::Sketch;
 use serde::{Deserialize, Serialize};
 
-/// An ISO metric coarse thread and the holes made for its screws.
-pub struct Size {
-    pub name: &'static str,
-    /// Nominal (major) diameter and pitch.
-    pub d: f64,
-    pub pitch: f64,
-    /// Tap drill diameter.
-    pub tap_drill: f64,
-    /// Clearance hole diameters (ISO 273 fine, medium, coarse).
-    pub clearance: [f64; 3],
-    /// Counterbore for a socket head cap screw (ISO 4762, DIN 974-1): diameter, depth.
-    pub cbore: [f64; 2],
-    /// Countersink diameter at the face for a countersunk socket screw (ISO 10642, 90°).
-    pub csink: f64,
-}
-
-const fn size(
-    name: &'static str,
-    d: f64,
-    pitch: f64,
-    tap_drill: f64,
-    clearance: [f64; 3],
-    cbore: [f64; 2],
-    csink: f64,
-) -> Size {
-    Size {
-        name,
-        d,
-        pitch,
-        tap_drill,
-        clearance,
-        cbore,
-        csink,
-    }
-}
-
-pub const SIZES: [Size; 14] = [
-    size("M1.6", 1.6, 0.35, 1.25, [1.7, 1.8, 2.0], [3.5, 1.8], 3.4),
-    size("M2", 2.0, 0.4, 1.6, [2.2, 2.4, 2.6], [4.4, 2.3], 4.2),
-    size("M2.5", 2.5, 0.45, 2.05, [2.7, 2.9, 3.1], [5.5, 2.9], 5.1),
-    size("M3", 3.0, 0.5, 2.5, [3.2, 3.4, 3.6], [6.5, 3.4], 7.1),
-    size("M4", 4.0, 0.7, 3.3, [4.3, 4.5, 4.8], [8.0, 4.4], 9.4),
-    size("M5", 5.0, 0.8, 4.2, [5.3, 5.5, 5.8], [10.0, 5.4], 11.6),
-    size("M6", 6.0, 1.0, 5.0, [6.4, 6.6, 7.0], [11.0, 6.4], 13.9),
-    size("M8", 8.0, 1.25, 6.8, [8.4, 9.0, 10.0], [15.0, 8.6], 18.4),
-    size(
-        "M10",
-        10.0,
-        1.5,
-        8.5,
-        [10.5, 11.0, 12.0],
-        [18.0, 10.6],
-        22.8,
-    ),
-    size(
-        "M12",
-        12.0,
-        1.75,
-        10.2,
-        [13.0, 13.5, 14.5],
-        [20.0, 12.6],
-        27.3,
-    ),
-    size(
-        "M14",
-        14.0,
-        2.0,
-        12.0,
-        [15.0, 15.5, 16.5],
-        [24.0, 14.6],
-        31.2,
-    ),
-    size(
-        "M16",
-        16.0,
-        2.0,
-        14.0,
-        [17.0, 17.5, 18.5],
-        [26.0, 16.6],
-        34.0,
-    ),
-    size(
-        "M20",
-        20.0,
-        2.5,
-        17.5,
-        [21.0, 22.0, 24.0],
-        [33.0, 20.6],
-        40.7,
-    ),
-    size(
-        "M24",
-        24.0,
-        3.0,
-        21.0,
-        [25.0, 26.0, 28.0],
-        [40.0, 24.8],
-        48.4,
-    ),
-];
+pub use crate::sizes::SIZES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoleKind {
@@ -138,7 +39,7 @@ impl HoleKind {
     }
 }
 
-/// The fit of a clearance hole (ISO 273 fine, medium, coarse).
+/// The fit of a clearance hole (ISO 273 fine, medium, coarse; ASME B18.2.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fit {
     Close,
@@ -151,9 +52,9 @@ impl Fit {
 
     pub fn name(self) -> &'static str {
         match self {
-            Fit::Close => "Close",
-            Fit::Normal => "Normal",
-            Fit::Loose => "Loose",
+            Fit::Close => "Close fit",
+            Fit::Normal => "Normal fit",
+            Fit::Loose => "Loose fit",
         }
     }
 }
@@ -211,7 +112,7 @@ impl HoleSpec {
             depth,
             through,
             cbore: s.cbore,
-            csink: [s.csink, 90.0],
+            csink: [s.csink, s.csink_angle()],
             thread,
         }
     }
@@ -315,7 +216,7 @@ impl HoleSpec {
         let size = if self.size.is_empty() || self.kind == HoleKind::Simple {
             format!("Ø{}", crate::expr::show(self.diameter))
         } else {
-            self.size.clone()
+            crate::sizes::in_a_name(&self.size)
         };
         format!("{size} {}", self.kind.name().to_lowercase())
     }
@@ -342,10 +243,10 @@ impl HoleSpec {
         }
     }
 
-    /// The callout of a tapped hole's thread: "M8x1.25 DEPTH 12", "M8x1.25 THRU".
+    /// The callout of a tapped hole's thread: "M8x1.25 DEPTH 12", "1/4-20 UNC THRU".
     pub fn thread_callout(&self) -> String {
         let [d, p, len] = self.thread;
-        let size = format!("M{}x{}", crate::expr::show(d), crate::expr::show(p));
+        let size = crate::sizes::callout(d, p);
         match self.depth {
             None => format!("{size} THRU"),
             Some(_) => format!("{size} DEPTH {}", crate::expr::show(len)),

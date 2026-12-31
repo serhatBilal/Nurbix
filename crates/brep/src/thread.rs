@@ -168,8 +168,10 @@ pub fn thread_tool(
 mod tests {
     use super::*;
     use crate::boolean::boolean;
+    use crate::exact::boolean_exact;
+    use crate::massprops::mass_props;
     use crate::primitives::cylinder_part;
-    use crate::tess::{tessellate_part, TessParams};
+    use crate::tess::{tessellate_part, tessellate_part_tagged, TessParams};
     use nurbix_mesh::csg::BoolOp;
 
     fn measured(p: &Part) -> (f64, bool) {
@@ -289,5 +291,72 @@ mod tests {
         assert_eq!(groove(d, p, 3.0, true), Err(ThreadError::WrongCylinder));
         assert_eq!(groove(d, p, 5.5, false), Err(ThreadError::WrongCylinder));
         assert_eq!(groove(d, 0.0, 5.0, true), Err(ThreadError::BadSize));
+    }
+
+    #[test]
+    fn a_thread_of_whole_or_half_turns_is_cut_like_any_other() {
+        // (its helix has its ends and its middles in line)
+        let (d, p) = (16.0, 2.0);
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let rod = cylinder_part(0.5 * d, 70.0);
+        let gone = |long: f64| {
+            let tool = thread_tool(Vec3::ZERO, z, x, 0.5 * d, d, p, long, true).unwrap();
+            for ce in tool
+                .faces
+                .iter()
+                .flat_map(|f| &f.loops)
+                .flat_map(|l| &l.coedges)
+            {
+                let n = ce.edge.polyline(0.01).len();
+                assert!(n == 2 || n as f64 > 16.0 * long / p, "{n} points");
+            }
+            let cut = boolean(&rod, &tool, BoolOp::Subtract).unwrap();
+            let (v, closed) = measured(&cut);
+            assert!(closed, "{long}");
+            measured(&rod).0 - v
+        };
+        // 31, 31.5 and 32 turns, each of its groove
+        let [a, b, c] = [61.0, 62.0, 63.0].map(gone);
+        for (more, long) in [(b, 62.0), (c, 63.0)] {
+            assert!((more / a - long / 61.0).abs() < 0.01, "{a} {more}");
+        }
+    }
+
+    #[test]
+    fn a_rod_is_threaded_from_both_ends() {
+        // (its first groove winds the rod's outline many turns on: the second is cut in what
+        // lies beyond them)
+        let (d, p) = (12.0, 1.75);
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let rod = cylinder_part(0.5 * d, 80.0);
+        let low = thread_tool(Vec3::ZERO, z, x, 0.5 * d, d, p, 12.0, true).unwrap();
+        let high = thread_tool(z * 80.0, z * -1.0, x, 0.5 * d, d, p, 30.0, true).unwrap();
+        let cut = |a: &Part, b: &Part| boolean_exact(a, b, BoolOp::Subtract).unwrap();
+        // (measured on the faces themselves: the triangles' own error is as large as the bound)
+        let volume = |part: &Part| {
+            assert!(measured(part).1);
+            let (m, tags, _) = tessellate_part_tagged(part, &TessParams::for_part(part));
+            mass_props(part, &m, &tags).volume
+        };
+        let gone = |part: &Part| volume(&rod) - volume(part);
+        let (one, other) = (cut(&rod, &low), cut(&rod, &high));
+        for f in &one.faces {
+            if let crate::Surface::Cylinder { .. } = &f.surface {
+                let outline = crate::tess::face_outline(f, 0.01).unwrap();
+                for (h, within) in [(-1.0, false), (15.0, true), (45.0, true), (81.0, false)] {
+                    let q = Vec3::new(0.5 * d * 0.6, 0.5 * d * 0.8, h);
+                    assert_eq!(crate::tess::outline_contains(f, &outline, q), within, "{h}");
+                }
+            }
+        }
+        let both = gone(&one) + gone(&other);
+        for part in [cut(&one, &high), cut(&other, &low)] {
+            assert_eq!(part.faces.len(), 11);
+            assert!(
+                (gone(&part) / both - 1.0).abs() < 1e-5,
+                "{} {both}",
+                gone(&part)
+            );
+        }
     }
 }

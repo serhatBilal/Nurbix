@@ -379,22 +379,16 @@ impl NurbixApp {
                 }
                 Geometry::Fastener(f) => {
                     ui.label(tr("Part"));
-                    ui.label(f.kind.name());
+                    ui.label(tr(f.kind.name()));
                     ui.end_row();
+                    let was = (f.size.clone(), f.form);
                     ui.label(tr("Size"));
-                    let mut size = f.size.clone();
-                    egui::ComboBox::from_id_salt("fastener_size")
-                        .selected_text(size.clone())
-                        .show_ui(ui, |ui| {
-                            for d in &crate::fastener::DIMS {
-                                ui.selectable_value(&mut size, d.name.to_string(), d.name);
-                            }
-                        });
+                    super::fasteners::size_choice(ui, f.kind, &mut f.size);
                     ui.end_row();
-                    if size != f.size {
-                        f.size = size;
-                        part_resized = true;
-                    }
+                    ui.label(tr("Detail"));
+                    super::fasteners::form_choice(ui, f.kind, &mut f.form);
+                    ui.end_row();
+                    part_resized |= (f.size.clone(), f.form) != was;
                     if f.kind.has_length() {
                         dv(ui, "Length", &mut f.length, 1.0, &mut geom_changed);
                     }
@@ -1037,15 +1031,16 @@ impl NurbixApp {
                     egui::ComboBox::from_id_salt(("thread size", k))
                         .selected_text(format!("{} {kind}", t.name()))
                         .show_ui(ui, |ui| {
-                            for (d, p) in nurbix_brep::thread::ISO_COARSE {
-                                let label = format!("M{}x{}", d, p);
-                                if ui
-                                    .selectable_label(t.major == d && t.pitch == p, label)
-                                    .clicked()
-                                {
-                                    t.set_size(d);
-                                    geom_changed = true;
-                                    self.edit_started = true;
+                            for (series, these) in crate::thread::sizes() {
+                                ui.weak(tr(series));
+                                for (d, p) in these {
+                                    let on = (t.major, t.pitch) == (d, p);
+                                    let label = crate::sizes::callout(d, p);
+                                    if ui.selectable_label(on, label).clicked() {
+                                        (t.major, t.pitch) = (d, p);
+                                        geom_changed = true;
+                                        self.edit_started = true;
+                                    }
                                 }
                             }
                         });

@@ -98,7 +98,15 @@ pub fn tr_lead(text: &str) -> String {
     // (a size stands as it is, what follows it may have a translation: "Ø6.6 simple")
     match text.split_once(' ') {
         Some((size, rest)) if size.contains(|c: char| c.is_ascii_digit()) => {
-            format!("{size} {}", tr_lead(rest))
+            // (an inch size is two words: "1⁄4-20 UNC tapped")
+            let ends = rest.rsplit_once(' ');
+            let last = ends.and_then(|(more, last)| Some((more, table().get(last)?)));
+            match last {
+                Some((more, last)) if table().get(rest).is_none() => {
+                    format!("{size} {more} {last}")
+                }
+                _ => format!("{size} {}", tr_lead(rest)),
+            }
         }
         _ => text.to_string(),
     }
@@ -757,6 +765,8 @@ mod tests {
         assert_eq!(tr_lead("Box"), "Kutu");
         assert_eq!(tr_lead("Cut Cylinder"), "Kes Silindir");
         assert_eq!(tr_lead("Gizmo 3"), "Gizmo 3");
+        assert_eq!(tr_lead("Ø6.6 simple"), "Ø6.6 düz");
+        assert_eq!(tr_lead("1⁄4-20 UNC tapped"), "1⁄4-20 UNC dişli");
         // what went wrong: with its numbers and names, and what is said behind a colon
         for (said, tr) in [
             ("edge not found", "kenar bulunamadı"),

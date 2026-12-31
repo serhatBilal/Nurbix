@@ -1538,6 +1538,7 @@ fn align_start(seq: Poly, axis: usize, period: f64, target: f64, near: f64) -> P
     } else {
         [near, target]
     };
+    let turns = turns_over(&uv, axis, period);
     let clear = |i: usize| {
         let mut to = uv[i];
         let k = ((target - at(to, axis)) / period).round();
@@ -1548,7 +1549,7 @@ fn align_start(seq: Poly, axis: usize, period: f64, target: f64, near: f64) -> P
             if j == i || j1 == i {
                 return true;
             }
-            [-period, 0.0, period].iter().all(|d| {
+            turns.iter().all(|d| {
                 let (mut q0, mut q1) = (uv[j], uv[j1]);
                 shift(&mut q0, axis, k * period + d);
                 // (the side closing the loop runs on into the next period)
@@ -1931,7 +1932,7 @@ fn boundary_polygons(face: &Face, p: &TessParams) -> Option<Vec<Poly>> {
                 // does not have, and the part opens there
                 let seam_clear = |i: usize| -> bool {
                     let (a0, a1) = ([uv[i].0, uv[i].1], [uv[i].0, pv]);
-                    let shifts = [-period, 0.0, period];
+                    let shifts = turns_over(&uv, 0, period);
                     // nor run along a side of the loop that points at the pole itself (another
                     // vertex on its way)
                     let on_way = (0..n).any(|k| {
@@ -2149,6 +2150,16 @@ fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<P
     }
     let p3 = vec![None; uv.len()];
     Some(Some(Poly { uv, p3 }))
+}
+
+/// The whole periods that can bring one side of a loop over another: one either way, and as many
+/// as the loop is long (a groove wound round the face takes its outline that far).
+fn turns_over(uv: &[Uv], axis: usize, period: f64) -> Vec<f64> {
+    let (lo, hi) = uv.iter().fold((f64::MAX, f64::MIN), |acc, q| {
+        (acc.0.min(at(*q, axis)), acc.1.max(at(*q, axis)))
+    });
+    let n = ((hi - lo) / period).ceil().clamp(1.0, 1e4) as i64;
+    (-n..=n).map(|k| k as f64 * period).collect()
 }
 
 /// The polygon of a band of `face` between two rings round its period (`winding`: the two,
@@ -2523,8 +2534,8 @@ pub(crate) fn face_outline(face: &Face, deflection: f64) -> Option<Outline> {
     Some(loops.into())
 }
 
-/// Whether the point `q` of a face's surface lies within its [`face_outline`] (a period
-/// either way).
+/// Whether the point `q` of a face's surface lies within its [`face_outline`] (whole
+/// periods on).
 pub(crate) fn outline_contains(face: &Face, outline: &Outline, q: Vec3) -> bool {
     outline.contains(face, q)
 }

@@ -197,7 +197,7 @@ fn tools() -> Value {
             "direction": {"type": "array", "items": {"type": "number"}, "description": "[x, y, z], default into the flat face there, else down"},
             "diameter": amount, "depth": amount,
             "kind": {"type": "string", "enum": ["simple", "counterbore", "countersink", "tapped"]},
-            "size": {"type": "string", "description": "M1.6 to M20"},
+            "size": {"type": "string", "description": "\"M8\" (M1.6 to M36), \"1/4-20 UNC\"; tapped also \"M8x1\", \"1/4-28 UNF\", \"G 1/2\", \"1/2-14 NPT\""},
             "fit": {"type": "string", "enum": ["close", "normal", "loose"]}}), &["body", "at"])},
         {"name": "pattern", "description": "Copies of a body as new bodies: linear (`step` [x, y, z] between copies) or circular (`axis` through `origin`, the copies spread over `angle` degrees, default 360). `count` includes the original.",
          "inputSchema": schema(json!({"body": body, "count": {"type": "integer", "minimum": 2},

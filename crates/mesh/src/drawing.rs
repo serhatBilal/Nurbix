@@ -1351,8 +1351,12 @@ pub fn to_dxf(sheet: &Sheet) -> String {
                 '±' => text.push_str("%%p"),
                 '°' => text.push_str("%%d"),
                 '×' => text.push('x'),
+                '\u{2044}' => text.push('/'),
                 c if c.is_ascii() => text.push(c),
-                _ => {}
+                // (any other letter by its number, as the format has it)
+                c => {
+                    let _ = write!(text, "\\U+{:04X}", c as u32);
+                }
             }
         }
         let _ = write!(
@@ -1699,6 +1703,18 @@ mod tests {
         assert!(svg.contains("stroke-dasharray") && svg.contains(">10<"));
         let dxf = to_dxf(&sheet);
         assert!(dxf.contains("HIDDEN") && dxf.trim_end().ends_with("EOF"));
+    }
+
+    #[test]
+    fn the_letters_of_every_language_reach_a_dxf_file() {
+        let (m, e) = boxed(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 8.0, 6.0));
+        let bodies = [Body {
+            mesh: &m,
+            edges: &e,
+        }];
+        let sheet = layout(&[view(&bodies, &standard_views()[0])], "Işık 1\u{2044}4 Ø5");
+        let dxf = to_dxf(&sheet);
+        assert!(dxf.contains("I\\U+015F\\U+0131k 1/4 %%c5"), "{dxf}");
     }
 
     #[test]

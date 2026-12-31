@@ -1,9 +1,9 @@
-//! Create ▸ Standard part…: an ISO bolt, screw, nut or washer, at the origin or seated in the
+//! Create ▸ Standard part…: a bolt, screw, nut, washer or pin, at the origin or seated in the
 //! picked hole (a hole made with Modify ▸ Hole…), and if asked in every hole of that body made
 //! the same way: sized for the hole, a bolt long enough for what it holds.
 
 use super::NurbixApp;
-use crate::fastener::{Fastener, FastenerKind, DIMS, LENGTHS};
+use crate::fastener::{Fastener, FastenerKind, Form, Group};
 use crate::hole::{HoleKind, HoleNote, HoleSpec};
 use crate::i18n::{tf, tr};
 use crate::model::{refresh_cache, Geometry};
@@ -23,9 +23,7 @@ pub(super) struct PickedHole {
 
 /// The Standard part window.
 pub(super) struct StandardPartDialog {
-    kind: FastenerKind,
-    size: usize,
-    length: f64,
+    part: Fastener,
     hole: Option<PickedHole>,
     /// Seat it in the picked hole (else at the origin), and in every hole like it.
     in_hole: bool,
@@ -33,24 +31,60 @@ pub(super) struct StandardPartDialog {
 }
 
 impl StandardPartDialog {
-    fn part(&self) -> Fastener {
-        Fastener {
-            kind: self.kind,
-            size: DIMS[self.size].name.into(),
-            length: self.length,
-        }
-    }
-
     /// A length long enough for the picked hole (see `fastener::length_for`).
     fn length_for_hole(&self) -> Option<f64> {
         let h = self.hole.as_ref()?;
-        Some(crate::fastener::length_for(
-            self.kind,
-            &DIMS[self.size],
-            &h.spec,
-            h.depth,
-        ))
+        let (kind, size) = (self.part.kind, &self.part.size);
+        Some(crate::fastener::length_for(kind, size, &h.spec, h.depth))
     }
+
+    /// The size `kind` has for the hole, else its size nearest the one before.
+    fn take_kind(&mut self, kind: FastenerKind) {
+        let was = self.part.dims().map_or(8.0, |d| d.d);
+        self.part.kind = kind;
+        let of_hole = self.hole.as_ref().map(|h| h.spec.size.as_str());
+        let same = of_hole.and_then(|s| kind.size_for(s));
+        let same = same.or_else(|| kind.size_for(&self.part.size));
+        let off = |s: &str| {
+            let d = Fastener::new(kind, s, 1.0).dims();
+            d.map_or(f64::MAX, |d| (d.d - was).abs())
+        };
+        let nearest = || {
+            let all = kind.sizes().into_iter();
+            all.min_by(|a, b| off(a).total_cmp(&off(b)))
+        };
+        if let Some(s) = same.or_else(nearest) {
+            self.part.size = s.into();
+        }
+        self.part.length = match self.length_for_hole() {
+            Some(l) => l,
+            None => kind.length_at_least(self.part.length),
+        };
+    }
+}
+
+/// A standard part's size, picked from those its sheet has.
+pub(super) fn size_choice(ui: &mut egui::Ui, kind: FastenerKind, size: &mut String) {
+    let shown = size.clone();
+    egui::ComboBox::from_id_salt("fastener_size")
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for s in kind.sizes() {
+                ui.selectable_value(size, s.to_string(), s);
+            }
+        });
+}
+
+/// How much of a standard part is made.
+pub(super) fn form_choice(ui: &mut egui::Ui, kind: FastenerKind, form: &mut Form) {
+    egui::ComboBox::from_id_salt("fastener_form")
+        .selected_text(tr(form.name()))
+        .show_ui(ui, |ui| {
+            let all = Form::ALL.into_iter();
+            for f in all.filter(|f| *f != Form::Threaded || kind.has_thread()) {
+                ui.selectable_value(form, f, tr(f.name()));
+            }
+        });
 }
 
 impl NurbixApp {
@@ -58,27 +92,22 @@ impl NurbixApp {
     pub(super) fn open_standard_part(&mut self) {
         refresh_cache(&self.bodies, &mut self.cache);
         let hole = self.picked_hole();
-        let m8 = DIMS.iter().position(|d| d.name == "M8").unwrap_or(0);
         let mut d = StandardPartDialog {
-            kind: FastenerKind::HexBolt,
-            size: m8,
-            length: 30.0,
+            part: Fastener::new(FastenerKind::HexBolt, "M8", 30.0),
             in_hole: hole.is_some(),
             all: false,
             hole,
         };
         if let Some(h) = &d.hole {
-            if let Some(i) = DIMS.iter().position(|x| x.name == h.spec.size) {
-                d.size = i;
-            }
-            d.kind = match h.spec.kind {
+            let kind = match h.spec.kind {
                 HoleKind::Counterbore | HoleKind::Tapped => FastenerKind::SocketScrew,
-                _ => FastenerKind::HexBolt,
+                HoleKind::Countersink => FastenerKind::CountersunkScrew,
+                HoleKind::Simple => FastenerKind::HexBolt,
             };
+            let size = crate::sizes::find(&h.spec.size);
+            let inch = size.is_some_and(|s| s.series.is_inch());
             d.all = h.like.len() > 1;
-        }
-        if let Some(l) = d.length_for_hole() {
-            d.length = l;
+            d.take_kind(kind.in_system(inch));
         }
         self.standard_part = Some(d);
     }
@@ -123,55 +152,83 @@ impl NurbixApp {
         let mut open = true;
         let mut insert = false;
         let mut cancel = false;
-        let before = (d.kind, d.size);
+        let before = (d.part.kind, d.part.size.clone());
+        let mut kind = d.part.kind;
         crate::ui::task_window(tr("Standard part"))
             .open(&mut open)
             .show(ctx, |ui| {
                 egui::Grid::new("stdpart").num_columns(2).show(ui, |ui| {
+                    ui.label(tr("Sizes in"));
+                    ui.horizontal(|ui| {
+                        for (inch, name) in [(false, "Millimetres"), (true, "Inches")] {
+                            if ui
+                                .selectable_label(kind.is_inch() == inch, tr(name))
+                                .clicked()
+                            {
+                                kind = kind.in_system(inch);
+                            }
+                        }
+                    });
+                    ui.end_row();
                     ui.label(tr("Part"));
+                    let named = |k: FastenerKind| format!("{} ({})", tr(k.name()), k.standard());
                     egui::ComboBox::from_id_salt("stdpart_kind")
-                        .selected_text(d.kind.name())
+                        .selected_text(tr(kind.name()))
+                        .width(ui.available_width().clamp(120.0, 260.0))
+                        .truncate()
+                        .height(420.0)
                         .show_ui(ui, |ui| {
-                            for k in FastenerKind::ALL {
-                                ui.selectable_value(&mut d.kind, k, k.name());
+                            for group in Group::ALL {
+                                let all = FastenerKind::all().filter(|k| k.group() == group);
+                                let mut these =
+                                    all.filter(|k| k.is_inch() == kind.is_inch()).peekable();
+                                if these.peek().is_none() {
+                                    continue;
+                                }
+                                ui.weak(tr(group.name()));
+                                for k in these.collect::<Vec<_>>() {
+                                    ui.selectable_value(&mut kind, k, named(k));
+                                }
                             }
                         });
                     ui.end_row();
                     ui.label(tr("Size"));
-                    egui::ComboBox::from_id_salt("stdpart_size")
-                        .selected_text(DIMS[d.size].name)
-                        .show_ui(ui, |ui| {
-                            for (i, x) in DIMS.iter().enumerate() {
-                                ui.selectable_value(&mut d.size, i, x.name);
-                            }
-                        });
+                    size_choice(ui, d.part.kind, &mut d.part.size);
                     ui.end_row();
-                    if d.kind.has_length() {
+                    let part = &mut d.part;
+                    if part.kind.has_length() {
                         ui.label(tr("Length"));
                         ui.horizontal(|ui| {
                             egui::ComboBox::from_id_salt("stdpart_len")
-                                .selected_text(crate::expr::show(d.length))
-                                .width(60.0)
+                                .selected_text(part.kind.show_length(part.length))
+                                .width(70.0)
                                 .show_ui(ui, |ui| {
-                                    for l in LENGTHS {
-                                        ui.selectable_value(&mut d.length, l, crate::expr::show(l));
+                                    for &l in part.kind.lengths() {
+                                        let shown = part.kind.show_length(l);
+                                        ui.selectable_value(&mut part.length, l, shown);
                                     }
                                 });
                             ui.add(
-                                egui::DragValue::new(&mut d.length)
+                                crate::units::len(&mut part.length)
                                     .speed(0.5)
-                                    .range(1.0..=1000.0),
+                                    .range(1.0..=3000.0),
                             );
                         });
                         ui.end_row();
                     }
+                    ui.label(tr("Detail"));
+                    form_choice(ui, part.kind, &mut part.form);
+                    ui.end_row();
                     ui.label(tr("Where"));
                     ui.vertical(|ui| match &d.hole {
                         Some(h) => {
                             ui.radio_value(
                                 &mut d.in_hole,
                                 true,
-                                tf!("in the picked hole ({})", h.spec.name()),
+                                tf!(
+                                    "in the picked hole ({})",
+                                    crate::i18n::tr_lead(&h.spec.name())
+                                ),
                             );
                             if d.in_hole && h.like.len() > 1 {
                                 ui.checkbox(
@@ -188,9 +245,15 @@ impl NurbixApp {
                     });
                     ui.end_row();
                 });
-                ui.label(d.part().name());
+                ui.strong(d.part.name());
+                let made = d.part.fits();
+                if !made {
+                    let red = egui::Color32::LIGHT_RED;
+                    ui.colored_label(red, tr("too short for this part"));
+                }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(tr("Insert")).clicked() {
+                    let button = egui::Button::new(tr("Insert"));
+                    if ui.add_enabled(made, button).clicked() {
                         insert = true;
                     }
                     if ui.button(tr("Cancel")).clicked() {
@@ -199,10 +262,15 @@ impl NurbixApp {
                 });
             });
         // another part or size: the length it wants
-        if (d.kind, d.size) != before && d.kind.has_length() {
+        if kind != d.part.kind {
+            d.take_kind(kind);
+        } else if (d.part.kind, d.part.size.clone()) != before && kind.has_length() {
             if let Some(l) = d.length_for_hole() {
-                d.length = l;
+                d.part.length = l;
             }
+        }
+        if !d.part.kind.has_thread() && d.part.form == Form::Threaded {
+            d.part.form = Form::Shaped;
         }
         if insert {
             self.insert_standard_part(&d);
@@ -225,10 +293,7 @@ impl NurbixApp {
             let Some(mut d) = self.standard_part.take() else {
                 return;
             };
-            d.kind = kind;
-            if let Some(l) = d.length_for_hole() {
-                d.length = l;
-            }
+            d.take_kind(kind);
             d.all = true;
             self.insert_standard_part(&d);
             // the hole stays picked for the next part
@@ -238,7 +303,7 @@ impl NurbixApp {
 
     /// Adds the window's part where it says, one body per hole, as one undo step.
     fn insert_standard_part(&mut self, d: &StandardPartDialog) {
-        let part = d.part();
+        let part = d.part.clone();
         let z = Vec3::new(0.0, 0.0, 1.0);
         // (seat, the part's own z there) for each place
         let places: Vec<(Vec3, Vec3)> = match (&d.hole, d.in_hole) {
@@ -250,7 +315,7 @@ impl NurbixApp {
                 };
                 notes
                     .iter()
-                    .map(|n| crate::fastener::seat_in(part.kind, n, &h.spec, h.depth))
+                    .map(|n| crate::fastener::seat_in(part.kind, &part.size, n, &h.spec, h.depth))
                     .collect()
             }
             _ => vec![(Vec3::ZERO, z)],

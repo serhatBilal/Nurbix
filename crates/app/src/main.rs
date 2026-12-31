@@ -77,6 +77,7 @@ mod revisions;
 mod rules;
 mod seat;
 mod sectionio;
+mod sizes;
 mod sketch;
 mod sketcher;
 mod steps;
