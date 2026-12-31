@@ -1306,6 +1306,13 @@ pub fn view(scene: &Scene, spec: &ViewSpec) -> View {
     v.lines
         .retain(|l| (l.a[0] - l.b[0]).hypot(l.a[1] - l.b[1]) > 10.0 * eps);
     v.arcs = merge_arcs(std::mem::take(&mut v.arcs), 10.0 * eps);
+    // (the triangles of what is round fall short of it, not alike on both sides)
+    let ends = v.lines.iter().flat_map(|l| [l.a, l.b]);
+    let round = v.arcs.iter().map(CircArc::bounds);
+    for p in ends.chain(round.flat_map(|(a, b)| [a, b])) {
+        v.min = [v.min[0].min(p[0]), v.min[1].min(p[1])];
+        v.max = [v.max[0].max(p[0]), v.max[1].max(p[1])];
+    }
     v
 }
 

@@ -197,6 +197,9 @@ pub struct SectionMark {
     pub step: Option<[f64; 2]>,
     /// An aligned cut: where along the line it bends and by how many degrees.
     pub bend: Option<[f64; 2]>,
+    /// A half section: where along the line it ends, and whether it is cut past that place
+    /// rather than before it.
+    pub half: Option<(f64, bool)>,
 }
 
 /// The round piece of a view a detail view shows, in that view's coordinates.
@@ -870,6 +873,24 @@ fn axes_in(v: &View, ctx: &Ctx, s: f64, map: &dyn Fn(Vec3) -> [f64; 2]) -> Sheet
             if seen >= 3 {
                 centre_mark(&mut sh, map(*a), radius * s);
             }
+        } else if !v.opened.is_empty() && v.planes.is_empty() {
+            // what an opening is cut down to: the axes in it, as far as it shows them
+            let mid = (*a + *b) * 0.5;
+            let tol = 1e-4 * (radius + l);
+            for o in &v.opened {
+                if along > 1e-6 || (mid.dot(v.dir) - o.depth).abs() > tol {
+                    continue;
+                }
+                let flat = |p: Vec3| [p.dot(v.right), p.dot(v.up)];
+                let u = (*b - *a) * (2.5 / (s * l));
+                for (p, q) in super::within_outline(&o.outline, flat(*a - u), flat(*b + u)) {
+                    let (p, q) = (
+                        [(p[0] - v.min[0]) * s, (p[1] - v.min[1]) * s],
+                        [(q[0] - v.min[0]) * s, (q[1] - v.min[1]) * s],
+                    );
+                    line(&mut sh, p, q, Kind::Center);
+                }
+            }
         } else if along < 1e-6 || !v.planes.is_empty() {
             // in a section the axes on its planes, turned as what they cut is; in a detail of
             // a view that cuts nothing every axis, as in that view
@@ -877,8 +898,15 @@ fn axes_in(v: &View, ctx: &Ctx, s: f64, map: &dyn Fn(Vec3) -> [f64; 2]) -> Sheet
                 let turned = |q: Vec3| p.turn.map_or(q, |t| t.point(q));
                 let (a, b) = (turned(*a), turned(*b));
                 let mid = (a + b) * 0.5;
-                let here = (p.span[0]..=p.span[1]).contains(&mid.dot(p.across));
                 let tol = 1e-6 * (radius + l);
+                let (ta, tb) = (a.dot(p.across), b.dot(p.across));
+                let here = match v.middle {
+                    // (its middle line stands for an axis there; one it cuts a piece of is
+                    // drawn whole)
+                    Some((_, m)) if (ta - m).abs() < tol && (tb - m).abs() < tol => false,
+                    Some(_) => ta.max(tb) > p.span[0] + tol && ta.min(tb) < p.span[1] - tol,
+                    None => (p.span[0]..=p.span[1]).contains(&mid.dot(p.across)),
+                };
                 let flat = (b - a).dot(v.dir).abs() < tol;
                 (here && flat && (mid.dot(v.dir) - p.depth).abs() < tol).then_some((a, b))
             };
@@ -1196,6 +1224,10 @@ fn marks_on(v: &View, ctx: &Ctx, s: f64, w: f64, h: f64) -> Option<Sheet> {
         let bend = m
             .bend
             .map(|[pivot, angle]| [(pivot - v.min[k2]) * s, angle]);
+        if let Some((middle, past)) = m.half {
+            half_line(&mut sh, m, at, ((middle - v.min[k2]) * s, past), w, h);
+            continue;
+        }
         section_line(&mut sh, m, at, step, bend, w, h);
     }
     for m in ctx.ann.arrows.iter().filter(|m| m.view == v.name) {
@@ -1534,6 +1566,50 @@ fn within(sh: &mut Sheet, round: Option<([f64; 2], f64)>) {
             Some(Line { a, b, kind: l.kind })
         })
         .collect();
+}
+
+/// The cutting line of a half section: along the line to the middle, then towards the viewer
+/// out of the view; the arrow at the end that is cut, the letter at both.
+fn half_line(
+    sh: &mut Sheet,
+    m: &SectionMark,
+    at: f64,
+    (middle, past): (f64, bool),
+    w: f64,
+    h: f64,
+) {
+    let out = 8.0;
+    let pt = |u: f64, v: f64| if m.horizontal { [u, v] } else { [v, u] };
+    let (len, across) = if m.horizontal { (w, h) } else { (h, w) };
+    let (end, way) = if past { (len + out, -1.0) } else { (-out, 1.0) };
+    let leg = if m.towards > 0.0 { -out } else { across + out };
+    line(sh, pt(end, at), pt(middle, at), Kind::Center);
+    line(sh, pt(middle, at), pt(middle, leg), Kind::Center);
+    // thick at the corner and the ends
+    line(sh, pt(end, at), pt(end + 5.0 * way, at), Kind::Visible);
+    line(
+        sh,
+        pt(middle - 3.0 * way, at),
+        pt(middle, at),
+        Kind::Visible,
+    );
+    let back = m.towards * 3.0;
+    line(sh, pt(middle, at), pt(middle, at - back), Kind::Visible);
+    line(
+        sh,
+        pt(middle, leg),
+        pt(middle, leg + 5.0 * m.towards),
+        Kind::Visible,
+    );
+    let tip = pt(end, at + 9.0 * m.towards);
+    line(sh, pt(end, at), tip, Kind::Thin);
+    arrow(sh, tip, pt(end, at));
+    let letter = |p: [f64; 2]| [p[0], p[1] - 1.2];
+    let first = letter(pt(end - 4.0 * way, at + 4.5 * m.towards));
+    text(sh, first, &m.letter, true, 0.0);
+    // (the other on the side away from where the dimensions begin)
+    let second = letter(pt(middle + 4.0, leg + 1.5 * m.towards));
+    text(sh, second, &m.letter, true, 0.0);
 }
 
 /// The cutting line of a section across a view `w` × `h` (sheet mm): a chain line with thick
@@ -1882,13 +1958,24 @@ pub(super) fn annotate_view(
         );
         sh.lines.append(&mut hatched.lines);
     }
-    if !v.planes.is_empty() || v.round.is_some() {
+    if !v.planes.is_empty() || v.round.is_some() || !v.opened.is_empty() {
         let mut axes = axes_in(v, ctx, s, &map);
         within(&mut axes, v.round.map(|(c, r)| (mapv(c[0], c[1]), r * s)));
         sh.lines.append(&mut axes.lines);
     }
     if let Some((c, r)) = v.round {
         round(&mut sh, mapv(c[0], c[1]), r * s);
+    }
+    // the middle line of a half section, from edge to edge of the view
+    if let Some((along, at)) = v.middle.filter(|_| lines && v.round.is_none()) {
+        let (a, b) = if along[0].abs() > 0.5 {
+            let x = (at * along[0] - v.min[0]) * s;
+            ([x, -3.0], [x, h + 3.0])
+        } else {
+            let y = (at * along[1] - v.min[1]) * s;
+            ([-3.0, y], [w + 3.0, y])
+        };
+        line(&mut sh, a, b, Kind::Center);
     }
     // the marks of the views taken from this one
     if let Some(m) = marks_on(v, ctx, s, w, h) {

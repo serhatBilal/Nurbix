@@ -22,8 +22,8 @@ pub use annotate::{
 pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
 pub use sheets::{
-    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, HiddenLines, Paper, Section, Setup,
-    Shown, Side,
+    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, Half, HiddenLines, Opening, Paper,
+    Section, Setup, Shown, Side,
 };
 
 /// One body to draw: its triangles and its model edges (polylines), in world coordinates.
@@ -162,8 +162,130 @@ pub struct View {
     /// A broken view's gaps: the left and right edge of each (view x) and the length taken
     /// out there.
     pub breaks: Vec<[f64; 3]>,
+    /// What was opened of it: broken-out sections.
+    pub opened: Vec<OpenSpec>,
+    /// It was to be opened and could not be.
+    pub refused: bool,
+    /// A half section's middle: the direction along its cutting line and where on it the cut
+    /// ends.
+    pub middle: Option<([f64; 2], f64)>,
     /// The scale it is drawn at.
     pub scaled: Scaled,
+}
+
+/// A broken-out section: within a closed outline (in the view's coordinates, its last point
+/// not the first again) all is taken away down to a depth along the viewing direction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenSpec {
+    pub outline: Vec<[f64; 2]>,
+    pub depth: f64,
+}
+
+/// Whether `p` lies within the closed outline `o` (its last point not the first again).
+pub fn in_outline(o: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let mut within = false;
+    for (i, a) in o.iter().enumerate() {
+        let b = o[(i + 1) % o.len()];
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]);
+            within ^= p[0] < x;
+        }
+    }
+    within
+}
+
+/// The pieces of the segment `a b` within the closed outline `o`.
+pub fn within_outline(o: &[[f64; 2]], a: [f64; 2], b: [f64; 2]) -> Vec<([f64; 2], [f64; 2])> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let mut at = vec![0.0, 1.0];
+    for (i, p) in o.iter().enumerate() {
+        let q = o[(i + 1) % o.len()];
+        let e = [q[0] - p[0], q[1] - p[1]];
+        let w = [p[0] - a[0], p[1] - a[1]];
+        let det = d[0] * e[1] - d[1] * e[0];
+        if det.abs() < 1e-300 {
+            continue;
+        }
+        let t = (w[0] * e[1] - w[1] * e[0]) / det;
+        let u = (w[0] * d[1] - w[1] * d[0]) / det;
+        if t > 0.0 && t < 1.0 && (0.0..=1.0).contains(&u) {
+            at.push(t);
+        }
+    }
+    at.sort_by(f64::total_cmp);
+    let point = |t: f64| [a[0] + d[0] * t, a[1] + d[1] * t];
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for w in at.windows(2) {
+        if w[1] - w[0] < 1e-12 || !in_outline(o, point(0.5 * (w[0] + w[1]))) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.1 == w[0] => last.1 = w[1],
+            _ => out.push((w[0], w[1])),
+        }
+    }
+    out.into_iter().map(|(t, u)| (point(t), point(u))).collect()
+}
+
+/// A smooth closed line through `points`, as the hand draws one; `None` where there are not
+/// three of them apart or it runs over itself.
+pub fn freehand(points: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
+    let n = points.len();
+    if n < 3 || points.iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let gap = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let size = points
+        .iter()
+        .map(|p| gap(*p, points[0]))
+        .fold(0.0, f64::max);
+    if size <= 0.0 || (0..n).any(|i| gap(points[i], points[(i + 1) % n]) < 1e-6 * size) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let steps = (48 / n).clamp(3, 12);
+    for i in 0..n {
+        let [a, b, c, d] = [n - 1, 0, 1, 2].map(|k| points[(i + k) % n]);
+        // (centripetal Catmull-Rom: it does not loop between points close together)
+        let (t1, t2, t3) = {
+            let t1 = gap(a, b).sqrt();
+            let t2 = t1 + gap(b, c).sqrt();
+            (t1, t2, t2 + gap(c, d).sqrt())
+        };
+        let mix = |p: [f64; 2], q: [f64; 2], u: f64, v: f64, t: f64| {
+            let w = if v > u { (t - u) / (v - u) } else { 0.0 };
+            [p[0] + (q[0] - p[0]) * w, p[1] + (q[1] - p[1]) * w]
+        };
+        for k in 0..steps {
+            let t = t1 + (t2 - t1) * k as f64 / steps as f64;
+            let (p, q, r) = (
+                mix(a, b, 0.0, t1, t),
+                mix(b, c, t1, t2, t),
+                mix(c, d, t2, t3, t),
+            );
+            out.push(mix(mix(p, q, 0.0, t2, t), mix(q, r, t1, t3, t), t1, t2, t));
+        }
+    }
+    // over itself: two sides that are not neighbours cross
+    let m = out.len();
+    let side = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| {
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    };
+    for i in 0..m {
+        for j in i + 2..m {
+            if i == 0 && j == m - 1 {
+                continue;
+            }
+            let (a, b) = (out[i], out[(i + 1) % m]);
+            let (c, d) = (out[j], out[(j + 1) % m]);
+            if (side(a, b, c) > 0.0) != (side(a, b, d) > 0.0)
+                && (side(c, d, a) > 0.0) != (side(c, d, b) > 0.0)
+            {
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The scale of a view on its sheet.
@@ -507,8 +629,8 @@ pub struct CutSpec {
     pub spec: ViewSpec,
     /// The direction along the cutting line (square to `spec.dir`).
     pub across: Vec3,
-    /// The planes: from and to along `across`, and the depth along `spec.dir`. Where there is
-    /// none nothing is seen.
+    /// The planes: from and to along `across`, and the depth along `spec.dir`; minus infinity
+    /// where all is seen as it is. Where there is none nothing is seen.
     pub bands: Vec<(f64, f64, f64)>,
     /// The bodies turned first, for the arm of an aligned section past its bend.
     pub turn: Option<Turn>,
@@ -519,6 +641,7 @@ impl CutSpec {
     pub fn planes(&self) -> Vec<CutPlane> {
         self.bands
             .iter()
+            .filter(|b| b.2.is_finite())
             .map(|&(from, to, depth)| CutPlane {
                 across: self.across,
                 span: [from, to],
@@ -609,6 +732,23 @@ pub fn without_steps(v: &mut View, across: Vec3, at: &[f64]) {
         !(on && beside(1e-3 * size) && beside(-1e-3 * size))
     });
     v.regions = regions;
+}
+
+/// Take out the lines at `at` along `across`, where a half section ends: its middle line stands
+/// there. Those of `outside`, the same view with nothing cut, are edges of the bodies and stay.
+pub fn without_middle(v: &mut View, across: Vec3, at: f64, outside: Option<&View>) {
+    let along = [across.dot(v.right), across.dot(v.up)];
+    let size = (v.max[0] - v.min[0]).max(v.max[1] - v.min[1]).max(1e-9);
+    let on = |l: &Line| {
+        let t = |p: [f64; 2]| p[0] * along[0] + p[1] * along[1];
+        (t(l.a) - at).abs() < 1e-6 * size && (t(l.b) - at).abs() < 1e-6 * size
+    };
+    v.lines.retain(|l| !on(l));
+    if let Some(o) = outside {
+        let edges = o.lines.iter().filter(|l| l.kind == Kind::Visible && on(l));
+        v.lines.extend(edges.cloned());
+    }
+    v.middle = Some((along, at));
 }
 
 /// The two arms of an aligned section as one view: lines together, each body's cut faces
@@ -706,7 +846,10 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&CutSpec>) -> View {
                 if hi.is_finite() {
                     m = behind(&m, -cut.across, -hi);
                 }
-                behind(&m, fr.dir, depth)
+                match depth.is_finite() {
+                    true => behind(&m, fr.dir, depth),
+                    false => m,
+                }
             };
             cut_meshes = bodies
                 .iter()
@@ -733,9 +876,10 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&CutSpec>) -> View {
                                     seg =
                                         seg.and_then(|(a, c)| clip_segment(a, c, -cut.across, -hi));
                                 }
-                                if let Some((a, c)) =
-                                    seg.and_then(|(a, c)| clip_segment(a, c, fr.dir, depth))
-                                {
+                                if depth.is_finite() {
+                                    seg = seg.and_then(|(a, c)| clip_segment(a, c, fr.dir, depth));
+                                }
+                                if let Some((a, c)) = seg {
                                     out.push(vec![a, c]);
                                 }
                             }
@@ -746,7 +890,7 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&CutSpec>) -> View {
                 .collect();
             for b in bodies {
                 let mut loops: Vec<Vec<[f64; 2]>> = Vec::new();
-                for &(lo, hi, depth) in &cut.bands {
+                for &(lo, hi, depth) in cut.bands.iter().filter(|b| b.2.is_finite()) {
                     for l in closed_loops(b.mesh, fr.dir, depth) {
                         if l.len() <= 3 {
                             continue;
@@ -887,6 +1031,9 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&CutSpec>) -> View {
         planes: cut.map_or_else(Vec::new, CutSpec::planes),
         round: None,
         breaks: Vec::new(),
+        opened: Vec::new(),
+        refused: false,
+        middle: None,
         scaled: Scaled::Sheet,
     }
 }
@@ -948,6 +1095,9 @@ pub fn detail_view(parent: &View, centre: [f64; 2], radius: f64, name: &str) -> 
         planes: parent.planes.clone(),
         round: Some((centre, radius)),
         breaks: Vec::new(),
+        opened: parent.opened.clone(),
+        refused: parent.refused,
+        middle: parent.middle,
         scaled: Scaled::Sheet,
     }
 }
@@ -1014,6 +1164,9 @@ pub fn broken_view(parent: &View, from: f64, to: f64, gap: f64, name: &str) -> V
         planes: Vec::new(),
         round: None,
         breaks: vec![[from, from + gap, shift]],
+        opened: Vec::new(),
+        refused: false,
+        middle: None,
         scaled: Scaled::Sheet,
     }
 }
@@ -1861,7 +2014,14 @@ mod section_tests {
             let letter = d.free_letter();
             d.sheets[0].views.push(Shown::new(&letter, m));
         }
-        compose(bodies, &d.sheets, 0, &|s| view(bodies, s), &|_| None)
+        compose(
+            bodies,
+            &d.sheets,
+            0,
+            &|s| view(bodies, s),
+            &|_| None,
+            &|_, _| None,
+        )
     }
 
     fn area(loops: &[Vec<[f64; 2]>]) -> f64 {

@@ -55,6 +55,7 @@ mod motion;
 mod mover;
 mod moving;
 mod netpoints;
+mod openings;
 mod own;
 mod palette;
 mod parameters;

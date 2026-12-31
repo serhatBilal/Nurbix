@@ -19,8 +19,8 @@ pub(super) type Key<'a> = dyn Fn(u64, Piece) -> Option<Target> + 'a;
 #[derive(Clone)]
 pub(super) struct Hold {
     body: u64,
-    piece: Piece,
-    held: Held,
+    pub piece: Piece,
+    pub held: Held,
     /// Where the view draws it (in the view's coordinates).
     lines: Vec<Vec<P2>>,
 }
@@ -30,6 +30,13 @@ pub(super) struct Hold {
 pub(super) struct Near {
     made_of: String,
     views: HashMap<String, Vec<Hold>>,
+}
+
+impl Near {
+    /// What there is on the view `name`.
+    pub fn of(&self, name: &str) -> &[Hold] {
+        self.views.get(name).map_or(&[], |n| n)
+    }
 }
 
 /// The dimension being placed: the view it is on, what was picked, and once there are two
@@ -193,14 +200,15 @@ impl Preview {
         cache: &BuiltCache,
         drawing: &Drawing,
     ) {
-        if self.tool.is_none() || self.near.made_of == self.made_of {
+        let picking = self.tool.is_some() || self.cutter.is_some();
+        if !picking || self.near.made_of == self.made_of {
             return;
         }
         self.near = Near {
             made_of: self.made_of.clone(),
             views: HashMap::new(),
         };
-        self.tool = Some(Tool::default());
+        self.tool = self.tool.take().map(|_| Tool::default());
         let (Some((views, _)), Some(setup)) = (&self.views, drawing.sheets.get(self.at)) else {
             return;
         };
@@ -270,8 +278,7 @@ impl Preview {
             Vec::new()
         } else {
             let q = [local[0] / s + v.min[0], local[1] / s + v.min[1]];
-            let near = self.near.views.get(&v.name).map_or(&[][..], |n| n);
-            under(v, near, q, tol / s)
+            under(v, self.near.of(&v.name), q, tol / s)
         };
         let mark = |h: &Hold| {
             for l in &h.lines {
@@ -373,6 +380,7 @@ pub(super) fn dims_ui(ui: &mut egui::Ui, setup: &mut Setup, p: &mut Preview) {
             .clicked()
         {
             p.tool = on.then(Tool::default);
+            p.cutter = None;
             p.near = Near::default();
         }
         let mut auto = !setup.bare;

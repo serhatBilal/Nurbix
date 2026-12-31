@@ -4,8 +4,9 @@
 use super::annotate::{ArrowMark, DetailMark, SectionMark};
 use super::placed::Placed;
 use super::{
-    broken_view, cut_view, detail_view, joined, without_steps, Annotations, Body, CutSpec,
-    DimStyle, Edit, Frame, Scaled, Symbol, TitleBlock, Tolerances, Turn, View, ViewSpec,
+    broken_view, cut_view, detail_view, freehand, joined, without_middle, without_steps,
+    Annotations, Body, CutSpec, DimStyle, Edit, Frame, OpenSpec, Scaled, Symbol, TitleBlock,
+    Tolerances, Turn, View, ViewSpec,
 };
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
@@ -233,6 +234,30 @@ pub struct Section {
     /// arm cuts is turned back about the bend into the plane of the first (taken when there
     /// is no step).
     pub bend: Option<[f64; 2]>,
+    /// A half section: cut on one side of a point of the line alone (taken when there is
+    /// neither step nor bend).
+    pub half: Option<Half>,
+}
+
+/// Where a half section ends: one side of the point is cut, the other seen from outside.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Half {
+    /// Its world coordinate along the cutting line; `None` for the middle of the model.
+    pub at: Option<f64>,
+    /// Cut past the point, else before it.
+    pub past: bool,
+}
+
+/// A broken-out section: a piece of a view opened down to a depth, the rest of it left as it
+/// is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Opening {
+    /// The points a freehand line goes through round it, as shares of the view's width and
+    /// height.
+    pub outline: Vec<[f64; 2]>,
+    /// Where the cut faces stand: the world coordinate along the axis the view looks along;
+    /// `None` for the middle of the model.
+    pub depth: Option<f64>,
 }
 
 /// A broken view: a view with a band across its length taken out, a long part drawn shorter
@@ -302,6 +327,8 @@ pub struct Shown {
     pub drawn: Drawn,
     /// A scale of its own (not for the views in projection, which share the sheet's).
     pub scale: Option<f64>,
+    /// Its broken-out sections (of the front, top and other flat sides).
+    pub open: Vec<Opening>,
 }
 
 impl Shown {
@@ -310,6 +337,7 @@ impl Shown {
             letter: String::new(),
             drawn: Drawn::Side(side),
             scale: None,
+            open: Vec::new(),
         }
     }
 
@@ -318,6 +346,7 @@ impl Shown {
             letter: letter.into(),
             drawn,
             scale: None,
+            open: Vec::new(),
         }
     }
 
@@ -487,6 +516,9 @@ impl Drawing {
     }
 }
 
+/// Makes a view with pieces of it opened; `None` where that cannot be done.
+type Open<'a> = &'a dyn Fn(&ViewSpec, &[OpenSpec]) -> Option<View>;
+
 /// The views of a sheet being made: those already made by name.
 struct Maker<'a> {
     bodies: &'a [Body<'a>],
@@ -494,7 +526,10 @@ struct Maker<'a> {
     k: usize,
     project: &'a dyn Fn(&ViewSpec) -> View,
     cut: &'a dyn Fn(&CutSpec) -> Option<View>,
+    open: Open<'a>,
     made: HashMap<String, View>,
+    /// The sides with nothing opened.
+    plain: HashMap<Side, View>,
 }
 
 /// Where a section cuts, in the coordinates of the view it is taken from.
@@ -528,7 +563,17 @@ impl Maker<'_> {
             return Some(v.clone());
         }
         let mut v = match &s.drawn {
-            Drawn::Side(side) => (self.project)(&side.spec()),
+            Drawn::Side(side) => {
+                let open = self.openings(*side, &s.open);
+                let opened = match open.is_empty() {
+                    true => None,
+                    false => (self.open)(&side.spec(), &open),
+                };
+                opened.unwrap_or_else(|| View {
+                    refused: !s.open.is_empty(),
+                    ..self.plain(*side)
+                })
+            }
             Drawn::Section(c) => {
                 let cut = self.cutting(c, &s.letter)?;
                 self.section(&cut)
@@ -569,9 +614,46 @@ impl Maker<'_> {
         self.make(&p, deep + 1)
     }
 
+    /// How large what is drawn is.
+    fn size(&self) -> f64 {
+        let of = self.bodies.iter().filter_map(|b| b.mesh.bounds());
+        let all = of.reduce(|a, b| (least(a.0, b.0), -least(-a.1, -b.1)));
+        all.map_or(1.0, |(lo, hi)| (hi - lo).length().max(1e-9))
+    }
+
+    /// The view of `side` with nothing opened.
+    fn plain(&mut self, side: Side) -> View {
+        let project = self.project;
+        let made = self.plain.entry(side);
+        made.or_insert_with(|| project(&side.spec())).clone()
+    }
+
+    /// From where to where the bodies reach along an axis of the world, as a side of the sheet
+    /// that is not `but` shows it; by their triangles where none does.
+    fn reach(&mut self, axis: Vec3, but: Side) -> (f64, f64) {
+        let shows = |s: &Side| s.flat() && *s != but && s.spec().dir.dot(axis).abs() < 0.5;
+        let side = self.sheets[self.k]
+            .views
+            .iter()
+            .find_map(|v| match v.drawn {
+                Drawn::Side(s) => Some(s).filter(shows),
+                _ => None,
+            });
+        if let Some(side) = side {
+            let v = self.plain(side);
+            let k = usize::from(v.up.dot(axis).abs() > 0.5);
+            let way = [v.right, v.up][k].dot(axis).signum();
+            let (a, b) = (v.min[k] * way, v.max[k] * way);
+            return (a.min(b), a.max(b));
+        }
+        let of = self.bodies.iter().flat_map(|b| &b.mesh.vertices);
+        of.map(|p| p.dot(axis))
+            .fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)))
+    }
+
     /// The box of the bodies in the view `side`.
     fn bounds(&self, side: Side) -> ([f64; 2], [f64; 2]) {
-        if let Some(v) = self.made.get(side.name()) {
+        if let Some(v) = self.plain.get(&side) {
             return (v.min, v.max);
         }
         let f = Frame::new(&side.spec());
@@ -589,10 +671,38 @@ impl Maker<'_> {
         (lo, hi)
     }
 
+    /// What is opened of the view `side`; those whose outline is none are left out.
+    fn openings(&mut self, side: Side, open: &[Opening]) -> Vec<OpenSpec> {
+        if open.is_empty() || !side.flat() {
+            return Vec::new();
+        }
+        let (lo, hi) = self.bounds(side);
+        let dir = side.spec().dir;
+        let sign = (dir.x + dir.y + dir.z).signum();
+        let (near, far) = match open.iter().any(|o| o.depth.is_none()) {
+            true => self.reach(dir, side),
+            false => (0.0, 0.0),
+        };
+        let place = |p: &[f64; 2]| [0, 1].map(|k| lo[k] + (hi[k] - lo[k]) * p[k]);
+        open.iter()
+            .filter_map(|o| {
+                let points: Vec<[f64; 2]> = o.outline.iter().map(place).collect();
+                Some(OpenSpec {
+                    outline: freehand(&points)?,
+                    depth: o.depth.map_or(0.5 * (near + far), |d| d * sign),
+                })
+            })
+            .collect()
+    }
+
     /// Where the section `s` cuts the view it is taken from.
-    fn cutting(&self, s: &Section, letter: &str) -> Option<Cutting> {
+    fn cutting(&mut self, s: &Section, letter: &str) -> Option<Cutting> {
         if !s.of.flat() {
             return None;
+        }
+        // (the middle of what is round is its axis: not by its triangles)
+        if s.at.is_none() || s.half.is_some_and(|h| h.at.is_none()) {
+            self.plain(s.of);
         }
         let (lo, hi) = self.bounds(s.of);
         let f = Frame::new(&s.of.spec());
@@ -622,6 +732,12 @@ impl Maker<'_> {
             .bend
             .filter(|_| step.is_none())
             .map(|[p, a]| [(p * sl).clamp(lo[l], hi[l]), a.clamp(-80.0, 80.0)]);
+        let half = s.half.filter(|_| step.is_none() && bend.is_none());
+        let half = half.map(|c| {
+            let at = c.at.map_or(0.5 * (lo[l] + hi[l]), |x| x * sl);
+            // (before and past are told by the world's axis, which the view may have backwards)
+            (at.clamp(lo[l], hi[l]), c.past == (sl > 0.0))
+        });
         Some(Cutting {
             mark: SectionMark {
                 view: s.of.name().into(),
@@ -631,6 +747,7 @@ impl Maker<'_> {
                 towards,
                 step,
                 bend,
+                half,
             },
             spec: ViewSpec {
                 name: "Section",
@@ -682,7 +799,26 @@ impl Maker<'_> {
                 without_steps(&mut v, c.across, &[pivot]);
                 v
             }
-            (None, None) => see(vec![(ALL.0, ALL.1, depth)], None),
+            (None, None) => match m.half {
+                None => see(vec![(ALL.0, ALL.1, depth)], None),
+                Some((middle, past)) => {
+                    let (one, other) = match past {
+                        true => (f64::NEG_INFINITY, depth),
+                        false => (depth, f64::NEG_INFINITY),
+                    };
+                    let bands = vec![(ALL.0, middle, one), (middle, ALL.1, other)];
+                    let mut v = see(bands, None);
+                    // (an edge of the bodies there is seen as it is from outside)
+                    let there = |p: &Vec3| (p.dot(c.across) - middle).abs() < 1e-6 * self.size();
+                    let edges = self.bodies.iter().flat_map(|b| b.edges);
+                    let edge = edges
+                        .flat_map(|e| e.windows(2))
+                        .any(|w| there(&w[0]) && there(&w[1]));
+                    let outside = edge.then(|| (self.project)(&c.spec));
+                    without_middle(&mut v, c.across, middle, outside.as_ref());
+                    v
+                }
+            },
         }
     }
 
@@ -738,14 +874,16 @@ fn least(a: Vec3, b: Vec3) -> Vec3 {
 
 /// The views of sheet `k` of `sheets`, in their order, made from `bodies` (those the sheet
 /// draws) with `project` for the ones that cut nothing and `cut` for the sections (their
-/// triangles are cut where it gives none), and the marks they and the views of
-/// other sheets leave on them (cutting lines, details' circles, arrows).
+/// triangles are cut where it gives none) and `open` for those with pieces opened (they stay
+/// closed where it gives none), and the marks they and the views of other sheets leave on them
+/// (cutting lines, details' circles, arrows).
 pub fn compose(
     bodies: &[Body],
     sheets: &[Setup],
     k: usize,
     project: &dyn Fn(&ViewSpec) -> View,
     cut: &dyn Fn(&CutSpec) -> Option<View>,
+    open: Open,
 ) -> (Vec<View>, Annotations) {
     let of = bodies.iter().filter_map(|b| b.mesh.bounds());
     let mut ann = Annotations {
@@ -761,7 +899,9 @@ pub fn compose(
         k,
         project,
         cut,
+        open,
         made: HashMap::new(),
+        plain: HashMap::new(),
     };
     // the main views first: the others are taken from them
     let mut views: Vec<Option<View>> = vec![None; sheet.views.len()];
@@ -874,7 +1014,14 @@ mod tests {
             mesh: &mesh,
             edges: &edges,
         }];
-        let (views, mut ann) = compose(&bodies, sheets, k, &|s| view(&bodies, s), &|_| None);
+        let (views, mut ann) = compose(
+            &bodies,
+            sheets,
+            k,
+            &|s| view(&bodies, s),
+            &|_| None,
+            &|_, _| None,
+        );
         ann.format = sheets[k].format;
         (views, ann)
     }

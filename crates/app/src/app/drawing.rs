@@ -209,6 +209,7 @@ pub(crate) fn drawing_views_of(
         k,
         &|spec| nurbix_brep::hlr::view(&scene, spec),
         &|cut| nurbix_brep::cutaway::section(&hlr_bodies, cut),
+        &|spec, open| nurbix_brep::cutaway::opened(&hlr_bodies, spec, open),
     );
     // one part gets its features dimensioned and toleranced; several, as an assembly
     // drawing, only their overall sizes
@@ -241,6 +242,8 @@ pub(crate) struct Preview {
     /// The dimension being placed, while that tool is on, and what it can hold to.
     pub(super) tool: Option<super::dims::Tool>,
     pub(super) near: super::dims::Near,
+    /// The outline of a broken-out section being drawn, while that tool is on.
+    pub(super) cutter: Option<super::openings::Cutter>,
     /// How it is looked at, when not whole.
     zoom: Option<Zoom>,
     /// The sheet open in the window.
@@ -602,7 +605,7 @@ impl Preview {
             .as_ref()
             .and_then(|(v, key)| sheet.items.iter().find(|i| i.view == *v && i.key == *key));
         paint(&painter, sheet, k, &to, Color32::from_gray(30), picked);
-        if self.tool.is_some() {
+        if self.tool.is_some() || self.cutter.is_some() {
             let on = super::dims::Paper {
                 painter: &painter,
                 resp: &resp,
@@ -610,7 +613,10 @@ impl Preview {
                 to: &to,
                 from: &from,
             };
-            self.place(ui, &on, setup, key);
+            match self.cutter.is_some() {
+                true => self.cut_open(ui, &on, setup),
+                false => self.place(ui, &on, setup, key),
+            }
             return;
         }
         let Setup {
@@ -800,7 +806,7 @@ impl NurbixApp {
                 super::dims::dims_ui(ui, &mut drawing.sheets[preview.at], &mut preview);
                 sheet_pmi::given_ui(ui, drawing, &preview);
                 super::sheets::format_ui(ui, drawing, preview.at, &chosen, &drawn, overfull);
-                super::sheets::views_ui(ui, drawing, preview.at, &look);
+                super::sheets::views_ui(ui, drawing, &mut preview, &look);
                 let views: Vec<String> = drawing.sheets[preview.at]
                     .views
                     .iter()

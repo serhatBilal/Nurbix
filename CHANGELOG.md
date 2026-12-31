@@ -77,6 +77,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   table to fill them in, and numbers all parts that have none in the pattern you give. They go to its CSV file, to
   columns of the parts list on assembly drawings, to the drawing number of a part's own sheet, and to STEP files,
   from which they are also read. Also for the assistant (`part_data`, `bill_of_materials`).
+- **Half and broken-out sections on drawings.** A section can cut one half of the view and leave the other as it is
+  seen from outside; or open a piece of any flat view: click round it on the sheet and the model is cut there down
+  to the axis of the hole in it, or as deep as you say.
 - **More hole and thread sizes.** Holes come in M1.6 to M36 and in inch sizes with their own clearances, counterbores
   and 82° countersinks; tapped ones also in metric fine, UNF and the pipe threads G and NPT. Modify ▸ Thread cuts
   metric fine, UNC and UNF too.

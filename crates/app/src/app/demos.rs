@@ -1825,6 +1825,59 @@ impl NurbixApp {
             (_, Some("tolerances")) => app.demo_tolerances(false),
             (_, Some("tolerances-face")) => app.demo_tolerances(true),
             // (the callouts of the model on its drawing)
+            // a flanged bush: a half section, and its front view opened round a hole
+            (_, Some("drawing-open")) => {
+                use nurbix_mesh::drawing::{Drawn, Half, Opening, Section, Shown, Side};
+                let flange = app.add(Geometry::Cylinder { r: 50.0, h: 12.0 }, [0.0; 3]);
+                let hub = app.add(Geometry::Cylinder { r: 28.0, h: 55.0 }, [0.0; 3]);
+                app.apply_boolean(flange, hub, BoolOp::Union);
+                for (x, y, r, z) in [
+                    (0.0, 0.0, 15.0, -10.0),
+                    (0.0, 0.0, 20.0, 40.0),
+                    (39.0, 0.0, 4.5, -10.0),
+                    (-39.0, 0.0, 4.5, -10.0),
+                    (0.0, 39.0, 4.5, -10.0),
+                    (0.0, -39.0, 4.5, -10.0),
+                ] {
+                    let part = app.bodies.last().map_or(flange, |b| b.id);
+                    let hole = app.add(Geometry::Cylinder { r, h: 80.0 }, [x, y, z]);
+                    app.apply_boolean(part, hole, BoolOp::Subtract);
+                }
+                app.selected = None;
+                app.drawing_open = true;
+                let sheet = &mut app.settings.drawing.sheets[0];
+                sheet.title.title = "Flanged bush".into();
+                sheet.views = vec![
+                    Shown {
+                        open: vec![Opening {
+                            outline: vec![
+                                [0.03, -0.05],
+                                [0.17, -0.04],
+                                [0.19, 0.14],
+                                [0.15, 0.3],
+                                [0.06, 0.29],
+                                [0.02, 0.13],
+                            ],
+                            depth: Some(0.0),
+                        }],
+                        ..Shown::side(Side::Front)
+                    },
+                    Shown::side(Side::Top),
+                    Shown::side(Side::Isometric),
+                    Shown::new(
+                        "A",
+                        Drawn::Section(Section {
+                            of: Side::Top,
+                            horizontal: true,
+                            half: Some(Half {
+                                at: None,
+                                past: true,
+                            }),
+                            ..Section::default()
+                        }),
+                    ),
+                ];
+            }
             (_, Some("drawing-tolerances")) => {
                 app.demo_tolerances(false);
                 app.close_tolerances();

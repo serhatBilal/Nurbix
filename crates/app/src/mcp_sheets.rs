@@ -8,8 +8,8 @@ use crate::app::sheet_pmi::standing;
 use crate::mcp::{num, string, text, vec3, Session};
 use nurbix_mesh::drawing::placed::{self, Measured, Placed, Way};
 use nurbix_mesh::drawing::{
-    scale_label, Broken, Detail, DimStyle, Drawing, Drawn, HiddenLines, Paper, Section, Setup,
-    Shown, Side,
+    scale_label, Broken, Detail, DimStyle, Drawing, Drawn, Half, HiddenLines, Opening, Paper,
+    Section, Setup, Shown, Side,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -30,6 +30,12 @@ pub(crate) fn tools() -> Vec<Value> {
             "at": {"type": "number", "description": "section: the plane's place along the world axis it is square to (the model's middle if left out)"},
             "flip": {"type": "boolean", "description": "section: seen from the other side"},
             "step": pair, "bend": pair,
+            "half": {"type": "object", "description": "section: a half section, cut on one side of a point of its line alone", "properties": {
+                "at": {"type": "number", "description": "the point's place along the world axis the line runs along (the model's middle if left out)"},
+                "past": {"type": "boolean", "description": "cut past the point rather than before it"}}},
+            "open": {"type": "array", "description": "a side alone: broken-out sections, pieces of the view opened down to a depth", "items": {"type": "object", "properties": {
+                "outline": {"type": "array", "minItems": 3, "items": pair, "description": "points a freehand line goes through round the piece, as shares of the view's width and height from its lower left corner (0 to 1, or past the edge)"},
+                "depth": {"type": "number", "description": "how deep: the world coordinate along the axis the view looks along (a hole's axis, say); the model's middle if left out"}}, "required": ["outline"]}},
             "centre": pair, "radius": {"type": "number", "description": "detail: a share of the view's larger side"},
             "times": {"type": "number", "description": "detail: how many times larger"},
             "dir": point, "up": point,
@@ -57,7 +63,7 @@ pub(crate) fn tools() -> Vec<Value> {
     });
     let schema = |p: Value, required: &[&str]| json!({"type": "object", "properties": p, "required": required});
     vec![
-        json!({"name": "sheets", "description": "Say what the technical drawing's sheets are (all of them, in order), each with its paper, scale, bodies and views; a sheet without `views` gets front, top, left and isometric. Sections: `step` [where along the line, the plane's place past it], `bend` [where, degrees]. Details: `centre` as shares of the view's width and height (0 to 1). Broken views: the band taken out `from`, `to` as shares of the width. A section or detail may be of a view on another sheet of the same bodies; it is marked there. Says how each sheet came out. Without `sheets`: says what they are. Kept with the session's project; `drawing` writes them.",
+        json!({"name": "sheets", "description": "Say what the technical drawing's sheets are (all of them, in order), each with its paper, scale, bodies and views; a sheet without `views` gets front, top, left and isometric. Sections: `step` [where along the line, the plane's place past it], `bend` [where, degrees]. `half`: one half cut, the other seen from outside. On a side `open`: broken-out sections. Details: `centre` as shares of the view's width and height (0 to 1). Broken views: the band taken out `from`, `to` as shares of the width. A section or detail may be of a view on another sheet of the same bodies; it is marked there. Says how each sheet came out. Without `sheets`: says what they are. Kept with the session's project; `drawing` writes them.",
                "inputSchema": schema(json!({"sheets": {"type": "array", "items": sheet}}), &[])}),
         json!({"name": "dimensions", "description": "Dimensions placed by hand on a view of a sheet of the drawing (`sheets`), measuring the model's own edges and faces, so that they follow it. Each of `add` is on a `view` (as Front or Section A-A; on Isometric it gives true lengths, drawn in the plane it lies in) and measures `of`: one thing (an edge's length, a circle's or a round face's diameter or radius) or two (the distance or the angle between them). A thing is a body with an `edge` (numbers from `edges`), one `end` of that edge, or a `face` (numbers from `faces`; a flat one seen from the side). `way` is for two points and for one edge: horizontal, vertical or aligned; the one that measures if left out (on Isometric horizontal is over the ground, and what lies along an axis can be drawn in two planes: horizontal or vertical in the one, aligned in the other). Says what each on the sheet measures, by number.",
                "inputSchema": schema(json!({
@@ -129,6 +135,51 @@ fn number(v: &Value, key: &str, default: f64) -> Result<f64, String> {
     }
 }
 
+/// The half section `v` asks for (`half`: true for the usual one).
+fn half(v: &Value) -> Result<Option<Half>, String> {
+    let h = match v.get("half") {
+        None | Some(Value::Null | Value::Bool(false)) => return Ok(None),
+        Some(h) => h,
+    };
+    if !(h.is_object() || h.is_boolean()) {
+        return Err("'half' is an object with 'at' and 'past'".into());
+    }
+    if v.get("step")
+        .or(v.get("bend"))
+        .is_some_and(|s| !s.is_null())
+    {
+        return Err("a half section has neither 'step' nor 'bend'".into());
+    }
+    let at = h.get("at").filter(|a| !a.is_null());
+    Ok(Some(Half {
+        at: at.map(|_| num(h, "at")).transpose()?,
+        past: flag(h, "past"),
+    }))
+}
+
+/// The broken-out sections `v` asks for.
+fn openings(v: &Value) -> Result<Vec<Opening>, String> {
+    let list = match v.get("open") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(l) => l.as_array().ok_or("'open' must be a list")?,
+    };
+    let one = |o: &Value| {
+        let bad = || "'outline' must be a list of three points or more, each two numbers";
+        let points = o.get("outline").and_then(Value::as_array).ok_or_else(bad)?;
+        let point = |p: &Value| match p.as_array().map(|a| &a[..]) {
+            Some([x, y]) => Some([x.as_f64()?, y.as_f64()?]),
+            _ => None,
+        };
+        let outline: Option<Vec<[f64; 2]>> = points.iter().map(point).collect();
+        let depth = o.get("depth").filter(|d| !d.is_null());
+        Ok(Opening {
+            outline: outline.filter(|l| l.len() > 2).ok_or_else(bad)?,
+            depth: depth.map(|_| num(o, "depth")).transpose()?,
+        })
+    };
+    list.iter().map(one).collect()
+}
+
 /// The side `v` names under "of" (the front one if none).
 fn side(v: &Value) -> Result<Side, String> {
     let name = v.get("of").and_then(Value::as_str).unwrap_or("front");
@@ -154,6 +205,7 @@ fn shown(v: &Value, letter: &str) -> Result<Shown, String> {
             flip: flag(v, "flip"),
             step: pair(v, "step")?,
             bend: pair(v, "bend")?,
+            half: half(v)?,
         }),
         "detail" => {
             let usual = Detail::default();
@@ -195,7 +247,12 @@ fn shown(v: &Value, letter: &str) -> Result<Shown, String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|l| !l.is_empty());
+    let open = openings(v)?;
+    if !open.is_empty() && !matches!(drawn, Drawn::Side(s) if s.flat()) {
+        return Err("'open' is for front, top, left, right, bottom or back".into());
+    }
     Ok(Shown {
+        open,
         letter: match drawn {
             Drawn::Side(_) => String::new(),
             _ => own.unwrap_or(letter).to_string(),
@@ -358,6 +415,12 @@ impl Session {
                         .map(Shown::name)
                         .filter(|n| !there.contains(&n.as_str()))
                         .collect();
+                    for v in views.iter().filter(|v| v.refused) {
+                        line += &format!(
+                            "; {} could not be opened: a body of triangles is in the way, or the outline crosses itself",
+                            v.name
+                        );
+                    }
                     if !gone.is_empty() {
                         line += &format!("; nothing shows in {}", gone.join(", "));
                     }
@@ -757,6 +820,71 @@ mod tests {
             assert!(e, "{t}");
         }
         assert_eq!(again.settings.drawing, s.settings.drawing);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_half_section_and_an_opened_view_are_asked_for_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("nurbix-mcp-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut s = Session::default();
+        for (name, r, z, h) in [("bush", 20.0, 0.0, 40.0), ("bore", 8.0, -5.0, 60.0)] {
+            let made =
+                json!({"shape": "cylinder", "name": name, "size": [r, h], "at": [0.0, 0.0, z]});
+            let (t, e) = call(&mut s, "create", made);
+            assert!(!e, "{t}");
+        }
+        let (t, e) = call(
+            &mut s,
+            "boolean",
+            json!({"a": "bush", "b": "bore", "op": "subtract"}),
+        );
+        assert!(!e, "{t}");
+        let square = json!([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]);
+        let sheet = |front: Value, half: Value| {
+            json!({"sheets": [{"views": [front, "top",
+                {"kind": "section", "of": "top", "horizontal": true, "half": half}]}]})
+        };
+        let front = json!({"kind": "front", "open": [{"outline": square, "depth": 0.0}]});
+        let half = json!({"at": 0.0, "past": true});
+        let (t, e) = call(&mut s, "sheets", sheet(front.clone(), half.clone()));
+        assert!(!e && !t.contains("could not be opened"), "{t}");
+        let views = &s.settings.drawing.sheets[0].views;
+        assert_eq!(
+            (views[0].open.len(), views[0].open[0].depth),
+            (1, Some(0.0))
+        );
+        // both are cut and hatched on the paper, and kept with the project
+        let (t, e) = call(&mut s, "drawing", json!({"path": file("o.svg")}));
+        assert!(!e, "{t}");
+        let (t, e) = call(&mut s, "export", json!({"path": file("o.nbx")}));
+        assert!(!e, "{t}");
+        let mut again = Session::default();
+        call(&mut again, "open", json!({"path": file("o.nbx")}));
+        assert_eq!(again.settings.drawing, s.settings.drawing);
+        // an outline over itself: the view as it is, and it is said
+        let bow = json!({"kind": "front", "open": [{"outline": [[0.1, 0.1], [0.9, 0.9], [0.9, 0.1], [0.1, 0.9]]}]});
+        let (t, e) = call(&mut s, "sheets", sheet(bow, json!(true)));
+        assert!(!e && t.contains("Front could not be opened"), "{t}");
+        for (front, half) in [
+            (
+                json!({"kind": "isometric", "open": [{"outline": square}]}),
+                half.clone(),
+            ),
+            (
+                json!({"kind": "front", "open": [{"outline": [[0.1, 0.1], [0.9, 0.9]]}]}),
+                half.clone(),
+            ),
+            (
+                json!({"kind": "front", "open": [{"depth": 1.0}]}),
+                half.clone(),
+            ),
+            (front, json!(3)),
+        ] {
+            let (t, e) = call(&mut s, "sheets", sheet(front, half));
+            assert!(e, "{t}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

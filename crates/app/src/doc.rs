@@ -1706,6 +1706,18 @@ struct ShownDto {
     /// A broken view's band (shares of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     band: Option<[f64; 2]>,
+    /// The pieces of a side opened down to a depth.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    open: Vec<OpeningDto>,
+}
+
+/// A piece of a view opened: its outline (shares of the view's width and height) and how deep
+/// (along the world axis the view looks along; to the middle if none).
+#[derive(Serialize, Deserialize)]
+struct OpeningDto {
+    outline: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    depth: Option<f64>,
 }
 
 fn finite(v: &[f64]) -> bool {
@@ -1718,6 +1730,12 @@ fn shown_dto(v: &nurbix_mesh::drawing::Shown) -> ShownDto {
         letter: v.letter.clone(),
         scale: v.scale,
         of: v.parent().unwrap_or_default(),
+        open: (v.open.iter())
+            .map(|o| OpeningDto {
+                outline: o.outline.clone(),
+                depth: o.depth,
+            })
+            .collect(),
         ..ShownDto::default()
     };
     let kind = match &v.drawn {
@@ -1729,6 +1747,10 @@ fn shown_dto(v: &nurbix_mesh::drawing::Shown) -> ShownDto {
                 flip: s.flip,
                 step: s.step,
                 bend: s.bend,
+                half: s.half.map(|h| HalfDto {
+                    at: h.at,
+                    past: h.past,
+                }),
             });
             "section"
         }
@@ -1762,6 +1784,10 @@ fn section_of(s: SectionDto, of: nurbix_mesh::drawing::Side) -> nurbix_mesh::dra
         flip: s.flip,
         step: s.step.filter(|v| finite(v)),
         bend: s.bend.filter(|v| finite(v)),
+        half: s.half.map(|h| nurbix_mesh::drawing::Half {
+            at: h.at.filter(|x| x.is_finite()),
+            past: h.past,
+        }),
     }
 }
 
@@ -1809,6 +1835,13 @@ fn shown_of(v: ShownDto) -> Option<nurbix_mesh::drawing::Shown> {
         letter: if main { String::new() } else { v.letter },
         drawn,
         scale: v.scale.filter(|s| s.is_finite() && *s > 0.0),
+        open: (v.open.into_iter())
+            .filter(|o| main && o.outline.len() > 2 && o.outline.iter().all(|p| finite(p)))
+            .map(|o| nurbix_mesh::drawing::Opening {
+                outline: o.outline,
+                depth: o.depth.filter(|d| d.is_finite()),
+            })
+            .collect(),
     })
 }
 
@@ -2111,6 +2144,17 @@ struct SectionDto {
     /// An aligned cut: where along the line it bends and by how many degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bend: Option<[f64; 2]>,
+    /// A half section: where along the line it ends and which side of that is cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    half: Option<HalfDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HalfDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<f64>,
+    #[serde(default)]
+    past: bool,
 }
 
 /// A detail view of the drawing (see `nurbix_mesh::drawing::Detail`).
@@ -4585,11 +4629,18 @@ mod tests {
         assert!(!plain.contains("drawing"), "{plain}");
         assert_eq!(load_project(&plain, 0).unwrap().1, Settings::default());
         use nurbix_mesh::drawing::{
-            Broken, Detail, Drawing, Drawn, Format, HiddenLines, Paper, Section, Setup, Shown, Side,
+            Broken, Detail, Drawing, Drawn, Format, Half, HiddenLines, Opening, Paper, Section,
+            Setup, Shown, Side,
         };
         // a second sheet with views of every kind
         let views = vec![
-            Shown::side(Side::Back),
+            Shown {
+                open: vec![Opening {
+                    outline: vec![[0.1, 0.2], [0.8, -0.1], [0.5, 0.75]],
+                    depth: Some(2.5),
+                }],
+                ..Shown::side(Side::Back)
+            },
             Shown {
                 scale: Some(2.0),
                 ..Shown::side(Side::Isometric)
@@ -4603,6 +4654,10 @@ mod tests {
                     flip: true,
                     step: Some([12.0, 4.0]),
                     bend: Some([6.0, 30.0]),
+                    half: Some(Half {
+                        at: Some(-3.0),
+                        past: true,
+                    }),
                 }),
             ),
             Shown::new(

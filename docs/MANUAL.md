@@ -528,10 +528,12 @@ Every warning gives the first place it was seen. *Add the stock as a body* adds 
 
 **Views:** front, top, left, right, bottom, back and isometric; and any number of:
 
-- **sections**, cut along a vertical or horizontal line of any flat view, through the middle or at a coordinate, seen from the other side if asked, stepped or aligned. Cut faces are hatched at 45° (each body the other way in an assembly), hidden lines are left out, and holes and bosses whose axes lie in the plane get their centre lines. A section has the sizes no other view of its sheet shows;
+- **sections**, cut along a vertical or horizontal line of any flat view, through the middle or at a coordinate, seen from the other side if asked, stepped, aligned or **half**: one half of the view is cut, the other shows the model from outside, with the middle line between them (it ends in the middle or at a coordinate, and either half can be the cut one). Cut faces are hatched at 45° (each body the other way in an assembly), hidden lines are left out, and holes and bosses whose axes lie in the plane get their centre lines. A section has the sizes no other view of its sheet shows;
 - **details**: a round piece of any view, a section included (centre and radius as a percentage of the view), 2, 4, 5 or 10 times larger;
 - **auxiliary views**: square onto the selected face, as the 3D view looks, or along a typed direction;
 - **broken views** of a long part, its overall length still written as it is.
+
+**Broken-out sections:** the button beside a front, top, side, bottom or back view opens a piece of that view. Click points round the piece on the sheet; a freehand line goes through them. Close it on the first point, with a double click or with Enter; Backspace takes the last point back, Esc lets go. The model is cut within the line down to the axis of the round hole or shaft in it, or to the middle of the model; the depth can be typed under the view. Only what is cut is hatched, and nothing hidden is drawn inside the line. A body of triangles in the way, or a line that crosses itself, cannot be opened: the view stays whole and the panel says so.
 
 Sections, details, auxiliary and broken views take the next free letter of the whole drawing (I, O and Q are left out). The cutting line, the circle or the arrow with that letter is put on the view they are taken from; if that view is on another sheet of the same bodies, it is marked there. A view in projection has the scale of its sheet; the others can have their own, written by their name. Views in projection line up with each other; the rest go where they make the whole grow least, in line with a view they share a direction with where they can.
 

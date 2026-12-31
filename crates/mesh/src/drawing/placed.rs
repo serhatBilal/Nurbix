@@ -1153,6 +1153,9 @@ mod tests {
             planes: Vec::new(),
             round: None,
             breaks: Vec::new(),
+            opened: Vec::new(),
+            refused: false,
+            middle: None,
             scaled: Scaled::Sheet,
         }
     }

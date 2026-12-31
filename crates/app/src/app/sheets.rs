@@ -1,10 +1,11 @@
 //! The Drawing window's sheets: which one is open, its paper and scale, the bodies drawn and
 //! the views on it.
 
+use super::drawing::Preview;
 use crate::i18n::{tf, tr};
 use eframe::egui;
 use nurbix_mesh::drawing::{
-    Broken, Detail, Drawing, Drawn, HiddenLines, Paper, Section, Setup, Shown, Side,
+    Broken, Detail, Drawing, Drawn, Half, HiddenLines, Paper, Section, Setup, Shown, Side,
 };
 
 /// The scales offered: enlargements and reductions of ISO 5455.
@@ -254,7 +255,8 @@ fn bodies_ui(
 }
 
 /// The open sheet's views: adding one, setting each, taking it off.
-pub(super) fn views_ui(ui: &mut egui::Ui, drawing: &mut Drawing, at: usize, look: &Look) {
+pub(super) fn views_ui(ui: &mut egui::Ui, drawing: &mut Drawing, p: &mut Preview, look: &Look) {
+    let at = p.at;
     if !crate::ui::section(ui, tr("Views")) {
         return;
     }
@@ -337,7 +339,9 @@ pub(super) fn views_ui(ui: &mut egui::Ui, drawing: &mut Drawing, at: usize, look
             }
             if let Drawn::Side(side) = &v.drawn {
                 ui.label(said(&name));
-                if !side.flat() {
+                if side.flat() {
+                    ui.vertical(|ui| super::openings::openings_ui(ui, v, p));
+                } else {
                     scale_ui(ui, "scale-iso", &mut v.scale, tr("as it fits"));
                 }
                 return;
@@ -414,17 +418,44 @@ fn section_ui(ui: &mut egui::Ui, i: usize, s: &mut Section) {
             ui.add(egui::DragValue::new(at).speed(0.5).max_decimals(3));
         }
     });
+    // a half section: cut on one side of a point of the line alone
+    let mut half = s.half.is_some();
+    ui.add_enabled_ui(s.step.is_none() && s.bend.is_none(), |ui| {
+        ui.checkbox(&mut half, tr("half")).on_hover_text(tr(
+            "one half of the view is cut, the other shows the model from outside, with its middle line between them",
+        ));
+    });
+    if half != s.half.is_some() {
+        s.half = half.then(Half::default);
+    }
+    if let (Some(h), None, None) = (s.half.as_mut(), s.step, s.bend) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("ends at"));
+            let mut middle = h.at.is_none();
+            ui.checkbox(&mut middle, tr("the middle"));
+            if middle {
+                h.at = None;
+            } else {
+                let at = h.at.get_or_insert(0.0);
+                ui.label(line);
+                ui.add(egui::DragValue::new(at).speed(0.5).max_decimals(3));
+            }
+            ui.checkbox(&mut h.past, tr("the other half"));
+        });
+    }
     // a stepped (offset) cut: the plane moves at a point along the line
     let mut stepped = s.step.is_some();
-    ui.checkbox(&mut stepped, tr("stepped")).on_hover_text(tr(
-        "the cutting plane steps across at a point along the line, to pass through features not in one plane",
-    ));
+    ui.add_enabled_ui(s.half.is_none(), |ui| {
+        ui.checkbox(&mut stepped, tr("stepped")).on_hover_text(tr(
+            "the cutting plane steps across at a point along the line, to pass through features not in one plane",
+        ));
+    });
     if stepped != s.step.is_some() {
         s.step = stepped.then(|| [0.0, s.at.unwrap_or(0.0)]);
     }
     // an aligned cut: the line bends at a point, the arm past it turned back
     let mut bent = s.bend.is_some();
-    ui.add_enabled_ui(s.step.is_none(), |ui| {
+    ui.add_enabled_ui(s.step.is_none() && s.half.is_none(), |ui| {
         ui.checkbox(&mut bent, tr("aligned")).on_hover_text(tr(
             "the cutting line bends at a point (through a hub, say) and the arm past it is turned into the plane of the first",
         ));
