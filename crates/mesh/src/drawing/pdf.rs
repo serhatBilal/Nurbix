@@ -88,10 +88,17 @@ fn content(sheet: &Sheet) -> String {
     let mut s = String::new();
     let p = |v: f64| v * PT;
     // (kind, width mm, grey, dash pattern mm, round caps)
-    let styles: [(Kind, f64, f64, &[f64], bool); 4] = [
+    let styles: [(Kind, f64, f64, &[f64], bool); 5] = [
         (Kind::Thin, 0.18, 0.2, &[], false),
         (Kind::Hidden, 0.25, 0.33, &[1.5, 1.0], false),
         (Kind::Center, 0.18, 0.2, &[6.0, 1.0, 0.6, 1.0], false),
+        (
+            Kind::Phantom,
+            0.18,
+            0.2,
+            &[6.0, 1.0, 0.6, 1.0, 0.6, 1.0],
+            false,
+        ),
         (Kind::Visible, 0.5, 0.0, &[], true),
     ];
     for (kind, w, grey, dash, round) in styles {
@@ -107,15 +114,13 @@ fn content(sheet: &Sheet) -> String {
             u8::from(round),
             dash.join(" ")
         );
-        for l in sheet.lines.iter().filter(|l| l.kind == kind) {
-            let _ = writeln!(
-                s,
-                "{:.2} {:.2} m {:.2} {:.2} l",
-                p(l.a[0]),
-                p(l.a[1]),
-                p(l.b[0]),
-                p(l.b[1])
-            );
+        for (_, pts) in super::runs(sheet, kind) {
+            for (i, q) in pts.iter().enumerate() {
+                let gap = if i > 0 { " " } else { "" };
+                let how = if i > 0 { "l" } else { "m" };
+                let _ = write!(s, "{gap}{:.2} {:.2} {how}", p(q[0]), p(q[1]));
+            }
+            s.push('\n');
         }
         // arcs as cubic Béziers of at most a quarter turn each
         for a in sheet.arcs.iter().filter(|a| a.kind == kind) {

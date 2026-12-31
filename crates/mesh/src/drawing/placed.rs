@@ -1156,6 +1156,7 @@ mod tests {
             opened: Vec::new(),
             refused: false,
             middle: None,
+            ghost: Default::default(),
             scaled: Scaled::Sheet,
         }
     }

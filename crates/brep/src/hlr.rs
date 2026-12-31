@@ -1099,6 +1099,11 @@ fn piece_visibility(
 
 /// The view of the scene seen as `spec` says, its lines sorted into visible and hidden.
 pub fn view(scene: &Scene, spec: &ViewSpec) -> View {
+    view_of(scene, spec, &|_| true)
+}
+
+/// The same, with the lines of the bodies `which` names alone (the others hide them as ever).
+pub fn view_of(scene: &Scene, spec: &ViewSpec, which: &dyn Fn(usize) -> bool) -> View {
     let ax = Axes::new(spec);
     let size = scene.size;
     let tol = 1e-4 * size;
@@ -1261,6 +1266,9 @@ pub fn view(scene: &Scene, spec: &ViewSpec) -> View {
     }
     for (si, a, b, visible, full) in runs {
         let s = &srcs[si];
+        if !which(s.body) {
+            continue;
+        }
         let kind = if visible { Kind::Visible } else { Kind::Hidden };
         match s.shape {
             Shape::Line => v.lines.push(Line {

@@ -63,6 +63,7 @@ mod patterns;
 mod picking;
 mod plastic;
 mod pointing;
+mod positions;
 mod project;
 mod properties;
 mod quality;

@@ -979,6 +979,16 @@ mod tests {
         hinge(&mut s, "Coupler", "Rocker", c);
         let start = centre(&mut s, "Crank");
         assert!(near(start, [0.0, 30.0, 7.0]), "{start:?}");
+        // the crank a quarter turn on, on a drawing; the rocker cannot go right round
+        let other = |body: &str, value: f64| json!({"sheets": [{"other_positions": [{"body": body, "value": value}]}]});
+        let t = ok(&mut s, "sheets", other("Crank", 90.0));
+        assert!(!t.contains("do not let"), "{t}");
+        let t = ok(&mut s, "sheets", other("Rocker", 200.0));
+        assert!(
+            t.contains("the mates do not let position 1 be reached"),
+            "{t}"
+        );
+        assert!(near(centre(&mut s, "Crank"), [0.0, 30.0, 7.0]));
         let mut seen = Vec::new();
         for turn in [40.0, 80.0, 120.0, 240.0, 360.0] {
             let t = ok(&mut s, "drive", json!({"body": "Crank", "value": turn}));

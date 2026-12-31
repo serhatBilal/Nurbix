@@ -182,6 +182,8 @@ pub struct Annotations {
     pub hole_table: Option<String>,
     /// The table of revisions.
     pub revisions: Vec<super::Revision>,
+    /// The other positions (of [`super::Setup::others`]) that cannot be reached.
+    pub stuck: Vec<usize>,
 }
 
 /// Where a section cuts the view it is taken from, in that view's coordinates.
@@ -1994,6 +1996,17 @@ pub(super) fn annotate_view(
         };
         line(&mut sh, a, b, Kind::Center);
     }
+    // other positions of what moves: they need their room, too
+    if let Some((lo, hi)) = v.ghost.bounds().filter(|_| !lines) {
+        line(&mut sh, mapv(lo[0], lo[1]), mapv(hi[0], hi[1]), Kind::Thin);
+    }
+    for l in v.ghost.lines.iter().filter(|_| lines) {
+        line(&mut sh, mapv(l.a[0], l.a[1]), mapv(l.b[0], l.b[1]), l.kind);
+    }
+    if lines {
+        let to = [-v.min[0] * s, -v.min[1] * s];
+        sh.arcs.extend(v.ghost.arcs.iter().map(|a| a.mapped(s, to)));
+    }
     // the marks of the views taken from this one
     if let Some(m) = marks_on(v, ctx, s, w, h) {
         sh.lines.extend(m.lines);
@@ -2165,6 +2178,12 @@ fn annotate_principal(
         } else {
             (v.up, v.right)
         };
+        // (clear of the other positions of what moves)
+        let below = v
+            .ghost
+            .bounds()
+            .map_or(0.0, |(lo, _)| ((v.min[1 - hx] - lo[1 - hx]) * s).max(0.0));
+        let first = DIM_FIRST + below;
         let base = ctx
             .datums
             .iter()
@@ -2281,7 +2300,7 @@ fn annotate_principal(
         match ctx.ann.dim_style {
             DimStyle::Baseline => {
                 for (to, start, basic, _) in &kept {
-                    let at = -(DIM_FIRST + DIM_STEP * level as f64);
+                    let at = -(first + DIM_STEP * level as f64);
                     dim(
                         sh,
                         !horizontal,
@@ -2301,7 +2320,7 @@ fn annotate_principal(
                 let mut pts: Vec<(f64, f64, bool)> = kept.iter().map(|e| (e.0, e.1, e.2)).collect();
                 pts.push((b0, b_start, false));
                 pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let at = -DIM_FIRST;
+                let at = -first;
                 for w in pts.windows(2) {
                     let ((p, ps, pb), (q, qs, qb)) = (w[0], w[1]);
                     dim(
@@ -2321,7 +2340,7 @@ fn annotate_principal(
             DimStyle::Ordinate if !kept.is_empty() => {
                 // an extension line from each to a common line, its distance from the datum
                 // written at the end; the datum marked 0
-                let at = -DIM_FIRST;
+                let at = -first;
                 let mut pts: Vec<(f64, f64, bool)> = kept.iter().map(|e| (e.0, e.1, e.2)).collect();
                 pts.push((b0, b_start, false));
                 for (x, start, basic) in pts {
@@ -2394,7 +2413,7 @@ fn annotate_principal(
                 m(to, hx),
                 m(begin, 1 - hx),
                 m(start, 1 - hx),
-                -(DIM_FIRST + DIM_STEP * (level + row) as f64),
+                -(first + DIM_STEP * (level + row) as f64),
                 b - a,
                 exact,
             );
@@ -2409,7 +2428,7 @@ fn annotate_principal(
             _ => false,
         });
         if ctx.extents[vi][hx] && !round && !given::told(ctx.ann, along, lo, hi) {
-            let at = -(DIM_FIRST + DIM_STEP * level as f64);
+            let at = -(first + DIM_STEP * level as f64);
             let (across, _) = ctx.span(vi, 1 - hx);
             let edge = m(across, 1 - hx);
             dim(

@@ -9,8 +9,9 @@ use crate::model::{refresh_cache, BuiltCache};
 use eframe::egui;
 use nurbix_mesh::drawing::placed::{Held, Placed, Target};
 use nurbix_mesh::drawing::{
-    compose, layout_annotated, to_dxf, to_pdf_pages, to_svg, Annotations, Body, DimStyle, Drawing,
-    Edit, Kind, Removal, Setup, Sheet, Side, Symbol, SymbolKind, Tolerances, View, WeldKind,
+    compose, layout_annotated, to_dxf, to_pdf_pages, to_svg, Annotations, Body, CircArc, DimStyle,
+    Drawing, Edit, Kind, Line, Removal, Setup, Sheet, Side, Symbol, SymbolKind, Tolerances, View,
+    WeldKind,
 };
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -205,7 +206,7 @@ pub(crate) fn drawing_views_of(
         })
         .collect();
     let scene = nurbix_brep::hlr::prepare(&hlr_bodies);
-    let (views, mut ann) = compose(
+    let (mut views, mut ann) = compose(
         &views_of,
         &drawing.sheets,
         k,
@@ -223,7 +224,106 @@ pub(crate) fn drawing_views_of(
         // (the list belongs beside the view its balloons stand in)
         ann.parts = parts_list(bodies, cache, &meshes, &mesh_of);
     }
+    for (i, o) in setup.others.iter().enumerate() {
+        if !other_position(bodies, cache, setup, o, &mut views) {
+            ann.stuck.push(i);
+        }
+    }
     Some((views, ann))
+}
+
+/// Draw what stands elsewhere with the mate `o` names at its other value on the views in
+/// projection and the isometric one; whether that place can be reached.
+fn other_position(
+    bodies: &[crate::model::Body],
+    cache: &BuiltCache,
+    setup: &Setup,
+    o: &nurbix_mesh::drawing::Other,
+    views: &mut [View],
+) -> bool {
+    use nurbix_brep::hlr::{prepare, view_of, HlrBody};
+    let mut posed = bodies.to_vec();
+    let Some(at) = posed.iter().position(|b| b.id == o.body) else {
+        return false;
+    };
+    let Some(from) = (posed[at].mates.get(o.mate))
+        .filter(|m| m.kind.drivable())
+        .map(|m| m.held_gap())
+    else {
+        return false;
+    };
+    // (little by little: a linkage keeps the way it is put together)
+    const STEPS: usize = 24;
+    for k in 1..=STEPS {
+        posed[at].mates[o.mate].gap = from + (o.value - from) * k as f64 / STEPS as f64;
+        crate::model::solve_mates(&mut posed);
+    }
+    let there = posed[at].mates[o.mate].held_gap();
+    if (there - o.value).abs() > 1e-4
+        || (0..posed.len()).any(|i| {
+            let off = |of: &[crate::model::Body]| crate::model::mates_error(of, i);
+            off(&posed) > off(bodies) + 1e-3
+        })
+    {
+        return false;
+    }
+    type Meshed = (
+        Option<nurbix_brep::topo::Part>,
+        TriMesh,
+        Vec<Vec<Vec3>>,
+        bool,
+    );
+    let mut all: Vec<Meshed> = Vec::new();
+    for (now, b) in bodies.iter().zip(&posed).filter(|(b, _)| draws(setup, b)) {
+        let Some(built) = cache.get(b.id) else {
+            continue;
+        };
+        let (x, was) = (b.world_xform(), now.world_xform());
+        let (lo, hi) = built.bounds;
+        let far = 1e-6 * (1.0 + (hi - lo).length());
+        let ends = [lo, hi, Vec3::new(lo.x, hi.y, lo.z)];
+        let moved = ends
+            .iter()
+            .any(|p| (x.point(*p) - was.point(*p)).length() > far);
+        let part = built.part.as_ref().map(|p| p.transformed(&x));
+        let (mut mesh, mut edges) = (TriMesh::default(), Vec::new());
+        if part.is_none() {
+            mesh.vertices = built.mesh.vertices.iter().map(|v| x.point(*v)).collect();
+            mesh.triangles = built.mesh.triangles.clone();
+            edges = (built.edges.iter())
+                .map(|[a, c]| vec![x.point(*a), x.point(*c)])
+                .collect();
+        }
+        all.push((part, mesh, edges, moved));
+    }
+    if !all.iter().any(|b| b.3) {
+        return true;
+    }
+    let solids: Vec<HlrBody> = (all.iter())
+        .map(|(part, mesh, edges, _)| match part {
+            Some(p) => HlrBody::Brep(p),
+            None => HlrBody::Mesh { mesh, edges },
+        })
+        .collect();
+    let scene = prepare(&solids);
+    for v in views {
+        let Some(side) = Side::of_name(&v.name) else {
+            continue;
+        };
+        let g = view_of(&scene, &side.spec(), &|i| all[i].3);
+        let seen = |k: Kind| k == Kind::Visible;
+        let lines = g.lines.into_iter().filter(|l| seen(l.kind));
+        v.ghost.lines.extend(lines.map(|l| Line {
+            kind: Kind::Phantom,
+            ..l
+        }));
+        let arcs = g.arcs.into_iter().filter(|a| seen(a.kind));
+        v.ghost.arcs.extend(arcs.map(|a| CircArc {
+            kind: Kind::Phantom,
+            ..a
+        }));
+    }
+    true
 }
 
 /// The drawing shown in the Drawing window: the views (kept while the model and the views
@@ -430,36 +530,44 @@ pub(super) fn paint(
     use egui::{pos2, Stroke};
     let in_pick = |range: [usize; 2], i: usize| i >= range[0] && i < range[1];
     let accent = ACCENT;
-    for (i, l) in sheet.lines.iter().enumerate() {
-        let color = if picked.is_some_and(|p| in_pick(p.lines, i)) {
-            accent
-        } else {
-            ink
+    let dashed = |pts: &[egui::Pos2], stroke: Stroke, kind: Kind| {
+        let (dash, gap): (&[f32], f32) = match kind {
+            Kind::Hidden => (&[2.0], 1.0),
+            Kind::Center => (&[6.0, 0.8], 1.2),
+            _ => (&[6.0, 0.8, 0.8], 1.2),
         };
-        let (a, b) = (to(l.a), to(l.b));
-        match l.kind {
-            Kind::Visible => {
-                painter.line_segment([a, b], Stroke::new((0.5 * k).max(1.2), color));
-            }
-            Kind::Thin => {
-                painter.line_segment([a, b], Stroke::new((0.18 * k).max(0.6), color));
-            }
-            Kind::Hidden => {
-                painter.extend(egui::Shape::dashed_line(
-                    &[a, b],
-                    Stroke::new((0.25 * k).max(0.6), color),
-                    2.0 * k,
-                    1.0 * k,
-                ));
-            }
-            Kind::Center => {
-                painter.extend(egui::Shape::dashed_line_with_offset(
-                    &[a, b],
-                    Stroke::new((0.18 * k).max(0.6), color),
-                    &[6.0 * k, 0.8 * k],
-                    &[1.2 * k, 1.2 * k],
-                    0.0,
-                ));
+        let dash: Vec<f32> = dash.iter().map(|d| d * k).collect();
+        let gaps = vec![gap * k; dash.len()];
+        egui::Shape::dashed_line_with_offset(pts, stroke, &dash, &gaps, 0.0)
+    };
+    // (dashes run on over the pieces of a curve)
+    for kind in [
+        Kind::Thin,
+        Kind::Hidden,
+        Kind::Center,
+        Kind::Phantom,
+        Kind::Visible,
+    ] {
+        for (i, pts) in nurbix_mesh::drawing::runs(sheet, kind) {
+            let color = if picked.is_some_and(|p| in_pick(p.lines, i)) {
+                accent
+            } else {
+                ink
+            };
+            let pts: Vec<egui::Pos2> = pts.into_iter().map(to).collect();
+            let wide = match kind {
+                Kind::Visible => (0.5 * k).max(1.2),
+                Kind::Hidden => (0.25 * k).max(0.6),
+                _ => (0.18 * k).max(0.6),
+            };
+            let stroke = Stroke::new(wide, color);
+            match kind {
+                Kind::Visible | Kind::Thin => {
+                    for w in pts.windows(2) {
+                        painter.line_segment([w[0], w[1]], stroke);
+                    }
+                }
+                _ => painter.extend(dashed(&pts, stroke, kind)),
             }
         }
     }
@@ -473,6 +581,10 @@ pub(super) fn paint(
                 2.0 * k,
                 1.0 * k,
             )),
+            Kind::Phantom => {
+                let stroke = Stroke::new((0.18 * k).max(0.6), ink);
+                painter.extend(dashed(&pts, stroke, Kind::Phantom));
+            }
             Kind::Visible => {
                 painter.add(egui::Shape::line(pts, Stroke::new((0.5 * k).max(1.2), ink)));
             }
@@ -799,6 +911,7 @@ impl NurbixApp {
             }
         });
         let look = super::sheets::Look { face_dir, camera };
+        let joints = super::positions::joints(&self.bodies);
         let overfull = preview.sheet.overfull;
         let drawing = &mut self.settings.drawing;
         crate::ui::task_window(tr("Drawing"))
@@ -809,6 +922,8 @@ impl NurbixApp {
                 sheet_pmi::given_ui(ui, drawing, &preview);
                 super::sheets::format_ui(ui, drawing, preview.at, &chosen, &drawn, overfull);
                 super::sheets::views_ui(ui, drawing, &mut preview, &look);
+                let sheet = &mut drawing.sheets[preview.at];
+                super::positions::positions_ui(ui, sheet, &joints, &preview);
                 super::sheet_tables::tables_ui(ui, &mut drawing.sheets[preview.at], &preview);
                 let views: Vec<String> = drawing.sheets[preview.at]
                     .views
@@ -1105,6 +1220,14 @@ impl NurbixApp {
                 .map(|s| (&s.bodies, &s.views))
                 .collect::<Vec<_>>(),
         );
+        // (another position is as the mates have it)
+        let made_of = match setup.others.is_empty() {
+            true => made_of,
+            false => {
+                let mates: Vec<_> = self.bodies.iter().map(|b| (b.id, &b.mates)).collect();
+                format!("{made_of} {:?} {mates:?}", setup.others)
+            }
+        };
         // the views in the background, the sheet of before shown until they are there
         if let Some((of, rx)) = &p.job {
             use std::sync::mpsc::TryRecvError;

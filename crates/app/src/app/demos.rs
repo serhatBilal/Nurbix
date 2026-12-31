@@ -1825,6 +1825,39 @@ impl NurbixApp {
             (_, Some("tolerances")) => app.demo_tolerances(false),
             (_, Some("tolerances-face")) => app.demo_tolerances(true),
             // (the callouts of the model on its drawing)
+            // a box with its lid shut, and open in dash and two dots
+            (_, Some("drawing-positions")) => {
+                use nurbix_mesh::drawing::Other;
+                use nurbix_nurbs::Vec3;
+                let cube = |sx: f64, sy: f64, sz: f64| Geometry::Box { sx, sy, sz };
+                let outer = app.add(cube(90.0, 60.0, 35.0), [0.0; 3]);
+                let inner = app.add(cube(82.0, 52.0, 40.0), [4.0, 4.0, 4.0]);
+                app.apply_boolean(outer, inner, BoolOp::Subtract);
+                let base = app.bodies.last().map_or(outer, |b| b.id);
+                let lid = app.add(cube(90.0, 60.0, 5.0), [0.0, 0.0, 35.0]);
+                let knob = app.add(Geometry::Cylinder { r: 6.0, h: 12.0 }, [45.0, 12.0, 38.0]);
+                app.apply_boolean(lid, knob, BoolOp::Union);
+                let of = |id: u64| app.bodies.iter().position(|b| b.id == id);
+                let at = (of(base), app.bodies.len().checked_sub(1));
+                if let (Some(b), Some(l)) = at {
+                    app.bodies[b].name = "Box".into();
+                    app.bodies[l].name = "Lid".into();
+                    let axis = (Vec3::new(0.0, 60.0, 35.0), Vec3::new(1.0, 0.0, 0.0));
+                    let hung = hinge_mated(&app.bodies[l], axis, &app.bodies[b], axis);
+                    let (body, shut) = (hung.id, hung.mates[0].gap);
+                    app.bodies[l] = hung;
+                    solve_mates(&mut app.bodies);
+                    let sheet = &mut app.settings.drawing.sheets[0];
+                    sheet.title.title = "Box with a lid".into();
+                    sheet.others.push(Other {
+                        body,
+                        mate: 0,
+                        value: shut - 110.0,
+                    });
+                }
+                app.selected = None;
+                app.drawing_open = true;
+            }
             // a plate of holes: their table, and the sheet's revisions
             (_, Some("drawing-tables")) => {
                 use nurbix_mesh::drawing::{Revision, Side};

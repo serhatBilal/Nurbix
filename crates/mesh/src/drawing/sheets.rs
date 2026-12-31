@@ -416,6 +416,18 @@ pub struct Setup {
     pub hole_table: Option<String>,
     /// The table of revisions, the first first.
     pub revisions: Vec<Revision>,
+    /// The other positions drawn.
+    pub others: Vec<Other>,
+}
+
+/// Another position of what moves, drawn on the views in projection and the isometric one:
+/// where the bodies stand with one of their mates at another value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Other {
+    pub body: u64,
+    /// Which of the body's mates.
+    pub mate: usize,
+    pub value: f64,
 }
 
 /// A row of the table of revisions.
@@ -459,6 +471,7 @@ impl Default for Setup {
             given: Vec::new(),
             hole_table: None,
             revisions: Vec::new(),
+            others: Vec::new(),
         }
     }
 }

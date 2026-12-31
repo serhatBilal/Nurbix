@@ -8,8 +8,8 @@ use crate::app::sheet_pmi::standing;
 use crate::mcp::{num, string, text, vec3, Session};
 use nurbix_mesh::drawing::placed::{self, Measured, Placed, Way};
 use nurbix_mesh::drawing::{
-    scale_label, Broken, Detail, DimStyle, Drawing, Drawn, Half, HiddenLines, Opening, Paper,
-    Revision, Section, Setup, Shown, Side,
+    scale_label, Broken, Detail, DimStyle, Drawing, Drawn, Half, HiddenLines, Opening, Other,
+    Paper, Revision, Section, Setup, Shown, Side,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -60,6 +60,8 @@ pub(crate) fn tools() -> Vec<Value> {
             "title": {"type": "object", "properties": {"title": {"type": "string"}, "drawn_by": {"type": "string"},
                 "date": {"type": "string"}, "material": {"type": "string"}, "number": {"type": "string"}, "revision": {"type": "string"}}},
             "hole_table": {"description": "the round holes of a view in a table (tag, X and Y from its corner, size, depth) in place of their callouts: a side's name, or true for the one with the most (a sheet of a single part)"},
+            "other_positions": {"type": "array", "description": "what moves drawn a second time in dash and two dots, where it stands with a mate at another value", "items": {"type": "object", "properties": {
+                "body": {"type": "string"}, "mate": {"type": "integer", "description": "which of the body's mates, counted from 0 (0 if left out): a hinge, a slider or an angle"}, "value": {"type": "number", "description": "degrees, or mm for a slider"}}, "required": ["body", "value"]}},
             "revisions": {"type": "array", "description": "the table of revisions, the first first; the last stands in the title block when `title` has none", "items": {"type": "object", "properties": {
                 "mark": {"type": "string", "description": "as A or 1"}, "description": {"type": "string"}, "date": {"type": "string"}, "by": {"type": "string"}}, "required": ["mark"]}}
         }
@@ -333,6 +335,24 @@ impl Session {
                 Some(side.name().into())
             }
         };
+        if let Some(list) = v.get("other_positions").filter(|l| !l.is_null()) {
+            let list = list.as_array().ok_or("'other_positions' must be a list")?;
+            for o in list {
+                let name = string(o, "body")?;
+                let b = &self.bodies[self.index(name)?];
+                let mate = number(o, "mate", 0.0)? as usize;
+                if !b.mates.get(mate).is_some_and(|m| m.kind.drivable()) {
+                    return Err(format!(
+                        "'{name}' has no hinge, slider or angle mate {mate}"
+                    ));
+                }
+                s.others.push(Other {
+                    body: b.id,
+                    mate,
+                    value: num(o, "value")?,
+                });
+            }
+        }
         if let Some(list) = v.get("revisions").filter(|l| !l.is_null()) {
             let list = list.as_array().ok_or("'revisions' must be a list")?;
             for r in list {
@@ -448,6 +468,9 @@ impl Session {
                             "; {} could not be opened: a body of triangles is in the way, or the outline crosses itself",
                             v.name
                         );
+                    }
+                    for i in &ann.stuck {
+                        line += &format!("; the mates do not let position {} be reached", i + 1);
                     }
                     if !gone.is_empty() {
                         line += &format!("; nothing shows in {}", gone.join(", "));

@@ -537,6 +537,8 @@ Every warning gives the first place it was seen. *Add the stock as a body* adds 
 
 Sections, details, auxiliary and broken views take the next free letter of the whole drawing (I, O and Q are left out). The cutting line, the circle or the arrow with that letter is put on the view they are taken from; if that view is on another sheet of the same bodies, it is marked there. A view in projection has the scale of its sheet; the others can have their own, written by their name. Views in projection line up with each other; the rest go where they make the whole grow least, in line with a view they share a direction with where they can.
 
+**Other positions** (in the Drawing tab, when a hinge, slider or angle mate can be driven): **+ Other position** draws what moves a second time, in thin dash and two dots, where it stands with a mate at another value: the far end of a stroke, an open lid. Choose the mate and type the value; bodies that follow it move along. It is drawn on the views in projection and the isometric one, hidden by what stands before it, and is not measured by the overall sizes. A value the mates do not let it reach draws nothing, and the panel says so.
+
 **Tables** (in the Drawing tab, under the views):
 
 - **Holes:** the round holes of one view of a single part in a table over the title block: the tag of each, how far it is in X and Y from the corner marked *X0 Y0* (or from the datums of the part), its size and depth with its counterbore or countersink, and its position tolerance. On the view every hole has its tag in place of a callout and of its two places. Holes of one kind share a letter (A1, A2 …), the smallest first. Choose the view, or leave it to the one with the most holes.

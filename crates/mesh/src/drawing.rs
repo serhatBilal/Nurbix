@@ -23,8 +23,8 @@ pub use annotate::{
 pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
 pub use sheets::{
-    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, Half, HiddenLines, Opening, Paper,
-    Revision, Section, Setup, Shown, Side,
+    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, Half, HiddenLines, Opening, Other,
+    Paper, Revision, Section, Setup, Shown, Side,
 };
 
 /// One body to draw: its triangles and its model edges (polylines), in world coordinates.
@@ -41,6 +41,8 @@ pub enum Kind {
     Thin,
     /// Centre lines (long dash, dot).
     Center,
+    /// What is there at another time: the other position of what moves (long dash, two dots).
+    Phantom,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,8 +172,70 @@ pub struct View {
     /// A half section's middle: the direction along its cutting line and where on it the cut
     /// ends.
     pub middle: Option<([f64; 2], f64)>,
+    /// Other positions of what moves, in lines that are neither hidden nor measured.
+    pub ghost: Ghost,
     /// The scale it is drawn at.
     pub scaled: Scaled,
+}
+
+/// Lines beside those of a view (in its coordinates).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ghost {
+    pub lines: Vec<Line>,
+    pub arcs: Vec<CircArc>,
+}
+
+impl Ghost {
+    /// Their least and greatest corner; `None` when there are none.
+    pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
+        let ends = self.lines.iter().flat_map(|l| [l.a, l.b]);
+        let round = self.arcs.iter().map(CircArc::bounds);
+        ends.chain(round.flat_map(|(a, b)| [a, b])).fold(
+            None,
+            |b: Option<([f64; 2], [f64; 2])>, p| {
+                let (lo, hi) = b.unwrap_or((p, p));
+                Some((
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                ))
+            },
+        )
+    }
+}
+
+/// The lines of `sheet` of one kind, those that go on smoothly from one to the next together:
+/// their places, and the points they go through. (The dashes of a curve drawn in short pieces
+/// run on over them.)
+pub fn runs(sheet: &Sheet, kind: Kind) -> Vec<(usize, Vec<[f64; 2]>)> {
+    let mut out: Vec<(usize, Vec<[f64; 2]>)> = Vec::new();
+    let mut last = usize::MAX;
+    let dashed = !matches!(kind, Kind::Visible | Kind::Thin);
+    for (i, l) in sheet
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.kind == kind)
+    {
+        let goes_on = |pts: &Vec<[f64; 2]>| {
+            let [a, b] = pts[pts.len() - 2..] else {
+                return false;
+            };
+            let (u, v) = (
+                [b[0] - a[0], b[1] - a[1]],
+                [l.b[0] - l.a[0], l.b[1] - l.a[1]],
+            );
+            let long = u[0].hypot(u[1]) * v[0].hypot(v[1]);
+            (b[0] - l.a[0]).hypot(b[1] - l.a[1]) < 1e-9 && u[0] * v[0] + u[1] * v[1] > 0.9 * long
+        };
+        match out.last_mut() {
+            Some((_, pts)) if dashed && last.wrapping_add(1) == i && goes_on(pts) => {
+                pts.push(l.b);
+            }
+            _ => out.push((i, vec![l.a, l.b])),
+        }
+        last = i;
+    }
+    out
 }
 
 /// A broken-out section: within a closed outline (in the view's coordinates, its last point
@@ -1035,6 +1099,7 @@ fn project(bodies: &[Body], spec: &ViewSpec, cut: Option<&CutSpec>) -> View {
         opened: Vec::new(),
         refused: false,
         middle: None,
+        ghost: Ghost::default(),
         scaled: Scaled::Sheet,
     }
 }
@@ -1099,6 +1164,7 @@ pub fn detail_view(parent: &View, centre: [f64; 2], radius: f64, name: &str) -> 
         opened: parent.opened.clone(),
         refused: parent.refused,
         middle: parent.middle,
+        ghost: Ghost::default(),
         scaled: Scaled::Sheet,
     }
 }
@@ -1168,6 +1234,7 @@ pub fn broken_view(parent: &View, from: f64, to: f64, gap: f64, name: &str) -> V
         opened: Vec::new(),
         refused: false,
         middle: None,
+        ghost: Ghost::default(),
         scaled: Scaled::Sheet,
     }
 }
@@ -1344,20 +1411,33 @@ pub fn to_svg(sheet: &Sheet) -> String {
             "stroke=\"#333\" stroke-width=\"0.18\" stroke-dasharray=\"6 1 0.6 1\"",
         ),
         (
+            Kind::Phantom,
+            "stroke=\"#333\" stroke-width=\"0.18\" stroke-dasharray=\"6 1 0.6 1 0.6 1\"",
+        ),
+        (
             Kind::Visible,
             "stroke=\"black\" stroke-width=\"0.5\" stroke-linecap=\"round\"",
         ),
     ] {
         let _ = writeln!(s, "<g fill=\"none\" {style}>");
-        for l in sheet.lines.iter().filter(|l| l.kind == kind) {
-            let _ = writeln!(
-                s,
-                "<line x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\"/>",
-                l.a[0],
-                y(l.a[1]),
-                l.b[0],
-                y(l.b[1])
-            );
+        for (_, pts) in runs(sheet, kind) {
+            if let [a, b] = pts[..] {
+                let _ = writeln!(
+                    s,
+                    "<line x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\"/>",
+                    a[0],
+                    y(a[1]),
+                    b[0],
+                    y(b[1])
+                );
+                continue;
+            }
+            s.push_str("<polyline points=\"");
+            for (i, p) in pts.iter().enumerate() {
+                let gap = if i > 0 { " " } else { "" };
+                let _ = write!(s, "{gap}{:.3},{:.3}", p[0], y(p[1]));
+            }
+            s.push_str("\"/>\n");
         }
         for a in sheet.arcs.iter().filter(|a| a.kind == kind) {
             if a.full() {
@@ -1435,17 +1515,19 @@ pub fn to_dxf(sheet: &Sheet) -> String {
     let mut s = String::from(
         "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
          0\nSECTION\n2\nTABLES\n\
-         0\nTABLE\n2\nLTYPE\n70\n3\n\
+         0\nTABLE\n2\nLTYPE\n70\n4\n\
          0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n\
          0\nLTYPE\n2\nHIDDEN\n70\n0\n3\nHidden __ __ __\n72\n65\n73\n2\n40\n2.5\n49\n1.5\n49\n-1.0\n\
          0\nLTYPE\n2\nCENTER\n70\n0\n3\nCenter ____ _ ____\n72\n65\n73\n4\n40\n8.6\n49\n6.0\n49\n-1.0\n49\n0.6\n49\n-1.0\n\
-         0\nENDTAB\n0\nTABLE\n2\nLAYER\n70\n5\n",
+         0\nLTYPE\n2\nPHANTOM\n70\n0\n3\nPhantom ____ _ _ ____\n72\n65\n73\n6\n40\n10.2\n49\n6.0\n49\n-1.0\n49\n0.6\n49\n-1.0\n49\n0.6\n49\n-1.0\n\
+         0\nENDTAB\n0\nTABLE\n2\nLAYER\n70\n6\n",
     );
     for (name, color, ltype) in [
         ("VISIBLE", 7, "CONTINUOUS"),
         ("HIDDEN", 8, "HIDDEN"),
         ("THIN", 9, "CONTINUOUS"),
         ("CENTER", 9, "CENTER"),
+        ("PHANTOM", 9, "PHANTOM"),
         ("TEXT", 7, "CONTINUOUS"),
     ] {
         let _ = write!(s, "0\nLAYER\n2\n{name}\n70\n0\n62\n{color}\n6\n{ltype}\n");
@@ -1457,6 +1539,7 @@ pub fn to_dxf(sheet: &Sheet) -> String {
             Kind::Hidden => "HIDDEN",
             Kind::Thin => "THIN",
             Kind::Center => "CENTER",
+            Kind::Phantom => "PHANTOM",
         };
         let _ = write!(
             s,
@@ -1470,6 +1553,7 @@ pub fn to_dxf(sheet: &Sheet) -> String {
             Kind::Hidden => "HIDDEN",
             Kind::Thin => "THIN",
             Kind::Center => "CENTER",
+            Kind::Phantom => "PHANTOM",
         };
         if a.full() {
             let _ = write!(
@@ -1635,6 +1719,40 @@ mod tests {
         let d = detail_view(&parent, [10.0, 0.0], 10.0, "Detail B");
         let turned: f64 = d.arcs.iter().map(|a| a.a1 - a.a0).sum();
         assert!((turned - 2.0 * PI / 3.0).abs() < 1e-9, "{:?}", d.arcs);
+    }
+
+    #[test]
+    fn dashes_run_on_over_the_pieces_of_a_curve_and_stop_at_a_corner() {
+        let arc: Vec<[f64; 2]> = (0..=10)
+            .map(|k| k as f64 * 0.05)
+            .map(|t| [50.0 * t.cos(), 50.0 * t.sin()])
+            .collect();
+        let mut sheet = Sheet {
+            width: 100.0,
+            height: 100.0,
+            ..Sheet::default()
+        };
+        for kind in [Kind::Hidden, Kind::Visible] {
+            let mut add = |a: [f64; 2], b: [f64; 2]| sheet.lines.push(Line { a, b, kind });
+            arc.windows(2).for_each(|w| add(w[0], w[1]));
+            // a corner, and one that begins elsewhere
+            add(arc[10], [0.0, 0.0]);
+            add([5.0, 5.0], [9.0, 9.0]);
+        }
+        let of = |kind: Kind| -> Vec<(usize, usize)> {
+            let all = runs(&sheet, kind).into_iter();
+            all.map(|(i, pts)| (i, pts.len())).collect()
+        };
+        assert_eq!(of(Kind::Hidden), [(0, 11), (10, 2), (11, 2)]);
+        assert_eq!(of(Kind::Visible).len(), 12);
+        let svg = to_svg(&sheet);
+        assert_eq!(
+            (
+                svg.matches("<polyline").count(),
+                svg.matches("<line").count()
+            ),
+            (1, 14)
+        );
     }
 
     #[test]

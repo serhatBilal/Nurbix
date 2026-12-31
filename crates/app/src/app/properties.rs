@@ -292,6 +292,12 @@ impl NurbixApp {
             if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
                 b.mates.remove(mi);
             }
+            // (the drawing's other positions go by the mates' places)
+            for s in &mut self.settings.drawing.sheets {
+                s.others.retain(|o| (o.body, o.mate) != (id, mi));
+                let later = |o: &&mut nurbix_mesh::drawing::Other| o.body == id && o.mate > mi;
+                s.others.iter_mut().filter(later).for_each(|o| o.mate -= 1);
+            }
             self.edit_started = true;
             self.upload_pending = true;
         }

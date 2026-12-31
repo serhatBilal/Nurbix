@@ -1402,6 +1402,16 @@ struct DrawingDto {
     hole_table: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     revisions: Vec<RevisionDto>,
+    /// What moves drawn a second time, with a mate at another value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    others: Vec<OtherDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OtherDto {
+    body: u64,
+    mate: usize,
+    value: f64,
 }
 
 /// A row of a sheet's table of revisions.
@@ -1923,6 +1933,13 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
             })
             .collect(),
         hole_table: d.hole_table.clone(),
+        others: (d.others.iter())
+            .map(|o| OtherDto {
+                body: o.body,
+                mate: o.mate,
+                value: o.value,
+            })
+            .collect(),
         revisions: (d.revisions.iter())
             .map(|r| RevisionDto {
                 mark: r.mark.clone(),
@@ -2017,6 +2034,14 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
         bare: d.bare,
         placed: d.placed.into_iter().filter_map(placed_of).collect(),
         hole_table: d.hole_table,
+        others: (d.others.into_iter())
+            .filter(|o| o.value.is_finite())
+            .map(|o| nurbix_mesh::drawing::Other {
+                body: o.body,
+                mate: o.mate,
+                value: o.value,
+            })
+            .collect(),
         revisions: (d.revisions.into_iter())
             .map(|r| nurbix_mesh::drawing::Revision {
                 mark: r.mark,
@@ -4761,6 +4786,11 @@ mod tests {
                         ],
                         dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
                         hole_table: Some("Top".into()),
+                        others: vec![nurbix_mesh::drawing::Other {
+                            body: 3,
+                            mate: 1,
+                            value: -30.0,
+                        }],
                         revisions: vec![nurbix_mesh::drawing::Revision {
                             mark: "B".into(),
                             what: "Holes moved".into(),

@@ -508,6 +508,7 @@ pub fn plane(dir: Vec3, up: Vec3, size: f64) -> View {
         opened: Vec::new(),
         refused: false,
         middle: None,
+        ghost: Default::default(),
         scaled: Default::default(),
     }
 }
