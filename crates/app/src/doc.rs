@@ -418,6 +418,16 @@ impl From<LawDto> for Law {
 /// Curves in space (see `crate::derived::Wires`).
 #[derive(Serialize, Deserialize)]
 enum WiresDto {
+    /// The formulas (of a radius, an angle and a height with `round`), the range of t and the
+    /// values of the names in them.
+    Equation {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        round: bool,
+        says: [String; 3],
+        range: [f64; 2],
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<(String, f64)>,
+    },
     Through {
         points: Vec<[f64; 3]>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -536,6 +546,12 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
                 onto: *onto,
                 dir: *dir,
                 all: *all,
+            },
+            Wires::Equation(e) => WiresDto::Equation {
+                round: e.round,
+                says: e.says.clone(),
+                range: [e.from, e.to],
+                values: e.values.clone(),
             },
             Wires::Intersect => WiresDto::Intersect,
             Wires::Combine => WiresDto::Combine,
@@ -680,6 +696,18 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
                 .collect(),
         })),
         MakeDto::Wires(w) => M::Wires(match w {
+            WiresDto::Equation {
+                round,
+                says,
+                range: [from, to],
+                values,
+            } => Wires::Equation(Box::new(crate::equation::Equation {
+                round,
+                says,
+                from,
+                to,
+                values,
+            })),
             WiresDto::Through {
                 points,
                 closed,
@@ -4072,6 +4100,27 @@ mod tests {
         // a spoilt picture is said, not left out
         let at = json.find("\"file\":\"").unwrap() + 8;
         assert!(read(&format!("{}*{}", &json[..at], &json[at + 1..])).is_err());
+    }
+
+    #[test]
+    fn equation_curves_round_trip() {
+        use crate::derived::{Make, Wires};
+        for k in 0..crate::equation::READY.len() {
+            let made = Make::Wires(Wires::Equation(Box::new(crate::equation::Equation::ready(
+                k,
+            ))));
+            let g = Geometry::Linked {
+                from: Vec::new(),
+                make: made.clone(),
+            };
+            let json = serde_json::to_string(&geom_to(&g)).unwrap();
+            let Geometry::Linked { make, .. } =
+                geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(make, made);
+        }
     }
 
     #[test]

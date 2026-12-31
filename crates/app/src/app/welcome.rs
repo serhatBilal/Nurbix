@@ -157,6 +157,8 @@ impl NurbixApp {
             || self.sketch.is_some()
             || self.gview.open
             || self.lesson.is_some()
+            || self.wire_tool.is_some()
+            || self.equation_tool.is_some()
             || self.start_hidden
             || rect.width() < 360.0
         {

@@ -1,6 +1,7 @@
 //! Expressions for parameters and the values bound to them: numbers, names of parameters,
 //! `+ - * / ^`, parentheses, and the functions `sin cos tan` (degrees), `asin acos atan`
-//! (giving degrees), `sqrt abs min max round floor ceil`, with `pi`; conditions (`< <= > >= =
+//! (giving degrees), `atan2(y, x)`, `sqrt abs min max round floor ceil`, `exp ln log` (to base
+//! 10), `sinh cosh tanh`, `mod(a, b)`, with `pi`; conditions (`< <= > >= =
 //! !=`, `and or not`, 1 where they hold and 0 where not) and `if(condition, a, b)`. Rules may
 //! also ask of the model, with the names of bodies in quotes: `volume("Plate")`. `^` binds tighter than
 //! a sign and from the right, as in mathematics: `-2^2` is −4, `2^-1` is 0.5, `2^3^2` is 512.
@@ -129,14 +130,48 @@ pub fn rename(text: &str, old: &str, new: &str) -> String {
     out
 }
 
+/// The names of parameters `text` uses, each once, in order.
+pub fn names(text: &str) -> Vec<String> {
+    let s = text.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let start = i;
+        if s[i].is_ascii_digit() || s[i] == b'.' {
+            // (a number with its exponent: 1e3 names nothing)
+            while i < s.len() && (s[i].is_ascii_digit() || s[i] == b'.') {
+                i += 1;
+            }
+            if i + 1 < s.len() && matches!(s[i], b'e' | b'E') {
+                let sign = usize::from(matches!(s[i + 1], b'+' | b'-'));
+                if s.get(i + 1 + sign).is_some_and(u8::is_ascii_digit) {
+                    i += 1 + sign;
+                }
+            }
+        } else if name_byte(s[i]) {
+            while i < s.len() && (name_byte(s[i]) || s[i].is_ascii_digit()) {
+                i += 1;
+            }
+            let word = &text[start..i];
+            let called = s[i..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'(');
+            if !called && !WORDS.contains(&word) && !out.iter().any(|w| w == word) {
+                out.push(word.to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Whether byte `c` may start a name: a letter, `_`, or part of a character beyond ASCII.
 fn name_byte(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_' || c >= 0x80
 }
 
-const FUNCTIONS: [&str; 13] = [
+const FUNCTIONS: [&str; 21] = [
     "sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "abs", "min", "max", "round", "floor",
-    "ceil",
+    "ceil", "atan2", "exp", "ln", "log", "sinh", "cosh", "tanh", "mod",
 ];
 
 const WORDS: [&str; 5] = ["pi", "if", "and", "or", "not"];
@@ -416,6 +451,10 @@ fn call(name: &str, a: &[f64]) -> Result<f64, String> {
         [x] => Ok(*x),
         _ => Err(format!("'{name}' takes one value")),
     };
+    let two = || match a {
+        [x, y] => Ok((*x, *y)),
+        _ => Err(format!("'{name}' takes two values")),
+    };
     let many = |f: fn(f64, f64) -> f64| match a {
         [first, rest @ ..] if !rest.is_empty() => Ok(rest.iter().fold(*first, |x, y| f(x, *y))),
         _ => Err(format!("'{name}' takes two values or more")),
@@ -432,6 +471,15 @@ fn call(name: &str, a: &[f64]) -> Result<f64, String> {
         "round" => one()?.round(),
         "floor" => one()?.floor(),
         "ceil" => one()?.ceil(),
+        "exp" => one()?.exp(),
+        "ln" => one()?.ln(),
+        "log" => one()?.log10(),
+        "sinh" => one()?.sinh(),
+        "cosh" => one()?.cosh(),
+        "tanh" => one()?.tanh(),
+        "atan2" => two()?.0.atan2(two()?.1).to_degrees(),
+        // (what is left over, never below 0: mod(-30, 360) is 330)
+        "mod" => two()?.0.rem_euclid(two()?.1),
         "min" => many(f64::min)?,
         "max" => many(f64::max)?,
         // (a value that cannot be, as 1/0, is no matter in the branch not taken)
@@ -455,6 +503,19 @@ mod tests {
 
     fn v(s: &str) -> f64 {
         eval(s, &HashMap::new()).unwrap()
+    }
+
+    #[test]
+    fn names_and_the_functions_of_curves() {
+        let of = |s: &str| names(s).join(" ");
+        assert_eq!(of("r1*sin(a * t) + 1e3*pi - r1 / çap"), "r1 a t çap");
+        assert_eq!(of("if(t > 2.5E-1 and not w, min (t, k), 1e)"), "t w k e");
+        assert!((v("atan2(1, -1)") - 135.0).abs() < 1e-12);
+        assert!((v("ln(exp(2)) + log(1000)") - 5.0).abs() < 1e-12);
+        assert!((v("cosh(1)^2 - sinh(1)^2") - 1.0).abs() < 1e-12);
+        assert!((v("tanh(0.5) - sinh(0.5)/cosh(0.5)")).abs() < 1e-12);
+        assert_eq!(v("mod(-30, 360)"), 330.0);
+        assert!(eval("atan2(1)", &HashMap::new()).is_err());
     }
 
     #[test]

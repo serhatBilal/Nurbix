@@ -28,6 +28,7 @@ mod deviation;
 mod dims;
 pub(crate) mod drawing;
 mod elements;
+mod equations;
 mod exchange;
 mod faces;
 mod family;
@@ -599,6 +600,9 @@ pub struct NurbixApp {
     net_tool: Option<netpoints::NetTool>,
     /// The window of a curve tool (Create ▸ Curves in space).
     wire_tool: Option<wires::WireTool>,
+    equation_tool: Option<equations::EquationTool>,
+    /// The curve whose equation is to be opened.
+    equation_wanted: Option<u64>,
     combs: quality::Combs,
     joins: quality::Joins,
     /// The spline whose points are to be changed (asked for in Properties).
@@ -926,6 +930,8 @@ impl NurbixApp {
             scale_tool: None,
             net_tool: None,
             wire_tool: None,
+            equation_tool: None,
+            equation_wanted: None,
             combs: Default::default(),
             joins: Default::default(),
             wire_wanted: None,
@@ -1476,6 +1482,7 @@ impl eframe::App for NurbixApp {
         self.scale_tool_ui(ctx);
         self.net_tool_ui(ctx);
         self.wire_ui(ctx);
+        self.equation_ui(ctx);
         self.combs_ui(ctx);
         self.joins_ui(ctx);
         self.face_tool_ui(ctx);

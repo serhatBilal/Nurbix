@@ -147,6 +147,7 @@ pub(super) enum Cmd {
     NetPoints,
     SurfIntersect,
     CurvePoints,
+    CurveEquation,
     CurveProject,
     CurveCombine,
     CurveIso,
@@ -711,6 +712,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::CurvePoints,
         "Create > Curves in space > Spline through points…",
         "3b uzay eğrisi nokta kılavuz",
+    ),
+    (
+        Cmd::CurveEquation,
+        "Create > Curves in space > Equation curve…",
+        "denklem formül eğri helis sarmal spiral dalga evolvent sikloid formula helix involute",
     ),
     (
         Cmd::CurveProject,
@@ -1396,6 +1402,7 @@ impl NurbixApp {
             | Cmd::SurfBlend
             | Cmd::SurfMatch
             | Cmd::ClearCurves => self.surface_cmd(c),
+            Cmd::CurveEquation => self.open_equation(None),
             Cmd::SurfIntersect
             | Cmd::CurvePoints
             | Cmd::CurveProject

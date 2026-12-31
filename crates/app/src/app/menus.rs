@@ -72,6 +72,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SurfTrim => "the selected surface body cut exactly by a surface, a solid or curves laid on it, one side kept; or both surfaces cut and joined",
         Cmd::SurfIntersect => "the exact curves in which the selected body's faces meet another body's, as a body of curves that follows both",
         Cmd::CurvePoints => "a smooth curve in space through points clicked or typed, open or closed: a guide for a loft, the border of a surface",
+        Cmd::CurveEquation => "a curve in space by formulas for x, y and z (or radius, angle and z): helices, spirals, waves, involutes; its values can be parameters",
         Cmd::CurveProject => "the picked curves laid onto the selected body along a direction; they follow both",
         Cmd::CurveCombine => "the one curve in space that looks like the selected curves from their side and like another sketch's from its own",
         Cmd::CurveIso => "the parameter line of the picked face at a share of the way across it",
@@ -353,6 +354,7 @@ impl NurbixApp {
                         ui,
                         &[
                             Cmd::CurvePoints,
+                            Cmd::CurveEquation,
                             Cmd::CurveProject,
                             Cmd::SurfIntersect,
                             Cmd::CurveCombine,

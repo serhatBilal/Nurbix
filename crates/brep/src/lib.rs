@@ -1,6 +1,7 @@
 //! Boundary representation for Nurbix.
 #![forbid(unsafe_code)]
 
+pub mod along;
 pub mod boolean;
 pub mod circles;
 pub mod clearance;

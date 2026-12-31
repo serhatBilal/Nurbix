@@ -521,6 +521,26 @@ impl NurbixApp {
                                     }
                                     ui.end_row();
                                 }
+                                W::Equation(e) => {
+                                    let own = e.values.iter_mut().map(|(n, v)| (n.as_str(), v));
+                                    let range = [&mut e.from, &mut e.to];
+                                    let range = crate::equation::RANGE.into_iter().zip(range);
+                                    // (plain numbers: what they are the formulas say)
+                                    for (name, v) in own.chain(range) {
+                                        ui.label(name);
+                                        let now = *v;
+                                        let drag = egui::DragValue::new(v).speed(0.05);
+                                        let at = (&top_at[..], name);
+                                        let r = bindable(ui, now, drag, at, &bind, &mut binds);
+                                        track(&r, &mut geom_changed);
+                                        ui.end_row();
+                                    }
+                                    ui.label("");
+                                    if ui.button(tr("Formulas…")).clicked() {
+                                        self.equation_wanted = Some(id);
+                                    }
+                                    ui.end_row();
+                                }
                                 W::Project { dir, all, .. } => {
                                     ui.label(tr("Direction"));
                                     geom_changed |=

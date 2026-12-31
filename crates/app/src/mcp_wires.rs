@@ -31,8 +31,9 @@ pub(crate) fn tools() -> Vec<Value> {
         json!({"name": "joins", "description": "How faces meet: at every edge of `body` where they meet at less than `angle` degrees (default 5), or at the edges `a` and `b` of two bodies. For each: the continuity reached (G0 to G3), the largest gap (mm), angle (degrees), and difference of the curvature across the edge and of its rate (1 = all of it).",
             "inputSchema": {"type": "object", "properties": {"body": {"type": "string"},
                 "angle": {"type": "number"}, "a": edge, "b": edge}, "required": []}}),
-        json!({"name": "curve", "description": "A body of curves in space (a guide for `loft`, a border for `surface`), one of: `through` points, a smooth spline (`closed`, or leaving along `start` and arriving along `end`); `project`, the curves of a curve body laid onto the body `onto` along `direction` (default square to their plane; `all`: on every face, not only the first); `intersect` [a, b], where two bodies meet; `combine` [a, b], the curve that looks like flat curves a from their side and like b from theirs; `profile`, an outline (as extrude takes it) on `plane` at `at`. All but a profile follow the bodies they are made from.",
+        json!({"name": "curve", "description": "A body of curves in space (a guide for `loft`, a border for `surface`), one of: `equation`, formulas in t; `through` points, a smooth spline (`closed`, or leaving along `start` and arriving along `end`); `project`, the curves of a curve body laid onto the body `onto` along `direction` (default square to their plane; `all`: on every face, not only the first); `intersect` [a, b], where two bodies meet; `combine` [a, b], the curve that looks like flat curves a from their side and like b from theirs; `profile`, an outline (as extrude takes it) on `plane` at `at`. All but a profile follow the bodies they are made from.",
             "inputSchema": {"type": "object", "properties": {
+                "equation": {"type": "object", "description": "{\"x\", \"y\", \"z\"} or {\"radius\", \"angle\", \"z\"}: formulas in t (angles in degrees; sin cos tan sqrt exp ln cosh atan2 if ...), run from `from` (default 0) to `to` (default 1); other names in them are taken from `values` {name: number or expression over the parameters}, else from the parameters"},
                 "through": points, "closed": {"type": "boolean"}, "start": point, "end": point,
                 "project": {"type": "string"}, "onto": {"type": "string"}, "direction": point,
                 "all": {"type": "boolean"}, "intersect": names, "combine": names,
@@ -312,6 +313,49 @@ impl Session {
         Ok(text(Value::from(list).to_string()))
     }
 
+    fn equation(&mut self, args: &Value, v: &Value) -> Result<Value, String> {
+        use crate::equation::{Equation, RANGE};
+        let round = v.get("radius").is_some();
+        let keys = Equation::axes(round);
+        let mut says: [String; 3] = Default::default();
+        for (key, says) in keys.into_iter().zip(&mut says) {
+            *says = match v.get(key) {
+                Some(Value::String(f)) => f.clone(),
+                Some(Value::Number(n)) => n.to_string(),
+                None if key == "z" => "0".into(),
+                _ => return Err(format!("the equation needs a formula '{key}'")),
+            };
+        }
+        let mut bound: Vec<(String, crate::mcp_steps::Amount)> = Vec::new();
+        for (key, name, or) in [("from", RANGE[0], 0.0), ("to", RANGE[1], 1.0)] {
+            let or = json!(or);
+            let v = v.get(key).or(Some(&or));
+            bound.push((name.into(), self.amount(v, key)?));
+        }
+        let mut eq = Equation {
+            round,
+            says,
+            from: bound[0].1.v,
+            to: bound[1].1.v,
+            values: Vec::new(),
+        };
+        let given = v.get("values");
+        for name in eq.names() {
+            // (a name without a value is a parameter's)
+            let own = json!(name);
+            let v = given.and_then(|g| g.get(&name)).or(Some(&own));
+            let amount = self.amount(v, &name)?;
+            eq.values.push((name.clone(), amount.v));
+            bound.push((name, amount));
+        }
+        let made = Make::Wires(Wires::Equation(Box::new(eq)));
+        let out = self.linked(args, "curve", Vec::new(), made)?;
+        let id = self.bodies.last().map_or(0, |b| b.id);
+        let bound = bound.into_iter().map(|(n, a)| (vec![0], n, a.expr));
+        self.bind_all(id, bound.collect());
+        Ok(out)
+    }
+
     pub(crate) fn curve(&mut self, args: &Value) -> Result<Value, String> {
         let two = |key: &str| -> Result<Option<Vec<Source>>, String> {
             match list(args, key)?[..] {
@@ -320,6 +364,9 @@ impl Session {
                 _ => Err(format!("'{key}' takes two bodies")),
             }
         };
+        if let Some(v) = args.get("equation") {
+            return self.equation(args, v);
+        }
         if let Some(v) = args.get("through") {
             let points = v.as_array().ok_or("'through' is a list of points")?;
             let points: Vec<[f64; 3]> = points
@@ -354,7 +401,9 @@ impl Session {
             return self.linked(args, "curve", from, Make::Wires(Wires::Combine));
         }
         let Some(p) = args.get("profile") else {
-            return Err("one of through, project, intersect, combine or profile is needed".into());
+            return Err(
+                "one of equation, through, project, intersect, combine or profile is needed".into(),
+            );
         };
         let part = sheet_of(p)?;
         let edges = part.edges().iter().map(|e| (**e).clone()).collect();
@@ -823,6 +872,39 @@ mod tests {
         let said = run(&mut s, "trim", json!({"body": "cap", "by": "wall"}));
         assert!(said.starts_with("error: trim failed"), "{said}");
         assert_eq!(s.bodies.len(), n);
+    }
+
+    #[test]
+    fn an_equation_curve_follows_the_parameters_and_leads_a_sweep() {
+        let mut s = Session::default();
+        run(&mut s, "parameters", json!({"set": {"r": 10, "h": 30}}));
+        let helix = json!({"radius": "r", "angle": "360*turns*t", "z": "h*t",
+            "values": {"turns": "h / 10"}});
+        run(&mut s, "curve", json!({"equation": helix, "name": "helix"}));
+        let long = |s: &Session| {
+            let b = s.bodies.iter().find(|b| b.name == "helix").unwrap();
+            nurbix_brep::wire::length(&b.geom.part().unwrap().wires)
+        };
+        let of = |r: f64, turns: f64, h: f64| (std::f64::consts::TAU * r * turns).hypot(h);
+        assert!((long(&s) - of(10.0, 3.0, 30.0)).abs() < 1e-3);
+        run(&mut s, "parameters", json!({"set": {"r": 12, "h": 20}}));
+        assert!((long(&s) - of(12.0, 2.0, 20.0)).abs() < 1e-3);
+        // a wire of a round section wound along it
+        let section = json!({"profile": {"circle": 1}, "at": [12, 0, 0], "plane": "xz"});
+        let args = json!({"section": section, "path": ["helix"], "name": "spring"});
+        run(&mut s, "sweep", args);
+        let spring = s.bodies.iter().find(|b| b.name == "spring").unwrap();
+        let volume = s.cache.get(spring.id).unwrap().volume;
+        let want = std::f64::consts::PI * of(12.0, 2.0, 20.0);
+        assert!((volume / want - 1.0).abs() < 0.02, "{volume} {want}");
+        let bad = |s: &mut Session, e: Value| {
+            let (said, wrong) = crate::mcp::tests::tool(s, "curve", json!({"equation": e}));
+            assert!(wrong, "{said}");
+            said
+        };
+        let said = bad(&mut s, json!({"x": "t", "y": "k*t"}));
+        assert!(said.contains("no parameter 'k'"), "{said}");
+        assert!(bad(&mut s, json!({"x": "t"})).contains("formula 'y'"));
     }
 
     #[test]

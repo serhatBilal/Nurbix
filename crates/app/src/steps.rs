@@ -510,7 +510,9 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
             curves(&mut s.path, f);
             curves(&mut s.guide, f);
         }
-        Make::Wires(Wires::Through { .. } | Wires::Intersect | Wires::Combine)
+        Make::Wires(
+            Wires::Through { .. } | Wires::Equation(_) | Wires::Intersect | Wires::Combine,
+        )
         | Make::Mirror(_)
         | Make::Offset { .. }
         | Make::Knit { .. }

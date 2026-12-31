@@ -94,6 +94,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Delik:** düz bir yüz seçin (**F2**), sonra **Değiştir ▸ Delik…**: düz, havşa başlı, konik havşalı ya da dişli; M1.6'dan M24'e metrik ölçüler; boydan boya ya da bir derinliğe.
 - **Diş:** bir milin ya da deliğin ucundaki dairesel kenarı seçin, sonra **Değiştir ▸ Diş**.
 - **Ölçek:** **Değiştir ▸ Ölçekle…** gövdeyi büyütür ya da küçültür: bir çarpanla, eksen eksen ayrı çarpanlarla ya da yazdığınız boyuta.
+- **Formülle eğri:** **Oluştur ▸ Uzayda eğriler ▸ Denklem eğrisi…** helis, sarmal, dalga ve yazabildiğiniz her eğriyi çizer; yay ya da kablo için boyunca bir kesit süpürün.
 - **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…**, **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…**.
 - **Standart parçalar:** **Oluştur ▸ Standart parça…** cıvata, somun ve pul ekler.
 - **Dişliler:** **Oluştur ▸ Dişliler…** birbirine uyan iki dişli yapar: diş sayılarını, modülü ve genişliği verin. Güç ve devir girilirse dayanımlarını denetler. **Ekle** ikisini birbirine geçmiş ve biri ötekini döndürecek biçimde yerleştirir.

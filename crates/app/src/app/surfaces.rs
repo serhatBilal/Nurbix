@@ -502,7 +502,8 @@ impl NurbixApp {
     /// The picked curves, numbered in picking order.
     pub(super) fn draw_curves(&self, ui: &egui::Ui, rect: Rect) {
         let spline = self.wire_tool.as_ref().filter(|d| d.takes_points());
-        if self.curves.is_empty() && spline.is_none() {
+        let formed = self.equation_tool.as_ref();
+        if self.curves.is_empty() && spline.is_none() && formed.is_none() {
             return;
         }
         let painter = ui.painter_at(rect);
@@ -518,6 +519,10 @@ impl NurbixApp {
             for p in d.points().filter_map(proj) {
                 painter.circle_filled(p, 4.0, col);
             }
+        }
+        if let Some(d) = formed {
+            let pts: Vec<Pos2> = d.drawn().filter_map(proj).collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(2.0, col)));
         }
         for (i, c) in self.curves.iter().enumerate() {
             let pts: Vec<Pos2> = c.poly.iter().filter_map(|v| proj(*v)).collect();

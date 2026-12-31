@@ -145,6 +145,7 @@ pub enum Icon {
     Explode,
     Thicken,
     Scale,
+    Equation,
     Trash,
     Pencil,
     Up,
@@ -991,6 +992,19 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.20, 0.38), (0.08, 0.5), (0.20, 0.62)]);
             line(&[(0.80, 0.38), (0.92, 0.5), (0.80, 0.62)]);
         }
+        // a wave between its axes
+        Icon::Equation => {
+            line(&[(0.12, 0.08), (0.12, 0.92)]);
+            line(&[(0.04, 0.50), (0.94, 0.50)]);
+            let wave: Vec<(f32, f32)> = (0..=24)
+                .map(|k| {
+                    let s = k as f32 / 24.0;
+                    let up = (s * std::f32::consts::TAU).sin();
+                    (0.12 + 0.76 * s, 0.50 - 0.34 * up)
+                })
+                .collect();
+            line(&wave);
+        }
         // a small square grown into a large one
         Icon::Scale => {
             line(&[
@@ -1200,7 +1214,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 141] = [
+pub const ALL: [Icon; 142] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1339,6 +1353,7 @@ pub const ALL: [Icon; 141] = [
     Icon::Explode,
     Icon::Thicken,
     Icon::Scale,
+    Icon::Equation,
     Icon::Trash,
     Icon::Pencil,
     Icon::Up,

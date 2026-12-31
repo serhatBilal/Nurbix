@@ -177,6 +177,8 @@ pub enum Wires {
         dir: Option<[f64; 3]>,
         all: bool,
     },
+    /// The curve formulas tell.
+    Equation(Box<crate::equation::Equation>),
     /// The curves in which the first two sources meet.
     Intersect,
     /// The curve that looks like the first source from its side and like the second from its.
@@ -323,6 +325,7 @@ impl Make {
         match self {
             Make::Wires(w) => match w {
                 Wires::Through { .. } => "Spline through points",
+                Wires::Equation(_) => "Equation curve",
                 Wires::Project { .. } => "Projected curves",
                 Wires::Intersect => "Intersection curves",
                 Wires::Combine => "Combined curve",
@@ -702,6 +705,7 @@ fn wires(w: &Wires, from: &[Source]) -> Result<Vec<Edge>, String> {
             dir,
             all,
         } => wire::project(&edges_of(curves, from)?, &source(*onto)?, dir.map(v3), *all),
+        Wires::Equation(e) => return e.edges(),
         Wires::Intersect => wire::intersection(&source(0)?, &source(1)?),
         Wires::Combine => wire::combined(&curves(0)?.wires, &curves(1)?.wires),
         Wires::Iso { face, along_u, at } => {

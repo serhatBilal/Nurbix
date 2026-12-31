@@ -96,6 +96,7 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
                 (M::Sheet { from, .. }, "From") => Some(from),
                 (M::Sheet { to, .. }, "To") => Some(to),
                 (M::Wires(crate::derived::Wires::Iso { at, .. }), "Share across") => Some(at),
+                (M::Wires(crate::derived::Wires::Equation(e)), _) => e.value_mut(field),
                 (M::Blend { ends, .. }, "Tension 1") => Some(&mut ends[0].1),
                 (M::Blend { ends, .. }, "Tension 2") => Some(&mut ends[1].1),
                 (M::Loft { how, .. }, "Weight at the first") => how.square[0].as_mut(),
@@ -316,6 +317,17 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
                     .into_iter()
                     .map(|(f, v, _)| (vec![k], f.to_string(), *v)),
             );
+            continue;
+        }
+        if let Geometry::Linked {
+            make: crate::derived::Make::Wires(crate::derived::Wires::Equation(e)),
+            ..
+        } = node
+        {
+            // (names of its own, which may be any word)
+            let range = crate::equation::RANGE.into_iter().zip([e.from, e.to]);
+            let own = e.values.iter().map(|(n, v)| (n.as_str(), *v)).chain(range);
+            out.extend(own.map(|(n, v)| (vec![k], n.to_string(), v)));
             continue;
         }
         for &f in FIELDS {

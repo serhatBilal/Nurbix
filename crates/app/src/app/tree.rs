@@ -85,6 +85,7 @@ fn body_icon(label: &str) -> Icon {
         "Scale" => Icon::Scale,
         "Mirror image" | "Mirror and join" => Icon::Mirror,
         "Mold core" | "Mold cavity" => Icon::Mold,
+        "Equation curve" => Icon::Equation,
         "Spline through points"
         | "Projected curves"
         | "Intersection curves"

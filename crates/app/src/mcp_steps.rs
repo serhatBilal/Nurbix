@@ -413,7 +413,7 @@ impl Session {
         Ok(text(said))
     }
 
-    fn bind_all(&mut self, body: u64, bound: Bound) {
+    pub(crate) fn bind_all(&mut self, body: u64, bound: Bound) {
         for (at, field, expr) in bound {
             let same = |x: &Binding| x.body == body && x.at == at && x.field == field;
             self.settings.bindings.retain(|x| !same(x));

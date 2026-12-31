@@ -35,6 +35,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Scale** (Modify menu): a body made larger or smaller by one factor, by another along each axis, or to a size
   you type, as a step of its history. The new outline is drawn while you choose; faces stay exact, so a round hole
   scaled along one axis is an exact ellipse. Also for the assistant (`scale`) and in Python (`stretched`).
+- **Equation curves** (Create ▸ Curves in space): a curve by formulas for x, y and z, or for a radius, an angle and
+  a height, drawn while you type. Ten are ready to begin with, from a helix to a torus knot; the values in the
+  formulas can be parameters. Sweep a section along one for a spring, a cable or a thread of your own.
+- **More functions in formulas:** `exp`, `ln`, `log`, `sinh`, `cosh`, `tanh`, `atan2` and `mod`.
 
 ### Fixed
 - **Strength analysis:** a count could run over while the inside of a body was told from its outside.
