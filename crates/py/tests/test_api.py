@@ -67,6 +67,18 @@ def test_stretched():
         pass
 
 
+def test_full_round():
+    fin = nurbix.box(6, 40, 25)
+    top = [f.index for f in fin.faces if f.normal[2] > 0.9]
+    r = fin.full_round(top[0])
+    assert r.closed and close(r.volume, 6000 - (4 - math.pi) * 4.5 * 40), r.volume
+    try:
+        fin.full_round(99)
+        raise AssertionError("accepted")
+    except ValueError:
+        pass
+
+
 def test_fillet_chamfer_shell():
     b = nurbix.box(40, 30, 20)
     upright = [e.index for e in b.edges if e.kind == "line" and close(e.length, 20)]

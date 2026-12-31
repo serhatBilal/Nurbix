@@ -56,6 +56,7 @@ pub(super) enum Cmd {
     Fillet,
     Chamfer,
     RoundCorner,
+    FullRound,
     SketchCut,
     SketchBoss,
     SketchSplit,
@@ -357,6 +358,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::RoundCorner,
         "Modify > Round corner…",
         "köşe harman yuvarla",
+    ),
+    (
+        Cmd::FullRound,
+        "Modify > Full round",
+        "tam yuvarla kaburga sırt üç yüz full round fillet rim",
     ),
     (
         Cmd::SketchCut,
@@ -1022,6 +1028,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::MoveFace
             | Cmd::DraftFaces
             | Cmd::DeleteFace
+            | Cmd::FullRound
             | Cmd::SurfOffset
             | Cmd::SurfThicken
             | Cmd::Scale
@@ -1088,6 +1095,7 @@ impl NurbixApp {
             Cmd::MoveFace
             | Cmd::DraftFaces
             | Cmd::DeleteFace
+            | Cmd::FullRound
             | Cmd::Boss
             | Cmd::Lip
             | Cmd::CurveIso => self.selected_face.is_some(),
@@ -1407,6 +1415,7 @@ impl NurbixApp {
             Cmd::MoveFace => self.open_face_tool(super::faces::FaceToolKind::Move),
             Cmd::DraftFaces => self.open_face_tool(super::faces::FaceToolKind::Draft),
             Cmd::DeleteFace => self.delete_picked_face(),
+            Cmd::FullRound => self.when_built(Self::round_picked_face),
             Cmd::Boss => self.open_boss(),
             Cmd::Lip => self.open_lip(),
             Cmd::SurfOffset

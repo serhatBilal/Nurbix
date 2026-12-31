@@ -61,6 +61,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::ReleaseMate => "the body stops following the face / axis it was mated to",
         Cmd::MoveFace => "the picked face moved along its direction or by a vector: the faces round it follow; a hole is resized or moved",
         Cmd::DraftFaces => "planar faces tilted about a neutral plane so the part releases along a pull direction",
+        Cmd::FullRound => "the picked narrow face (a rib's top, a disc's rim, a groove's bottom) made the one round that touches it and the faces on both sides of it",
         Cmd::DeleteFace => "the hole, pocket, boss, chamfer or round the picked face belongs to taken away",
         Cmd::Boss => "a screw boss standing on the picked face: a post with a hole and ribs, its draft",
         Cmd::OwnFeature => "a feature of your own, or one that comes with the program (standoff, keyhole, O-ring groove), on the picked face with its values",
@@ -103,9 +104,12 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit | Cmd::Hole => {
             "View > Select faces, then click a planar face"
         }
-        Cmd::MoveFace | Cmd::DraftFaces | Cmd::DeleteFace | Cmd::Boss | Cmd::Lip => {
-            "View > Select faces, then click a face"
-        }
+        Cmd::MoveFace
+        | Cmd::DraftFaces
+        | Cmd::DeleteFace
+        | Cmd::FullRound
+        | Cmd::Boss
+        | Cmd::Lip => "View > Select faces, then click a face",
         Cmd::SurfOffset | Cmd::SurfThicken | Cmd::SurfExtend | Cmd::SurfTrim => {
             "select a surface body (an edge of it for Extend) first"
         }
@@ -386,6 +390,7 @@ impl NurbixApp {
                     self.item(ui, c, Some(i));
                 }
                 self.items(ui, &[Cmd::RoundCorner]);
+                self.item(ui, Cmd::FullRound, Some(Icon::FullRound));
                 for (c, i) in [
                     (Cmd::Shell, Icon::Shell),
                     (Cmd::Hole, Icon::Hole),

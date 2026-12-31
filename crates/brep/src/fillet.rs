@@ -16,6 +16,7 @@ mod chain;
 mod check;
 mod direct_free;
 mod free;
+mod full;
 mod mitre;
 mod net;
 mod plain;
@@ -26,6 +27,7 @@ mod strip;
 mod uneven;
 mod used_up;
 
+pub use full::{full_round, full_round_of, FullRound};
 use uneven::Legs;
 pub use uneven::{chamfer_edges_uneven, uneven_marks, Second, Uneven};
 
@@ -51,6 +53,10 @@ pub enum FilletError {
     NotSmooth,
     /// Several rounds run over each other so that they cannot be told apart in one step.
     RunTogether,
+    /// The face has no two sides across from each other to round it between.
+    NoSides,
+    /// The face is not as wide all along, or its sides do not lean alike.
+    NotEven,
     Boolean(BoolError),
 }
 
@@ -80,6 +86,14 @@ impl std::fmt::Display for FilletError {
             FilletError::RunTogether => write!(
                 f,
                 "these edges cannot be done in one step: their rounds or bevels run over each other; do them one after another"
+            ),
+            FilletError::NoSides => write!(
+                f,
+                "a full round needs a narrow face with a face on either side of it"
+            ),
+            FilletError::NotEven => write!(
+                f,
+                "the face cannot be made one full round: it is not equally wide all along, or its sides lean differently along it"
             ),
             FilletError::Boolean(e) => write!(f, "{e}"),
         }

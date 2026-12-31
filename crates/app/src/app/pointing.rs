@@ -377,6 +377,7 @@ impl NurbixApp {
             cmd(ui, self, Icon::Hole, Cmd::Hole);
             cmd(ui, self, Icon::MoveFace, Cmd::MoveFace);
             cmd(ui, self, Icon::Draft, Cmd::DraftFaces);
+            cmd(ui, self, Icon::FullRound, Cmd::FullRound);
             cmd(ui, self, Icon::Cross, Cmd::DeleteFace);
             ui.separator();
         }

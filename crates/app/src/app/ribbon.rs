@@ -80,6 +80,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                                 (Cmd::OwnFeature, Icon::StandardPart),
                                 (Cmd::Lip, Icon::Shell),
                                 (Cmd::RoundCorner, Icon::Fillet),
+                                (Cmd::FullRound, Icon::FullRound),
                             ]),
                             Icon::MoveFace,
                             "Face",

@@ -263,6 +263,15 @@ impl NurbixApp {
                         ui.label(tr("Delete face"));
                         ui.end_row();
                     }
+                    crate::model::FaceEdit::FullRound { other, .. } => {
+                        ui.label(tr("Operation"));
+                        ui.label(tr("Full round"));
+                        ui.end_row();
+                        ui.label("");
+                        let r = ui.checkbox(other, tr("between the other two sides"));
+                        geom_changed |= r.changed();
+                        ui.end_row();
+                    }
                     crate::model::FaceEdit::Boss { boss } => {
                         dv(ui, "Diameter", &mut boss.diameter, 1e-3, &mut geom_changed);
                         dv(ui, "Height", &mut boss.height, 1e-3, &mut geom_changed);

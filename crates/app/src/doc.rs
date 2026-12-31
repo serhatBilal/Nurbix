@@ -800,6 +800,11 @@ enum FaceEditDto {
     Delete {
         face: FaceDto,
     },
+    FullRound {
+        face: FaceDto,
+        #[serde(default)]
+        other: bool,
+    },
     /// A screw boss: where, which way, its sizes, its hole and ribs.
     Boss {
         at: [f64; 3],
@@ -2306,6 +2311,10 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         angle: *angle,
                     },
                     E::Delete { face } => FaceEditDto::Delete { face: f(face) },
+                    E::FullRound { face, other } => FaceEditDto::FullRound {
+                        face: f(face),
+                        other: *other,
+                    },
                     E::Boss { boss: b } => FaceEditDto::Boss {
                         at: [b.at.x, b.at.y, b.at.z],
                         dir: [b.dir.x, b.dir.y, b.dir.z],
@@ -2706,6 +2715,10 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         angle,
                     },
                     FaceEditDto::Delete { face } => E::Delete { face: f(face) },
+                    FaceEditDto::FullRound { face, other } => E::FullRound {
+                        face: f(face),
+                        other,
+                    },
                     FaceEditDto::Boss {
                         at,
                         dir,
@@ -4424,6 +4437,10 @@ mod tests {
                 angle: 2.5,
             },
             FaceEdit::Delete { face: face(7) },
+            FaceEdit::FullRound {
+                face: face(3),
+                other: true,
+            },
             FaceEdit::Scale {
                 about: [1.0, 0.0, -2.5],
                 by: [1.5, 0.75, 2.0],

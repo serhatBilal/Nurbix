@@ -374,6 +374,7 @@ impl Names {
             Geometry::FaceEdit { edit, .. } => match edit {
                 FaceEdit::Offset { face, .. }
                 | FaceEdit::Delete { face }
+                | FaceEdit::FullRound { face, .. }
                 | FaceEdit::Lip { face, .. }
                 | FaceEdit::Sculpt { face, .. } => self.face(face),
                 FaceEdit::Move { faces, .. } | FaceEdit::Draft { faces, .. } => any(faces),

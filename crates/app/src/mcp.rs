@@ -264,6 +264,9 @@ fn tools() -> Value {
     all.push(json!({"name": "scale", "description": "A body made larger or smaller about the point `about` (default the middle of its box), as a step of its history: by `factor` all round, or by `factors` along the axes it was modelled in. Faces stay exact; a round hole scaled unevenly becomes an elliptical one.",
          "inputSchema": schema(json!({"body": body, "factor": amount,
             "factors": {"type": "array", "items": amount, "minItems": 3, "maxItems": 3}, "about": point}), &["body"])}));
+    all.push(json!({"name": "full_round", "description": "A narrow face (a rib's top, a disc's rim, a tube's end, a groove's bottom) made the one round that touches it and the faces on both sides of it; its radius follows from them. Between the two sides it is narrowest between, or with `other` the next two.",
+         "inputSchema": schema(json!({"body": body, "face": {"type": "integer", "description": "its number from `faces`"},
+            "other": {"type": "boolean"}}), &["body", "face"])}));
     all.extend(crate::mcp_parts::tools());
     all.extend(crate::mcp_motion::tools());
     all.extend(crate::mcp_strength::tools());
@@ -713,6 +716,7 @@ impl Session {
             "relief" => self.relief(args),
             "minkowski" => self.minkowski(args),
             "scale" => self.scale(args),
+            "full_round" => self.full_round(args),
             "feature_pattern" => self.feature_pattern(args),
             "roof" => self.roof(args),
             "mirror" => {

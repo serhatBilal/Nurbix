@@ -542,4 +542,6 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("the sketch has no curves", "sketch'te eğri yok"),
     ("the sketch's lines cannot be extruded", "sketch'in çizgileri uzatılamıyor"),
     ("a mesh has no faces to split: make it a solid first (Mesh to solid)", "bir üçgen ağının bölünecek yüzü yoktur: önce katıya çevirin (Ağdan katıya)"),
+    ("a full round needs a narrow face with a face on either side of it", "tam yuvarlatma için iki yanında birer yüz olan dar bir yüz gerekir"),
+    ("the face cannot be made one full round: it is not equally wide all along, or its sides lean differently along it", "yüz tek bir tam yuvarlatma olamıyor: genişliği boydan boya aynı değil ya da yanlarının eğimi yol boyunca değişiyor"),
 ];

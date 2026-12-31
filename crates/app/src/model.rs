@@ -262,6 +262,9 @@ pub enum FaceEdit {
     },
     /// The feature a face belongs to taken away (a hole, pocket, boss, chamfer or round).
     Delete { face: FaceRef },
+    /// A narrow face made the round that touches it and both faces beside it: between the sides
+    /// it is narrowest between, or with `other` the next two.
+    FullRound { face: FaceRef, other: bool },
     /// A screw boss standing on a face (body coordinates).
     Boss { boss: nurbix_brep::plastic::Boss },
     /// A lip raised from, or a groove cut into, a shelled body's rim face.
@@ -346,6 +349,7 @@ impl FaceEdit {
             FaceEdit::Offset { .. } | FaceEdit::Move { .. } => "Move face",
             FaceEdit::Draft { .. } => "Draft",
             FaceEdit::Delete { .. } => "Delete face",
+            FaceEdit::FullRound { .. } => "Full round",
             FaceEdit::Boss { .. } => "Boss",
             FaceEdit::Lip { lip, .. } => {
                 if lip.groove {
@@ -385,6 +389,10 @@ impl FaceEdit {
                 angle,
             } => direct::draft_faces(part, &all(faces)?, v(neutral), v(pull), *angle),
             FaceEdit::Delete { face } => direct::delete_face(part, find(face)?),
+            FaceEdit::FullRound { face, other } => {
+                return nurbix_brep::full_round(part, find(face)?, *other)
+                    .map_err(|e| e.to_string())
+            }
             FaceEdit::Boss { boss } => {
                 return nurbix_brep::plastic::boss(part, boss).map_err(|e| e.to_string())
             }
@@ -454,6 +462,7 @@ impl FaceEdit {
                 format!("Draft {angle:.2}° ({} faces)", faces.len())
             }
             FaceEdit::Delete { .. } => "Delete face".to_string(),
+            FaceEdit::FullRound { .. } => "Full round".to_string(),
             FaceEdit::Boss { boss } => format!("Boss Ø{:.3} × {:.3}", boss.diameter, boss.height),
             FaceEdit::Lip { lip, .. } => format!(
                 "{} {:.3} × {:.3}",

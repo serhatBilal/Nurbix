@@ -108,6 +108,9 @@ fn feature_icon(name: &str) -> Icon {
     if name.contains(" surface") {
         return Icon::Plane;
     }
+    if name == "Full round" {
+        return Icon::FullRound;
+    }
     if name.starts_with("Split faces") {
         return Icon::SplitFace;
     }

@@ -51,6 +51,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **More functions in formulas:** `exp`, `ln`, `log`, `sinh`, `cosh`, `tanh`, `atan2` and `mod`.
 - **Split faces** along a drawing, by a plane, or where another body, a surface or curves cross them. The body stays
   one; its pieces of face take a load, a draft or a round each by itself, and later steps keep them apart.
+- **Full round** (Modify menu): a narrow face — the top of a rib, the rim of a disc, the end of a tube, the bottom of
+  a groove — made the one round that touches it and the faces on both sides of it. The radius follows from them,
+  also where they lean. Also for the assistant (`full_round`) and in Python.
 - **The model behind the sketch.** A sketch opens on the face it is drawn on, with the edges of the bodies seen
   through it; corners and edges in its plane catch what is drawn near them.
 

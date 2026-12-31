@@ -900,6 +900,22 @@ impl Session {
         self.change(i, Geometry::FaceEdit { base, edit }, bound)
     }
 
+    pub(crate) fn full_round(&mut self, args: &Value) -> Result<Value, String> {
+        let i = self.index(string(args, "body")?)?;
+        let base = self
+            .under(i)
+            .ok_or("this body is scaled where it stands already")?;
+        let part = base.geom.part().ok_or("the body is not a solid")?;
+        let face = args.get("face").and_then(Value::as_u64);
+        let face = face.ok_or("'face' is its number from `faces`")? as usize;
+        let edit = crate::model::FaceEdit::FullRound {
+            face: crate::seat::face_ref(&part, face).ok_or("no such face")?,
+            other: args.get("other").and_then(Value::as_bool).unwrap_or(false),
+        };
+        edit.apply(&part)?;
+        self.change(i, Geometry::FaceEdit { base, edit }, Vec::new())
+    }
+
     pub(crate) fn hole(&mut self, args: &Value) -> Result<Value, String> {
         let (body, world) = self.part_of(string(args, "body")?)?;
         let i = self.index(&body)?;
@@ -1550,6 +1566,15 @@ mod tests {
         let (count, volume) = faces(&mut s);
         assert!(count > 11, "{count}");
         assert!((volume - 6000.0).abs() < 1e-3, "{volume}");
+        // a rib's top made one round
+        ok(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [6, 40, 25], "name": "fin"}),
+        );
+        let top = face(&mut s, "fin", [0.0, 0.0, 1.0], [0.0, 0.0, 25.0]);
+        ok(&mut s, "full_round", json!({"body": "fin", "face": top}));
+        near(&s, "fin", 6000.0 - (4.0 - PI) * 4.5 * 40.0);
         // a mirror image follows, and an open shell of it
         ok(
             &mut s,

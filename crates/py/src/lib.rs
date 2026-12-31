@@ -488,6 +488,19 @@ impl PyPart {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
+    /// A narrow face (its index in `faces`) made the one round that touches it and the faces on
+    /// both sides of it: between the two it is narrowest between, or with `other` the next two.
+    #[pyo3(signature = (face, other = false))]
+    fn full_round(&self, py: Python<'_>, face: usize, other: bool) -> PyResult<PyPart> {
+        if face >= self.part.faces.len() {
+            return Err(PyValueError::new_err(format!("there is no face {face}")));
+        }
+        let part = self.part.clone();
+        py.allow_threads(move || nurbix_brep::full_round(&part, face, other))
+            .map(PyPart::new)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
     /// The edges `edges` bevelled by `distance` (see `fillet`). With `second` (a distance) or
     /// `angle` (degrees, from the first face) the chamfer is not alike on both faces:
     /// `distance` is then its width on the first one, the flat one beside a curved one, or the

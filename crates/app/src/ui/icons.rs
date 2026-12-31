@@ -29,6 +29,7 @@ pub enum Icon {
     Boolean,
     Split,
     SplitFace,
+    FullRound,
     Thread,
     MeshSolid,
     MeshRepair,
@@ -433,6 +434,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Split => {
             cube(0.5, 0.44, 1.0);
             thin_line(&[(0.08, 0.50), (0.92, 0.38)]);
+        }
+        Icon::FullRound => {
+            // a rib with its whole top one round, the flat top it had over it
+            let mut rib = vec![(0.24, 0.86), (0.24, 0.44)];
+            rib.extend((0..=12).map(|k| {
+                let a = PI + PI * k as f32 / 12.0;
+                (0.50 + 0.26 * a.cos(), 0.44 + 0.26 * a.sin())
+            }));
+            rib.push((0.76, 0.86));
+            fill(&rib, soft);
+            closed(&rib);
+            thin_line(&[(0.18, 0.18), (0.82, 0.18)]);
         }
         Icon::SplitFace => {
             // a face, one side of a line across it marked
@@ -1224,7 +1237,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 143] = [
+pub const ALL: [Icon; 144] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1248,6 +1261,7 @@ pub const ALL: [Icon; 143] = [
     Icon::Boolean,
     Icon::Split,
     Icon::SplitFace,
+    Icon::FullRound,
     Icon::Thread,
     Icon::MeshSolid,
     Icon::MeshRepair,

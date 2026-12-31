@@ -82,6 +82,10 @@ class Part:
         """Round `edges` (numbers from `edges`); with `chain`, edges meeting a picked one
         tangentially are rounded too; with `smooth`, the faces' curvature runs on into the
         rounds (G2)."""
+    def full_round(self, face: int, other: bool = False) -> "Part":
+        """The narrow face `face` (a number from `faces`) made the one round that touches it and
+        the faces on both sides of it: the two it is narrowest between, or with `other` the
+        next two."""
     def chamfer(
         self,
         distance: float,

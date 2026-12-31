@@ -179,6 +179,32 @@ impl NurbixApp {
         }
     }
 
+    /// Full round: the face picked made the round that touches it and the faces beside it.
+    pub(super) fn round_picked_face(&mut self) {
+        let Some((id, face)) = self.selected_face else {
+            return;
+        };
+        let Some(part) = self.cache.get(id).and_then(|c| c.part.clone()) else {
+            self.status = tr("This body has no B-Rep faces").into();
+            return;
+        };
+        match (
+            nurbix_brep::full_round_of(&part, face, false),
+            FaceRef::of(&part, face),
+        ) {
+            (Ok(how), Some(face)) => {
+                let said = tf!("Full round made: radius {}", crate::units::length(how.size));
+                let edit = FaceEdit::FullRound { face, other: false };
+                self.commit_face_edit_saying(id, edit, Some(said));
+            }
+            (Err(e), _) => {
+                let why = crate::i18n::tr_said(&e.to_string());
+                self.status = tf!("{} failed: {}", tr("Full round"), why);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn face_tool_ui(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.face_tool.take() else {
             return;

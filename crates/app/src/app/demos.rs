@@ -720,6 +720,39 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d)) if d.starts_with("full-round") => {
+                // a rib on a plate, its top picked, or made one round
+                let plate = app.add(
+                    Geometry::Box {
+                        sx: 80.0,
+                        sy: 50.0,
+                        sz: 8.0,
+                    },
+                    [0.0; 3],
+                );
+                let rib = app.add(
+                    Geometry::Box {
+                        sx: 80.0,
+                        sy: 12.0,
+                        sz: 30.0,
+                    },
+                    [0.0, 19.0, 0.0],
+                );
+                app.apply_boolean(plate, rib, BoolOp::Union);
+                refresh_cache(&app.bodies, &mut app.cache);
+                let part = (app.selected).and_then(|id| app.cache.get(id)?.part.clone());
+                let top = part.as_ref().and_then(|p| {
+                    let up = |i: &usize| {
+                        crate::seat::plane_of(p, *i).is_some_and(|(o, n)| n.z > 0.99 && o.z > 29.0)
+                    };
+                    (0..p.faces.len()).find(up)
+                });
+                app.selected_face = app.selected.zip(top);
+                app.fit_view();
+                if d == "full-round" {
+                    app.run_cmd(super::palette::Cmd::FullRound);
+                }
+            }
             (_, Some(d)) if d.starts_with("split-faces") => {
                 // a block whose top is split along a ring, the whole then by a plane;
                 // split-faces-ui: a plain block with its top picked
