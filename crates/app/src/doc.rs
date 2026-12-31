@@ -906,6 +906,9 @@ enum GeomDto {
         base: Option<BaseDto>,
         #[serde(default, skip_serializing_if = "EndDto::is_blind")]
         end: EndDto,
+        /// The picture it is drawn over.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<PictureDto>,
     },
     /// Made from other bodies.
     Linked {
@@ -2471,6 +2474,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 crate::seat::End::Through => EndDto::Through,
                 crate::seat::End::UpTo(f) => EndDto::UpTo(face_to(f)),
             },
+            picture: data.picture.as_ref().map(picture_to),
             helix: match op {
                 SketchOp::Helix { pitch, turns } => Some((*pitch, *turns)),
                 _ => None,
@@ -2514,6 +2518,43 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             triangles: m.triangles.clone(),
         },
     }
+}
+
+/// The picture under a sketch: its file as base64 text.
+#[derive(Serialize, Deserialize)]
+struct PictureDto {
+    file: String,
+    size: [u32; 2],
+    at: [f64; 2],
+    width: f64,
+    turn: f64,
+    strength: f64,
+    shown: bool,
+}
+
+fn picture_to(p: &crate::picture::Picture) -> PictureDto {
+    PictureDto {
+        file: crate::mcp::base64(&p.bytes),
+        size: p.size,
+        at: p.at,
+        width: p.width,
+        turn: p.turn,
+        strength: p.strength,
+        shown: p.shown,
+    }
+}
+
+fn picture_from(p: PictureDto) -> Result<crate::picture::Picture, String> {
+    let bytes = crate::picture::from_base64(&p.file);
+    Ok(crate::picture::Picture {
+        bytes: bytes.ok_or("the picture under a sketch is damaged")?.into(),
+        size: p.size,
+        at: p.at,
+        width: p.width,
+        turn: p.turn,
+        strength: p.strength,
+        shown: p.shown,
+    })
 }
 
 fn geom_from(g: GeomDto) -> Result<Geometry, String> {
@@ -2794,6 +2835,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             on,
             base,
             end,
+            picture,
         } => Geometry::Sketch {
             data: Arc::new(SketchData {
                 sk: sketch,
@@ -2817,6 +2859,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                     EndDto::Through => crate::seat::End::Through,
                     EndDto::UpTo(f) => crate::seat::End::UpTo(face_from(f)),
                 },
+                picture: picture.map(picture_from).transpose()?,
             }),
             op: match revolve {
                 Some((axis, angle)) => SketchOp::Revolve {
@@ -3920,6 +3963,34 @@ mod tests {
             };
             assert_eq!(back, op);
         }
+    }
+
+    #[test]
+    fn the_picture_under_a_sketch_round_trips() {
+        let mut d = SketchData::new(SketchPlane::Xy);
+        d.sk.add_point(0.0, 0.0);
+        let op = SketchOp::Extrude { depth: 5.0 };
+        let text = |d: &SketchData| {
+            let data = Arc::new(d.clone());
+            serde_json::to_string(&geom_to(&Geometry::Sketch { data, op })).unwrap()
+        };
+        assert!(!text(&d).contains("picture"));
+        let mut file = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(30, 20, image::Rgb([9, 90, 200]))
+            .write_to(&mut file, image::ImageFormat::Png)
+            .unwrap();
+        let mut p = crate::picture::Picture::new(file.into_inner(), 60.0).unwrap();
+        (p.at, p.turn, p.strength, p.shown) = ([3.0, -4.0], 12.5, 0.25, false);
+        d.picture = Some(p);
+        let json = text(&d);
+        let read = |json: &str| geom_from(serde_json::from_str(json).unwrap());
+        let Ok(Geometry::Sketch { data, .. }) = read(&json) else {
+            panic!()
+        };
+        assert_eq!(data.picture, d.picture);
+        // a spoilt picture is said, not left out
+        let at = json.find("\"file\":\"").unwrap() + 8;
+        assert!(read(&format!("{}*{}", &json[..at], &json[at + 1..])).is_err());
     }
 
     #[test]

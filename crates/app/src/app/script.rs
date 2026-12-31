@@ -1,7 +1,7 @@
 //! `NURBIX_POINTER`: the mouse and the keyboard played before a screenshot is taken, one step
 //! a frame, so that what is done by dragging can be looked at and checked. Steps are parted by
 //! `;`: `at X Y` (points), `down`, `up`, `rdown`, `rup`, `key T`, `press T` / `release T`, `hold ctrl` / `hold shift`,
-//! `free` (the modifiers let go), `type some text`, `rest 1.5` (seconds), `now` (the picture
+//! `free` (the modifiers let go), `type some text`, `drop PATH` (a file let go over the window), `rest 1.5` (seconds), `now` (the picture
 //! even while work goes on in the background), `wait`.
 
 use eframe::egui::{pos2, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
@@ -17,6 +17,21 @@ pub(super) struct Script {
     until: Option<std::time::Instant>,
     /// Work in the background is not waited for.
     pub now: bool,
+}
+
+/// A file let go over the window.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl eframe::egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
 }
 
 impl Script {
@@ -72,6 +87,9 @@ impl Script {
             "type" => raw
                 .events
                 .push(Event::Text(words.collect::<Vec<_>>().join(" "))),
+            "drop" => raw.dropped_files.push(std::sync::Arc::new(Dropped(
+                words.collect::<Vec<_>>().join(" ").into(),
+            ))),
             "rest" => {
                 let secs = words.next().and_then(|v| v.parse().ok()).unwrap_or(1.0);
                 self.until =

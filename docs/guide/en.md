@@ -60,6 +60,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Constraints** (on the ribbon, each lit when what is selected suits it; their signs stand on the drawing, a click picks one and Delete removes it): horizontal, vertical, coincident, perpendicular, parallel, tangent, equal, symmetric, collinear and more. **Dimension** fixes a length, a radius, an angle or a distance. A value can be an expression of parameters (see Parameters).
 - **Construction** turns lines into helpers: they hold constraints but stay out of the solid.
 - **Use model edges** brings a face's outline and picked edges into the sketch.
+- **Picture** (under **More**, or drop a PNG or JPEG file on the sketch) puts a photo, a scan or a catalogue page under the drawing to draw over. **True size** takes two points on it and the distance between them, **Straighten** two points on a line that should be level or upright, **Origin here** the point that comes to the origin.
 
 ### From sketch to solid
 | Operation | Makes | The sketch needs |

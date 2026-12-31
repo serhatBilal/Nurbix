@@ -161,7 +161,8 @@ impl NurbixApp {
         self.import_later(&path);
     }
 
-    /// Files dropped on the window: a project is opened, anything else imported.
+    /// Files dropped on the window: a project is opened, a picture goes under the sketch,
+    /// anything else is imported.
     pub(super) fn take_dropped_files(&mut self, ctx: &egui::Context) {
         let paths: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -172,7 +173,15 @@ impl NurbixApp {
                 .collect()
         });
         for p in paths {
-            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nbx")) {
+            let is = |e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+            if is("png") || is("jpg") || is("jpeg") {
+                match &mut self.sketch {
+                    Some(s) => s.put_picture(&p),
+                    None => {
+                        self.status = tr("Start a sketch first: the picture goes under it").into();
+                    }
+                }
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nbx")) {
                 self.leave(super::leave::Go::File(p));
             } else {
                 self.import_later(&p);

@@ -60,6 +60,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Kısıtlar** (şeritte; seçilene uyanlar etkin olur, işaretleri çizimin üstünde durur, tıklayınca seçilir, Delete siler): yatay, düşey, çakışık, dik, paralel, teğet, eşit, simetrik, doğrusal ve daha fazlası. **Ölçü** bir uzunluğu, yarıçapı, açıyı ya da uzaklığı sabitler. Değer, parametrelerden bir ifade olabilir (bkz. Parametreler).
 - **İnşa** düğmesi çizgileri yardımcı (inşa geometrisi) yapar: kısıtları taşır ama katıya girmez.
 - **Model kenarlarını kullan**, bir yüzün dış hattını ve seçili kenarları sketch'e getirir.
+- **Resim** (**Daha** altında, ya da PNG veya JPEG dosyasını sketch'in üstüne bırakın) çizimin altına üzerinden çizilecek bir fotoğraf, tarama ya da katalog sayfası koyar. **Gerçek boyut** üstünde iki nokta ve aralarındaki mesafeyi, **Doğrult** yatay ya da dik olması gereken bir çizgide iki noktayı, **Merkez burası** başlangıç noktasına gelecek noktayı ister.
 
 ### Sketch'ten katıya
 | İşlem | Ne yapar | Sketch'te ne olmalı |

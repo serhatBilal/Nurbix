@@ -13,6 +13,7 @@ use std::f64::consts::PI;
 
 mod marks;
 mod panel;
+mod underlay;
 #[cfg(test)]
 pub use panel::has_button;
 pub use panel::{end_combo, shortcuts};
@@ -369,6 +370,9 @@ pub struct EdgeHints {
     pub count: usize,
 }
 
+/// The drawing and the picture under it, for undo.
+type Step = (nurbix_solver::Sketch, Option<crate::picture::Picture>);
+
 pub struct SketchSession {
     pub data: SketchData,
     /// Body being edited, if any.
@@ -402,8 +406,8 @@ pub struct SketchSession {
     pat_count: u32,
     pat_step: [f64; 2],
     pat_angle: f64,
-    undo: Vec<nurbix_solver::Sketch>,
-    redo: Vec<nurbix_solver::Sketch>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     coalescing: bool,
     corner: f64,
     sides: u32,
@@ -437,6 +441,8 @@ pub struct SketchSession {
     picked_sign: Option<usize>,
     /// Where a box picking curves began.
     boxed: Option<[f64; 2]>,
+    /// What is done with the picture under the sketch.
+    underlay: underlay::Underlay,
 }
 
 impl SketchSession {
@@ -458,6 +464,7 @@ impl SketchSession {
             reference: Vec::new(),
             first: false,
             reference_asked: false,
+            underlay: Default::default(),
             offset: 1.0,
             gap: 0.05,
             combs: false,
@@ -526,7 +533,8 @@ impl SketchSession {
 
     /// Remember the current sketch so the next change can be undone.
     fn snap(&mut self) {
-        self.undo.push(self.data.sk.clone());
+        self.undo
+            .push((self.data.sk.clone(), self.data.picture.clone()));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -534,9 +542,22 @@ impl SketchSession {
         self.sel.clear();
     }
 
+    /// Puts the drawing, and the picture under it, back as they stood; how they stood till now.
+    fn put_back(&mut self, (sk, mut picture): Step) -> Step {
+        // (how the picture is seen is not a step of the work)
+        if let (Some(p), Some(now)) = (&mut picture, &self.data.picture) {
+            (p.strength, p.shown) = (now.strength, now.shown);
+        }
+        (
+            std::mem::replace(&mut self.data.sk, sk),
+            std::mem::replace(&mut self.data.picture, picture),
+        )
+    }
+
     fn undo_step(&mut self) {
         if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.data.sk, prev));
+            let now = self.put_back(prev);
+            self.redo.push(now);
             self.sel.clear();
             self.pending = Pending::None;
             self.solve();
@@ -545,7 +566,8 @@ impl SketchSession {
 
     fn redo_step(&mut self) {
         if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.data.sk, next));
+            let now = self.put_back(next);
+            self.undo.push(now);
             self.sel.clear();
             self.pending = Pending::None;
             self.solve();
@@ -1167,6 +1189,8 @@ impl SketchSession {
             }
         }
 
+        self.picture_draw(ui.ctx(), &painter, rect);
+
         // grid
         let step = {
             let raw = 40.0 / self.scale;
@@ -1241,7 +1265,8 @@ impl SketchSession {
             }
         }
         let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-        if resp.drag_started_by(PointerButton::Primary) && self.tool == Tool::Select {
+        let asks = self.asks_for_picture();
+        if resp.drag_started_by(PointerButton::Primary) && self.tool == Tool::Select && !asks {
             if let Some(Item::P(p)) = cursor_w.and_then(|w| self.hit(w)) {
                 self.snap();
                 self.dragging = Some(p);
@@ -1270,7 +1295,11 @@ impl SketchSession {
         }
         if resp.clicked_by(PointerButton::Primary) {
             if let Some(w) = cursor_w {
-                self.draw_click(w, shift);
+                if asks {
+                    self.picture_click(w);
+                } else {
+                    self.draw_click(w, shift);
+                }
             }
         }
         // a spline ends with a right click or Enter; Escape drops what is drawing
@@ -1284,7 +1313,9 @@ impl SketchSession {
         let typing = ui.ctx().egui_wants_keyboard_input();
         if !typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             // first what is being drawn, then the tool, then what is picked
-            if !matches!(self.pending, Pending::None) {
+            if asks {
+                self.picture_escape();
+            } else if !matches!(self.pending, Pending::None) {
                 self.spline_pts.clear();
                 self.pending = Pending::None;
             } else if self.tool != Tool::Select {
@@ -1728,6 +1759,7 @@ impl SketchSession {
             }
         }
         self.draw_marks(ui, &painter, rect);
+        self.picture_marks(&painter, rect, cursor_w);
         self.status_card(&painter, rect, cursor_w);
         std::mem::replace(&mut self.asked, Outcome::Continue)
     }
@@ -2180,7 +2212,7 @@ impl SketchSession {
         let before = self.data.sk.clone();
         match crate::sketch::mirror_entities(&mut self.data.sk, &picked, axis) {
             Ok(n) => {
-                self.undo.push(before);
+                self.undo.push((before, self.data.picture.clone()));
                 self.redo.clear();
                 self.sel.clear();
                 self.solve();
@@ -2229,7 +2261,7 @@ impl SketchSession {
         let before = self.data.sk.clone();
         match crate::sketch::pattern_entities(&mut self.data.sk, &picked, n, &place) {
             Ok(m) => {
-                self.undo.push(before);
+                self.undo.push((before, self.data.picture.clone()));
                 self.redo.clear();
                 self.sel.clear();
                 self.status = tf!("Pattern: {} entities in {} instances", m, n);
@@ -2257,7 +2289,7 @@ impl SketchSession {
             self.offset,
         ) {
             Ok(n) => {
-                self.undo.push(before);
+                self.undo.push((before, self.data.picture.clone()));
                 self.redo.clear();
                 self.sel.clear();
                 self.status = tf!("Offset: {} entities", n);
@@ -2283,7 +2315,8 @@ impl SketchSession {
 
     /// Brings the model edges given with the sketch (`reference`) into it.
     pub fn use_reference(&mut self) {
-        self.undo.push(self.data.sk.clone());
+        self.undo
+            .push((self.data.sk.clone(), self.data.picture.clone()));
         self.redo.clear();
         let refs = std::mem::take(&mut self.reference);
         let n = refs.len();
@@ -2318,7 +2351,8 @@ impl SketchSession {
             return;
         }
         let on = !geos.iter().all(|g| self.data.sk.is_construction(*g));
-        self.undo.push(self.data.sk.clone());
+        self.undo
+            .push((self.data.sk.clone(), self.data.picture.clone()));
         self.redo.clear();
         for g in geos {
             self.data.sk.set_construction(g, on);
@@ -2715,7 +2749,7 @@ impl SketchSession {
         }
         if changed {
             if !self.coalescing {
-                self.undo.push(pre);
+                self.undo.push((pre, self.data.picture.clone()));
                 self.redo.clear();
                 self.coalescing = true;
             }

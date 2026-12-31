@@ -68,6 +68,8 @@ pub struct SketchData {
     pub base: Option<crate::place::Base>,
     /// Where its extrusion ends.
     pub end: crate::seat::End,
+    /// A picture drawn over, which takes no part in the solid.
+    pub picture: Option<crate::picture::Picture>,
 }
 
 impl SketchData {
@@ -82,6 +84,7 @@ impl SketchData {
             on: None,
             base: None,
             end: Default::default(),
+            picture: None,
         }
     }
 

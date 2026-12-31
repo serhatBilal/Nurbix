@@ -18,6 +18,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **All edges like it** (View menu, right click): the rims of all holes of one size picked at once.
 - **Commands round the pointer** (Space): a ring of the eight most used for what is picked. Hold the key, move
   towards one and let go.
+- **A picture under a sketch:** drop a photo, a scan or a catalogue page on the sketch and draw over it. Two points
+  and the distance between them bring it to its true size, two points on a line straighten it. It is kept in the
+  project.
 
 ### Fixed
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point

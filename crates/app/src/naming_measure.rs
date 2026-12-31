@@ -189,6 +189,7 @@ fn lines_extrusion(pts: &[[f64; 2]], lines: &[(usize, usize)], depth: f64) -> Ge
             on: None,
             base: None,
             end: Default::default(),
+            picture: None,
         }),
         op: crate::sketch::SketchOp::Extrude { depth },
     }
@@ -212,6 +213,7 @@ fn polygon_extrusion(pts: &[[f64; 2]], depth: f64) -> Geometry {
             on: None,
             base: None,
             end: Default::default(),
+            picture: None,
         }),
         op: crate::sketch::SketchOp::Extrude { depth },
     }

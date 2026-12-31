@@ -409,6 +409,10 @@ impl SketchSession {
             && drawn > 0.0
             && value > 0.0
             && self.data.sk.scale_with(i, value / drawn);
+        if let Some(p) = self.data.picture.as_mut().filter(|_| scaled) {
+            // (what was drawn over it stays on it)
+            p.grow(value / drawn);
+        }
         match c {
             _ if scaled => {}
             Constraint::Angle(a, b, _) => self

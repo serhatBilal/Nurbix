@@ -64,6 +64,7 @@ mod own;
 mod params;
 mod partfile;
 mod pattern;
+mod picture;
 mod place;
 mod plugins;
 mod prefs;

@@ -109,6 +109,7 @@ pub enum Icon {
     SkCloseGaps,
     SkTangentCircle,
     SkProject,
+    SkPicture,
     SkConstruction,
     SkHorizontal,
     SkVertical,
@@ -1179,7 +1180,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 139] = [
+pub const ALL: [Icon; 140] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1282,6 +1283,7 @@ pub const ALL: [Icon; 139] = [
     Icon::SkCloseGaps,
     Icon::SkTangentCircle,
     Icon::SkProject,
+    Icon::SkPicture,
     Icon::SkConstruction,
     Icon::SkHorizontal,
     Icon::SkVertical,

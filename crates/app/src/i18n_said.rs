@@ -14,6 +14,8 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("corner blend failed: {}", "köşe yuvarlatması yapılamadı: {}"),
     ("the corner is gone or not a convex corner of three planar faces", "köşe artık yok ya da üç düz yüzün dışbükey köşesi değil"),
     ("no solid", "katı yok"),
+    ("the picture under a sketch is damaged", "sketch'in altındaki resim bozuk"),
+    ("the picture is empty", "resim boş"),
     ("boolean failed: {}", "boole işlemi yapılamadı: {}"),
     ("end cut failed: {}", "uç kesimi yapılamadı: {}"),
     ("section: {}", "kesit: {}"),

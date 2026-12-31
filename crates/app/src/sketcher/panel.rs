@@ -19,6 +19,7 @@ pub(super) enum Act {
     Mirror,
     Pattern,
     Project,
+    Picture,
     Construction,
     Combs,
     Fit,
@@ -241,6 +242,7 @@ fn key_acts() -> impl Iterator<Item = (Act, &'static str, Option<egui::Key>)> {
         (Act::Mirror, "Mirror", None),
         (Act::Project, "Use model edges", None),
         (Act::Combs, "Combs", None),
+        (Act::Picture, "Picture", None),
         (Act::Fit, "Fit", Some(Key::F)),
         (Act::Finish, "Finish", None),
     ])
@@ -320,6 +322,12 @@ impl Host<Act> for SketchSession {
                 "Combs",
                 None,
                 "the splines' curvature combs: how their bending changes along them",
+                false,
+            ),
+            Act::Picture => (
+                "Picture",
+                None,
+                "a photo, a scan or a catalogue page under the sketch, to draw over (a picture file can also be dropped here)",
                 false,
             ),
             _ => return resp,
@@ -491,7 +499,7 @@ impl SketchSession {
         let before = self.data.sk.clone();
         match crate::sketch::round_corner(&mut self.data.sk, p, self.corner, chamfer) {
             Ok(()) => {
-                self.undo.push(before);
+                self.undo.push((before, self.data.picture.clone()));
                 self.redo.clear();
                 self.sel.clear();
                 self.solve();
@@ -634,6 +642,10 @@ impl SketchSession {
                         on: self.combs,
                         ..b(Act::Combs, Icon::SkCombs, "Combs")
                     },
+                    Btn {
+                        on: self.data.picture.as_ref().is_some_and(|p| p.shown),
+                        ..b(Act::Picture, Icon::SkPicture, "Picture")
+                    },
                 ],
             ),
             group(
@@ -667,6 +679,7 @@ impl SketchSession {
             Act::Project => self.use_reference(),
             Act::Construction => self.toggle_construction(),
             Act::Combs => self.combs = !self.combs,
+            Act::Picture => self.picture_button(),
             Act::Fit => self.fit(),
             Act::Undo => self.undo_step(),
             Act::Redo => self.redo_step(),
@@ -767,6 +780,9 @@ impl SketchSession {
                 });
                 if crate::ui::section(ui, tr("Sketch")) {
                     self.about_ui(ui);
+                }
+                if crate::ui::section(ui, tr("Picture under it")) {
+                    self.picture_ui(ui);
                 }
                 if crate::ui::section(ui, tr("Constraints")) {
                     self.constraints_ui(ui);
