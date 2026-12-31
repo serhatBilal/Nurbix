@@ -742,6 +742,9 @@ impl NurbixApp {
                         SketchOp::Rib { thickness } => {
                             dv(ui, "Thickness", thickness, 1e-3, &mut geom_changed)
                         }
+                        SketchOp::Wrap { depth } => {
+                            dv(ui, "Depth", depth, 1e-3, &mut geom_changed)
+                        }
                         SketchOp::Shell { depth, wall, floor } => {
                             dv(ui, "Depth", depth, 1e-3, &mut geom_changed);
                             dv(ui, "Wall", wall, 0.01, &mut geom_changed);
@@ -1165,6 +1168,15 @@ impl NurbixApp {
                             SketchOp::Rib { thickness } => val(ui, thickness, "Thickness", &|d| {
                                 d.speed(0.05).prefix(tr("rib "))
                             }),
+                            SketchOp::Wrap { depth } => {
+                                let parts = crate::seat::step_of(&whole, k)
+                                    .is_some_and(|s| s.2 == BoolOp::Imprint);
+                                if !parts {
+                                    val(ui, depth, "Depth", &|d| {
+                                        d.speed(0.05).range(1e-3..=1e6).prefix(tr("depth "))
+                                    });
+                                }
+                            }
                             SketchOp::Weldment { .. } => {}
                         }
                     }

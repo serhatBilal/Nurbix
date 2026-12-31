@@ -14,6 +14,8 @@ pub struct SketchEdges {
     pts: Vec<[f64; 2]>,
     /// The arcs standing for each spline edge (by edge index), as it runs from its first point.
     spline_segs: HashMap<usize, Vec<Seg2>>,
+    /// Which spline each spline edge is.
+    splines: HashMap<usize, usize>,
 }
 
 impl SketchEdges {
@@ -57,7 +59,7 @@ impl SketchEdges {
         let pts = (0..sk.num_points())
             .map(|i| sk.point(nurbix_solver::Pt(i)))
             .collect();
-        let mut spline_segs = HashMap::new();
+        let (mut spline_segs, mut splines) = (HashMap::new(), HashMap::new());
         for i in 0..sk.num_splines() {
             let sp = nurbix_solver::SplineId(i);
             let through = sk.spline_points(sp);
@@ -69,12 +71,14 @@ impl SketchEdges {
                 continue;
             }
             spline_segs.insert(edges.len(), segs);
+            splines.insert(edges.len(), i);
             edges.push((rep[through[0].0], rep[through[through.len() - 1].0], None));
         }
         SketchEdges {
             edges,
             pts,
             spline_segs,
+            splines,
         }
     }
 
@@ -166,6 +170,20 @@ pub fn open_path(sk: &Sketch) -> Option<Vec<Seg2>> {
 
 /// Closed loops of connected lines and arcs, plus every circle.
 pub fn loops(sk: &Sketch) -> (Vec<Loop2>, usize) {
+    let (all, open) = all_loops(sk);
+    (all.into_iter().map(|(l, _)| l).collect(), open)
+}
+
+/// What a closed loop is made of.
+enum Made {
+    /// The edges it goes along, backwards where told.
+    Edges(Vec<(usize, bool)>),
+    Ellipse(nurbix_solver::EllipseId),
+    Circle,
+}
+
+/// The closed loops, and what each is made of; and how many chains stay open.
+fn all_loops(sk: &Sketch) -> (Vec<(Loop2, Made)>, usize) {
     let g = SketchEdges::new(sk);
     let adj = g.adjacency();
     let edges = &g.edges;
@@ -200,9 +218,8 @@ pub fn loops(sk: &Sketch) -> (Vec<Loop2>, usize) {
         }
         // a lone arc whose end points coincide is a circle; otherwise two edges at least
         if closed && (chain.len() >= 2 || edges[start].0 == edges[start].1) {
-            out.push(Loop2 {
-                segs: chain.iter().flat_map(|&(e, rev)| g.segs(e, rev)).collect(),
-            });
+            let segs = chain.iter().flat_map(|&(e, rev)| g.segs(e, rev)).collect();
+            out.push((Loop2 { segs }, Made::Edges(chain)));
         } else {
             open += 1;
         }
@@ -214,7 +231,7 @@ pub fn loops(sk: &Sketch) -> (Vec<Loop2>, usize) {
         }
         let segs = ellipse_segs_of(sk, e);
         if !segs.is_empty() {
-            out.push(Loop2 { segs });
+            out.push((Loop2 { segs }, Made::Ellipse(e)));
         }
     }
     for i in 0..sk.num_circles() {
@@ -223,14 +240,13 @@ pub fn loops(sk: &Sketch) -> (Vec<Loop2>, usize) {
             continue;
         }
         let ctr = sk.point(sk.center(c));
-        out.push(Loop2 {
-            segs: vec![Seg2::Arc {
-                center: ctr,
-                r: sk.radius(c).abs(),
-                a0: 0.0,
-                a1: TAU,
-            }],
-        });
+        let segs = vec![Seg2::Arc {
+            center: ctr,
+            r: sk.radius(c).abs(),
+            a0: 0.0,
+            a1: TAU,
+        }];
+        out.push((Loop2 { segs }, Made::Circle));
     }
     (out, open)
 }
@@ -269,12 +285,10 @@ pub fn contains(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
     inside
 }
 
-/// Regions of the sketch: every even-nesting loop is an outer boundary, odd-nesting loops are
-/// holes of the smallest loop that contains them. Returns the profiles and the number of
-/// open (unusable) line chains.
-pub fn profiles(sk: &Sketch) -> (Vec<Profile>, usize) {
-    let (loops, open) = loops(sk);
-    let polys: Vec<_> = loops.iter().map(polygon).collect();
+/// Which loops are regions' outlines (every even-nesting one), each with those that are holes in
+/// it (the odd-nesting ones, in the smallest loop round each).
+fn nested(loops: &[&Loop2]) -> Vec<(usize, Vec<usize>)> {
+    let polys: Vec<_> = loops.iter().map(|l| polygon(l)).collect();
     let areas: Vec<f64> = loops.iter().map(|l| l.signed_area().abs()).collect();
     let n = loops.len();
     let containers: Vec<Vec<usize>> = (0..n)
@@ -284,14 +298,11 @@ pub fn profiles(sk: &Sketch) -> (Vec<Profile>, usize) {
                 .collect()
         })
         .collect();
-    let mut result: Vec<Profile> = Vec::new();
+    let mut result: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut index_of: HashMap<usize, usize> = HashMap::new();
     for i in (0..n).filter(|&i| containers[i].len().is_multiple_of(2)) {
         index_of.insert(i, result.len());
-        result.push(Profile {
-            outer: loops[i].clone(),
-            holes: vec![],
-        });
+        result.push((i, vec![]));
     }
     for i in (0..n).filter(|&i| !containers[i].len().is_multiple_of(2)) {
         let parent = containers[i]
@@ -299,10 +310,65 @@ pub fn profiles(sk: &Sketch) -> (Vec<Profile>, usize) {
             .copied()
             .min_by(|&a, &b| areas[a].total_cmp(&areas[b]));
         if let Some(pi) = parent.and_then(|p| index_of.get(&p)) {
-            result[*pi].holes.push(loops[i].clone());
+            result[*pi].1.push(i);
         }
     }
-    (result, open)
+    result
+}
+
+/// Regions of the sketch: every even-nesting loop is an outer boundary, odd-nesting loops are
+/// holes of the smallest loop that contains them. Returns the profiles and the number of
+/// open (unusable) line chains.
+pub fn profiles(sk: &Sketch) -> (Vec<Profile>, usize) {
+    let (loops, open) = loops(sk);
+    let profile = |(outer, holes): (usize, Vec<usize>)| Profile {
+        outer: loops[outer].clone(),
+        holes: holes.into_iter().map(|h| loops[h].clone()).collect(),
+    };
+    let all: Vec<&Loop2> = loops.iter().collect();
+    (nested(&all).into_iter().map(profile).collect(), open)
+}
+
+/// The regions [`profiles`] finds, their splines and ellipses as they are drawn instead of in
+/// arcs.
+pub fn regions(sk: &Sketch) -> (Vec<crate::pieces::Region>, usize) {
+    use crate::pieces::Piece;
+    let (loops, open) = all_loops(sk);
+    let g = SketchEdges::new(sk);
+    let spline = |e: usize| {
+        let s = nurbix_solver::SplineId(*g.splines.get(&e)?);
+        // (two points are a line)
+        let bends = sk.spline_points(s).len() > 2;
+        spline_curve(sk, s).filter(|_| bends)
+    };
+    let pieces = |(l, made): &(Loop2, Made)| -> Vec<Piece> {
+        match made {
+            Made::Edges(chain) => (chain.iter())
+                .flat_map(|&(e, rev)| match spline(e) {
+                    Some(c) => {
+                        let (a, b) = c.domain();
+                        let ends = if rev { [b, a] } else { [a, b] };
+                        vec![Piece::Curve(std::sync::Arc::new(c), ends)]
+                    }
+                    None => g.segs(e, rev).into_iter().map(Piece::Seg).collect(),
+                })
+                .collect(),
+            Made::Ellipse(e) => {
+                let (c, m, b) = sk.ellipse(*e);
+                let (o, q) = (sk.point(c), sk.point(m));
+                let u = [q[0] - o[0], q[1] - o[1]];
+                let k = b / u[0].hypot(u[1]);
+                vec![Piece::Ellipse([o, u, [-u[1] * k, u[0] * k]], [0.0, TAU])]
+            }
+            Made::Circle => l.into(),
+        }
+    };
+    let all: Vec<&Loop2> = loops.iter().map(|(l, _)| l).collect();
+    let region = |(outer, holes): (usize, Vec<usize>)| crate::pieces::Region {
+        outer: pieces(&loops[outer]),
+        holes: holes.into_iter().map(|h| pieces(&loops[h])).collect(),
+    };
+    (nested(&all).into_iter().map(region).collect(), open)
 }
 
 pub fn spline_curve(sk: &Sketch, s: nurbix_solver::SplineId) -> Option<nurbix_nurbs::NurbsCurve> {

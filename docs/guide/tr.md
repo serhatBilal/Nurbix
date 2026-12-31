@@ -57,7 +57,7 @@ Delikli ve köşeleri yuvarlatılmış bir plaka:
 8. **Dosya ▸ Kaydet** (Ctrl+S) bir `.nbx` projesi yazar. **Dosya ▸ Dışa aktar ▸ STEP dışa aktar…** her CAD programının açtığı bir dosya yazar.
 
 ## Sketch
-Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler, **(yüzü böl)…** yalnız yüzlerini böler) başlatılır. Yüze ya da referans düzleme çizilen sketch, onlar yer değiştirince birlikte gider; düzlem bir yüzden belli bir uzaklıkta kurulabilir, uzaklık bir parametre olabilir.
+Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler, **(yüzü böl)…** yalnız yüzlerini böler) başlatılır. Eğri bir yüzde (silindir, koni, küre) aynı komutlar sketch'i yüzün açılmış hâli üzerinde açar; çizdikleriniz, yazı da, yüze sarılır: yükseltilir, gömülür ya da yalnızca üzerine çizilir. Yüze ya da referans düzleme çizilen sketch, onlar yer değiştirince birlikte gider; düzlem bir yüzden belli bir uzaklıkta kurulabilir, uzaklık bir parametre olabilir.
 
 - **Araçlar:** Çizgi, Dikdörtgen, Daire, Yay, Çokgen, Kanal, Spline, Elips, Yazı, Kırp, Ofset, Ayna, Desen, Taşı (döndürür ve ölçekler de), köşede Radyus ve Pah.
 - **Çizimler:** açık sketch'in üstüne bırakılan bir DXF, DWG ya da SVG dosyası (örneğin bir logo) ona eklenir ve seçili kalır; **Taşı** onu yerine ve boyutuna getirir.

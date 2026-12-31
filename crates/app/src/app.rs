@@ -1418,7 +1418,8 @@ impl eframe::App for NurbixApp {
         let over = self
             .sketch
             .as_ref()
-            .is_some_and(|s| s.behind_on != Some(s.data.plane) && self.cache.holds(&self.bodies));
+            .is_some_and(|s| s.behind_on != Some((s.data.plane, s.wraps())))
+            && self.cache.holds(&self.bodies);
         if over {
             self.lay_behind();
         }

@@ -154,7 +154,8 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
             (O::Extrude { depth }, "Depth")
             | (O::Draft { depth, .. }, "Depth")
             | (O::Shell { depth, .. }, "Depth")
-            | (O::Loft { depth, .. }, "Depth") => Some(depth),
+            | (O::Loft { depth, .. }, "Depth")
+            | (O::Wrap { depth }, "Depth") => Some(depth),
             (O::Helix { pitch, .. }, "Pitch") => Some(pitch),
             (O::Helix { turns, .. }, "Turns") => Some(turns),
             (O::Sweep { rise, .. }, "Rise") => Some(rise),

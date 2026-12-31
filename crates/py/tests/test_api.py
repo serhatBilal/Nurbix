@@ -79,6 +79,22 @@ def test_full_round():
         pass
 
 
+def test_wrap():
+    rod = nurbix.cylinder(20, 60)
+    wall = [f.index for f in rod.faces if f.kind == "cylinder"][0]
+    pad = nurbix.Profile.polygon([(-6, -3), (6, -3), (6, 3), (-6, 3)])
+    for h in (1.5, -1.5):
+        r = rod.wrap(pad, wall, h, (0, 20, 30))
+        grown = 72 * h * (1 + h / 40)
+        assert r.closed and abs(r.volume - rod.volume - grown) < 0.05, r.volume
+    assert len(rod.wrap(pad, wall, 0, (0, 20, 30)).faces) == 4
+    try:
+        rod.wrap(nurbix.Profile.circle(70), wall, 1, (0, 20, 30))
+        raise AssertionError("accepted")
+    except RuntimeError:
+        pass
+
+
 def test_fillet_chamfer_shell():
     b = nurbix.box(40, 30, 20)
     upright = [e.index for e in b.edges if e.kind == "line" and close(e.length, 20)]

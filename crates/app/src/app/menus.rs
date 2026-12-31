@@ -101,10 +101,11 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         }
         Cmd::Thread => "Enable View > Select edges and click an edge",
         Cmd::RoundCorner => "Select edges, then click an edge close to the corner you want",
-        Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit | Cmd::Hole => {
-            "View > Select faces, then click a planar face"
-        }
-        Cmd::MoveFace
+        Cmd::Hole => "View > Select faces, then click a planar face",
+        Cmd::SketchCut
+        | Cmd::SketchBoss
+        | Cmd::SketchSplit
+        | Cmd::MoveFace
         | Cmd::DraftFaces
         | Cmd::DeleteFace
         | Cmd::FullRound

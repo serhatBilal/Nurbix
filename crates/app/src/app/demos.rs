@@ -753,6 +753,63 @@ impl NurbixApp {
                     app.run_cmd(super::palette::Cmd::FullRound);
                 }
             }
+            (_, Some(d)) if d.starts_with("wrap") => {
+                // a jar with a word raised from its wall and a row of dots sunk into it;
+                // wrap-sketch: the sketch of the word open; wrap-ui: the bare jar, its wall picked
+                let jar = app.add(Geometry::Cylinder { r: 36.0, h: 80.0 }, [0.0; 3]);
+                app.camera.set_view(-60.0, 22.0);
+                let word = |sk: &mut nurbix_solver::Sketch, text: &str, h: f64, at: [f64; 2]| {
+                    let font = crate::text::fonts().first();
+                    let made = font.and_then(|f| {
+                        let data = crate::text::font_data(f).ok()?;
+                        crate::text::outlines(&data, f.index, text, h, at).ok()
+                    });
+                    crate::text::add_to_sketch(sk, &made.unwrap_or_default(), 1e-6);
+                };
+                let dots = |sk: &mut nurbix_solver::Sketch| {
+                    for k in 0..9 {
+                        let c = sk.add_point(12.0 * (k as f64 - 4.0), -14.0);
+                        sk.add_circle(c, 3.5);
+                    }
+                };
+                let steps: &[(super::palette::Cmd, bool)] = match d {
+                    "wrap-ui" => &[],
+                    "wrap-sketch" => &[(super::palette::Cmd::SketchBoss, true)],
+                    _ => &[
+                        (super::palette::Cmd::SketchBoss, true),
+                        (super::palette::Cmd::SketchCut, false),
+                    ],
+                };
+                let mut on = jar;
+                let wall = |app: &mut NurbixApp, on: u64| {
+                    refresh_cache(&app.bodies, &mut app.cache);
+                    let part = app.cache.get(on).and_then(|c| c.part.clone());
+                    let at = nurbix_nurbs::Vec3::new(18.0, -31.0, 40.0);
+                    let round = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Cylinder { radius, .. } if (radius - 36.0).abs() < 1e-9);
+                    let face = part.as_ref().and_then(|p| p.faces.iter().position(round));
+                    app.selected = Some(on);
+                    app.selected_face = face.map(|f| (on, f));
+                    app.face_hit = Some(at * (36.0 / 31.0f64.hypot(18.0)));
+                    app.face_hit = app.face_hit.map(|p| nurbix_nurbs::Vec3 { z: 40.0, ..p });
+                };
+                wall(app, on);
+                for (cmd, text) in steps {
+                    app.run_cmd(*cmd);
+                    if let Some(s) = &mut app.sketch {
+                        match text {
+                            true => word(&mut s.data.sk, "NURBIX", 18.0, [-36.0, 2.0]),
+                            false => dots(&mut s.data.sk),
+                        }
+                        s.op = SketchOp::Wrap { depth: 2.0 };
+                    }
+                    if d != "wrap-sketch" {
+                        app.finish_sketch();
+                        on = app.selected.unwrap_or(on);
+                        wall(app, on);
+                    }
+                }
+                app.fit_view();
+            }
             (_, Some(d)) if d.starts_with("split-faces") => {
                 // a block whose top is split along a ring, the whole then by a plane;
                 // split-faces-ui: a plain block with its top picked

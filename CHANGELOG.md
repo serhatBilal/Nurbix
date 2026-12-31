@@ -54,6 +54,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Full round** (Modify menu): a narrow face — the top of a rib, the rim of a disc, the end of a tube, the bottom of
   a groove — made the one round that touches it and the faces on both sides of it. The radius follows from them,
   also where they lean. Also for the assistant (`full_round`) and in Python.
+- **Text and drawings on curved faces.** Pick a cylinder, a cone, a ball or any other curved face and choose Cut,
+  Boss or Split faces: the sketch opens on the face laid out flat, lengths are kept, and what you draw is wrapped
+  round the face, raised from it, sunk into it or only drawn on it. The walls stand square to the face everywhere,
+  a letter's bend is one smooth wall, and the drawing follows the face when it changes. It can be edited,
+  patterned round the axis and mirrored. Also for the assistant (`extrude` on a curved face) and in Python
+  (`wrap`).
 - **The model behind the sketch.** A sketch opens on the face it is drawn on, with the edges of the bodies seen
   through it; corners and edges in its plane catch what is drawn near them.
 
@@ -63,6 +69,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   ribbon had folded them into a menu: the first click closed it. The folded menus also show their icons now.
 - **Large feature patterns** are cut at once instead of one copy after another: 400 holes take about a second
   where they took minutes. Patterns in existing projects stay as they are.
+- **A ring cut through the wall of a tube** left its core on the wrong side of the hole and the cut failed.
+- **Small cuts into a barrel-shaped side** could be missed.
 - **Points that crowd a spline** no longer hide it or take its clicks.
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point
   under the pointer; it was taken further along the edge.

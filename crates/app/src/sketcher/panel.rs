@@ -842,6 +842,10 @@ impl SketchSession {
                             // (no longer on the face it was started on)
                             self.data.on = None;
                             self.data.base = None;
+                            self.on_round = false;
+                            if matches!(self.op, SketchOp::Wrap { .. }) {
+                                self.op = SketchOp::Extrude { depth: 5.0 };
+                            }
                         }
                     }
                 });
@@ -868,7 +872,7 @@ impl SketchSession {
 
     /// What the sketch becomes when finished, and its numbers.
     fn operation_ui(&mut self, ui: &mut egui::Ui) {
-        const NAMES: [&str; 13] = [
+        const NAMES: [&str; 14] = [
             "Extrude",
             "Revolve",
             "Loft (taper/twist)",
@@ -882,6 +886,7 @@ impl SketchSession {
             "Roof (sloped faces over the loops)",
             "Flat face (a section for a loft)",
             "Curves (guides, paths, borders)",
+            "Wrap round the curved face",
         ];
         let kind = |op: &SketchOp| match op {
             SketchOp::Extrude { .. } => 0,
@@ -897,6 +902,7 @@ impl SketchSession {
             SketchOp::Roof { .. } => 10,
             SketchOp::Flat => 11,
             SketchOp::Curves => 12,
+            SketchOp::Wrap { .. } => 13,
         };
         let mut which = kind(&self.op);
         crate::ui::rows(ui, "sketch-op", |ui| {
@@ -916,7 +922,10 @@ impl SketchSession {
                 .show_ui(ui, |ui| {
                     // (a tool of a body is a solid)
                     let tool = self.tool_index.is_some();
-                    for (i, n) in NAMES.iter().enumerate().filter(|(i, _)| *i < 11 || !tool) {
+                    // (and only what joins a body lies round its face)
+                    let wrap = self.on_round && (tool || self.join != Join::New);
+                    let shown = |i: usize| i < 11 || if i == 13 { wrap } else { !tool };
+                    for (i, n) in NAMES.iter().enumerate().filter(|(i, _)| shown(*i)) {
                         ui.selectable_value(&mut which, i, tr(n));
                     }
                 });
@@ -953,10 +962,11 @@ impl SketchSession {
             // (faces are parted by the lines themselves, a solid is made of what they enclose)
             match (before, self.join) {
                 (_, Join::Split) => {
-                    self.op = SketchOp::Curves;
+                    self.op = self.op_of(if self.on_round { 13 } else { 12 });
                     self.data.end = crate::seat::End::Blind;
                 }
-                (Join::Split, _) => self.op = self.op_of(0),
+                (_, Join::New) if self.wraps() => self.op = self.op_of(0),
+                (Join::Split, _) if !self.wraps() => self.op = self.op_of(0),
                 _ => {}
             }
             let cut = self.join == Join::Cut;
@@ -975,7 +985,7 @@ impl SketchSession {
     fn reach_rows(&mut self, ui: &mut egui::Ui) {
         use crate::seat::End;
         let now = match (self.op, self.data.end) {
-            (SketchOp::Curves, _) => 0,
+            (SketchOp::Curves | SketchOp::Wrap { .. }, _) => 0,
             (_, End::Through) => 1,
             _ => 2,
         };
@@ -1001,6 +1011,7 @@ impl SketchSession {
                 return;
             };
             (self.op, self.data.end) = match which {
+                0 if self.on_round => (self.op_of(13), End::Blind),
                 0 => (SketchOp::Curves, End::Blind),
                 1 => (SketchOp::Extrude { depth }, End::Through),
                 _ => {
@@ -1022,7 +1033,8 @@ impl SketchSession {
             SketchOp::Extrude { depth }
             | SketchOp::Loft { depth, .. }
             | SketchOp::Draft { depth, .. }
-            | SketchOp::Shell { depth, .. } => depth,
+            | SketchOp::Shell { depth, .. }
+            | SketchOp::Wrap { depth } => depth,
             _ => 5.0,
         };
         match which {
@@ -1059,6 +1071,7 @@ impl SketchSession {
             10 => SketchOp::Roof { angle: 45.0 },
             11 => SketchOp::Flat,
             12 => SketchOp::Curves,
+            13 => SketchOp::Wrap { depth: depth.abs() },
             _ => SketchOp::Draft { depth, angle: 5.0 },
         }
     }
@@ -1127,6 +1140,11 @@ impl SketchSession {
                 ui.end_row();
             }
             SketchOp::Flat | SketchOp::Curves => {}
+            SketchOp::Wrap { depth } => {
+                len(ui, "Depth", depth, 1e-3).on_hover_text(tr(
+                    "how far it is raised from the face or sunk into it, square to the face everywhere",
+                ));
+            }
             SketchOp::Roof { angle } => num(ui, "Slope", angle, (0.5, 1.0, 89.0), "°"),
             SketchOp::Draft { depth, angle } => {
                 len(ui, "Depth", depth, -1e6);

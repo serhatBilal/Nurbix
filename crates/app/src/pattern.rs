@@ -695,6 +695,21 @@ fn tools(base: &Geometry, seed: u32, part: &Part) -> Option<Vec<Tool>> {
         }
         _ => (**tool).clone(),
     };
+    // (what is wrapped round a face is copied as the solid it is there)
+    if let Geometry::Sketch {
+        op: SketchOp::Wrap { .. },
+        ..
+    } = &of.geom
+    {
+        let solid = crate::model::tool_part(tool, op, &at, part).ok()?;
+        return Some(vec![Tool {
+            of,
+            at,
+            op,
+            by_body: false,
+            solid: Some(solid),
+        }]);
+    }
     let mut by_body = false;
     if let Geometry::Sketch { data, op: made } = &mut of.geom {
         if data.on.is_some() {

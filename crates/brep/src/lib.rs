@@ -30,6 +30,7 @@ pub mod mold;
 pub mod naming;
 pub mod occt;
 mod outline;
+pub mod pieces;
 pub mod pipe;
 pub mod plastic;
 pub mod primitives;
@@ -57,6 +58,7 @@ mod trim_shell;
 pub mod unify;
 pub mod weldment;
 pub mod wire;
+pub mod wrap;
 pub mod xform;
 
 pub use boolean::{boolean, faces_of_triangles, on_mesh_fallback, trim_by_solid, BoolError};

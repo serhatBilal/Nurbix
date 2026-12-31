@@ -1051,6 +1051,29 @@ impl NurbixApp {
         super::face_plane(b, self.cache.get(id)?, f)
     }
 
+    /// The face picked to sketch on, its body, and the sketch's plane: for a curved face the one
+    /// that touches it where it was clicked.
+    fn picked_seat(&self) -> Option<(u64, usize, SketchPlane)> {
+        let (id, f) = self.selected_face?;
+        if let Some(plane) = self.picked_face_plane() {
+            return Some((id, f, plane));
+        }
+        let b = self.bodies.iter().find(|b| b.id == id)?;
+        let part = self.cache.get(id)?.part.as_ref()?;
+        let (face, at) = (part.faces.get(f)?, b.world_xform());
+        let size = part
+            .bounds()
+            .map_or(1.0, |(lo, hi)| (hi - lo).length())
+            .max(1e-9);
+        // (where nothing on it was clicked, its middle)
+        let clicked = self.face_hit.map(|p| at.inverse().point(p)).filter(|p| {
+            crate::seat::touching(part, f, *p).is_some_and(|(o, _)| (o - *p).length() < 0.01 * size)
+        });
+        let on = clicked.unwrap_or_else(|| nurbix_brep::naming::face_middle(face));
+        let plane = crate::seat::plane_touching(face, on, None)?;
+        Some((id, f, crate::seat::carried(&plane, &at)))
+    }
+
     /// Whether the command can run now (the menu greys it out otherwise).
     pub(super) fn cmd_enabled(&self, c: Cmd) -> bool {
         match c {
@@ -1116,9 +1139,8 @@ impl NurbixApp {
                 self.curves.len() == 2 && self.curves.iter().all(|c| c.source.is_some())
             }
             Cmd::RoundCorner => self.selected_corner.is_some(),
-            Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit | Cmd::Hole => {
-                self.picked_face_plane().is_some()
-            }
+            Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit => self.picked_seat().is_some(),
+            Cmd::Hole => self.picked_face_plane().is_some(),
             _ => true,
         }
     }
@@ -1275,10 +1297,13 @@ impl NurbixApp {
                 self.round = Some((false, 1.0));
             }
             Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit => {
-                if let (Some(plane), Some((id, face))) =
-                    (self.picked_face_plane(), self.selected_face)
-                {
+                if let Some((id, face, plane)) = self.picked_seat() {
+                    // (a curved one takes what is drawn wrapped round it)
+                    let round = self.picked_face_plane().is_none();
                     let (op, join) = match c {
+                        Cmd::SketchCut if round => (SketchOp::Wrap { depth: 1.0 }, Join::Cut),
+                        Cmd::SketchSplit if round => (SketchOp::Wrap { depth: 1.0 }, Join::Split),
+                        _ if round => (SketchOp::Wrap { depth: 1.0 }, Join::Boss),
                         Cmd::SketchCut => (SketchOp::Extrude { depth: -5.0 }, Join::Cut),
                         Cmd::SketchSplit => (SketchOp::Curves, Join::Split),
                         _ => (SketchOp::Extrude { depth: 5.0 }, Join::Boss),
@@ -1287,13 +1312,17 @@ impl NurbixApp {
                     let mut levels = Vec::new();
                     if let Some(part) = self.world_part(id) {
                         let world = nurbix_brep::Xform::IDENTITY;
-                        data.on = crate::seat::on_face(&part, face, &world);
+                        let at = plane.frame().o;
+                        data.on = crate::seat::on_any(&part, face, at, &world);
                         levels = crate::seat::levels(&data, &world, &part);
                     }
                     let mut session = SketchSession::new(data, None, op).on_target(id, join);
                     session.levels = levels;
+                    session.on_round = round;
                     self.sketch = Some(session);
                     self.status = tr(match join {
+                        Join::Split if round => "Sketch on a curved face: draw closed outlines (or text) on the face laid out flat, then Finish: they are drawn on it",
+                        _ if round => "Sketch on a curved face: draw closed outlines (or text) on the face laid out flat, pick Cut or Boss, then Finish: they are wrapped round it",
                         Join::Split => "Sketch on face: draw the lines to split it along (from edge to edge, or closed), then Finish",
                         _ => "Sketch on face: draw a closed profile, pick Cut or Boss, then Finish",
                     })

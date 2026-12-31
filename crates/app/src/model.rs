@@ -683,6 +683,9 @@ impl Geometry {
             Geometry::Boolean { ref a, ref b, op } => {
                 // exact B-Rep result when both operands are B-Reps
                 let pa = evaluated(a)?.transformed(&a.xf);
+                if let Some(made) = wrapped(&b.geom, op, &b.xf, &pa) {
+                    return made.and_then(|w| w.made(&pa, place)).ok().map(Arc::new);
+                }
                 let pb = tool_part(b, op, &b.xf, &pa).ok()?;
                 // the faces a boolean leaves split on one surface made one again
                 let out = nurbix_brep::unify(&nurbix_brep::boolean(&pa, &pb, op).ok()?);
@@ -764,6 +767,23 @@ impl Geometry {
     }
 }
 
+/// How the tool of the boolean step `op` at `place` lies round a face of the body `onto` it is
+/// used on; none for one that is no sketch wrapped round it.
+fn wrapped(
+    tool: &Geometry,
+    op: nurbix_mesh::csg::BoolOp,
+    place: &Xform,
+    onto: &Part,
+) -> Option<Result<crate::seat::Wrapped, String>> {
+    match tool {
+        Geometry::Sketch {
+            data,
+            op: crate::sketch::SketchOp::Wrap { depth },
+        } => Some(crate::seat::wrapped(data, *depth, op, place, onto)),
+        _ => None,
+    }
+}
+
 /// The solid of the tool of the boolean step `op` at `place`, for the body `onto` it is used on
 /// (both in one set of coordinates). Most tools are what they are; a sketch lies on the face it
 /// was drawn on and may end at another (see `seat`), a rib fills up to the walls it finds, and
@@ -775,6 +795,9 @@ pub fn tool_part(
     onto: &Part,
 ) -> Result<Part, String> {
     use crate::sketch::SketchOp;
+    if let Some(wrapped) = wrapped(&tool.geom, op, place, onto) {
+        return wrapped?.solid(onto);
+    }
     match &tool.geom {
         Geometry::Sketch {
             data,
@@ -812,6 +835,20 @@ pub fn tool_part(
         _ => evaluated(tool)
             .map(|p| p.transformed(place))
             .ok_or_else(|| explain_failure(&tool.geom)),
+    }
+}
+
+/// What is wrong with the tool `b` of the boolean `op` on the body of `a`, whose solid is `part`.
+fn made_with(
+    b: &Arc<Operand>,
+    op: nurbix_mesh::csg::BoolOp,
+    a: &Operand,
+    part: &Part,
+) -> Result<(), String> {
+    let onto = part.transformed(&a.xf);
+    match wrapped(&b.geom, op, &b.xf, &onto) {
+        Some(w) => w?.made(&onto, 1).map(|_| ()),
+        None => tool_part(b, op, &b.xf, &onto).map(|_| ()),
     }
 }
 
@@ -1398,6 +1435,7 @@ pub fn history(g: &Geometry) -> Vec<String> {
                     crate::sketch::SECTIONS.get(*section).map_or("?", |s| s.0)
                 ),
                 SketchOp::Rib { thickness } => format!("Sketch rib {thickness:.2}"),
+                SketchOp::Wrap { depth } => format!("Sketch wrap {depth:.2}"),
                 SketchOp::Roof { angle } => format!("Sketch roof {angle:.1}°"),
                 SketchOp::Flat => "Sketch as a flat face".to_string(),
                 SketchOp::Curves => "Sketch as curves".to_string(),
@@ -3313,7 +3351,7 @@ pub fn explain_failure(geom: &Geometry) -> String {
         },
         Geometry::Boolean { a, b, op } if made_on_body(&b.geom, *op) => match evaluated(a) {
             None => format!("previous feature failed: {}", explain_failure(&a.geom)),
-            Some(part) => match tool_part(b, *op, &b.xf, &part.transformed(&a.xf)) {
+            Some(part) => match made_with(b, *op, a, &part) {
                 Err(e) => {
                     let rib = crate::sketch::SketchOp::Rib { thickness: 0.0 };
                     let rib = matches!(&b.geom, Geometry::Sketch { op, .. }

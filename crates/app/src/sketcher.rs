@@ -421,10 +421,13 @@ pub struct SketchSession {
     pub first: bool,
     /// Whether `reference` was asked for (once, when a new sketch starts).
     pub reference_asked: bool,
-    /// The model behind the sketch, whether it is shown, and the plane it was laid on.
+    /// The model behind the sketch, whether it is shown, and the plane it was laid on (and
+    /// whether as the face it is wrapped round, laid out flat).
     pub behind: Behind,
     pub behind_shown: bool,
-    pub behind_on: Option<crate::sketch::SketchPlane>,
+    pub behind_on: Option<(crate::sketch::SketchPlane, bool)>,
+    /// The face it is drawn on is curved: a sketch can be wrapped round it.
+    pub on_round: bool,
     /// Distance of Offset.
     offset: f64,
     /// How far apart open ends may be for "Close gaps" to join them.
@@ -500,6 +503,7 @@ impl SketchSession {
             behind: Behind::default(),
             behind_shown: true,
             behind_on: None,
+            on_round: false,
             underlay: Default::default(),
             offset: 1.0,
             gap: 0.05,
@@ -566,6 +570,11 @@ impl SketchSession {
             };
         }
         self
+    }
+
+    /// Whether the sketch is to be wrapped round the face it is drawn on.
+    pub fn wraps(&self) -> bool {
+        matches!(self.op, SketchOp::Wrap { .. })
     }
 
     /// Remember the current sketch so the next change can be undone.

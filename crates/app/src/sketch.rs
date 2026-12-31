@@ -162,6 +162,12 @@ pub enum SketchOp {
     Rib {
         thickness: f64,
     },
+    /// The closed loops laid round the curved face they were drawn on, lengths kept, and raised
+    /// from it or sunk into it by `depth`, whichever way the sketch is joined to the body (built
+    /// with the body, see `seat::Wrapped`).
+    Wrap {
+        depth: f64,
+    },
 }
 
 // (the sketch-to-profile code lives in nurbix_brep::sketch2d)
@@ -1012,8 +1018,8 @@ fn every(data: &SketchData, name: &str, make: impl Fn(&Profile) -> Option<Part>)
 pub fn build_sketch(data: &SketchData, op: SketchOp) -> Option<Part> {
     match op {
         SketchOp::Extrude { depth } => extrude_sketch(data, depth),
-        // made with the body it stands on (rib_part), never alone
-        SketchOp::Rib { .. } => None,
+        // made with the body they stand on, never alone
+        SketchOp::Rib { .. } | SketchOp::Wrap { .. } => None,
         SketchOp::Helix { pitch, turns } => {
             let plane = data.plane.frame();
             every(data, "sketch helix", |p| {

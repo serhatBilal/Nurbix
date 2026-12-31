@@ -549,9 +549,43 @@ impl Session {
         let part = under.geom.part().ok_or("the body is not a solid")?;
         let face = on.get("face").and_then(Value::as_u64);
         let face = face.ok_or("'on' needs a face (its number from `faces`)")? as usize;
+        let to_body = self.bodies[i].world_xform().inverse();
+        let round = part.faces.get(face).filter(|_| !revolve);
+        let round = round.filter(|_| crate::seat::plane_of(&part, face).is_none());
+        if let Some(on_face) = round {
+            // (on a curved face: wrapped round it, about the point of it nearest `at`)
+            let at = match vec3(args.get("at"), "at")? {
+                Some(p) => to_body.point(p),
+                None => nurbix_brep::naming::face_middle(on_face),
+            };
+            let x = vec3(on.get("x"), "x")?.map(|x| to_body.dir(x));
+            let plane = crate::seat::plane_touching(on_face, at, x).ok_or(
+                "nothing can be drawn on this face there, or its X direction stands on it",
+            )?;
+            let mut data = SketchData::new(plane);
+            data.sk = sk;
+            data.on = crate::seat::on_any(&part, face, at, &Xform::IDENTITY);
+            let op = SketchOp::Wrap {
+                depth: match used {
+                    BoolOp::Imprint => 1.0,
+                    _ => by.v,
+                },
+            };
+            if used != BoolOp::Imprint && by.v < 0.0 {
+                return Err("the depth is above 0: how far it is raised or sunk".into());
+            }
+            let tool = Geometry::Sketch {
+                data: Arc::new(data),
+                op,
+            };
+            let k = params::line_len(&under.geom) as u32;
+            let bound = vec![(vec![k, 0], field.to_string(), by.expr)];
+            return self
+                .with_tool(i, under, tool, used, bound)
+                .map_err(|e| format!("{kind} failed: {e}"));
+        }
         let seat = crate::seat::on_face(&part, face, &Xform::IDENTITY);
         let seat = seat.ok_or("the face has to be there and be flat")?;
-        let to_body = self.bodies[i].world_xform().inverse();
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let n = v(seat.normal);
         let at = match vec3(args.get("at"), "at")? {
@@ -1566,6 +1600,29 @@ mod tests {
         let (count, volume) = faces(&mut s);
         assert!(count > 11, "{count}");
         assert!((volume - 6000.0).abs() < 1e-3, "{volume}");
+        // on a curved face it is wrapped round it, and follows it
+        ok(
+            &mut s,
+            "create",
+            json!({"shape": "cylinder", "size": [20, 60], "name": "drum"}),
+        );
+        let i = s.index("drum").unwrap();
+        let drum = s.bodies[i].geom.part().unwrap();
+        let round =
+            |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Cylinder { .. });
+        let wall = drum.faces.iter().position(round).unwrap();
+        let size = |s: &Session| s.cache.get(s.bodies[i].id).unwrap().volume;
+        let bare = size(&s);
+        for (op, h) in [("add", 1.5), ("cut", -1.5)] {
+            let on = json!({"body": "drum", "face": wall, "op": op});
+            let args = json!({"profile": {"rectangle": [12, 6], "center": [0, 0]}, "depth": 1.5, "at": [0, 20, 30], "on": on});
+            ok(&mut s, "extrude", args);
+            // (measured on triangles)
+            let by = size(&s) - bare;
+            let want = 72.0 * h * (1.0 + h / 40.0);
+            assert!((by - want).abs() < 0.1 * want.abs(), "{by}, not {want}");
+            ok(&mut s, "steps", json!({"body": "drum", "remove": 1}));
+        }
         // a rib's top made one round
         ok(
             &mut s,

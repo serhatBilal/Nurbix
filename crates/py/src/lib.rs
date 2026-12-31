@@ -501,6 +501,33 @@ impl PyPart {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
+    /// `profile` wrapped round the face `face` (its index in `faces`), lengths kept, about the
+    /// point of it nearest `at`: raised by `height`, sunk where that is negative, with 0 only
+    /// drawn on it, which splits the face. The profile's y runs up a round face's axis, or
+    /// its x along `x`.
+    #[pyo3(signature = (profile, face, height, at, x = None))]
+    fn wrap(
+        &self,
+        py: Python<'_>,
+        profile: &PyProfile,
+        face: usize,
+        height: f64,
+        at: P3,
+        x: Option<P3>,
+    ) -> PyResult<PyPart> {
+        let Some(f) = self.part.faces.get(face) else {
+            return Err(PyValueError::new_err(format!("there is no face {face}")));
+        };
+        let plane = nurbix_brep::wrap::plane_at(f, v3(at), x.map(v3));
+        let plane = plane.ok_or_else(|| PyValueError::new_err("`x` stands on the face there"))?;
+        let (part, drawing) = (self.part.clone(), [(&profile.0).into()]);
+        py.allow_threads(move || {
+            nurbix_brep::wrap::emboss(&part, face, &drawing, &plane, height, 1)
+        })
+        .map(PyPart::new)
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
     /// The edges `edges` bevelled by `distance` (see `fillet`). With `second` (a distance) or
     /// `angle` (degrees, from the first face) the chamfer is not alike on both faces:
     /// `distance` is then its width on the first one, the flat one beside a curved one, or the

@@ -86,6 +86,18 @@ class Part:
         """The narrow face `face` (a number from `faces`) made the one round that touches it and
         the faces on both sides of it: the two it is narrowest between, or with `other` the
         next two."""
+    def wrap(
+        self,
+        profile: "Profile",
+        face: int,
+        height: float,
+        at: Point,
+        x: Optional[Point] = None,
+    ) -> "Part":
+        """`profile` wrapped round the face `face` (a number from `faces`), lengths kept, about
+        the point of it nearest `at`: raised by `height`, sunk where that is negative, with 0
+        only drawn on it, which splits the face. The profile's y runs up a round face's axis,
+        or its x along `x`."""
     def chamfer(
         self,
         distance: float,

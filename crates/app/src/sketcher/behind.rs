@@ -71,6 +71,26 @@ impl Behind {
         true
     }
 
+    /// Adds the outlines of a face laid out flat; `size` is the body's.
+    pub fn add_sheet(&mut self, outlines: Vec<Vec<[f64; 2]>>, size: f64) {
+        for line in outlines {
+            let (a, b) = (line[0], line[line.len() - 1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let long = dx.hypot(dy);
+            let off = |p: &[f64; 2]| ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / long;
+            // (a straight one catches what is drawn)
+            if long > 1e-6 * size && line.iter().all(|p| off(p) < 1e-7 * size) {
+                let (o, to) = (Vec3::new(a[0], a[1], 0.0), Vec3::new(b[0], b[1], 0.0));
+                let curve = nurbix_brep::Curve::Line {
+                    o,
+                    dir: (to - o) * (1.0 / long),
+                };
+                self.rims.push(Edge::new(curve, o, to, true));
+            }
+            self.lines.push((line, true));
+        }
+    }
+
     /// The corner in the plane nearest `w`, within `reach`.
     fn corner(&self, w: [f64; 2], reach: f64) -> Option<[f64; 2]> {
         (self.rims.iter())

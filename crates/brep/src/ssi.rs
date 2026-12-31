@@ -138,7 +138,9 @@ impl Tracer<'_> {
                 minor,
             } => {
                 let q = frame.local(p);
-                ((q.x.hypot(q.y) - major).hypot(q.z) - minor).abs()
+                let off = |to: f64| ((q.x.hypot(q.y) - to).hypot(q.z) - minor).abs();
+                // (a barrel's side is the tube seen from across the axis)
+                off(*major).min(off(-major))
             }
             _ => 0.0,
         };

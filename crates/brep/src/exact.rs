@@ -2239,7 +2239,7 @@ fn without_spurs(ring: Vec<CoEdge>) -> Vec<CoEdge> {
 /// A face that goes right round its surface with no ring going round it (a torus less a
 /// patch) cannot do without: where the triangles of the pieces so joined do not cover what
 /// they covered, the seams stay.
-fn without_seams(f: &Face, pieces: Vec<Vec<Loop>>, size: f64) -> Vec<Vec<Loop>> {
+pub(crate) fn without_seams(f: &Face, pieces: Vec<Vec<Loop>>, size: f64) -> Vec<Vec<Loop>> {
     let params = TessParams {
         deflection: 1e-3 * size,
         max_angle: 0.15,
@@ -3613,6 +3613,41 @@ mod tests {
 
     fn all(a: &Part, b: &Part) -> [Result<Part, Exact>; 3] {
         [BoolOp::Union, BoolOp::Intersect, BoolOp::Subtract].map(|op| boolean_exact(a, b, op))
+    }
+
+    #[test]
+    fn a_ring_cut_through_a_tube_leaves_its_core() {
+        // (the core's face lies in the hole of the tube's: an island)
+        let tall = |r: f64, z: f64, h: f64| {
+            cylinder_part_in(Frame::new(Vec3::new(0.0, 0.0, z), Z, X), r, h)
+        };
+        let tube = boolean_exact(
+            &tall(20.0, 0.0, 60.0),
+            &tall(18.0, -10.0, 80.0),
+            BoolOp::Subtract,
+        );
+        let tube = tube.unwrap();
+        for turn in [0.0f64, 1.0, 2.0, 5.0] {
+            let d = Vec3::new(turn.cos(), turn.sin(), 0.0);
+            let across = Frame::new(d * 10.0 + Z * 30.0, d, Z);
+            let (wide, core) = (
+                cylinder_part_in(across, 6.0, 20.0),
+                cylinder_part_in(
+                    Frame {
+                        o: across.o - d,
+                        ..across
+                    },
+                    4.0,
+                    22.0,
+                ),
+            );
+            let ring = boolean_exact(&wide, &core, BoolOp::Subtract).unwrap();
+            let cut = boolean_exact(&tube, &ring, BoolOp::Subtract).unwrap();
+            let common = boolean_exact(&tube, &ring, BoolOp::Intersect).unwrap();
+            assert_eq!(cut.faces.len(), 8);
+            let off = volume(&cut) + volume(&common) - volume(&tube);
+            assert!(off.abs() < 0.05, "{off}");
+        }
     }
 
     #[test]

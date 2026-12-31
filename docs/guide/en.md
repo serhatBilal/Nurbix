@@ -57,7 +57,7 @@ A plate with a hole and rounded corners:
 8. **File ▸ Save** (Ctrl+S) writes a `.nbx` project. **File ▸ Export ▸ Export STEP…** writes a file any CAD program opens.
 
 ## Sketches
-A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it, **(split faces)…** only splits its faces). A sketch on a face or a reference plane goes with it when it moves; a plane can be made a distance from a face, and the distance can be a parameter.
+A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it, **(split faces)…** only splits its faces). On a curved face (a cylinder, a cone, a ball) the same commands open the sketch on the face laid out flat, and what you draw, text too, is wrapped round it: raised, sunk in or only drawn on it. A sketch on a face or a reference plane goes with it when it moves; a plane can be made a distance from a face, and the distance can be a parameter.
 
 - **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Move (also turns and scales), Fillet and Chamfer at a corner.
 - **Drawings:** a DXF, DWG or SVG file (a logo, say) dropped on the open sketch is added to it and stays selected; **Move** brings it to its place and size.

@@ -232,11 +232,35 @@ impl NurbixApp {
         };
         let frame = place.frame(&s.data.plane.frame());
         let mut behind = crate::sketcher::Behind::default();
-        if let (Some(b), Some((before, _, _))) = (own, step) {
-            if let Some(part) = crate::model::evaluated(before) {
-                let part = part.transformed(&before.xf.then(&b.world_xform()));
-                behind.add(&part, &frame, place.s, ROOM);
+        let wraps = s.wraps();
+        // the body it is drawn on, as that is before the step
+        let under = match (own, step) {
+            (Some(b), Some((before, _, _))) => crate::model::evaluated(before)
+                .map(|p| p.transformed(&before.xf.then(&b.world_xform()))),
+            _ => s.target.and_then(|id| self.world_part(id)),
+        };
+        let on = under.as_ref().zip(s.data.on.and_then(|on| on.face.name));
+        let on = on.and_then(|(p, name)| Some((p, nurbix_brep::naming::face_named(p, name)?)));
+        let on = on.filter(|(p, i)| crate::seat::plane_of(p, *i).is_none());
+        if let Some((part, i)) = on.filter(|_| wraps) {
+            // the face it is wrapped round, laid out flat, and nothing else: only on it is what
+            // is drawn where it comes to lie
+            let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+            let sheet = nurbix_brep::wrap::laid_out(&part.faces[i], &frame, 5e-4 * size);
+            let to = |p: [f64; 2]| p.map(|x| x / place.s);
+            let sheet = sheet.unwrap_or_default().into_iter();
+            let sheet = sheet.map(|l| l.into_iter().map(to).collect()).collect();
+            behind.add_sheet(sheet, size / place.s);
+            if let Some(s) = &mut self.sketch {
+                s.on_round = true;
+                s.behind_on = Some((s.data.plane, true));
+                s.put_behind(behind);
             }
+            return;
+        }
+        let on_round = on.is_some();
+        if let (Some(_), Some(part)) = (step, &under) {
+            behind.add(part, &frame, place.s, ROOM);
         }
         // the body it is drawn on first, then the others
         let mut others: Vec<&Body> = (self.bodies.iter())
@@ -253,7 +277,8 @@ impl NurbixApp {
             }
         }
         if let Some(s) = &mut self.sketch {
-            s.behind_on = Some(s.data.plane);
+            s.on_round = on_round;
+            s.behind_on = Some((s.data.plane, wraps));
             s.put_behind(behind);
         }
     }
@@ -390,6 +415,7 @@ impl NurbixApp {
         };
         let op = match session.op {
             SketchOp::Extrude { depth } if depth.abs() < 1e-6 => SketchOp::Extrude { depth: 1.0 },
+            SketchOp::Wrap { depth } if depth.abs() < 1e-6 => SketchOp::Wrap { depth: 1.0 },
             o => o,
         };
         if let SketchOp::Rib { thickness } = op {
@@ -503,7 +529,7 @@ impl NurbixApp {
                 self.sketch = Some(session);
                 return;
             }
-        } else if op == SketchOp::Curves || parts {
+        } else if op == SketchOp::Curves || (parts && !session.wraps()) {
             if crate::sketch::build_sketch(&session.data, SketchOp::Curves).is_none() {
                 self.status = tr("The sketch has no curves").into();
                 self.sketch = Some(session);
@@ -520,7 +546,7 @@ impl NurbixApp {
             );
             self.sketch = Some(session);
             return;
-        } else if crate::sketch::build_sketch(&session.data, op).is_none() {
+        } else if !session.wraps() && crate::sketch::build_sketch(&session.data, op).is_none() {
             // (never made of some of them, the others left out)
             self.status = tr(
                 "This cannot be made of every region of the sketch: change its values or the outlines",
@@ -560,7 +586,15 @@ impl NurbixApp {
             data.end = End::Blind;
         }
         // tried on the body first: the sketch stays open while it does not end there
-        if parts || matches!(data.end, End::Through | End::UpTo(_)) {
+        let wraps = session.wraps();
+        if wraps && !on_body {
+            self.status =
+                tr("A sketch is wrapped round a curved face of a body: start it on the face")
+                    .into();
+            self.sketch = Some(session);
+            return;
+        }
+        if parts || wraps || matches!(data.end, End::Through | End::UpTo(_)) {
             let world = nurbix_brep::Xform::IDENTITY;
             let onto = match session.tool_index {
                 Some(k) => session
@@ -576,7 +610,13 @@ impl NurbixApp {
                     .and_then(|id| self.world_part(id))
                     .map(|p| (p, world)),
             };
+            let used = session.join.op().unwrap_or(BoolOp::Union);
             let tried = onto.map(|(part, at)| match (parts, op) {
+                (_, SketchOp::Wrap { depth }) => {
+                    crate::seat::wrapped(&data, depth, used, &at, &part)
+                        .and_then(|w| w.made(&part, 1))
+                        .map(|_| ())
+                }
                 (false, _) => crate::seat::solid(&data, op, &at, &part).map(|_| ()),
                 (true, _) => {
                     let geom = Geometry::Sketch {
@@ -637,6 +677,10 @@ impl NurbixApp {
                 // sketches drawn on a face cut into / build on that body
                 if let (Some(target), Some(op)) = (session.target, session.join.op()) {
                     self.combine(target, tool, op);
+                    // (a step of the body now, and nothing without it)
+                    if wraps {
+                        self.bodies.retain(|b| b.id != tool);
+                    }
                 }
             }
         }
@@ -655,6 +699,7 @@ impl NurbixApp {
             SketchOp::Sweep { .. } => "swept",
             SketchOp::Helix { .. } => "wound into a coil",
             SketchOp::Rib { .. } => "made a rib",
+            SketchOp::Wrap { .. } => "wrapped round the face",
             SketchOp::Weldment { .. } => "made a weldment",
             SketchOp::Roof { .. } => "roofed",
             SketchOp::Flat => "made a flat face",

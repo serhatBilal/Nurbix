@@ -2400,7 +2400,9 @@ pub(crate) fn segments_cross(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64;
 
 /// Loops that do not wind around a period are unwrapped independently, so a hole may land one
 /// period away from the loop that contains it: move each loop by whole periods until it lies
-/// inside another one.
+/// inside a larger one, the larger ones first (an island in a hole lies round the hole's middle
+/// as well as the hole does round its own: each found in the other, both would stay where they
+/// are, a period beside the band they lie in).
 fn nest_loops(flat: &mut [Poly], surface: &Surface) {
     if flat.len() < 2 || (surface.period_u().is_none() && surface.period_v().is_none()) {
         return;
@@ -2418,7 +2420,19 @@ fn nest_loops(flat: &mut [Poly], surface: &Surface) {
         }
         inside
     };
-    for i in 0..flat.len() {
+    let area = |poly: &Poly| -> f64 {
+        let n = poly.uv.len();
+        let part = |i: usize| {
+            let (a, b) = (poly.uv[i], poly.uv[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        };
+        (0..n).map(part).sum::<f64>().abs()
+    };
+    let areas: Vec<f64> = flat.iter().map(area).collect();
+    let mut order: Vec<usize> = (0..flat.len()).collect();
+    order.sort_by(|a, b| areas[*b].total_cmp(&areas[*a]));
+    for (placed, &i) in order.iter().enumerate().skip(1) {
+        let larger = &order[..placed];
         let n = flat[i].uv.len() as f64;
         let probe = flat[i]
             .uv
@@ -2440,10 +2454,7 @@ fn nest_loops(flat: &mut [Poly], surface: &Surface) {
             .collect();
         // a loop winding the wrong way round is unwrapped a period further on each restart, so
         // the loop holding this one may lie several periods away: its box says how many
-        for (j, other) in flat.iter().enumerate() {
-            if j == i {
-                continue;
-            }
+        for other in larger.iter().map(|j| &flat[*j]) {
             let (lo, hi) = bbox_of(&other.uv, other.uv[0].1);
             let reach = |x: f64, lo: f64, hi: f64, period: Option<f64>| match period {
                 Some(per) if per > 0.0 => {
@@ -2462,7 +2473,7 @@ fn nest_loops(flat: &mut [Poly], surface: &Surface) {
         let found = shifts.into_iter().find(|&(ku, kv)| {
             let x = probe.0 + ku as f64 * surface.period_u().unwrap_or(0.0);
             let y = probe.1 + kv as f64 * surface.period_v().unwrap_or(0.0);
-            (0..flat.len()).any(|j| j != i && inside(&flat[j], x, y))
+            larger.iter().any(|j| inside(&flat[*j], x, y))
         });
         if let Some((ku, kv)) = found {
             let (du, dv) = (

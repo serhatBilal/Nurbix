@@ -13,7 +13,8 @@ use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 use std::sync::Arc;
 
-/// The flat face a sketch was drawn on, and its plane then (in the sketch's coordinates).
+/// The face a sketch was drawn on, and its plane then (in the sketch's coordinates): of a curved
+/// one the plane that touched it where the sketch was begun.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct On {
     pub face: FaceRef,
@@ -64,7 +65,7 @@ pub fn needs_body(data: &SketchData, op: SketchOp, used: BoolOp) -> bool {
     data.on.is_some()
         || (used == BoolOp::Imprint && matches!(op, SketchOp::Extrude { .. }))
         || data.hole.as_ref().is_some_and(|h| h.depth.is_none())
-        || matches!(op, SketchOp::Rib { .. })
+        || matches!(op, SketchOp::Rib { .. } | SketchOp::Wrap { .. })
         || (matches!(op, SketchOp::Extrude { .. })
             && matches!(data.end, End::Through | End::UpTo(_)))
 }
@@ -112,21 +113,63 @@ pub fn on_face(part: &Part, index: usize, to: &Xform) -> Option<On> {
     })
 }
 
+/// Face `index` of `part` for a sketch to lie on, a curved one touched near the point `at` (in
+/// the part's coordinates), `to` taking those into the sketch's.
+pub fn on_any(part: &Part, index: usize, at: Vec3, to: &Xform) -> Option<On> {
+    on_face(part, index, to).or_else(|| {
+        let (o, n) = touching(part, index, at)?;
+        Some(On {
+            face: face_ref(part, index)?,
+            origin: a3(to.point(o)),
+            normal: a3(unit(to.dir(n))),
+        })
+    })
+}
+
+/// The plane of a sketch on the curved face it touches nearest `at` (see
+/// [`nurbix_brep::wrap::plane_at`]).
+pub fn plane_touching(face: &nurbix_brep::Face, at: Vec3, x: Option<Vec3>) -> Option<SketchPlane> {
+    let f = nurbix_brep::wrap::plane_at(face, at, x)?;
+    Some(SketchPlane::Custom {
+        origin: a3(f.o),
+        normal: a3(f.z),
+        x: a3(f.x),
+    })
+}
+
 /// How the face a sketch lies on has moved since: the motion (in the sketch's coordinates)
 /// that takes the sketch along, and the face's plane now. None while it is where it was, and
 /// when it is not surely found.
 pub fn motion(on: &On, about: Vec3, place: &Xform, onto: &Part) -> Option<(Xform, Vec3, Vec3)> {
     let i = naming::face_named(onto, on.face.name?)?;
-    let (o, n) = plane_of(onto, i)?;
     let back = place.inverse();
-    let (o, n) = (back.point(o), unit(back.dir(n)));
     let (was, up) = (v3(on.origin), unit(v3(on.normal)));
+    let flat = plane_of(onto, i);
+    let (o, n) = flat.or_else(|| {
+        // (a curved one: where a plane that looks the same way touches it now)
+        nurbix_brep::wrap::contact(&onto.faces[i], place.point(was), unit(place.dir(up)))
+    })?;
+    let (o, n) = (back.point(o), unit(back.dir(n)));
     let turn = n.dot(up);
     let size = onto
         .bounds()
         .map_or(1.0, |(lo, hi)| (hi - lo).length())
         .max(1e-9)
         / place.s;
+    if flat.is_none() {
+        // (it goes with the place where it touches, all the way)
+        let axis = up.cross(n);
+        let still = axis.length() < 1e-9 && (o - was).length() < 1e-9 * size;
+        if turn < 0.1 || still {
+            return None;
+        }
+        let spin = match axis.length() < 1e-12 {
+            true => Xform::IDENTITY,
+            false => Xform::rotation_about(unit(axis), axis.length().atan2(turn)),
+        };
+        let m = (Xform::translation(-was).then(&spin)).then(&Xform::translation(o));
+        return Some((m, o, n));
+    }
     if turn > 1.0 - 1e-12 {
         let step = (o - was).dot(up);
         return (step.abs() > 1e-9 * size).then(|| (Xform::translation(up * step), o, n));
@@ -248,6 +291,70 @@ pub fn solid(data: &SketchData, op: SketchOp, place: &Xform, onto: &Part) -> Res
                 )
             })
         }
+    }
+}
+
+/// A sketch wrapped round a face of the body it is used on, all in the body's coordinates.
+pub struct Wrapped {
+    pub face: usize,
+    pub drawing: Vec<nurbix_brep::pieces::Region>,
+    pub plane: Frame,
+    /// How far it is raised; sunk where negative, 0 where only the face is parted.
+    pub height: f64,
+}
+
+/// The sketch of `data` at `place` wrapped round the face of `onto` it was drawn on, `depth` off
+/// it the way the boolean `used` takes it.
+pub fn wrapped(
+    data: &SketchData,
+    depth: f64,
+    used: BoolOp,
+    place: &Xform,
+    onto: &Part,
+) -> Result<Wrapped, String> {
+    let on = data.on.as_ref();
+    let on =
+        on.ok_or("a sketch is wrapped round the face it is drawn on, and this lies on none")?;
+    let face = match on.face.name.and_then(|n| naming::face_named(onto, n)) {
+        Some(i) => i,
+        None => (on.face.resolve(onto))
+            .filter(|_| onto.names.is_empty() || on.face.name.is_none())
+            .ok_or("the face the sketch is wrapped round is no longer found")?,
+    };
+    let now = moved(data, place, onto);
+    let data = now.as_ref().unwrap_or(data);
+    let (drawing, _) = nurbix_brep::sketch2d::regions(&data.sk);
+    if drawing.is_empty() {
+        return Err("the sketch has no closed region".into());
+    }
+    Ok(Wrapped {
+        face,
+        drawing: match (place.s - 1.0).abs() < 1e-12 {
+            true => drawing,
+            false => drawing.iter().map(|p| p.scaled(place.s)).collect(),
+        },
+        plane: place.frame(&data.plane.frame()),
+        height: match used {
+            BoolOp::Imprint => 0.0,
+            BoolOp::Subtract => -depth.abs() * place.s,
+            _ => depth.abs() * place.s,
+        },
+    })
+}
+
+impl Wrapped {
+    /// `onto` with the drawing raised from its face or sunk into it, as step `step` of its
+    /// history.
+    pub fn made(&self, onto: &Part, step: usize) -> Result<Part, String> {
+        let (d, p) = (&self.drawing, &self.plane);
+        nurbix_brep::wrap::emboss(onto, self.face, d, p, self.height, step)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The solid it adds to `onto` or takes from it.
+    pub fn solid(&self, onto: &Part) -> Result<Part, String> {
+        let (d, p) = (&self.drawing, &self.plane);
+        nurbix_brep::wrap::tool(onto, self.face, d, p, self.height).map_err(|e| e.to_string())
     }
 }
 
@@ -1017,6 +1124,163 @@ mod tests {
             ),
         };
         assert_eq!(part(&row).faces.len(), 10);
+    }
+
+    /// A sketch on the curved face of the rod `g`, touching it at `at`: a circle of radius `r`
+    /// that far across and up from there.
+    fn sketch_round(g: &Geometry, at: [f64; 3], c: [f64; 2], r: f64) -> SketchData {
+        let p = part(g);
+        let round = |i: &usize| plane_of(&p, *i).is_none();
+        let i = (0..p.faces.len()).find(round).unwrap();
+        let mut d = SketchData::new(plane_touching(&p.faces[i], v3(at), None).unwrap());
+        let c = d.sk.add_point(c[0], c[1]);
+        d.sk.add_circle(c, r);
+        d.on = on_any(&p, i, v3(at), &Xform::IDENTITY);
+        assert!(d.on.is_some());
+        d
+    }
+
+    fn round_with(g: Geometry, data: &SketchData, depth: f64, join: BoolOp) -> Geometry {
+        Geometry::Boolean {
+            a: op(g),
+            b: op(Geometry::Sketch {
+                data: Arc::new(data.clone()),
+                op: SketchOp::Wrap { depth },
+            }),
+            op: join,
+        }
+    }
+
+    fn rod(r: f64, h: f64) -> Geometry {
+        Geometry::Cylinder { r, h }
+    }
+
+    #[test]
+    fn a_sketch_wrapped_round_a_face_follows_it() {
+        use BoolOp::{Imprint, Subtract, Union};
+        let d = sketch_round(&rod(20.0, 60.0), [0.0, 20.0, 30.0], [6.0, 2.0], 4.0);
+        // (what stands on it grows wider outwards)
+        let want = |r: f64, h: f64| PI * 16.0 * h * (1.0 + h / (2.0 * r));
+        for (r, h) in [(20.0, 60.0), (30.0, 45.0), (12.0, 60.0)] {
+            let bare = PI * r * r * h;
+            for (join, by) in [(Union, 1.5), (Subtract, -1.5)] {
+                let g = round_with(rod(r, h), &d, 1.5, join);
+                let got = volume(&g) - bare;
+                assert!(
+                    (got - want(r, by)).abs() < 0.05,
+                    "{got}, not {}",
+                    want(r, by)
+                );
+                // where it was drawn: 6 along the round from the place it touches
+                let now = tool_now(&g, 0).unwrap().data.plane.frame();
+                assert!((now.o - Vec3::new(0.0, r, 30.0)).length() < 1e-9);
+            }
+            let g = round_with(rod(r, h), &d, 1.5, Imprint);
+            assert_eq!(part(&g).faces.len(), 4);
+            // saved and read back it is the same
+            let back = crate::doc::through_a_file(&round_with(rod(r, h), &d, 1.5, Union));
+            assert!((volume(&back) - bare - want(r, 1.5)).abs() < 0.05);
+        }
+        // a face of it is known by its name: a second on top of the first's
+        let g = round_with(rod(20.0, 60.0), &d, 1.5, Union);
+        assert!(
+            part(&g).names.iter().any(|n| n == "1.t.top0"),
+            "{:?}",
+            part(&g).names
+        );
+    }
+
+    #[test]
+    fn a_sketch_on_a_curved_face_is_used_flat_too() {
+        // a flat milled on a rod and one pin through it, from the plane that touches it
+        let mut d = sketch_round(&rod(20.0, 60.0), [0.0, 20.0, 30.0], [0.0, 0.0], 4.0);
+        for (r, end) in [(20.0, End::Blind), (15.0, End::Through)] {
+            d.end = end;
+            let bored = with(rod(r, 60.0), &d, -5.0, BoolOp::Subtract);
+            let got = PI * r * r * 60.0 - volume(&bored);
+            // (the disc of the pin, less what is missing under the plane)
+            let n = 400;
+            let under = |x: f64| r - (r * r - x * x).sqrt();
+            let chord = |x: f64| 2.0 * (16.0f64 - x * x).max(0.0).sqrt();
+            let step = 8.0 / n as f64;
+            let sum = |f: &dyn Fn(f64) -> f64| -> f64 {
+                (0..n)
+                    .map(|i| f(-4.0 + (i as f64 + 0.5) * step) * step)
+                    .sum()
+            };
+            let want = match end {
+                End::Through => sum(&|x| chord(x) * 2.0 * (r - under(x))),
+                _ => sum(&|x| chord(x) * (5.0 - under(x))),
+            };
+            assert!((got - want).abs() < 0.2, "{got}, not {want}");
+        }
+        let mut d = sketch_round(&rod(20.0, 60.0), [0.0, 20.0, 30.0], [0.0, 0.0], 4.0);
+        d.sk = nurbix_solver::Sketch::new();
+        let q = [[-18.0, -10.0], [18.0, -10.0], [18.0, 10.0], [-18.0, 10.0]];
+        let q = q.map(|p| d.sk.add_point(p[0], p[1]));
+        for i in 0..4 {
+            d.sk.add_line(q[i], q[(i + 1) % 4]);
+        }
+        let milled = with(rod(20.0, 60.0), &d, -5.0, BoolOp::Subtract);
+        let half = (15.0f64 / 20.0).acos();
+        let want = 400.0 * (half - half.sin() * half.cos()) * 20.0;
+        let got = PI * 400.0 * 60.0 - volume(&milled);
+        assert!((got - want).abs() < 0.2, "{got}, not {want}");
+    }
+
+    #[test]
+    fn a_wrapped_sketch_is_patterned_and_mirrored() {
+        use crate::pattern::{Pattern, PatternKind};
+        let d = sketch_round(&rod(20.0, 60.0), [20.0, 0.0, 30.0], [6.0, 2.0], 4.0);
+        let bare = PI * 400.0 * 60.0;
+        for join in [BoolOp::Union, BoolOp::Subtract] {
+            let one = round_with(rod(20.0, 60.0), &d, 1.5, join);
+            let by = volume(&one) - bare;
+            let kinds = [
+                (
+                    5.0,
+                    PatternKind::Circular {
+                        point: [0.0; 3],
+                        dir: UP,
+                        angle: 360.0,
+                        count: 5.0,
+                    },
+                ),
+                (
+                    2.0,
+                    PatternKind::Mirror {
+                        point: [0.0; 3],
+                        normal: [0.0, 1.0, 0.0],
+                    },
+                ),
+            ];
+            for (times, kind) in kinds {
+                let all = Geometry::Pattern {
+                    base: op(one.clone()),
+                    how: Pattern::new(1, kind),
+                };
+                let got = volume(&all) - bare;
+                assert!((got - times * by).abs() < 0.1, "{got}, not {}", times * by);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sketch_that_cannot_be_wrapped_says_why() {
+        let why = |g: &Geometry| crate::model::build(g).error.unwrap_or_default();
+        let on = |r: f64| sketch_round(&rod(20.0, 200.0), [20.0, 0.0, 100.0], [0.0, 0.0], r);
+        let big = round_with(rod(20.0, 200.0), &on(63.0), 1.0, BoolOp::Union);
+        assert!(
+            why(&big).contains("without covering itself"),
+            "{}",
+            why(&big)
+        );
+        let deep = round_with(rod(20.0, 200.0), &on(5.0), 25.0, BoolOp::Subtract);
+        assert!(why(&deep).contains("bends more sharply"), "{}", why(&deep));
+        let mut loose = on(5.0);
+        loose.on = None;
+        let loose = round_with(rod(20.0, 200.0), &loose, 1.0, BoolOp::Union);
+        assert!(why(&loose).contains("lies on none"), "{}", why(&loose));
     }
 
     #[test]

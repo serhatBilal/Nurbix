@@ -926,6 +926,9 @@ enum GeomDto {
         /// Present for ribs: the thickness.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rib: Option<f64>,
+        /// Present for sketches wrapped round a face: how far off it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrap: Option<f64>,
         /// True for swept sketches.
         #[serde(default)]
         sweep: bool,
@@ -2510,6 +2513,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 | SketchOp::Draft { depth, .. }
                 | SketchOp::Shell { depth, .. } => *depth,
                 SketchOp::Rib { .. }
+                | SketchOp::Wrap { .. }
                 | SketchOp::Revolve { .. }
                 | SketchOp::Pipe { .. }
                 | SketchOp::Weldment { .. }
@@ -2578,6 +2582,10 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             },
             rib: match op {
                 SketchOp::Rib { thickness } => Some(*thickness),
+                _ => None,
+            },
+            wrap: match op {
+                SketchOp::Wrap { depth } => Some(*depth),
                 _ => None,
             },
             shell: match op {
@@ -2927,6 +2935,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             curves,
             roof,
             rib,
+            wrap,
             sweep,
             sweep_twist,
             sweep_rise,
@@ -2988,6 +2997,9 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                     }
                     _ if rib.is_some() => SketchOp::Rib {
                         thickness: rib.unwrap_or(1.0),
+                    },
+                    _ if wrap.is_some() => SketchOp::Wrap {
+                        depth: wrap.unwrap_or(1.0),
                     },
                     _ if flat => SketchOp::Flat,
                     _ if curves => SketchOp::Curves,
