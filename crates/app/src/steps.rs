@@ -150,12 +150,17 @@ pub fn without(g: &Geometry, k: usize) -> Option<Without> {
         } if matches!(*step.0, Geometry::Pattern { .. }) => Arc::make_mut(&mut step.0),
         g => g,
     };
-    if let Geometry::Pattern { seed, .. } = step {
-        if below.gone.contains(seed) {
+    if let Geometry::Pattern { how, .. } = step {
+        let gone = &below.gone;
+        let now = |s: u32| {
+            let before = gone.iter().filter(|x| **x < s).count() as u32;
+            (!gone.contains(&s)).then_some(s - before)
+        };
+        let Some(left) = how.reseeded(now) else {
             below.gone.push(top as u32);
             return Some(below);
-        }
-        *seed -= below.gone.iter().filter(|x| **x < *seed).count() as u32;
+        };
+        *how = left;
     }
     Some(Without {
         geom: onto(
@@ -338,10 +343,14 @@ impl Names {
             Geometry::Shell { open, .. } => {
                 open.iter_mut().fold(false, |any, f| any | self.plane(f))
             }
-            Geometry::Pattern {
-                kind: crate::pattern::PatternKind::Path { edge_faces, .. },
-                ..
-            } => self.pair(edge_faces),
+            Geometry::Pattern { how, .. } => {
+                use crate::pattern::PatternKind as K;
+                match &mut how.kind {
+                    K::Path { edge_faces, .. } => self.pair(edge_faces),
+                    K::Fill { face_name, .. } => face_name.as_mut().is_some_and(|n| self.name(n)),
+                    _ => false,
+                }
+            }
             Geometry::Boolean { b, .. } => {
                 let Geometry::Sketch { data, op } = &b.geom else {
                     return false;
@@ -726,15 +735,17 @@ mod tests {
         };
         let row = Geometry::Pattern {
             base: op(holed, 0.0, 0.0, 0.0),
-            seed: 1,
-            kind: crate::pattern::PatternKind::Linear {
-                dir: [1.0, 0.0, 0.0],
-                step: 10.0,
-                count: 3.0,
-                dir2: [0.0, 1.0, 0.0],
-                step2: 0.0,
-                count2: 1.0,
-            },
+            how: crate::pattern::Pattern::new(
+                1,
+                crate::pattern::PatternKind::Linear {
+                    dir: [1.0, 0.0, 0.0],
+                    step: 10.0,
+                    count: 3.0,
+                    dir2: [0.0, 1.0, 0.0],
+                    step2: 0.0,
+                    count2: 1.0,
+                },
+            ),
         };
         let mut b = crate::holding::body(1, row.clone());
         let volume = |b: &Body| crate::model::build(&b.geom).volume;

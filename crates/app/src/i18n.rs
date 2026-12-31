@@ -95,7 +95,22 @@ pub fn tr_lead(text: &str) -> String {
             };
         }
     }
-    text.to_string()
+    // (a size stands as it is, what follows it may have a translation: "Ø6.6 simple")
+    match text.split_once(' ') {
+        Some((size, rest)) if size.contains(|c: char| c.is_ascii_digit()) => {
+            format!("{size} {}", tr_lead(rest))
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// A step of a body's history ([`tr_lead`]); one that is made of another ("Mirror of Hole
+/// 6.6") with both in the chosen language.
+pub fn tr_step(text: &str) -> String {
+    match text.split_once(" of ") {
+        Some((step, of)) if turkish() => format!("{}: {}", tr_lead(step), tr_lead(of)),
+        _ => tr_lead(text),
+    }
 }
 
 /// `said` with a place for each number (and, with `names`, for each name in quotes) and what
@@ -602,6 +617,41 @@ mod tests {
                     seen += 1;
                     if lit.chars().any(|c| c.is_alphabetic()) && !keys.contains(lit.as_str()) {
                         missing.push(format!("{}: {lit}", f.display()));
+                    }
+                }
+            }
+            // a choice between texts: `tr(match … { … => "…" })`, `tr(if … { "…" } else …)`
+            for call in ["tr(match ", "tr(if "] {
+                for (at, _) in code.match_indices(call) {
+                    let mut rest = &code[at + 3..];
+                    let mut depth = 1;
+                    let mut before = String::new();
+                    while let Some(c) = rest.chars().next().filter(|_| depth > 0) {
+                        rest = &rest[c.len_utf8()..];
+                        if c == '"' {
+                            let lit = literal(rest);
+                            let chosen = before.ends_with("=>") || before.ends_with('{');
+                            let word = lit.chars().any(|c| c.is_alphabetic());
+                            if chosen && word && !keys.contains(lit.as_str()) {
+                                missing.push(format!("{}: {lit}", f.display()));
+                            }
+                            // (past the end of it)
+                            let mut skip = false;
+                            let end = rest.find(|c| {
+                                let end = c == '"' && !skip;
+                                skip = c == '\\' && !skip;
+                                end
+                            });
+                            rest = &rest[end.map_or(rest.len(), |e| e + 1)..];
+                        }
+                        depth += match c {
+                            '(' => 1,
+                            ')' => -1,
+                            _ => 0,
+                        };
+                        if !c.is_whitespace() {
+                            before.push(c);
+                        }
                     }
                 }
             }

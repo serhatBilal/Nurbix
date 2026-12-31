@@ -79,12 +79,11 @@ pub enum Geometry {
         thickness: f64,
         open: Vec<PlaneRef>,
     },
-    /// Copies of one feature of `base` (the boolean step `seed` up its main line, counted from
-    /// the bottom) in a row, a grid, around an axis or mirrored (see `pattern`).
+    /// Copies of features of `base` in a row, a grid, around an axis, over a face, mirrored…
+    /// (see `pattern`).
     Pattern {
         base: Arc<Operand>,
-        seed: u32,
-        kind: crate::pattern::PatternKind,
+        how: crate::pattern::Pattern,
     },
     /// Constrained sketch extruded along its plane normal.
     Sketch {
@@ -680,11 +679,9 @@ impl Geometry {
                 let out = nurbix_brep::unify(&nurbix_brep::boolean(&pa, &pb, op).ok()?);
                 onto(out, &pa, Some(&pb))
             }
-            Geometry::Pattern {
-                ref base,
-                seed,
-                ref kind,
-            } => crate::pattern::build(base, seed, kind).map(Arc::new),
+            Geometry::Pattern { ref base, ref how } => {
+                crate::pattern::build(base, how, place).map(Arc::new)
+            }
             Geometry::Fillet {
                 ref base,
                 edge,
@@ -854,10 +851,10 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
     fn walk<'a>(g: &'a mut Geometry, out: &mut Vec<(&'static str, &'a mut f64)>) {
         match g {
             Geometry::Boolean { a, .. } => walk(&mut Arc::make_mut(a).geom, out),
-            Geometry::Pattern { base, kind, .. } => {
+            Geometry::Pattern { base, how } => {
                 walk(&mut Arc::make_mut(base).geom, out);
                 use crate::pattern::PatternKind as K;
-                match kind {
+                match &mut how.kind {
                     K::Linear {
                         step,
                         count,
@@ -881,7 +878,17 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
                         out.push(("Pattern count", count));
                         out.push(("Pattern spacing", spacing));
                     }
-                    K::Mirror { .. } => {}
+                    K::Fill {
+                        spacing,
+                        margin,
+                        angle,
+                        ..
+                    } => {
+                        out.push(("Pattern spacing", spacing));
+                        out.push(("Pattern margin", margin));
+                        out.push(("Pattern angle", angle));
+                    }
+                    K::Mirror { .. } | K::Points { .. } => {}
                 }
             }
             Geometry::Fillet {
@@ -983,10 +990,7 @@ enum Step {
         op: nurbix_mesh::csg::BoolOp,
         xf: Xform,
     },
-    Pattern {
-        seed: u32,
-        kind: crate::pattern::PatternKind,
-    },
+    Pattern(crate::pattern::Pattern),
 }
 
 /// Split a chain into its base solid and the features applied to it, oldest first.
@@ -1059,12 +1063,9 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
             });
             (base, steps)
         }
-        Geometry::Pattern { base, seed, kind } => {
+        Geometry::Pattern { base, how } => {
             let (b, mut steps) = unchain(&base.geom);
-            steps.push(Step::Pattern {
-                seed: *seed,
-                kind: *kind,
-            });
+            steps.push(Step::Pattern(how.clone()));
             (b, steps)
         }
         other => (other.clone(), Vec::new()),
@@ -1124,10 +1125,9 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 b: tool.clone(),
                 op: *op,
             },
-            Step::Pattern { seed, kind } => Geometry::Pattern {
+            Step::Pattern(how) => Geometry::Pattern {
                 base: inner,
-                seed: *seed,
-                kind: *kind,
+                how: how.clone(),
             },
         }
     })
@@ -1146,14 +1146,14 @@ pub fn move_feature_up(g: &Geometry, k: usize) -> Option<Geometry> {
     // a pattern's seed moves with its step, and stays below the pattern
     let k = k as u32;
     for (i, st) in steps.iter_mut().enumerate() {
-        if let Step::Pattern { seed, .. } = st {
-            *seed = match *seed {
-                s if s == k => k - 1,
-                s if s == k - 1 => k,
-                s => s,
-            };
-            // step i is history entry i + 1: its seed must lie below it
-            if *seed as usize > i {
+        if let Step::Pattern(how) = st {
+            *how = how.reseeded(|s| match s {
+                s if s == k => Some(k - 1),
+                s if s == k - 1 => Some(k),
+                s => Some(s),
+            })?;
+            // step i is history entry i + 1: its seeds must lie below it
+            if how.seeds().iter().any(|s| *s as usize > i) {
                 return None;
             }
         }
@@ -1315,10 +1315,9 @@ pub fn history(g: &Geometry) -> Vec<String> {
             h.push(edit.describe());
             h
         }
-        Geometry::Pattern { base, seed, kind } => {
+        Geometry::Pattern { base, how } => {
             let mut h = history(&base.geom);
-            let of = h.get(*seed as usize).cloned().unwrap_or_default();
-            h.push(format!("{} of {of}", kind.name()));
+            h.push(how.described(&h));
             h
         }
         Geometry::Sketch { data, .. } if data.hole.is_some() => {

@@ -77,7 +77,7 @@ pub fn face_ref(part: &Part, index: usize) -> Option<FaceRef> {
 }
 
 /// The outward plane of a flat face.
-fn plane_of(part: &Part, index: usize) -> Option<(Vec3, Vec3)> {
+pub fn plane_of(part: &Part, index: usize) -> Option<(Vec3, Vec3)> {
     let f = part.faces.get(index)?;
     let (surface, turned) = f.surface.plain()?;
     match &*surface {
@@ -849,15 +849,17 @@ mod tests {
         // three in a row, and one mirrored: all on the face
         let row = Geometry::Pattern {
             base: op(deep.clone()),
-            seed: 1,
-            kind: PatternKind::Linear {
-                dir: [1.0, 0.0, 0.0],
-                step: 20.0,
-                count: 3.0,
-                dir2: [0.0, 1.0, 0.0],
-                step2: 15.0,
-                count2: 1.0,
-            },
+            how: crate::pattern::Pattern::new(
+                1,
+                PatternKind::Linear {
+                    dir: [1.0, 0.0, 0.0],
+                    step: 20.0,
+                    count: 3.0,
+                    dir2: [0.0, 1.0, 0.0],
+                    step2: 15.0,
+                    count2: 1.0,
+                },
+            ),
         };
         assert_eq!(mouths(&row).len(), 3);
         assert!(mouths(&row).iter().all(|z| (z - 22.0).abs() < 1e-9));
@@ -865,11 +867,13 @@ mod tests {
         near(6000.0 * 22.0 - volume(&row), 3.0 * one);
         let image = Geometry::Pattern {
             base: op(deep),
-            seed: 1,
-            kind: PatternKind::Mirror {
-                point: [50.0, 0.0, 0.0],
-                normal: [1.0, 0.0, 0.0],
-            },
+            how: crate::pattern::Pattern::new(
+                1,
+                PatternKind::Mirror {
+                    point: [50.0, 0.0, 0.0],
+                    normal: [1.0, 0.0, 0.0],
+                },
+            ),
         };
         near(6000.0 * 22.0 - volume(&image), 2.0 * one);
         // saved and read back, a changed block still takes them along
@@ -891,11 +895,13 @@ mod tests {
         d.end = End::UpTo(face_ref(&p, facing(&p, [0.0, 0.0, -1.0])).unwrap());
         let image = Geometry::Pattern {
             base: op(with(start, &d, -1.0, BoolOp::Subtract)),
-            seed: 1,
-            kind: PatternKind::Mirror {
-                point: [50.0, 0.0, 0.0],
-                normal: [1.0, 0.0, 0.0],
-            },
+            how: crate::pattern::Pattern::new(
+                1,
+                PatternKind::Mirror {
+                    point: [50.0, 0.0, 0.0],
+                    normal: [1.0, 0.0, 0.0],
+                },
+            ),
         };
         near(volume(&image), (6000.0 - 2.0 * PI * 9.0) * 10.0);
     }

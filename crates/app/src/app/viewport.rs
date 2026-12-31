@@ -200,6 +200,13 @@ impl NurbixApp {
                 drop(shown);
                 self.wire_point(at);
             }
+        } else if resp.clicked_by(PointerButton::Primary)
+            && self.feature_pattern.is_some()
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.pattern_click(rect, p))
+        {
+            // (a copy left out or taken back, a point added)
         } else if resp.clicked_by(PointerButton::Primary) && self.face_mode {
             if let Some(p) = resp.interact_pointer_pos() {
                 let hit = self.face_at(rect, p);
@@ -500,6 +507,7 @@ impl NurbixApp {
         self.draw_parting_line(ui, rect);
         self.draw_bevel(ui, rect);
         self.draw_scale(ui, rect);
+        self.draw_pattern(ui, rect);
         self.fea_overlay(ui, rect);
 
         self.rules_overlay(ui, rect);

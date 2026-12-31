@@ -24,6 +24,7 @@ pub mod helix;
 pub mod hlr;
 pub mod hull;
 pub mod loft;
+pub mod many;
 pub mod massprops;
 pub mod mold;
 pub mod naming;
@@ -70,6 +71,7 @@ pub use fillet::{
 pub use geom::{Curve, Frame, NurbsPatch, Surface};
 pub use helix::{helix_sweep, helix_sweep_local, HelixError};
 pub use loft::{draft_extrude, loft, tapered_extrude, LoftError};
+pub use many::{boolean_many, joined};
 pub use massprops::{mass_props, MassProps};
 pub use pipe::{pipe, pipe_local, PipeError};
 pub use profile::{

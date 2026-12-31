@@ -110,14 +110,17 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
                 _ => None,
             }
         }
-        Geometry::Pattern { kind, .. } => {
+        Geometry::Pattern { how, .. } => {
             use crate::pattern::PatternKind as K;
-            match (kind, field) {
+            match (&mut how.kind, field) {
                 (K::Linear { count, .. }, "Count")
                 | (K::Circular { count, .. }, "Count")
                 | (K::Path { count, .. }, "Count") => Some(count),
                 (K::Linear { step, .. }, "Spacing") => Some(step),
                 (K::Path { spacing, .. }, "Spacing") => Some(spacing),
+                (K::Fill { spacing, .. }, "Spacing") => Some(spacing),
+                (K::Fill { margin, .. }, "Margin") => Some(margin),
+                (K::Fill { angle, .. }, "Angle (°)") => Some(angle),
                 (K::Linear { count2, .. }, "Count 2") => Some(count2),
                 (K::Linear { step2, .. }, "Spacing 2") => Some(step2),
                 (K::Circular { angle, .. }, "Angle (°)") => Some(angle),
@@ -291,6 +294,7 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Spacing",
         "Count 2",
         "Spacing 2",
+        "Margin",
         "Angle (°)",
         "Corner radius",
         "End size",
@@ -418,9 +422,9 @@ pub fn round_places(g: &Geometry) -> Vec<(Vec<u32>, &'static str)> {
                     out.push((at.clone(), name));
                 }
             }
-            Geometry::Pattern { kind, .. } => {
+            Geometry::Pattern { how, .. } => {
                 use crate::pattern::PatternKind as K;
-                match kind {
+                match &how.kind {
                     K::Linear { count2, .. } => {
                         out.push((at.clone(), "Count"));
                         out.push((at.clone(), "Spacing"));
@@ -437,7 +441,12 @@ pub fn round_places(g: &Geometry) -> Vec<(Vec<u32>, &'static str)> {
                         out.push((at.clone(), "Count"));
                         out.push((at, "Spacing"));
                     }
-                    K::Mirror { .. } => {}
+                    K::Fill { .. } => {
+                        for name in ["Spacing", "Margin", "Angle (°)"] {
+                            out.push((at.clone(), name));
+                        }
+                    }
+                    K::Mirror { .. } | K::Points { .. } => {}
                 }
             }
             _ => {}

@@ -174,7 +174,11 @@ pub fn inherit(result: &mut Part, base: &Part, tool: Option<&Part>, place: usize
         };
         names.push(name);
     }
-    // a face cut into several: the pieces after the first say which they are
+    result.names = told_apart(names);
+}
+
+/// A face cut into several: the pieces after the first say which they are.
+fn told_apart(mut names: Vec<String>) -> Vec<String> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     for name in &mut names {
         let n = seen.entry(name.clone()).or_insert(0);
@@ -183,7 +187,59 @@ pub fn inherit(result: &mut Part, base: &Part, tool: Option<&Part>, place: usize
         }
         *n += 1;
     }
-    result.names = names;
+    names
+}
+
+/// Whether two faces on one surface face the same way.
+fn same_way(a: &Face, b: &Face) -> bool {
+    let along = match (&a.surface, &b.surface) {
+        (Surface::Plane(f), Surface::Plane(g)) => f.z.dot(g.z) > 0.0,
+        _ => true,
+    };
+    (a.same_sense == b.same_sense) == along
+}
+
+/// Name the faces of `result`, made from `base` with the copies of a pattern at `place` of a
+/// body's history, `copies` being their faces as they show on it (those of a cut turned over).
+/// Many of these lie on one surface, the floors of a row of pockets for one: a face goes by
+/// the one that faces the same way and is nearest to it, whether that is of the base or a
+/// copy's.
+pub fn inherit_copies(result: &mut Part, base: &Part, copies: &Part, place: usize) {
+    let size = result
+        .bounds()
+        .map_or(1.0, |(lo, hi)| (hi - lo).length())
+        .max(1e-9);
+    let own = names_of(base);
+    let theirs = names_of(copies).into_iter();
+    let theirs = theirs.map(|name| format!("{place}.t.{name}"));
+    let known: Vec<(&Face, Vec3, String)> = (base.faces.iter().chain(&copies.faces))
+        .zip(own.into_iter().chain(theirs))
+        .map(|(f, name)| (f, face_middle(f), name))
+        .collect();
+    let mut fresh = 0;
+    let mut names = Vec::with_capacity(result.faces.len());
+    for f in &result.faces {
+        let m = face_middle(f);
+        // (the middles first: they are told apart far quicker than the surfaces are compared)
+        let mut near: Option<(f64, &String)> = None;
+        for (g, at, name) in &known {
+            let off = (*at - m).length();
+            if near.is_none_or(|(least, _)| off < least)
+                && same_surface(&f.surface, &g.surface, size)
+                && same_way(f, g)
+            {
+                near = Some((off, name));
+            }
+        }
+        names.push(match near {
+            Some((_, name)) => name.clone(),
+            None => {
+                fresh += 1;
+                format!("{place}.n{}", fresh - 1)
+            }
+        });
+    }
+    result.names = told_apart(names);
 }
 
 /// The edges of `part` (indices into [`Part::edges`]) lying between the faces named (by

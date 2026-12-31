@@ -1039,11 +1039,18 @@ enum GeomDto {
         #[serde(default, skip_serializing_if = "is_zero_f")]
         relief: f64,
     },
-    /// Copies of the boolean step `seed` (counted from the bottom of the main line) of `base`.
+    /// Copies of the boolean step `seed` (counted from the bottom of the main line) of `base`,
+    /// and of those in `more`.
     Pattern {
         base: Box<OperandDto>,
         seed: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<u32>,
         kind: crate::pattern::PatternKind,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<[i32; 2]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_once: bool,
     },
     FilletCorner {
         base: Box<OperandDto>,
@@ -2408,10 +2415,13 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             base: s.base.as_ref().map(profile_to),
             relief: s.relief,
         },
-        Geometry::Pattern { base, seed, kind } => GeomDto::Pattern {
+        Geometry::Pattern { base, how } => GeomDto::Pattern {
             base: Box::new(op_to(base, live)),
-            seed: *seed,
-            kind: *kind,
+            seed: how.seed,
+            more: how.more.clone(),
+            kind: how.kind.clone(),
+            skip: how.skip.clone(),
+            at_once: how.at_once,
         },
         Geometry::Shell {
             base,
@@ -2851,10 +2861,22 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                 })
                 .collect(),
         }),
-        GeomDto::Pattern { base, seed, kind } => Geometry::Pattern {
-            base: op_from(*base)?,
+        GeomDto::Pattern {
+            base,
             seed,
+            more,
             kind,
+            skip,
+            at_once,
+        } => Geometry::Pattern {
+            base: op_from(*base)?,
+            how: crate::pattern::Pattern {
+                seed,
+                more,
+                kind,
+                skip,
+                at_once,
+            },
         },
         GeomDto::FilletCorner { base, vertex, size } => Geometry::FilletCorner {
             base: op_from(*base)?,
@@ -4206,18 +4228,53 @@ mod tests {
                 point: [5.0, 0.0, 0.0],
                 normal: [1.0, 0.0, 0.0],
             },
+            PatternKind::Points {
+                x: [1.0, 0.0, 0.0],
+                y: [0.0, 1.0, 0.0],
+                from: Some([0.0, 0.0, 2.0]),
+                at: vec![[4.0, 3.0, 45.0], [7.5, 2.0, 0.0]],
+            },
+            PatternKind::Fill {
+                face: 1,
+                face_at: [5.0, 5.0, 2.0],
+                face_name: Some(77),
+                layout: crate::pattern::Layout::Staggered,
+                spacing: 2.5,
+                margin: 0.5,
+                angle: 15.0,
+            },
         ] {
-            let g = Geometry::Pattern {
-                base: Arc::new(Operand {
-                    geom: base.clone(),
-                    xf: Xform::IDENTITY,
-                }),
-                seed: 1,
-                kind,
-            };
-            let json = serde_json::to_string(&geom_to(&g)).unwrap();
-            let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
-            assert_eq!(format!("{back:?}"), format!("{g:?}"));
+            let mut how = crate::pattern::Pattern::new(1, kind);
+            for (more, skip) in [(vec![], vec![]), (vec![3, 2], vec![[1, 0], [-2, 3]])] {
+                (how.more, how.skip) = (more, skip);
+                let g = Geometry::Pattern {
+                    base: Arc::new(Operand {
+                        geom: base.clone(),
+                        xf: Xform::IDENTITY,
+                    }),
+                    how: how.clone(),
+                };
+                let json = serde_json::to_string(&geom_to(&g)).unwrap();
+                let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+                assert_eq!(format!("{back:?}"), format!("{g:?}"));
+                // written before all of this was there: cut one by one, none left out
+                let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let of = old.as_object_mut().unwrap().values_mut().next().unwrap();
+                let of = match of.is_object() {
+                    true => of.as_object_mut().unwrap(),
+                    false => old.as_object_mut().unwrap(),
+                };
+                for key in ["more", "skip", "at_once"] {
+                    of.remove(key);
+                }
+                let Geometry::Pattern { how: old, .. } =
+                    geom_from(serde_json::from_value(old).unwrap()).unwrap()
+                else {
+                    panic!();
+                };
+                assert!(!old.at_once && old.more.is_empty() && old.skip.is_empty());
+                assert_eq!((old.seed, &old.kind), (how.seed, &how.kind));
+            }
         }
     }
 

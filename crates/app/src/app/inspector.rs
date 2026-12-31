@@ -75,6 +75,7 @@ impl NurbixApp {
         };
         let mut edit = false;
         let mut open_sketch = false;
+        let mut open_pattern = false;
         let mut open_tool: Option<usize> = None;
         let mut geom_changed = false;
         let mut open_net = false;
@@ -95,6 +96,7 @@ impl NurbixApp {
         let picked =
             picked.and_then(|(x, f)| crate::seat::face_ref(self.cache.get(x)?.part.as_ref()?, f));
         let b = &mut self.bodies[idx];
+        let top = crate::params::line_len(&b.geom) as u32 - 1;
         let r = ui.text_edit_singleline(&mut b.name);
         track(&r, &mut look_changed);
         ui.horizontal_wrapped(|ui| {
@@ -580,9 +582,9 @@ impl NurbixApp {
                         M::Mirror(_) | M::Net { .. } | M::Flat => {}
                     }
                 }
-                Geometry::Pattern { kind, .. } => {
+                Geometry::Pattern { how, .. } => {
                     use crate::pattern::PatternKind as K;
-                    match kind {
+                    match &mut how.kind {
                         K::Linear {
                             step,
                             count,
@@ -600,6 +602,21 @@ impl NurbixApp {
                         K::Circular { count, angle, .. } => {
                             dv(ui, "Count", count, 1.0, &mut geom_changed);
                             dv(ui, "Angle (°)", angle, -360.0, &mut geom_changed);
+                        }
+                        K::Fill {
+                            spacing,
+                            margin,
+                            angle,
+                            ..
+                        } => {
+                            dv(ui, "Spacing", spacing, 1e-3, &mut geom_changed);
+                            dv(ui, "Margin", margin, 0.0, &mut geom_changed);
+                            dv(ui, "Angle (°)", angle, -360.0, &mut geom_changed);
+                        }
+                        K::Points { at, .. } => {
+                            ui.label(tr("Points"));
+                            ui.label(at.len().to_string());
+                            ui.end_row();
                         }
                         K::Mirror { .. } => {
                             ui.label(tr("Mirror"));
@@ -619,6 +636,13 @@ impl NurbixApp {
                             ui.end_row();
                         }
                     }
+                    ui.label("");
+                    let change = ui.button(tr("Change the pattern…"));
+                    let change = change.on_hover_text(tr(
+                        "The same window it was made in: other features, places or copies left out",
+                    ));
+                    open_pattern = change.clicked();
+                    ui.end_row();
                 }
                 Geometry::Sketch { data, op } => {
                     match op {
@@ -1187,6 +1211,9 @@ impl NurbixApp {
         }
         if let Some(k) = edit_hole {
             self.open_hole_edit(id, k);
+        }
+        if open_pattern {
+            self.when_built(move |app| app.open_pattern(id, Some(top)));
         }
         if edit {
             self.edit_started = true;

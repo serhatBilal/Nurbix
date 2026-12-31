@@ -4,7 +4,7 @@
 use super::palette::Cmd;
 use super::NurbixApp;
 use crate::assembly::Comp;
-use crate::i18n::{tf, tr, tr_lead};
+use crate::i18n::{tf, tr, tr_step};
 use crate::model::{feature_tree, leaf_name, AssemblyGroup, Body};
 use crate::steps::How;
 use crate::ui::icons::{self, Icon};
@@ -39,6 +39,8 @@ pub(super) enum TreeAction {
     /// Take a feature out, or move it one earlier.
     Remove(u64, usize),
     Raise(u64, usize),
+    /// The window of the pattern that is this step.
+    Pattern(u64, usize),
     /// The body no longer follows those it is made from.
     Release(u64),
 }
@@ -105,6 +107,9 @@ fn body_icon(label: &str) -> Icon {
 fn feature_icon(name: &str) -> Icon {
     if name.contains(" surface") {
         return Icon::Plane;
+    }
+    if name.contains("attern ") {
+        return Icon::Pattern;
     }
     let first = name.split_whitespace().next().unwrap_or("");
     match first {
@@ -637,8 +642,8 @@ impl Rows<'_> {
                 fold: None,
                 icon: feature_icon(name),
                 text: &match name.strip_suffix(" (left out)") {
-                    Some(step) => format!("{} ({})", tr_lead(step), tr("left out")),
-                    None => tr_lead(name),
+                    Some(step) => format!("{} ({})", tr_step(step), tr("left out")),
+                    None => tr_step(name),
                 }
                 .replace(" edges)", &format!(" {})", tr("edges"))),
                 selected: false,
@@ -651,7 +656,16 @@ impl Rows<'_> {
         if hit.resp.clicked() {
             self.act = Some(TreeAction::Select(vec![id]));
         }
+        // (a pattern's window opens again)
+        let pattern = name.contains(" of ") && !name.ends_with("(left out)") && k < active;
+        if pattern && hit.resp.double_clicked() {
+            self.act = Some(TreeAction::Pattern(id, k));
+        }
         hit.resp.context_menu(|ui| {
+            if pattern && icons::row(ui, Icon::Pencil, tr("Change…"), false).clicked() {
+                self.act = Some(TreeAction::Pattern(id, k));
+                ui.close();
+            }
             for (icon, text, a, ok) in [
                 (
                     Icon::Undo,
@@ -985,6 +999,10 @@ impl NurbixApp {
                     }
                     None => false,
                 });
+            }
+            TreeAction::Pattern(id, k) => {
+                self.pick_bodies(&[id]);
+                self.when_built(move |app| app.open_pattern(id, Some(k as u32)));
             }
             TreeAction::Rename(id) => {
                 self.pick_bodies(&[id]);

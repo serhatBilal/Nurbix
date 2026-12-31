@@ -417,12 +417,10 @@ pub fn holes(g: &Geometry, xf: &Xform) -> Vec<(HoleNote, HoleSpec)> {
             | Geometry::Shell { base, .. }
             | Geometry::FaceEdit { base, .. } => walk(&base.geom, &base.xf.then(xf), out),
             // a patterned hole is a hole at each copy too
-            Geometry::Pattern { base, seed, kind } => {
+            Geometry::Pattern { base, how } => {
                 let at = base.xf.then(xf);
                 walk(&base.geom, &at, out);
-                for (geom, place) in
-                    crate::pattern::copies(&base.geom, *seed, kind).unwrap_or_default()
-                {
+                for (geom, place) in crate::pattern::copies(&base.geom, how).unwrap_or_default() {
                     walk(&geom, &place.then(&at), out);
                 }
             }

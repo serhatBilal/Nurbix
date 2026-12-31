@@ -96,7 +96,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Diş:** bir milin ya da deliğin ucundaki dairesel kenarı seçin, sonra **Değiştir ▸ Diş**.
 - **Ölçek:** **Değiştir ▸ Ölçekle…** gövdeyi büyütür ya da küçültür: bir çarpanla, eksen eksen ayrı çarpanlarla ya da yazdığınız boyuta.
 - **Formülle eğri:** **Oluştur ▸ Uzayda eğriler ▸ Denklem eğrisi…** helis, sarmal, dalga ve yazabildiğiniz her eğriyi çizer; yay ya da kablo için boyunca bir kesit süpürün.
-- **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…**, **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…**.
+- **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…** (delik, kesim ve çıkıntıların sırayla, eksen çevresinde, kenar boyunca, noktalarda ya da bütün bir yüze kopyaları; bir kopyayı atlamak için noktasına tıklayın), **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…**.
 - **Standart parçalar:** **Oluştur ▸ Standart parça…** cıvata, somun ve pul ekler.
 - **Dişliler:** **Oluştur ▸ Dişliler…** birbirine uyan iki dişli yapar: diş sayılarını, modülü ve genişliği verin. Güç ve devir girilirse dayanımlarını denetler. **Ekle** ikisini birbirine geçmiş ve biri ötekini döndürecek biçimde yerleştirir.
 - **Rulman, kama, segman, pim ve keçe:** bir mil ya da delik seçin (**F2**), sonra **Oluştur ▸ Makine elemanı…**. Uyan boyutlar önerilir, kama yuvası ya da kanal sizin için açılır.

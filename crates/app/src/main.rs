@@ -52,6 +52,7 @@ mod mcp_more;
 mod mcp_motion;
 mod mcp_own;
 mod mcp_parts;
+mod mcp_patterns;
 mod mcp_sheets;
 mod mcp_steps;
 mod mcp_strength;

@@ -96,7 +96,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Thread:** pick the round edge at a shaft's or hole's end, then **Modify ▸ Thread**.
 - **Scale:** **Modify ▸ Scale…** makes a body larger or smaller: by a factor, by another along each axis, or to a size you type.
 - **Curves by formulas:** **Create ▸ Curves in space ▸ Equation curve…** draws helices, spirals, waves and any curve you can write; sweep a section along it for a spring or a cable.
-- **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…**, **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…**.
+- **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…** (holes, cuts and bosses copied in a row, round an axis, along an edge, at points or all over a face; click a copy's dot to leave it out), **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…**.
 - **Standard parts:** **Create ▸ Standard part…** adds bolts, nuts and washers.
 - **Gears:** **Create ▸ Gears…** makes two gears that fit each other: give the teeth, the module and the width. With power and speed it checks their strength. **Insert** puts them in mesh so that one turns the other.
 - **Bearings, keys, retaining rings, pins and seals:** pick a shaft or a bore (**F2**), then **Create ▸ Machine element…**. The sizes that fit are offered, and the keyway or groove is cut for you.

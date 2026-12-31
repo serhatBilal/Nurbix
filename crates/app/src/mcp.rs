@@ -274,6 +274,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_family::tools());
     all.extend(crate::mcp_own::tools());
     all.extend(crate::mcp_steps::tools());
+    all.extend(crate::mcp_patterns::tools());
     // what each tool does to the session, for the client to judge before calling it
     for t in list.as_array_mut().expect("a list") {
         let name = t["name"].as_str().unwrap_or("").to_string();
@@ -711,6 +712,7 @@ impl Session {
             "relief" => self.relief(args),
             "minkowski" => self.minkowski(args),
             "scale" => self.scale(args),
+            "feature_pattern" => self.feature_pattern(args),
             "roof" => self.roof(args),
             "mirror" => {
                 let (body, part) = self.part_of(string(args, "body")?)?;

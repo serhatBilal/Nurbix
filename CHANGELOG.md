@@ -43,12 +43,19 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   dimension sets it. An SVG, DXF or DWG dropped on an open sketch is added to that sketch.
 - **Move** in sketches: what is selected is moved, turned and scaled together, or brought to a width you type, its
   dimensions going along.
+- **Feature patterns** at points and over a face: holes, cuts and bosses go where a table says (typed, pasted from a
+  spreadsheet, from a CSV file, or clicked on the part) or fill a face in staggered rows, squares or rings, keeping
+  a margin to its outlines and other holes. Several features are copied together, the copies are drawn before they
+  are made, and a click leaves one out. A double click on a pattern in the tree opens its window again. Also for the
+  assistant (`feature_pattern`).
 - **More functions in formulas:** `exp`, `ln`, `log`, `sinh`, `cosh`, `tanh`, `atan2` and `mod`.
 
 ### Fixed
 - **Strength analysis:** a count could run over while the inside of a body was told from its outside.
 - **Sketches in a narrow window:** the sizes of Fillet, Chamfer, Offset and Pattern could not be typed once the
   ribbon had folded them into a menu: the first click closed it. The folded menus also show their icons now.
+- **Large feature patterns** are cut at once instead of one copy after another: 400 holes take about a second
+  where they took minutes. Patterns in existing projects stay as they are.
 - **Points that crowd a spline** no longer hide it or take its clicks.
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point
   under the pointer; it was taken further along the edge.

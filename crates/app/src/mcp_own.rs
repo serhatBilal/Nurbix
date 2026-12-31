@@ -277,15 +277,17 @@ mod tests {
                 geom: plate.clone(),
                 xf: nurbix_brep::Xform::IDENTITY,
             }),
-            seed: 1,
-            kind: crate::pattern::PatternKind::Linear {
-                dir: [1.0, 0.0, 0.0],
-                count: 3.0,
-                step: 16.0,
-                dir2: [0.0, 1.0, 0.0],
-                step2: 0.0,
-                count2: 1.0,
-            },
+            how: crate::pattern::Pattern::new(
+                1,
+                crate::pattern::PatternKind::Linear {
+                    dir: [1.0, 0.0, 0.0],
+                    count: 3.0,
+                    step: 16.0,
+                    dir2: [0.0, 1.0, 0.0],
+                    step2: 0.0,
+                    count2: 1.0,
+                },
+            ),
         };
         let three = 60.0 * 40.0 * 8.0 + 3.0 * (pi * 49.0 * 2.0 - pi * 25.0 * 7.0);
         let got = crate::model::build(&row).measures().volume;
