@@ -41,6 +41,19 @@ pub fn boolean_many(a: &Part, tools: &[Part], op: BoolOp) -> Result<Part, BoolEr
     let one_by_one = |a: &Part, tools: &[Part]| {
         (tools.iter()).try_fold(a.clone(), |part, tool| boolean(&part, tool, op))
     };
+    if op == BoolOp::Imprint && !tools.is_empty() {
+        // (one that misses the body leaves it as it is, where another parts a face)
+        let mut out: Option<Part> = None;
+        let mut missed = None;
+        for tool in tools {
+            match boolean(out.as_ref().unwrap_or(a), tool, op) {
+                Ok(part) => out = Some(part),
+                Err(e @ BoolError::Unparted(crate::exact::SplitError::Apart)) => missed = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        return out.ok_or(missed.unwrap_or(BoolError::EmptyResult));
+    }
     let boxes: Option<Vec<Box3>> = tools.iter().map(|t| t.bounds()).collect();
     let (Some(boxes), false) = (boxes, op == BoolOp::Intersect || tools.len() < 2) else {
         return one_by_one(a, tools);

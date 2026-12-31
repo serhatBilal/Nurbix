@@ -373,6 +373,7 @@ impl NurbixApp {
         } else if self.selected_face.is_some() {
             cmd(ui, self, Icon::Plane, Cmd::SketchBoss);
             cmd(ui, self, Icon::Pocket, Cmd::SketchCut);
+            cmd(ui, self, Icon::SplitFace, Cmd::SketchSplit);
             cmd(ui, self, Icon::Hole, Cmd::Hole);
             cmd(ui, self, Icon::MoveFace, Cmd::MoveFace);
             cmd(ui, self, Icon::Draft, Cmd::DraftFaces);

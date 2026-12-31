@@ -28,6 +28,7 @@ pub enum Icon {
     Mirror,
     Boolean,
     Split,
+    SplitFace,
     Thread,
     MeshSolid,
     MeshRepair,
@@ -432,6 +433,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Split => {
             cube(0.5, 0.44, 1.0);
             thin_line(&[(0.08, 0.50), (0.92, 0.38)]);
+        }
+        Icon::SplitFace => {
+            // a face, one side of a line across it marked
+            fill(
+                &[(0.08, 0.56), (0.40, 0.28), (0.62, 0.40), (0.42, 0.74)],
+                soft,
+            );
+            closed(&[(0.08, 0.56), (0.40, 0.28), (0.92, 0.48), (0.60, 0.82)]);
+            thin_line(&[(0.62, 0.40), (0.56, 0.52), (0.48, 0.60), (0.42, 0.74)]);
         }
         Icon::Thread => {
             for k in 0..4 {
@@ -1214,7 +1224,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 142] = [
+pub const ALL: [Icon; 143] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1237,6 +1247,7 @@ pub const ALL: [Icon; 142] = [
     Icon::Mirror,
     Icon::Boolean,
     Icon::Split,
+    Icon::SplitFace,
     Icon::Thread,
     Icon::MeshSolid,
     Icon::MeshRepair,

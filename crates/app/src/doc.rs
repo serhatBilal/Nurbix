@@ -2476,6 +2476,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                 BoolOp::Union => "union",
                 BoolOp::Subtract => "subtract",
                 BoolOp::Intersect => "intersect",
+                BoolOp::Imprint => "imprint",
             }
             .into(),
         },
@@ -2890,6 +2891,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                 "union" => BoolOp::Union,
                 "subtract" => BoolOp::Subtract,
                 "intersect" => BoolOp::Intersect,
+                "imprint" => BoolOp::Imprint,
                 other => return Err(format!("unknown boolean operation '{other}'")),
             },
         },

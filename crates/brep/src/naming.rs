@@ -175,6 +175,54 @@ pub fn inherit(result: &mut Part, base: &Part, tool: Option<&Part>, place: usize
         names.push(name);
     }
     result.names = told_apart(names);
+    keep_parted(result, base, size);
+}
+
+/// The edges of `result` that run along one of `base` parting a surface on purpose
+/// ([`Edge::parting`]) and part it still, marked so: a step may have made its edges anew.
+fn keep_parted(result: &mut Part, base: &Part, size: f64) {
+    let marked = base.edges();
+    let marked: Vec<&Arc<Edge>> = marked.iter().filter(|e| e.parting).collect();
+    if marked.is_empty() {
+        return;
+    }
+    let mut beside: HashMap<*const Edge, Vec<usize>> = HashMap::new();
+    for (i, f) in result.faces.iter().enumerate() {
+        for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+            beside.entry(Arc::as_ptr(&ce.edge)).or_default().push(i);
+        }
+    }
+    let on = |p: Vec3, e: &Edge| {
+        let (ta, tb) = e.range();
+        let t = crate::exact::param_on(e, p).clamp(ta.min(tb), ta.max(tb));
+        (e.curve.point(t) - p).length() < 1e-5 * size
+    };
+    let mut again: HashMap<*const Edge, Arc<Edge>> = HashMap::new();
+    for e in result.edges() {
+        let Some([a, b]) = beside.get(&Arc::as_ptr(&e)).map(Vec::as_slice) else {
+            continue;
+        };
+        let (f, g) = (&result.faces[*a], &result.faces[*b]);
+        let one = a != b && same_surface(&f.surface, &g.surface, size) && same_way(f, g);
+        if e.parting || !one {
+            continue;
+        }
+        let (ta, tb) = e.range();
+        let points = [0.1, 0.5, 0.9].map(|k| e.curve.point(ta + k * (tb - ta)));
+        if marked.iter().any(|m| points.iter().all(|p| on(*p, m))) {
+            let mut edge = (*e).clone();
+            edge.parting = true;
+            again.insert(Arc::as_ptr(&e), Arc::new(edge));
+        }
+    }
+    for ce in (result.faces.iter_mut())
+        .flat_map(|f| &mut f.loops)
+        .flat_map(|l| &mut l.coedges)
+    {
+        if let Some(edge) = again.get(&Arc::as_ptr(&ce.edge)) {
+            ce.edge = edge.clone();
+        }
+    }
 }
 
 /// A face cut into several: the pieces after the first say which they are.
@@ -240,6 +288,7 @@ pub fn inherit_copies(result: &mut Part, base: &Part, copies: &Part, place: usiz
         });
     }
     result.names = told_apart(names);
+    keep_parted(result, base, size);
 }
 
 /// The edges of `part` (indices into [`Part::edges`]) lying between the faces named (by

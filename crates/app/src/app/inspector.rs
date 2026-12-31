@@ -328,7 +328,7 @@ impl NurbixApp {
                 }
                 Geometry::Boolean { op, .. } => {
                     ui.label(tr("Operation"));
-                    ui.label(tr(&format!("{op:?}")));
+                    ui.label(tr(super::solids::op_name(*op)));
                     ui.end_row();
                 }
                 Geometry::SheetMetal(s) => {
@@ -1196,11 +1196,7 @@ impl NurbixApp {
                 let mut session = SketchSession::new(tool.data, Some(id), tool.op);
                 session.tool_index = Some(k);
                 session.levels = tool.levels;
-                session.join = if tool.join == BoolOp::Subtract {
-                    Join::Cut
-                } else {
-                    Join::Boss
-                };
+                session.join = Join::of(tool.join);
                 self.sketch = Some(session);
             }
         }

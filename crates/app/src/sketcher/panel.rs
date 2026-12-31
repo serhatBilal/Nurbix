@@ -23,6 +23,7 @@ pub(super) enum Act {
     Picture,
     Construction,
     Combs,
+    Behind,
     Fit,
     Undo,
     Redo,
@@ -243,6 +244,7 @@ fn key_acts() -> impl Iterator<Item = (Act, &'static str, Option<egui::Key>)> {
         (Act::Mirror, "Mirror", None),
         (Act::Project, "Use model edges", None),
         (Act::Combs, "Combs", None),
+        (Act::Behind, "Model", None),
         (Act::Picture, "Picture", None),
         (Act::Fit, "Fit", Some(Key::F)),
         (Act::Finish, "Finish", None),
@@ -317,6 +319,12 @@ impl Host<Act> for SketchSession {
                 "Construction",
                 Some(egui::Key::X),
                 "make the selected lines, circles and arcs construction geometry (or normal again): kept for reference and constraints, left out of profiles and paths",
+                false,
+            ),
+            Act::Behind => (
+                "Model",
+                None,
+                "the model's edges behind the sketch; those in its plane catch what is drawn near them",
                 false,
             ),
             Act::Combs => (
@@ -680,6 +688,10 @@ impl SketchSession {
                         ..b(Act::Redo, Icon::Redo, "Redo")
                     },
                     b(Act::Fit, Icon::Fit, "Fit"),
+                    Btn {
+                        on: self.behind_shown,
+                        ..b(Act::Behind, Icon::EdgePick, "Model")
+                    },
                 ],
             ),
         ];
@@ -699,6 +711,7 @@ impl SketchSession {
             Act::Project => self.use_reference(),
             Act::Construction => self.toggle_construction(),
             Act::Combs => self.combs = !self.combs,
+            Act::Behind => self.behind_shown = !self.behind_shown,
             Act::Picture => self.picture_button(),
             Act::Fit => self.fit(),
             Act::Undo => self.undo_step(),
@@ -887,6 +900,14 @@ impl SketchSession {
         };
         let mut which = kind(&self.op);
         crate::ui::rows(ui, "sketch-op", |ui| {
+            // (faces are parted along the lines themselves)
+            if self.join == Join::Split && (self.target.is_some() || self.tool_index.is_some()) {
+                if self.target.is_some() {
+                    self.join_row(ui);
+                }
+                self.reach_rows(ui);
+                return;
+            }
             ui.label(tr("Makes"));
             egui::ComboBox::from_id_salt("sketch-op-kind")
                 .width(170.0)
@@ -922,12 +943,22 @@ impl SketchSession {
                 (Join::Cut, "Cut"),
                 (Join::Boss, "Boss"),
                 (Join::New, "New body"),
+                (Join::Split, "Split faces"),
             ] {
                 ui.selectable_value(&mut self.join, j, tr(name));
             }
         });
         ui.end_row();
         if before != self.join {
+            // (faces are parted by the lines themselves, a solid is made of what they enclose)
+            match (before, self.join) {
+                (_, Join::Split) => {
+                    self.op = SketchOp::Curves;
+                    self.data.end = crate::seat::End::Blind;
+                }
+                (Join::Split, _) => self.op = self.op_of(0),
+                _ => {}
+            }
             let cut = self.join == Join::Cut;
             if let SketchOp::Extrude { depth }
             | SketchOp::Loft { depth, .. }
@@ -936,6 +967,52 @@ impl SketchSession {
             {
                 *depth = if cut { -depth.abs() } else { depth.abs() };
             }
+        }
+    }
+
+    /// How far the lines that part the body's faces reach: the faces they are drawn on, or
+    /// all those under them, through the body or to a depth.
+    fn reach_rows(&mut self, ui: &mut egui::Ui) {
+        use crate::seat::End;
+        let now = match (self.op, self.data.end) {
+            (SketchOp::Curves, _) => 0,
+            (_, End::Through) => 1,
+            _ => 2,
+        };
+        const NAMES: [&str; 3] = [
+            "only the face it is drawn on",
+            "every face through the body",
+            "the faces down to a depth",
+        ];
+        let mut which = now;
+        ui.label(tr("Splits"));
+        egui::ComboBox::from_id_salt("sketch-split-reach")
+            .width(170.0)
+            .selected_text(tr(NAMES[which]))
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (i, n) in NAMES.iter().enumerate() {
+                    ui.selectable_value(&mut which, i, tr(n));
+                }
+            });
+        ui.end_row();
+        if which != now {
+            let SketchOp::Extrude { depth } = self.op_of(0) else {
+                return;
+            };
+            (self.op, self.data.end) = match which {
+                0 => (SketchOp::Curves, End::Blind),
+                1 => (SketchOp::Extrude { depth }, End::Through),
+                _ => {
+                    let depth = -depth.abs();
+                    (SketchOp::Extrude { depth }, End::Blind)
+                }
+            };
+        }
+        if let (2, SketchOp::Extrude { depth }) = (which, &mut self.op) {
+            ui.label(tr("Depth"));
+            ui.add(crate::units::len(depth).speed(0.1).range(-1e6..=1e6));
+            ui.end_row();
         }
     }
 

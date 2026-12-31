@@ -499,6 +499,14 @@ impl Session {
     /// the body on whose face it is drawn.
     pub(crate) fn sketch_solid(&mut self, args: &Value, revolve: bool) -> Result<Value, String> {
         let sk = self.sketched(args.get("profile").ok_or("'profile' is needed")?)?;
+        let on = args.get("on").filter(|v| !v.is_null());
+        let used = match on.map(|on| string(on, "op")).transpose()? {
+            None => None,
+            Some("add") => Some(BoolOp::Union),
+            Some("cut") => Some(BoolOp::Subtract),
+            Some("split") => Some(BoolOp::Imprint),
+            Some(other) => return Err(format!("op '{other}': add, cut or split")),
+        };
         let (mut op, field, mut by) = if revolve {
             let axis = match args.get("axis").and_then(Value::as_str).unwrap_or("y") {
                 "x" => nurbix_brep::ProfileAxis::X,
@@ -517,6 +525,9 @@ impl Session {
                 angle: angle.v,
             };
             (op, "Angle (°)", angle)
+        } else if used == Some(BoolOp::Imprint) && args.get("depth").is_none_or(Value::is_null) {
+            // (the face alone)
+            (SketchOp::Curves, "Depth", Amount::plain(0.0))
         } else {
             let depth = self.amount(args.get("depth"), "depth")?;
             if depth.v == 0.0 {
@@ -525,17 +536,13 @@ impl Session {
             (SketchOp::Extrude { depth: depth.v }, "Depth", depth)
         };
         let kind = if revolve { "revolve" } else { "extrude" };
-        let Some(on) = args.get("on").filter(|v| !v.is_null()) else {
+        let Some(on) = on else {
             let bound = vec![(vec![0], field.to_string(), by.expr)];
             return self.on_plane(args, kind, sk, op, bound);
         };
         // on a face of a body, as a step of it
         let i = self.index(string(on, "body")?)?;
-        let cut = match string(on, "op")? {
-            "add" => false,
-            "cut" => true,
-            other => return Err(format!("op '{other}': add or cut")),
-        };
+        let used = used.unwrap_or(BoolOp::Union);
         let under = self
             .under(i)
             .ok_or("the body is scaled where it stands: draw on a plane and combine")?;
@@ -570,7 +577,7 @@ impl Session {
         data.sk = sk;
         data.on = Some(seat);
         // (a cut goes into the material)
-        if let (SketchOp::Extrude { depth }, true) = (&mut op, cut) {
+        if let (SketchOp::Extrude { depth }, true) = (&mut op, used != BoolOp::Union) {
             by = by.made(|d| -d, "-@");
             *depth = by.v;
         }
@@ -580,7 +587,7 @@ impl Session {
         };
         let k = params::line_len(&under.geom) as u32;
         let bound = vec![(vec![k, 0], field.to_string(), by.expr)];
-        self.with_tool(i, under, tool, cut, bound)
+        self.with_tool(i, under, tool, used, bound)
             .map_err(|e| format!("{kind} failed: {e}"))
     }
 
@@ -609,23 +616,19 @@ impl Session {
         self.made(args, kind, geom, Xform::translation(at), bound)
     }
 
-    /// `tool` added to body `i` or cut out of it as its next step; an error where that changes
-    /// nothing.
+    /// `tool` added to body `i`, cut out of it or its faces parted by it as its next step; an
+    /// error where that changes nothing.
     fn with_tool(
         &mut self,
         i: usize,
         under: Arc<Operand>,
         tool: Geometry,
-        cut: bool,
+        op: BoolOp,
         bound: Bound,
     ) -> Result<Value, String> {
         let id = self.bodies[i].id;
         let volume = |s: &Session| s.cache.get(id).map_or(0.0, |c| c.volume);
         let before = volume(self);
-        let op = match cut {
-            true => BoolOp::Subtract,
-            false => BoolOp::Union,
-        };
         let geom = Geometry::Boolean {
             a: under,
             b: Arc::new(Operand {
@@ -635,7 +638,9 @@ impl Session {
             op,
         };
         let said = self.change(i, geom, bound)?;
-        if (volume(self) - before).abs() <= 1e-9 * before.abs().max(1.0) {
+        // (faces it does not part are an error already)
+        let same = (volume(self) - before).abs() <= 1e-9 * before.abs().max(1.0);
+        if same && op != BoolOp::Imprint {
             return Err("it misses the body".into());
         }
         Ok(said)
@@ -651,9 +656,10 @@ impl Session {
             "union" => BoolOp::Union,
             "subtract" => BoolOp::Subtract,
             "intersect" => BoolOp::Intersect,
+            "split" => BoolOp::Imprint,
             other => {
                 return Err(format!(
-                    "no operation '{other}' (union, subtract, intersect)"
+                    "no operation '{other}' (union, subtract, intersect, split)"
                 ))
             }
         };
@@ -1005,12 +1011,12 @@ impl Session {
         if let (Some(d), true) = (depth, kind != HoleKind::Tapped) {
             bound.push((vec![k, 0], "Hole depth".to_string(), d.expr));
         }
-        let said =
-            self.with_tool(i, base, tool, true, bound)
-                .map_err(|e| match e.contains("misses") {
-                    true => "the hole misses the body".to_string(),
-                    false => format!("the hole failed: {e}"),
-                })?;
+        let said = self
+            .with_tool(i, base, tool, BoolOp::Subtract, bound)
+            .map_err(|e| match e.contains("misses") {
+                true => "the hole misses the body".to_string(),
+                false => format!("the hole failed: {e}"),
+            })?;
         Ok(said)
     }
 
@@ -1510,6 +1516,40 @@ mod tests {
         let cut = |a: f64, d: f64| a.powi(3) - PI * d * d * a;
         near(&s, "block", cut(20.0, 3.0));
         assert!(s.index("pin").is_err());
+        // a face split along a circle on it, and all of them by a line right through
+        ok(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [30, 20, 10], "name": "pad"}),
+        );
+        let top = face(&mut s, "pad", [0.0, 0.0, 1.0], [0.0, 0.0, 10.0]);
+        let faces = |s: &mut Session| {
+            let i = s.index("pad").unwrap();
+            let id = s.bodies[i].id;
+            let built = s.cache.get(id).unwrap();
+            (built.part.as_ref().unwrap().faces.len(), built.volume)
+        };
+        let on = json!({"body": "pad", "face": top, "op": "split"});
+        ok(
+            &mut s,
+            "extrude",
+            json!({"profile": {"circle": 4}, "on": on}),
+        );
+        assert_eq!(faces(&mut s).0, 7);
+        ok(
+            &mut s,
+            "create",
+            json!({"shape": "box", "size": [30, 20, 30], "at": [15, -5, -10], "name": "half"}),
+        );
+        ok(
+            &mut s,
+            "boolean",
+            json!({"a": "pad", "b": "half", "op": "split"}),
+        );
+        // (the plane at x = 15 goes through the circle, y = 15 beside it)
+        let (count, volume) = faces(&mut s);
+        assert!(count > 11, "{count}");
+        assert!((volume - 6000.0).abs() < 1e-3, "{volume}");
         // a mirror image follows, and an open shell of it
         ok(
             &mut s,

@@ -57,7 +57,7 @@ A plate with a hole and rounded corners:
 8. **File ▸ Save** (Ctrl+S) writes a `.nbx` project. **File ▸ Export ▸ Export STEP…** writes a file any CAD program opens.
 
 ## Sketches
-A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it). A sketch on a face or a reference plane goes with it when it moves; a plane can be made a distance from a face, and the distance can be a parameter.
+A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch on plane**), on a reference plane (**Create ▸ Reference geometry…**) or on a flat face of a body (**Modify ▸ Sketch on face (cut)…** cuts into the body, **(boss)…** adds to it, **(split faces)…** only splits its faces). A sketch on a face or a reference plane goes with it when it moves; a plane can be made a distance from a face, and the distance can be a parameter.
 
 - **Tools:** Line, Rectangle, Circle, Arc, Polygon, Slot, Spline, Ellipse, Text, Trim, Offset, Mirror, Pattern, Move (also turns and scales), Fillet and Chamfer at a corner.
 - **Drawings:** a DXF, DWG or SVG file (a logo, say) dropped on the open sketch is added to it and stays selected; **Move** brings it to its place and size.
@@ -65,6 +65,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Drawing:** a line near level or upright snaps to it and stays so; a point near the origin or another point lands on it. Esc ends the line, then the tool.
 - **Constraints** (on the ribbon, each lit when what is selected suits it; their signs stand on the drawing, a click picks one and Delete removes it): horizontal, vertical, coincident, perpendicular, parallel, tangent, equal, symmetric, collinear and more. **Dimension** fixes a length, a radius, an angle or a distance. A value can be an expression of parameters (see Parameters).
 - **Construction** turns lines into helpers: they hold constraints but stay out of the solid.
+- The model's edges are seen behind the sketch; what you draw near one in its plane is caught by it.
 - **Use model edges** brings a face's outline and picked edges into the sketch.
 - **Picture** (under **More**, or drop a PNG or JPEG file on the sketch) puts a photo, a scan or a catalogue page under the drawing to draw over. **True size** takes two points on it and the distance between them, **Straighten** two points on a line that should be level or upright, **Origin here** the point that comes to the origin.
 
@@ -96,7 +97,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Thread:** pick the round edge at a shaft's or hole's end, then **Modify ▸ Thread**.
 - **Scale:** **Modify ▸ Scale…** makes a body larger or smaller: by a factor, by another along each axis, or to a size you type.
 - **Curves by formulas:** **Create ▸ Curves in space ▸ Equation curve…** draws helices, spirals, waves and any curve you can write; sweep a section along it for a spring or a cable.
-- **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…** (holes, cuts and bosses copied in a row, round an axis, along an edge, at points or all over a face; click a copy's dot to leave it out), **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…**.
+- **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…** (holes, cuts and bosses copied in a row, round an axis, along an edge, at points or all over a face; click a copy's dot to leave it out), **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…** (in two by a plane), **Split faces…** (the body stays one: part of a face then takes a load or a draft of its own).
 - **Standard parts:** **Create ▸ Standard part…** adds bolts, nuts and washers.
 - **Gears:** **Create ▸ Gears…** makes two gears that fit each other: give the teeth, the module and the width. With power and speed it checks their strength. **Insert** puts them in mesh so that one turns the other.
 - **Bearings, keys, retaining rings, pins and seals:** pick a shaft or a bore (**F2**), then **Create ▸ Machine element…**. The sizes that fit are offered, and the keyway or groove is cut for you.

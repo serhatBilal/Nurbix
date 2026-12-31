@@ -58,9 +58,11 @@ impl On {
     }
 }
 
-/// Whether the solid of a sketch depends on the body it is used on.
-pub fn needs_body(data: &SketchData, op: SketchOp) -> bool {
+/// Whether what a sketch makes as the tool of the boolean `used` depends on the body it is used
+/// on.
+pub fn needs_body(data: &SketchData, op: SketchOp, used: BoolOp) -> bool {
     data.on.is_some()
+        || (used == BoolOp::Imprint && matches!(op, SketchOp::Extrude { .. }))
         || data.hole.as_ref().is_some_and(|h| h.depth.is_none())
         || matches!(op, SketchOp::Rib { .. })
         || (matches!(op, SketchOp::Extrude { .. })
@@ -247,6 +249,36 @@ pub fn solid(data: &SketchData, op: SketchOp, place: &Xform, onto: &Part) -> Res
             })
         }
     }
+}
+
+/// The walls over the lines of the sketch of `tool` at `place`, closed or not, to part the faces
+/// of `onto` with: to the depth `depth`, half of it to each side, or both ways through the body.
+pub fn walls(data: &SketchData, depth: f64, place: &Xform, onto: &Part) -> Result<Part, String> {
+    let now = moved(data, place, onto);
+    let data = now.as_ref().unwrap_or(data);
+    let frame = data.plane.frame();
+    let edges = nurbix_brep::wire::sketch_curves(&data.sk, &frame);
+    if edges.is_empty() {
+        return Err("the sketch has no curves".into());
+    }
+    let (from, to) = match data.end {
+        End::Blind | End::UpTo(_) => (0.0, depth),
+        End::Symmetric => (-0.5 * depth, 0.5 * depth),
+        End::Through => {
+            let at = place.frame(&frame);
+            let size = onto.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+            let far = |way: f64| {
+                let far = reach(onto, &at, way).unwrap_or(0.0).max(0.0);
+                way * (far + 0.02 * size) / place.s
+            };
+            (far(-1.0), far(1.0))
+        }
+    };
+    let edges: Vec<Arc<nurbix_brep::topo::Edge>> = edges.into_iter().map(Arc::new).collect();
+    let mut p = nurbix_brep::wire::sheet(&edges, frame.z, from, to)
+        .map_err(|_| "the sketch's lines cannot be extruded".to_string())?;
+    naming::name_base(&mut p);
+    Ok(p.transformed(place))
 }
 
 /// The prism `prism` makes to a (signed) length from the plane of `f`, ending at `face`.
@@ -904,5 +936,109 @@ mod tests {
             ),
         };
         near(volume(&image), (6000.0 - 2.0 * PI * 9.0) * 10.0);
+    }
+
+    /// The block's faces parted along the sketch of `d`.
+    fn parted(base: Geometry, d: &SketchData, how: SketchOp) -> Geometry {
+        Geometry::Boolean {
+            a: op(base),
+            b: op(Geometry::Sketch {
+                data: Arc::new(d.clone()),
+                op: how,
+            }),
+            op: BoolOp::Imprint,
+        }
+    }
+
+    #[test]
+    fn faces_are_split_along_a_sketch_and_follow_it() {
+        let up = [0.0, 0.0, 1.0];
+        let base = block(40.0, 30.0, 20.0);
+        let d = sketch_on(&base, up, [15.0, 12.0, 20.0], 5.0);
+        // the face alone: a disc in it, whatever the block's height
+        for h in [20.0, 8.0, 33.0] {
+            let g = parted(block(40.0, 30.0, h), &d, SketchOp::Curves);
+            let p = part(&g);
+            assert_eq!(p.faces.len(), 7, "{h}");
+            near(volume(&g), 1200.0 * h);
+            let discs = p.faces.iter().filter(|f| {
+                f.loops.len() == 1
+                    && (f.loops[0].coedges.iter()).all(|ce| (ce.edge.start.z - h).abs() < 1e-9)
+                    && f.loops[0].coedges.iter().all(|ce| ce.edge.parting)
+            });
+            assert_eq!(discs.count(), 1, "{h}");
+        }
+        // through the body: both ends and nothing else; down to a depth: as the top alone
+        let mut through = d.clone();
+        through.end = End::Through;
+        let deep = SketchOp::Extrude { depth: -4.0 };
+        assert_eq!(part(&parted(base.clone(), &through, deep)).faces.len(), 8);
+        assert_eq!(part(&parted(base.clone(), &d, deep)).faces.len(), 7);
+        // what is made after it keeps them apart: a round, a cut, a draft beside it
+        let g = parted(base.clone(), &d, SketchOp::Curves);
+        let p = part(&g);
+        let edge = (0..p.edges().len())
+            .find(|i| {
+                let e = &p.edges()[*i];
+                e.start.z > 19.0 && e.end.z > 19.0 && !e.parting && e.start.x + e.end.x > 79.0
+            })
+            .unwrap();
+        let round = Geometry::Fillet {
+            base: op(g.clone()),
+            edge: nurbix_brep::EdgeRef::of(&p, edge),
+            size: 3.0,
+            size_end: None,
+            chamfer: false,
+            bevel: None,
+            smooth: false,
+            chain: false,
+            more: Vec::new(),
+        };
+        assert_eq!(part(&round).faces.len(), 8);
+        let hole = sketch_on(&base, up, [32.0, 20.0, 20.0], 2.0);
+        let drilled = with(round, &hole, -30.0, BoolOp::Subtract);
+        let p = part(&drilled);
+        assert_eq!(p.faces.len(), 9);
+        let marked = p.edges().iter().filter(|e| e.parting).count();
+        assert!(marked > 0);
+        // and as a feature repeated along the block
+        let row = Geometry::Pattern {
+            base: op(parted(block(80.0, 30.0, 20.0), &d, SketchOp::Curves)),
+            how: crate::pattern::Pattern::new(
+                1,
+                crate::pattern::PatternKind::Linear {
+                    dir: [1.0, 0.0, 0.0],
+                    count: 4.0,
+                    step: 15.0,
+                    dir2: [0.0, 1.0, 0.0],
+                    count2: 1.0,
+                    step2: 0.0,
+                },
+            ),
+        };
+        assert_eq!(part(&row).faces.len(), 10);
+    }
+
+    #[test]
+    fn a_split_that_splits_nothing_says_so() {
+        let base = block(40.0, 30.0, 20.0);
+        let mut d = sketch_on(&base, [0.0, 0.0, 1.0], [15.0, 12.0, 20.0], 5.0);
+        d.sk = nurbix_solver::Sketch::new();
+        let (a, b) = (d.sk.add_point(2.0, 2.0), d.sk.add_point(9.0, 9.0));
+        d.sk.add_line(a, b);
+        let why = |g: &Geometry| crate::model::build(g).error.unwrap_or_default();
+        let g = parted(base.clone(), &d, SketchOp::Curves);
+        let e = why(&g);
+        assert!(e.contains("does not go right across the surface"), "{e}");
+        let far = Geometry::Boolean {
+            a: op(base),
+            b: Arc::new(Operand {
+                geom: block(5.0, 5.0, 5.0),
+                xf: Xform::translation(Vec3::new(500.0, 0.0, 0.0)),
+            }),
+            op: BoolOp::Imprint,
+        };
+        let e = why(&far);
+        assert!(e.contains("do not cross"), "{e}");
     }
 }

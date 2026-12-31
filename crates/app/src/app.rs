@@ -1414,6 +1414,14 @@ impl eframe::App for NurbixApp {
                 s.reference_asked = true;
             }
         }
+        // (and is laid over the model, seen along its normal)
+        let over = self
+            .sketch
+            .as_ref()
+            .is_some_and(|s| s.behind_on != Some(s.data.plane) && self.cache.holds(&self.bodies));
+        if over {
+            self.lay_behind();
+        }
         if let Some((id, as_body)) = self.sheet_flat.take() {
             self.flat_pattern(id, as_body);
         }

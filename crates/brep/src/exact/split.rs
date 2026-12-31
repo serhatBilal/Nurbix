@@ -127,6 +127,17 @@ fn area(f: &Face, p: &TessParams) -> Result<f64, SplitError> {
     Ok(crate::massprops::mass_props(&part, &mesh, &tags).area)
 }
 
+/// Whether a flat face has one outline, the others being holes in it, by the ways they run.
+fn framed(f: &Face, size: f64) -> bool {
+    if !matches!(f.surface, Surface::Plane(_)) {
+        return true;
+    }
+    let area = |l: &Loop| crate::tess::loop_uv_area(f, l, 1e-4 * size);
+    let areas: Option<Vec<f64>> = f.loops.iter().map(area).collect();
+    let way = if f.same_sense { 1.0 } else { -1.0 };
+    areas.is_none_or(|a| a.iter().filter(|a| **a * way > 0.0).count() == 1)
+}
+
 /// The cuts of a face without those that lead nowhere: an end of theirs is met by no other
 /// cut and by no edge of the face.
 fn leading(work: &Work, f: &Face, cuts: &[usize]) -> Vec<usize> {
@@ -159,6 +170,88 @@ fn leading(work: &Work, f: &Face, cuts: &[usize]) -> Vec<usize> {
         if left.len() == before {
             return left;
         }
+    }
+}
+
+/// Which side of a body points are on.
+struct Asked<'a> {
+    sounding: Sounding<'a>,
+    closed: bool,
+    /// Curves laid on a surface: their cuts, and the faces they lie on.
+    laid: Vec<(Arc<Edge>, usize, &'a Face)>,
+}
+
+impl<'a> Asked<'a> {
+    /// Asked of `of`, which `closed` is a solid or a surface, or of the curves it is, laid on
+    /// the solid `k` of `work`.
+    fn new(of: &'a Part, closed: bool, work: &Work<'a>, k: usize) -> Self {
+        let mut laid = Vec::new();
+        for cut in work.cuts.iter().filter(|_| of.is_wire()) {
+            if let [face] = cut.on[k].as_slice() {
+                laid.push((cut.edge.clone(), *face, &work.parts[k].faces[*face]));
+            }
+        }
+        Asked {
+            sounding: Sounding::new(of),
+            closed,
+            laid,
+        }
+    }
+
+    /// The side of the curves the points `samples` are on: ahead of what lies left of them.
+    /// Told where a point is most squarely beside the curve nearest it (those of the face `on`,
+    /// where that is known); at a corner by both the curves that meet there.
+    fn beside(&self, samples: &[Vec3], on: Option<usize>) -> Side {
+        let mut best = (0.0, Side::Out);
+        for p in samples {
+            let mut near: Vec<(f64, f64)> = Vec::new();
+            for (e, face, f) in &self.laid {
+                if on.is_some_and(|i| i != *face) {
+                    continue;
+                }
+                let t = param_on(e, *p);
+                let q = e.curve.point(t);
+                let along = e.curve.tangent(t) * if e.same_sense() { 1.0 } else { -1.0 };
+                let left = unit(face_normal(f, q).cross(along));
+                near.push(((*p - q).length(), left.dot(unit(*p - q))));
+            }
+            let least = near.iter().map(|n| n.0).fold(f64::MAX, f64::min);
+            let here = near.iter().filter(|n| n.0 <= least * (1.0 + 1e-9) + 1e-12);
+            let over: f64 = here.map(|n| n.1).sum();
+            if over.abs() > best.0 {
+                best = (over.abs(), if over > 0.0 { Side::Out } else { Side::In });
+            }
+        }
+        best.1
+    }
+
+    /// The side the points `samples` (of one piece, of the face `on` where it is one) are on.
+    /// (A solid's border is nowhere: asked by its triangles; a surface parts only what it
+    /// crosses.)
+    fn side(&mut self, samples: &[Vec3], on: Option<usize>) -> Result<Side, Exact> {
+        if !self.laid.is_empty() {
+            return Ok(self.beside(samples, on));
+        }
+        let (mesh, _) = self.sounding.at(samples)?;
+        let mut far: Vec<(f64, bool)> = samples.iter().map(|p| nearest(mesh, *p)).collect();
+        far.sort_by(|x, y| y.0.total_cmp(&x.0));
+        if self.closed {
+            let most = far.first().map_or(0.0, |f| f.0);
+            let clear = |p: &&Vec3| nearest(mesh, **p).0 >= 0.5 * most;
+            let points: Vec<&Vec3> = samples.iter().filter(clear).collect();
+            let within = points
+                .iter()
+                .filter(|p| crate::features::inside(mesh, ***p));
+            return Ok(if 2 * within.count() > points.len() {
+                Side::In
+            } else {
+                Side::Out
+            });
+        }
+        Ok(match far.first() {
+            Some((_, false)) => Side::In,
+            _ => Side::Out,
+        })
     }
 }
 
@@ -220,37 +313,10 @@ pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
         if part.faces.is_empty() {
             continue;
         }
-        // (a solid's border is nowhere: asked by its triangles; a surface parts only what it
-        // crosses)
         let other = parts[1 - k];
-        let mut sounding = Sounding::new(other);
         let closed = !open[1 - k] && !other.is_wire();
-        let mut probe = |samples: &[Vec3]| -> Result<Side, Exact> {
-            // (pieces a curve does not touch: ahead of it, as good as any)
-            if other.is_wire() {
-                return Ok(Side::Out);
-            }
-            let (mesh, _) = sounding.at(samples)?;
-            let mut far: Vec<(f64, bool)> = samples.iter().map(|p| nearest(mesh, *p)).collect();
-            far.sort_by(|x, y| y.0.total_cmp(&x.0));
-            if closed {
-                let most = far.first().map_or(0.0, |f| f.0);
-                let clear = |p: &&Vec3| nearest(mesh, **p).0 >= 0.5 * most;
-                let points: Vec<&Vec3> = samples.iter().filter(clear).collect();
-                let within = points
-                    .iter()
-                    .filter(|p| crate::features::inside(mesh, ***p));
-                return Ok(if 2 * within.count() > points.len() {
-                    Side::In
-                } else {
-                    Side::Out
-                });
-            }
-            Ok(match far.first() {
-                Some((_, false)) => Side::In,
-                _ => Side::Out,
-            })
-        };
+        let mut asked = Asked::new(other, closed, &work, k);
+        let mut probe = |samples: &[Vec3]| asked.side(samples, None);
         let mut on_face: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut touched: HashSet<usize> = HashSet::new();
         for (c, cut) in work.cuts.iter().enumerate() {
@@ -343,6 +409,218 @@ pub fn split(a: &Part, b: &Part) -> Result<Split, SplitError> {
         return Err(SplitError::Apart);
     }
     Ok(split)
+}
+
+/// `a` (a solid or a surface) as it is, its faces parted where `b` crosses them: a solid, a
+/// surface, or curves laid on `a`. A cut that ends inside a face parts nothing there and is
+/// left out. The edges made so stay ([`Edge::parting`]): later steps do not make the faces
+/// one again. Lines and walls of `b` that cross or meet one another part `a` in turn.
+pub fn imprint(a: &Part, b: &Part) -> Result<Part, SplitError> {
+    let apart = pieces_of(b);
+    if apart.len() < 2 {
+        return imprint_one(a, b).map(|(part, _)| part);
+    }
+    let mut out: Option<Part> = None;
+    let mut why = SplitError::Apart;
+    let mut waiting: Vec<&Part> = apart.iter().collect();
+    // (a line that ends inside a face parts it once the one it ends at is there)
+    loop {
+        let mut again = Vec::new();
+        let mut parted = false;
+        for piece in waiting {
+            match imprint_one(out.as_ref().unwrap_or(a), piece) {
+                Ok((part, whole)) => {
+                    out = Some(part);
+                    parted = true;
+                    if !whole {
+                        again.push(piece);
+                    }
+                }
+                Err(SplitError::Joined) => {
+                    why = SplitError::Joined;
+                    again.push(piece);
+                }
+                Err(SplitError::Apart) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if !parted || again.is_empty() {
+            return out.ok_or(why);
+        }
+        waiting = again;
+    }
+}
+
+/// The chains of a body's curves, the connected pieces of a surface; a solid as it is.
+fn pieces_of(b: &Part) -> Vec<Part> {
+    if b.is_wire() {
+        let of = |chain: Vec<Edge>| Part {
+            wires: chain.into_iter().map(Arc::new).collect(),
+            ..Default::default()
+        };
+        return crate::wire::chains(&b.wires).into_iter().map(of).collect();
+    }
+    let mut group: Vec<usize> = (0..b.faces.len()).collect();
+    fn find(g: &mut [usize], mut x: usize) -> usize {
+        while g[x] != x {
+            g[x] = g[g[x]];
+            x = g[x];
+        }
+        x
+    }
+    let mut owner: HashMap<Key, (usize, usize)> = HashMap::new();
+    for (i, f) in b.faces.iter().enumerate() {
+        for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+            let (first, uses) = owner.entry(Arc::as_ptr(&ce.edge)).or_insert((i, 0));
+            *uses += 1;
+            let (x, y) = (find(&mut group, *first), find(&mut group, i));
+            group[x.max(y)] = x.min(y);
+        }
+    }
+    if owner.values().all(|(_, uses)| *uses == 2) {
+        return vec![b.clone()];
+    }
+    let mut out: Vec<(usize, Part)> = Vec::new();
+    for (i, f) in b.faces.iter().enumerate() {
+        let g = find(&mut group, i);
+        match out.iter_mut().find(|(k, _)| *k == g) {
+            Some((_, part)) => part.faces.push(f.clone()),
+            None => out.push((
+                g,
+                Part {
+                    faces: vec![f.clone()],
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+    out.into_iter().map(|(_, part)| part).collect()
+}
+
+/// [`imprint`] by one piece, and whether all of it that crosses a face parts it.
+fn imprint_one(a: &Part, b: &Part) -> Result<(Part, bool), SplitError> {
+    let laid = b.is_wire().then(|| one_way(b));
+    let ((whole, halves), (other, _)) =
+        (a.rings_halved(), laid.as_ref().unwrap_or(b).rings_halved());
+    let mut uses: [Uses; 2] = Default::default();
+    for (uses, part) in uses.iter_mut().zip([&*whole, &*other]) {
+        for (fi, f) in part.faces.iter().enumerate() {
+            for ce in f.loops.iter().flat_map(|l| &l.coedges) {
+                let of = uses.entry(Arc::as_ptr(&ce.edge)).or_default();
+                of.push((fi, ce.forward));
+            }
+        }
+        if uses.values().any(|u| u.len() > 2) {
+            return Err(SplitError::Unfit("an edge of more than two faces"));
+        }
+    }
+    let closed = uses[0].values().all(|u| u.len() == 2);
+    let bounded = !other.is_wire() && uses[1].values().all(|u| u.len() == 2);
+    let (mut work, subs) = cut_up(&whole, &other, uses, super::TOL, &mut 0.0)?;
+    let mut asked = Asked::new(&other, bounded, &work, 0);
+    let size = work.size;
+    let mut on_face: Vec<Vec<usize>> = vec![Vec::new(); whole.faces.len()];
+    for (c, cut) in work.cuts.iter().enumerate() {
+        if let [face] = cut.on[0].as_slice() {
+            if !own_edge(&subs, &whole, *face, c) {
+                on_face[*face].push(c);
+            }
+        }
+    }
+    let crossed = on_face.iter().any(|cuts| !cuts.is_empty());
+    let params = TessParams {
+        deflection: 1e-4 * size,
+        max_angle: 0.1,
+        refine: false,
+    };
+    let mut faces: Vec<Face> = Vec::new();
+    let mut made: HashSet<Key> = HashSet::new();
+    let mut parted = false;
+    let mut all = true;
+    for (index, f) in whole.faces.iter().enumerate() {
+        let cuts = leading(&work, f, &on_face[index]);
+        all &= cuts.len() == on_face[index].len();
+        for c in &cuts {
+            let mut edge = (*work.cuts[*c].edge).clone();
+            edge.parting = true;
+            work.cuts[*c].edge = Arc::new(edge);
+        }
+        let mut pieces = |cuts: &[usize]| -> Result<Vec<Face>, SplitError> {
+            // (the pieces on one side of the cuts by themselves: together they would show as
+            // one)
+            let mut on: [Vec<Vec<CoEdge>>; 2] = Default::default();
+            for r in rings(&work, &subs, 0, index, cuts)? {
+                let side = match r.inside {
+                    Some(side) => side,
+                    None if cuts.is_empty() => Side::Out,
+                    None => asked.side(&r.samples, Some(index))?,
+                };
+                let ring = without_spurs(r.coedges);
+                if !ring.is_empty() {
+                    on[usize::from(side != Side::Out)].push(ring);
+                }
+            }
+            let mut out: Vec<Vec<Loop>> = Vec::new();
+            for rings in on.into_iter().filter(|rings| !rings.is_empty()) {
+                match cuts.is_empty() {
+                    // (its own outlines, with the corners the others have got)
+                    true => out.push(rings.into_iter().map(|coedges| Loop { coedges }).collect()),
+                    false => out.extend(regions(f, rings, size)?),
+                }
+            }
+            // (the two sides of a seam are no two pieces)
+            if !cuts.is_empty() {
+                out = without_seams(f, out, size);
+            }
+            let face = |loops| Face {
+                surface: f.surface.clone(),
+                same_sense: f.same_sense,
+                loops,
+            };
+            Ok(out.into_iter().map(face).collect())
+        };
+        let mut of = pieces(&cuts)?;
+        if !cuts.is_empty() {
+            if of.len() > 1 {
+                let all = of.iter().map(|f| area(f, &params));
+                let covered = all.sum::<Result<f64, SplitError>>()?;
+                if !of.iter().all(|f| framed(f, size)) {
+                    return Err(SplitError::Unfit(
+                        "a cut face's pieces cannot be told apart",
+                    ));
+                }
+                let before = area(f, &params)?;
+                if (covered - before).abs() > 2e-3 * before + 1e-9 * size * size {
+                    return Err(SplitError::Unfit("the pieces do not cover the surface"));
+                }
+                parted = true;
+                made.extend(cuts.iter().map(|c| Arc::as_ptr(&work.cuts[*c].edge)));
+            } else {
+                // (cut into, not through: a line from rim to rim along a round wall)
+                all = false;
+                of = pieces(&[])?;
+            }
+        }
+        faces.extend(of);
+    }
+    if !parted {
+        return Err(match crossed {
+            true => SplitError::Joined,
+            false => SplitError::Apart,
+        });
+    }
+    join_edges(&mut faces, made, size);
+    rings_whole(&mut faces, &halves);
+    if closed && sound(&faces, size).is_none() {
+        return Err(SplitError::Unfit("the pieces do not close up"));
+    }
+    let part = Part {
+        name: a.name.clone(),
+        color: a.color,
+        faces,
+        ..Default::default()
+    };
+    Ok((part, all))
 }
 
 /// Whether the cut `c` is a piece of an edge of the face itself.
@@ -612,6 +890,197 @@ mod tests {
         ];
         let short = laid(crate::wire::through(&short, false, [None; 2]).unwrap());
         assert_eq!(split(&a, &short).err(), Some(SplitError::Joined));
+    }
+
+    fn parting(p: &Part) -> usize {
+        p.edges().iter().filter(|e| e.parting).count()
+    }
+
+    fn closed(p: &Part) {
+        assert!(p.edges().iter().all(|e| !e.is_degenerate()));
+        let mut uses: HashMap<Key, usize> = HashMap::new();
+        for ce in p
+            .faces
+            .iter()
+            .flat_map(|f| &f.loops)
+            .flat_map(|l| &l.coedges)
+        {
+            *uses.entry(Arc::as_ptr(&ce.edge)).or_default() += 1;
+        }
+        assert!(uses.values().all(|n| *n == 2));
+    }
+
+    #[test]
+    fn faces_are_parted_and_stay_so() {
+        // a box parted at half its height by a sheet right across it: its four sides in two
+        let b = box_part(10.0, 10.0, 10.0);
+        let lid = at(&sheet(30.0, 30.0, 1.0), -10.0, -10.0, 5.0);
+        let two = imprint(&b, &lid).unwrap();
+        assert_eq!((two.faces.len(), parting(&two)), (10, 4));
+        closed(&two);
+        near(area_of(&two), 600.0, 1e-6);
+        // a tool standing on its top marks a round there and nothing else
+        let pin = at(&cylinder_part(2.0, 8.0), 5.0, 5.0, 8.0);
+        let marked = imprint(&b, &pin).unwrap();
+        assert_eq!((marked.faces.len(), parting(&marked)), (7, 1));
+        closed(&marked);
+        // neither the merging of faces nor a cut next to them makes them one again
+        assert_eq!(crate::unify(&two).faces.len(), 10);
+        assert_eq!(crate::unify(&marked).faces.len(), 7);
+        let drill = at(&cylinder_part(1.0, 30.0), 2.0, 2.0, -10.0);
+        for (p, n) in [(&two, 11), (&marked, 8)] {
+            let cut = crate::boolean(p, &drill, BoolOp::Subtract).unwrap();
+            assert_eq!(crate::unify(&cut).faces.len(), n);
+            closed(&cut);
+        }
+        // through the parted sides as well
+        let across = cylinder_part(1.0, 30.0)
+            .transformed(&Xform::rotation_about(v(0.0, 1.0, 0.0), PI / 2.0));
+        let across = at(&across, -10.0, 5.0, 5.0);
+        let cut = crate::unify(&crate::boolean(&two, &across, BoolOp::Subtract).unwrap());
+        assert_eq!(cut.faces.len(), 10 + 1);
+        closed(&cut);
+        // a step that makes its edges anew (a round over the parted side): marked again
+        let named = |mut p: Part| {
+            crate::naming::name_base(&mut p);
+            p
+        };
+        let base = named(two.clone());
+        let mut anew = two.clone();
+        for ce in (anew.faces.iter_mut())
+            .flat_map(|f| &mut f.loops)
+            .flat_map(|l| &mut l.coedges)
+        {
+            let mut e = (*ce.edge).clone();
+            e.parting = false;
+            ce.edge = Arc::new(e);
+        }
+        crate::sew::sew(&mut anew.faces, 1e-7);
+        assert_eq!(parting(&anew), 0);
+        crate::naming::inherit(&mut anew, &base, None, 1);
+        assert_eq!(parting(&anew), 4);
+        // moved, scaled: still parted
+        let moved = at(&two, 1.0, 2.0, 3.0);
+        assert_eq!(parting(&moved), 4);
+    }
+
+    #[test]
+    fn round_faces_are_parted_too() {
+        let rod = cylinder_part(5.0, 20.0);
+        let lid = at(&sheet(30.0, 30.0, 1.0), -15.0, -15.0, 8.0);
+        // a band round it
+        let two = imprint(&rod, &lid).unwrap();
+        assert_eq!((two.faces.len(), parting(&two)), (4, 1));
+        closed(&two);
+        near(area_of(&two), 2.0 * PI * 25.0 + 2.0 * PI * 5.0 * 20.0, 1e-3);
+        assert_eq!(crate::unify(&two).faces.len(), 4);
+        // a hole's outline on its wall: the round patch is a face of its own
+        let across = cylinder_part(2.0, 30.0)
+            .transformed(&Xform::rotation_about(v(0.0, 1.0, 0.0), PI / 2.0));
+        let spot = imprint(&rod, &at(&across, 0.0, 0.0, 10.0)).unwrap();
+        assert_eq!(spot.faces.len(), 4);
+        closed(&spot);
+        near(area_of(&spot), area_of(&rod), 1e-3);
+        // a wall along its axis marks it on both sides: the wall and the ends in two
+        let wall =
+            sheet(30.0, 40.0, 1.0).transformed(&Xform::rotation_about(v(1.0, 0.0, 0.0), PI / 2.0));
+        let halves = imprint(&rod, &at(&wall, -15.0, 0.0, -10.0)).unwrap();
+        assert_eq!(halves.faces.len(), 6);
+        closed(&halves);
+    }
+
+    #[test]
+    fn lines_and_their_walls_part_faces_in_turn() {
+        use crate::wire::{sheet, wire_part};
+        let line = |a: Vec3, b: Vec3| {
+            let d = b - a;
+            let dir = d * (1.0 / d.length());
+            Edge::spanning(Curve::Line { o: a, dir }, a, b, 0.0, d.length())
+        };
+        let ring = |x: f64, y: f64, z: f64, radius: f64| {
+            let frame = Frame {
+                o: v(x, y, z),
+                ..WORLD
+            };
+            let p = v(x + radius, y, z);
+            Edge::spanning(Curve::Circle { frame, radius }, p, p, 0.0, 2.0 * PI)
+        };
+        let b = box_part(10.0, 10.0, 10.0);
+        let vol = |p: &Part| {
+            let (m, r) = crate::tess::tessellate_part(p, &TessParams::for_part(p));
+            assert_eq!(r.failed_faces, 0);
+            m.signed_volume()
+        };
+        // drawn on the top (and over its rim); and faces they make of it
+        let drawn: [(Vec<Edge>, usize); 7] = [
+            (vec![line(v(-2.0, 3.0, 10.0), v(12.0, 4.0, 10.0))], 2),
+            (vec![line(v(0.0, 3.0, 10.0), v(10.0, 4.0, 10.0))], 2),
+            (vec![ring(5.0, 5.0, 10.0, 2.0)], 2),
+            // circles that cross
+            (
+                vec![ring(4.0, 5.0, 10.0, 2.0), ring(6.0, 5.0, 10.0, 2.0)],
+                4,
+            ),
+            // a cross
+            (
+                vec![
+                    line(v(0.0, 5.0, 10.0), v(10.0, 5.0, 10.0)),
+                    line(v(5.0, 0.0, 10.0), v(5.0, 10.0, 10.0)),
+                ],
+                4,
+            ),
+            // a line that ends at the next one
+            (
+                vec![
+                    line(v(0.0, 5.0, 10.0), v(5.0, 5.0, 10.0)),
+                    line(v(5.0, 0.0, 10.0), v(5.0, 10.0, 10.0)),
+                ],
+                3,
+            ),
+            // a corner, and a line that ends inside
+            (
+                vec![
+                    line(v(0.0, 5.0, 10.0), v(5.0, 5.0, 10.0)),
+                    line(v(5.0, 5.0, 10.0), v(5.0, 0.0, 10.0)),
+                    line(v(8.0, 8.0, 10.0), v(8.0, 12.0, 10.0)),
+                ],
+                2,
+            ),
+        ];
+        for (k, (edges, pieces)) in drawn.into_iter().enumerate() {
+            let laid = imprint(&b, &wire_part(edges.clone(), "lines"));
+            let laid = laid.unwrap_or_else(|e| panic!("{k}: {e:?}"));
+            assert_eq!(laid.faces.len(), 5 + pieces, "{k}");
+            near(vol(&laid), 1000.0, 1e-6);
+            near(area_of(&laid), 600.0, 0.05);
+            let edges: Vec<Arc<Edge>> = edges.into_iter().map(Arc::new).collect();
+            // their walls, from the face they are drawn on down into the box, or through it
+            for (depth, below) in [(4.0, 1), (12.0, pieces)] {
+                let walls = sheet(&edges, v(0.0, 0.0, -1.0), 0.0, depth).unwrap();
+                let cut = imprint(&b, &walls);
+                let cut = cut.unwrap_or_else(|e| panic!("{k} {depth}: {e:?}"));
+                near(vol(&cut), 1000.0, 1e-6);
+                near(area_of(&cut), 600.0, 0.05);
+                assert!(cut.faces.len() >= 4 + pieces + below, "{k} {depth}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_parts_no_face_is_refused() {
+        let b = box_part(10.0, 10.0, 10.0);
+        let sheet = |x: f64, y: f64| {
+            sheet(x, y, 1.0).transformed(&Xform::rotation_about(v(1.0, 0.0, 0.0), PI / 2.0))
+        };
+        // a wall that ends inside the top
+        let short = at(&sheet(5.0, 4.0), -1.0, 5.0, 8.0);
+        assert_eq!(imprint(&b, &short).err(), Some(SplitError::Joined));
+        let away = at(&sheet(5.0, 4.0), 50.0, 5.0, 8.0);
+        assert_eq!(imprint(&b, &away).err(), Some(SplitError::Apart));
+        // one line along a round wall opens it without parting it
+        let rod = cylinder_part(5.0, 20.0);
+        let side = at(&sheet(8.0, 40.0), 2.0, 0.0, -10.0);
+        assert_eq!(imprint(&rod, &side).err(), Some(SplitError::Joined));
     }
 
     #[test]

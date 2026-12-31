@@ -14,6 +14,9 @@ pub struct Edge {
     /// unwrapped so that the edge runs monotonically from `ta` to `tb`.
     ta: f64,
     tb: f64,
+    /// It parts one surface into two faces on purpose ([`crate::imprint`]): the two are not
+    /// made one again.
+    pub parting: bool,
     /// The box round the points [`Part::bounds`] samples on the edge, found when first asked
     /// for (edges are not changed once made).
     extent: Extent,
@@ -111,6 +114,7 @@ impl Edge {
             end,
             ta,
             tb,
+            parting: false,
             extent: Extent::default(),
         }
     }
@@ -125,6 +129,7 @@ impl Edge {
             end,
             ta,
             tb,
+            parting: false,
             extent: Extent::default(),
         }
     }
@@ -163,6 +168,12 @@ impl Edge {
                 )
             })
         })
+    }
+
+    /// The edge parting what `other` parts.
+    pub(crate) fn like(mut self, other: &Edge) -> Edge {
+        self.parting = other.parting;
+        self
     }
 
     /// Curve parameters at `start` and at `end`.
@@ -506,8 +517,8 @@ impl Part {
                 let (ta, tb) = e.range();
                 let mid = 0.5 * (ta + tb);
                 let p = e.curve.point(mid);
-                let first = Edge::spanning(e.curve.clone(), e.start, p, ta, mid);
-                let second = Edge::spanning(e.curve.clone(), p, e.end, mid, tb);
+                let first = Edge::spanning(e.curve.clone(), e.start, p, ta, mid).like(&e);
+                let second = Edge::spanning(e.curve.clone(), p, e.end, mid, tb).like(&e);
                 halves.push((e, [Arc::new(first), Arc::new(second)]));
             }
         }

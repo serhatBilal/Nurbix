@@ -336,7 +336,7 @@ pub fn stretched(part: &Part, how: Stretch) -> Result<Part, StretchError> {
     let image = |e: &Arc<Edge>| {
         let curve = how.curve(&e.curve)?;
         let (a, b) = (how.point(e.start), how.point(e.end));
-        Some(Arc::new(Edge::new(curve, a, b, e.same_sense())))
+        Some(Arc::new(Edge::new(curve, a, b, e.same_sense()).like(e)))
     };
     let mut done: HashMap<*const Edge, Arc<Edge>> = HashMap::new();
     let mut faces = Vec::with_capacity(part.faces.len());

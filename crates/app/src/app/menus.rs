@@ -31,6 +31,8 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SheetMetal => "a flat base with flanges bent from its edges; sizes, bends and the flat pattern in Properties",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
         Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
+        Cmd::SketchSplit => "lines drawn on the face part it: its pieces take a load, a draft or a round each by itself, the body stays as it is",
+        Cmd::SplitFaces => "the faces of the selected body parted where a plane crosses them, the body still one: for draft from a parting line, loads and rounds on part of a face",
         Cmd::Unify => "neighbouring faces of one plane, cylinder or cone made one face, and edges of one line or circle one edge",
         Cmd::MeshToSolid => "a closed mesh (STL, OBJ, 3MF, JT) made a solid: its planes, cylinders, cones, spheres and tori exact faces, free-form ones faces of triangles",
         Cmd::Minkowski => "a body swept over a convex one: rounded by a ball, grown by a box",
@@ -98,7 +100,7 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         }
         Cmd::Thread => "Enable View > Select edges and click an edge",
         Cmd::RoundCorner => "Select edges, then click an edge close to the corner you want",
-        Cmd::SketchCut | Cmd::SketchBoss | Cmd::Hole => {
+        Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit | Cmd::Hole => {
             "View > Select faces, then click a planar face"
         }
         Cmd::MoveFace | Cmd::DraftFaces | Cmd::DeleteFace | Cmd::Boss | Cmd::Lip => {
@@ -392,6 +394,7 @@ impl NurbixApp {
                     self.item(ui, c, Some(i));
                 }
                 self.items(ui, &[Cmd::SketchCut, Cmd::SketchBoss]);
+                self.item(ui, Cmd::SketchSplit, Some(Icon::SplitFace));
                 ui.separator();
                 self.items(ui, &[Cmd::MoveFace, Cmd::DraftFaces, Cmd::DeleteFace]);
                 self.items(ui, &[Cmd::Boss, Cmd::Lip, Cmd::OwnFeature]);
@@ -405,7 +408,9 @@ impl NurbixApp {
                 });
                 ui.separator();
                 self.item(ui, Cmd::Boolean, Some(Icon::Boolean));
-                self.items(ui, &[Cmd::Split, Cmd::Unify, Cmd::Mold]);
+                self.items(ui, &[Cmd::Split]);
+                self.item(ui, Cmd::SplitFaces, Some(Icon::SplitFace));
+                self.items(ui, &[Cmd::Unify, Cmd::Mold]);
                 ui.separator();
                 self.items(
                     ui,

@@ -548,12 +548,15 @@ impl Part {
                                         .or_insert_with(|| {
                                             let e = &ce.edge;
                                             let (curve, reversed) = m.curve(&e.curve);
-                                            Arc::new(Edge::new(
-                                                curve,
-                                                m.point(e.start),
-                                                m.point(e.end),
-                                                e.same_sense() != reversed,
-                                            ))
+                                            Arc::new(
+                                                Edge::new(
+                                                    curve,
+                                                    m.point(e.start),
+                                                    m.point(e.end),
+                                                    e.same_sense() != reversed,
+                                                )
+                                                .like(e),
+                                            )
                                         })
                                         .clone();
                                     CoEdge {
@@ -579,7 +582,7 @@ impl Part {
                 .map(|e| {
                     let (curve, reversed) = m.curve(&e.curve);
                     let (a, b) = (m.point(e.start), m.point(e.end));
-                    Arc::new(Edge::new(curve, a, b, e.same_sense() != reversed))
+                    Arc::new(Edge::new(curve, a, b, e.same_sense() != reversed).like(e))
                 })
                 .collect(),
         })
@@ -610,12 +613,15 @@ impl Part {
                                     .entry(Arc::as_ptr(&ce.edge))
                                     .or_insert_with(|| {
                                         let e = &ce.edge;
-                                        Arc::new(Edge::new(
-                                            x.curve(&e.curve),
-                                            x.point(e.start),
-                                            x.point(e.end),
-                                            e.same_sense(),
-                                        ))
+                                        Arc::new(
+                                            Edge::new(
+                                                x.curve(&e.curve),
+                                                x.point(e.start),
+                                                x.point(e.end),
+                                                e.same_sense(),
+                                            )
+                                            .like(e),
+                                        )
                                     })
                                     .clone();
                                 CoEdge {
@@ -639,7 +645,7 @@ impl Part {
                 .iter()
                 .map(|e| {
                     let (a, b) = (x.point(e.start), x.point(e.end));
-                    Arc::new(Edge::new(x.curve(&e.curve), a, b, e.same_sense()))
+                    Arc::new(Edge::new(x.curve(&e.curve), a, b, e.same_sense()).like(e))
                 })
                 .collect(),
         }

@@ -111,7 +111,7 @@ pub(crate) fn pieces(e: &Edge, cuts: &[(f64, Vec3)]) -> Vec<Arc<Edge>> {
                 }
                 c => c.clone(),
             };
-            Arc::new(Edge::new(curve, a, b, e.same_sense()))
+            Arc::new(Edge::new(curve, a, b, e.same_sense()).like(e))
         })
         .collect()
 }

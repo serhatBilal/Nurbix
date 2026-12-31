@@ -690,17 +690,17 @@ fn tools(base: &Geometry, seed: u32, part: &Part) -> Option<Vec<Tool>> {
     let (tool, at, op) = seed_of(base, seed)?;
     // the seed as it lies on the body now; a copy is the seed moved, and lies on no face itself
     let mut of = match &tool.geom {
-        Geometry::Sketch { data, op } if crate::seat::needs_body(data, *op) => {
+        Geometry::Sketch { data, op: made } if crate::seat::needs_body(data, *made, op) => {
             crate::seat::tool_on(tool, &at, part)
         }
         _ => (**tool).clone(),
     };
     let mut by_body = false;
-    if let Geometry::Sketch { data, op } = &mut of.geom {
+    if let Geometry::Sketch { data, op: made } = &mut of.geom {
         if data.on.is_some() {
             Arc::make_mut(data).on = None;
         }
-        by_body = crate::seat::needs_body(data, *op);
+        by_body = crate::seat::needs_body(data, *made, op);
     }
     Some(vec![Tool {
         of,
@@ -718,7 +718,7 @@ impl Tool {
             Some(p) => Some(p.transformed(to)),
             None => {
                 let tool = Arc::new(self.of.clone());
-                crate::model::tool_part(&tool, &self.at.then(to), onto).ok()
+                crate::model::tool_part(&tool, self.op, &self.at.then(to), onto).ok()
             }
         }
     }
@@ -732,7 +732,7 @@ impl Tool {
                     geom,
                     xf: Xform::IDENTITY,
                 });
-                crate::model::tool_part(&tool, &Xform::IDENTITY, onto).ok()
+                crate::model::tool_part(&tool, self.op, &Xform::IDENTITY, onto).ok()
             }
             None => self.at(&Xform::IDENTITY, onto)?.mirrored(point, normal),
         }

@@ -539,4 +539,7 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("no way leads from the one face to the other through parts that touch: bring them into contact, or type what lies between as links", "değen parçalar üzerinden bir yüzden ötekine giden yol yok: parçaları değdirin ya da arada kalanı halka olarak girin"),
     ("the two faces must be flat or round, and parallel to one another", "iki yüz düz ya da silindirik ve birbirine paralel olmalı"),
     ("no folder for the preferences", "tercihler için klasör yok"),
+    ("the sketch has no curves", "sketch'te eğri yok"),
+    ("the sketch's lines cannot be extruded", "sketch'in çizgileri uzatılamıyor"),
+    ("a mesh has no faces to split: make it a solid first (Mesh to solid)", "bir üçgen ağının bölünecek yüzü yoktur: önce katıya çevirin (Ağdan katıya)"),
 ];

@@ -49,6 +49,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   are made, and a click leaves one out. A double click on a pattern in the tree opens its window again. Also for the
   assistant (`feature_pattern`).
 - **More functions in formulas:** `exp`, `ln`, `log`, `sinh`, `cosh`, `tanh`, `atan2` and `mod`.
+- **Split faces** along a drawing, by a plane, or where another body, a surface or curves cross them. The body stays
+  one; its pieces of face take a load, a draft or a round each by itself, and later steps keep them apart.
+- **The model behind the sketch.** A sketch opens on the face it is drawn on, with the edges of the bodies seen
+  through it; corners and edges in its plane catch what is drawn near them.
 
 ### Fixed
 - **Strength analysis:** a count could run over while the inside of a body was told from its outside.

@@ -50,7 +50,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod split;
-pub use split::{split, Split, SplitError};
+pub use split::{imprint, split, Split, SplitError};
 
 /// Why the faces themselves gave no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1462,7 +1462,7 @@ impl Work<'_> {
                 // (a piece of a polyline: its points between the two ends)
                 let piece = |t0: f64, p0: Vec3, t1: f64, p1: Vec3| -> Edge {
                     let crate::geom::Curve::Polyline(pts) = &e.curve else {
-                        return Edge::spanning(e.curve.clone(), p0, p1, t0, t1);
+                        return Edge::spanning(e.curve.clone(), p0, p1, t0, t1).like(&e);
                     };
                     let (lo, hi) = (t0.min(t1), t0.max(t1));
                     let mut inner: Vec<Vec3> = (0..pts.len())
@@ -1481,7 +1481,7 @@ impl Work<'_> {
                     if all.len() < 2 {
                         all.push(p1);
                     }
-                    Edge::new(crate::geom::Curve::Polyline(Arc::new(all)), p0, p1, true)
+                    Edge::new(crate::geom::Curve::Polyline(Arc::new(all)), p0, p1, true).like(&e)
                 };
                 let subs = stops
                     .windows(2)
@@ -2273,7 +2273,9 @@ fn without_seams(f: &Face, pieces: Vec<Vec<Loop>>, size: f64) -> Vec<Vec<Loop>> 
     let pieces: Vec<Vec<Loop>> = pieces
         .into_iter()
         .flat_map(|piece| {
-            let joined = joined_over(vec![piece.clone()], |e| seam_line(&f.surface, e).is_none());
+            let joined = joined_over(vec![piece.clone()], |e| {
+                !e.parting && seam_line(&f.surface, e).is_none()
+            });
             if joined.len() != 1 || joined[0].len() >= piece.len() {
                 return vec![piece];
             }
@@ -2301,7 +2303,7 @@ fn without_seams(f: &Face, pieces: Vec<Vec<Loop>>, size: f64) -> Vec<Vec<Loop>> 
             .iter()
             .flatten()
             .flat_map(|l| &l.coedges)
-            .filter(|ce| !ce.edge.is_degenerate())
+            .filter(|ce| !ce.edge.is_degenerate() && !ce.edge.parting)
             .any(|ce| {
                 let key = Arc::as_ptr(&ce.edge);
                 seen.insert((key, ce.forward));
@@ -2314,7 +2316,7 @@ fn without_seams(f: &Face, pieces: Vec<Vec<Loop>>, size: f64) -> Vec<Vec<Loop>> 
     let total = |pieces: &[Vec<Loop>]| -> Option<f64> {
         pieces.iter().map(|loops| area(loops.clone())).sum()
     };
-    let joined = joined_over(pieces.clone(), |_| true);
+    let joined = joined_over(pieces.clone(), |e| !e.parting);
     match (total(&pieces), total(&joined)) {
         (Some(before), Some(after)) if (after - before).abs() <= 0.02 * before => joined,
         _ => pieces,
@@ -2522,6 +2524,7 @@ fn join_edges(faces: &mut [Face], mut cuts: std::collections::HashSet<Key>, size
                     && cuts.contains(&Arc::as_ptr(e2))
                     && e1.same_sense()
                     && e2.same_sense()
+                    && e1.parting == e2.parting
                     && (e1.end - e2.start).length() < tol
                     && (e1.start - e1.end).length() > tol
                     && (e2.start - e2.end).length() > tol
@@ -2566,6 +2569,7 @@ fn join_edges(faces: &mut [Face], mut cuts: std::collections::HashSet<Key>, size
                 t1.1 + (t2.1 - t2.0),
             ),
         });
+        let joined = Arc::new((*joined).clone().like(&e1));
         // in every ring: the two, one after the other either way, become the one
         let mut replaced = 0;
         for l in faces.iter_mut().flat_map(|f| &mut f.loops) {
@@ -3545,6 +3549,7 @@ fn boolean_within(
         BoolOp::Union => (va.max(vb), va + vb),
         BoolOp::Intersect => (0.0, va.min(vb)),
         BoolOp::Subtract => (va - vb, va),
+        BoolOp::Imprint => (va, va),
     };
     let result = Part {
         name: a.name.clone(),
@@ -3565,6 +3570,7 @@ fn boolean_within(
             BoolOp::Union => (va.max(vb), va + vb),
             BoolOp::Intersect => (0.0, va.min(vb)),
             BoolOp::Subtract => (va - vb, va),
+            BoolOp::Imprint => (va, va),
         };
         let slack = 1e-3 * (va + vb);
         if volume < least - slack || volume > most + slack {

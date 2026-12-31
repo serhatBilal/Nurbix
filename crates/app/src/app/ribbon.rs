@@ -116,6 +116,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     vec![
                         (Run(Cmd::Boolean), Icon::Boolean, "Boolean"),
                         (Run(Cmd::Split), Icon::Split, "Split"),
+                        (Run(Cmd::SplitFaces), Icon::SplitFace, "Split faces"),
                         (Run(Cmd::Mold), Icon::Mold, "Mold"),
                     ],
                 ),

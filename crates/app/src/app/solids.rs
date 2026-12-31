@@ -5,6 +5,16 @@ use super::*;
 /// What a curvature continuous round is.
 pub(super) const SMOOTH: &str = "The faces' curvature runs on into the round, so that reflections cross its borders without a kink. The borders stay where they are for an arc of this radius; between them the round is a little fuller.";
 
+/// What a boolean is called, and the body it makes.
+pub(super) fn op_name(op: BoolOp) -> &'static str {
+    match op {
+        BoolOp::Union => "Union",
+        BoolOp::Subtract => "Subtract",
+        BoolOp::Intersect => "Intersect",
+        BoolOp::Imprint => "Split faces",
+    }
+}
+
 impl NurbixApp {
     pub(super) fn duplicate_selected(&mut self) {
         let (units, ids) = self.picked_units();
@@ -73,7 +83,7 @@ impl NurbixApp {
             self.bodies.iter().map(|x| (x.id, x.name.clone())).collect();
         let name_of = |id: Option<u64>| {
             id.and_then(|i| names.iter().find(|n| n.0 == i))
-                .map_or("— choose —".to_string(), |n| n.1.clone())
+                .map_or(tr("— choose —").to_string(), |n| n.1.clone())
         };
         let (mut apply, mut close) = (false, false);
         crate::ui::task_window(tr("Boolean")).show(ctx, |ui| {
@@ -90,6 +100,10 @@ impl NurbixApp {
                 ui.radio_value(&mut op, BoolOp::Union, tr("Union"));
                 ui.radio_value(&mut op, BoolOp::Subtract, tr("Subtract (A − B)"));
                 ui.radio_value(&mut op, BoolOp::Intersect, tr("Intersect"));
+                ui.radio_value(&mut op, BoolOp::Imprint, tr("Split faces"))
+                    .on_hover_text(tr(
+                        "A stays as it is, its faces split where B crosses them: a solid, a surface or curves",
+                    ));
             });
             ui.horizontal_wrapped(|ui| {
                 apply = ui
@@ -110,7 +124,8 @@ impl NurbixApp {
     }
 
     /// Opens Modify ▸ Split body for the selected body: a cut across X through its middle.
-    pub(super) fn open_split(&mut self) {
+    /// With `faces`, only its faces are split.
+    pub(super) fn open_split(&mut self, faces: bool) {
         let Some(id) = self.selected else {
             return;
         };
@@ -127,7 +142,7 @@ impl NurbixApp {
         self.split = Some(SplitDialog {
             plane: 0,
             at: mid,
-            keep: 0,
+            keep: if faces { 3 } else { 0 },
         });
     }
 
@@ -143,7 +158,9 @@ impl NurbixApp {
         let face = self.picked_face_plane();
         let mut open = true;
         let mut apply = false;
-        crate::ui::task_window(tr("Split body"))
+        let faces = d.keep == 3;
+        let title = if faces { "Split faces" } else { "Split body" };
+        crate::ui::task_window(tr(title))
             .open(&mut open)
             .show(ctx, |ui| {
                 let names = [
@@ -153,11 +170,11 @@ impl NurbixApp {
                     "the picked face (F2)",
                 ];
                 egui::ComboBox::from_label(tr("Plane"))
-                    .selected_text(names[d.plane])
+                    .selected_text(tr(names[d.plane]))
                     .show_ui(ui, |ui| {
                         for (k, name) in names.iter().enumerate() {
                             if k < 3 || face.is_some() {
-                                ui.selectable_value(&mut d.plane, k, *name);
+                                ui.selectable_value(&mut d.plane, k, tr(name));
                             }
                         }
                     });
@@ -173,10 +190,16 @@ impl NurbixApp {
                         tr("Pick a planar face with F2"),
                     );
                 }
-                ui.label(tr("Keep"));
-                ui.radio_value(&mut d.keep, 0, tr("both halves"));
-                ui.radio_value(&mut d.keep, 1, tr("the side the plane faces (+)"));
-                ui.radio_value(&mut d.keep, 2, tr("the other side (−)"));
+                if faces {
+                    ui.weak(tr(
+                        "The body stays one: its faces are split where the plane crosses them. To split a face along a drawing, sketch on it and choose Split faces; by another body, use Boolean",
+                    ));
+                } else {
+                    ui.label(tr("Keep"));
+                    ui.radio_value(&mut d.keep, 0, tr("both halves"));
+                    ui.radio_value(&mut d.keep, 1, tr("the side the plane faces (+)"));
+                    ui.radio_value(&mut d.keep, 2, tr("the other side (−)"));
+                }
                 if ui
                     .add_enabled(
                         d.plane < 3 || face.is_some(),
@@ -222,14 +245,19 @@ impl NurbixApp {
         ) else {
             return;
         };
-        let (plus, minus) = split_by_plane(&body, &built, p, n);
         let before = self.bodies.clone();
+        let wanted = if d.keep == 3 {
+            vec![(3, part_faces_by_plane(&body, &built, p, n), "")]
+        } else {
+            let (plus, minus) = split_by_plane(&body, &built, p, n);
+            vec![(1, plus, " +"), (2, minus, " −")]
+        };
         let mut made = Vec::new();
-        for (k, geom, mark) in [(1, plus, "+"), (2, minus, "−")] {
+        for (k, geom, mark) in wanted {
             if d.keep == 0 || d.keep == k {
                 let new = self.add(geom, [0.0; 3]);
                 if let Some(x) = self.bodies.iter_mut().find(|x| x.id == new) {
-                    x.name = format!("{} {mark}", body.name);
+                    x.name = format!("{}{mark}", body.name);
                     x.color = body.color;
                     x.density = body.density;
                 }
@@ -246,7 +274,10 @@ impl NurbixApp {
         self.selected = made.first().copied();
         self.push_undo(before);
         self.upload_pending = true;
-        self.status = tf!("Split {} into {} bodies", body.name, made.len());
+        self.status = match d.keep {
+            3 => tf!("Faces of {} split", body.name),
+            _ => tf!("Split {} into {} bodies", body.name, made.len()),
+        };
         let least = 1e-9 * built.volume.abs().max(1e-300);
         self.on_trial(made, least, move |app| {
             app.selected = Some(id);
@@ -985,7 +1016,7 @@ impl NurbixApp {
             self.push_undo(before);
             self.bool_dialog = None;
             self.upload_pending = true;
-            self.status = tf!("{} done", tr(&format!("{op:?}")));
+            self.status = tf!("{} done", tr(op_name(op)));
         }
     }
 
@@ -1004,7 +1035,7 @@ impl NurbixApp {
         if let Some(geom) = crate::derived::joined(&ob.geom, a) {
             ob.geom = geom;
         }
-        let name = tr(&format!("{op:?}")).to_string();
+        let name = tr(op_name(op)).to_string();
         // values bound in either body stay bound in the result: the first body's geometry is
         // its main line, the second's sits under the boolean on top of it
         let under_b = [crate::params::line_len(&oa.geom) as u32];

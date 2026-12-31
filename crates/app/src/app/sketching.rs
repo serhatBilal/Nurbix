@@ -210,6 +210,54 @@ impl NurbixApp {
         };
     }
 
+    /// Puts the edges of the bodies shown behind the open sketch: of a body it is a step of, as
+    /// that is before the step.
+    pub(super) fn lay_behind(&mut self) {
+        // (as many points as are drawn without a thought)
+        const ROOM: usize = 40_000;
+        let Some(s) = &self.sketch else {
+            return;
+        };
+        let world = nurbix_brep::Xform::IDENTITY;
+        let own = s
+            .body
+            .and_then(|id| self.bodies.iter().find(|b| b.id == id));
+        let step = own
+            .zip(s.tool_index)
+            .and_then(|(b, k)| crate::seat::step_of(&b.geom, k));
+        let place = match (own, step) {
+            (Some(b), Some((_, tool, _))) => tool.xf.then(&b.world_xform()),
+            (Some(b), None) => b.world_xform(),
+            _ => world,
+        };
+        let frame = place.frame(&s.data.plane.frame());
+        let mut behind = crate::sketcher::Behind::default();
+        if let (Some(b), Some((before, _, _))) = (own, step) {
+            if let Some(part) = crate::model::evaluated(before) {
+                let part = part.transformed(&before.xf.then(&b.world_xform()));
+                behind.add(&part, &frame, place.s, ROOM);
+            }
+        }
+        // the body it is drawn on first, then the others
+        let mut others: Vec<&Body> = (self.bodies.iter())
+            .filter(|b| b.visible && Some(b.id) != s.body)
+            .collect();
+        others.sort_by_key(|b| Some(b.id) != s.target);
+        for b in others {
+            let part = self.cache.get(b.id).and_then(|c| c.part.as_ref());
+            let Some(part) = part else {
+                continue;
+            };
+            if !behind.add(&part.transformed(&b.world_xform()), &frame, place.s, ROOM) {
+                break;
+            }
+        }
+        if let Some(s) = &mut self.sketch {
+            s.behind_on = Some(s.data.plane);
+            s.put_behind(behind);
+        }
+    }
+
     /// Model edges a new sketch on `plane` can take in (Use model edges): the outline of the
     /// picked face when it lies in that plane, and the picked edges, projected onto the plane,
     /// in sketch coordinates.
@@ -349,7 +397,8 @@ impl NurbixApp {
             return;
         }
         // a flat face and curves cut and join nothing
-        if matches!(op, SketchOp::Flat | SketchOp::Curves) {
+        let parts = session.join == Join::Split;
+        if matches!(op, SketchOp::Flat | SketchOp::Curves) && !parts {
             session.join = Join::New;
         }
         let (regions, open) = crate::sketch::profiles(&session.data.sk);
@@ -454,8 +503,8 @@ impl NurbixApp {
                 self.sketch = Some(session);
                 return;
             }
-        } else if op == SketchOp::Curves {
-            if crate::sketch::build_sketch(&session.data, op).is_none() {
+        } else if op == SketchOp::Curves || parts {
+            if crate::sketch::build_sketch(&session.data, SketchOp::Curves).is_none() {
                 self.status = tr("The sketch has no curves").into();
                 self.sketch = Some(session);
                 return;
@@ -506,12 +555,12 @@ impl NurbixApp {
         use crate::seat::End;
         if !matches!(op, SketchOp::Extrude { .. })
             || (!on_body && matches!(data.end, End::Through | End::UpTo(_)))
-            || (session.join != Join::Cut && data.end == End::Through)
+            || (!matches!(session.join, Join::Cut | Join::Split) && data.end == End::Through)
         {
             data.end = End::Blind;
         }
         // tried on the body first: the sketch stays open while it does not end there
-        if matches!(data.end, End::Through | End::UpTo(_)) {
+        if parts || matches!(data.end, End::Through | End::UpTo(_)) {
             let world = nurbix_brep::Xform::IDENTITY;
             let onto = match session.tool_index {
                 Some(k) => session
@@ -527,7 +576,20 @@ impl NurbixApp {
                     .and_then(|id| self.world_part(id))
                     .map(|p| (p, world)),
             };
-            let tried = onto.map(|(part, at)| crate::seat::solid(&data, op, &at, &part));
+            let tried = onto.map(|(part, at)| match (parts, op) {
+                (false, _) => crate::seat::solid(&data, op, &at, &part).map(|_| ()),
+                (true, _) => {
+                    let geom = Geometry::Sketch {
+                        data: Arc::new(data.clone()),
+                        op,
+                    };
+                    let tool = Arc::new(Operand { geom, xf: at });
+                    let tool = crate::model::tool_part(&tool, BoolOp::Imprint, &at, &part)?;
+                    nurbix_brep::boolean(&part, &tool, BoolOp::Imprint)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                }
+            });
             if let Some(Err(e)) = tried {
                 self.status = tf!("Sketch: {}", crate::i18n::tr_said(&e));
                 session.data = data;
@@ -573,12 +635,7 @@ impl NurbixApp {
             None => {
                 let tool = self.add(geom, [0.0; 3]);
                 // sketches drawn on a face cut into / build on that body
-                if let (Some(target), true) = (session.target, session.join != Join::New) {
-                    let op = if session.join == Join::Cut {
-                        BoolOp::Subtract
-                    } else {
-                        BoolOp::Union
-                    };
+                if let (Some(target), Some(op)) = (session.target, session.join.op()) {
                     self.combine(target, tool, op);
                 }
             }
@@ -603,7 +660,9 @@ impl NurbixApp {
             SketchOp::Flat => "made a flat face",
             SketchOp::Curves => "left as curves",
         };
-        self.status = if matches!(op, SketchOp::Pipe { .. } | SketchOp::Sweep { .. }) {
+        self.status = if parts {
+            tr("Faces split along the sketch").into()
+        } else if matches!(op, SketchOp::Pipe { .. } | SketchOp::Sweep { .. }) {
             tf!("Sketch {} along its path", tr(verb))
         } else if let SketchOp::Weldment { .. } = op {
             tf!("Sketch {}: {} members", tr(verb), lines)
@@ -659,7 +718,7 @@ impl NurbixApp {
             xf: nurbix_brep::Xform::IDENTITY,
         });
         let tried = match &on {
-            Some(on) => crate::model::tool_part(&tool, &tool.xf, on).map(|_| ()),
+            Some(on) => crate::model::tool_part(&tool, BoolOp::Union, &tool.xf, on).map(|_| ()),
             None => Err(tr("This body has no B-Rep faces").to_string()),
         };
         if let Err(e) = tried {

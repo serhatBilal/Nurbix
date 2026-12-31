@@ -36,6 +36,8 @@ pub enum BoolError {
     /// The cut shattered into slivers (faces of the two operands nearly in each other's
     /// planes, split by them again and again).
     Shattered,
+    /// The faces of the first cannot be parted by the second, and why.
+    Unparted(crate::exact::SplitError),
     /// The meshes' BSP grew past [`CSG_BUDGET`]: given up rather than left running for minutes.
     TooCostly,
 }
@@ -61,6 +63,7 @@ impl std::fmt::Display for BoolError {
             BoolError::NoThickness => f.write_str(
                 "the solids touch along a line where nothing would be left between them: move one a little or change its size",
             ),
+            BoolError::Unparted(why) => why.fmt(f),
             BoolError::Shattered => write!(f, "the cut shatters into slivers"),
             BoolError::TooCostly => write!(f, "the boolean is too costly for these meshes"),
         }
@@ -390,6 +393,9 @@ fn boolean_with(
     allow_open: bool,
     effort: &mut f64,
 ) -> Result<Part, BoolError> {
+    if op == BoolOp::Imprint {
+        return crate::exact::imprint(a, b).map_err(BoolError::Unparted);
+    }
     if std::env::var_os("NURBIX_NO_EXACT").is_none() {
         let traced = std::env::var_os("NURBIX_EXACT_DEBUG").is_some();
         match crate::exact::boolean_told(a, b, op, effort) {
@@ -496,7 +502,7 @@ pub fn touching_only(a: &Part, b: &Part, op: BoolOp) -> Option<Result<Part, Bool
             out.faces.extend(b.faces.iter().cloned());
             Ok(out)
         }
-        BoolOp::Subtract => Ok(a.clone()),
+        BoolOp::Subtract | BoolOp::Imprint => Ok(a.clone()),
         BoolOp::Intersect => Err(BoolError::EmptyResult),
     })
 }

@@ -720,6 +720,44 @@ impl NurbixApp {
                     }
                 }
             }
+            (_, Some(d)) if d.starts_with("split-faces") => {
+                // a block whose top is split along a ring, the whole then by a plane;
+                // split-faces-ui: a plain block with its top picked
+                let size = Geometry::Box {
+                    sx: 80.0,
+                    sy: 50.0,
+                    sz: 20.0,
+                };
+                let id = app.add(size, [0.0; 3]);
+                refresh_cache(&app.bodies, &mut app.cache);
+                let part = app.cache.get(id).and_then(|c| c.part.clone());
+                let top = part.as_ref().and_then(|p| {
+                    let up =
+                        |i: &usize| crate::seat::plane_of(p, *i).is_some_and(|(_, n)| n.z > 0.99);
+                    (0..p.faces.len()).find(up)
+                });
+                app.selected = Some(id);
+                app.selected_face = top.map(|f| (id, f));
+                app.fit_view();
+                if d != "split-faces-ui" {
+                    app.run_cmd(super::palette::Cmd::SketchSplit);
+                    if let Some(s) = &mut app.sketch {
+                        let f = s.data.plane.frame();
+                        let q = nurbix_nurbs::Vec3::new(28.0, 25.0, 20.0) - f.o;
+                        let c = s.data.sk.add_point(q.dot(f.x), q.dot(f.y));
+                        s.data.sk.add_circle(c, 12.0);
+                    }
+                    app.finish_sketch();
+                    if let Some(id) = app.selected {
+                        let cut = SplitDialog {
+                            plane: 0,
+                            at: 55.0,
+                            keep: 3,
+                        };
+                        app.apply_split(id, cut, None);
+                    }
+                }
+            }
             (_, Some(d)) if d.starts_with("sketch-diagnose") => {
                 // a rectangle held twice over (a parallel the horizontals already give) and,
                 // with "-conflict", given a second width that cannot hold; a hole whose height

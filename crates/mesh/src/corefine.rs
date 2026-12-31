@@ -623,6 +623,10 @@ pub fn boolean_tagged(
             (BoolOp::Intersect, _) => true,
             (BoolOp::Subtract, 0) => false,
             (BoolOp::Subtract, _) => true,
+            (BoolOp::Imprint, w) => {
+                keep[w] = vec![w == 0; p.len()];
+                continue;
+            }
         };
         keep[w] = (0..p.len())
             .map(|i| inside[&find(&mut parent, i)] == want_inside)

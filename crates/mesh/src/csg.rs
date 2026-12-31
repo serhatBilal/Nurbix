@@ -15,6 +15,8 @@ pub enum BoolOp {
     Union,
     Subtract,
     Intersect,
+    /// The first solid as it is, its faces parted where the second crosses them.
+    Imprint,
 }
 
 #[derive(Clone, Copy)]
@@ -382,6 +384,8 @@ fn run(
             a.build(bp, &sp);
             a.invert();
         }
+        // (faces are what is parted: triangles stay as they are)
+        BoolOp::Imprint => {}
     }
     (!sp.spent()).then(|| to_mesh(a.all_polygons()))
 }

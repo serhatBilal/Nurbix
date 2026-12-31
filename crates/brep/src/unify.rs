@@ -154,6 +154,11 @@ fn merge_faces(part: &mut Part, size: f64, tol: f64, curved: bool) {
             let Some(e) = shared.first() else {
                 continue;
             };
+            // (two faces on purpose)
+            if shared.iter().any(|e| e.parting) {
+                refused.insert((a.min(b), a.max(b)));
+                continue;
+            }
             // facing the same way where they meet
             let (t0, t1) = e.range();
             let mid = e.curve.point(0.5 * (t0 + t1));
@@ -501,7 +506,10 @@ fn merge_edges(part: &mut Part, tol: f64) {
             if fa != fb {
                 continue;
             }
-            let Some(joined) = joined_edge(a, b, *v, tol) else {
+            if a.parting != b.parting {
+                continue;
+            }
+            let Some(joined) = joined_edge(a, b, *v, tol).map(|e| e.like(a)) else {
                 continue;
             };
             // every loop that uses either edge must have the two one after the other: checked

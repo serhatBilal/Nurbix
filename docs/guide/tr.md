@@ -57,7 +57,7 @@ Delikli ve köşeleri yuvarlatılmış bir plaka:
 8. **Dosya ▸ Kaydet** (Ctrl+S) bir `.nbx` projesi yazar. **Dosya ▸ Dışa aktar ▸ STEP dışa aktar…** her CAD programının açtığı bir dosya yazar.
 
 ## Sketch
-Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler) başlatılır. Yüze ya da referans düzleme çizilen sketch, onlar yer değiştirince birlikte gider; düzlem bir yüzden belli bir uzaklıkta kurulabilir, uzaklık bir parametre olabilir.
+Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur ▸ Düzlemde sketch**), bir referans düzlemde (**Oluştur ▸ Referans geometri…**) ya da bir gövdenin düz yüzünde (**Değiştir ▸ Yüzde sketch (kesme)…** gövdeden oyar, **(çıkıntı)…** gövdeye ekler, **(yüzü böl)…** yalnız yüzlerini böler) başlatılır. Yüze ya da referans düzleme çizilen sketch, onlar yer değiştirince birlikte gider; düzlem bir yüzden belli bir uzaklıkta kurulabilir, uzaklık bir parametre olabilir.
 
 - **Araçlar:** Çizgi, Dikdörtgen, Daire, Yay, Çokgen, Kanal, Spline, Elips, Yazı, Kırp, Ofset, Ayna, Desen, Taşı (döndürür ve ölçekler de), köşede Radyus ve Pah.
 - **Çizimler:** açık sketch'in üstüne bırakılan bir DXF, DWG ya da SVG dosyası (örneğin bir logo) ona eklenir ve seçili kalır; **Taşı** onu yerine ve boyutuna getirir.
@@ -65,6 +65,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Çizme:** yataya ya da düşeye yakın çizgi oturur ve öyle kalır; başlangıç noktasına ya da başka bir noktaya yakın nokta onun üstüne düşer. Esc önce çizgiyi, sonra aracı bitirir.
 - **Kısıtlar** (şeritte; seçilene uyanlar etkin olur, işaretleri çizimin üstünde durur, tıklayınca seçilir, Delete siler): yatay, düşey, çakışık, dik, paralel, teğet, eşit, simetrik, doğrusal ve daha fazlası. **Ölçü** bir uzunluğu, yarıçapı, açıyı ya da uzaklığı sabitler. Değer, parametrelerden bir ifade olabilir (bkz. Parametreler).
 - **İnşa** düğmesi çizgileri yardımcı (inşa geometrisi) yapar: kısıtları taşır ama katıya girmez.
+- Modelin kenarları sketch'in arkasında görünür; düzlemindeki bir kenarın yakınına çizdiğiniz ona oturur.
 - **Model kenarlarını kullan**, bir yüzün dış hattını ve seçili kenarları sketch'e getirir.
 - **Resim** (**Daha** altında, ya da PNG veya JPEG dosyasını sketch'in üstüne bırakın) çizimin altına üzerinden çizilecek bir fotoğraf, tarama ya da katalog sayfası koyar. **Gerçek boyut** üstünde iki nokta ve aralarındaki mesafeyi, **Doğrult** yatay ya da dik olması gereken bir çizgide iki noktayı, **Merkez burası** başlangıç noktasına gelecek noktayı ister.
 
@@ -96,7 +97,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Diş:** bir milin ya da deliğin ucundaki dairesel kenarı seçin, sonra **Değiştir ▸ Diş**.
 - **Ölçek:** **Değiştir ▸ Ölçekle…** gövdeyi büyütür ya da küçültür: bir çarpanla, eksen eksen ayrı çarpanlarla ya da yazdığınız boyuta.
 - **Formülle eğri:** **Oluştur ▸ Uzayda eğriler ▸ Denklem eğrisi…** helis, sarmal, dalga ve yazabildiğiniz her eğriyi çizer; yay ya da kablo için boyunca bir kesit süpürün.
-- **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…** (delik, kesim ve çıkıntıların sırayla, eksen çevresinde, kenar boyunca, noktalarda ya da bütün bir yüze kopyaları; bir kopyayı atlamak için noktasına tıklayın), **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…**.
+- **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…** (delik, kesim ve çıkıntıların sırayla, eksen çevresinde, kenar boyunca, noktalarda ya da bütün bir yüze kopyaları; bir kopyayı atlamak için noktasına tıklayın), **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…** (bir düzlemle ikiye), **Yüzleri böl…** (gövde tek kalır: yüzün bir kısmı kendi yükünü ya da eğimini alır).
 - **Standart parçalar:** **Oluştur ▸ Standart parça…** cıvata, somun ve pul ekler.
 - **Dişliler:** **Oluştur ▸ Dişliler…** birbirine uyan iki dişli yapar: diş sayılarını, modülü ve genişliği verin. Güç ve devir girilirse dayanımlarını denetler. **Ekle** ikisini birbirine geçmiş ve biri ötekini döndürecek biçimde yerleştirir.
 - **Rulman, kama, segman, pim ve keçe:** bir mil ya da delik seçin (**F2**), sonra **Oluştur ▸ Makine elemanı…**. Uyan boyutlar önerilir, kama yuvası ya da kanal sizin için açılır.

@@ -84,6 +84,13 @@ impl SketchSession {
         if w[0].hypot(w[1]) * self.scale <= 9.0 {
             return ([0.0, 0.0], None);
         }
+        let from = match &self.pending {
+            Pending::Line(a) if self.tool == Tool::Line => Some(self.data.sk.point(*a)),
+            _ => None,
+        };
+        if let Some(caught) = self.caught(w, from) {
+            return caught;
+        }
         if let (Tool::Line, Pending::Line(a)) = (self.tool, &self.pending) {
             if let Some((p, l)) = level(self.data.sk.point(*a), w) {
                 return (p, Some(l));

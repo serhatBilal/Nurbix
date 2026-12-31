@@ -90,6 +90,7 @@ pub(super) fn leaves_no_thickness(a: &Part, b: &Part, op: BoolOp) -> bool {
                     BoolOp::Subtract => n.dot(m) > 0.0 && bend - other > 1e-9,
                     BoolOp::Intersect => n.dot(m) < 0.0 && bend + other > 1e-9,
                     BoolOp::Union => n.dot(m) < 0.0 && bend + other < -1e-9,
+                    BoolOp::Imprint => false,
                 };
                 pinched && both_there(f, g, at, way, size, &fine)
             })

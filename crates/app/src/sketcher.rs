@@ -6,15 +6,18 @@ use crate::sketch::SketchData;
 use crate::sketch::SketchOp;
 use eframe::egui::{self, Color32, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use nurbix_brep::ProfileAxis;
+use nurbix_mesh::csg::BoolOp;
 use nurbix_solver::{
     ArcId, Circle, Constraint, Diagnosis, EllipseId, Geo, Line, Pt, SplineEnd, SplineId, Status,
 };
 use std::f64::consts::PI;
 
+mod behind;
 mod marks;
 mod panel;
 mod shift;
 mod underlay;
+pub use behind::Behind;
 #[cfg(test)]
 pub use panel::has_button;
 pub use panel::{end_combo, shortcuts};
@@ -92,6 +95,29 @@ pub enum Join {
     New,
     Cut,
     Boss,
+    /// The body stays as it is, its faces parted along the sketch.
+    Split,
+}
+
+impl Join {
+    /// How a body's step `op` uses its sketch.
+    pub fn of(op: BoolOp) -> Join {
+        match op {
+            BoolOp::Subtract => Join::Cut,
+            BoolOp::Imprint => Join::Split,
+            _ => Join::Boss,
+        }
+    }
+
+    /// The step a body gets; none where the sketch makes a body of its own.
+    pub fn op(self) -> Option<BoolOp> {
+        match self {
+            Join::New => None,
+            Join::Cut => Some(BoolOp::Subtract),
+            Join::Boss => Some(BoolOp::Union),
+            Join::Split => Some(BoolOp::Imprint),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,6 +421,10 @@ pub struct SketchSession {
     pub first: bool,
     /// Whether `reference` was asked for (once, when a new sketch starts).
     pub reference_asked: bool,
+    /// The model behind the sketch, whether it is shown, and the plane it was laid on.
+    pub behind: Behind,
+    pub behind_shown: bool,
+    pub behind_on: Option<crate::sketch::SketchPlane>,
     /// Distance of Offset.
     offset: f64,
     /// How far apart open ends may be for "Close gaps" to join them.
@@ -467,6 +497,9 @@ impl SketchSession {
             reference: Vec::new(),
             first: false,
             reference_asked: false,
+            behind: Behind::default(),
+            behind_shown: true,
+            behind_on: None,
             underlay: Default::default(),
             offset: 1.0,
             gap: 0.05,
@@ -526,7 +559,7 @@ impl SketchSession {
         | SketchOp::Draft { depth, .. }
         | SketchOp::Shell { depth, .. } = &mut self.op
         {
-            *depth = if join == Join::Cut {
+            *depth = if matches!(join, Join::Cut | Join::Split) {
                 -depth.abs()
             } else {
                 depth.abs()
@@ -594,7 +627,10 @@ impl SketchSession {
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        (!pts.is_empty()).then_some([lo, hi])
+        match pts.is_empty() {
+            true => self.behind_extent(),
+            false => Some([lo, hi]),
+        }
     }
 
     /// Where on the screen the drawing lies.
@@ -604,9 +640,12 @@ impl SketchSession {
     }
 
     fn fit(&mut self) {
-        let Some([lo, hi]) = self.extent() else {
-            return;
-        };
+        if let Some(extent) = self.extent() {
+            self.fit_to(extent);
+        }
+    }
+
+    fn fit_to(&mut self, [lo, hi]: [[f64; 2]; 2]) {
         self.center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
         // (as far out as a large drawing needs: the grid follows the scale)
@@ -1282,6 +1321,8 @@ impl SketchSession {
             );
             y += step;
         }
+
+        self.draw_behind(&painter, rect, pal.text_dim);
 
         let cursor_w = resp.hover_pos().map(|p| self.to_world(rect, p));
         let aim = cursor_w.map(|w| self.aimed(w));

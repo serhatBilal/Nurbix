@@ -674,7 +674,7 @@ impl Geometry {
             Geometry::Boolean { ref a, ref b, op } => {
                 // exact B-Rep result when both operands are B-Reps
                 let pa = evaluated(a)?.transformed(&a.xf);
-                let pb = tool_part(b, &b.xf, &pa).ok()?;
+                let pb = tool_part(b, op, &b.xf, &pa).ok()?;
                 // the faces a boolean leaves split on one surface made one again
                 let out = nurbix_brep::unify(&nurbix_brep::boolean(&pa, &pb, op).ok()?);
                 onto(out, &pa, Some(&pb))
@@ -755,12 +755,24 @@ impl Geometry {
     }
 }
 
-/// The solid of the tool of a boolean step at `place`, for the body `onto` it is used on (both
-/// in one set of coordinates). Most tools are what they are; a sketch lies on the face it was
-/// drawn on and may end at another (see `seat`), a rib fills up to the walls it finds.
-pub fn tool_part(tool: &Arc<Operand>, place: &Xform, onto: &Part) -> Result<Part, String> {
+/// The solid of the tool of the boolean step `op` at `place`, for the body `onto` it is used on
+/// (both in one set of coordinates). Most tools are what they are; a sketch lies on the face it
+/// was drawn on and may end at another (see `seat`), a rib fills up to the walls it finds, and
+/// what parts faces are the walls over a sketch's lines.
+pub fn tool_part(
+    tool: &Arc<Operand>,
+    op: nurbix_mesh::csg::BoolOp,
+    place: &Xform,
+    onto: &Part,
+) -> Result<Part, String> {
     use crate::sketch::SketchOp;
     match &tool.geom {
+        Geometry::Sketch {
+            data,
+            op: SketchOp::Extrude { depth },
+        } if op == nurbix_mesh::csg::BoolOp::Imprint => {
+            crate::seat::walls(data, *depth, place, onto)
+        }
         Geometry::Sketch {
             data,
             op: SketchOp::Rib { thickness },
@@ -785,8 +797,8 @@ pub fn tool_part(tool: &Arc<Operand>, place: &Xform, onto: &Part) -> Result<Part
             nurbix_brep::naming::name_base(&mut rib);
             Ok(rib.transformed(place))
         }
-        Geometry::Sketch { data, op } if crate::seat::needs_body(data, *op) => {
-            crate::seat::solid(data, *op, place, onto)
+        Geometry::Sketch { data, op: made } if crate::seat::needs_body(data, *made, op) => {
+            crate::seat::solid(data, *made, place, onto)
         }
         _ => evaluated(tool)
             .map(|p| p.transformed(place))
@@ -794,9 +806,10 @@ pub fn tool_part(tool: &Arc<Operand>, place: &Xform, onto: &Part) -> Result<Part
     }
 }
 
-/// Whether a boolean's tool takes its shape or place from the body it is used on.
-fn made_on_body(tool: &Geometry) -> bool {
-    matches!(tool, Geometry::Sketch { data, op } if crate::seat::needs_body(data, *op))
+/// Whether the tool of the boolean `op` takes its shape or place from the body it is used on.
+fn made_on_body(tool: &Geometry, op: nurbix_mesh::csg::BoolOp) -> bool {
+    matches!(tool, Geometry::Sketch { data, op: made }
+        if crate::seat::needs_body(data, *made, op))
 }
 
 /// Number of sketch-based tool solids inside a chain of booleans / fillets.
@@ -1256,7 +1269,24 @@ pub fn history(g: &Geometry) -> Vec<String> {
                 BoolOp::Union => "Add",
                 BoolOp::Subtract => "Cut",
                 BoolOp::Intersect => "Intersect",
+                BoolOp::Imprint => "Split faces",
             };
+            if *op == BoolOp::Imprint {
+                h.push(match &b.geom {
+                    Geometry::Sketch { .. } => "Split faces by a sketch".to_string(),
+                    // (what `part_faces_by_plane` cuts with: no size anyone types)
+                    Geometry::Box { sx, sy, sz }
+                        if sx == sy && sy == sz && (sx * 1e3 - (sx * 1e3).round()).abs() > 1e-6 =>
+                    {
+                        "Split faces by a plane".to_string()
+                    }
+                    g => format!(
+                        "Split faces by {}",
+                        history(g).last().cloned().unwrap_or_default()
+                    ),
+                });
+                return h;
+            }
             let tool = history(&b.geom).last().cloned().unwrap_or_default();
             // a hole says what it is; other tools what they did
             h.push(if tool.starts_with("Hole ") {
@@ -3207,7 +3237,7 @@ fn boolean_failure(
     op: nurbix_mesh::csg::BoolOp,
 ) -> Option<String> {
     let a = evaluated(a)?.transformed(&a.xf);
-    let b = tool_part(b, &b.xf, &a).ok()?;
+    let b = tool_part(b, op, &b.xf, &a).ok()?;
     let e = nurbix_brep::boolean(&a, &b, op).err()?;
     Some(format!("boolean failed: {e}"))
 }
@@ -3272,9 +3302,9 @@ pub fn explain_failure(geom: &Geometry) -> String {
             Err(e) => format!("{} failed: {e}", make.label().to_lowercase()),
             Ok(_) => "no solid".to_string(),
         },
-        Geometry::Boolean { a, b, op } if made_on_body(&b.geom) => match evaluated(a) {
+        Geometry::Boolean { a, b, op } if made_on_body(&b.geom, *op) => match evaluated(a) {
             None => format!("previous feature failed: {}", explain_failure(&a.geom)),
-            Some(part) => match tool_part(b, &b.xf, &part.transformed(&a.xf)) {
+            Some(part) => match tool_part(b, *op, &b.xf, &part.transformed(&a.xf)) {
                 Err(e) => {
                     let rib = crate::sketch::SketchOp::Rib { thickness: 0.0 };
                     let rib = matches!(&b.geom, Geometry::Sketch { op, .. }
@@ -3312,10 +3342,10 @@ pub fn build(geom: &Geometry) -> Built {
     if let (Geometry::Boolean { a, b, op }, None) = (geom, &part) {
         // (a tool made on the body: as it is made there)
         let mut b = b.clone();
-        if made_on_body(&b.geom) {
+        if made_on_body(&b.geom, *op) {
             let onto = evaluated(a).map(|p| p.transformed(&a.xf));
             let tool = match &onto {
-                Some(onto) => tool_part(&b, &b.xf, onto).ok(),
+                Some(onto) => tool_part(&b, *op, &b.xf, onto).ok(),
                 None => evaluated(&b).map(|p| p.transformed(&b.xf)),
             };
             let Some(tool) = tool else {
@@ -3327,6 +3357,15 @@ pub fn build(geom: &Geometry) -> Built {
                 geom: Geometry::Brep(Arc::new(tool)),
                 xf: Xform::IDENTITY,
             });
+        }
+        // (triangles have no faces to part)
+        if *op == nurbix_mesh::csg::BoolOp::Imprint {
+            let why = boolean_failure(a, &b, *op);
+            let mut b = Built::empty();
+            b.error = Some(why.unwrap_or_else(|| {
+                "a mesh has no faces to split: make it a solid first (Mesh to solid)".into()
+            }));
+            return b;
         }
         let mesh = nurbix_mesh::csg::boolean(&a.world_mesh(), &b.world_mesh(), *op);
         let diag = mesh
@@ -4082,6 +4121,15 @@ pub fn motion_study(
 
 /// The work budget of one overlap (as the B-Rep boolean's).
 const CLASH_BUDGET: u64 = 100_000_000;
+
+/// The body with its faces parted by the plane through `p` with the normal `n`: one body still.
+pub fn part_faces_by_plane(body: &Body, built: &Built, p: Vec3, n: Vec3) -> Geometry {
+    let (_, mut geom) = split_by_plane(body, built, p, n);
+    if let Geometry::Boolean { op, .. } = &mut geom {
+        *op = nurbix_mesh::csg::BoolOp::Imprint;
+    }
+    geom
+}
 
 /// The two halves of `body` cut by the plane through `p` with normal `n`: the part on the
 /// side `n` points to, then the rest. Each is the boolean of the body with a box covering that

@@ -134,7 +134,8 @@ fn tools() -> Value {
          with \"center\": [x, y] (a rectangle from the origin without one) and \"holes\": \
          [profiles taken out]. Its numbers may be expressions over the parameters."});
     let on = json!({"type": "object", "properties": {"body": body, "face": {"type": "integer"},
-        "op": {"type": "string", "enum": ["add", "cut"]},
+        "op": {"type": "string", "enum": ["add", "cut", "split"],
+               "description": "split: the faces are split along the outline, the body stays as it is; the face alone, or all down to `depth`"},
         "x": {"type": "array", "items": {"type": "number"}, "description": "the profile's x axis, default X"}},
         "required": ["body", "face", "op"]});
     let mut list = json!([
@@ -148,9 +149,9 @@ fn tools() -> Value {
             "size": {"type": "array", "items": amount},
             "at": {"type": "array", "items": {"type": "number"}, "description": "[x, y, z], default the origin"},
             "name": {"type": "string"}}), &["shape", "size"])},
-        {"name": "boolean", "description": "Combine two bodies (union, subtract b from a, intersect): the result takes `name` (default a's) and both are removed unless `keep`.",
+        {"name": "boolean", "description": "Combine two bodies (union, subtract b from a, intersect, or split the faces of a where b, a solid, surface or curves, crosses them): the result takes `name` (default a's) and both are removed unless `keep`.",
          "inputSchema": schema(json!({"a": body, "b": body,
-            "op": {"type": "string", "enum": ["union", "subtract", "intersect"]},
+            "op": {"type": "string", "enum": ["union", "subtract", "intersect", "split"]},
             "name": {"type": "string"}, "keep": {"type": "boolean"}}), &["a", "b", "op"])},
         {"name": "transform", "description": "Move a body: scaled by `scale` about `origin`, turned by `angle` degrees about `axis` through `origin`, then moved by `translate`.",
          "inputSchema": schema(json!({"body": body,
@@ -184,9 +185,9 @@ fn tools() -> Value {
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "delete", "description": "Remove a body from the session.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
-        {"name": "extrude", "description": "A solid from a 2D profile drawn on a plane and raised by `depth` (negative: the other way). Planes: xy (raised along +Z), xz (the front plane, raised along -Y), yz (raised along +X); `at` moves the plane's origin. The profile's x, y are the plane's first and second axes (xy: X, Y; xz: X, Z; yz: Y, Z). With `on` it is drawn on a flat face of a body instead, about `at` (default the face's middle), and added to the body (raised out of the face) or cut out of it (into the material) as a step that follows the face.",
+        {"name": "extrude", "description": "A solid from a 2D profile drawn on a plane and raised by `depth` (negative: the other way). Planes: xy (raised along +Z), xz (the front plane, raised along -Y), yz (raised along +X); `at` moves the plane's origin. The profile's x, y are the plane's first and second axes (xy: X, Y; xz: X, Z; yz: Y, Z). With `on` it is drawn on a flat face of a body instead, about `at` (default the face's middle), and added to the body (raised out of the face) or cut out of it (into the material) as a step that follows the face, or the faces are split along it (`depth` then optional).",
          "inputSchema": schema(json!({"profile": profile, "depth": amount, "on": on,
-            "plane": plane, "at": point, "name": {"type": "string"}}), &["profile", "depth"])},
+            "plane": plane, "at": point, "name": {"type": "string"}}), &["profile"])},
         {"name": "revolve", "description": "A solid from a 2D profile (as extrude takes it) turned by `angle` degrees (default 360) about the profile's x or y axis; the profile must lie to one side of the axis.",
          "inputSchema": schema(json!({"profile": profile, "angle": amount, "on": on,
             "axis": {"type": "string", "enum": ["x", "y"]},

@@ -58,6 +58,7 @@ pub(super) enum Cmd {
     RoundCorner,
     SketchCut,
     SketchBoss,
+    SketchSplit,
     Hole,
     FeaturePattern,
     StandardPart,
@@ -77,6 +78,7 @@ pub(super) enum Cmd {
     MirrorZ,
     Boolean,
     Split,
+    SplitFaces,
     Unify,
     MeshToSolid,
     Roughing,
@@ -367,6 +369,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "çıkıntı yüz çizim",
     ),
     (
+        Cmd::SketchSplit,
+        "Modify > Sketch on face (split faces)…",
+        "yüz böl ayırma çizgisi split line imprint project",
+    ),
+    (
         Cmd::Hole,
         "Modify > Hole…",
         "delik vida diş havşa kılavuz cıvata",
@@ -393,6 +400,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (Cmd::Boolean, "Modify > Boolean…", "birleştir çıkar kesişim"),
     (Cmd::Split, "Modify > Split body…", "böl ayır kes düzlem"),
+    (
+        Cmd::SplitFaces,
+        "Modify > Split faces…",
+        "yüz böl ayır ayırma çizgisi düzlem split line imprint",
+    ),
     (
         Cmd::Unify,
         "Modify > Merge faces on one surface",
@@ -996,6 +1008,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::Hole
             | Cmd::FeaturePattern
             | Cmd::Split
+            | Cmd::SplitFaces
             | Cmd::Unify
             | Cmd::Knit
             | Cmd::Loft
@@ -1051,6 +1064,7 @@ impl NurbixApp {
             | Cmd::MirrorY
             | Cmd::MirrorZ
             | Cmd::Split
+            | Cmd::SplitFaces
             | Cmd::Unify
             | Cmd::MeshToSolid
             | Cmd::RepairMesh
@@ -1094,7 +1108,9 @@ impl NurbixApp {
                 self.curves.len() == 2 && self.curves.iter().all(|c| c.source.is_some())
             }
             Cmd::RoundCorner => self.selected_corner.is_some(),
-            Cmd::SketchCut | Cmd::SketchBoss | Cmd::Hole => self.picked_face_plane().is_some(),
+            Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit | Cmd::Hole => {
+                self.picked_face_plane().is_some()
+            }
             _ => true,
         }
     }
@@ -1250,14 +1266,14 @@ impl NurbixApp {
                 self.round_corner = true;
                 self.round = Some((false, 1.0));
             }
-            Cmd::SketchCut | Cmd::SketchBoss => {
+            Cmd::SketchCut | Cmd::SketchBoss | Cmd::SketchSplit => {
                 if let (Some(plane), Some((id, face))) =
                     (self.picked_face_plane(), self.selected_face)
                 {
-                    let (depth, join) = if c == Cmd::SketchCut {
-                        (-5.0, Join::Cut)
-                    } else {
-                        (5.0, Join::Boss)
+                    let (op, join) = match c {
+                        Cmd::SketchCut => (SketchOp::Extrude { depth: -5.0 }, Join::Cut),
+                        Cmd::SketchSplit => (SketchOp::Curves, Join::Split),
+                        _ => (SketchOp::Extrude { depth: 5.0 }, Join::Boss),
                     };
                     let mut data = SketchData::new(plane);
                     let mut levels = Vec::new();
@@ -1266,13 +1282,14 @@ impl NurbixApp {
                         data.on = crate::seat::on_face(&part, face, &world);
                         levels = crate::seat::levels(&data, &world, &part);
                     }
-                    let mut session = SketchSession::new(data, None, SketchOp::Extrude { depth })
-                        .on_target(id, join);
+                    let mut session = SketchSession::new(data, None, op).on_target(id, join);
                     session.levels = levels;
                     self.sketch = Some(session);
-                    self.status =
-                        tr("Sketch on face: draw a closed profile, pick Cut or Boss, then Finish")
-                            .into();
+                    self.status = tr(match join {
+                        Join::Split => "Sketch on face: draw the lines to split it along (from edge to edge, or closed), then Finish",
+                        _ => "Sketch on face: draw a closed profile, pick Cut or Boss, then Finish",
+                    })
+                    .into();
                 }
             }
             Cmd::Hole => self.open_hole(),
@@ -1282,7 +1299,8 @@ impl NurbixApp {
             Cmd::MirrorY => self.mirror_selected([0.0, 1.0, 0.0]),
             Cmd::MirrorZ => self.mirror_selected([0.0, 0.0, 1.0]),
             Cmd::Boolean => self.bool_dialog = Some((self.selected, None, BoolOp::Subtract)),
-            Cmd::Split => self.open_split(),
+            Cmd::Split => self.open_split(false),
+            Cmd::SplitFaces => self.open_split(true),
             Cmd::Scale => self.when_built(Self::open_scale),
             Cmd::Unify => self.unify_selected(),
             Cmd::MeshToSolid => self.mesh_to_solid(),
