@@ -82,6 +82,7 @@ impl NurbixApp {
         let mut open_own = false;
         let mut open_walls = false;
         let mut open_bends = false;
+        let mut open_punch = false;
         let mut open_lofted = false;
         let mut look_changed = false;
 
@@ -220,6 +221,15 @@ impl NurbixApp {
                     }
                     crate::model::FaceEdit::Tabs { how, .. } => {
                         geom_changed |= super::bends::tab_rows(ui, how);
+                    }
+                    crate::model::FaceEdit::Formed { how, .. } => {
+                        ui.label(tr("Form"));
+                        ui.label(tr(super::punch::kind_name(how.kind)));
+                        ui.end_row();
+                        geom_changed |= super::punch::form_rows(ui, how);
+                        ui.label("");
+                        open_punch |= ui.button(tr("Show while changing…")).clicked();
+                        ui.end_row();
                     }
                     crate::model::FaceEdit::Slots { room, .. } => {
                         dv(ui, "Room round a tab", room, 0.0, &mut geom_changed);
@@ -1312,6 +1322,8 @@ impl NurbixApp {
             self.open_walls_of(id, top_at);
         } else if open_bends {
             self.open_bends_of(id, top_at);
+        } else if open_punch {
+            self.open_punch_of(id, top_at);
         } else if open_lofted {
             self.open_lofted_of(id);
         }

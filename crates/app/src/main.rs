@@ -51,6 +51,7 @@ mod mcp_elements;
 mod mcp_family;
 mod mcp_job;
 mod mcp_lathe;
+mod mcp_metal;
 mod mcp_more;
 mod mcp_motion;
 mod mcp_own;

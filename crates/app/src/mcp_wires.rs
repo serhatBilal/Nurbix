@@ -157,7 +157,7 @@ fn sheet_of(v: &Value) -> Result<Part, String> {
 }
 
 /// The frame a section's profile is drawn on.
-fn placed(v: &Value) -> Result<Xform, String> {
+pub(crate) fn placed(v: &Value) -> Result<Xform, String> {
     let at = vec3(v.get("at"), "at")?.unwrap_or(Vec3::ZERO);
     match vec3(v.get("normal"), "normal")? {
         Some(n) if n.length() > 1e-9 => {
@@ -178,7 +178,7 @@ fn placed(v: &Value) -> Result<Xform, String> {
 
 impl Session {
     /// The body `name` as something made of it holds it, and its shape in the world.
-    fn source(&self, name: &str) -> Result<(Source, Part), String> {
+    pub(crate) fn source(&self, name: &str) -> Result<(Source, Part), String> {
         let b = &self.bodies[self.index(name)?];
         let s = Source::new(b, Xform::IDENTITY);
         let part = s
@@ -219,7 +219,7 @@ impl Session {
     }
 
     /// Puts what `make` makes of `from` into the session.
-    fn linked(
+    pub(crate) fn linked(
         &mut self,
         args: &Value,
         kind: &str,

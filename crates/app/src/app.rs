@@ -71,6 +71,7 @@ mod positions;
 mod print;
 mod project;
 mod properties;
+mod punch;
 mod quality;
 pub(crate) use deviation::measured as deviation_measured;
 pub(crate) use quality::between;
@@ -537,6 +538,7 @@ pub struct NurbixApp {
     plastic: Option<plastic::PlasticDialog>,
     walls: Option<walls::WallsDialog>,
     bends: Option<bends::BendDialog>,
+    punch: Option<punch::PunchDialog>,
     lofted: Option<lofted::LoftedDialog>,
     /// Modify ▸ Feature pattern…, while open.
     feature_pattern: Option<patterns::FeaturePatternDialog>,
@@ -904,6 +906,7 @@ impl NurbixApp {
             plastic: None,
             walls: None,
             bends: None,
+            punch: None,
             lofted: None,
             feature_pattern: None,
             standard_part: None,
@@ -1556,6 +1559,7 @@ impl eframe::App for NurbixApp {
         self.plastic_dialog_ui(ctx);
         self.walls_ui(ctx);
         self.bends_ui(ctx);
+        self.punch_ui(ctx);
         self.lofted_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);

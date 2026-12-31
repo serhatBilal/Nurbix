@@ -35,6 +35,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::LoftedSheet => "a sheet from one outline to another in a parallel plane: a hopper, a square mouth going over into a round one; it can be laid flat without being stretched",
         Cmd::EdgeWall => "a wall bent from each picked edge of a sheet: angle, radius and length, narrower than the edge if wanted, the sheet growing by the bend or keeping its size; 180° folds the edge over",
         Cmd::BendLine => "a wall of a sheet bent along a line beside the picked edge, or stepped by two bends there and back",
+        Cmd::PunchForm => "dimples, beads, louvers, bridges or collars round a hole punched in the picked wall of a sheet, one or a grid of them; marked in the flat pattern",
         Cmd::SheetTabs => "tabs on the picked edge of a sheet, and slots for them in another body that follow them",
         Cmd::FlatPattern => "the selected body laid flat, with its holes and bend lines: sheet metal or any solid that is bent sheet, one read from a file too; seen from the face picked, or its largest",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
@@ -123,6 +124,7 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         | Cmd::DeleteFace
         | Cmd::FullRound
         | Cmd::Boss
+        | Cmd::PunchForm
         | Cmd::Lip => "View > Select faces, then click a face",
         Cmd::SurfOffset | Cmd::SurfThicken | Cmd::SurfExtend | Cmd::SurfTrim => {
             "select a surface body (an edge of it for Extend) first"
@@ -384,6 +386,7 @@ impl NurbixApp {
                         (Cmd::EdgeWall, Icon::EdgeWall),
                         (Cmd::BendLine, Icon::BendLine),
                         (Cmd::SheetTabs, Icon::SheetTabs),
+                        (Cmd::PunchForm, Icon::PunchForm),
                     ] {
                         self.item(ui, c, Some(i));
                     }

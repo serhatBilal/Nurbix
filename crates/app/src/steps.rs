@@ -388,7 +388,7 @@ impl Names {
                 | FaceEdit::Match { edge, .. }
                 | FaceEdit::Bent { edge, .. }
                 | FaceEdit::Tabs { edge, .. } => self.edge(edge),
-                FaceEdit::Slots { face, .. } => self.face(face),
+                FaceEdit::Slots { face, .. } | FaceEdit::Formed { face, .. } => self.face(face),
                 FaceEdit::Mirror(MirrorPlane { face, .. }) => {
                     face.as_mut().is_some_and(|f| self.face(f))
                 }

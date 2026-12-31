@@ -88,6 +88,7 @@ fn body_icon(label: &str) -> Icon {
         "Sheet wall" => Icon::EdgeWall,
         "Sheet bend" | "Sheet step" => Icon::BendLine,
         "Sheet tabs" | "Sheet slots" => Icon::SheetTabs,
+        "Sheet form" => Icon::PunchForm,
         "Scale" => Icon::Scale,
         "Bend" | "Twist" | "Taper" | "Stretch" => Icon::Flex,
         "Mirror image" | "Mirror and join" => Icon::Mirror,
@@ -123,6 +124,7 @@ fn feature_icon(name: &str) -> Icon {
         ["Sheet", "wall"] => return Icon::EdgeWall,
         ["Sheet", "bend" | "step"] => return Icon::BendLine,
         ["Sheet", "tabs" | "slots"] => return Icon::SheetTabs,
+        ["Sheet", "form"] => return Icon::PunchForm,
         _ => {}
     }
     if name.starts_with("Split faces") {

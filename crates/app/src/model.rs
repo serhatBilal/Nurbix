@@ -294,6 +294,11 @@ pub enum FaceEdit {
         edge: nurbix_brep::EdgeRef,
         how: nurbix_brep::tabs::Tabs,
     },
+    /// Dimples, beads, louvers, bridges, collars punched in the wall `face`.
+    Formed {
+        face: FaceRef,
+        how: nurbix_brep::forming::Formed,
+    },
     /// Slots in the wall `face` wherever another body goes into it, larger by `room` all round.
     Slots {
         face: FaceRef,
@@ -394,6 +399,25 @@ impl FaceEdit {
                 ("Corners cut off", &mut how.chamfer),
             ],
             FaceEdit::Slots { room, .. } => vec![("Room round a tab", room)],
+            FaceEdit::Formed { how, .. } => {
+                use nurbix_brep::forming::FormKind as K;
+                let mut values = vec![
+                    ("Form width", &mut how.width),
+                    ("Form height", &mut how.height),
+                    ("Bend radius", &mut how.radius),
+                ];
+                if matches!(how.kind, K::Bead | K::Louver | K::Bridge) {
+                    values.push(("Form length", &mut how.length));
+                }
+                let [along, across] = &mut how.pitch;
+                if how.count[0] > 1 {
+                    values.push(("Pitch along the forms", along));
+                }
+                if how.count[1] > 1 {
+                    values.push(("Pitch across the forms", across));
+                }
+                values
+            }
             FaceEdit::ToSheet { how, .. } => vec![
                 ("Thickness", &mut how.thickness),
                 ("Bend radius", &mut how.radius),
@@ -433,6 +457,7 @@ impl FaceEdit {
             },
             FaceEdit::Tabs { .. } => "Sheet tabs",
             FaceEdit::Slots { .. } => "Sheet slots",
+            FaceEdit::Formed { .. } => "Sheet form",
             FaceEdit::Scale { .. } => "Scale",
             FaceEdit::Flex(f) => f.kind.label(),
             FaceEdit::Extend { .. } => "Extend surface",
@@ -487,6 +512,10 @@ impl FaceEdit {
             FaceEdit::Tabs { edge, how } => {
                 let i = edge.resolve(part).ok_or("the edge is no longer found")?;
                 return nurbix_brep::tabs::tabs(part, i, how).map_err(|e| e.to_string());
+            }
+            FaceEdit::Formed { face, how } => {
+                return nurbix_brep::forming::form(part, find(face)?, how)
+                    .map_err(|e| e.to_string())
             }
             FaceEdit::Slots {
                 face,
@@ -591,6 +620,11 @@ impl FaceEdit {
             },
             FaceEdit::Tabs { how, .. } => format!("Sheet tabs {} × {:.3}", how.count, how.width),
             FaceEdit::Slots { .. } => "Sheet slots".to_string(),
+            FaceEdit::Formed { how, .. } => {
+                let n = how.count[0] * how.count[1];
+                let kind = how.kind.name();
+                format!("Sheet form {n} × {kind} {:.3}", how.height)
+            }
             FaceEdit::ToSheet { bends, how, .. } => format!(
                 "Solid to sheet metal {:.3} ({} bends)",
                 how.thickness,

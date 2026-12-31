@@ -510,6 +510,7 @@ impl NurbixApp {
         self.draw_flex(ui, rect);
         self.draw_walls(ui, rect);
         self.draw_bends(ui, rect);
+        self.draw_punch(ui, rect);
         self.draw_lofted(ui, rect);
         self.draw_pattern(ui, rect);
         self.fea_overlay(ui, rect);

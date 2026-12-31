@@ -2212,6 +2212,7 @@ impl NurbixApp {
             }
             (_, Some("flat-pattern")) => app.demo_flat(),
             (_, Some("solid-to-sheet")) => app.demo_walls(false),
+            (_, Some(d @ ("sheet-form" | "sheet-form-made"))) => app.demo_punch(d),
             (_, Some(d @ ("sheet-loft" | "sheet-loft-made" | "sheet-loft-flat"))) => {
                 app.demo_lofted(d);
             }
@@ -2632,6 +2633,63 @@ impl NurbixApp {
         }
         self.flat_pattern(id, None);
         self.selected = Some(id);
+        self.fit_view();
+    }
+
+    /// The floor of a tray with the window open that punches louvers in it; or with every kind of
+    /// form in it, laid flat beside it.
+    fn demo_punch(&mut self, what: &str) {
+        use nurbix_brep::forming::{FormKind as K, Formed};
+        use nurbix_nurbs::Vec3;
+        let sheet = nurbix_brep::sheet::SheetMetal {
+            width: 160.0,
+            length: 110.0,
+            ..Default::default()
+        };
+        let id = self.add(Geometry::SheetMetal(sheet), [0.0; 3]);
+        self.rename(id, "Cover".into());
+        self.fit_view();
+        let forms: &[(K, [f64; 2], f64, [usize; 2])] = match what {
+            "sheet-form" => &[(K::Louver, [80.0, 55.0], 0.0, [2, 4])],
+            _ => &[
+                (K::Louver, [48.0, 55.0], 0.0, [1, 4]),
+                (K::Bead, [110.0, 86.0], 0.0, [1, 1]),
+                (K::Dimple, [98.0, 58.0], 0.0, [1, 1]),
+                (K::Collar, [130.0, 58.0], 0.0, [1, 1]),
+                (K::Bridge, [112.0, 25.0], 90.0, [1, 2]),
+            ],
+        };
+        for (kind, at, turned, count) in forms {
+            refresh_cache(&self.bodies, &mut self.cache);
+            let Some(part) = self.part_of(id) else { return };
+            // (the outside of the floor)
+            let of = |f: &nurbix_brep::Face| nurbix_brep::naming::face_middle(f).z.abs() < 1e-6;
+            let Some(face) = (0..part.faces.len()).find(|i| of(&part.faces[*i])) else {
+                return;
+            };
+            self.selected = Some(id);
+            self.selected_face = Some((id, face));
+            self.open_punch();
+            let Some(mut d) = self.punch.take() else {
+                return;
+            };
+            d.how = Formed {
+                at: Vec3::new(at[0], at[1], 0.0),
+                turned: *turned,
+                count: *count,
+                ..Formed::sized(*kind, 1.5)
+            };
+            match what {
+                "sheet-form" => self.punch = Some(d),
+                _ => self.apply_punch(d),
+            }
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        if what == "sheet-form-made" {
+            self.selected_face = None;
+            self.flat_of_selected();
+            refresh_cache(&self.bodies, &mut self.cache);
+        }
         self.fit_view();
     }
 

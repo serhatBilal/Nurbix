@@ -101,6 +101,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   than its edge if wanted; the sheet grows by the bend or keeps its size, with reliefs. 180° makes a hem.
 - **Bends along a line** across a wall, and **steps** of two bends (jogs); the flat sheet keeps its size.
 - **Tabs and slots**: tabs along an edge, and slots in a second part that follow them.
+- **Punched forms** in any flat wall of a sheet: dimples, beads, louvers, bridges and collars round a hole, one or a
+  grid of them, the sheet as thick over the form as beside it. They are marked in the flat pattern, and the forms
+  of parts read from STEP files are told from bends there, too.
+- **Sheet metal for AI assistants:** the MCP server makes sheet metal bodies, takes solids and outlines to sheet, adds
+  walls, bends, tabs, slots and forms, and lays sheets flat (`sheet_metal`, `sheet_from_solid`, `lofted_sheet`,
+  `sheet_step`, `flat_pattern`).
 - **A Sheet metal tab** in the ribbon and a submenu under Create.
 - **Bend tables**: K-factors, allowances or deductions by thickness, radius and angle, typed in or read from a CSV
   file, in place of one K-factor.

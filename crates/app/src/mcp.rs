@@ -280,6 +280,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_elements::tools());
     all.extend(crate::mcp_compare::tools());
     all.extend(crate::mcp_wires::tools());
+    all.extend(crate::mcp_metal::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -685,6 +686,11 @@ impl Session {
             "release" => self.release(args),
             "curve" => self.curve(args),
             "blend" => self.blend(args),
+            "sheet_metal" => self.sheet_metal(args),
+            "sheet_from_solid" => self.sheet_from_solid(args),
+            "lofted_sheet" => self.lofted_sheet(args),
+            "sheet_step" => self.sheet_step(args),
+            "flat_pattern" => self.flat_pattern(args),
             "match_edge" => self.match_edge(args),
             "joins" => self.joins(args),
             "surface" => self.surface(args),

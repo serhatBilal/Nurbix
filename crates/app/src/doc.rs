@@ -930,6 +930,26 @@ enum FaceEditDto {
         margin: f64,
         chamfer: f64,
     },
+    /// What a punch forms in a wall of a sheet: a `dimple`, `bead`, `louver`, `bridge` or
+    /// `collar`, its middle at `at`; one, or `count` of them `pitch` apart along and across it.
+    Formed {
+        face: FaceDto,
+        kind: String,
+        at: [f64; 3],
+        #[serde(default)]
+        turned: f64,
+        #[serde(default)]
+        length: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
+        draft: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        down: bool,
+        gap: f64,
+        count: [usize; 2],
+        pitch: [f64; 2],
+    },
     Slots {
         face: FaceDto,
         through: SourceDto,
@@ -2606,6 +2626,21 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         margin: how.margin,
                         chamfer: how.chamfer,
                     },
+                    E::Formed { face, how } => FaceEditDto::Formed {
+                        face: f(face),
+                        kind: how.kind.name().into(),
+                        at: [how.at.x, how.at.y, how.at.z],
+                        turned: how.turned,
+                        length: how.length,
+                        width: how.width,
+                        height: how.height,
+                        radius: how.radius,
+                        draft: how.draft,
+                        down: how.down,
+                        gap: how.gap,
+                        count: how.count,
+                        pitch: how.pitch,
+                    },
                     E::Slots {
                         face,
                         through,
@@ -3103,6 +3138,38 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                             length,
                             margin,
                             chamfer,
+                        },
+                    },
+                    FaceEditDto::Formed {
+                        face,
+                        kind,
+                        at,
+                        turned,
+                        length,
+                        width,
+                        height,
+                        radius,
+                        draft,
+                        down,
+                        gap,
+                        count,
+                        pitch,
+                    } => E::Formed {
+                        face: f(face),
+                        how: nurbix_brep::forming::Formed {
+                            kind: nurbix_brep::forming::FormKind::named(&kind)
+                                .ok_or("a punched form of an unknown kind")?,
+                            at: Vec3::new(at[0], at[1], at[2]),
+                            turned,
+                            length,
+                            width,
+                            height,
+                            radius,
+                            draft,
+                            down,
+                            gap,
+                            count,
+                            pitch,
                         },
                     },
                     FaceEditDto::Slots {
@@ -4915,6 +4982,17 @@ mod tests {
                     other: true,
                     jog: Some(6.0),
                     rule: nurbix_brep::bend_rule::BendRule::K(0.4),
+                },
+            },
+            FaceEdit::Formed {
+                face: face(2),
+                how: nurbix_brep::forming::Formed {
+                    kind: nurbix_brep::forming::FormKind::Louver,
+                    at: Vec3::new(1.0, 2.0, 3.0),
+                    turned: 15.0,
+                    down: true,
+                    count: [2, 5],
+                    ..Default::default()
                 },
             },
             FaceEdit::Tabs {

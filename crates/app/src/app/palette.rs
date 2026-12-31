@@ -145,6 +145,7 @@ pub(super) enum Cmd {
     EdgeWall,
     BendLine,
     SheetTabs,
+    PunchForm,
     MoveFace,
     DraftFaces,
     DeleteFace,
@@ -705,6 +706,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "sac tırnak yuva kaynak tab slot",
     ),
     (
+        Cmd::PunchForm,
+        "Create > Sheet metal > Punched form…",
+        "sac form panjur kabartma köprü yaka boğaz çökertme louver emboss dimple lance bead",
+    ),
+    (
         Cmd::FlatPattern,
         "Create > Sheet metal > Flat pattern",
         "sac açınım unfold aç dxf lazer büküm",
@@ -1077,6 +1083,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::EdgeWall
             | Cmd::BendLine
             | Cmd::SheetTabs
+            | Cmd::PunchForm
             | Cmd::LoftedSheet
             | Cmd::Loft
             | Cmd::Sweep
@@ -1190,6 +1197,7 @@ impl NurbixApp {
             | Cmd::DeleteFace
             | Cmd::FullRound
             | Cmd::Boss
+            | Cmd::PunchForm
             | Cmd::Lip
             | Cmd::CurveIso => self.selected_face.is_some(),
             Cmd::ReleaseMate => self
@@ -1529,6 +1537,7 @@ impl NurbixApp {
             Cmd::EdgeWall => self.open_bends(super::bends::Kind::Wall),
             Cmd::BendLine => self.open_bends(super::bends::Kind::Bend),
             Cmd::SheetTabs => self.open_bends(super::bends::Kind::Tabs),
+            Cmd::PunchForm => self.open_punch(),
             Cmd::MoveFace => self.open_face_tool(super::faces::FaceToolKind::Move),
             Cmd::DraftFaces => self.open_face_tool(super::faces::FaceToolKind::Draft),
             Cmd::DeleteFace => self.delete_picked_face(),

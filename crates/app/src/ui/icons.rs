@@ -144,6 +144,7 @@ pub enum Icon {
     EdgeWall,
     BendLine,
     SheetTabs,
+    PunchForm,
     Unfold,
     MoveFace,
     Move,
@@ -1089,6 +1090,21 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 thin_line(&[(x + 0.16, 0.74), (x + 0.16, 0.90)]);
             }
         }
+        Icon::PunchForm => {
+            closed(&[(0.05, 0.86), (0.30, 0.52), (0.95, 0.52), (0.70, 0.86)]);
+            for (x, y) in [(0.24, 0.75), (0.35, 0.60)] {
+                let hood = [
+                    (x, y),
+                    (x + 0.04, y - 0.07),
+                    (x + 0.36, y - 0.07),
+                    (x + 0.42, y),
+                ];
+                fill(&hood, soft);
+                thin_line(&[hood[0], hood[1], hood[2], hood[3], hood[0]]);
+            }
+            line(&[(0.52, 0.08), (0.52, 0.36)]);
+            line(&[(0.43, 0.26), (0.52, 0.37), (0.61, 0.26)]);
+        }
         Icon::Unfold => {
             let square = [(0.34, 0.34), (0.66, 0.34), (0.66, 0.66), (0.34, 0.66)];
             fill(&square, soft);
@@ -1355,7 +1371,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 151] = [
+pub const ALL: [Icon; 152] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1493,6 +1509,7 @@ pub const ALL: [Icon; 151] = [
     Icon::EdgeWall,
     Icon::BendLine,
     Icon::SheetTabs,
+    Icon::PunchForm,
     Icon::Unfold,
     Icon::MoveFace,
     Icon::Move,

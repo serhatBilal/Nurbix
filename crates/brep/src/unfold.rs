@@ -270,6 +270,8 @@ struct Walk<'a> {
     pieces: Vec<Piece>,
     /// The faces of the other side.
     behind: HashSet<usize>,
+    /// The faces of what is formed out of flat pieces, on the side walked over.
+    drawn: HashSet<usize>,
     /// The faces on each edge.
     on: HashMap<*const Edge, Vec<usize>>,
     /// The pieces on each edge.
@@ -431,6 +433,52 @@ impl<'a> Walk<'a> {
         (!same.is_empty()).then_some(same)
     }
 
+    /// The faces of what is formed out of the flat face `i` within its inner loop `lp`: a bead, a
+    /// louver, a bridge. What runs on smoothly from the loop is no wall bent up along one line,
+    /// but is drawn round an arc, or comes back to the loop elsewhere.
+    fn formed(&self, i: usize, lp: &Loop) -> HashSet<usize> {
+        let on: Vec<(usize, &Edge)> = (lp.coedges.iter())
+            .flat_map(|c| {
+                self.on[&Arc::as_ptr(&c.edge)]
+                    .iter()
+                    .map(move |j| (*j, &*c.edge))
+            })
+            .filter(|(j, e)| *j != i && self.smooth(i, *j, e))
+            .collect();
+        let mut drawn = HashSet::new();
+        for (first, _) in &on {
+            if drawn.contains(first) {
+                continue;
+            }
+            let mut lump = HashSet::from([*first]);
+            let mut next = vec![*first];
+            while let Some(j) = next.pop() {
+                for c in self.part.faces[j].loops.iter().flat_map(|l| &l.coedges) {
+                    for &k in &self.on[&Arc::as_ptr(&c.edge)] {
+                        if k != i && !lump.contains(&k) && self.smooth(j, k, &c.edge) {
+                            lump.insert(k);
+                            next.push(k);
+                        }
+                    }
+                }
+            }
+            // where it comes out of the face: all along one line, or not
+            let mut line: Option<(Vec3, Vec3)> = None;
+            let mut bent = true;
+            for (_, e) in on.iter().filter(|(j, _)| lump.contains(j)) {
+                let straight = matches!(e.form(), Some(EdgeForm::Line));
+                let (a, b) = (e.start, e.end);
+                let (o, d) = *line.get_or_insert((a, unit(b - a)));
+                let far = |p: Vec3| (p - o).cross(d).length() > 1e2 * self.tol;
+                bent &= straight && !far(a) && !far(b);
+            }
+            if !bent {
+                drawn.extend(lump);
+            }
+        }
+        drawn
+    }
+
     /// Walks the side of the sheet `first` lies on.
     fn walk(&mut self, first: usize) -> Result<(), UnfoldError> {
         let mut seen = HashSet::from([first]);
@@ -447,7 +495,13 @@ impl<'a> Walk<'a> {
                 continue;
             };
             self.behind.extend(fellows);
+            let piece = Piece::of(i, f, form, out)?;
             for (l, lp) in f.loops.iter().enumerate() {
+                let inner = l != piece.outer && matches!(piece.form, Form::Plane(_));
+                if inner {
+                    let drawn = self.formed(i, lp);
+                    self.drawn.extend(drawn);
+                }
                 for (k, c) in lp.coedges.iter().enumerate() {
                     let key = Arc::as_ptr(&c.edge);
                     self.at
@@ -455,14 +509,17 @@ impl<'a> Walk<'a> {
                         .or_default()
                         .push((self.pieces.len(), l, k));
                     for &j in &self.on[&key] {
-                        if !seen.contains(&j) && self.smooth(i, j, &c.edge) {
+                        if !seen.contains(&j)
+                            && !self.drawn.contains(&j)
+                            && self.smooth(i, j, &c.edge)
+                        {
                             seen.insert(j);
                             next.push_back(j);
                         }
                     }
                 }
             }
-            self.pieces.push(Piece::of(i, f, form, out)?);
+            self.pieces.push(piece);
         }
         // (a face on both sides: the sheet runs back over its own edge)
         let both = |p: &Piece| self.behind.contains(&p.face);
@@ -1266,7 +1323,7 @@ impl Piece {
 
 /// The thickness of the sheet at face `i`: how far behind it the next face lies that looks the
 /// other way.
-pub(crate) fn thickness_at(part: &Part, i: usize) -> Option<f64> {
+pub fn thickness_at(part: &Part, i: usize) -> Option<f64> {
     let forms: Vec<Option<(Form, bool)>> = part.faces.iter().map(plain).collect();
     let (s, out) = forms[i].clone()?;
     let single = |i: usize| {
@@ -1412,6 +1469,7 @@ pub fn unfold_in(
         tol: (1e-6 * size).max(1e-5 * thickness),
         pieces: Vec::new(),
         behind: HashSet::new(),
+        drawn: HashSet::new(),
         on,
         at: HashMap::new(),
     };
@@ -1494,7 +1552,9 @@ impl Walk<'_> {
                 }
             })
             .sum();
-        ((whole - sheet) / whole.max(1e-300)).abs()
+        // (what is formed out of it is as thick, near enough)
+        let drawn: f64 = self.drawn.iter().map(|i| areas[*i] * t).sum();
+        ((whole - sheet - drawn) / whole.max(1e-300)).abs()
     }
 }
 
@@ -1600,8 +1660,8 @@ impl Unfolded {
         Ok(part)
     }
 
-    /// [`Unfolded::part`] with its two faces parted along the bends, so that they are seen on it;
-    /// as it is when that fails.
+    /// [`Unfolded::part`] with its two faces parted along the bends and the one looked at round
+    /// what is formed there, so that they are seen on it; as it is when that fails.
     pub fn part_with_bends(&self) -> Result<Part, UnfoldError> {
         let part = self.part()?;
         let down = self.frame.z * -self.thickness;
@@ -1625,6 +1685,20 @@ impl Unfolded {
                 if let [first, .., last] = left[..] {
                     draw([first[0], last[1]]);
                 }
+            }
+        }
+        // (all at once, or one by one where some of them cannot be drawn)
+        let ring =
+            |l: &Loop| -> Vec<Arc<Edge>> { l.coedges.iter().map(|c| c.edge.clone()).collect() };
+        let mut mark = |edges: &[Arc<Edge>]| {
+            let by = crate::wire::sheet(edges, up, -part_way, part_way).ok();
+            let made = by.and_then(|by| crate::exact::imprint(&parted, &by).ok());
+            made.map(|p| parted = p).is_some()
+        };
+        let all: Vec<Arc<Edge>> = self.marks.iter().flat_map(ring).collect();
+        if !all.is_empty() && !mark(&all) && self.marks.len() > 1 {
+            for l in self.marks.iter().take(100) {
+                mark(&ring(l));
             }
         }
         parted.name = part.name;
@@ -1868,7 +1942,8 @@ mod tests {
             .sum();
         assert!((long - 80.0).abs() < 1e-6, "{long}");
         let (plain, lined) = (flat.part().unwrap(), flat.part_with_bends().unwrap());
-        assert_eq!(lined.faces.len(), plain.faces.len() + 2);
+        // (the bend on both faces, the two marks on the one looked at)
+        assert_eq!(lined.faces.len(), plain.faces.len() + 4);
     }
 
     /// A round hole drilled into a bend comes out as a smooth closed curve.

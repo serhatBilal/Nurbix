@@ -239,8 +239,9 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     ],
                 ),
                 (
-                    "Cut",
+                    "Punch and cut",
                     vec![
+                        (Run(Cmd::PunchForm), Icon::PunchForm, "Form"),
                         (Run(Cmd::SketchCut), Icon::Pocket, "Cut"),
                         (Run(Cmd::Hole), Icon::Hole, "Hole"),
                     ],
