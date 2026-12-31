@@ -67,11 +67,16 @@ def test_fillet_chamfer_shell():
     assert s.closed and r.volume < s.volume < 24000, (r.volume, s.volume)
     c = b.chamfer(2, upright[:1])
     assert close(c.volume, 24000 - 2 * 2 / 2 * 20)
+    c = b.chamfer(2, upright[:1], second=3)
+    assert close(c.volume, 24000 - 2 * 3 / 2 * 20)
+    c = b.chamfer(2, upright[:1], angle=60, swap=True)
+    assert close(c.volume, 24000 - 2 * 2 * math.sqrt(3) / 2 * 20)
     top = [f.index for f in b.faces if f.kind == "plane" and f.normal[2] > 0.9]
     assert len(top) == 1 and close(b.faces[top[0]].center[2], 20)
     cup = b.shell(2, open=top)
     assert cup.closed and close(cup.volume, 24000 - 36 * 26 * 18)
-    for bad in (lambda: b.fillet(1, [99]), lambda: b.shell(1, open=[6])):
+    for bad in (lambda: b.fillet(1, [99]), lambda: b.shell(1, open=[6]),
+                lambda: b.chamfer(1, [99], second=2), lambda: b.chamfer(1, [0], second=2, angle=9)):
         try:
             bad()
             raise AssertionError("accepted")

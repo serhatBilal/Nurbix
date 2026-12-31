@@ -278,6 +278,9 @@ impl NurbixApp {
             tr("Fillet edge")
         })
         .show(ctx, |ui| {
+            if chamfer {
+                self.bevel_kind_ui(ui, size);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(if chamfer {
                     tr("Distance")
@@ -286,22 +289,33 @@ impl NurbixApp {
                 });
                 ui.add(crate::units::len(&mut size).speed(0.05).range(1e-4..=1e6));
             });
+            if chamfer {
+                self.bevel_second_ui(ui);
+            }
             if !self.round_corner {
                 ui.weak(match edges {
                     0 => tr("Click the edges in the view").to_string(),
                     1 => tr("1 edge: click more in the view to add them").to_string(),
                     n => tf!("{} edges: click one to add it or take it out", n),
                 });
+                let uneven = chamfer && self.round_bevel.is_some();
+                if uneven {
+                    self.round_end = None;
+                }
                 let mut variable = self.round_end.is_some();
                 if ui
                     .add_enabled(
-                        !several,
+                        !several && !uneven,
                         egui::Checkbox::new(
                             &mut variable,
                             tr("Variable (different size at the end)"),
                         ),
                     )
-                    .on_disabled_hover_text(tr("A variable size applies to one edge"))
+                    .on_disabled_hover_text(if uneven {
+                        tr("A variable size goes with a chamfer alike on both faces")
+                    } else {
+                        tr("A variable size applies to one edge")
+                    })
                     .changed()
                 {
                     self.round_end = variable.then_some(size);
@@ -326,9 +340,9 @@ impl NurbixApp {
                 // (several edges always take what runs on smoothly from them along)
                 let mut always = true;
                 ui.add_enabled(
-                    self.round_end.is_none() && !several,
+                    self.round_end.is_none() && !several && !uneven,
                     egui::Checkbox::new(
-                        if several { &mut always } else { &mut self.round_chain },
+                        if several || uneven { &mut always } else { &mut self.round_chain },
                         tr("Tangent chain"),
                     ),
                 )
@@ -337,6 +351,8 @@ impl NurbixApp {
                 ))
                 .on_disabled_hover_text(if several {
                     tr("With several edges, those that run on smoothly from them are always rounded too")
+                } else if uneven {
+                    tr("The edges that run on smoothly are always taken along here")
                 } else {
                     tr("A variable size applies to one edge")
                 });
@@ -358,7 +374,10 @@ impl NurbixApp {
         } else {
             Some((chamfer, size))
         };
-        let chain = (self.round_chain || several) && self.round_end.is_none() && !self.round_corner;
+        let bevel = self.round_bevel.filter(|_| chamfer && !self.round_corner);
+        let chain = (self.round_chain || several || bevel.is_some())
+            && self.round_end.is_none()
+            && !self.round_corner;
         if close || apply {
             let corner = std::mem::take(&mut self.round_corner);
             if close {
@@ -373,6 +392,7 @@ impl NurbixApp {
                         size,
                         size_end,
                         chamfer,
+                        bevel,
                         smooth: self.round_smooth && !chamfer && size_end.is_none(),
                         chain,
                     });
@@ -380,6 +400,7 @@ impl NurbixApp {
             }
         }
         self.show_round_chain(self.round.is_some() && chain);
+        self.find_bevel_marks(self.round.map(|r| r.1).zip(bevel));
     }
 
     /// The sharp edges of the picked face, for Fillet and Chamfer started on a face: picked as if
@@ -668,6 +689,7 @@ impl NurbixApp {
             size: how.size,
             size_end: how.size_end,
             chamfer,
+            bevel: how.bevel,
             smooth: how.smooth,
             chain: how.chain,
             more: refs[1..].to_vec(),

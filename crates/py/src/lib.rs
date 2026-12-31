@@ -11,9 +11,9 @@ use nurbix_brep::primitives::{
 };
 use nurbix_brep::tess::{tessellate_part_healed, TessParams};
 use nurbix_brep::{
-    boolean, chamfer_edges, extrude_local, fillet_edges, fillet_ref, fillet_ref_chain, mass_props,
-    revolve_local, shell_body, Curve, EdgeRef, Loop2, MassProps, Part, Profile, ProfileAxis, Seg2,
-    Surface, Xform,
+    boolean, chamfer_edges, chamfer_edges_uneven, extrude_local, fillet_edges, fillet_ref,
+    fillet_ref_chain, mass_props, revolve_local, shell_body, Curve, EdgeRef, Loop2, MassProps,
+    Part, Profile, ProfileAxis, Second, Seg2, Surface, Uneven, Xform,
 };
 use nurbix_mesh::csg::BoolOp;
 use nurbix_mesh::TriMesh;
@@ -149,6 +149,16 @@ impl PyPart {
         PyPart::new(self.part.transformed(x))
     }
 
+    fn has_edges(&self, edges: &[usize]) -> PyResult<()> {
+        let count = self.part.edges().len();
+        match edges.iter().find(|e| **e >= count) {
+            Some(bad) => Err(PyValueError::new_err(format!(
+                "no edge {bad}: the part has {count} edges"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn rounded(
         &self,
         py: Python<'_>,
@@ -157,12 +167,7 @@ impl PyPart {
         chain: bool,
         chamfer: bool,
     ) -> PyResult<PyPart> {
-        let count = self.part.edges().len();
-        if let Some(bad) = edges.iter().find(|e| **e >= count) {
-            return Err(PyValueError::new_err(format!(
-                "no edge {bad}: the part has {count} edges"
-            )));
-        }
+        self.has_edges(&edges)?;
         // several edges in one step: corners where three of them meet become balls
         if chain && edges.len() > 1 {
             let (part, picked) = (self.part.clone(), edges.clone());
@@ -471,16 +476,38 @@ impl PyPart {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    /// The edges `edges` bevelled by `distance` (see `fillet`).
-    #[pyo3(signature = (distance, edges, chain = true))]
+    /// The edges `edges` bevelled by `distance` (see `fillet`). With `second` (a distance) or
+    /// `angle` (degrees, from the first face) the chamfer is not alike on both faces:
+    /// `distance` is then its width on the first one, the flat one beside a curved one, or the
+    /// one that looks more along z (then y, x); `swap` exchanges the two.
+    #[pyo3(signature = (distance, edges, chain = true, second = None, angle = None, swap = false))]
+    #[allow(clippy::too_many_arguments)]
     fn chamfer(
         &self,
         py: Python<'_>,
         distance: f64,
         edges: Vec<usize>,
         chain: bool,
+        second: Option<f64>,
+        angle: Option<f64>,
+        swap: bool,
     ) -> PyResult<PyPart> {
-        self.rounded(py, distance, edges, chain, true)
+        let second = match (second, angle) {
+            (None, None) => return self.rounded(py, distance, edges, chain, true),
+            (Some(w), None) => Second::Width(w),
+            (None, Some(a)) => Second::Angle(a.to_radians()),
+            _ => return Err(PyValueError::new_err("give `second` or `angle`, not both")),
+        };
+        let how = Uneven {
+            width: distance,
+            second,
+            swap,
+        };
+        self.has_edges(&edges)?;
+        let part = self.part.clone();
+        py.allow_threads(move || chamfer_edges_uneven(&part, &edges, how))
+            .map(PyPart::new)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// The part hollowed to walls of `thickness`, the faces `open` (numbers as in `faces`)

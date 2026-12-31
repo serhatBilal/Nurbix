@@ -23,7 +23,11 @@ mod rim_arc;
 mod shrink;
 mod smooth;
 mod strip;
+mod uneven;
 mod used_up;
+
+use uneven::Legs;
+pub use uneven::{chamfer_edges_uneven, uneven_marks, Second, Uneven};
 
 pub use smooth::smooth_rounds;
 
@@ -1292,7 +1296,16 @@ pub fn edge_cutter_var(
     size_end: Option<f64>,
     chamfer: bool,
 ) -> Result<Cutter, FilletError> {
-    edge_cutter_opts(part, edge_index, size, size_end, chamfer, 1.0, Ends::Chain)
+    edge_cutter_opts(
+        part,
+        edge_index,
+        size,
+        size_end,
+        chamfer,
+        None,
+        1.0,
+        Ends::Chain,
+    )
 }
 
 /// Section of the cutter for a fillet (radius `size`) or chamfer (leg `size`) of an edge between
@@ -1301,12 +1314,14 @@ pub fn edge_cutter_var(
 /// coordinates. The legs are pushed off the faces by `pm`, away from the material for a removed
 /// (convex) section and into it for an added one: coplanar contact is fragile for faces that are
 /// not axis aligned.
+#[allow(clippy::too_many_arguments)]
 fn planar_section(
     n: [Vec3; 2],
     u: [Vec3; 2],
     convex: bool,
     size: f64,
     chamfer: bool,
+    legs: Option<Legs>,
     pm: f64,
     to2: &dyn Fn(Vec3) -> [f64; 2],
 ) -> Result<Profile, FilletError> {
@@ -1318,7 +1333,11 @@ fn planar_section(
     } else {
         size / (phi / 2.0).tan()
     };
-    let (p1, p2) = (to2(u1 * t), to2(u2 * t));
+    let [k1, k2] = match legs {
+        Some(legs) => legs.shares(phi).ok_or(FilletError::BadSize)?,
+        None => [1.0; 2],
+    };
+    let (p1, p2) = (to2(u1 * (t * k1)), to2(u2 * (t * k2)));
     let sgn = if convex { 1.0 } else { -1.0 };
     let (v1, v2) = (to2(n1), to2(n2));
     let (l1, l2) = (to2(u1), to2(u2));
@@ -1366,12 +1385,14 @@ fn planar_section(
 
 /// [`edge_cutter_var`] with the clearance of the cutter from the faces (and its overhang at
 /// the ends) scaled by `leg_factor`; a different clearance can avoid a degenerate boolean.
+#[allow(clippy::too_many_arguments)]
 fn edge_cutter_opts(
     part: &Part,
     edge_index: usize,
     size: f64,
     size_end: Option<f64>,
     chamfer: bool,
+    legs: Option<Legs>,
     leg_factor: f64,
     ends: Ends,
 ) -> Result<Cutter, FilletError> {
@@ -1384,14 +1405,17 @@ fn edge_cutter_opts(
         if size_end.is_some() {
             return Err(FilletError::NotStraight);
         }
+        if legs.is_some() {
+            return free::free_cutter(part, edge, size, chamfer, legs, leg_factor);
+        }
         return match circular_cutter(part, edge, frame, *radius, size, chamfer) {
             // a partial arc: roll the ball along it instead
             Err(FilletError::NotStraight) => {
-                free::free_cutter(part, edge, size, chamfer, leg_factor)
+                free::free_cutter(part, edge, size, chamfer, legs, leg_factor)
             }
             // a chamfer of a rim beside a cone or a sphere
             Err(FilletError::NotBetweenPlanes) if chamfer => {
-                free::free_cutter(part, edge, size, chamfer, leg_factor)
+                free::free_cutter(part, edge, size, chamfer, legs, leg_factor)
             }
             other => other,
         };
@@ -1400,7 +1424,7 @@ fn edge_cutter_opts(
         if size_end.is_some() {
             return Err(FilletError::NotStraight);
         }
-        return free::free_cutter(part, edge, size, chamfer, leg_factor);
+        return free::free_cutter(part, edge, size, chamfer, legs, leg_factor);
     }
     let uses = faces_of(part, edge);
     let [(f1, fw1), (f2, fw2)] = uses.as_slice() else {
@@ -1424,10 +1448,10 @@ fn edge_cutter_opts(
         if size_end.is_some() {
             return Err(FilletError::NotBetweenPlanes);
         }
-        return free::free_cutter(part, edge, size, chamfer, leg_factor);
+        return free::free_cutter(part, edge, size, chamfer, legs, leg_factor);
     };
     if chamfer && size_end.is_none() && (c1.is_some() || c2.is_some()) {
-        return free::free_cutter(part, edge, size, chamfer, leg_factor);
+        return free::free_cutter(part, edge, size, chamfer, legs, leg_factor);
     }
     let (e1, e2) = (if *fw1 { d } else { -d }, if *fw2 { d } else { -d });
     let convex = n1.cross(n2).dot(e1) > 0.0;
@@ -1508,6 +1532,7 @@ fn edge_cutter_opts(
             convex,
             size,
             chamfer,
+            legs,
             0.1 * leg_factor * size,
             &dir2,
         )
@@ -2655,7 +2680,7 @@ fn rounded_at_once(part: &Part, edges: &[usize], size: f64) -> Result<Part, Fill
         }
         let cutters: Vec<Cutter> = lone
             .iter()
-            .map(|&i| edge_cutter_opts(part, i, size, None, false, 1.0, Ends::Chain).ok())
+            .map(|&i| edge_cutter_opts(part, i, size, None, false, None, 1.0, Ends::Chain).ok())
             .collect::<Option<_>>()?;
         let mut cur = from.clone();
         for add in [false, true] {
@@ -3657,7 +3682,7 @@ fn with_first_cutter(part: &Part, on: &Part, i: usize, size: f64, chamfer: bool)
     [Ends::Through, Ends::Flat, Ends::Chain]
         .into_iter()
         .find_map(|ends| {
-            let cutter = edge_cutter_opts(part, i, size, None, chamfer, 1.0, ends).ok()?;
+            let cutter = edge_cutter_opts(part, i, size, None, chamfer, None, 1.0, ends).ok()?;
             let op = match cutter.add {
                 true => BoolOp::Union,
                 false => BoolOp::Subtract,
@@ -4158,8 +4183,9 @@ fn fillet_with_retries(
         if effort > 2500.0 {
             break;
         }
-        let cutter = match edge_cutter_opts(part, edge_index, size, size_end, chamfer, factor, ends)
-        {
+        let cutter = match edge_cutter_opts(
+            part, edge_index, size, size_end, chamfer, None, factor, ends,
+        ) {
             Ok(cutter) => cutter,
             // (one before it did)
             Err(_) if best.is_some() || chipped.is_some() => break,
@@ -4515,7 +4541,7 @@ mod chained {
                     && e.end.y.abs() < 1e-9
             })
             .unwrap();
-        let c = free::free_cutter(&b, &edges[e], 1.0, false, 1.0).unwrap();
+        let c = free::free_cutter(&b, &edges[e], 1.0, false, None, 1.0).unwrap();
         let out = boolean(&b, &c.part, BoolOp::Subtract).unwrap();
         let (mut m, rep) = tessellate_part(&out, &super::tests::fine(&out));
         m.weld(1e-6);

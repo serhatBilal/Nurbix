@@ -29,6 +29,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **3D mouse.** The model follows the cap of a SpaceMouse, also in sketches and on drawing sheets, and its buttons
   run commands of your choice (Settings ▸ 3D mouse; on Linux through `spacenavd`). Not yet tried with a device in
   hand: tell us how yours behaves.
+- **Chamfers with two distances,** or with a distance and an angle. Both are drawn on the picked edges while the
+  window is open, and a click exchanges the two faces. They work on straight and round edges, whole rims, tangent
+  chains and edges between curved faces, and both values can be parameters.
 
 ### Fixed
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point

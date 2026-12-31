@@ -165,8 +165,9 @@ fn tools() -> Value {
         {"name": "fillet", "description": "Round edges of a body (numbers from `edges`) with `radius`; edges meeting at a corner of three planes get a ball corner. With `smooth` the faces' curvature runs on into the rounds (G2), their borders where they are for an arc of that radius.",
          "inputSchema": schema(json!({"body": body, "radius": amount, "smooth": {"type": "boolean"},
             "edges": {"type": "array", "items": {"type": "integer"}}}), &["body", "radius", "edges"])},
-        {"name": "chamfer", "description": "Bevel edges of a body (numbers from `edges`) by `distance`.",
-         "inputSchema": schema(json!({"body": body, "distance": amount,
+        {"name": "chamfer", "description": "Bevel edges of a body (numbers from `edges`) by `distance`. With `second` (a distance) or `angle` (degrees, from the first face) it is not alike on both faces: `distance` is then its width on the first face, the flat one beside a curved one, or the one that looks more along z (then y, x); `swap` exchanges the two.",
+         "inputSchema": schema(json!({"body": body, "distance": amount, "second": amount, "angle": amount,
+            "swap": {"type": "boolean"},
             "edges": {"type": "array", "items": {"type": "integer"}}}), &["body", "distance", "edges"])},
         {"name": "shell", "description": "Hollow a body to walls of `thickness`, the faces `open` (numbers from `faces`) removed.",
          "inputSchema": schema(json!({"body": body, "thickness": amount,
@@ -1555,6 +1556,18 @@ pub(crate) mod tests {
             "{m}"
         );
         assert_eq!(m["closed"], true);
+        // a bevel twice as wide on one face as on the other
+        let mut block = Session::default();
+        let cube = json!({"shape": "box", "size": [10, 10, 10], "name": "cube"});
+        let (t, e) = tool(&mut block, "create", cube);
+        assert!(!e, "{t}");
+        let bevel = json!({"body": "cube", "distance": 1, "second": 2, "edges": [0]});
+        let (t, e) = tool(&mut block, "chamfer", bevel);
+        assert!(!e, "{t}");
+        assert!((volume(&mut block, "cube") - 990.0).abs() < 1e-6);
+        let both = json!({"body": "cube", "distance": 1, "second": 2, "angle": 30, "edges": [3]});
+        let (t, e) = tool(&mut block, "chamfer", both);
+        assert!(e && t.contains("not both"), "{t}");
         // a STEP file of it reads back as one solid
         let dir = std::env::temp_dir().join(format!("nurbix-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

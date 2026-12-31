@@ -12,11 +12,12 @@
 //! balls edited into the B-Rep; failing all of these, edge after edge.
 
 use super::free::Across;
+use super::uneven::Legs;
 use super::{
     clip_half_space, diag_of, faces_of, fillet_edge, planar_section, rim_result_is_sound,
     third_face_normal, Cutter, EdgeRef, FilletError,
 };
-use crate::boolean::boolean_told;
+use crate::boolean::{boolean, boolean_told};
 use crate::geom::{Curve, Frame, Surface};
 use crate::loft::co;
 use crate::profile::Seg2;
@@ -418,7 +419,7 @@ fn travel(edges: &[Arc<Edge>], chain: &[usize], tol: f64) -> Option<(Vec<bool>, 
 }
 
 /// Outward unit normal of face `fi` at its point `p`.
-fn outward_at(part: &Part, fi: usize, p: Vec3) -> Vec3 {
+pub(super) fn outward_at(part: &Part, fi: usize, p: Vec3) -> Vec3 {
     let f = &part.faces[fi];
     let (u, v) = f.surface.inverse(p, None);
     let n = f.surface.normal(u, v);
@@ -444,6 +445,8 @@ struct PlaneChain {
     n: [[f64; 2]; 2],
     u: [[f64; 2]; 2],
     convex: bool,
+    /// Where a chamfer is not alike on both faces: how wide it is on each.
+    legs: Option<Legs>,
 }
 
 impl PlaneChain {
@@ -472,7 +475,9 @@ impl PlaneChain {
             true => size,
             false => size / (phi / 2.0).tan(),
         };
-        (phi, reach, self.u.map(|u| [u[0] * reach, u[1] * reach]))
+        let shares = self.legs.and_then(|l| l.shares(phi)).unwrap_or([1.0; 2]);
+        let feet = [0, 1].map(|i| self.u[i].map(|x| x * reach * shares[i]));
+        (phi, reach, feet)
     }
 
     /// The place `s` of the way over the section `sec` (its contact points and the centre, in
@@ -914,6 +919,7 @@ fn plane_chain(part: &Part, chain: &[usize]) -> Option<PlaneChain> {
         n: [[0.0; 2]; 2],
         u: [[0.0; 2]; 2],
         convex: true,
+        legs: None,
     };
     let normal = pc.normal;
     let (s0, _, t0, _) = pc.ends(0);
@@ -2635,7 +2641,7 @@ pub(super) fn edge_direct(
 
 /// The edges `own` in order along the line they make (its index in `own` for each): `None` where
 /// they do not all hang together so, or three of them meet.
-fn in_a_line(edges: &[Arc<Edge>], own: &[usize], tol: f64) -> Option<Vec<usize>> {
+pub(super) fn in_a_line(edges: &[Arc<Edge>], own: &[usize], tol: f64) -> Option<Vec<usize>> {
     let ends = |i: usize| [edges[i].start, edges[i].end];
     let at = |i: usize, v: Vec3| ends(i).iter().any(|w| (*w - v).length() < tol);
     let here = |v: Vec3| -> Vec<usize> { own.iter().copied().filter(|&i| at(i, v)).collect() };
@@ -2675,6 +2681,47 @@ pub(super) fn outline(part: &Part, own: &[usize], size: f64, chamfer: bool) -> O
     let out = chain_direct(part, &pc, size, chamfer, true)?;
     super::made_by("an outline's edit");
     Some(out)
+}
+
+/// The edges `own` of `part`, a line of them in one plane that may turn in corners, bevelled
+/// with a chamfer not alike on both faces, whose shares `legs` tells at an edge.
+pub(super) fn uneven_line(
+    part: &Part,
+    own: &[Arc<Edge>],
+    size: f64,
+    legs: &dyn Fn(&Part, &Arc<Edge>) -> Option<Legs>,
+) -> Option<Part> {
+    let healed = merged_planes(part, own);
+    let (healed, own) = joined_stretches(&healed, own).unwrap_or((healed, own.to_vec()));
+    let all = healed.edges();
+    let place = |e: &Arc<Edge>| all.iter().position(|x| Arc::ptr_eq(x, e));
+    let at = own.iter().map(place).collect::<Option<Vec<usize>>>()?;
+    let line = match at[..] {
+        [_] => at,
+        _ => in_a_line(&all, &at, 1e-6 * diag_of(part))?,
+    };
+    let mut pc = plane_chain(&healed, &line)?;
+    pc.legs = Some(legs(&healed, &all[line[0]])?);
+    if let Some(made) = chain_direct(&healed, &pc, size, true, true) {
+        super::made_by("an uneven chamfer's edit");
+        return Some(made);
+    }
+    // (one sweep along edges that run on smoothly)
+    if line.len() < 2 || tangent_chain(&healed, line[0]).len() < line.len() {
+        return None;
+    }
+    let of = |e: &Arc<Edge>| legs(&healed, e);
+    super::free::serves(&healed, &pc.edges, size, true, &of).ok()?;
+    [1.0, 0.4, 2.0].into_iter().find_map(|factor| {
+        let cutter = chain_cutter(&healed, &pc, size, true, factor).ok()??;
+        let op = match cutter.add {
+            true => BoolOp::Union,
+            false => BoolOp::Subtract,
+        };
+        let made = boolean(&healed, &cutter.part, op).ok();
+        super::made_by("an uneven chamfer's sweep");
+        made.filter(rim_result_is_sound)
+    })
 }
 
 /// Those of the edges `picked` (each with the edges that run on smoothly from it) that make
@@ -2749,6 +2796,7 @@ fn chain_cutter(
         pc.convex,
         size,
         chamfer,
+        pc.legs,
         pm,
         &|v: Vec3| [v.x, v.y],
     )?;
@@ -3087,7 +3135,7 @@ fn fillet_chain_at(
 
 /// `chain` (in order) rounded by one family of rolling balls (or chamfered by such strips), its
 /// planar faces merged first; `None` where that cannot be made or is not a sound solid.
-fn rolled(part: &Part, chain: &[usize], size: f64, across: Across) -> Option<Part> {
+pub(super) fn rolled(part: &Part, chain: &[usize], size: f64, across: Across) -> Option<Part> {
     let picked: Vec<Arc<Edge>> = {
         let edges = part.edges();
         chain.iter().map(|&i| edges[i].clone()).collect()

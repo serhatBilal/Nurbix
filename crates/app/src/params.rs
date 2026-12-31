@@ -127,11 +127,14 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
             size,
             size_end,
             chamfer,
+            bevel,
             ..
         } => match field {
             "Radius" if !*chamfer => Some(size),
             "Distance" if *chamfer => Some(size),
             "End size" => size_end.as_mut(),
+            "Second distance" => bevel.as_mut().filter(|b| !b.angle).map(|b| &mut b.second),
+            "Angle (°)" => bevel.as_mut().filter(|b| b.angle).map(|b| &mut b.second),
             _ => None,
         },
         // a hole's values: its sketch is made again from it (`drive`)
@@ -263,6 +266,7 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Minor radius",
         "Wall",
         "Distance",
+        "Second distance",
         "Bulge",
         "From",
         "To",
@@ -372,9 +376,20 @@ pub fn round_places(g: &Geometry) -> Vec<(Vec<u32>, &'static str)> {
         let at = vec![k as u32];
         match node {
             Geometry::Fillet {
-                chamfer, size_end, ..
+                chamfer,
+                size_end,
+                bevel,
+                ..
             } => {
                 out.push((at.clone(), if *chamfer { "Distance" } else { "Radius" }));
+                if let Some(b) = bevel {
+                    let name = if b.angle {
+                        "Angle (°)"
+                    } else {
+                        "Second distance"
+                    };
+                    out.push((at.clone(), name));
+                }
                 if size_end.is_some() {
                     out.push((at, "End size"));
                 }
@@ -755,6 +770,7 @@ mod tests {
             size,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),

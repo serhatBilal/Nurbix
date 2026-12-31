@@ -741,10 +741,25 @@ impl Session {
         let of =
             |part: &Part| -> Vec<EdgeRef> { edges.iter().map(|e| EdgeRef::of(part, *e)).collect() };
         let kind = if chamfer { "chamfer" } else { "fillet" };
+        let other = |key: &str| match args.get(key).filter(|v| chamfer && !v.is_null()) {
+            Some(v) => self.amount(Some(v), key).map(Some),
+            None => Ok(None),
+        };
+        let second = match (other("second")?, other("angle")?) {
+            (Some(_), Some(_)) => return Err("give `second` or `angle`, not both".into()),
+            (Some(w), None) => Some((w, false)),
+            (None, angle) => angle.map(|a| (a, true)),
+        };
+        let bevel = second.as_ref().map(|(v, angle)| crate::model::Bevel {
+            second: v.v,
+            angle: *angle,
+            swap: args.get("swap").and_then(Value::as_bool) == Some(true),
+        });
         let how = crate::model::Rounding {
             size: size.v,
             size_end: None,
             chamfer,
+            bevel,
             smooth: !chamfer && args.get("smooth").and_then(Value::as_bool) == Some(true),
             chain: true,
         };
@@ -764,12 +779,21 @@ impl Session {
             size: size.v,
             size_end: None,
             chamfer,
+            bevel,
             smooth: how.smooth,
             chain: true,
             more: refs,
         };
         let field = if chamfer { "Distance" } else { "Radius" };
-        let bound = vec![(vec![k], field.to_string(), size.expr)];
+        let mut bound = vec![(vec![k], field.to_string(), size.expr)];
+        if let Some((v, angle)) = second {
+            let field = if angle {
+                "Angle (°)"
+            } else {
+                "Second distance"
+            };
+            bound.push((vec![k], field.to_string(), v.expr));
+        }
         self.change(i, geom, bound)
     }
 

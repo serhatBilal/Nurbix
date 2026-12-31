@@ -498,6 +498,7 @@ impl NurbixApp {
         self.draw_forces(ui, rect);
         self.draw_chain(ui, rect);
         self.draw_parting_line(ui, rect);
+        self.draw_bevel(ui, rect);
         self.fea_overlay(ui, rect);
 
         self.rules_overlay(ui, rect);

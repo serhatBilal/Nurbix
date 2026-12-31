@@ -280,6 +280,7 @@ impl NurbixApp {
                     size,
                     size_end,
                     chamfer,
+                    bevel,
                     smooth,
                     ..
                 } => {
@@ -293,6 +294,18 @@ impl NurbixApp {
                         1e-4,
                         &mut geom_changed,
                     );
+                    if let Some(b) = bevel {
+                        match b.angle {
+                            true => dv(ui, "Angle (°)", &mut b.second, 1.0, &mut geom_changed),
+                            false => {
+                                dv(ui, "Second distance", &mut b.second, 1e-4, &mut geom_changed)
+                            }
+                        }
+                        ui.label(tr("Faces"));
+                        let r = ui.checkbox(&mut b.swap, tr("swapped"));
+                        track(&r, &mut geom_changed);
+                        ui.end_row();
+                    }
                     if !*chamfer && size_end.is_none() {
                         ui.label(tr("Curvature"));
                         let r = ui

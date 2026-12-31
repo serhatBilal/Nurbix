@@ -57,6 +57,8 @@ pub enum Geometry {
         /// End size of a variable-radius fillet (`size` is the start size).
         size_end: Option<f64>,
         chamfer: bool,
+        /// A chamfer that is not alike on both faces (`size` is its width on the first).
+        bevel: Option<Bevel>,
         /// The faces' curvature runs on into the round (G2), instead of a ball's arc.
         smooth: bool,
         /// Round the edges that run on smoothly from `edge` too (its tangent chain).
@@ -664,6 +666,7 @@ impl Geometry {
                 size,
                 size_end,
                 chamfer,
+                bevel,
                 smooth,
                 chain,
                 ref more,
@@ -674,6 +677,7 @@ impl Geometry {
                     size,
                     size_end,
                     chamfer,
+                    bevel,
                     smooth,
                     chain,
                 };
@@ -860,6 +864,7 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
                 size,
                 size_end,
                 chamfer,
+                bevel,
                 ..
             } => {
                 walk(&mut Arc::make_mut(base).geom, out);
@@ -873,6 +878,13 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
                         },
                         end,
                     ));
+                }
+                if let Some(b) = bevel.as_mut() {
+                    let name = match b.angle {
+                        true => "Chamfer angle (°)",
+                        false => "Chamfer, second distance",
+                    };
+                    out.push((name, &mut b.second));
                 }
             }
             Geometry::FilletCorner { base, size, .. } => {
@@ -919,6 +931,7 @@ enum Step {
         size: f64,
         size_end: Option<f64>,
         chamfer: bool,
+        bevel: Option<Bevel>,
         smooth: bool,
         chain: bool,
         more: Vec<nurbix_brep::EdgeRef>,
@@ -954,6 +967,7 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
             size,
             size_end,
             chamfer,
+            bevel,
             smooth,
             chain,
             more,
@@ -964,6 +978,7 @@ fn unchain(g: &Geometry) -> (Geometry, Vec<Step>) {
                 size: *size,
                 size_end: *size_end,
                 chamfer: *chamfer,
+                bevel: *bevel,
                 smooth: *smooth,
                 chain: *chain,
                 more: more.clone(),
@@ -1037,6 +1052,7 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 size,
                 size_end,
                 chamfer,
+                bevel,
                 smooth,
                 chain,
                 more,
@@ -1046,6 +1062,7 @@ fn rechain(base: Geometry, steps: &[Step]) -> Geometry {
                 size: *size,
                 size_end: *size_end,
                 chamfer: *chamfer,
+                bevel: *bevel,
                 smooth: *smooth,
                 chain: *chain,
                 more: more.clone(),
@@ -1127,6 +1144,8 @@ pub struct Rounding {
     /// Of one edge, the size at its end.
     pub size_end: Option<f64>,
     pub chamfer: bool,
+    /// A chamfer not alike on both faces; it always takes what runs on smoothly along.
+    pub bevel: Option<Bevel>,
     /// With the faces' curvature running on into the round.
     pub smooth: bool,
     /// One edge with those that run on smoothly from it (several always are).
@@ -1140,8 +1159,33 @@ impl Rounding {
             size,
             size_end: None,
             chamfer,
+            bevel: None,
             smooth: false,
             chain: false,
+        }
+    }
+}
+
+/// How a chamfer that is not alike on both faces lies on the second of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bevel {
+    /// Its width there, or its angle to the first face in degrees.
+    pub second: f64,
+    pub angle: bool,
+    /// The two faces change places.
+    pub swap: bool,
+}
+
+impl Bevel {
+    /// As the kernel takes it, `width` wide on the first face.
+    pub fn with(self, width: f64) -> nurbix_brep::Uneven {
+        nurbix_brep::Uneven {
+            width,
+            second: match self.angle {
+                true => nurbix_brep::Second::Angle(self.second.to_radians()),
+                false => nurbix_brep::Second::Width(self.second),
+            },
+            swap: self.swap,
         }
     }
 }
@@ -1155,6 +1199,9 @@ pub fn round_edges(
     let at: Option<Vec<usize>> = edges.iter().map(|e| e.resolve(part)).collect();
     let at = at.ok_or(nurbix_brep::FilletError::NoSuchEdge)?;
     let Rounding { size, chamfer, .. } = how;
+    if let Some(bevel) = how.bevel.filter(|_| chamfer) {
+        return nurbix_brep::chamfer_edges_uneven(part, &at, bevel.with(size));
+    }
     let made = match (at.as_slice(), how.size_end) {
         (&[one], Some(end)) => return nurbix_brep::fillet_edge_var(part, one, size, end, chamfer),
         (&[one], None) if how.chain => nurbix_brep::fillet_chain(part, one, size, chamfer),
@@ -1193,15 +1240,18 @@ pub fn history(g: &Geometry) -> Vec<String> {
             size,
             size_end,
             chamfer,
+            bevel,
             smooth,
             chain,
             more,
             ..
         } => {
             let mut h = history(&base.geom);
-            let sizes = match size_end {
-                Some(end) => format!("{size:.3} to {end:.3}"),
-                None => format!("{size:.3}"),
+            let sizes = match (size_end, bevel) {
+                (Some(end), _) => format!("{size:.3} to {end:.3}"),
+                (None, Some(b)) if b.angle => format!("{size:.3} x {:.1}°", b.second),
+                (None, Some(b)) => format!("{size:.3} x {:.3}", b.second),
+                (None, None) => format!("{size:.3}"),
             };
             h.push(format!(
                 "{} {sizes}{}{}",
@@ -3141,6 +3191,7 @@ pub fn explain_failure(geom: &Geometry) -> String {
             size,
             size_end,
             chamfer,
+            bevel,
             smooth,
             chain,
             more,
@@ -3153,6 +3204,7 @@ pub fn explain_failure(geom: &Geometry) -> String {
                     size: *size,
                     size_end: *size_end,
                     chamfer: *chamfer,
+                    bevel: *bevel,
                     smooth: *smooth,
                     chain: *chain,
                 };
@@ -7089,6 +7141,7 @@ mod tests {
                 size: r,
                 size_end: None,
                 chamfer: false,
+                bevel: None,
                 smooth: false,
                 chain: false,
                 more: Vec::new(),
@@ -7111,6 +7164,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7151,6 +7205,7 @@ mod tests {
                 size: 0.5,
                 size_end: None,
                 chamfer: false,
+                bevel: None,
                 smooth: false,
                 chain: false,
                 more: Vec::new(),
@@ -7219,6 +7274,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7338,6 +7394,7 @@ mod tests {
             size: 1.0,
             size_end: end,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7346,6 +7403,54 @@ mod tests {
         assert!(ramp.error.is_none(), "{:?}", ramp.error);
         assert!(ramp.volume < uniform.volume - 1.0);
         assert_eq!(history(&g(Some(3.0))), ["Box", "Fillet 1.000 to 3.000"]);
+    }
+
+    #[test]
+    fn chamfers_not_alike_on_both_faces_build_and_say_so() {
+        let base = Arc::new(Operand {
+            geom: Geometry::Box {
+                sx: 10.0,
+                sy: 10.0,
+                sz: 10.0,
+            },
+            xf: Xform::IDENTITY,
+        });
+        let part = base.geom.part().unwrap();
+        let top = (part.edges().iter())
+            .position(|e| e.start.z == 10.0 && e.end.z == 10.0)
+            .unwrap();
+        let g = |second, angle| Geometry::Fillet {
+            base: base.clone(),
+            edge: nurbix_brep::EdgeRef::of(&part, top),
+            size: 1.0,
+            size_end: None,
+            chamfer: true,
+            bevel: Some(Bevel {
+                second,
+                angle,
+                swap: false,
+            }),
+            smooth: false,
+            chain: true,
+            more: Vec::new(),
+        };
+        let (two, slanted) = (g(3.0, false), g(60.0, true));
+        assert!((build(&two).volume - 985.0).abs() < 1e-6);
+        let off = 5.0 * 60f64.to_radians().tan();
+        assert!((build(&slanted).volume - 1000.0 + off).abs() < 1e-6);
+        assert_eq!(history(&two), ["Box", "Chamfer 1.000 x 3.000 (chain)"]);
+        assert_eq!(history(&slanted), ["Box", "Chamfer 1.000 x 60.0° (chain)"]);
+        // both widths are values to change, by themselves and by a parameter
+        let mut now = two.clone();
+        let sizes = round_sizes_mut(&mut now);
+        let names: Vec<_> = sizes.iter().map(|s| s.0).collect();
+        assert_eq!(names, ["Chamfer", "Chamfer, second distance"]);
+        *crate::params::value_mut(&mut now, "Second distance").unwrap() = 4.0;
+        assert!((build(&now).volume - 980.0).abs() < 1e-6);
+        assert!(crate::params::value_mut(&mut now, "Angle (°)").is_none());
+        // too wide for the face, or an angle past the other one, is told
+        assert!(build(&g(30.0, false)).error.is_some());
+        assert!(build(&g(95.0, true)).error.is_some());
     }
 
     #[test]
@@ -7368,6 +7473,7 @@ mod tests {
             size,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth,
             chain: true,
             more: all[1..].to_vec(),
@@ -7408,6 +7514,7 @@ mod tests {
                 size: 3.0,
                 size_end: None,
                 chamfer: false,
+                bevel: None,
                 smooth: false,
                 chain: false,
                 more: Vec::new(),
@@ -7432,6 +7539,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain,
             more: Vec::new(),
@@ -7512,6 +7620,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7564,6 +7673,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7596,6 +7706,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7614,6 +7725,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7657,6 +7769,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7750,6 +7863,7 @@ mod tests {
             size: 2.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7823,6 +7937,7 @@ mod tests {
             size: 1.0,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),
@@ -7891,6 +8006,7 @@ mod tests {
             size: 0.5,
             size_end: None,
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: false,
             more: Vec::new(),

@@ -208,6 +208,17 @@ fn face_from(f: FaceDto) -> crate::model::FaceRef {
     }
 }
 
+/// [`crate::model::Bevel`].
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct BevelDto {
+    second: f64,
+    /// `second` is an angle in degrees, not a width.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    angle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    swap: bool,
+}
+
 /// An edge: its number, its middle and direction, and the names of its faces.
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct EdgeDto {
@@ -938,6 +949,9 @@ enum GeomDto {
         #[serde(default)]
         size_end: Option<f64>,
         chamfer: bool,
+        /// A chamfer not alike on both faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bevel: Option<BevelDto>,
         /// The faces' curvature runs on into the round.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         smooth: bool,
@@ -2385,6 +2399,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             size,
             size_end,
             chamfer,
+            bevel,
             smooth,
             chain,
             more,
@@ -2396,6 +2411,11 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
             size: *size,
             size_end: *size_end,
             chamfer: *chamfer,
+            bevel: bevel.map(|b| BevelDto {
+                second: b.second,
+                angle: b.angle,
+                swap: b.swap,
+            }),
             smooth: *smooth,
             chain: *chain,
             more: more.iter().map(edge_to).collect(),
@@ -2567,6 +2587,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             size,
             size_end,
             chamfer,
+            bevel,
             smooth,
             chain,
             more,
@@ -2580,6 +2601,11 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
             size,
             size_end,
             chamfer,
+            bevel: bevel.map(|b| crate::model::Bevel {
+                second: b.second,
+                angle: b.angle,
+                swap: b.swap,
+            }),
             smooth,
             chain,
             more: more.into_iter().map(edge_from).collect(),
@@ -3517,6 +3543,7 @@ mod tests {
                     size: 1.0,
                     size_end: Some(2.5),
                     chamfer: false,
+                    bevel: None,
                     smooth: false,
                     chain: false,
                     more: Vec::new(),
@@ -3684,6 +3711,7 @@ mod tests {
                     size: 0.5,
                     size_end: Some(1.5),
                     chamfer: true,
+                    bevel: None,
                     smooth: false,
                     chain: true,
                     more: Vec::new(),
@@ -3830,6 +3858,7 @@ mod tests {
             size: 0.5,
             size_end: Some(1.25),
             chamfer: false,
+            bevel: None,
             smooth: false,
             chain: true,
             more: Vec::new(),
@@ -3875,6 +3904,7 @@ mod tests {
                 size: 0.5,
                 size_end: None,
                 chamfer: false,
+                bevel: None,
                 smooth,
                 chain: true,
                 more: Vec::new(),
@@ -3888,6 +3918,45 @@ mod tests {
         assert!(read(&of(true)));
         // the others are written as ever, and files from before have none
         assert!(!of(false).contains("smooth") && !read(&of(false)));
+    }
+
+    #[test]
+    fn chamfers_not_alike_on_both_faces_round_trip() {
+        let of = |bevel| {
+            let g = Geometry::Fillet {
+                base: Arc::new(Operand {
+                    geom: Geometry::Box {
+                        sx: 4.0,
+                        sy: 4.0,
+                        sz: 4.0,
+                    },
+                    xf: Xform::IDENTITY,
+                }),
+                edge: nurbix_brep::EdgeRef::index(2),
+                size: 0.5,
+                size_end: None,
+                chamfer: true,
+                bevel,
+                smooth: false,
+                chain: true,
+                more: Vec::new(),
+            };
+            serde_json::to_string(&geom_to(&g)).unwrap()
+        };
+        let read = |s: &str| match geom_from(serde_json::from_str(s).unwrap()).unwrap() {
+            Geometry::Fillet { bevel, .. } => bevel,
+            _ => panic!(),
+        };
+        for (angle, swap) in [(false, false), (false, true), (true, true)] {
+            let bevel = Some(crate::model::Bevel {
+                second: 1.25,
+                angle,
+                swap,
+            });
+            assert_eq!(read(&of(bevel)), bevel);
+        }
+        // the others are written as ever, and files from before have none
+        assert!(!of(None).contains("bevel") && read(&of(None)).is_none());
     }
 
     #[test]

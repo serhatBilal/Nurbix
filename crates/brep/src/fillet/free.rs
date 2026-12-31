@@ -5,6 +5,7 @@
 //! (legs, and one smooth fillet face on the ball), applied with the usual boolean.
 
 use super::strip::{advance, Strip};
+use super::uneven::Legs;
 use super::{
     clip_half_space, clip_near, diag_of, faces_of, third_face_normal, Cutter, FilletError,
 };
@@ -107,7 +108,16 @@ fn outline_at(
     pm: f64,
     hints: &mut [Option<(f64, f64)>; 2],
 ) -> Result<(Outline, bool), FilletError> {
-    section_at(part, faces, e, t, fw, size, false, pm, hints)
+    section_at(part, faces, e, t, fw, size, false, None, pm, hints)
+}
+
+/// The angle between the ways into two faces from the point `e` of their edge.
+fn angle_at(part: &Part, faces: [usize; 2], e: Vec3, t: Vec3, fw: [bool; 2]) -> f64 {
+    let into = [0, 1].map(|k| {
+        let (_, n) = foot(part, faces[k], e, &mut None);
+        unit(n.cross(if fw[k] { t } else { t * -1.0 }))
+    });
+    into[0].dot(into[1]).clamp(-1.0, 1.0).acos()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -119,6 +129,7 @@ fn section_at(
     fw: [bool; 2],
     size: f64,
     chamfer: bool,
+    legs: Option<Legs>,
     pm: f64,
     hints: &mut [Option<(f64, f64)>; 2],
 ) -> Result<(Outline, bool), FilletError> {
@@ -147,7 +158,12 @@ fn section_at(
     }
     let section = if chamfer {
         // the points of the faces `size` away from the edge, and the line between them
-        let (_, [p1, p2], _) = super::direct_free::bevel(part, faces, e, t, fw, size, hints)
+        let shares = match legs {
+            Some(legs) => legs.shares(phi).ok_or(FilletError::BadSize)?,
+            None => [1.0; 2],
+        };
+        let wide = shares.map(|k| k * size);
+        let (_, [p1, p2], _) = super::direct_free::bevel(part, faces, e, t, fw, wide, hints)
             .ok_or(FilletError::Degenerate)?;
         let (_, m1) = foot(part, faces[0], p1, &mut hints[0]);
         let (_, m2) = foot(part, faces[1], p2, &mut hints[1]);
@@ -467,6 +483,7 @@ pub(super) fn free_cutter(
     edge: &Arc<Edge>,
     size: f64,
     chamfer: bool,
+    legs: Option<Legs>,
     leg_factor: f64,
 ) -> Result<Cutter, FilletError> {
     let uses = faces_of(part, edge);
@@ -503,6 +520,7 @@ pub(super) fn free_cutter(
             [*fw1, *fw2],
             size,
             chamfer,
+            legs,
             pm,
             &mut hints,
         )?;
@@ -566,6 +584,7 @@ pub(super) fn free_cutter(
                 [*fw1, *fw2],
                 size,
                 chamfer,
+                legs,
                 pm,
                 &mut none,
             );
@@ -590,6 +609,7 @@ pub(super) fn free_cutter(
                     [*fw1, *fw2],
                     size,
                     chamfer,
+                    legs,
                     pm,
                     &mut [None, None],
                 );
@@ -1059,6 +1079,31 @@ fn room(p: Vec3, rims: &[Arc<Edge>]) -> f64 {
 /// rim of a hole in a hexagonal plate, past the flats) is left to the cutter. Stations where
 /// the ball cannot be placed do not count.
 pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64, chamfer: bool) -> bool {
+    fits(part, edge_index, size, chamfer, None)
+}
+
+/// [`ball_fits`] for a chamfer not alike on both faces.
+pub(super) fn bevel_fits(part: &Part, edge_index: usize, size: f64, legs: Option<Legs>) -> bool {
+    fits(part, edge_index, size, true, legs)
+}
+
+/// The points of the two faces of `edge` that lie `wide` away from its point `at` (and the way it
+/// runs there), square to it.
+pub(super) fn bevel_feet(
+    part: &Part,
+    edge: &Arc<Edge>,
+    at: (Vec3, Vec3),
+    wide: [f64; 2],
+) -> Option<[Vec3; 2]> {
+    let [(f1, fw1), (f2, fw2)] = faces_of(part, edge)[..] else {
+        return None;
+    };
+    let mut hints = [None, None];
+    let made = super::direct_free::bevel(part, [f1, f2], at.0, at.1, [fw1, fw2], wide, &mut hints)?;
+    Some(made.1)
+}
+
+fn fits(part: &Part, edge_index: usize, size: f64, chamfer: bool, legs: Option<Legs>) -> bool {
     let edges = part.edges();
     let Some(edge) = edges.get(edge_index) else {
         return true;
@@ -1084,6 +1129,7 @@ pub(super) fn ball_fits(part: &Part, edge_index: usize, size: f64, chamfer: bool
             [*fw1, *fw2],
             size,
             chamfer,
+            legs,
             0.0,
             &mut hints,
         ) else {
@@ -1111,11 +1157,28 @@ pub(super) fn cutter_serves(
     size: f64,
     chamfer: bool,
 ) -> Result<(), FilletError> {
+    serves(part, edges, size, chamfer, &|_| None)
+}
+
+/// How a chamfer lies on the two faces of an edge (`None`: alike on both).
+type LegsOf<'a> = &'a dyn Fn(&Arc<Edge>) -> Option<Legs>;
+
+/// [`cutter_serves`] for a chamfer not alike on both faces.
+pub(super) fn serves(
+    part: &Part,
+    edges: &[Arc<Edge>],
+    size: f64,
+    chamfer: bool,
+    legs: LegsOf,
+) -> Result<(), FilletError> {
     let ends = open_ends(part, edges);
-    if strays(part, edges, &ends, size, chamfer) {
+    if strays(part, edges, &ends, size, chamfer, legs) {
         return Err(FilletError::BadSize);
     }
-    if ends.iter().any(|e| !e.closes_flat(part, size, chamfer)) {
+    if ends
+        .iter()
+        .any(|e| !e.closes_flat(part, size, chamfer, legs))
+    {
         return Err(FilletError::NotStraight);
     }
     Ok(())
@@ -1123,6 +1186,7 @@ pub(super) fn cutter_serves(
 
 /// Where a chain ends: at `v`, going on along the unit `out`, `t` the edge's own direction.
 struct OpenEnd {
+    edge: Arc<Edge>,
     v: Vec3,
     out: Vec3,
     t: Vec3,
@@ -1156,6 +1220,7 @@ fn open_ends(part: &Part, edges: &[Arc<Edge>]) -> Vec<OpenEnd> {
             };
             let others = (0..part.faces.len()).filter(|fi| *fi != a.0 && *fi != b.0);
             out.push(OpenEnd {
+                edge: e.clone(),
                 v,
                 out: on,
                 t,
@@ -1172,14 +1237,23 @@ fn open_ends(part: &Part, edges: &[Arc<Edge>]) -> Vec<OpenEnd> {
 impl OpenEnd {
     /// Whether a cutter ended flat here (square to the edge, or on [`OpenEnd::plane`]) ends on
     /// the face there: neither short of it nor past it.
-    fn closes_flat(&self, part: &Part, size: f64, chamfer: bool) -> bool {
+    fn closes_flat(&self, part: &Part, size: f64, chamfer: bool, legs: LegsOf) -> bool {
         let [third] = self.third[..] else {
             return true;
         };
         let (faces, fw) = (self.own.map(|u| u.0), self.own.map(|u| u.1));
         let mut hints = [None, None];
         let at = section_at(
-            part, faces, self.v, self.t, fw, size, chamfer, 0.0, &mut hints,
+            part,
+            faces,
+            self.v,
+            self.t,
+            fw,
+            size,
+            chamfer,
+            legs(&self.edge),
+            0.0,
+            &mut hints,
         );
         let Ok((o, convex)) = at else {
             return true;
@@ -1221,6 +1295,28 @@ pub(super) fn cutter_served(
     size: f64,
     chamfer: bool,
 ) -> bool {
+    served(part, done, edges, size, chamfer, None)
+}
+
+/// [`cutter_served`] for a chamfer not alike on both faces.
+pub(super) fn bevel_served(
+    part: &Part,
+    done: &Part,
+    edges: &[Arc<Edge>],
+    size: f64,
+    legs: Legs,
+) -> bool {
+    served(part, done, edges, size, true, Some(legs))
+}
+
+fn served(
+    part: &Part,
+    done: &Part,
+    edges: &[Arc<Edge>],
+    size: f64,
+    chamfer: bool,
+    legs: Option<Legs>,
+) -> bool {
     let diag = diag_of(part);
     let p = crate::tess::TessParams::for_part(done);
     let p = crate::tess::TessParams {
@@ -1246,7 +1342,8 @@ pub(super) fn cutter_served(
                 continue;
             }
             let (faces, fw) = ([*f1, *f2], [*fw1, *fw2]);
-            let Ok((o, convex)) = section_at(part, faces, e, t, fw, size, chamfer, 0.0, &mut hints)
+            let Ok((o, convex)) =
+                section_at(part, faces, e, t, fw, size, chamfer, legs, 0.0, &mut hints)
             else {
                 continue;
             };
@@ -1294,7 +1391,18 @@ pub(super) fn by_the_ends(part: &Part, edge: &Edge, size: f64, chamfer: bool) ->
             let (e, way) = (edge.curve.point(t), edge.curve.tangent(t));
             let way = unit(way) * (b - a).signum();
             let of = [fw1, fw2];
-            let section = section_at(part, [f1, f2], e, way, of, size, chamfer, 0.0, &mut hints);
+            let section = section_at(
+                part,
+                [f1, f2],
+                e,
+                way,
+                of,
+                size,
+                chamfer,
+                None,
+                0.0,
+                &mut hints,
+            );
             let Ok((o, convex)) = section else { continue };
             let arc = &o[2];
             let mid = match arc[..] {
@@ -1392,7 +1500,14 @@ pub(super) fn one_way(part: &Part, done: &Part, edges: &[Arc<Edge>], size: f64) 
 /// along it the ball touches a face past that face's border, and there a cut goes into other
 /// material (a boss standing on the face), or a fill hangs over nothing (a pocket's mouth).
 /// Where a cut runs out into the open, or a fill into material, it does no harm.
-fn strays(part: &Part, edges: &[Arc<Edge>], ends: &[OpenEnd], size: f64, chamfer: bool) -> bool {
+fn strays(
+    part: &Part,
+    edges: &[Arc<Edge>],
+    ends: &[OpenEnd],
+    size: f64,
+    chamfer: bool,
+    legs: LegsOf,
+) -> bool {
     let diag = diag_of(part);
     let fine = (diag * 5e-4).min(0.01 * size);
     let slack = 0.03 * size;
@@ -1410,10 +1525,12 @@ fn strays(part: &Part, edges: &[Arc<Edge>], ends: &[OpenEnd], size: f64, chamfer
         let long: f64 = lengths.windows(2).map(|w| (w[1] - w[0]).length()).sum();
         let n = ((long / (0.2 * size)).ceil() as usize).clamp(8, 96) + 1;
         let st = stations(edge, n, diag);
+        let own = legs(edge);
         let mut hints = [None, None];
         for &(e, t) in &st[1..n - 1] {
             let (faces, fw) = ([*f1, *f2], [*fw1, *fw2]);
-            let Ok((o, convex)) = section_at(part, faces, e, t, fw, size, chamfer, 0.0, &mut hints)
+            let Ok((o, convex)) =
+                section_at(part, faces, e, t, fw, size, chamfer, own, 0.0, &mut hints)
             else {
                 continue;
             };
@@ -2190,9 +2307,11 @@ enum Cut {
 }
 
 /// What the strips of [`chain_free_fillet`] are across the edge.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Across {
     Round,
+    /// A chamfer not alike on both faces, as wide all the way.
+    Uneven(Legs),
     /// A chamfer as wide all the way up to its ends: it only tapers off where the two faces run
     /// into each other. Not made where an end closes in another point.
     Chamfer,
@@ -2250,6 +2369,10 @@ fn rolled_chain(
     folded: &std::cell::Cell<bool>,
 ) -> Option<(Part, bool)> {
     let chamfer = across != Across::Round;
+    let legs = match across {
+        Across::Uneven(legs) => Some(legs),
+        _ => None,
+    };
     let m = chain.len();
     if m == 0 || along.len() != m || (m == 1 && closed) {
         return None;
@@ -2364,15 +2487,17 @@ fn rolled_chain(
     // or the chamfer's line in as many steps
     let section = |faces: [usize; 2], e: Vec3, t: Vec3, with: [bool; 2], r: f64| {
         let mut hints = [None, None];
-        section_at(&grown, faces, e, t, with, r, chamfer, 0.0, &mut hints).map(|(mut o, convex)| {
-            let row = o.swap_remove(2);
-            let row = if chamfer {
-                in_steps(row[0], row[1])
-            } else {
-                row
-            };
-            (row, convex)
-        })
+        section_at(&grown, faces, e, t, with, r, chamfer, legs, 0.0, &mut hints).map(
+            |(mut o, convex)| {
+                let row = o.swap_remove(2);
+                let row = if chamfer {
+                    in_steps(row[0], row[1])
+                } else {
+                    row
+                };
+                (row, convex)
+            },
+        )
     };
     // the link at an arc length of the travel
     let link_at = |s: f64| (0..m).rfind(|&k| at_vertex[k] <= s).unwrap_or(0);
@@ -2469,7 +2594,10 @@ fn rolled_chain(
             let (_, na) = foot(&grown, l.faces[0], v, &mut None);
             let (_, nb) = foot(&grown, l.faces[1], v, &mut None);
             let fades = na.dot(nb) > 1f64.to_radians().cos();
-            let as_wide = across == Across::Chamfer && (cusp || !fades);
+            let as_wide = match across {
+                Across::Chamfer | Across::Uneven(_) => cusp || !fades,
+                _ => false,
+            };
             if as_wide || !(cusp || runs_on || fades) {
                 return None;
             }
@@ -2710,7 +2838,13 @@ fn rolled_chain(
                             }
                         }
                         let wide = radius(s.clamp(0.0, total));
-                        ((q - station(k, s).0).length() - wide, s, q)
+                        let (e, t) = station(k, s);
+                        let l = &links[k];
+                        let share = legs.map_or(1.0, |legs| {
+                            let phi = angle_at(&grown, l.faces, e, t, l.with);
+                            legs.shares(phi).map_or(1.0, |two| two[side])
+                        });
+                        ((q - e).length() - wide * share, s, q)
                     };
                     let reach = along.total().min(8.0 * size);
                     let step = reach / 64.0;

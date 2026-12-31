@@ -1227,6 +1227,7 @@ impl NurbixApp {
             Cmd::Fillet | Cmd::Chamfer => {
                 if self.selected_edge.is_some() || self.pick_edges_of_face() {
                     self.round = Some((c == Cmd::Chamfer, 1.0));
+                    self.round_bevel = None;
                 } else {
                     self.status = tr("This face has no sharp edges").into();
                 }

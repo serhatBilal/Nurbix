@@ -80,8 +80,19 @@ class Part:
         """Round `edges` (numbers from `edges`); with `chain`, edges meeting a picked one
         tangentially are rounded too; with `smooth`, the faces' curvature runs on into the
         rounds (G2)."""
-    def chamfer(self, distance: float, edges: Sequence[int], chain: bool = True) -> "Part":
-        """Bevel `edges` by `distance`."""
+    def chamfer(
+        self,
+        distance: float,
+        edges: Sequence[int],
+        chain: bool = True,
+        second: Optional[float] = None,
+        angle: Optional[float] = None,
+        swap: bool = False,
+    ) -> "Part":
+        """Bevel `edges` by `distance`. With `second` (a distance) or `angle` (degrees, from
+        the first face) it is not alike on both faces: `distance` is its width on the first
+        one, the flat one beside a curved one, or the one that looks more along z (then y,
+        x); `swap` exchanges the two."""
     def shell(self, thickness: float, open: Sequence[int] = ()) -> "Part":
         """Hollow to walls of `thickness`, the faces `open` (numbers from `faces`) removed."""
     def repaired(self) -> "Part":

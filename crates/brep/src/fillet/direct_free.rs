@@ -203,7 +203,7 @@ fn ball(
 pub(super) const FLAT: f64 = 1e-3;
 
 /// A chamfer's section at the point `e` of the edge (tangent `t`): the points of the two faces
-/// `w` away from it square to the edge, and a point on the solid's side of the line between
+/// `wide` away from it square to the edge, and a point on the solid's side of the line between
 /// them on a convex edge (on the side away from the edge on a concave one), as the ball's
 /// centre is for a round.
 pub(super) fn bevel(
@@ -212,7 +212,7 @@ pub(super) fn bevel(
     e: Vec3,
     t: Vec3,
     fw: [bool; 2],
-    w: f64,
+    wide: [f64; 2],
     hints: &mut [Option<(f64, f64)>; 2],
 ) -> Option<(Vec3, [Vec3; 2], bool)> {
     let (_, n1) = foot(part, faces[0], e, &mut hints[0]);
@@ -225,6 +225,7 @@ pub(super) fn bevel(
     }
     let mut q = [Vec3::ZERO; 2];
     for k in 0..2 {
+        let w = wide[k];
         let mut x = e + into[k] * w;
         let mut settled = false;
         for _ in 0..100 {
@@ -243,7 +244,7 @@ pub(super) fn bevel(
         }
         q[k] = x;
     }
-    // (faces almost in one plane at the edge that curve the other way before `w`: the line between
+    // (faces almost in one plane at the edge that curve the other way before that: the line between
     // the two places runs on the wrong side of the edge, or of a face where it leaves it, and
     // would fill in what is to be taken off)
     let mid = q[0] + q[1] - e * 2.0;
@@ -1672,7 +1673,7 @@ fn free_direct_by(
             let slack = if past { 2e-2 } else { 1e-6 };
             let (c, q, cx) = need!(
                 if chamfer {
-                    bevel(part, [f1, f2], e, t, [fw1, fw2], r, &mut hints)
+                    bevel(part, [f1, f2], e, t, [fw1, fw2], [r; 2], &mut hints)
                 } else {
                     ball(part, [f1, f2], e, t, [fw1, fw2], r, slack, &mut hints)
                 },
