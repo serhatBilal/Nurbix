@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix avec un boîtier en plastique ouvert">
+  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix avec un réducteur de 68 pièces">
 </p>
 
 > Cette page est une traduction du [README anglais](../../README.md) ; en cas de divergence, la version anglaise prévaut.
@@ -39,13 +39,15 @@
 |:---:|:---:|
 | <img src="../../site/src/assets/img/en/g-part.webp" alt="Une pièce et son historique modifiable"><br>**Une pièce et son historique modifiable** | <img src="../../site/src/assets/img/en/g-assembly.webp" alt="Un assemblage tenu par des contraintes"><br>**Un assemblage tenu par des contraintes** |
 | <img src="../../site/src/assets/img/en/g-drawing.webp" alt="Un dessin technique avec une coupe"><br>**Un dessin technique avec une coupe** | <img src="../../site/src/assets/img/en/g-cam.webp" alt="Parcours d'ébauche sur une pièce"><br>**Parcours d'ébauche sur une pièce** |
-| <img src="../../site/src/assets/img/en/g-fea.webp" alt="Une analyse de contraintes"><br>**Une analyse de contraintes** | <img src="../../site/src/assets/img/en/g-light.webp" alt="Le thème clair"><br>**Le thème clair** |
+| <img src="../../site/src/assets/img/en/g-fea.webp" alt="La résistance d'un arbre sous charge"><br>**La résistance d'un arbre sous charge** | <img src="../../site/src/assets/img/en/g-light.webp" alt="Le thème clair"><br>**Le thème clair** |
 
 <details open>
 <summary><b>Encore plus</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="../../docs/images/reducer-motion.webp" alt="Un réducteur en mouvement, avec les efforts dans ses liaisons"><br>**Un réducteur en mouvement, avec les efforts dans ses liaisons** | <img src="../../docs/images/turning.webp" alt="Un arbre tourné dans la barre"><br>**Un arbre tourné dans la barre** | <img src="../../docs/images/five-axis.webp" alt="Fraisage 5 axes avec l'outil incliné"><br>**Fraisage 5 axes avec l'outil incliné** |
+| <img src="../../docs/images/gears.webp" alt="Un couple d'engrenages hélicoïdaux à vraies dents"><br>**Un couple d'engrenages hélicoïdaux à vraies dents** | <img src="../../docs/images/elements.webp" alt="Roulements, clavettes et joints adaptés à l'arbre"><br>**Roulements, clavettes et joints adaptés à l'arbre** | <img src="../../docs/images/lessons.webp" alt="Une leçon dans le logiciel"><br>**Une leçon dans le logiciel** |
 | <img src="../../docs/images/text.webp" alt="Du texte en relief, avec toute police"><br>**Du texte en relief, avec toute police** | <img src="../../docs/images/helix.webp" alt="Un ressort le long d'une hélice"><br>**Un ressort le long d'une hélice** | <img src="../../docs/images/thread.webp" alt="Un filetage M10 taillé"><br>**Un filetage M10 taillé** |
 | <img src="../../docs/images/sheet-metal.webp" alt="Une tôle et son développé"><br>**Une tôle et son développé** | <img src="../../docs/images/mold.webp" alt="Un moule séparé en noyau et empreinte"><br>**Un moule séparé en noyau et empreinte** | <img src="../../docs/images/motion.webp" alt="Une étude de mouvement avec collisions"><br>**Une étude de mouvement avec collisions** |
 | <img src="../../docs/images/interference.webp" alt="Détection d'interférences"><br>**Détection d'interférences** | <img src="../../docs/images/drawing-aligned.webp" alt="Mise en plan avec tolérances et coupe alignée"><br>**Mise en plan avec tolérances et coupe alignée** | <img src="../../docs/images/drawing-more.webp" alt="Coupe brisée, vue auxiliaire et vue interrompue"><br>**Coupe brisée, vue auxiliaire et vue interrompue** |
@@ -58,7 +60,7 @@
 </details>
 
 ## Prise en main en quelques minutes
-Les [tutoriels](../tutorials/en.md) (en anglais) vous mènent d'une fenêtre vide à une pièce finie, une mise en plan et du G-code ; le [guide de l'utilisateur](../guide/en.md) couvre le reste.
+Les **leçons** du logiciel (Help ▸ Lessons) montrent pas à pas sur quel bouton appuyer. Les [tutoriels](../tutorials/en.md) (en anglais) vous mènent d'une fenêtre vide à une pièce finie, une mise en plan et du G-code ; le [guide de l'utilisateur](../guide/en.md) couvre le reste.
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -69,11 +71,12 @@ Les [tutoriels](../tutorials/en.md) (en anglais) vous mènent d'une fenêtre vid
 - **Solides :** extrusion (avec dépouille), révolution, lissage (conicité, torsion), balayage le long d'un chemin, tube, hélice (ressorts, filetages), coque ; une esquisse sur une face creuse une poche ou ajoute un bossage.
 - **Courbes et surfaces :** splines dans l'espace, courbes projetées sur un corps, intersections ; surfaces par des courbes, remplissages, raccords en continuité G2 ou G3, mise en forme par points de contrôle, ajustement exact, couture et réparation.
 - **Modification :** union, soustraction et intersection exactes ; congés et chanfreins (plusieurs arêtes à la fois, rayon variable, chaînes tangentes, continuité de courbure G2), raccords de coins, perçages, répétitions, symétries ; une fonction en échec dit pourquoi.
-- **Assemblages :** composants tenus par des contraintes, réutilisables et modifiables sur place ; fichiers de pièces qui suivent leur source, mécanismes fermés, vues éclatées, contrôle des interférences ; simulation de mouvement avec moteurs, engrenages, courroies, charges, ressorts et frottement : vitesses, efforts dans les liaisons, couple et puissance sous forme de courbes.
+- **Assemblages :** composants tenus par des contraintes, réutilisables et modifiables sur place ; fichiers de pièces qui suivent leur source, mécanismes fermés, vues éclatées, contrôle des interférences, chaînes de cotes ; simulation de mouvement avec moteurs, engrenages, courroies, charges, ressorts et frottement : vitesses, efforts dans les liaisons, couple et puissance sous forme de courbes.
+- **Éléments de machines :** couples d'engrenages à vraies dents en développante (droits, hélicoïdaux, à chevrons, intérieurs, crémaillère, coniques, vis sans fin), vérifiés en résistance et placés en prise ; roulements avec leur durée de vie, clavettes, anneaux d'arrêt, goupilles et joints adaptés à l'arbre choisi, qui taillent eux-mêmes leur logement ; vis, écrous et rondelles.
 - **Dessins :** plusieurs feuilles avec autant de vues que voulu ; projections, coupes et détails aux lignes cachées exactes, cotes automatiques ou placées à la main, GD&T ; les tolérances 3D du modèle passent dans le dessin et le STEP ; sortie SVG, DXF et PDF.
 - **Réutiliser et vérifier :** familles de pièces à partir d'un seul tableau, règles surveillées pendant le travail (paroi la plus mince, jeu, masse), et fonctions personnelles à placer sur n'importe quelle pièce.
 - **FAO :** travaux du brut à la pièce en plusieurs posages, chaque opération partant de la matière laissée par la précédente, avec contrôle des collisions ; fraisage 4 et 5 axes avec l'outil incliné ; tournage en barre avec gorges, filetages et tronçonnage ; ébauche et finition 2,5D, finition 3 axes, perçage, découpe 2D et gravure en V ; simulation du brut ; G-code pour GRBL, LinuxCNC, Mach3, Fanuc et Haas.
-- **Analyse :** études de résistance des solides, parois minces et châssis soudés : contraintes, fréquences propres, flambement, thermique, plasticité et fatigue, y compris de pièces collées ou en contact ; mesures, coupes, zébrures et analyse de dépouille.
+- **Analyse :** études de résistance des solides, parois minces et châssis soudés : contraintes, fréquences propres, flambement, thermique, plasticité et fatigue, y compris de pièces collées ou en contact ; mesures, coupes, zébrures et analyse de dépouille ; deux versions d'une pièce comparées face par face.
 - **Fichiers :** lecture de STEP (AP203/AP214/AP242, assemblages, couleurs, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF et DWG R14–R2018 (2D), STL, OBJ, 3MF ; écriture de STEP, IGES, STL, OBJ, 3MF, glTF et PDF 3D ; projets natifs `.nbx`. Les maillages sont reconvertis en solides à faces exactes.
 
 ## Compiler et lancer

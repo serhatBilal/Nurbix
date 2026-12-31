@@ -18,12 +18,12 @@ OUT = os.path.join(ROOT, "site", "src", "assets", "img")
 
 # picture: (demo, theme)
 SHOTS = {
-    "hero": ("sample-plastic-case", "dark"),
+    "hero": ("reducer-open", "dark"),
     "g-part": ("fillet", "dark"),
     "g-assembly": ("mates", "dark"),
     "g-drawing": ("drawing", "dark"),
     "g-cam": ("cam", "dark"),
-    "g-fea": ("fea", "dark"),
+    "g-fea": ("reducer-strength", "dark"),
     "g-light": ("chain", "light"),
     # the tutorials (others reuse the gallery's)
     "t-sketch": ("sketch-ui", "dark"),

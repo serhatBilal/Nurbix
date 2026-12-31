@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="打开塑料外壳模型的 Nurbix">
+  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="在 Nurbix 中打开的 68 个零件的齿轮减速器">
 </p>
 
 > 本页是[英文 README](../../README.md) 的翻译；如有出入，以英文版为准。
@@ -39,13 +39,15 @@
 |:---:|:---:|
 | <img src="../../site/src/assets/img/en/g-part.webp" alt="带可编辑历史的零件"><br>**带可编辑历史的零件** | <img src="../../site/src/assets/img/en/g-assembly.webp" alt="由配合约束的装配体"><br>**由配合约束的装配体** |
 | <img src="../../site/src/assets/img/en/g-drawing.webp" alt="带剖视图的工程图"><br>**带剖视图的工程图** | <img src="../../site/src/assets/img/en/g-cam.webp" alt="零件上的粗加工刀路"><br>**零件上的粗加工刀路** |
-| <img src="../../site/src/assets/img/en/g-fea.webp" alt="应力分析"><br>**应力分析** | <img src="../../site/src/assets/img/en/g-light.webp" alt="浅色主题"><br>**浅色主题** |
+| <img src="../../site/src/assets/img/en/g-fea.webp" alt="轴在载荷下的强度"><br>**轴在载荷下的强度** | <img src="../../site/src/assets/img/en/g-light.webp" alt="浅色主题"><br>**浅色主题** |
 
 <details open>
 <summary><b>更多</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="../../docs/images/reducer-motion.webp" alt="运转中的齿轮减速器及其关节受力"><br>**运转中的齿轮减速器及其关节受力** | <img src="../../docs/images/turning.webp" alt="棒料车削的轴"><br>**棒料车削的轴** | <img src="../../docs/images/five-axis.webp" alt="刀具倾斜的五轴铣削"><br>**刀具倾斜的五轴铣削** |
+| <img src="../../docs/images/gears.webp" alt="具有真实齿形的斜齿轮副"><br>**具有真实齿形的斜齿轮副** | <img src="../../docs/images/elements.webp" alt="与轴相配的轴承、键和油封"><br>**与轴相配的轴承、键和油封** | <img src="../../docs/images/lessons.webp" alt="程序内的课程"><br>**程序内的课程** |
 | <img src="../../docs/images/text.webp" alt="任意字体的立体文字"><br>**任意字体的立体文字** | <img src="../../docs/images/helix.webp" alt="沿螺旋线的弹簧"><br>**沿螺旋线的弹簧** | <img src="../../docs/images/thread.webp" alt="切削的 M10 螺纹"><br>**切削的 M10 螺纹** |
 | <img src="../../docs/images/sheet-metal.webp" alt="钣金件及其展开图"><br>**钣金件及其展开图** | <img src="../../docs/images/mold.webp" alt="分为型芯和型腔的模具"><br>**分为型芯和型腔的模具** | <img src="../../docs/images/motion.webp" alt="带碰撞检查的运动分析"><br>**带碰撞检查的运动分析** |
 | <img src="../../docs/images/interference.webp" alt="装配体干涉检查"><br>**装配体干涉检查** | <img src="../../docs/images/drawing-aligned.webp" alt="带公差和旋转剖视的工程图"><br>**带公差和旋转剖视的工程图** | <img src="../../docs/images/drawing-more.webp" alt="阶梯剖、辅助视图和断裂视图"><br>**阶梯剖、辅助视图和断裂视图** |
@@ -58,7 +60,7 @@
 </details>
 
 ## 几分钟上手
-[教程](../tutorials/en.md)（英文）带你从空白窗口做出完整的零件、工程图和 G 代码；其余内容见[用户指南](../guide/en.md)。
+程序自带的**课程**（Help ▸ Lessons）会一步步指出该点哪个按钮。[教程](../tutorials/en.md)（英文）带你从空白窗口做出完整的零件、工程图和 G 代码；其余内容见[用户指南](../guide/en.md)。
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -69,11 +71,12 @@
 - **实体：** 拉伸（可带拔模）、旋转、放样（锥度、扭转）、沿路径扫掠、管道、螺旋（弹簧、螺纹）、抽壳；在面上画草图即可开槽或加凸台。
 - **曲线与曲面：** 空间样条、投影到实体上的曲线、交线；由曲线生成曲面、填充、G2 或 G3 连续的过渡、控制点造型、精确修剪、缝合与修复。
 - **修改：** 精确的布尔并、差、交；圆角和倒角（可一次处理多条边，支持变半径、相切链和曲率连续 G2），角部过渡、孔、阵列、镜像；失败的特征会说明原因。
-- **装配：** 由配合约束、可重复使用并可就地编辑的组件；跟随其文件更新的零件文件、闭环机构、爆炸视图、干涉检查；包含电机、齿轮、皮带、载荷、弹簧和摩擦的运动仿真，以曲线显示速度、关节力、扭矩和功率。
+- **装配：** 由配合约束、可重复使用并可就地编辑的组件；跟随其文件更新的零件文件、闭环机构、爆炸视图、干涉检查、公差链；包含电机、齿轮、皮带、载荷、弹簧和摩擦的运动仿真，以曲线显示速度、关节力、扭矩和功率。
+- **机械零件：** 具有真实渐开线齿形的齿轮副（直齿、斜齿、人字齿、内齿、齿条、锥齿、蜗轮蜗杆），校核强度并按啮合位置装入；与所选轴相配并自动切出安装槽的轴承（含寿命计算）、键、挡圈、销和油封；螺栓、螺母和垫圈。
 - **工程图：** 多张图纸，每张可放任意数量的视图；带精确隐藏线的投影、剖视与局部视图，自动和手动标注的尺寸、GD&T；模型的 3D 公差会出现在图纸和 STEP 中；输出 SVG、DXF 和 PDF。
 - **复用与检查：** 由一张表格生成的零件族、工作时持续监视的规则（最小壁厚、间隙、质量），以及可放到任何零件上的自定义特征。
 - **CAM：** 从毛坯到零件的多次装夹加工任务（每道工序基于上一道留下的材料计算，并检查碰撞）；刀具倾斜的四轴和五轴铣削；棒料车削（切槽、螺纹、切断）；2.5 轴粗加工和精加工、3 轴精加工、钻孔、二维切割和 V 形雕刻；毛坯仿真；为 GRBL、LinuxCNC、Mach3、Fanuc 和 Haas 生成 G 代码。
-- **分析：** 实体、薄壁和焊接框架的强度分析：应力、固有频率、屈曲、传热、屈服和疲劳寿命（包括粘合或接触的零件）；测量、剖切、斑马纹和拔模分析。
+- **分析：** 实体、薄壁和焊接框架的强度分析：应力、固有频率、屈曲、传热、屈服和疲劳寿命（包括粘合或接触的零件）；测量、剖切、斑马纹和拔模分析；逐面比较零件的两个版本。
 - **文件：** 读取 STEP（AP203/AP214/AP242，装配、颜色、PMI）、IGES、Parasolid XT、JT 9/10、Rhino `.3dm`、DXF 和 DWG R14–R2018（二维）、STL、OBJ、3MF；写出 STEP、IGES、STL、OBJ、3MF、glTF 和 3D PDF；原生 `.nbx` 项目文件。网格可还原为具有精确曲面的实体。
 
 ## 构建与运行

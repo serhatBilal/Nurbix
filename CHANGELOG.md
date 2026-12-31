@@ -6,20 +6,18 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
-- **Lessons.** Seven short ones on the start card and under Help ▸ Lessons: a plate with holes, rounds and
-  second thoughts, an assembly, a drawing, a strength study, a machining job, and a look round a whole
-  gear reducer. A card says what to do, the button to press is ringed, and the lesson goes on by itself
-  when it is done.
-- **A gear reducer among the samples**, 68 parts made in Nurbix from an empty project: helical gears, shafts,
-  bearings, seals, keys and screws in a split housing, with its motion simulation, the strength of its
-  output shaft, a tolerance chain, three drawing sheets, a milling job and a turning job.
-- **Templates.** File ▸ New from template starts with the sheets, title block and tolerances set up, from one of
-  four that come with the program or from a project of your own kept with File ▸ Templates. One of them can be
-  what every new model starts from.
-- **A new start card** with the last projects, the lessons, the samples with their pictures and the templates.
-- **Assistants have the tools** `fastener` (bolts, screws, nuts and washers put into holes) and `look` (colour,
-  material, shown or hidden), and can draw profiles with round sides.
-- **Drawings: hidden lines** as is usual, on every view or on none, chosen for each sheet.
+
+### Changed
+
+## 0.1.0-beta.10 (2026-12-31)
+
+From a blank to a finished part, and from a mechanism on the screen to its forces. Machining jobs run over
+several setups, with four and five axis milling and turning; mechanisms move under motors, loads and
+friction; strength studies tell stress, buckling, heat and fatigue; gears, bearings and other machine
+elements come ready to fit. Seven lessons inside the program show the way. Opening, rounding and
+hollowing are several times faster, and hollows inside a STEP solid are no longer lost.
+
+### Added
 - **A machining job: from the blank to the part, in as many setups as it takes.** CAM ▸ Machining job
   keeps with the project what is machined out of what (a block, a round bar or a drawn casting), what
   holds it, the sides the tool comes from with their zeros, the tools and the operations: facing,
@@ -74,9 +72,23 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Two versions of a part compared face by face.** Analysis ▸ Compare shapes, and Compare in File ▸ Revisions,
   show new, changed and gone faces in colour, with the volume, area and mass before and after. Works on
   imported parts too.
-- **Assistants have the tools** `gears`, `element`, `tolerance_chain` and `compare`.
-- **Ring gears:** a gear coupling may be with teeth inside. Assistants can couple mates with the `couple` tool.
+- **Lessons.** Seven short ones on the start card and under Help ▸ Lessons: a plate with holes, rounds and
+  second thoughts, an assembly, a drawing, a strength study, a machining job, and a look round a whole
+  gear reducer. A card says what to do, the button to press is ringed, and the lesson goes on by itself
+  when it is done.
+- **A gear reducer among the samples**, 68 parts made in Nurbix from an empty project: helical gears, shafts,
+  bearings, seals, keys and screws in a split housing, with its motion simulation, the strength of its
+  output shaft, a tolerance chain, three drawing sheets, a milling job and a turning job.
+- **Templates.** File ▸ New from template starts with the sheets, title block and tolerances set up, from one of
+  four that come with the program or from a project of your own kept with File ▸ Templates. One of them can be
+  what every new model starts from.
+- **A new start card** with the last projects, the lessons, the samples with their pictures and the templates.
+- **Drawings: hidden lines** as is usual, on every view or on none, chosen for each sheet.
 - **Tools have a flute length, a stick-out and a holder,** and the library knows taps and reamers.
+- **Ring gears:** a gear coupling may be with teeth inside. Assistants can couple mates with the `couple` tool.
+- **Assistants have the tools** `gears`, `element`, `tolerance_chain`, `compare`, `fastener` (bolts, screws,
+  nuts and washers put into holes) and `look` (colour, material, shown or hidden), and can draw profiles
+  with round sides.
 
 ### Changed
 - **Drawings of turned parts and assemblies say more.** The diameters of a shaft stand across it where no view
@@ -93,10 +105,6 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   checkbox shows them again.
 - **A strength study works on parts that nothing holds one way when their loads balance that way**, such as a
   shaft in two bearings with a torque in and out. It was refused. A note tells it.
-- **What is fixed on a shaft turns with it in the motion simulation:** a mate with no way to go is no joint.
-- **The interference check is quick and right for parts that fit exactly.** A shaft in a bearing of its own size
-  was told to overlap, for the flats of the triangles they are shown with; now the round faces themselves
-  decide. Gears in mesh are checked in a moment instead of a minute.
 - **Threads and springs have true helical edges** where they had chains of short straight lines, in the
   program and in the STEP and IGES files it writes.
 - **The mesh for analysis stands on the part's own faces and edges.** Sharp edges were bevelled a little,
@@ -107,8 +115,6 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Toolpaths are worked out on the part as finely as it is cut**, not on the triangles it is shown with, and
   paths along walls keep exactly their distance: sharp corners were rounded by up to a tenth of a
   millimetre, more on large parts.
-- **Two blind holes of the same size on one axis, drilled from both sides, are two holes** in drawings and to a
-  drill; they were taken for one going through.
 - **3-axis finishing no longer goes up and down at the end of every line or level** where the next one
   begins close by: it goes on over the part. A bowl 41 mm wide is finished with one plunge.
 - **The simulation makes a whole move at once** instead of step by step: a job is checked several times
@@ -131,19 +137,6 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   lines and arcs meet at a hair's angle, and the round mouth of a hole that comes in two halves no
   longer stop it. Of the six largest flat faces of each NIST test file, ten more can be opened at a wall
   of 1 % of the part's size.
-- **The mouth of a hole in a round wall is rounded and bevelled in imported parts too.** Many programs
-  write such an edge as one closed curve. It was taken for a point: the step said it was done and
-  changed nothing, and an IGES file left the hole's outline out. A step that leaves a picked edge as
-  it was is now refused.
-- **A fine mesh of a bevelled shaft is closed.** At some finenesses, where the border of a face ran a
-  hair past a corner and came back, a strip of triangles along it was left out, and an STL file or a
-  check that fine found the body open.
-- **Adaptive roughing of a deep housing comes to an end.** Where every way on would have cut too much it went
-  back and forth for ever.
-- **A bearing load on a part of a round face, and a torque on a face that does not go all the way round,** act
-  with the whole force or torque given.
-- **A hole beside a wall is told as open to the drill only where the drill's edge passes too**, not its axis alone.
-- **A screw in its tapped hole, and a nut on its bolt, are no longer told as overlapping.**
 - **A corner where edges of both kinds meet is rounded at once.** Where a block stands on a plate level with its
   side, or a rib meets a bracket, an edge that stands out and two hollow ones come together; with all edges
   picked, each of the three waited for the others and the step was refused. The hollow rounds now run
@@ -154,22 +147,43 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Joining, cutting and crossing large bodies is faster**, and where the exact way finds no answer the triangles
   are cut along their crossing instead of being split over and over: such results are closed far more often.
   A cut that runs over the last bit of a round before its edge is found.
-- **Hyperbolas and parabolas in STEP and BREP files are read exactly**: a cone or a hexagon head cut along
-  its axis. Those edges were left out or came in as short straight lines, and the part was open.
-- **More STEP files come in closed.** An edge that ends where its closed curve begins goes the way the file says,
-  and faces whose outline runs the wrong way round are turned, with a note.
-- **The tip of a drilled hole is written to STEP so that other programs find the face.** They read the part as broken.
-- **Voids inside a solid are read from STEP and written as voids.** A closed box with a hollow inside came in
-  as a full one, without a word: its volume and mass were too large. Balls loose in a bearing's race
-  come in whole. Written, such parts are one solid with its voids for other programs too.
-- **A body that touches itself along an edge is told as closed**, as it bounds a volume.
-- **Strength studies follow round walls exactly.** The elements stood on the flat triangles a round face is
-  drawn with; the highest stress in a thick tube under pressure came out 2 % too high, now 0.3 %.
 - **Hollowing a large imported part takes a second or two** where it took up to half a minute: the way that
   suits parts out of files is tried first, and what cannot come to an end is given up early.
 - **The Python module measures exactly**: volume, area, centre and the areas of faces come from the faces
   themselves, not from triangles. Several edges are rounded or bevelled in one call, and STEP files are
   repaired on reading as the program does.
+
+### Fixed
+- **Voids inside a solid are read from STEP and written as voids.** A closed box with a hollow inside came in
+  as a full one, without a word: its volume and mass were too large. Balls loose in a bearing's race
+  come in whole. Written, such parts are one solid with its voids for other programs too.
+- **Hyperbolas and parabolas in STEP and BREP files are read exactly**: a cone or a hexagon head cut along
+  its axis. Those edges were left out or came in as short straight lines, and the part was open.
+- **More STEP files come in closed.** An edge that ends where its closed curve begins goes the way the file says,
+  and faces whose outline runs the wrong way round are turned, with a note.
+- **The tip of a drilled hole is written to STEP so that other programs find the face.** They read the part as broken.
+- **The interference check is quick and right for parts that fit exactly.** A shaft in a bearing of its own size
+  was told to overlap, for the flats of the triangles they are shown with; now the round faces themselves
+  decide. Gears in mesh are checked in a moment instead of a minute.
+- **Strength studies follow round walls exactly.** The elements stood on the flat triangles a round face is
+  drawn with; the highest stress in a thick tube under pressure came out 2 % too high, now 0.3 %.
+- **What is fixed on a shaft turns with it in the motion simulation:** a mate with no way to go is no joint.
+- **The mouth of a hole in a round wall is rounded and bevelled in imported parts too.** Many programs
+  write such an edge as one closed curve. It was taken for a point: the step said it was done and
+  changed nothing, and an IGES file left the hole's outline out. A step that leaves a picked edge as
+  it was is now refused.
+- **A fine mesh of a bevelled shaft is closed.** At some finenesses, where the border of a face ran a
+  hair past a corner and came back, a strip of triangles along it was left out, and an STL file or a
+  check that fine found the body open.
+- **Two blind holes of the same size on one axis, drilled from both sides, are two holes** in drawings and to a
+  drill; they were taken for one going through.
+- **A hole beside a wall is told as open to the drill only where the drill's edge passes too**, not its axis alone.
+- **A screw in its tapped hole, and a nut on its bolt, are no longer told as overlapping.**
+- **Adaptive roughing of a deep housing comes to an end.** Where every way on would have cut too much it went
+  back and forth for ever.
+- **A bearing load on a part of a round face, and a torque on a face that does not go all the way round,** act
+  with the whole force or torque given.
+- **A body that touches itself along an edge is told as closed**, as it bounds a volume.
 
 ## 0.1.0-beta.9 (2026-12-29)
 

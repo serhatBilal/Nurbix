@@ -675,10 +675,12 @@ fn info(args: &[String]) -> Result<String, String> {
         let names: Vec<&str> = family.iter().map(|c| c.name.as_str()).collect();
         rows.push(("family", names.join(", ")));
     }
-    // (each body's volume is kept once it is known: all of them worked out at once)
+    // (each body's volume is kept once it is known: all of them worked out at once, those of
+    // bodies that are the same part once)
+    let mut seen = HashSet::new();
     let shown: Vec<_> = (loaded.bodies.iter())
         .filter_map(|b| loaded.cache.get(b.id))
-        .filter(|built| !built.mesh.triangles.is_empty())
+        .filter(|built| !built.mesh.triangles.is_empty() && seen.insert(Arc::as_ptr(built)))
         .collect();
     shown.par_iter().for_each(|built| {
         built.measures();

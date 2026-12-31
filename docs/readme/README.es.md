@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix con una carcasa de plástico abierta">
+  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix con un reductor de 68 piezas">
 </p>
 
 > Esta página es una traducción del [README en inglés](../../README.md); si hay diferencias, prevalece la versión inglesa.
@@ -39,13 +39,15 @@
 |:---:|:---:|
 | <img src="../../site/src/assets/img/en/g-part.webp" alt="Una pieza con su historial editable"><br>**Una pieza con su historial editable** | <img src="../../site/src/assets/img/en/g-assembly.webp" alt="Un ensamblaje sujeto por relaciones"><br>**Un ensamblaje sujeto por relaciones** |
 | <img src="../../site/src/assets/img/en/g-drawing.webp" alt="Un plano técnico con un corte"><br>**Un plano técnico con un corte** | <img src="../../site/src/assets/img/en/g-cam.webp" alt="Trayectorias de desbaste sobre una pieza"><br>**Trayectorias de desbaste sobre una pieza** |
-| <img src="../../site/src/assets/img/en/g-fea.webp" alt="Un análisis de tensiones"><br>**Un análisis de tensiones** | <img src="../../site/src/assets/img/en/g-light.webp" alt="El tema claro"><br>**El tema claro** |
+| <img src="../../site/src/assets/img/en/g-fea.webp" alt="La resistencia de un eje bajo carga"><br>**La resistencia de un eje bajo carga** | <img src="../../site/src/assets/img/en/g-light.webp" alt="El tema claro"><br>**El tema claro** |
 
 <details open>
 <summary><b>Más</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="../../docs/images/reducer-motion.webp" alt="Un reductor en movimiento, con las fuerzas en sus articulaciones"><br>**Un reductor en movimiento, con las fuerzas en sus articulaciones** | <img src="../../docs/images/turning.webp" alt="Un eje torneado desde barra"><br>**Un eje torneado desde barra** | <img src="../../docs/images/five-axis.webp" alt="Fresado en 5 ejes con la herramienta inclinada"><br>**Fresado en 5 ejes con la herramienta inclinada** |
+| <img src="../../docs/images/gears.webp" alt="Un par de engranajes helicoidales con dientes reales"><br>**Un par de engranajes helicoidales con dientes reales** | <img src="../../docs/images/elements.webp" alt="Rodamientos, chavetas y retenes a la medida del eje"><br>**Rodamientos, chavetas y retenes a la medida del eje** | <img src="../../docs/images/lessons.webp" alt="Una lección dentro del programa"><br>**Una lección dentro del programa** |
 | <img src="../../docs/images/text.webp" alt="Texto sólido con cualquier fuente"><br>**Texto sólido con cualquier fuente** | <img src="../../docs/images/helix.webp" alt="Un resorte a lo largo de una hélice"><br>**Un resorte a lo largo de una hélice** | <img src="../../docs/images/thread.webp" alt="Una rosca M10 tallada"><br>**Una rosca M10 tallada** |
 | <img src="../../docs/images/sheet-metal.webp" alt="Chapa y su desarrollo"><br>**Chapa y su desarrollo** | <img src="../../docs/images/mold.webp" alt="Un molde dividido en macho y cavidad"><br>**Un molde dividido en macho y cavidad** | <img src="../../docs/images/motion.webp" alt="Un estudio de movimiento con colisiones"><br>**Un estudio de movimiento con colisiones** |
 | <img src="../../docs/images/interference.webp" alt="Detección de interferencias"><br>**Detección de interferencias** | <img src="../../docs/images/drawing-aligned.webp" alt="Plano con tolerancias y corte alineado"><br>**Plano con tolerancias y corte alineado** | <img src="../../docs/images/drawing-more.webp" alt="Corte escalonado, vista auxiliar y vista partida"><br>**Corte escalonado, vista auxiliar y vista partida** |
@@ -58,7 +60,7 @@
 </details>
 
 ## Apréndelo en pocos minutos
-Los [tutoriales](../tutorials/en.md) (en inglés) te llevan de una ventana vacía a una pieza terminada, un plano y código G; la [guía del usuario](../guide/en.md) cubre el resto.
+Las **lecciones** del propio programa (Help ▸ Lessons) muestran paso a paso qué botón pulsar. Los [tutoriales](../tutorials/en.md) (en inglés) te llevan de una ventana vacía a una pieza terminada, un plano y código G; la [guía del usuario](../guide/en.md) cubre el resto.
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -69,11 +71,12 @@ Los [tutoriales](../tutorials/en.md) (en inglés) te llevan de una ventana vací
 - **Sólidos:** extrusión (con ángulo de desmoldeo), revolución, recubrimiento (conicidad, torsión), barrido a lo largo de una trayectoria, tubo, hélice (resortes, roscas), vaciado; un croquis sobre una cara corta cajeras o añade salientes.
 - **Curvas y superficies:** splines en el espacio, curvas proyectadas sobre cuerpos, intersecciones; superficies por curvas, rellenos, transiciones con continuidad G2 o G3, modelado por puntos de control, recorte exacto, cosido y reparación.
 - **Modificar:** unión, resta e intersección exactas; redondeos y chaflanes (varias aristas a la vez, radio variable, cadenas tangentes, continuidad de curvatura G2), uniones de esquinas, taladros, patrones, simetrías; las operaciones fallidas explican por qué.
-- **Ensamblajes:** componentes sujetos por relaciones, reutilizables y editables en su sitio; archivos de pieza que siguen a su original, mecanismos cerrados, vistas explosionadas, control de interferencias; simulación de movimiento con motores, engranajes, correas, cargas, muelles y fricción, con velocidades, fuerzas en las articulaciones, par y potencia en curvas.
+- **Ensamblajes:** componentes sujetos por relaciones, reutilizables y editables en su sitio; archivos de pieza que siguen a su original, mecanismos cerrados, vistas explosionadas, control de interferencias, cadenas de tolerancias; simulación de movimiento con motores, engranajes, correas, cargas, muelles y fricción, con velocidades, fuerzas en las articulaciones, par y potencia en curvas.
+- **Elementos de máquinas:** pares de engranajes con dientes de evolvente reales (rectos, helicoidales, en espiga, interiores, cremallera, cónicos, sinfín), comprobados a resistencia y colocados engranados; rodamientos con su vida útil, chavetas, anillos de retención, pasadores y retenes que se ajustan al eje elegido y tallan su propio asiento; tornillos, tuercas y arandelas.
 - **Planos:** varias hojas con tantas vistas como se quiera; proyecciones, cortes y detalles con líneas ocultas exactas, cotas automáticas y puestas a mano, GD&T; las tolerancias 3D del modelo pasan al plano y al STEP; salida en SVG, DXF y PDF.
 - **Reutilizar y comprobar:** familias de piezas desde una sola tabla, reglas vigiladas mientras se trabaja (pared más fina, holgura, masa) y operaciones propias que se colocan en cualquier pieza.
 - **CAM:** trabajos del bloque a la pieza en varias sujeciones, cada operación sobre el material que dejó la anterior, con control de colisiones; fresado en 4 y 5 ejes con la herramienta inclinada; torneado desde barra con ranuras, roscas y tronzado; desbaste y acabado 2,5D, acabado en 3 ejes, taladrado, corte 2D y grabado en V; simulación del material; código G para GRBL, LinuxCNC, Mach3, Fanuc y Haas.
-- **Análisis:** estudios de resistencia de sólidos, paredes delgadas y estructuras soldadas: tensiones, frecuencias naturales, pandeo, calor, fluencia y fatiga, también de piezas pegadas o en contacto; mediciones, secciones, cebra y análisis de desmoldeo.
+- **Análisis:** estudios de resistencia de sólidos, paredes delgadas y estructuras soldadas: tensiones, frecuencias naturales, pandeo, calor, fluencia y fatiga, también de piezas pegadas o en contacto; mediciones, secciones, cebra y análisis de desmoldeo; dos versiones de una pieza comparadas cara a cara.
 - **Archivos:** lee STEP (AP203/AP214/AP242, ensamblajes, colores, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF y DWG R14–R2018 (2D), STL, OBJ, 3MF; escribe STEP, IGES, STL, OBJ, 3MF, glTF y PDF 3D; proyectos nativos `.nbx`. Las mallas se convierten de nuevo en sólidos con caras exactas.
 
 ## Compilar y ejecutar

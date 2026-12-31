@@ -25,6 +25,12 @@ fail=$out/failures.txt; : > "$fail"
 demos=$(grep -o '(_, Some("[a-z0-9-]*"))' "$repo/crates/app/src/app/demos.rs" | sed 's/.*Some("//;s/"))//' | sort -u)
 found=$(echo "$demos" | wc -w)
 [ "$found" -ge 50 ] || echo "only $found demo scenes found in the source: is the list elsewhere now?" >> "$fail"
+# those that go by the beginning of their name, which the list above does not hold
+demos="$demos sample-gear-reducer sample-mouse reducer-open reducer-motion reducer-strength
+    job job-part job-under job-round-play job-lean-play job-lean-op lathe lathe-back lathe-play
+    mechanism mechanism-crank linkage-study gears gears-ring gears-rack gears-bevel gears-worm element
+    lesson-0 lesson-1 lesson-2 lesson-3 lesson-4 lesson-5 lesson-6 components sweep-along-ui trim-both-ui"
+found=$(echo "$demos" | wc -w)
 # at once: a scene is drawn mostly on the graphics card, a file read on one core
 views=3; readers=6
 run() { # demo lang theme [extra args...]
@@ -45,12 +51,34 @@ run() { # demo lang theme [extra args...]
 batch() { # how many at once: waits while that many run
     k=$((k + 1)); [ $((k % $1)) -eq 0 ] && wait
 }
-k=0
-for d in $demos; do
-    run "$d" tr dark & batch $views
-    run "$d" en light & batch $views
-done
-wait
+# the scenes and the files at the same time
+(
+    k=0
+    for d in $demos; do
+        run "$d" tr dark & batch $views
+        run "$d" en light & batch $views
+    done
+    wait
+) &
+scenes=$!
+
+# the corpus
+m=0
+if [ -d "$corpus" ]; then
+    find "$corpus" -type f \( -iname '*.step' -o -iname '*.stp' -o -iname '*.igs' -o -iname '*.iges' \) | sort > "$out/corpus.txt"
+    export bin out fail
+    tr '\n' '\0' < "$out/corpus.txt" | xargs -0 -P $readers -I{} sh -c '
+        err=$(mktemp "$out/info.XXXXXX")
+        timeout 300 "$bin" info "$1" > /dev/null 2> "$err"
+        code=$?
+        if [ $code -ge 124 ] || grep -q panicked "$err"; then
+            echo "info $(basename "$1"): exit $code $(grep -m1 -A1 panicked "$err" | tr "\n" " ")" >> "$fail"
+        fi
+        rm -f "$err"' sh {}
+    m=$(wc -l < "$out/corpus.txt")
+fi
+echo "corpus: $m files"
+wait $scenes
 echo "demos: $(ls "$out/shots" | wc -l) pictures of $((2 * found))"
 
 # contact sheets, 12 shots each
@@ -71,23 +99,6 @@ for k in range(0, len(files), 12):
     sheet.save(os.path.join(out, f"sheet-{k // 12:02d}.png"))
 print(f"contact sheets: {(len(files) + 11) // 12}")
 EOF
-
-# the corpus
-m=0
-if [ -d "$corpus" ]; then
-    find "$corpus" -type f \( -iname '*.step' -o -iname '*.stp' -o -iname '*.igs' -o -iname '*.iges' \) | sort > "$out/corpus.txt"
-    export bin out fail
-    tr '\n' '\0' < "$out/corpus.txt" | xargs -0 -P $readers -I{} sh -c '
-        err=$(mktemp "$out/info.XXXXXX")
-        timeout 300 "$bin" info "$1" > /dev/null 2> "$err"
-        code=$?
-        if [ $code -ge 124 ] || grep -q panicked "$err"; then
-            echo "info $(basename "$1"): exit $code $(grep -m1 -A1 panicked "$err" | tr "\n" " ")" >> "$fail"
-        fi
-        rm -f "$err"' sh {}
-    m=$(wc -l < "$out/corpus.txt")
-fi
-echo "corpus: $m files"
 
 # Turkish letters and spaces in folder and file names
 odd="$out/Şekil ve Çizim klasörü/ığüşöç İĞÜŞÖÇ"

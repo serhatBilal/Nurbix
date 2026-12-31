@@ -9,7 +9,7 @@ Nurbix is free and open source software, in beta. If something does not work, **
 
 ### The start card
 An empty model shows the start card. On its left: a new sketch, a first body, opening and importing, and the last projects. On its right:
-- **Lessons:** seven short ones done in the program itself. A card says what to do, the button to press is ringed, and the lesson goes on by itself when it is done. Begin with *A plate with two holes*. They are also under **Help ▸ Lessons**.
+- **Lessons:** seven short ones done in the program itself. A card says what to do, the button to press is ringed, and the lesson goes on by itself when it is done. Begin with "A plate with two holes". They are also under **Help ▸ Lessons**.
 - **Sample projects:** finished models to look at and take apart, also under **File ▸ Open sample**. The **gear reducer** has everything one project can hold: 68 parts with mates, a motion simulation, a strength study, a tolerance chain, drawings, a milling and a turning job.
 - **Templates:** new models with their drawing sheets, title block and tolerances set up, also under **File ▸ New from template**. **File ▸ Templates…** keeps the open project as a template of your own and chooses what every new model starts from.
 

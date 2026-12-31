@@ -20,6 +20,27 @@ impl NurbixApp {
                     app.open_sample(k);
                 }
             }
+            // the gear reducer with its cover off ("reducer-open"), running ("reducer-motion"), or
+            // its output shaft under its loads ("reducer-strength")
+            (_, Some(d)) if d.starts_with("reducer-") => {
+                app.work.inline = true;
+                app.open_sample(super::samples::sample("gear-reducer").unwrap_or(0));
+                if d == "reducer-strength" {
+                    app.fea_open();
+                    app.fea_work();
+                    return;
+                }
+                let off = ["Cover", "Lid", "ISO", "Window", "Seal"];
+                for b in app.bodies.iter_mut() {
+                    b.visible = !off.iter().any(|n| b.name.starts_with(n));
+                }
+                if d == "reducer-motion" {
+                    app.open_moving();
+                    app.moving_work();
+                    app.moving.at = 1.2;
+                }
+                app.fit_view();
+            }
             // a lesson, by its place in the list
             (_, Some(d)) if d.starts_with("lesson-") => {
                 if let Ok(k) = d["lesson-".len()..].parse::<usize>() {
@@ -412,6 +433,9 @@ impl NurbixApp {
                             [0.0; 3],
                         );
                         app.fit_view();
+                        // (the bar reaches further back than the part)
+                        app.camera.target.x += 18.0;
+                        app.camera.dist *= 1.4;
                         app.work.inline = true;
                         app.lathe_demo(d);
                     }

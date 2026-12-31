@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="플라스틱 케이스 모델을 연 Nurbix">
+  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="68개 부품의 기어 감속기를 연 Nurbix">
 </p>
 
 > 이 페이지는 [영어 README](../../README.md)의 번역이며, 차이가 있으면 영어판이 우선합니다.
@@ -39,13 +39,15 @@
 |:---:|:---:|
 | <img src="../../site/src/assets/img/en/g-part.webp" alt="편집 가능한 히스토리가 있는 부품"><br>**편집 가능한 히스토리가 있는 부품** | <img src="../../site/src/assets/img/en/g-assembly.webp" alt="메이트로 구속된 어셈블리"><br>**메이트로 구속된 어셈블리** |
 | <img src="../../site/src/assets/img/en/g-drawing.webp" alt="단면도가 있는 도면"><br>**단면도가 있는 도면** | <img src="../../site/src/assets/img/en/g-cam.webp" alt="부품의 황삭 공구 경로"><br>**부품의 황삭 공구 경로** |
-| <img src="../../site/src/assets/img/en/g-fea.webp" alt="응력 해석"><br>**응력 해석** | <img src="../../site/src/assets/img/en/g-light.webp" alt="라이트 테마"><br>**라이트 테마** |
+| <img src="../../site/src/assets/img/en/g-fea.webp" alt="하중을 받는 축의 강도"><br>**하중을 받는 축의 강도** | <img src="../../site/src/assets/img/en/g-light.webp" alt="라이트 테마"><br>**라이트 테마** |
 
 <details open>
 <summary><b>더 보기</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="../../docs/images/reducer-motion.webp" alt="움직이는 기어 감속기와 조인트에 걸리는 힘"><br>**움직이는 기어 감속기와 조인트에 걸리는 힘** | <img src="../../docs/images/turning.webp" alt="봉재에서 선삭하는 축"><br>**봉재에서 선삭하는 축** | <img src="../../docs/images/five-axis.webp" alt="공구를 기울이는 5축 밀링"><br>**공구를 기울이는 5축 밀링** |
+| <img src="../../docs/images/gears.webp" alt="실제 치형의 헬리컬 기어 쌍"><br>**실제 치형의 헬리컬 기어 쌍** | <img src="../../docs/images/elements.webp" alt="축에 맞는 베어링, 키, 오일 실"><br>**축에 맞는 베어링, 키, 오일 실** | <img src="../../docs/images/lessons.webp" alt="프로그램 안의 레슨"><br>**프로그램 안의 레슨** |
 | <img src="../../docs/images/text.webp" alt="어떤 글꼴이든 입체 문자로"><br>**어떤 글꼴이든 입체 문자로** | <img src="../../docs/images/helix.webp" alt="나선을 따른 스프링"><br>**나선을 따른 스프링** | <img src="../../docs/images/thread.webp" alt="M10 나사 가공"><br>**M10 나사 가공** |
 | <img src="../../docs/images/sheet-metal.webp" alt="판금과 전개도"><br>**판금과 전개도** | <img src="../../docs/images/mold.webp" alt="코어와 캐비티로 나눈 금형"><br>**코어와 캐비티로 나눈 금형** | <img src="../../docs/images/motion.webp" alt="충돌 검사가 있는 모션 스터디"><br>**충돌 검사가 있는 모션 스터디** |
 | <img src="../../docs/images/interference.webp" alt="어셈블리 간섭 검사"><br>**어셈블리 간섭 검사** | <img src="../../docs/images/drawing-aligned.webp" alt="공차와 정렬 단면이 있는 도면"><br>**공차와 정렬 단면이 있는 도면** | <img src="../../docs/images/drawing-more.webp" alt="계단 단면, 보조 투상도, 파단도"><br>**계단 단면, 보조 투상도, 파단도** |
@@ -58,7 +60,7 @@
 </details>
 
 ## 몇 분 만에 배우기
-[튜토리얼](../tutorials/en.md)(영어)은 빈 창에서 완성된 부품, 도면, G 코드까지 안내합니다. 나머지는 [사용자 가이드](../guide/en.md)를 참고하세요.
+프로그램 안의 **레슨**(Help ▸ Lessons)이 눌러야 할 버튼을 한 단계씩 알려 줍니다. [튜토리얼](../tutorials/en.md)(영어)은 빈 창에서 완성된 부품, 도면, G 코드까지 안내합니다. 나머지는 [사용자 가이드](../guide/en.md)를 참고하세요.
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -69,11 +71,12 @@
 - **솔리드:** 돌출(구배 포함), 회전, 로프트(테이퍼, 비틀기), 경로를 따른 스윕, 파이프, 나선(스프링, 나사), 쉘; 면 위 스케치로 포켓이나 보스를 만듭니다.
 - **곡선과 곡면:** 공간 스플라인, 바디에 투영한 곡선, 교차 곡선; 곡선으로 만드는 곡면, 채우기, G2 또는 G3 연속 블렌드, 제어점 형상 편집, 정확한 트림, 봉합과 복구.
 - **수정:** 정확한 합집합·차집합·교집합 불리언; 필렛과 모따기(여러 모서리 동시 처리, 가변 반경, 접선 체인, 곡률 연속 G2 포함), 모서리 블렌드, 구멍, 패턴, 미러; 실패한 피처는 이유를 보여 줍니다.
-- **어셈블리:** 메이트로 구속되고, 반복 사용하며 제자리에서 편집하는 컴포넌트; 원본 파일을 따라가는 부품 파일, 닫힌 메커니즘, 분해도, 간섭 검사; 모터, 기어, 벨트, 하중, 스프링, 마찰을 포함한 모션 시뮬레이션으로 속도, 조인트 힘, 토크, 동력을 곡선으로 표시.
+- **어셈블리:** 메이트로 구속되고, 반복 사용하며 제자리에서 편집하는 컴포넌트; 원본 파일을 따라가는 부품 파일, 닫힌 메커니즘, 분해도, 간섭 검사, 공차 누적; 모터, 기어, 벨트, 하중, 스프링, 마찰을 포함한 모션 시뮬레이션으로 속도, 조인트 힘, 토크, 동력을 곡선으로 표시.
+- **기계요소:** 실제 인벌류트 치형의 기어 쌍(스퍼, 헬리컬, 헤링본, 내접, 랙, 베벨, 웜)을 강도까지 계산해 맞물린 상태로 배치; 선택한 축에 맞고 자리까지 스스로 가공하는 베어링(수명 계산 포함), 키, 멈춤링, 핀, 오일 실; 볼트, 너트, 와셔.
 - **도면:** 시트마다 원하는 만큼의 뷰를 담는 여러 장의 도면; 정확한 은선이 있는 투영도·단면도·상세도, 자동 및 수동 치수, GD&T; 모델의 3D 공차가 도면과 STEP에 반영; SVG, DXF, PDF 출력.
 - **재사용과 검사:** 하나의 표로 만드는 부품 패밀리, 작업 중 감시되는 규칙(최소 벽 두께, 간격, 질량), 어떤 부품에도 배치할 수 있는 사용자 피처.
 - **CAM:** 소재에서 부품까지 여러 셋업으로 가공하는 작업(각 공정은 앞 공정이 남긴 소재에서 계산, 충돌 검사 포함); 공구를 기울이는 4축 및 5축 밀링; 봉재 선삭(홈, 나사, 절단); 2.5축 황삭과 정삭, 3축 정삭, 드릴링, 2D 절단, V 조각; 소재 시뮬레이션; GRBL, LinuxCNC, Mach3, Fanuc, Haas용 G 코드.
-- **해석:** 솔리드, 얇은 벽, 용접 프레임의 강도 해석: 응력, 고유 진동수, 좌굴, 열, 항복, 피로 수명(접착되거나 접촉하는 부품 포함); 측정, 단면, 제브라, 구배 해석.
+- **해석:** 솔리드, 얇은 벽, 용접 프레임의 강도 해석: 응력, 고유 진동수, 좌굴, 열, 항복, 피로 수명(접착되거나 접촉하는 부품 포함); 측정, 단면, 제브라, 구배 해석; 부품의 두 버전을 면별로 비교.
 - **파일:** 읽기 — STEP(AP203/AP214/AP242, 어셈블리, 색상, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF 및 DWG R14–R2018(2D), STL, OBJ, 3MF; 쓰기 — STEP, IGES, STL, OBJ, 3MF, glTF, 3D PDF; 기본 `.nbx` 프로젝트. 메시는 정확한 면을 가진 솔리드로 되돌릴 수 있습니다.
 
 ## 빌드와 실행

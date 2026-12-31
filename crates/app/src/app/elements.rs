@@ -82,8 +82,8 @@ pub(super) struct ElementDialog {
 }
 
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.label(tr(label));
-    ui.horizontal(add);
+    crate::ui::named(ui, tr(label));
+    ui.horizontal_wrapped(add);
     ui.end_row();
 }
 

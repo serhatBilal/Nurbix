@@ -967,9 +967,8 @@ fn choice<T: PartialEq + Copy>(
     all: &[T],
     name: &dyn Fn(T) -> &'static str,
 ) {
-    egui::ComboBox::from_id_salt(id)
+    crate::ui::list(ui, id, 168.0)
         .selected_text(tr(name(*v)))
-        .width(168.0)
         .show_ui(ui, |ui| {
             for a in all {
                 ui.selectable_value(v, *a, tr(name(*a)));
@@ -1072,7 +1071,7 @@ fn outcome_ui(
             }
         });
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.on, tr("Show"));
         redraw |= ui.checkbox(&mut state.lines, tr("Elements")).changed();
         if !o.modes.is_empty() {
@@ -1233,10 +1232,9 @@ fn what_ui(ui: &mut egui::Ui, study: &mut Study, bodies: &[Body]) {
     }
     let name = |id: u64| bodies.iter().find(|b| b.id == id).map_or("?", |b| &b.name);
     crate::ui::rows(ui, "study_what", |ui| {
-        ui.label(tr("Body"));
-        egui::ComboBox::from_id_salt("study_body")
+        crate::ui::named(ui, tr("Body"));
+        crate::ui::list(ui, "study_body", 168.0)
             .selected_text(name(study.body))
-            .width(168.0)
             .show_ui(ui, |ui| {
                 let own = study.body;
                 for b in bodies.iter().filter(|b| b.visible || b.id == own) {
@@ -1250,17 +1248,17 @@ fn what_ui(ui: &mut egui::Ui, study: &mut Study, bodies: &[Body]) {
                 }
             });
         ui.end_row();
-        ui.label(tr("Looks for"));
+        crate::ui::named(ui, tr("Looks for"));
         choice(ui, "study_kind", &mut study.kind, &Kind::ALL, &|k| {
             k.label()
         });
         ui.end_row();
-        ui.label(tr("Taken as"));
+        crate::ui::named(ui, tr("Taken as"));
         choice(ui, "study_as", &mut study.model, &As::ALL, &|k| k.label());
         ui.end_row();
         match study.model {
             As::Solid => {
-                ui.label(tr("With others"));
+                crate::ui::named(ui, tr("With others"));
                 choice(ui, "study_join", &mut study.join, &Join::ALL, &|k| {
                     k.label()
                 });
@@ -1274,19 +1272,18 @@ fn what_ui(ui: &mut egui::Ui, study: &mut Study, bodies: &[Body]) {
                 ui.end_row();
             }
             As::Beams => {
-                ui.label(tr("Joints"));
+                crate::ui::named(ui, tr("Joints"));
                 ui.checkbox(&mut study.pinned, tr("pinned (a truss)"));
                 ui.end_row();
             }
         }
         if study.model != As::Beams {
-            ui.label(tr("Element size (mm)"))
-                .on_hover_text(tr("0: by the body"));
+            crate::ui::named(ui, tr("Element size (mm)")).on_hover_text(tr("0: by the body"));
             number(ui, &mut study.size, 0.05, [0.0, 1e4]);
             ui.end_row();
         }
         if matches!(study.kind, Kind::Modes | Kind::Buckling) {
-            ui.label(tr("How many modes"));
+            crate::ui::named(ui, tr("How many modes"));
             ui.add(egui::DragValue::new(&mut study.count).range(1..=40));
             ui.end_row();
         }
@@ -1625,9 +1622,8 @@ fn wear_ui(ui: &mut egui::Ui, w: &mut Wear) {
     let pick =
         |ui: &mut egui::Ui, id: &str, v: &mut String, all: &[(&'static str, &'static str)]| {
             let now = all.iter().find(|a| a.0 == v).map_or("", |a| a.1);
-            egui::ComboBox::from_id_salt(id)
+            crate::ui::list(ui, id, 168.0)
                 .selected_text(tr(now))
-                .width(150.0)
                 .show_ui(ui, |ui| {
                     for (code, name) in all {
                         if ui.selectable_label(v == code, tr(name)).clicked() {

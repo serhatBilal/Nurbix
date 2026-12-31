@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="site/src/assets/img/en/hero.webp" width="860" alt="Nurbix with a plastic case model open">
+  <img src="site/src/assets/img/en/hero.webp" width="860" alt="Nurbix with a gear reducer of 68 parts">
 </p>
 
 ## Why Nurbix
@@ -40,13 +40,15 @@
 |:---:|:---:|
 | <img src="site/src/assets/img/en/g-part.webp" alt="A part with its editable history"><br>**A part with its editable history** | <img src="site/src/assets/img/en/g-assembly.webp" alt="An assembly held by mates"><br>**An assembly held by mates** |
 | <img src="site/src/assets/img/en/g-drawing.webp" alt="A technical drawing with a section"><br>**A technical drawing with a section** | <img src="site/src/assets/img/en/g-cam.webp" alt="Roughing toolpaths on a part"><br>**Roughing toolpaths on a part** |
-| <img src="site/src/assets/img/en/g-fea.webp" alt="A stress analysis"><br>**A stress analysis** | <img src="site/src/assets/img/en/g-light.webp" alt="The light theme"><br>**The light theme** |
+| <img src="site/src/assets/img/en/g-fea.webp" alt="The strength of a shaft under its loads"><br>**The strength of a shaft under its loads** | <img src="site/src/assets/img/en/g-light.webp" alt="The light theme"><br>**The light theme** |
 
 <details open>
 <summary><b>More</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="docs/images/reducer-motion.webp" alt="A gear reducer in motion, with the forces in its joints"><br>**A gear reducer in motion, with the forces in its joints** | <img src="docs/images/turning.webp" alt="A shaft turned from bar"><br>**A shaft turned from bar** | <img src="docs/images/five-axis.webp" alt="Five axis milling with a leaning tool"><br>**Five axis milling with a leaning tool** |
+| <img src="docs/images/gears.webp" alt="A pair of helical gears with true teeth"><br>**A pair of helical gears with true teeth** | <img src="docs/images/elements.webp" alt="Bearings, keys and seals that fit the shaft"><br>**Bearings, keys and seals that fit the shaft** | <img src="docs/images/lessons.webp" alt="A lesson inside the program"><br>**A lesson inside the program** |
 | <img src="docs/images/text.webp" alt="Text from any font, made solid"><br>**Text from any font, made solid** | <img src="docs/images/helix.webp" alt="A spring along a helix"><br>**A spring along a helix** | <img src="docs/images/thread.webp" alt="A cut M10 thread"><br>**A cut M10 thread** |
 | <img src="docs/images/sheet-metal.webp" alt="Sheet metal and its flat pattern"><br>**Sheet metal and its flat pattern** | <img src="docs/images/mold.webp" alt="A mould split into core and cavity"><br>**A mould split into core and cavity** | <img src="docs/images/motion.webp" alt="A motion study with collision check"><br>**A motion study with collision check** |
 | <img src="docs/images/interference.webp" alt="Interference check of an assembly"><br>**Interference check of an assembly** | <img src="docs/images/drawing-aligned.webp" alt="A drawing with tolerances and an aligned section"><br>**A drawing with tolerances and an aligned section** | <img src="docs/images/drawing-more.webp" alt="Stepped section, auxiliary and broken views"><br>**Stepped section, auxiliary and broken views** |
@@ -60,7 +62,7 @@
 <!-- /gallery -->
 
 ## Learn it in a few minutes
-The [tutorials](docs/tutorials/en.md) take you from an empty window to a finished part, a drawing and G-code; the [user guide](docs/guide/en.md) covers the rest.
+The **lessons** inside the program (Help ▸ Lessons) show step by step which button to press. The [tutorials](docs/tutorials/en.md) take you from an empty window to a finished part, a drawing and G-code; the [user guide](docs/guide/en.md) covers the rest.
 
 | | | |
 |:---:|:---:|:---:|

@@ -128,13 +128,13 @@ impl NurbixApp {
                 ui.end_row();
                 for (label, pick) in [("From", &mut c.from), ("To", &mut c.to)] {
                     ui.label(tr(label));
-                    ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         let take = ui.add_enabled(picked.is_some(), egui::Button::new(tr("Take the picked face")));
                         if take.on_disabled_hover_text(tr("pick a face with F2")).clicked() {
                             *pick = picked;
                         }
                         match pick {
-                            Some(p) => ui.label(name_of(p.body)),
+                            Some(p) => ui.add(egui::Label::new(name_of(p.body)).truncate()),
                             None => ui.weak(tr("(none)")),
                         };
                     });
@@ -155,7 +155,7 @@ impl NurbixApp {
                 });
                 ui.end_row();
                 ui.label(tr("General tolerances"));
-                egui::ComboBox::from_id_salt("chain_class").selected_text(tr(c.class.label())).show_ui(ui, |ui| {
+                crate::ui::list(ui, "chain_class", 170.0).selected_text(tr(c.class.label())).show_ui(ui, |ui| {
                     for k in Class::ALL {
                         ui.selectable_value(&mut c.class, k, tr(k.label()));
                     }
@@ -166,7 +166,7 @@ impl NurbixApp {
                     Spread::Bell => tr("as a bell curve"),
                     Spread::Even => tr("evenly"),
                 };
-                egui::ComboBox::from_id_salt("chain_spread").selected_text(said(c.spread)).show_ui(ui, |ui| {
+                crate::ui::list(ui, "chain_spread", 170.0).selected_text(said(c.spread)).show_ui(ui, |ui| {
                     for s in [Spread::Bell, Spread::Even] {
                         ui.selectable_value(&mut c.spread, s, said(s));
                     }

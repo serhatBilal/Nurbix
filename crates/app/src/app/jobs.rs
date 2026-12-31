@@ -101,7 +101,7 @@ enum Do {
 }
 
 fn value(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: [f64; 2]) {
-    ui.label(label);
+    crate::ui::named(ui, label);
     ui.add(
         egui::DragValue::new(v)
             .speed(speed)
@@ -740,8 +740,8 @@ fn stock_ui(ui: &mut egui::Ui, job: &mut Job, names: (&str, &str, &str), ask: &m
                 value(ui, tr("More below (mm)"), under, 0.05, wide);
             }
             BlankShape::Bar { along, more, ends } => {
-                ui.label(tr("Along"));
-                ui.horizontal(|ui| {
+                crate::ui::named(ui, tr("Along"));
+                ui.horizontal_wrapped(|ui| {
                     for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
                         ui.selectable_value(along, k as u8, *n);
                     }
@@ -751,7 +751,7 @@ fn stock_ui(ui: &mut egui::Ui, job: &mut Job, names: (&str, &str, &str), ask: &m
                 value(ui, tr("More at each end (mm)"), ends, 0.05, wide);
             }
             BlankShape::Body { .. } => {
-                ui.label(tr("Body"));
+                crate::ui::named(ui, tr("Body"));
                 ui.strong(blank);
                 ui.end_row();
             }
@@ -795,11 +795,11 @@ fn setups_ui(
         return;
     };
     egui::Grid::new("job_setup").num_columns(2).show(ui, |ui| {
-        ui.label(tr("Name"));
+        crate::ui::named(ui, tr("Name"));
         ui.text_edit_singleline(&mut s.name);
         ui.end_row();
-        ui.label(tr("Tool from"));
-        egui::ComboBox::from_id_salt("job_side")
+        crate::ui::named(ui, tr("Tool from"));
+        crate::ui::list(ui, "job_side", 170.0)
             .selected_text(side_name(s.toward))
             .show_ui(ui, |ui| {
                 for (name, toward) in SIDES {
@@ -828,7 +828,7 @@ fn setups_ui(
             (Zero::PartCorner, tr("Corner of the part")),
         ];
         let point = matches!(s.zero, Zero::Point { .. });
-        egui::ComboBox::from_id_salt("job_zero")
+        crate::ui::list(ui, "job_zero", 170.0)
             .selected_text(
                 (zeros.iter().find(|(z, _)| *z == s.zero)).map_or(tr("A point"), |(_, n)| n),
             )
@@ -852,7 +852,7 @@ fn setups_ui(
         }
         if hand {
             ui.label(tr("Work offset"));
-            egui::ComboBox::from_id_salt("job_offset")
+            crate::ui::list(ui, "job_offset", 90.0)
                 .selected_text(format!("G{}", 54 + s.offset))
                 .show_ui(ui, |ui| {
                     for o in 0..6 {
@@ -1004,13 +1004,13 @@ fn op_ui(
         return;
     }
     egui::Grid::new("job_op").num_columns(2).show(ui, |ui| {
-        ui.label(tr("Name"));
+        crate::ui::named(ui, tr("Name"));
         ui.add(egui::TextEdit::singleline(&mut op.name).hint_text(tr(op.what.label())));
         ui.end_row();
-        ui.label(tr("Tool"));
+        crate::ui::named(ui, tr("Tool"));
         let own = job.tools.iter().find(|t| t.number == op.tool).cloned();
         let shown = own.as_ref().map_or_else(|| "?".into(), ToolDef::told);
-        egui::ComboBox::from_id_salt("job_tool")
+        crate::ui::list(ui, "job_tool", 170.0)
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 let mut chosen = None;
@@ -1043,8 +1043,8 @@ fn op_ui(
         value(ui, tr("Spindle (rpm)"), &mut op.spindle, 50.0, [0.0, 1e5]);
         what_ui(ui, &mut op.what, ask);
         if !crate::job_lean::leans(&op.what) {
-            ui.label(tr("Down to"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("Down to"));
+            ui.horizontal_wrapped(|ui| {
                 let bottom = matches!(op.depth, Depth::Bottom { .. });
                 if ui.radio(bottom, tr("the part's bottom")).clicked() && !bottom {
                     op.depth = Depth::default();
@@ -1076,7 +1076,7 @@ fn op_ui(
         egui::Grid::new("job_tool_is")
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label(tr("Number"));
+                crate::ui::named(ui, tr("Number"));
                 // (its operations follow it)
                 ui.label(format!("T{}", t.number));
                 ui.end_row();
@@ -1105,7 +1105,7 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
     let deep = [0.01, 200.0];
     let percent = |ui: &mut egui::Ui, v: &mut f64| {
         let mut pct = 100.0 * *v;
-        ui.label(tr("Stepover (% of the diameter)"));
+        crate::ui::named(ui, tr("Stepover (% of the diameter)"));
         ui.add(egui::DragValue::new(&mut pct).speed(0.5).range(1.0..=100.0));
         ui.end_row();
         *v = pct / 100.0;
@@ -1150,7 +1150,7 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             value(ui, tr("Stepdown (mm)"), stepdown, 0.05, deep);
             percent(ui, stepover);
             ui.label("");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(walls, tr("Walls"));
                 ui.checkbox(floors, tr("Floors"));
             });
@@ -1163,8 +1163,8 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             slope,
             faces,
         } => {
-            ui.label(tr("Along"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("Along"));
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(way, Way::LinesX, "X");
                 ui.selectable_value(way, Way::LinesY, "Y");
                 ui.selectable_value(way, Way::Levels, tr("levels"));
@@ -1172,9 +1172,9 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             ui.end_row();
             value(ui, tr("Lines apart (mm)"), apart, 0.01, [0.005, 50.0]);
             value(ui, tr("Tolerance (mm)"), tolerance, 0.001, [0.0001, 1.0]);
-            ui.label(tr("Slopes from, to (°)"))
+            crate::ui::named(ui, tr("Slopes from, to (°)"))
                 .on_hover_text(tr("0 lies flat, 90 stands upright"));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let [a, b] = slope;
                 ui.add(egui::DragValue::new(a).speed(0.5).range(0.0..=*b));
                 ui.add(egui::DragValue::new(b).speed(0.5).range(*a..=90.0));
@@ -1196,8 +1196,8 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             ui.checkbox(every, tr("From every side"))
                 .on_hover_text(tr("Holes that open to other sides too, the tool turned to each of them by the rotary axes"));
             ui.end_row();
-            ui.label(tr("Holes"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("Holes"));
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .selectable_label(*which == Which::Fitting, tr("the tool's size"))
                     .clicked()
@@ -1217,16 +1217,16 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             });
             ui.end_row();
             if let Which::Between { from, to } = which {
-                ui.label(tr("Diameters from, to (mm)"));
-                ui.horizontal(|ui| {
+                crate::ui::named(ui, tr("Diameters from, to (mm)"));
+                ui.horizontal_wrapped(|ui| {
                     ui.add(egui::DragValue::new(from).speed(0.05).range(0.0..=1000.0));
                     ui.add(egui::DragValue::new(to).speed(0.05).range(0.0..=1000.0));
                 });
                 ui.end_row();
             }
-            ui.label(tr("Cycle"))
+            crate::ui::named(ui, tr("Cycle"))
                 .on_hover_text(tr("A tap and a reamer have their own"));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(cycle, Pecking::Straight, tr("G81 drill"));
                 ui.selectable_value(cycle, Pecking::Dwell, tr("G82 dwell"));
                 ui.selectable_value(cycle, Pecking::Peck, tr("G83 peck"));
@@ -1264,8 +1264,8 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             faces,
         } => {
             faces_ui(ui, faces, tr("all"), ask);
-            ui.label(tr("Along"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("Along"));
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(along, Along::X, "X");
                 ui.selectable_value(along, Along::Y, "Y");
                 ui.selectable_value(along, Along::Levels, tr("levels"));
@@ -1277,8 +1277,8 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             ui.end_row();
             value(ui, tr("Lines apart (mm)"), apart, 0.01, [0.005, 50.0]);
             value(ui, tr("Tolerance (mm)"), tolerance, 0.001, [0.0001, 1.0]);
-            ui.label(tr("The tool stands"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("The tool stands"));
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(stance, Stance::Upright, tr("upright"))
                     .on_hover_text(tr(
                     "As the setup looks; it leans only where it or its holder would touch the work",
@@ -1348,14 +1348,14 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             ui.label(tr("Round the axis")).on_hover_text(tr(
                 "Through the place where the rotary axes meet (under Machine)",
             ));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
                     ui.selectable_value(about, k as u8, *n);
                 }
             });
             ui.end_row();
-            ui.label(tr("The tool goes"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("The tool goes"));
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(around, false, tr("along the axis"));
                 ui.selectable_value(around, true, tr("round it"));
             });
@@ -1375,8 +1375,8 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
                 0.1,
                 [0.0, 1e4],
             );
-            ui.label(tr("Left out at the ends (mm)"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("Left out at the ends (mm)"));
+            ui.horizontal_wrapped(|ui| {
                 for v in ends {
                     ui.add(egui::DragValue::new(v).speed(0.1).range(-100.0..=1e4));
                 }
@@ -1388,8 +1388,8 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
 
 /// The faces an operation is for; `none` tells what it takes with none picked.
 fn faces_ui(ui: &mut egui::Ui, faces: &[FacePick], none: &str, ask: &mut Vec<Do>) {
-    ui.label(tr("Faces"));
-    ui.horizontal(|ui| {
+    crate::ui::named(ui, tr("Faces"));
+    ui.horizontal_wrapped(|ui| {
         ui.label(match faces.len() {
             0 => none.to_string(),
             n => n.to_string(),
@@ -1492,12 +1492,12 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
         return;
     }
     egui::Grid::new("job_out").num_columns(2).show(ui, |ui| {
-        ui.label(tr("Turned to the next side"));
+        crate::ui::named(ui, tr("Turned to the next side"));
         let now = match &job.turning {
             Turning::Hand => tr("by hand").to_string(),
             Turning::Rotary { axes, .. } => tf!("by the axis {}", tr(axes.name())),
         };
-        egui::ComboBox::from_id_salt("job_turning")
+        crate::ui::list(ui, "job_turning", 170.0)
             .selected_text(now)
             .show_ui(ui, |ui| {
                 let hand = job.turning == Turning::Hand;
@@ -1528,45 +1528,48 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
             follows,
         } = &mut job.turning
         {
-            ui.label(tr("The axes meet at (x, y, z)")).on_hover_text(tr(
+            crate::ui::named(ui, tr("The axes meet at (x, y, z)")).on_hover_text(tr(
                 "Where in the model the machine's rotary axes meet: the program counts from there",
             ));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for v in centre {
                     ui.add(egui::DragValue::new(v).speed(0.1));
                 }
             });
             ui.end_row();
-            ui.label(tr("Counts the other way")).on_hover_text(tr(
+            crate::ui::named(ui, tr("Counts the other way")).on_hover_text(tr(
                 "Tick an axis whose positive turn on your machine is the opposite one; try it without a tool first",
             ));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (k, l) in axes.letters().iter().enumerate() {
                     ui.checkbox(&mut flipped[k], *l);
                 }
             });
             ui.end_row();
             for (k, l) in axes.letters().iter().enumerate() {
-                ui.label(tf!("{} turns from, to (°)", l)).on_hover_text(tr(
+                crate::ui::named(ui, &tf!("{} turns from, to (°)", l)).on_hover_text(tr(
                     "As far as the machine lets it; both 0: without end",
                 ));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for v in &mut ends[k] {
                         ui.add(egui::DragValue::new(v).speed(1.0).range(-36000.0..=36000.0));
                     }
-                    ui.label(tr("at °/min"));
+                    crate::ui::named(ui, tr("at °/min"));
                     ui.add(egui::DragValue::new(&mut speed[k]).speed(50.0).range(1.0..=1e6));
                 });
                 ui.end_row();
             }
             ui.label("");
+            // (its text goes on over more lines there)
+            ui.vertical(|ui| {
             ui.checkbox(follows, tr("The control keeps the tool's tip on its way (TCP)"))
                 .on_hover_text(tr("G43.4 on Fanuc, G234 on Haas, the machine's kinematics on LinuxCNC; without it the program itself makes up for the turning table. A turning head cannot do without."));
+            });
             ui.end_row();
         }
-        ui.label(tr("Controller"));
+        crate::ui::named(ui, tr("Controller"));
         let mut dialect = Dialect::from_key(&job.output.controller).unwrap_or_default();
-        egui::ComboBox::from_id_salt("job_post")
+        crate::ui::list(ui, "job_post", 170.0)
             .selected_text(tr(dialect.name()))
             .show_ui(ui, |ui| {
                 for d in Dialect::ALL {
@@ -1587,7 +1590,7 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
         });
         ui.end_row();
         if matches!(dialect, Dialect::Fanuc | Dialect::Haas) {
-            ui.label(tr("Program number"));
+            crate::ui::named(ui, tr("Program number"));
             ui.add(egui::DragValue::new(&mut job.output.program).range(1..=9999));
             ui.end_row();
         }

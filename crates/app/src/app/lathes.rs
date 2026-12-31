@@ -89,7 +89,7 @@ enum Do {
 }
 
 fn value(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: [f64; 2]) {
-    ui.label(label);
+    crate::ui::named(ui, label);
     ui.add(
         egui::DragValue::new(v)
             .speed(speed)
@@ -562,9 +562,9 @@ fn bar_ui(
     ui.checkbox(&mut job.flip, tr("The other end first"));
     egui::Grid::new("lathe_bar").num_columns(2).show(ui, |ui| {
         let b = &mut job.blank;
-        ui.label(tr("Bar diameter (mm)"))
+        crate::ui::named(ui, tr("Bar diameter (mm)"))
             .on_hover_text(tr("0: the next size bars come in"));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::DragValue::new(&mut b.diameter)
                     .speed(0.5)
@@ -623,25 +623,25 @@ fn setups_ui(
     egui::Grid::new("lathe_setup")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label(tr("Name"));
+            crate::ui::named(ui, tr("Name"));
             ui.text_edit_singleline(&mut s.name);
             ui.end_row();
-            ui.label(tr("The chuck holds it behind (Z)"));
+            crate::ui::named(ui, tr("The chuck holds it behind (Z)"));
             ui.add(
                 egui::DragValue::new(&mut s.held)
                     .speed(0.5)
                     .range(-5000.0..=0.0),
             );
             ui.end_row();
-            ui.label(tr("Turned outside as far as (Z)"));
+            crate::ui::named(ui, tr("Turned outside as far as (Z)"));
             ui.add(
                 egui::DragValue::new(&mut s.to)
                     .speed(0.5)
                     .range(-5000.0..=0.0),
             );
             ui.end_row();
-            ui.label(tr("Work offset"));
-            egui::ComboBox::from_id_salt("lathe_offset")
+            crate::ui::named(ui, tr("Work offset"));
+            crate::ui::list(ui, "lathe_offset", 90.0)
                 .selected_text(format!("G{}", 54 + s.offset))
                 .show_ui(ui, |ui| {
                     for o in 0..6 {
@@ -800,10 +800,10 @@ fn op_ui(
     }
     let takes = op.what.takes();
     egui::Grid::new("lathe_op").num_columns(2).show(ui, |ui| {
-        ui.label(tr("Tool"));
+        crate::ui::named(ui, tr("Tool"));
         let own = job.tools.iter().find(|t| t.number == op.tool).cloned();
         let shown = own.as_ref().map_or_else(|| "?".into(), LatheTool::told);
-        egui::ComboBox::from_id_salt("lathe_tool")
+        crate::ui::list(ui, "lathe_tool", 170.0)
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 let mut chosen = None;
@@ -843,8 +843,8 @@ fn op_ui(
             What::Rough { .. } | What::Finish { .. } | What::Groove { .. }
         );
         if ranged {
-            ui.label(tr("Only as far as (Z)"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("Only as far as (Z)"));
+            ui.horizontal_wrapped(|ui| {
                 let mut on = op.to.is_some();
                 if ui.checkbox(&mut on, "").changed() {
                     op.to = on.then_some(-10.0);
@@ -884,11 +884,11 @@ fn op_ui(
 
 /// A tool's own fields (rows of a grid).
 fn tool_ui(ui: &mut egui::Ui, t: &mut LatheTool) {
-    ui.label(tr("Number"));
+    crate::ui::named(ui, tr("Number"));
     // (its operations follow it)
     ui.label(format!("T{}", t.number));
     ui.end_row();
-    ui.label(tr("Name"));
+    crate::ui::named(ui, tr("Name"));
     ui.text_edit_singleline(&mut t.name);
     ui.end_row();
     let long = [0.0, 1000.0];
@@ -961,8 +961,8 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What) {
             peck_ui(ui, peck);
         }
         What::Drill { tip, peck } => {
-            ui.label(tr("Its tip goes to (Z)"));
-            ui.horizontal(|ui| {
+            crate::ui::named(ui, tr("Its tip goes to (Z)"));
+            ui.horizontal_wrapped(|ui| {
                 let mut own = tip.is_none();
                 if ui.checkbox(&mut own, tr("the hole's end")).changed() {
                     *tip = (!own).then_some(-10.0);
@@ -988,11 +988,11 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What) {
             let along = [-5000.0, 0.0];
             value(ui, tr("From (Z)"), from, 0.5, along);
             value(ui, tr("To (Z)"), to, 0.5, along);
-            ui.label(tr("Passes"))
+            crate::ui::named(ui, tr("Passes"))
                 .on_hover_text(tr("0: as many as usual for the pitch"));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(egui::DragValue::new(passes).range(0..=100));
-                ui.label(tr("and at full depth"));
+                crate::ui::named(ui, tr("and at full depth"));
                 ui.add(egui::DragValue::new(spring).range(0..=20));
             });
             ui.end_row();
@@ -1102,7 +1102,7 @@ fn machine_ui(ui: &mut egui::Ui, job: &mut Job) {
             value(ui, tr("Clearance (mm)"), &mut m.clear, 0.1, [0.1, 20.0]);
             ui.label(tr("Controller"));
             let now = job.output.post().dialect;
-            egui::ComboBox::from_id_salt("lathe_post")
+            crate::ui::list(ui, "lathe_post", 170.0)
                 .selected_text(tr(now.name()))
                 .show_ui(ui, |ui| {
                     for d in DIALECTS {

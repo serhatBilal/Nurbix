@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix mit einem geöffneten Kunststoffgehäuse">
+  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix mit einem Getriebe aus 68 Teilen">
 </p>
 
 > Diese Seite ist eine Übersetzung der [englischen README](../../README.md); bei Abweichungen gilt die englische Fassung.
@@ -39,13 +39,15 @@
 |:---:|:---:|
 | <img src="../../site/src/assets/img/en/g-part.webp" alt="Ein Teil mit bearbeitbarer Historie"><br>**Ein Teil mit bearbeitbarer Historie** | <img src="../../site/src/assets/img/en/g-assembly.webp" alt="Eine Baugruppe mit Verknüpfungen"><br>**Eine Baugruppe mit Verknüpfungen** |
 | <img src="../../site/src/assets/img/en/g-drawing.webp" alt="Eine technische Zeichnung mit Schnitt"><br>**Eine technische Zeichnung mit Schnitt** | <img src="../../site/src/assets/img/en/g-cam.webp" alt="Schruppbahnen an einem Teil"><br>**Schruppbahnen an einem Teil** |
-| <img src="../../site/src/assets/img/en/g-fea.webp" alt="Eine Spannungsanalyse"><br>**Eine Spannungsanalyse** | <img src="../../site/src/assets/img/en/g-light.webp" alt="Das helle Design"><br>**Das helle Design** |
+| <img src="../../site/src/assets/img/en/g-fea.webp" alt="Die Festigkeit einer Welle unter Last"><br>**Die Festigkeit einer Welle unter Last** | <img src="../../site/src/assets/img/en/g-light.webp" alt="Das helle Design"><br>**Das helle Design** |
 
 <details open>
 <summary><b>Mehr</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="../../docs/images/reducer-motion.webp" alt="Ein Getriebe in Bewegung, mit den Kräften in den Gelenken"><br>**Ein Getriebe in Bewegung, mit den Kräften in den Gelenken** | <img src="../../docs/images/turning.webp" alt="Eine Welle, von der Stange gedreht"><br>**Eine Welle, von der Stange gedreht** | <img src="../../docs/images/five-axis.webp" alt="5-Achs-Fräsen mit geneigtem Werkzeug"><br>**5-Achs-Fräsen mit geneigtem Werkzeug** |
+| <img src="../../docs/images/gears.webp" alt="Ein Schrägzahnradpaar mit echten Zähnen"><br>**Ein Schrägzahnradpaar mit echten Zähnen** | <img src="../../docs/images/elements.webp" alt="Lager, Passfedern und Dichtringe, passend zur Welle"><br>**Lager, Passfedern und Dichtringe, passend zur Welle** | <img src="../../docs/images/lessons.webp" alt="Eine Lektion im Programm"><br>**Eine Lektion im Programm** |
 | <img src="../../docs/images/text.webp" alt="Text aus jeder Schrift als Körper"><br>**Text aus jeder Schrift als Körper** | <img src="../../docs/images/helix.webp" alt="Eine Feder entlang einer Helix"><br>**Eine Feder entlang einer Helix** | <img src="../../docs/images/thread.webp" alt="Ein geschnittenes M10-Gewinde"><br>**Ein geschnittenes M10-Gewinde** |
 | <img src="../../docs/images/sheet-metal.webp" alt="Blechteil und seine Abwicklung"><br>**Blechteil und seine Abwicklung** | <img src="../../docs/images/mold.webp" alt="Eine Form, geteilt in Kern und Kavität"><br>**Eine Form, geteilt in Kern und Kavität** | <img src="../../docs/images/motion.webp" alt="Bewegungsstudie mit Kollisionsprüfung"><br>**Bewegungsstudie mit Kollisionsprüfung** |
 | <img src="../../docs/images/interference.webp" alt="Kollisionsprüfung einer Baugruppe"><br>**Kollisionsprüfung einer Baugruppe** | <img src="../../docs/images/drawing-aligned.webp" alt="Zeichnung mit Toleranzen und ausgerichtetem Schnitt"><br>**Zeichnung mit Toleranzen und ausgerichtetem Schnitt** | <img src="../../docs/images/drawing-more.webp" alt="Stufenschnitt, Hilfs- und Bruchansicht"><br>**Stufenschnitt, Hilfs- und Bruchansicht** |
@@ -58,7 +60,7 @@
 </details>
 
 ## In wenigen Minuten gelernt
-Die [Tutorials](../tutorials/en.md) (Englisch) führen vom leeren Fenster zum fertigen Teil, zur Zeichnung und zum G-Code; das [Benutzerhandbuch](../guide/en.md) deckt den Rest ab.
+Die **Lektionen** im Programm (Help ▸ Lessons) zeigen Schritt für Schritt, welcher Knopf zu drücken ist. Die [Tutorials](../tutorials/en.md) (Englisch) führen vom leeren Fenster zum fertigen Teil, zur Zeichnung und zum G-Code; das [Benutzerhandbuch](../guide/en.md) deckt den Rest ab.
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -69,11 +71,12 @@ Die [Tutorials](../tutorials/en.md) (Englisch) führen vom leeren Fenster zum fe
 - **Körper:** Extrusion (mit Formschräge), Rotation, Loft (Verjüngung, Verdrehung), Sweep entlang eines Pfads, Rohr, Helix (Federn, Gewinde), Schale; Skizzen auf Flächen schneiden Taschen oder fügen Erhebungen hinzu.
 - **Kurven und Flächen:** Splines im Raum, auf Körper projizierte Kurven, Schnittkurven; Flächen durch Kurven, Füllflächen, Übergänge mit G2- oder G3-Stetigkeit, Formen über Kontrollpunkte, exaktes Trimmen, Vernähen und Reparieren.
 - **Bearbeiten:** exakte Vereinigung, Differenz und Schnitt; Verrundungen und Fasen (viele Kanten auf einmal, veränderlicher Radius, tangentiale Ketten, krümmungsstetig G2), Eckübergänge, Bohrungen, Muster, Spiegelungen; fehlgeschlagene Features sagen warum.
-- **Baugruppen:** durch Verknüpfungen gehaltene Komponenten, mehrfach verwendbar und an Ort und Stelle bearbeitbar; Teiledateien, die ihrer Datei folgen, geschlossene Mechanismen, Explosionsansichten, Kollisionsprüfung; Bewegungssimulation mit Motoren, Zahnrädern, Riemen, Lasten, Federn und Reibung, mit Geschwindigkeiten, Gelenkkräften, Drehmoment und Leistung als Kurven.
+- **Baugruppen:** durch Verknüpfungen gehaltene Komponenten, mehrfach verwendbar und an Ort und Stelle bearbeitbar; Teiledateien, die ihrer Datei folgen, geschlossene Mechanismen, Explosionsansichten, Kollisionsprüfung, Toleranzketten; Bewegungssimulation mit Motoren, Zahnrädern, Riemen, Lasten, Federn und Reibung, mit Geschwindigkeiten, Gelenkkräften, Drehmoment und Leistung als Kurven.
+- **Maschinenelemente:** Zahnradpaare mit echten Evolventenzähnen (gerade, schräg, Pfeil, innen, Zahnstange, Kegel, Schnecke), auf Festigkeit geprüft und im Eingriff eingesetzt; Lager mit Lebensdauer, Passfedern, Sicherungsringe, Stifte und Dichtringe, die zur gewählten Welle passen und ihren Sitz selbst schneiden; Schrauben, Muttern und Scheiben.
 - **Zeichnungen:** mehrere Blätter mit beliebig vielen Ansichten; Projektionen, Schnitte und Details mit exakten verdeckten Kanten, automatische und von Hand gesetzte Maße, GD&T; die 3D-Toleranzen des Modells erscheinen in Zeichnung und STEP; Ausgabe als SVG, DXF und PDF.
 - **Wiederverwenden und prüfen:** Teilefamilien aus einer Tabelle, Regeln, die während der Arbeit überwacht werden (dünnste Wand, Abstand, Masse), und eigene Features, die sich auf jedes Teil setzen lassen.
 - **CAM:** Aufträge vom Rohteil bis zum fertigen Teil in mehreren Aufspannungen, jede Operation auf dem Material der vorigen, auf Kollisionen geprüft; 4- und 5-Achs-Fräsen mit geneigtem Werkzeug; Drehen von der Stange mit Nuten, Gewinden und Abstechen; 2,5D-Schruppen und -Schlichten, 3-Achs-Schlichten, Bohren, 2D-Schneiden und V-Gravur; Rohteilsimulation; G-Code für GRBL, LinuxCNC, Mach3, Fanuc und Haas.
-- **Analyse:** Festigkeitsstudien für Volumen, dünne Wände und Schweißrahmen: Spannung, Eigenfrequenzen, Knicken, Wärme, Fließen und Ermüdung, auch für verklebte oder sich berührende Teile; Messen, Schnitte, Zebrastreifen und Formschrägenanalyse.
+- **Analyse:** Festigkeitsstudien für Volumen, dünne Wände und Schweißrahmen: Spannung, Eigenfrequenzen, Knicken, Wärme, Fließen und Ermüdung, auch für verklebte oder sich berührende Teile; Messen, Schnitte, Zebrastreifen und Formschrägenanalyse; zwei Fassungen eines Teils Fläche für Fläche verglichen.
 - **Dateien:** liest STEP (AP203/AP214/AP242, Baugruppen, Farben, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF und DWG R14–R2018 (2D), STL, OBJ, 3MF; schreibt STEP, IGES, STL, OBJ, 3MF, glTF und 3D-PDF; eigene `.nbx`-Projekte. Netze werden in Volumenkörper mit exakten Flächen zurückverwandelt.
 
 ## Bauen und starten

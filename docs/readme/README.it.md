@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix con un guscio di plastica aperto">
+  <img src="../../site/src/assets/img/en/hero.webp" width="860" alt="Nurbix con un riduttore di 68 pezzi">
 </p>
 
 > Questa pagina è una traduzione del [README inglese](../../README.md); in caso di differenze prevale la versione inglese.
@@ -39,13 +39,15 @@
 |:---:|:---:|
 | <img src="../../site/src/assets/img/en/g-part.webp" alt="Un pezzo con la sua cronologia modificabile"><br>**Un pezzo con la sua cronologia modificabile** | <img src="../../site/src/assets/img/en/g-assembly.webp" alt="Un assieme tenuto da vincoli"><br>**Un assieme tenuto da vincoli** |
 | <img src="../../site/src/assets/img/en/g-drawing.webp" alt="Un disegno tecnico con una sezione"><br>**Un disegno tecnico con una sezione** | <img src="../../site/src/assets/img/en/g-cam.webp" alt="Percorsi di sgrossatura su un pezzo"><br>**Percorsi di sgrossatura su un pezzo** |
-| <img src="../../site/src/assets/img/en/g-fea.webp" alt="Un'analisi delle tensioni"><br>**Un'analisi delle tensioni** | <img src="../../site/src/assets/img/en/g-light.webp" alt="Il tema chiaro"><br>**Il tema chiaro** |
+| <img src="../../site/src/assets/img/en/g-fea.webp" alt="La resistenza di un albero sotto carico"><br>**La resistenza di un albero sotto carico** | <img src="../../site/src/assets/img/en/g-light.webp" alt="Il tema chiaro"><br>**Il tema chiaro** |
 
 <details open>
 <summary><b>Altro</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="../../docs/images/reducer-motion.webp" alt="Un riduttore in moto, con le forze nei suoi giunti"><br>**Un riduttore in moto, con le forze nei suoi giunti** | <img src="../../docs/images/turning.webp" alt="Un albero tornito da barra"><br>**Un albero tornito da barra** | <img src="../../docs/images/five-axis.webp" alt="Fresatura a 5 assi con l'utensile inclinato"><br>**Fresatura a 5 assi con l'utensile inclinato** |
+| <img src="../../docs/images/gears.webp" alt="Una coppia di ingranaggi elicoidali con denti veri"><br>**Una coppia di ingranaggi elicoidali con denti veri** | <img src="../../docs/images/elements.webp" alt="Cuscinetti, linguette e tenute su misura dell'albero"><br>**Cuscinetti, linguette e tenute su misura dell'albero** | <img src="../../docs/images/lessons.webp" alt="Una lezione nel programma"><br>**Una lezione nel programma** |
 | <img src="../../docs/images/text.webp" alt="Testo solido con qualsiasi font"><br>**Testo solido con qualsiasi font** | <img src="../../docs/images/helix.webp" alt="Una molla lungo un'elica"><br>**Una molla lungo un'elica** | <img src="../../docs/images/thread.webp" alt="Una filettatura M10"><br>**Una filettatura M10** |
 | <img src="../../docs/images/sheet-metal.webp" alt="Lamiera e il suo sviluppo"><br>**Lamiera e il suo sviluppo** | <img src="../../docs/images/mold.webp" alt="Uno stampo diviso in maschio e cavità"><br>**Uno stampo diviso in maschio e cavità** | <img src="../../docs/images/motion.webp" alt="Uno studio del moto con collisioni"><br>**Uno studio del moto con collisioni** |
 | <img src="../../docs/images/interference.webp" alt="Controllo interferenze di un assieme"><br>**Controllo interferenze di un assieme** | <img src="../../docs/images/drawing-aligned.webp" alt="Disegno con tolleranze e sezione allineata"><br>**Disegno con tolleranze e sezione allineata** | <img src="../../docs/images/drawing-more.webp" alt="Sezione a gradini, vista ausiliaria e interrotta"><br>**Sezione a gradini, vista ausiliaria e interrotta** |
@@ -58,7 +60,7 @@
 </details>
 
 ## Si impara in pochi minuti
-I [tutorial](../tutorials/en.md) (in inglese) portano da una finestra vuota a un pezzo finito, a un disegno e al G-code; la [guida utente](../guide/en.md) copre il resto.
+Le **lezioni** nel programma (Help ▸ Lessons) mostrano passo passo quale pulsante premere. I [tutorial](../tutorials/en.md) (in inglese) portano da una finestra vuota a un pezzo finito, a un disegno e al G-code; la [guida utente](../guide/en.md) copre il resto.
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -69,11 +71,12 @@ I [tutorial](../tutorials/en.md) (in inglese) portano da una finestra vuota a un
 - **Solidi:** estrusione (con sformo), rivoluzione, loft (rastremazione, torsione), sweep lungo un percorso, tubo, elica (molle, filetti), svuotamento; uno schizzo su una faccia scava tasche o aggiunge sporgenze.
 - **Curve e superfici:** spline nello spazio, curve proiettate sui corpi, intersezioni; superfici da curve, riempimenti, raccordi con continuità G2 o G3, modellazione per punti di controllo, taglio esatto, cucitura e riparazione.
 - **Modifica:** unione, sottrazione e intersezione esatte; raccordi e smussi (più spigoli insieme, raggio variabile, catene tangenti, continuità di curvatura G2), raccordi d'angolo, fori, serie, specchiature; le funzioni fallite dicono perché.
-- **Assiemi:** componenti tenuti da vincoli, riutilizzabili e modificabili sul posto; file di parte che seguono l'originale, meccanismi chiusi, viste esplose, controllo delle interferenze; simulazione del movimento con motori, ingranaggi, cinghie, carichi, molle e attrito, con velocità, forze nei giunti, coppia e potenza in forma di curve.
+- **Assiemi:** componenti tenuti da vincoli, riutilizzabili e modificabili sul posto; file di parte che seguono l'originale, meccanismi chiusi, viste esplose, controllo delle interferenze, catene di tolleranze; simulazione del movimento con motori, ingranaggi, cinghie, carichi, molle e attrito, con velocità, forze nei giunti, coppia e potenza in forma di curve.
+- **Elementi di macchine:** coppie di ingranaggi con veri denti a evolvente (dritti, elicoidali, a freccia, interni, cremagliera, conici, a vite), verificate a resistenza e montate in presa; cuscinetti con la loro durata, linguette, anelli elastici, spine e tenute che si adattano all'albero scelto e ricavano da soli la propria sede; viti, dadi e rondelle.
 - **Disegni:** più fogli con tutte le viste che si vogliono; proiezioni, sezioni e dettagli con linee nascoste esatte, quote automatiche e messe a mano, GD&T; le tolleranze 3D del modello passano nel disegno e nello STEP; uscita in SVG, DXF e PDF.
 - **Riutilizzare e verificare:** famiglie di parti da un'unica tabella, regole controllate mentre si lavora (parete più sottile, gioco, massa) e funzioni proprie da mettere su qualsiasi pezzo.
 - **CAM:** lavori dal grezzo al pezzo in più piazzamenti, ogni operazione sul materiale lasciato dalla precedente, con controllo delle collisioni; fresatura a 4 e 5 assi con l'utensile inclinato; tornitura da barra con gole, filetti e troncatura; sgrossatura e finitura 2,5D, finitura a 3 assi, foratura, taglio 2D e incisione a V; simulazione del grezzo; G-code per GRBL, LinuxCNC, Mach3, Fanuc e Haas.
-- **Analisi:** studi di resistenza di solidi, pareti sottili e telai saldati: tensioni, frequenze proprie, instabilità, calore, snervamento e fatica, anche di parti incollate o a contatto; misure, sezioni, zebra e analisi dello sformo.
+- **Analisi:** studi di resistenza di solidi, pareti sottili e telai saldati: tensioni, frequenze proprie, instabilità, calore, snervamento e fatica, anche di parti incollate o a contatto; misure, sezioni, zebra e analisi dello sformo; due versioni di un pezzo confrontate faccia per faccia.
 - **File:** legge STEP (AP203/AP214/AP242, assiemi, colori, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF e DWG R14–R2018 (2D), STL, OBJ, 3MF; scrive STEP, IGES, STL, OBJ, 3MF, glTF e PDF 3D; progetti nativi `.nbx`. Le mesh vengono riconvertite in solidi con facce esatte.
 
 ## Compilare ed eseguire

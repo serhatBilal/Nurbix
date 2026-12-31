@@ -105,6 +105,22 @@ pub fn badge(ui: &mut egui::Ui, text: &str) -> egui::Response {
     resp
 }
 
+/// The name of a value in a grid of a side panel: a long one goes on over more lines, so that the
+/// value beside it stays within the panel.
+pub fn named(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let wrap = Some(egui::TextWrapMode::Wrap);
+    let text = egui::WidgetText::from(text);
+    let galley = text.into_galley(ui, wrap, 122.0, egui::TextStyle::Body);
+    ui.add(egui::Label::new(galley))
+}
+
+/// A list to choose from, no wider than `most` and than there is room for; what does not fit of
+/// the chosen one's name is left out.
+pub fn list<'a>(ui: &egui::Ui, id: &str, most: f32) -> egui::ComboBox<'a> {
+    let width = most.min(ui.available_width()).max(60.0);
+    egui::ComboBox::from_id_salt(id).width(width).truncate()
+}
+
 /// Rows of a name and a value, the names dimmed and the values lined up.
 pub fn rows(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id)

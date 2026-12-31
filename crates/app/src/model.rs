@@ -3028,27 +3028,36 @@ impl Built {
     /// Volume, area, centre and inertia from the part's surfaces instead of the triangles
     /// (an open part has only its area); worked out at the first call.
     pub fn measures(&self) -> Measures {
-        *self.measured.get_or_init(|| {
-            let mut out = self.rough_measures();
-            let Some(part) = self.part.as_ref().filter(|_| self.failed_faces == 0) else {
-                return out;
-            };
-            let m = nurbix_brep::mass_props(part, &self.mesh, &self.tri_face);
-            // the triangles are within the display's fineness of the surfaces: anything
-            // further off is a surface that could not be followed, and the triangles' word
-            // stands
-            let near = |got: f64, seen: f64| (got - seen).abs() <= 0.05 * seen.abs();
-            if near(m.area, self.area) {
-                out.area = m.area;
-            }
-            if !is_open(part) && near(m.volume.abs(), self.volume) {
-                out.volume = m.volume.abs();
-                out.centroid = m.centroid;
-                out.moments = m.inertia.map(nurbix_mesh::mesh::principal);
-                out.inertia = m.inertia;
-            }
-            out
-        })
+        if let Some(m) = self.measured.get() {
+            return *m;
+        }
+        // (worked out before it is put there, not while others wait for it: it is worked out on
+        // all threads, and one that waits for the others' shares may take up a job that asks for
+        // these very measures, and would wait for itself)
+        let m = self.exact_measures();
+        *self.measured.get_or_init(|| m)
+    }
+
+    fn exact_measures(&self) -> Measures {
+        let mut out = self.rough_measures();
+        let Some(part) = self.part.as_ref().filter(|_| self.failed_faces == 0) else {
+            return out;
+        };
+        let m = nurbix_brep::mass_props(part, &self.mesh, &self.tri_face);
+        // the triangles are within the display's fineness of the surfaces: anything
+        // further off is a surface that could not be followed, and the triangles' word
+        // stands
+        let near = |got: f64, seen: f64| (got - seen).abs() <= 0.05 * seen.abs();
+        if near(m.area, self.area) {
+            out.area = m.area;
+        }
+        if !is_open(part) && near(m.volume.abs(), self.volume) {
+            out.volume = m.volume.abs();
+            out.centroid = m.centroid;
+            out.moments = m.inertia.map(nurbix_mesh::mesh::principal);
+            out.inertia = m.inertia;
+        }
+        out
     }
 
     /// The measures of the triangles, at hand at once.
@@ -5110,6 +5119,26 @@ mod tests {
         let mut empty = BuiltCache::default();
         empty.same_shape(&b, 9, 9);
         assert!(empty.get(9).is_none());
+    }
+
+    #[test]
+    fn many_threads_ask_for_the_measures_of_one_part_and_none_waits_for_itself() {
+        use rayon::prelude::*;
+        // (an assembly's bodies that are the same part have one [`Built`]; reading its measures
+        // for all of them at once came to a stand now and then)
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let plate = build(&drilled_plate(6)).part.unwrap();
+            for _ in 0..300 {
+                let built = Arc::new(build(&Geometry::Brep(plate.clone())));
+                let same: Vec<_> = (0..64).map(|_| built.clone()).collect();
+                let all: Vec<f64> = same.par_iter().map(|b| b.measures().volume).collect();
+                assert!(all.iter().all(|v| *v == all[0]));
+            }
+            let _ = done.send(());
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the measures of one part are waited for for ever");
     }
 
     #[test]

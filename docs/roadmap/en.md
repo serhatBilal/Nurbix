@@ -8,18 +8,17 @@ What comes next, in the order we plan it. There are no dates: Nurbix is a young 
 - Signed installers, so Windows and macOS stop warning about an unknown publisher.
 
 ## Next
-- **Sturdier modelling:** long chains of operations on one part, and exact shells of complex free-form parts.
+- **Sturdier and faster modelling:** joining and cutting large parts, bevels of many edges at once, long chains of operations on one part, and shells of complex free-form parts.
+- **Motion simulation with bodies that touch one another.**
 
 ## Later
-- Your own features on curved faces.
-- Assemblies from Parasolid, JT and Rhino files with their part tree.
-- Dimensions on isometric views, and more kinds of tolerances on free-form faces.
+- More kinds of tolerances on free-form faces.
 - What you ask for most.
 
 ## Done lately
-- Curvature-continuous fillets (G2), whose highlights run on without a break.
-- A body's position and rotation driven by the document's parameters.
-- Several edges in one fillet or chamfer step, meeting cleanly in every corner.
-- References that keep pointing at the right face when an earlier feature changes.
-- Assemblies of thousands of parts.
-- Fillets and corner blends between free-form faces, exact shells of rounded solids.
+- Machining jobs in several setups, four and five axis milling, and turning.
+- Motion simulation with motors, loads and friction, and its forces.
+- Strength studies of solids, thin walls and welded frames, with buckling, heat, yielding and fatigue.
+- Gears, bearings, keys, seals and other machine elements; tolerance chains.
+- Lessons inside the program, templates, and a whole gear reducer as a sample.
+- Your own features on curved faces, assemblies from Parasolid, JT and Rhino files with their part tree, and dimensions on isometric views.

@@ -8,18 +8,17 @@ Sırada ne var, planladığımız sırayla. Tarih yok: Nurbix genç bir proje ve
 - İmzalı kurulum programları: Windows ve macOS bilinmeyen yayımcı uyarısı vermesin.
 
 ## Sonra
-- **Daha sağlam modelleme:** tek parçada uzun işlem zincirleri ve karmaşık serbest yüzlü parçalarda tam kabuk.
+- **Daha sağlam ve hızlı modelleme:** büyük parçaları birleştirme ve kesme, aynı anda birçok kenara pah, tek parçada uzun işlem zincirleri ve karmaşık serbest yüzlü parçalarda kabuk.
+- **Birbirine değen gövdelerle hareket benzetimi.**
 
 ## Daha sonra
-- Kendi özelliklerinizi eğri yüzlere koymak.
-- Parasolid, JT ve Rhino dosyalarındaki montajları parça ağacıyla açmak.
-- İzometrik görünüşte ölçü, serbest yüzlerde daha fazla tolerans türü.
+- Serbest yüzlerde daha fazla tolerans türü.
 - En çok istediğiniz şeyler.
 
 ## Yakında bitenler
-- Eğriliği sürekli radyus (G2): yansımaları kırılmadan devam eden geçişler.
-- Belgenin parametreleriyle sürülen gövde konumu ve dönüşü.
-- Tek radyus ya da pah adımında birden çok kenar; köşelerde temiz birleşiyorlar.
-- Önceki bir özellik değişince de doğru yüzü göstermeye devam eden referanslar.
-- Binlerce parçalı montajlar.
-- Serbest yüzler arasında radyus ve köşe harmanları, yuvarlatılmış katılarda tam kabuk.
+- Birden çok bağlamalı işleme işleri, 4 ve 5 eksen frezeleme ve tornalama.
+- Motorlar, yükler ve sürtünmeyle hareket benzetimi ve kuvvetleri.
+- Katı, ince cidar ve kaynaklı çerçeveler için dayanım etütleri: burkulma, ısı, akma ve yorulma ile.
+- Dişliler, rulmanlar, kamalar, keçeler ve diğer makine elemanları; tolerans zincirleri.
+- Programın içinde dersler, şablonlar ve örnek olarak bütün bir dişli redüktör.
+- Eğri yüzlerde kendi özellikleriniz, Parasolid, JT ve Rhino montajlarının parça ağacıyla açılması, izometrik görünüşte ölçüler.

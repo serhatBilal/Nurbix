@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="../../site/src/assets/img/tr/hero.webp" width="860" alt="Plastik kutu modeli açık Nurbix">
+  <img src="../../site/src/assets/img/tr/hero.webp" width="860" alt="Nurbix'te 68 parçalı bir dişli redüktör">
 </p>
 
 > Bu sayfa [İngilizce README'nin](../../README.md) çevirisidir; farklılık olursa İngilizcesi geçerlidir.
@@ -39,13 +39,15 @@
 |:---:|:---:|
 | <img src="../../site/src/assets/img/tr/g-part.webp" alt="Düzenlenebilir geçmişiyle bir parça"><br>**Düzenlenebilir geçmişiyle bir parça** | <img src="../../site/src/assets/img/tr/g-assembly.webp" alt="Bağlantılarla tutulan bir montaj"><br>**Bağlantılarla tutulan bir montaj** |
 | <img src="../../site/src/assets/img/tr/g-drawing.webp" alt="Kesitli bir teknik resim"><br>**Kesitli bir teknik resim** | <img src="../../site/src/assets/img/tr/g-cam.webp" alt="Bir parça üzerinde kaba işleme takım yolları"><br>**Bir parça üzerinde kaba işleme takım yolları** |
-| <img src="../../site/src/assets/img/tr/g-fea.webp" alt="Bir gerilme analizi"><br>**Bir gerilme analizi** | <img src="../../site/src/assets/img/tr/g-light.webp" alt="Açık tema"><br>**Açık tema** |
+| <img src="../../site/src/assets/img/tr/g-fea.webp" alt="Yükleri altında bir milin dayanımı"><br>**Yükleri altında bir milin dayanımı** | <img src="../../site/src/assets/img/tr/g-light.webp" alt="Açık tema"><br>**Açık tema** |
 
 <details open>
 <summary><b>Daha fazlası</b></summary>
 
 |  |  |  |
 |:---:|:---:|:---:|
+| <img src="../../docs/images/reducer-motion.webp" alt="Çalışan bir dişli redüktör ve bağlantılarındaki kuvvetler"><br>**Çalışan bir dişli redüktör ve bağlantılarındaki kuvvetler** | <img src="../../docs/images/turning.webp" alt="Çubuktan tornalanan bir mil"><br>**Çubuktan tornalanan bir mil** | <img src="../../docs/images/five-axis.webp" alt="Eğik takımla 5 eksen frezeleme"><br>**Eğik takımla 5 eksen frezeleme** |
+| <img src="../../docs/images/gears.webp" alt="Evolvent dişleriyle bir helis dişli çifti"><br>**Evolvent dişleriyle bir helis dişli çifti** | <img src="../../docs/images/elements.webp" alt="Mile uyan rulman, kama ve keçeler"><br>**Mile uyan rulman, kama ve keçeler** | <img src="../../docs/images/lessons.webp" alt="Programın içindeki bir ders"><br>**Programın içindeki bir ders** |
 | <img src="../../docs/images/text.webp" alt="Herhangi bir yazı tipinden katı yazı"><br>**Herhangi bir yazı tipinden katı yazı** | <img src="../../docs/images/helix.webp" alt="Helis boyunca bir yay"><br>**Helis boyunca bir yay** | <img src="../../docs/images/thread.webp" alt="Açılmış bir M10 diş"><br>**Açılmış bir M10 diş** |
 | <img src="../../docs/images/sheet-metal.webp" alt="Sac levha ve açınımı"><br>**Sac levha ve açınımı** | <img src="../../docs/images/mold.webp" alt="Maça ve boşluğa ayrılmış bir kalıp"><br>**Maça ve boşluğa ayrılmış bir kalıp** | <img src="../../docs/images/motion.webp" alt="Çarpışma denetimli hareket çalışması"><br>**Çarpışma denetimli hareket çalışması** |
 | <img src="../../docs/images/interference.webp" alt="Bir montajın çakışma denetimi"><br>**Bir montajın çakışma denetimi** | <img src="../../docs/images/drawing-aligned.webp" alt="Toleranslı ve hizalı kesitli bir teknik resim"><br>**Toleranslı ve hizalı kesitli bir teknik resim** | <img src="../../docs/images/drawing-more.webp" alt="Kademeli kesit, yardımcı ve kırık görünüş"><br>**Kademeli kesit, yardımcı ve kırık görünüş** |
@@ -58,7 +60,7 @@
 </details>
 
 ## Birkaç dakikada öğrenin
-[Eğitimler](../tutorials/tr.md) boş bir pencereden bitmiş bir parçaya, teknik resme ve G-koduna götürür; gerisi [kullanım kılavuzunda](../guide/tr.md), ayrıntılı teknik başvuru (İngilizce) [MANUAL.md](../MANUAL.md) belgesinde.
+Programın içindeki **dersler** (Yardım ▸ Dersler) hangi düğmeye basılacağını adım adım gösterir. [Eğitimler](../tutorials/tr.md) boş bir pencereden bitmiş bir parçaya, teknik resme ve G-koduna götürür; gerisi [kullanım kılavuzunda](../guide/tr.md), ayrıntılı teknik başvuru (İngilizce) [MANUAL.md](../MANUAL.md) belgesinde.
 
 |  |  |  |
 |:---:|:---:|:---:|
@@ -69,11 +71,12 @@
 - **Katılar:** ekstrüzyon (eğimli), döndürme, loft (daralma, burulma), yol boyunca süpürme, boru, helis (yay, diş), kabuk; yüzey üzerindeki eskizler cep açar ya da çıkıntı ekler.
 - **Eğriler ve yüzeyler:** uzayda spline'lar, gövdeye izdüşürülen eğriler, kesişimler; eğrilerden yüzeyler, doldurma, G2 ya da G3 sürekli geçişler, kontrol noktalarıyla biçimlendirme, tam kesim, dikme ve onarma.
 - **Değiştirme:** tam hassas birleştirme, çıkarma ve kesişim; yuvarlatma ve pah (aynı anda birçok kenar, değişken yarıçap, teğet zincirler, eğriliği sürekli G2), köşe geçişleri, delikler, çoğaltma, aynalama; başarısız özellikler nedenini söyler.
-- **Montaj:** bağlantılarla tutulan, tekrar kullanılan ve yerinde düzenlenen bileşenler; dosyasını izleyen parça dosyaları, kapalı mekanizmalar, patlatılmış görünüşler, çakışma denetimi; motor, dişli, kayış, yük, yay ve sürtünmeyle hareket benzetimi: hızlar, bağlantı kuvvetleri, tork ve güç eğri olarak.
+- **Montaj:** bağlantılarla tutulan, tekrar kullanılan ve yerinde düzenlenen bileşenler; dosyasını izleyen parça dosyaları, kapalı mekanizmalar, patlatılmış görünüşler, çakışma denetimi, tolerans zincirleri; motor, dişli, kayış, yük, yay ve sürtünmeyle hareket benzetimi: hızlar, bağlantı kuvvetleri, tork ve güç eğri olarak.
+- **Makine elemanları:** gerçek evolvent dişli çiftleri (düz, helis, çavuş, iç, kremayer, konik, sonsuz vida), dayanımı hesaplanmış ve eş çalışır konumda; seçilen mile uyan ve yuvasını kendisi açan rulmanlar (ömür hesabıyla), kamalar, segmanlar, pimler ve keçeler; cıvata, somun ve pullar.
 - **Teknik resim:** her birinde istenen sayıda görünüş bulunan çok sayfalı resimler; tam gizli çizgili izdüşüm, kesit ve detaylar, otomatik ve elle konan ölçüler, GD&T; modelin 3B toleransları resme ve STEP'e geçer; SVG, DXF ve PDF çıktısı.
 - **Yeniden kullanım ve denetim:** tek tablodan parça aileleri, çalışırken izlenen kurallar (en ince duvar, boşluk, kütle), kendi özelliklerinizi her parçaya yerleştirme.
 - **CAM:** kütükten parçaya birden çok bağlamalı işler (her işlem bir öncekinin bıraktığı malzemeden hesaplanır, çarpışmalar denetlenir); eğik takımla 4 ve 5 eksen frezeleme; çubuktan tornalama (kanal, diş ve kesme dahil); 2.5B kaba ve ince işleme, 3 eksen ince işleme, delme, 2B kesim ve V-oyma; ham parça simülasyonu; GRBL, LinuxCNC, Mach3, Fanuc ve Haas için G-kodu.
-- **Analiz:** katıların, ince cidarların ve kaynaklı çerçevelerin dayanım etütleri: gerilme, doğal frekanslar, burkulma, ısı, akma ve yorulma ömrü (yapışık ya da birbirine basan parçalar dahil); ölçme, kesit, zebra ve eğim analizi.
+- **Analiz:** katıların, ince cidarların ve kaynaklı çerçevelerin dayanım etütleri: gerilme, doğal frekanslar, burkulma, ısı, akma ve yorulma ömrü (yapışık ya da birbirine basan parçalar dahil); ölçme, kesit, zebra ve eğim analizi; bir parçanın iki sürümünün yüz yüz farkı.
 - **Dosyalar:** STEP (AP203/AP214/AP242, montaj, renk, PMI), IGES, Parasolid XT, JT 9/10, Rhino `.3dm`, DXF ve DWG R14–R2018 (2B), STL, OBJ, 3MF okuma; STEP, IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazma; kendi `.nbx` proje dosyası. Mesh'ler kesin yüzeyli katılara geri çevrilir.
 
 ## Derleme ve çalıştırma

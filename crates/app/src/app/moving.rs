@@ -33,7 +33,7 @@ pub struct MotionState {
     shown: Option<Shown>,
     part: Option<Part>,
     /// The moment shown, in seconds.
-    at: f64,
+    pub at: f64,
     playing: bool,
     again: bool,
     speed: f64,
@@ -80,7 +80,7 @@ enum Do {
 }
 
 fn value(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: [f64; 2]) {
-    ui.label(label);
+    crate::ui::named(ui, label);
     number(ui, v, speed, range);
     ui.end_row();
 }

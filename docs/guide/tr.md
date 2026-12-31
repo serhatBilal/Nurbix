@@ -9,7 +9,7 @@ Nurbix özgür ve açık kaynak bir yazılımdır, beta aşamasındadır. Bir ş
 
 ### Başlangıç kartı
 Boş bir modelde başlangıç kartı görünür. Solunda yeni sketch, ilk gövde, açma ve içe aktarma ile son projeler durur. Sağında:
-- **Dersler:** programın içinde yapılan yedi kısa ders. Bir kart ne yapılacağını söyler, basılacak düğme çerçevelenir, adım yapılınca ders kendiliğinden ilerler. *İki delikli plaka* ile başlayın. **Yardım ▸ Dersler**'de de bulunurlar.
+- **Dersler:** programın içinde yapılan yedi kısa ders. Bir kart ne yapılacağını söyler, basılacak düğme çerçevelenir, adım yapılınca ders kendiliğinden ilerler. "İki delikli plaka" ile başlayın. **Yardım ▸ Dersler**'de de bulunurlar.
 - **Örnek projeler:** incelenip parçalarına ayrılabilecek hazır modeller; **Dosya ▸ Örnek aç**'ta da vardır. **Dişli redüktör**, tek projeye sığan her şeyi gösterir: eşlemeli 68 parça, hareket benzetimi, dayanım hesabı, tolerans zinciri, teknik resimler, bir frezeleme ve bir tornalama işi.
 - **Şablonlar:** teknik resim sayfaları, anteti ve toleransları hazır yeni modeller; **Dosya ▸ Şablondan yeni**'de de vardır. **Dosya ▸ Şablonlar…** açık projeyi kendi şablonunuz olarak saklar ve her yeni modelin neyle başlayacağını seçer.
 
