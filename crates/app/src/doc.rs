@@ -837,6 +837,9 @@ enum FaceEditDto {
         by: [f64; 3],
         each: bool,
     },
+    Flex {
+        flex: crate::flexed::Flexed,
+    },
     Extend {
         edge: EdgeDto,
         d: f64,
@@ -2345,6 +2348,7 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         by: *by,
                         each: *each,
                     },
+                    E::Flex(f) => FaceEditDto::Flex { flex: *f },
                     E::Extend { edge, d } => FaceEditDto::Extend {
                         edge: edge_to(edge),
                         d: *d,
@@ -2773,6 +2777,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                     },
                     FaceEditDto::Thicken { d } => E::Thicken { d },
                     FaceEditDto::Scale { about, by, each } => E::Scale { about, by, each },
+                    FaceEditDto::Flex { flex } => E::Flex(flex),
                     FaceEditDto::Extend { edge, d } => E::Extend {
                         edge: edge_from(edge),
                         d,
@@ -4458,6 +4463,15 @@ mod tests {
                 by: [1.5, 0.75, 2.0],
                 each: true,
             },
+            FaceEdit::Flex(crate::flexed::Flexed {
+                kind: crate::flexed::Kind::Twist,
+                about: [1.0, 2.0, 0.0],
+                along: [0.0, 0.0, -1.0],
+                towards: [0.0, 1.0, 0.0],
+                start: 2.5,
+                length: 7.0,
+                amount: 30.0,
+            }),
             FaceEdit::Sculpt {
                 face: face(3),
                 shaping: nurbix_brep::sculpt::Shaping {

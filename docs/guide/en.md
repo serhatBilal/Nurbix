@@ -97,6 +97,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Hole:** pick a flat face (**F2**), then **Modify ▸ Hole…**: simple, counterbored, countersunk or tapped, metric sizes M1.6 to M24, through or to a depth.
 - **Thread:** pick the round edge at a shaft's or hole's end, then **Modify ▸ Thread**.
 - **Scale:** **Modify ▸ Scale…** makes a body larger or smaller: by a factor, by another along each axis, or to a size you type.
+- **Bend, twist, taper, stretch:** **Modify ▸ Bend, twist, taper, stretch…** flexes a body over all or a part of its length; the rest stays or goes along. The new shape is drawn while you choose.
 - **Curves by formulas:** **Create ▸ Curves in space ▸ Equation curve…** draws helices, spirals, waves and any curve you can write; sweep a section along it for a spring or a cable.
 - **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…** (holes, cuts and bosses copied in a row, round an axis, along an edge, at points or all over a face; click a copy's dot to leave it out), **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…** (in two by a plane), **Split faces…** (the body stays one: part of a face then takes a load or a draft of its own).
 - **Standard parts:** **Create ▸ Standard part…** adds bolts, nuts and washers.

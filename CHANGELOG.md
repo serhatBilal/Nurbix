@@ -60,6 +60,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   a letter's bend is one smooth wall, and the drawing follows the face when it changes. It can be edited,
   patterned round the axis and mirrored. Also for the assistant (`extrude` on a curved face) and in Python
   (`wrap`).
+- **Bend, twist, taper and stretch** (Modify menu): a body flexed over all or a part of its length, as a step of its
+  history: what lies before that stretch stays, what lies after it goes along. The new edges are drawn while you
+  choose. Flat and round faces become exact round, ring-shaped and screw faces, and a body that would run into
+  itself is refused. Also for meshes, the assistant (`flex`) and in Python (`bent`, `twisted`, `tapered`,
+  `drawn_out`).
 - **The model behind the sketch.** A sketch opens on the face it is drawn on, with the edges of the bodies seen
   through it; corners and edges in its plane catch what is drawn near them.
 
@@ -67,6 +72,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Strength analysis:** a count could run over while the inside of a body was told from its outside.
 - **Sketches in a narrow window:** the sizes of Fillet, Chamfer, Offset and Pattern could not be typed once the
   ribbon had folded them into a menu: the first click closed it. The folded menus also show their icons now.
+- **The assistant's `measure`** gives volume, area and centre from the surfaces themselves, as the program does; on round
+  bodies it was a little off.
+- **The check for faces running through one another** takes a tenth of a second on a mesh of 50 000 triangles where it
+  took ten.
 - **Large feature patterns** are cut at once instead of one copy after another: 400 holes take about a second
   where they took minutes. Patterns in existing projects stay as they are.
 - **A ring cut through the wall of a tube** left its core on the wrong side of the hole and the cut failed.

@@ -33,6 +33,7 @@ mod i18n;
 mod linkage;
 mod links;
 
+mod flexed;
 mod job;
 mod job_lean;
 mod job_show;

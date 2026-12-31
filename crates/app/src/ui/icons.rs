@@ -147,6 +147,7 @@ pub enum Icon {
     Explode,
     Thicken,
     Scale,
+    Flex,
     Equation,
     Trash,
     Pencil,
@@ -1047,6 +1048,23 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.52, 0.48), (0.74, 0.26)]);
             line(&[(0.56, 0.26), (0.74, 0.26), (0.74, 0.44)]);
         }
+        // a bar bent to one side
+        Icon::Flex => {
+            let arc = |r: f32| -> Vec<(f32, f32)> {
+                (0..=12)
+                    .map(|k| {
+                        let a = k as f32 / 12.0 * std::f32::consts::FRAC_PI_2;
+                        (0.90 - r * a.cos(), 0.56 - r * a.sin())
+                    })
+                    .collect()
+            };
+            let (outer, inner) = (arc(0.74), arc(0.40));
+            line(&outer);
+            line(&inner);
+            line(&[(0.16, 0.56), (0.16, 0.92), (0.50, 0.92), (0.50, 0.56)]);
+            line(&[outer[12], inner[12]]);
+            line(&[outer[0], inner[0]]);
+        }
         Icon::MoveFace => {
             cube(0.42, 0.50, 0.9);
             line(&[(0.42, 0.38), (0.42, 0.06)]);
@@ -1237,7 +1255,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 144] = [
+pub const ALL: [Icon; 145] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1378,6 +1396,7 @@ pub const ALL: [Icon; 144] = [
     Icon::Explode,
     Icon::Thicken,
     Icon::Scale,
+    Icon::Flex,
     Icon::Equation,
     Icon::Trash,
     Icon::Pencil,

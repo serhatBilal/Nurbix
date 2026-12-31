@@ -195,6 +195,39 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("these edges cannot be done in one step: their rounds or bevels run over each other; do them one after another", "bu kenarlar tek adımda yapılamıyor: radyusları ya da pahları birbirinin üzerine geliyor; sırayla yapın"),
     ("wall thickness collapses the profile", "duvar kalınlığı profili yok ediyor"),
     ("a scale factor must be more than 0", "ölçek çarpanı 0'dan büyük olmalı"),
+    (
+        "the length and the factor must be more than 0, the angle not 0",
+        "boy ve çarpan 0'dan büyük olmalı, açı 0 olmamalı",
+    ),
+    (
+        "nothing of the body lies in that stretch",
+        "o bölgede gövdenin hiçbir yeri yok",
+    ),
+    (
+        "too tight a bend: the body reaches the axis it is bent about; take a longer stretch or a smaller angle",
+        "büküm çok dar: gövde, çevresinde büküldüğü eksene ulaşıyor; daha uzun bir bölge ya da daha küçük bir açı seçin",
+    ),
+    (
+        "the body would run into itself",
+        "gövde kendi içine girerdi",
+    ),
+    (
+        "a face of the body cannot be followed",
+        "gövdenin bir yüzü izlenemiyor",
+    ),
+    (
+        "the faces made do not close",
+        "oluşan yüzler kapanmıyor",
+    ),
+    (
+        "the way it bends must be square to its length",
+        "bükülme yönü boyuna dik olmalı",
+    ),
+    ("the body is empty", "gövde boş"),
+    (
+        "the mesh would get too fine",
+        "ağ çok sıklaşırdı",
+    ),
     ("a face parallel to a free-form one can only be scaled by one factor all round", "serbest biçimli bir yüze paralel olan yüz yalnızca her yönde aynı çarpanla ölçeklenebilir"),
     ("only solids bounded by planes, cylinders, spheres and cones (straight or circular edges) can be shelled", "yalnızca düzlem, silindir, küre ve konilerle sınırlı katıların (düz ya da çember kenarlı) içi boşaltılabilir"),
     ("the face to open does not exist", "açılacak yüz yok"),

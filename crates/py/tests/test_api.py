@@ -67,6 +67,24 @@ def test_stretched():
         pass
 
 
+def test_flex():
+    bar = nurbix.box(6, 10, 100).moved(-3, -5, -50)
+    low = (0, 0, -30)
+    bent = bar.bent(90, 40, start=low)
+    assert bent.closed and close(bent.volume, 6000, 1e-6), bent.volume
+    assert bent.bounds[1][0] > 60, bent.bounds
+    assert close(bar.twisted(90, 40, start=low).volume, 6000, 1e-4)
+    thin = 60 * (20 + 40 * 1.75 / 3 + 40 / 4)
+    assert close(bar.tapered(0.5, 40, start=low).volume, thin, 1e-6)
+    assert close(bar.drawn_out(70, 40, start=low).volume, 60 * 130, 1e-6)
+    for bad in (lambda: bar.bent(180, 5), lambda: bar.bent(90, 40, towards=(0, 0, 1))):
+        try:
+            bad()
+            raise AssertionError("accepted")
+        except ValueError:
+            pass
+
+
 def test_full_round():
     fin = nurbix.box(6, 40, 25)
     top = [f.index for f in fin.faces if f.normal[2] > 0.9]

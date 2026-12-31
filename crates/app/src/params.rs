@@ -277,6 +277,8 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Factor X",
         "Factor Y",
         "Factor Z",
+        "Start",
+        "New length",
         "Bulge",
         "From",
         "To",

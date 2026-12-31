@@ -117,6 +117,20 @@ impl Aabb {
         );
         d.dot(d)
     }
+    /// The box round a triangle.
+    pub fn of(v: &[Vec3; 3]) -> Aabb {
+        let mut b = Aabb::empty();
+        v.iter().for_each(|p| b.grow(*p));
+        b
+    }
+    fn meets(&self, b: &Aabb) -> bool {
+        self.lo.x <= b.hi.x
+            && b.lo.x <= self.hi.x
+            && self.lo.y <= b.hi.y
+            && b.lo.y <= self.hi.y
+            && self.lo.z <= b.hi.z
+            && b.lo.z <= self.hi.z
+    }
     /// The entry distance of the ray (origin, 1/direction) if it meets the box before `far`.
     fn hit(&self, o: Vec3, inv: Vec3, far: f64) -> bool {
         let (mut t0, mut t1) = (0.0f64, far);
@@ -201,6 +215,28 @@ impl Bvh {
         // the right child follows the left subtree: store it in `count` with the top bit
         nodes[at as usize].count = r | 0x8000_0000;
         at
+    }
+
+    /// Every triangle after the `from`th (as they lie in the tree) whose leaf's box meets `b`.
+    pub fn about(&self, b: &Aabb, from: usize, each: &mut dyn FnMut(usize)) {
+        let mut stack = [0u32; 64];
+        let mut n = usize::from(!self.nodes.is_empty());
+        while n > 0 {
+            n -= 1;
+            let node = &self.nodes[stack[n] as usize];
+            if !node.bound.meets(b) {
+                continue;
+            }
+            if node.count & 0x8000_0000 != 0 {
+                stack[n] = node.count & 0x7fff_ffff;
+                stack[n + 1] = node.left;
+                n += 2;
+                continue;
+            }
+            (node.left as usize..(node.left + node.count) as usize)
+                .filter(|k| *k > from)
+                .for_each(&mut *each);
+        }
     }
 
     /// How far along the ray from `o` along `d` each triangle it meets is, in no order, added to

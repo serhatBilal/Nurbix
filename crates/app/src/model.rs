@@ -304,6 +304,8 @@ pub enum FaceEdit {
         by: [f64; 3],
         each: bool,
     },
+    /// The body bent, twisted, tapered or drawn out over a stretch of its length.
+    Flex(crate::flexed::Flexed),
     /// A feature of one's own placed on a face.
     Placed(Arc<crate::own::Placed>),
     /// A step a member of the family does without: `step`, made on nothing, in its place in
@@ -340,6 +342,7 @@ impl FaceEdit {
                 .zip(by)
                 .collect(),
             FaceEdit::Scale { by, .. } => vec![("Factor", &mut by[0])],
+            FaceEdit::Flex(f) => f.values_mut(),
             _ => Vec::new(),
         }
     }
@@ -360,6 +363,7 @@ impl FaceEdit {
             }
             FaceEdit::Thicken { .. } => "Thicken",
             FaceEdit::Scale { .. } => "Scale",
+            FaceEdit::Flex(f) => f.kind.label(),
             FaceEdit::Extend { .. } => "Extend surface",
             FaceEdit::Trim { .. } => "Trim surface",
             FaceEdit::Match { .. } => "Match surface",
@@ -442,6 +446,7 @@ impl FaceEdit {
                 };
                 return nurbix_brep::stretch::stretched(part, how).map_err(|e| e.to_string());
             }
+            FaceEdit::Flex(f) => return f.apply(part),
             FaceEdit::Placed(p) => return p.apply(part, 0),
             FaceEdit::LeftOut { .. } => return Ok(part.clone()),
         }
@@ -483,6 +488,7 @@ impl FaceEdit {
                 format!("Scale {} × {} × {}", k[0], k[1], k[2])
             }
             FaceEdit::Scale { by, .. } => format!("Scale {}", (by[0] * 1e4).round() / 1e4),
+            FaceEdit::Flex(f) => f.describe(),
             FaceEdit::Extend { d, .. } => format!("Extend surface {d:.3}"),
             FaceEdit::Match { continuity, .. } => format!("Match surface {continuity:?}"),
             FaceEdit::Sculpt { shaping, .. } => {
@@ -996,6 +1002,14 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
                         "Factor X" => "Scale X",
                         "Factor Y" => "Scale Y",
                         "Factor Z" => "Scale Z",
+                        "Start" => "Flex start",
+                        "Length" => "Flex length",
+                        "New length" => "Stretched length",
+                        "Angle (°)" => match name {
+                            "Bend" => "Bend angle (°)",
+                            _ => "Twist angle (°)",
+                        },
+                        "Factor" if name == "Taper" => "Taper factor",
                         _ => name,
                     };
                     out.push((name, v));

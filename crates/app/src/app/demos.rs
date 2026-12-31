@@ -753,6 +753,81 @@ impl NurbixApp {
                     app.run_cmd(super::palette::Cmd::FullRound);
                 }
             }
+            (_, Some(d)) if d.starts_with("flex") => {
+                // a slotted bar bent a quarter round, one twisted, a tube bent, a bar tapered and
+                // one stretched; flex-ui: the bare bar with the window open
+                let bar = |app: &mut Self, at: [f64; 3]| {
+                    let (x, y, z) = (16.0, 8.0, 100.0);
+                    let mut bar = app.add(
+                        Geometry::Box {
+                            sx: x,
+                            sy: y,
+                            sz: z,
+                        },
+                        at,
+                    );
+                    for h in [15.0, 50.0, 85.0] {
+                        let hole = app.add(Geometry::Cylinder { r: 4.0, h: 30.0 }, at);
+                        if let Some(b) = app.bodies.iter_mut().find(|b| b.id == hole) {
+                            b.rot[0] = 90.0;
+                            b.pos = [at[0] + x / 2.0, at[1] + 20.0, at[2] + h];
+                        }
+                        app.apply_boolean(bar, hole, BoolOp::Subtract);
+                        bar = app.selected.unwrap_or(bar);
+                    }
+                    bar
+                };
+                let first = bar(app, [0.0; 3]);
+                if d == "flex-ui" {
+                    app.selected = Some(first);
+                    app.camera.set_view(-50.0, 20.0);
+                    app.fit_view();
+                    app.run_cmd(super::palette::Cmd::Flex);
+                } else {
+                    use crate::flexed::{Flexed, Kind};
+                    let how = |kind, amount, about: [f64; 3]| Flexed {
+                        kind,
+                        about,
+                        along: [0.0, 0.0, 1.0],
+                        towards: [0.0, 1.0, 0.0],
+                        start: 25.0,
+                        length: 50.0,
+                        amount,
+                    };
+                    let middle = [8.0, 4.0, 0.0];
+                    let at = [92.0, 4.0, 0.0];
+                    let tube = app.add(Geometry::Cylinder { r: 8.0, h: 100.0 }, at);
+                    let bore = app.add(Geometry::Cylinder { r: 6.5, h: 100.0 }, at);
+                    app.apply_boolean(tube, bore, BoolOp::Subtract);
+                    let tube = app.selected.unwrap_or(tube);
+                    let all = [
+                        (first, how(Kind::Bend, 90.0, middle)),
+                        (bar(app, [28.0, 0.0, 0.0]), how(Kind::Twist, 180.0, middle)),
+                        (bar(app, [56.0, 0.0, 0.0]), how(Kind::Taper, 0.4, middle)),
+                        (tube, how(Kind::Bend, 135.0, [0.0; 3])),
+                        (
+                            bar(app, [112.0, 0.0, 0.0]),
+                            how(Kind::Stretch, 80.0, middle),
+                        ),
+                    ];
+                    for (id, how) in all {
+                        if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                            let geom = b.geom.clone();
+                            b.geom = Geometry::FaceEdit {
+                                base: std::sync::Arc::new(crate::model::Operand {
+                                    geom,
+                                    xf: nurbix_brep::Xform::IDENTITY,
+                                }),
+                                edit: crate::model::FaceEdit::Flex(how),
+                            };
+                            b.rev += 1;
+                        }
+                    }
+                    app.selected = None;
+                    app.camera.set_view(-50.0, 20.0);
+                    app.fit_view();
+                }
+            }
             (_, Some(d)) if d.starts_with("wrap") => {
                 // a jar with a word raised from its wall and a row of dots sunk into it;
                 // wrap-sketch: the sketch of the word open; wrap-ui: the bare jar, its wall picked

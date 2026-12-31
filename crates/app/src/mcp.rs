@@ -264,6 +264,13 @@ fn tools() -> Value {
     all.push(json!({"name": "scale", "description": "A body made larger or smaller about the point `about` (default the middle of its box), as a step of its history: by `factor` all round, or by `factors` along the axes it was modelled in. Faces stay exact; a round hole scaled unevenly becomes an elliptical one.",
          "inputSchema": schema(json!({"body": body, "factor": amount,
             "factors": {"type": "array", "items": amount, "minItems": 3, "maxItems": 3}, "about": point}), &["body"])}));
+    all.push(json!({"name": "flex", "description": "A body bent, twisted, tapered or stretched over a stretch of its length, as a step of its history: what lies before the stretch stays, what lies after it goes along rigidly. `amount` is the angle in degrees (bend, twist), the far end's width as a factor (taper) or the stretch's new length (stretch). Directions are in the axes the body was modelled in.",
+         "inputSchema": schema(json!({"body": body, "kind": {"type": "string", "enum": ["bend", "twist", "taper", "stretch"]}, "amount": amount,
+            "along": {"type": "array", "items": {"type": "number"}, "description": "the way of its length (default its longest side, upwards)"},
+            "towards": {"type": "array", "items": {"type": "number"}, "description": "the way a bend goes, across `along`"},
+            "about": {"type": "array", "items": {"type": "number"}, "description": "a point of the line that keeps its length in a bend, or that a twist or a taper is about (default the body's middle)"},
+            "start": {"type": "number", "description": "where the stretch begins, from the body's lower end along `along` (default 0)"},
+            "length": {"type": "number", "description": "default the rest of the body"}}), &["body", "kind", "amount"])}));
     all.push(json!({"name": "full_round", "description": "A narrow face (a rib's top, a disc's rim, a tube's end, a groove's bottom) made the one round that touches it and the faces on both sides of it; its radius follows from them. Between the two sides it is narrowest between, or with `other` the next two.",
          "inputSchema": schema(json!({"body": body, "face": {"type": "integer", "description": "its number from `faces`"},
             "other": {"type": "boolean"}}), &["body", "face"])}));
@@ -716,6 +723,7 @@ impl Session {
             "relief" => self.relief(args),
             "minkowski" => self.minkowski(args),
             "scale" => self.scale(args),
+            "flex" => self.flex(args),
             "full_round" => self.full_round(args),
             "feature_pattern" => self.feature_pattern(args),
             "roof" => self.roof(args),
@@ -1288,11 +1296,22 @@ impl Session {
 
     fn measure(&self, name: &str) -> Result<Value, String> {
         let (_, part) = self.part_of(name)?;
-        let (mesh, _, closed) = Self::mesh(&part);
+        let (mesh, tags, closed) = Self::mesh(&part);
         let (lo, hi) = mesh.bounds().ok_or("no triangles")?;
-        let c = mesh.centroid().unwrap_or(Vec3::ZERO);
+        let (mut volume, mut area) = (mesh.signed_volume(), mesh.surface_area());
+        let mut c = mesh.centroid().unwrap_or(Vec3::ZERO);
+        // from the surfaces themselves, unless they are far from what the triangles say (as
+        // `Built::measures`)
+        let near = |got: f64, seen: f64| (got - seen).abs() <= 0.05 * seen.abs();
+        let m = nurbix_brep::mass_props(&part, &mesh, &tags);
+        if near(m.area, area) {
+            area = m.area;
+        }
+        if closed && near(m.volume, volume) {
+            (volume, c) = (m.volume, m.centroid.unwrap_or(c));
+        }
         Ok(text(
-            json!({"volume": round(mesh.signed_volume()), "area": round(mesh.surface_area()),
+            json!({"volume": round(volume), "area": round(area),
                    "centre": arr3(c), "bounds": [arr3(lo), arr3(hi)], "closed": closed,
                    "faces": part.faces.len(), "edges": part.edges().len()})
             .to_string(),
@@ -1586,6 +1605,18 @@ pub(crate) mod tests {
         assert!((volume(&mut block, "cube") - 1980.0).abs() < 1e-6);
         let (t, e) = tool(&mut block, "scale", json!({"body": "cube", "factor": 0}));
         assert!(e && t.contains("more than 0"), "{t}");
+        // and bent a quarter round over its middle, past the bevel
+        let bent = json!({"body": "cube", "kind": "bend", "amount": 90, "along": [1, 0, 0], "towards": [0, 0, 1], "start": 2, "length": 16});
+        let (t, e) = tool(&mut block, "flex", bent);
+        assert!(!e, "{t}");
+        let bent = volume(&mut block, "cube");
+        assert!((bent - 1980.0).abs() < 1e-3, "{bent}");
+        let (t, e) = tool(
+            &mut block,
+            "flex",
+            json!({"body": "cube", "kind": "fold", "amount": 1}),
+        );
+        assert!(e && t.contains("bend, twist"), "{t}");
         // a STEP file of it reads back as one solid
         let dir = std::env::temp_dir().join(format!("nurbix-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -85,6 +85,7 @@ fn body_icon(label: &str) -> Icon {
         | "Offset surface" | "Extend surface" | "Trim surface" | "Match surface" => Icon::Plane,
         "Thicken" => Icon::Thicken,
         "Scale" => Icon::Scale,
+        "Bend" | "Twist" | "Taper" | "Stretch" => Icon::Flex,
         "Mirror image" | "Mirror and join" => Icon::Mirror,
         "Mold core" | "Mold cavity" => Icon::Mold,
         "Equation curve" => Icon::Equation,

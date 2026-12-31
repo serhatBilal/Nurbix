@@ -168,7 +168,7 @@ impl Stretch {
     }
 
     /// The image of the surface `face` lies on, at least where it does.
-    fn surface(&self, face: &Face) -> Option<Surface> {
+    pub(crate) fn surface(&self, face: &Face) -> Option<Surface> {
         // the range the face takes with some room beside it; a turn all but whole is whole
         let range = || {
             let [u0, u1, v0, v1] = face_range(face);

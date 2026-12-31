@@ -494,6 +494,7 @@ fn level_of(curve: &Curve, o: Vec3, axis: Vec3) -> Option<f64> {
         Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => {
             (frame.z.cross(axis).length() < 1e-12).then(|| high(frame.o))
         }
+        Curve::Line { o, dir } => (dir.dot(axis).abs() < 1e-12 * dir.length()).then(|| high(*o)),
         Curve::Nurbs(c) => {
             let mut all = c
                 .control_points()

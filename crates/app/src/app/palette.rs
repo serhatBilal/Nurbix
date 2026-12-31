@@ -145,6 +145,7 @@ pub(super) enum Cmd {
     SurfOffset,
     SurfThicken,
     Scale,
+    Flex,
     SurfExtend,
     SurfTrim,
     NetPoints,
@@ -666,6 +667,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "ölçekle büyüt küçült boyut",
     ),
     (
+        Cmd::Flex,
+        "Modify > Bend, twist, taper, stretch…",
+        "bük bur daralt uzat esnet flex deform konik",
+    ),
+    (
         Cmd::MoveFace,
         "Modify > Move face…",
         "yüz taşı doğrudan düzenle",
@@ -1032,6 +1038,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::SurfOffset
             | Cmd::SurfThicken
             | Cmd::Scale
+            | Cmd::Flex
             | Cmd::SurfExtend
             | Cmd::SurfTrim
             | Cmd::NetPoints
@@ -1102,6 +1109,7 @@ impl NurbixApp {
             | Cmd::SurfOffset
             | Cmd::SurfThicken
             | Cmd::Scale
+            | Cmd::Flex
             | Cmd::SurfTrim
             | Cmd::SurfIntersect
             | Cmd::CurveCombine
@@ -1192,9 +1200,12 @@ impl NurbixApp {
             self.last_cmd = Some(c);
         }
         if needs_bodies(c) && !self.cache.holds(&self.bodies) {
-            // once they are built, rather than building them here with the window waiting
-            self.when_built(move |app| app.run_cmd(c));
-            return;
+            if !self.work.inline {
+                // once they are built, rather than building them here with the window waiting
+                self.when_built(move |app| app.run_cmd(c));
+                return;
+            }
+            crate::model::refresh_cache(&self.bodies, &mut self.cache);
         }
         let add = |app: &mut NurbixApp, g: Geometry| {
             let before = app.bodies.clone();
@@ -1339,6 +1350,7 @@ impl NurbixApp {
             Cmd::Split => self.open_split(false),
             Cmd::SplitFaces => self.open_split(true),
             Cmd::Scale => self.when_built(Self::open_scale),
+            Cmd::Flex => self.when_built(Self::open_flex),
             Cmd::Unify => self.unify_selected(),
             Cmd::MeshToSolid => self.mesh_to_solid(),
             Cmd::Knit => self.open_knit(),

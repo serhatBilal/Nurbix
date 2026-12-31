@@ -401,6 +401,7 @@ impl Names {
                 FaceEdit::Boss { .. }
                 | FaceEdit::Thicken { .. }
                 | FaceEdit::Scale { .. }
+                | FaceEdit::Flex(_)
                 | FaceEdit::Trim { .. } => false,
             },
             _ => false,

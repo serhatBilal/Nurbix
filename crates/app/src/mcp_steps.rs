@@ -934,6 +934,72 @@ impl Session {
         self.change(i, Geometry::FaceEdit { base, edit }, bound)
     }
 
+    pub(crate) fn flex(&mut self, args: &Value) -> Result<Value, String> {
+        use crate::flexed::{Flexed, KINDS};
+        let i = self.index(string(args, "body")?)?;
+        let asked = string(args, "kind")?;
+        let kind = (KINDS.into_iter()).find(|k| k.label().eq_ignore_ascii_case(asked));
+        let kind = kind.ok_or("kind: bend, twist, taper or stretch")?;
+        let amount = self.amount(args.get("amount"), "amount")?;
+        let base = self
+            .under(i)
+            .ok_or("this body is scaled where it stands already")?;
+        let part = base.geom.part().ok_or("the body is not a solid")?;
+        let (lo, hi) = part.bounds().ok_or("the body is empty")?;
+        let size = hi - lo;
+        let axes = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        let along = match vec3(args.get("along"), "along")? {
+            Some(d) if d.length() > 0.0 => d * (1.0 / d.length()),
+            Some(_) => return Err("'along' needs a direction".into()),
+            None => axes.into_iter().fold(axes[2], |a, b| {
+                let more = size.dot(b) > size.dot(a) * (1.0 + 1e-9);
+                if more {
+                    b
+                } else {
+                    a
+                }
+            }),
+        };
+        // across it: towards the thinner of the body's sides
+        let towards = match vec3(args.get("towards"), "towards")? {
+            Some(d) => d - along * d.dot(along),
+            None => {
+                let across = axes.map(|a| a - along * a.dot(along));
+                let free = across.into_iter().filter(|a| a.length() > 0.5);
+                let wide = |a: &Vec3| size.x * a.x.abs() + size.y * a.y.abs() + size.z * a.z.abs();
+                free.min_by(|a, b| wide(a).total_cmp(&wide(b)))
+                    .unwrap_or(axes[0])
+            }
+        };
+        if towards.length() <= 1e-9 {
+            return Err("'towards' must lie across 'along'".into());
+        }
+        let number = |key: &str| args.get(key).and_then(Value::as_f64);
+        let mid = (lo + hi) * 0.5;
+        let about = vec3(args.get("about"), "about")?.unwrap_or(mid);
+        // from the body's lower end that way
+        let half = 0.5 * (size.x * along.x.abs() + size.y * along.y.abs() + size.z * along.z.abs());
+        let about = about + along * ((mid - about).dot(along) - half);
+        let start = number("start").unwrap_or(0.0);
+        let edit = crate::model::FaceEdit::Flex(Flexed {
+            kind,
+            about: [about.x, about.y, about.z],
+            along: [along.x, along.y, along.z],
+            towards: [towards.x, towards.y, towards.z],
+            start,
+            length: number("length").unwrap_or(2.0 * half - start),
+            amount: amount.v,
+        });
+        edit.apply(&part)?;
+        let k = params::line_len(&base.geom) as u32;
+        let bound = vec![(vec![k], kind.amount().to_string(), amount.expr)];
+        self.change(i, Geometry::FaceEdit { base, edit }, bound)
+    }
+
     pub(crate) fn full_round(&mut self, args: &Value) -> Result<Value, String> {
         let i = self.index(string(args, "body")?)?;
         let base = self

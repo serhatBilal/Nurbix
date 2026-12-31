@@ -507,6 +507,7 @@ impl NurbixApp {
         self.draw_parting_line(ui, rect);
         self.draw_bevel(ui, rect);
         self.draw_scale(ui, rect);
+        self.draw_flex(ui, rect);
         self.draw_pattern(ui, rect);
         self.fea_overlay(ui, rect);
 

@@ -428,6 +428,65 @@ impl TriMesh {
             .collect();
     }
 
+    /// The mesh with every side `long` tells of halved, over and over until none is left; the
+    /// triangles beside a side are cut alike, so that it stays as closed as it was. None where
+    /// that takes millions of them.
+    pub fn finer(&self, long: impl Fn(Vec3, Vec3) -> bool) -> Option<TriMesh> {
+        let mut out = TriMesh {
+            vertices: self.vertices.clone(),
+            triangles: self.triangles.clone(),
+            ..Default::default()
+        };
+        loop {
+            // the middle of each side to halve
+            let mut middle: QuickMap<(u32, u32), Option<u32>> = QuickMap::default();
+            let mut next: Vec<[u32; 3]> = Vec::with_capacity(out.triangles.len());
+            let mut cut = false;
+            for i in 0..out.triangles.len() {
+                let t = out.triangles[i];
+                let vertices = &mut out.vertices;
+                let halves = [0, 1, 2].map(|k| {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    *middle.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                        // (asked the same way from both sides)
+                        let (a, b) = (a.min(b), a.max(b));
+                        let (p, q) = (vertices[a as usize], vertices[b as usize]);
+                        long(p, q).then(|| {
+                            vertices.push((p + q) * 0.5);
+                            vertices.len() as u32 - 1
+                        })
+                    })
+                });
+                // the corners in order, those between that are there
+                cut |= halves.iter().any(Option::is_some);
+                match halves {
+                    [None, None, None] => next.push(t),
+                    [Some(a), Some(b), Some(c)] => {
+                        next.extend([[t[0], a, c], [a, t[1], b], [c, b, t[2]], [a, b, c]]);
+                    }
+                    _ => {
+                        let k = (0..3)
+                            .find(|k| halves[*k].is_some() && halves[(k + 2) % 3].is_none())
+                            .unwrap_or(0);
+                        let [p, q, r] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+                        let Some(m) = halves[k] else { continue };
+                        match halves[(k + 1) % 3] {
+                            None => next.extend([[p, m, r], [m, q, r]]),
+                            Some(n) => next.extend([[p, m, r], [m, q, n], [m, n, r]]),
+                        }
+                    }
+                }
+            }
+            out.triangles = next;
+            if !cut {
+                return Some(out);
+            }
+            if out.triangles.len() > 4_000_000 {
+                return None;
+            }
+        }
+    }
+
     /// Edge-manifold, closed check: every undirected edge used by exactly two
     /// triangles with opposite orientation. Meshes must be welded first.
     pub fn is_watertight(&self) -> bool {

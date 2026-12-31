@@ -97,6 +97,7 @@ Sketch bir düzlem üzerindeki çizimdir. Ana düzlemlerden birinde (**Oluştur 
 - **Delik:** düz bir yüz seçin (**F2**), sonra **Değiştir ▸ Delik…**: düz, havşa başlı, konik havşalı ya da dişli; M1.6'dan M24'e metrik ölçüler; boydan boya ya da bir derinliğe.
 - **Diş:** bir milin ya da deliğin ucundaki dairesel kenarı seçin, sonra **Değiştir ▸ Diş**.
 - **Ölçek:** **Değiştir ▸ Ölçekle…** gövdeyi büyütür ya da küçültür: bir çarpanla, eksen eksen ayrı çarpanlarla ya da yazdığınız boyuta.
+- **Bükme, burma, daraltma, uzatma:** **Değiştir ▸ Bük, bur, daralt, uzat…** gövdeyi boyunun tamamında ya da bir bölümünde esnetir; kalanı yerinde durur ya da onunla gider. Yeni biçim siz seçerken çizilir.
 - **Formülle eğri:** **Oluştur ▸ Uzayda eğriler ▸ Denklem eğrisi…** helis, sarmal, dalga ve yazabildiğiniz her eğriyi çizer; yay ya da kablo için boyunca bir kesit süpürün.
 - **Desen, ayna, boolean, bölme:** **Değiştir ▸ Desen…** (sıra hâlinde ya da bir eksen çevresinde kopyalar), **Özellik deseni…** (delik, kesim ve çıkıntıların sırayla, eksen çevresinde, kenar boyunca, noktalarda ya da bütün bir yüze kopyaları; bir kopyayı atlamak için noktasına tıklayın), **Ayna…** (görüntü gövdeyle birleşik ya da onu izleyen ayrı bir gövde), **Boolean…** (birleşim, çıkarma, kesişim), **Gövdeyi böl…** (bir düzlemle ikiye), **Yüzleri böl…** (gövde tek kalır: yüzün bir kısmı kendi yükünü ya da eğimini alır).
 - **Standart parçalar:** **Oluştur ▸ Standart parça…** cıvata, somun ve pul ekler.

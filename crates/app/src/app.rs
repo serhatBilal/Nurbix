@@ -73,6 +73,7 @@ mod ribbon;
 mod rules;
 #[cfg(test)]
 pub(crate) use rules::READY as READY_RULES;
+mod flexes;
 mod samples;
 mod scales;
 mod script;
@@ -597,6 +598,7 @@ pub struct NurbixApp {
     /// The window of a surface tool (offset, thicken, extend, trim).
     surface_tool: Option<surfaces::SurfaceTool>,
     scale_tool: Option<scales::ScaleTool>,
+    flex_tool: Option<flexes::FlexTool>,
     net_tool: Option<netpoints::NetTool>,
     /// The window of a curve tool (Create ▸ Curves in space).
     wire_tool: Option<wires::WireTool>,
@@ -928,6 +930,7 @@ impl NurbixApp {
             continuity_dialog: None,
             surface_tool: None,
             scale_tool: None,
+            flex_tool: None,
             net_tool: None,
             wire_tool: None,
             equation_tool: None,
@@ -1489,6 +1492,7 @@ impl eframe::App for NurbixApp {
         self.continuity_dialog_ui(ctx);
         self.surface_tool_ui(ctx);
         self.scale_tool_ui(ctx);
+        self.flex_tool_ui(ctx);
         self.net_tool_ui(ctx);
         self.wire_ui(ctx);
         self.equation_ui(ctx);

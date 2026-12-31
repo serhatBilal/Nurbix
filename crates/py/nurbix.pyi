@@ -51,6 +51,17 @@ class Part:
         """The part scaled by `factor` about the origin."""
     def stretched(self, by: Point, about: Point = (0.0, 0.0, 0.0)) -> "Part":
         """Made larger or smaller by the factors `by` along x, y and z, about a point."""
+    def bent(self, angle: float, length: float, start: Point = (0.0, 0.0, 0.0), along: Point = (0.0, 0.0, 1.0), towards: Point = (1.0, 0.0, 0.0)) -> "Part":
+        """Bent by `angle` degrees over `length` of it from `start` along `along`, towards `towards`.
+
+        What lies before `start` stays; the lengths through `start` are kept.
+        """
+    def twisted(self, angle: float, length: float, start: Point = (0.0, 0.0, 0.0), along: Point = (0.0, 0.0, 1.0)) -> "Part":
+        """Twisted by `angle` degrees about the line from `start` along `along`, over `length` of it."""
+    def tapered(self, factor: float, length: float, start: Point = (0.0, 0.0, 0.0), along: Point = (0.0, 0.0, 1.0)) -> "Part":
+        """Evenly narrower (or wider) about the line from `start`: `factor` times as wide after `length`."""
+    def drawn_out(self, to: float, length: float, start: Point = (0.0, 0.0, 0.0), along: Point = (0.0, 0.0, 1.0)) -> "Part":
+        """With `length` of it from `start` along `along` drawn out (or in) to the length `to`."""
     def mirrored(self, normal: Point, origin: Point = (0.0, 0.0, 0.0)) -> "Part":
         """The exact mirror image across the plane through `origin` with `normal`."""
     def pattern_linear(self, count: int, step: Point) -> List["Part"]:

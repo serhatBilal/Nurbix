@@ -6,6 +6,8 @@
 //! `cargo build --release -p nurbix-py` and the library copied next to the script as
 //! `nurbix.abi3.so` (`nurbix.pyd` on Windows).
 
+use nurbix_brep::flex::{Flex, How};
+use nurbix_brep::geom::Frame;
 use nurbix_brep::primitives::{
     box_part, cone_part, cylinder_part, faceted_part, sphere_part, torus_part,
 };
@@ -143,6 +145,37 @@ impl PyPart {
         py.allow_threads(move || boolean(&a, &b, op).map(|p| nurbix_brep::unify(&p)))
             .map(PyPart::new)
             .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))
+    }
+
+    /// Flexed over `length` from `start` along `along`; a bend towards `towards`.
+    fn flexed(
+        &self,
+        py: Python<'_>,
+        how: How,
+        length: f64,
+        start: P3,
+        along: P3,
+        towards: Option<P3>,
+    ) -> PyResult<PyPart> {
+        let v = |p: P3| Vec3::new(p.0, p.1, p.2);
+        let along = v(along);
+        if along.length() <= 0.0 {
+            return Err(PyValueError::new_err("`along` needs a direction"));
+        }
+        let frame = match towards.map(v) {
+            Some(to) => {
+                let across = to.cross(along);
+                if across.length() <= 1e-9 * to.length() * along.length() {
+                    return Err(PyValueError::new_err("`towards` must lie across `along`"));
+                }
+                Frame::new(v(start), along, across)
+            }
+            None => Frame::new(v(start), along, Vec3::new(1.0, 0.0, 0.0)),
+        };
+        let (part, by) = (self.part.clone(), Flex { frame, length, how });
+        py.allow_threads(move || nurbix_brep::flex::flex(&part, &by))
+            .map(PyPart::new)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     fn moved_by(&self, x: &Xform) -> PyPart {
@@ -437,6 +470,64 @@ impl PyPart {
         nurbix_brep::stretch::stretched(&self.part, how)
             .map(PyPart::new)
             .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// The part bent by `angle` degrees over `length` of it from `start` along `along`, towards
+    /// `towards`; what lies before `start` stays, and the lengths through `start` are kept.
+    #[pyo3(signature = (angle, length, start = (0.0, 0.0, 0.0), along = (0.0, 0.0, 1.0), towards = (1.0, 0.0, 0.0)))]
+    fn bent(
+        &self,
+        py: Python<'_>,
+        angle: f64,
+        length: f64,
+        start: P3,
+        along: P3,
+        towards: P3,
+    ) -> PyResult<PyPart> {
+        let how = How::Bend(angle.to_radians());
+        self.flexed(py, how, length, start, along, Some(towards))
+    }
+
+    /// The part twisted by `angle` degrees about the line from `start` along `along`, over
+    /// `length` of it.
+    #[pyo3(signature = (angle, length, start = (0.0, 0.0, 0.0), along = (0.0, 0.0, 1.0)))]
+    fn twisted(
+        &self,
+        py: Python<'_>,
+        angle: f64,
+        length: f64,
+        start: P3,
+        along: P3,
+    ) -> PyResult<PyPart> {
+        let how = How::Twist(angle.to_radians());
+        self.flexed(py, how, length, start, along, None)
+    }
+
+    /// The part made evenly narrower (or wider) about the line from `start` along `along`:
+    /// `factor` times as wide after `length` of it.
+    #[pyo3(signature = (factor, length, start = (0.0, 0.0, 0.0), along = (0.0, 0.0, 1.0)))]
+    fn tapered(
+        &self,
+        py: Python<'_>,
+        factor: f64,
+        length: f64,
+        start: P3,
+        along: P3,
+    ) -> PyResult<PyPart> {
+        self.flexed(py, How::Taper(factor), length, start, along, None)
+    }
+
+    /// The part with `length` of it from `start` along `along` drawn out (or in) to `to`.
+    #[pyo3(signature = (to, length, start = (0.0, 0.0, 0.0), along = (0.0, 0.0, 1.0)))]
+    fn drawn_out(
+        &self,
+        py: Python<'_>,
+        to: f64,
+        length: f64,
+        start: P3,
+        along: P3,
+    ) -> PyResult<PyPart> {
+        self.flexed(py, How::Draw(to / length), length, start, along, None)
     }
 
     /// This part and `other` as one (`a + b`).

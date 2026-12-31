@@ -216,68 +216,30 @@ fn boundary_loops(m: &TriMesh) -> Vec<Vec<u32>> {
 
 /// How many pairs of triangles sharing no corner cut through one another.
 pub fn self_intersections(m: &TriMesh) -> usize {
-    let n = m.triangles.len();
-    if n < 2 {
-        return 0;
-    }
-    let Some((lo, hi)) = m.bounds() else {
-        return 0;
-    };
-    let ext = hi - lo;
-    let cells = (n as f64).cbrt().ceil().clamp(1.0, 128.0);
-    let cell = (ext.x.max(ext.y).max(ext.z) / cells).max(1e-12);
-    let key = |p: Vec3| {
-        [
-            ((p.x - lo.x) / cell).floor() as i64,
-            ((p.y - lo.y) / cell).floor() as i64,
-            ((p.z - lo.z) / cell).floor() as i64,
-        ]
-    };
-    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-    for (i, t) in m.triangles.iter().enumerate() {
-        let v = t.map(|k| m.vertices[k as usize]);
-        let (a, b) = (
-            key(Vec3::new(
-                v[0].x.min(v[1].x).min(v[2].x),
-                v[0].y.min(v[1].y).min(v[2].y),
-                v[0].z.min(v[1].z).min(v[2].z),
-            )),
-            key(Vec3::new(
-                v[0].x.max(v[1].x).max(v[2].x),
-                v[0].y.max(v[1].y).max(v[2].y),
-                v[0].z.max(v[1].z).max(v[2].z),
-            )),
-        );
-        for x in a[0]..=b[0] {
-            for y in a[1]..=b[1] {
-                for z in a[2]..=b[2] {
-                    grid.entry([x, y, z]).or_default().push(i);
-                }
+    use crate::render::{Aabb, Bvh, Tri};
+    use rayon::prelude::*;
+    let tris = (0..m.triangles.len()).map(|t| Tri {
+        v: m.triangle_vertices(t),
+        n: None,
+        obj: t as u32,
+    });
+    let tree = Bvh::new(tris.collect());
+    let through = |i: usize| {
+        let (a, ta) = (&tree.tris[i].v, &m.triangles[tree.tris[i].obj as usize]);
+        // (nothing goes through a triangle that lies all on one side of it)
+        let across = (a[1] - a[0]).cross(a[2] - a[0]);
+        let mut count = 0;
+        tree.about(&Aabb::of(a), i, &mut |j| {
+            let (b, tb) = (&tree.tris[j].v, &m.triangles[tree.tris[j].obj as usize]);
+            let side = b.map(|p| (p - a[0]).dot(across));
+            let apart = side.iter().all(|s| *s > 0.0) || side.iter().all(|s| *s < 0.0);
+            if !apart && !ta.iter().any(|v| tb.contains(v)) && triangles_cross(a, b) {
+                count += 1;
             }
-        }
-    }
-    let mut seen: HashSet<(usize, usize)> = HashSet::new();
-    let mut count = 0;
-    for list in grid.values() {
-        for x in 0..list.len() {
-            for y in x + 1..list.len() {
-                let (i, j) = (list[x].min(list[y]), list[x].max(list[y]));
-                if !seen.insert((i, j)) {
-                    continue;
-                }
-                let (ti, tj) = (m.triangles[i], m.triangles[j]);
-                if ti.iter().any(|v| tj.contains(v)) {
-                    continue;
-                }
-                let a = ti.map(|k| m.vertices[k as usize]);
-                let b = tj.map(|k| m.vertices[k as usize]);
-                if triangles_cross(&a, &b) {
-                    count += 1;
-                }
-            }
-        }
-    }
-    count
+        });
+        count
+    };
+    (0..tree.tris.len()).into_par_iter().map(through).sum()
 }
 
 /// Whether two triangles cut through one another: an edge of either passes through the

@@ -194,6 +194,15 @@ impl NurbixApp {
                             dv(ui, name, by, 1e-4, &mut geom_changed);
                         }
                     }
+                    crate::model::FaceEdit::Flex(f) => {
+                        for (name, by) in f.values_mut() {
+                            let least = match name {
+                                "Angle (°)" | "Start" => f64::MIN,
+                                _ => 1e-4,
+                            };
+                            dv(ui, name, by, least, &mut geom_changed);
+                        }
+                    }
                     crate::model::FaceEdit::Thicken { d } => {
                         dv(ui, "Thickness", d, f64::MIN, &mut geom_changed);
                     }
@@ -955,12 +964,21 @@ impl NurbixApp {
                     ui.label(format!("{} · {step}", tr(name)));
                     let now = *size;
                     // (counts and angles go by their own numbers; a move goes either way)
-                    let plain = ["count", "angle", "Draft", "Scale"]
+                    let plain = ["count", "angle", "Draft", "Scale", "factor"]
                         .iter()
                         .any(|w| name.contains(w));
-                    let size_only = ["Fillet", "Chamfer", "Corner", "Shell", "Scale"]
-                        .iter()
-                        .any(|w| name.starts_with(w));
+                    let size_only = [
+                        "Fillet",
+                        "Chamfer",
+                        "Corner",
+                        "Shell",
+                        "Scale",
+                        "Taper",
+                        "Stretched",
+                        "Flex length",
+                    ]
+                    .iter()
+                    .any(|w| name.starts_with(w));
                     let drag = if plain {
                         egui::DragValue::new(size)
                     } else {
