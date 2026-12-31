@@ -6,8 +6,22 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
+  the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
+  had are taken from it and the window says so.
+- **Repeat the last command** with F4 (Edit menu).
+- **Faces and edges are picked without a mode.** A click on a body already selected picks the face or edge under
+  the pointer, which is outlined before it is clicked; Ctrl+click adds edges, Esc lets go of them. An edge behind
+  the part is no longer taken for the one in front.
+- **A filter for picking:** with View ▸ Select faces or Select edges on, only flat, round or free-form faces, or
+  only straight, round or free-form edges. A box drawn over the part takes the round edges alone, too.
+- **All edges like it** (View menu, right click): the rims of all holes of one size picked at once.
+- **Commands round the pointer** (Space): a ring of the eight most used for what is picked. Hold the key, move
+  towards one and let go.
 
-### Changed
+### Fixed
+- **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point
+  under the pointer; it was taken further along the edge.
 
 ## 0.1.0-beta.10 (2026-12-31)
 

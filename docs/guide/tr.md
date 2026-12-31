@@ -34,7 +34,7 @@ Dar pencerede yan paneller kendiliğinden katlanır; menü çubuğunun sağında
 | F | her şeyi sığdırma |
 | 0, 1, 3, 7 | izometrik, önden, sağdan, üstten |
 
-**Yardım ▸ Klavye kısayolları** bütün kısayolları listeler.
+**Yardım ▸ Klavye kısayolları** bütün kısayolları listeler ve değiştirir: bir komutun tuşlarına tıklayıp yenilerine basın. **F4** son komutu tekrarlar, **Boşluk** en çok kullanılan komutları imlecin çevresinde halka olarak açar.
 
 ### Ayarlar
 **Düzen ▸ Ayarlar…** temayı (koyu ya da açık), vurgu rengini, arayüz ölçeğini, dili (English ya da Türkçe) ve açılışta yeni sürüm çıktığında haber verilip verilmeyeceğini seçer. Seçimler bir sonraki açılış için saklanır.

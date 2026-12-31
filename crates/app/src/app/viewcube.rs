@@ -219,7 +219,10 @@ impl NurbixApp {
         let icon = 17.0f32;
         let button = icon + 12.0 + 2.0;
         let count: usize = groups.iter().map(|g| g.len()).sum();
-        let w = count as f32 * button + (groups.len() - 1) as f32 * 11.0 + 14.0;
+        // (with a picking mode on, the kind of face or edge to pick)
+        let kinds = self.face_mode || self.edge_mode;
+        let more = if kinds { 134.0 } else { 0.0 };
+        let w = count as f32 * button + (groups.len() - 1) as f32 * 11.0 + 14.0 + more;
         let h = icon + 10.0 + 10.0;
         if rect.width() < w + 20.0 || rect.height() < h + 140.0 {
             return;
@@ -268,6 +271,10 @@ impl NurbixApp {
                     self.run_cmd(cmd);
                 }
             }
+        }
+        if kinds {
+            child.add_space(6.0);
+            self.kinds_ui(&mut child);
         }
     }
 }

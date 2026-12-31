@@ -130,6 +130,7 @@ impl NurbixApp {
         let shown = self.shown_bodies();
         if self.edge_mode {
             let mut best: Option<(u64, u64, Vec<usize>)> = None;
+            let wanted = self.edges_wanted();
             for b in shown.iter().filter(|b| b.visible) {
                 let Some(built) = self.cache.get(b.id) else {
                     continue;
@@ -139,7 +140,10 @@ impl NurbixApp {
                     .edge_polys
                     .iter()
                     .enumerate()
-                    .filter(|(_, e)| {
+                    .filter(|(k, e)| {
+                        if !wanted(b.id, *k) {
+                            return false;
+                        }
                         let pts: Vec<_> = e.iter().map(|v| project(xf.point(*v))).collect();
                         line_caught(r, &pts, touch)
                     })
@@ -156,6 +160,7 @@ impl NurbixApp {
                     }
                 }
             }
+            drop(wanted);
             drop(shown);
             let kept = self.picked_edges().filter(|_| add);
             if let Some((id, rev, mut edges)) = best {
@@ -288,6 +293,7 @@ impl NurbixApp {
     }
 
     fn point_at(&mut self, rect: Rect, p: Pos2) {
+        let had = self.picked_sub();
         let (o, dir) = self.view_ray(rect, p);
         let (w, h) = (rect.width() as f64, rect.height() as f64);
         let cam = self.camera.clone();
@@ -296,9 +302,13 @@ impl NurbixApp {
         let body = self.body_at(rect, p, (o, dir));
         let shown = self.shown_bodies();
         let face = pick_face(&shown, &self.cache, o, dir);
-        let edge = pick_edge(&shown, &self.cache, &project, cursor, 6.0)
-            // (an edge of a body behind the one pointed at is not meant)
-            .filter(|(id, _)| body.is_none_or(|b| b == *id));
+        let front = pick_hit(&shown, &self.cache, o, dir).map(|(_, at)| at);
+        let ray = Some((o, dir, front));
+        let edge = pick_edge(&shown, &self.cache, &project, cursor, 6.0, ray, &|_, _| {
+            true
+        })
+        // (an edge of a body behind the one pointed at is not meant)
+        .filter(|(id, _)| body.is_none_or(|b| b == *id));
         drop(shown);
         self.upload_pending = true;
         let kept = edge.is_some_and(|(id, e)| {
@@ -312,7 +322,7 @@ impl NurbixApp {
         }
         self.face_hit = face.map(|(_, _, p)| p).filter(|_| edge.is_none());
         self.selected_face = face.map(|(id, f, _)| (id, f)).filter(|_| edge.is_none());
-        self.pointed = !self.face_mode && !kept;
+        self.pointed = !self.face_mode && !kept && had != self.picked_sub();
         let body = edge.map(|(id, _)| id).or(body);
         match body {
             Some(id) if self.picked_bodies().contains(&id) => {}
@@ -358,6 +368,7 @@ impl NurbixApp {
         if self.selected_edge.is_some() {
             cmd(ui, self, Icon::Fillet, Cmd::Fillet);
             cmd(ui, self, Icon::Chamfer, Cmd::Chamfer);
+            cmd(ui, self, Icon::EdgePick, Cmd::EdgesLike);
             ui.separator();
         } else if self.selected_face.is_some() {
             cmd(ui, self, Icon::Plane, Cmd::SketchBoss);

@@ -1,6 +1,6 @@
 //! `NURBIX_POINTER`: the mouse and the keyboard played before a screenshot is taken, one step
 //! a frame, so that what is done by dragging can be looked at and checked. Steps are parted by
-//! `;`: `at X Y` (points), `down`, `up`, `rdown`, `rup`, `key T`, `hold ctrl` / `hold shift`,
+//! `;`: `at X Y` (points), `down`, `up`, `rdown`, `rup`, `key T`, `press T` / `release T`, `hold ctrl` / `hold shift`,
 //! `free` (the modifiers let go), `type some text`, `rest 1.5` (seconds), `now` (the picture
 //! even while work goes on in the background), `wait`.
 
@@ -81,6 +81,17 @@ impl Script {
             "free" => {
                 self.mods = Modifiers::NONE;
                 raw.events.push(Event::ModifiersChanged(self.mods));
+            }
+            "press" | "release" => {
+                if let Some(key) = words.next().and_then(Key::from_name) {
+                    raw.events.push(Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: step.starts_with("press"),
+                        repeat: false,
+                        modifiers: self.mods,
+                    });
+                }
             }
             "key" => {
                 if let Some(key) = words.next().and_then(Key::from_name) {

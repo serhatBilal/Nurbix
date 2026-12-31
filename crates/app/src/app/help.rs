@@ -2,8 +2,10 @@
 //! interface's language, by section, searchable, readable without a network), the keyboard shortcuts, and a problem report to copy or mail
 //! (version, system, graphics adapter, where the log is; nothing is sent by itself).
 
+use super::palette::{self, Cmd, COMMANDS};
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
+use crate::keys::Keys;
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, TextFormat};
 
 /// The user guide in English and in Turkish (the same sections in both).
@@ -61,23 +63,9 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
-/// The keyboard shortcuts: (where, keys, what).
-pub const SHORTCUTS: &[(&str, &str, &str)] = &[
+/// What the mouse does and the keys that cannot be changed: (where, keys, what they do).
+pub const FIXED: &[(&str, &str, &str)] = &[
     ("Everywhere", "Ctrl+K", "Search commands"),
-    ("Everywhere", "Ctrl+O", "Open project"),
-    ("Everywhere", "Ctrl+S", "Save"),
-    ("Everywhere", "Ctrl+Z", "Undo"),
-    ("Everywhere", "Ctrl+Shift+Z / Ctrl+Y", "Redo"),
-    ("Model", "Del", "Delete the selected body"),
-    ("Model", "Ctrl+D", "Duplicate the selected body"),
-    ("Model", "F2", "Pick faces"),
-    ("Model", "E", "Pick edges"),
-    ("Model", "M", "Measure"),
-    (
-        "Model",
-        "T",
-        "Move or rotate the selected bodies (Ctrl: no steps)",
-    ),
     (
         "Model",
         "Ctrl+click",
@@ -89,19 +77,81 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
         "Select with a box: rightwards what is in it, leftwards what it touches",
     ),
     ("Model", "Ctrl+C", "Copy the measurement (while measuring)"),
-    ("View", "F", "Fit all"),
-    ("View", "0", "Isometric view"),
-    ("View", "1", "Front view"),
-    ("View", "3", "Right view"),
-    ("View", "7", "Top view"),
     ("View", "Left drag", "Orbit"),
     ("View", "Middle / right drag, Shift+left drag", "Pan"),
     ("View", "Wheel", "Zoom"),
     ("Sketch", "Enter / right click", "Finish the spline"),
     ("Sketch", "Escape", "Drop what is being drawn"),
     ("Sketch", "Del", "Delete the selection"),
-    ("Sketch", "Ctrl+Z / Ctrl+Y", "Undo / redo in the sketch"),
 ];
+
+/// A line of the list of shortcuts: something keys can be given to.
+struct Row {
+    /// The name its keys are kept under.
+    id: String,
+    /// The menu it is in, or the sketcher.
+    group: String,
+    name: String,
+    first: Option<Keys>,
+    /// Its keys work in the model, in a sketch.
+    model: bool,
+    sketch: bool,
+}
+
+impl Row {
+    fn keys(&self) -> Option<Keys> {
+        crate::keys::of(&self.id, self.first)
+    }
+}
+
+/// Everything keys can be given to: the commands of the menus, then the sketcher's tools.
+fn rows() -> Vec<Row> {
+    let mut out: Vec<Row> = COMMANDS
+        .iter()
+        .map(|&(c, path, _)| {
+            let path = crate::i18n::tr_path(path);
+            let (group, name) = path.split_once(" > ").unwrap_or(("", &path));
+            Row {
+                id: palette::key_id(c),
+                group: group.into(),
+                name: name.replace(" > ", " ▸ "),
+                first: palette::first_keys(c),
+                model: true,
+                sketch: matches!(c, Cmd::Undo | Cmd::Redo),
+            }
+        })
+        .collect();
+    // (the menus as they stand in the menu bar, each with its commands together)
+    let menus = [
+        "File", "Edit", "Create", "Modify", "Assembly", "CAM", "Analysis", "Plugins", "View",
+    ];
+    out.sort_by_key(|r| {
+        menus
+            .iter()
+            .position(|m| tr(m) == r.group)
+            .unwrap_or(menus.len())
+    });
+    out.extend(
+        crate::sketcher::shortcuts()
+            .into_iter()
+            .map(|(id, name, first)| Row {
+                id,
+                group: tr("Sketch").into(),
+                name: tr(name).into(),
+                first,
+                model: false,
+                sketch: true,
+            }),
+    );
+    out
+}
+
+/// The line that has the keys `k` already, where they would be `to`'s as well.
+fn holder<'a>(rows: &'a [Row], to: &Row, k: Keys) -> Option<&'a Row> {
+    rows.iter().find(|r| {
+        r.id != to.id && r.keys() == Some(k) && ((r.model && to.model) || (r.sketch && to.sketch))
+    })
+}
 
 /// A line of the guide laid out: **bold** in the strong colour, `code` in monospace.
 fn line_job(text: &str, size: f32, color: Color32, strong: Color32, code_bg: Color32) -> LayoutJob {
@@ -164,6 +214,19 @@ pub(super) struct HelpState {
     query: String,
     section: usize,
     report: String,
+    /// The list of shortcuts: what is looked for, whether what has no keys is shown too, the
+    /// line whose new keys are waited for, and what came of the last change.
+    find: String,
+    all: bool,
+    waiting: Option<String>,
+    note: String,
+}
+
+/// A heading in the list of shortcuts.
+fn heading(ui: &mut egui::Ui, text: &str) {
+    let pal = crate::ui::palette(ui.ctx());
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(text).strong().color(pal.accent));
 }
 
 impl NurbixApp {
@@ -299,46 +362,202 @@ impl NurbixApp {
         self.help.guide_open = open;
     }
 
-    fn shortcuts_ui(&mut self, ctx: &egui::Context) {
-        if !self.help.shortcuts_open {
+    /// The keys pressed while a line of the list waits for new ones.
+    fn take_keys(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.help.waiting.clone() else {
+            return;
+        };
+        let (keys, clipboard) = ctx.input_mut(|i| {
+            let mut keys = None;
+            let mut clipboard = false;
+            i.events.retain(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    keys = Some(Keys::new(*key, *modifiers));
+                    false
+                }
+                egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
+                    clipboard = true;
+                    false
+                }
+                egui::Event::Text(_) => false,
+                _ => true,
+            });
+            (keys, clipboard)
+        });
+        if clipboard {
+            self.help.note = tr("these keys copy, cut and paste").into();
             return;
         }
-        let pal = crate::ui::palette(ctx);
+        let Some(k) = keys else { return };
+        if k == Keys::plain(egui::Key::Escape) {
+            self.help.waiting = None;
+            return;
+        }
+        if let Some(why) = k.taken_by_the_program() {
+            self.help.note = tf!("{}: {}", k.shown(), tr(why));
+            return;
+        }
+        let rows = rows();
+        self.help.waiting = None;
+        let Some(to) = rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        self.help.note = match holder(&rows, to, k) {
+            Some(had) => {
+                crate::keys::give(&had.id, had.first, None);
+                tf!("{} was taken from “{}”", k.shown(), had.name)
+            }
+            None => String::new(),
+        };
+        crate::keys::give(&to.id, to.first, Some(k));
+    }
+
+    fn shortcuts_ui(&mut self, ctx: &egui::Context) {
+        if !self.help.shortcuts_open {
+            self.help.waiting = None;
+            crate::keys::set_waiting(false);
+            return;
+        }
+        self.take_keys(ctx);
         let mut open = true;
-        egui::Window::new(tr("Keyboard shortcuts"))
+        crate::ui::task_window(tr("Keyboard shortcuts"))
             .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                let mut group = "";
-                let tall = ui.ctx().content_rect().height() * 0.75;
-                egui::ScrollArea::vertical()
-                    .max_height(tall)
-                    .show(ui, |ui| {
-                        egui::Grid::new("shortcuts")
-                            .num_columns(2)
-                            .spacing([24.0, 6.0])
-                            .show(ui, |ui| {
-                                for &(where_, keys, what) in SHORTCUTS {
-                                    if where_ != group {
-                                        group = where_;
-                                        ui.label(
-                                            egui::RichText::new(tr(where_))
-                                                .strong()
-                                                .color(pal.accent),
-                                        );
-                                        ui.end_row();
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(tr(keys)).monospace().color(pal.text),
-                                    );
-                                    ui.label(tr(what));
-                                    ui.end_row();
-                                }
-                            });
-                    });
-            });
+            .floating(560.0, 600.0)
+            .show(ctx, |ui| self.shortcuts_list(ui));
         self.help.shortcuts_open = open;
+        crate::keys::set_waiting(open && self.help.waiting.is_some());
+    }
+
+    fn shortcuts_list(&mut self, ui: &mut egui::Ui) {
+        let pal = crate::ui::palette(ui.ctx());
+        let h = &mut self.help;
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut h.find)
+                    .hint_text(tr("Search commands"))
+                    .desired_width(220.0),
+            );
+            ui.checkbox(&mut h.all, tr("Those without keys too"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let back = egui::Button::new(tr("Reset all"));
+                if ui
+                    .add_enabled(crate::keys::any_changed(), back)
+                    .on_hover_text(tr("every command has the keys it came with again"))
+                    .clicked()
+                {
+                    crate::keys::reset();
+                    h.note.clear();
+                    h.waiting = None;
+                }
+            });
+        });
+        ui.weak(tr("Click a command's keys, then press the new ones."));
+        if !h.note.is_empty() {
+            ui.colored_label(pal.warn, &h.note);
+        }
+        ui.separator();
+        let find = fold(h.find.trim());
+        let hit = |texts: [&str; 3]| {
+            let hay = fold(&texts.join(" "));
+            find.split_whitespace().all(|w| hay.contains(w))
+        };
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut group = String::new();
+                let mut any = false;
+                for r in rows() {
+                    let now = r.keys();
+                    let shown = now.map_or(String::new(), Keys::shown);
+                    let waits = h.waiting.as_deref() == Some(&r.id);
+                    let has = now.is_some() || crate::keys::changed(&r.id) || waits;
+                    if !(has || h.all || !find.is_empty()) || !hit([&r.group, &r.name, &shown]) {
+                        continue;
+                    }
+                    any = true;
+                    if r.group != group {
+                        group = r.group.clone();
+                        heading(ui, &group);
+                    }
+                    ui.horizontal(|ui| {
+                        let text = if waits {
+                            tr("press the keys…").into()
+                        } else if shown.is_empty() {
+                            "–".into()
+                        } else {
+                            shown.clone()
+                        };
+                        let button = egui::Button::new(egui::RichText::new(text).monospace())
+                            .selected(waits)
+                            .min_size(egui::vec2(150.0, 22.0));
+                        let button = ui
+                            .add(button)
+                            .on_hover_text(tr("click, then press the new keys (Esc: keep them)"));
+                        if button.clicked() {
+                            h.waiting = (!waits).then(|| r.id.clone());
+                            h.note.clear();
+                        }
+                        let room = (ui.available_width() - 92.0).max(80.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(room, 22.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(room);
+                                ui.add(egui::Label::new(&r.name).truncate());
+                            },
+                        );
+                        if now.is_some()
+                            && ui
+                                .small_button("×")
+                                .on_hover_text(tr("no keys for this command"))
+                                .clicked()
+                        {
+                            crate::keys::give(&r.id, r.first, None);
+                        }
+                        if crate::keys::changed(&r.id)
+                            && ui
+                                .small_button("↺")
+                                .on_hover_text(tr("the keys it came with"))
+                                .clicked()
+                        {
+                            let all = rows();
+                            let had = r.first.and_then(|k| holder(&all, &r, k));
+                            if let Some(had) = had {
+                                h.note = tf!(
+                                    "{} was taken from “{}”",
+                                    r.first.map_or(String::new(), Keys::shown),
+                                    had.name
+                                );
+                                crate::keys::give(&had.id, had.first, None);
+                            }
+                            crate::keys::give(&r.id, r.first, r.first);
+                        }
+                    });
+                }
+                let mut said = false;
+                for &(where_, keys, what) in FIXED {
+                    if !hit([tr(where_), tr(what), tr(keys)]) {
+                        continue;
+                    }
+                    any = true;
+                    if !said {
+                        said = true;
+                        heading(ui, tr("Mouse and fixed keys"));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(tr(keys)).monospace().color(pal.text));
+                        ui.weak(format!("{}: {}", tr(where_), tr(what)));
+                    });
+                }
+                if !any {
+                    ui.weak(tr("No command matches."));
+                }
+            });
     }
 
     fn report_ui(&mut self, ctx: &egui::Context) {
@@ -496,7 +715,7 @@ mod tests {
         let keys: std::collections::HashSet<&str> =
             crate::i18n::turkish::PAIRS.iter().map(|p| p.0).collect();
         let mut missing: Vec<&str> = Vec::new();
-        for &(where_, k, what) in SHORTCUTS {
+        for &(where_, k, what) in FIXED {
             for t in [where_, k, what] {
                 if !keys.contains(t) && !missing.contains(&t) {
                     missing.push(t);
@@ -504,6 +723,48 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "no Turkish for {missing:?}");
+    }
+
+    #[test]
+    fn no_two_commands_come_with_the_same_keys() {
+        let rows = rows();
+        let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let n = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "a name kept under twice");
+        for r in &rows {
+            let Some(k) = r.first else { continue };
+            assert!(k.taken_by_the_program().is_none(), "{}", r.name);
+            let twice = rows.iter().find(|o| {
+                o.id != r.id
+                    && o.first == Some(k)
+                    && ((o.model && r.model) || (o.sketch && r.sketch))
+            });
+            assert!(
+                twice.is_none(),
+                "{} is also {}'s",
+                k.text(),
+                twice.unwrap().name
+            );
+        }
+        // the keys known from before run what they ran
+        for (k, c) in [
+            ("Ctrl+Z", Cmd::Undo),
+            ("Ctrl+Shift+Z", Cmd::Redo),
+            ("Ctrl+Y", Cmd::Redo),
+            ("Del", Cmd::Delete),
+            ("Ctrl+D", Cmd::Duplicate),
+            ("T", Cmd::Move),
+            ("0", Cmd::Isometric),
+            ("F2", Cmd::SelectFaces),
+        ] {
+            assert_eq!(
+                palette::cmd_of_keys(Keys::parse(k).unwrap()),
+                Some(c),
+                "{k}"
+            );
+        }
     }
 
     #[test]

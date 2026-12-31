@@ -34,6 +34,7 @@ mod links;
 mod job;
 mod job_lean;
 mod job_show;
+mod keys;
 mod lathe;
 mod lathe_show;
 mod lathe_tools;
@@ -128,6 +129,7 @@ fn main() -> eframe::Result {
     i18n::set_lang(i18n::startup_lang(language.as_deref()));
     units::load();
     nav::load();
+    keys::load();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         depth_buffer: 32,

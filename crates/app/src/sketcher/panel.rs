@@ -2,6 +2,7 @@
 //! and settings, and the side panel with the operation the sketch makes and its constraints.
 
 use super::*;
+use crate::keys::Keys;
 use crate::ui::icons::{self, Icon};
 use crate::ui::strip::{self, Btn, Group, Host};
 
@@ -227,6 +228,36 @@ const CONSTRAINTS: &[(&str, Icon, &str, Option<egui::Key>, &str)] = &[
     ("free-end", Icon::SkFreeEnd, "Free end", None, "a spline"),
 ];
 
+/// What keys can run in the sketcher: the act, its name, the key it comes with.
+fn key_acts() -> impl Iterator<Item = (Act, &'static str, Option<egui::Key>)> {
+    use egui::Key;
+    let tools = TOOLS.iter().map(|x| (Act::Tool(x.0), x.2, x.3));
+    let constraints = CONSTRAINTS.iter().map(|x| (Act::Constrain(x.0), x.2, x.3));
+    tools.chain(constraints).chain([
+        (Act::Constrain("dimension"), "Dimension", Some(Key::D)),
+        (Act::Constrain("arc-length"), "Arc length", None),
+        (Act::Construction, "Construction", Some(Key::X)),
+        (Act::TangentCircle, "Tangent circle", None),
+        (Act::Mirror, "Mirror", None),
+        (Act::Project, "Use model edges", None),
+        (Act::Combs, "Combs", None),
+        (Act::Fit, "Fit", Some(Key::F)),
+        (Act::Finish, "Finish", None),
+    ])
+}
+
+/// The name a sketch tool's keys are kept under.
+fn key_id(name: &str) -> String {
+    format!("sketch.{name}")
+}
+
+/// The sketcher's tools for the list of shortcuts: name kept under, name, the keys it comes with.
+pub fn shortcuts() -> Vec<(String, &'static str, Option<Keys>)> {
+    key_acts()
+        .map(|(_, name, k)| (key_id(name), name, k.map(Keys::plain)))
+        .collect()
+}
+
 /// Whether the ribbon has a button of that name.
 #[cfg(test)]
 pub fn has_button(name: &str) -> bool {
@@ -297,8 +328,8 @@ impl Host<Act> for SketchSession {
             ui.set_max_width(320.0);
             ui.horizontal(|ui| {
                 ui.strong(tr(name));
-                if let Some(k) = key {
-                    ui.weak(k.name());
+                if let Some(k) = crate::keys::of(&key_id(name), key.map(Keys::plain)) {
+                    ui.weak(k.shown());
                 }
             });
             if select {
@@ -647,24 +678,18 @@ impl SketchSession {
 
     /// The keys of the tools and constraints (while no field is typed in).
     pub(super) fn shortcuts(&mut self, ui: &egui::Ui) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().egui_wants_keyboard_input() || crate::keys::waiting() {
             return;
         }
-        let pressed = |k: egui::Key| ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
-        if let Some(x) = TOOLS.iter().find(|x| x.3.is_some_and(pressed)) {
-            self.choose_tool(x.0);
-        }
-        if let Some(x) = CONSTRAINTS.iter().find(|x| x.3.is_some_and(pressed)) {
-            self.apply(x.0);
-        }
-        if pressed(egui::Key::D) {
-            self.apply("dimension");
-        }
-        if pressed(egui::Key::X) {
-            self.toggle_construction();
-        }
-        if pressed(egui::Key::F) {
-            self.fit();
+        let acts: Vec<(Act, Keys)> = key_acts()
+            .filter_map(|(a, name, k)| {
+                Some((a, crate::keys::of(&key_id(name), k.map(Keys::plain))?))
+            })
+            .collect();
+        for (k, held) in crate::keys::pressed(ui.ctx()) {
+            if let Some(a) = crate::keys::find(k, acts.iter().copied()).filter(|_| !held) {
+                self.act(a);
+            }
         }
     }
 

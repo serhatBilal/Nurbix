@@ -4668,13 +4668,58 @@ pub fn assemble_scene(
     s
 }
 
-/// The B-Rep edge closest to the cursor (`project` maps world points to screen pixels).
+/// The point of the segment `a`–`c` nearest to the ray from `eye` along `dir`. (Where a cursor
+/// stands between the ends as drawn is not where it stands on the segment: what is further
+/// away is drawn shorter.)
+fn nearest_to_ray(a: Vec3, c: Vec3, eye: Vec3, dir: Vec3) -> Vec3 {
+    let (u, w) = (c - a, a - eye);
+    let (uu, ud, dd) = (u.dot(u), u.dot(dir), dir.dot(dir));
+    let det = uu * dd - ud * ud;
+    if det <= 1e-12 * uu * dd {
+        return a;
+    }
+    let t = (ud * w.dot(dir) - dd * w.dot(u)) / det;
+    a + u * t.clamp(0.0, 1.0)
+}
+
+/// The point of the segment `a`–`c` drawn at the share `t` of the way between its ends as drawn.
+fn drawn_at(a: Vec3, c: Vec3, t: f64, project: &dyn Fn(Vec3) -> Option<[f64; 2]>) -> Vec3 {
+    let on = |k: f64| a + (c - a) * k;
+    let (Some(p), Some(q)) = (project(a), project(c)) else {
+        return on(t);
+    };
+    let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+    let l2 = dx * dx + dy * dy;
+    if l2 <= 0.0 || t <= 0.0 || t >= 1.0 {
+        return on(t);
+    }
+    // (the share drawn rises with the share on the segment)
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        let Some(m) = project(on(mid)) else {
+            return on(t);
+        };
+        if ((m[0] - p[0]) * dx + (m[1] - p[1]) * dy) / l2 < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    on(0.5 * (lo + hi))
+}
+
+/// The B-Rep edge drawn nearest to the cursor within `tolerance_px`, of those `allow` lets
+/// through: `(body id, edge index)`. With `ray` — the eye, the way it looks and the surface
+/// point it meets — an edge behind that point is not taken.
 pub fn pick_edge(
     bodies: &[Body],
     cache: &BuiltCache,
     project: &dyn Fn(Vec3) -> Option<[f64; 2]>,
     cursor: [f64; 2],
     tolerance_px: f64,
+    ray: Option<(Vec3, Vec3, Option<Vec3>)>,
+    allow: &dyn Fn(u64, usize) -> bool,
 ) -> Option<(u64, usize)> {
     let mut best: Option<(f64, (u64, usize))> = None;
     for b in bodies.iter().filter(|b| b.visible) {
@@ -4682,9 +4727,18 @@ pub fn pick_edge(
             continue;
         };
         let wx = b.world_xform();
+        let size = (built.bounds.1 - built.bounds.0).length() * wx.s;
+        let hidden = |a: Vec3, c: Vec3| {
+            ray.is_some_and(|(eye, dir, hit)| {
+                let far = |x: Vec3| (x - eye).dot(dir) / dir.length();
+                let x = nearest_to_ray(a, c, eye, dir);
+                hit.is_some_and(|h| far(x) > far(h) + 1e-2 * size)
+            })
+        };
         for (ei, poly) in built.edge_polys.iter().enumerate() {
             for w in poly.windows(2) {
-                let (Some(p), Some(q)) = (project(wx.point(w[0])), project(wx.point(w[1]))) else {
+                let (a, c) = (wx.point(w[0]), wx.point(w[1]));
+                let (Some(p), Some(q)) = (project(a), project(c)) else {
                     continue;
                 };
                 let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
@@ -4695,7 +4749,11 @@ pub fn pick_edge(
                     0.0
                 };
                 let d = (cursor[0] - p[0] - t * dx).hypot(cursor[1] - p[1] - t * dy);
-                if d <= tolerance_px && best.is_none_or(|(bd, _)| d < bd) {
+                if d <= tolerance_px
+                    && best.is_none_or(|(bd, _)| d < bd)
+                    && !hidden(a, c)
+                    && allow(b.id, ei)
+                {
                     best = Some((d, (b.id, ei)));
                 }
             }
@@ -4736,7 +4794,8 @@ pub fn pick_wire(
             let d = (cursor[0] - p[0] - t * dx).hypot(cursor[1] - p[1] - t * dy);
             // (one that lies on a surface is in front of it)
             let far = |x: Vec3| (x - eye).dot(dir) / dir.length();
-            let hidden = hit.is_some_and(|h| far(a + (c - a) * t) > far(h) + 1e-2 * size);
+            let on = nearest_to_ray(a, c, eye, dir);
+            let hidden = hit.is_some_and(|h| far(on) > far(h) + 1e-2 * size);
             if d <= tolerance_px && !hidden && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, b.id));
             }
@@ -4786,7 +4845,7 @@ pub fn pick_snap(
                 };
                 let d = dist([p[0] + t * dx, p[1] + t * dy]);
                 if d <= edge_px && on_edge.is_none_or(|(bd, _)| d < bd) {
-                    on_edge = Some((d, a + (c - a) * t));
+                    on_edge = Some((d, drawn_at(a, c, t, project)));
                 }
             }
         }
@@ -6712,6 +6771,65 @@ mod tests {
         );
         // in the middle of the face nothing is close
         assert!(snap([50.0, 50.0]).is_none());
+    }
+
+    #[test]
+    fn an_edge_going_away_from_the_eye_is_picked_all_along() {
+        let bar = Geometry::Box {
+            sx: 400.0,
+            sy: 20.0,
+            sz: 20.0,
+        };
+        let bodies = vec![body(1, bar, [0.0; 3])];
+        let mut cache = BuiltCache::default();
+        refresh_cache(&bodies, &mut cache);
+        let mut cam = crate::camera::Camera::default();
+        // from close by the near end, along the bar
+        let look = Vec3::new(1.0, 0.45, -0.35);
+        cam.aim(
+            Vec3::new(60.0, 10.0, 10.0),
+            look,
+            Vec3::new(0.0, 0.0, 1.0),
+            140.0,
+        );
+        let (w, h) = (1200.0, 800.0);
+        let project = |v: Vec3| cam.project(v, w, h);
+        let mut seen = 0;
+        for k in 1..40 {
+            // the upper edge at the front
+            let on = Vec3::new(10.0 * k as f64, 0.0, 20.0);
+            let Some(c) =
+                project(on).filter(|c| (0.0..w).contains(&c[0]) && (0.0..h).contains(&c[1]))
+            else {
+                continue;
+            };
+            seen += 1;
+            let (eye, dir) = cam.ray(c[0] / w * 2.0 - 1.0, 1.0 - c[1] / h * 2.0, w / h);
+            // (the surface met a hair below the edge)
+            let ray = Some((eye, dir, Some(on)));
+            let got = pick_edge(&bodies, &cache, &project, c, 6.0, ray, &|_, _| true);
+            let poly = &cache.get(1).unwrap().edge_polys[got.expect("an edge").1];
+            assert!(
+                poly.iter()
+                    .all(|p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9),
+                "{k}: {poly:?}"
+            );
+            // measuring there gives the point clicked, not one further along
+            let at = pick_snap(&bodies, &cache, &project, c, 2.0, 6.0).unwrap();
+            assert!((at - on).length() < 0.05, "{k}: {at:?} for {on:?}");
+        }
+        assert!(seen > 20, "{seen} in view");
+        // the edges behind the bar are not taken through it
+        let top = Vec3::new(100.0, 0.0, 10.0);
+        let c = project(top).unwrap();
+        let (eye, dir) = cam.ray(c[0] / w * 2.0 - 1.0, 1.0 - c[1] / h * 2.0, w / h);
+        let ray = Some((eye, dir, Some(top)));
+        let through = pick_edge(&bodies, &cache, &project, c, 1e4, ray, &|_, e| {
+            let poly = &cache.get(1).unwrap().edge_polys[e];
+            poly.iter()
+                .all(|p| (p.y - 20.0).abs() < 1e-9 && p.z.abs() < 1e-9)
+        });
+        assert!(through.is_none());
     }
 
     #[test]

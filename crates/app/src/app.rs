@@ -30,6 +30,7 @@ mod family;
 mod fasteners;
 mod fea;
 mod gview;
+mod halo;
 mod help;
 mod holes;
 mod inspector;
@@ -52,6 +53,7 @@ mod own;
 mod palette;
 mod parameters;
 mod patterns;
+mod picking;
 mod plastic;
 mod pointing;
 mod project;
@@ -460,6 +462,14 @@ pub struct NurbixApp {
     theme: crate::ui::theme::Theme,
     theme_changed: bool,
     settings_open: bool,
+    /// The command run last, for Edit > Repeat the last command.
+    last_cmd: Option<palette::Cmd>,
+    /// The kinds of faces and edges the picking modes keep to, and what a click would pick.
+    pick_kinds: (picking::FaceKind, picking::EdgeKind),
+    hover: picking::Hover,
+    /// The ring of commands round the pointer; it is asked for by its command.
+    halo: Option<halo::Halo>,
+    halo_asked: bool,
     /// The ribbon's chosen tab.
     ribbon_tab: usize,
     /// The view cube's turn under way.
@@ -782,6 +792,11 @@ impl NurbixApp {
             theme: crate::ui::theme::Theme::saved(),
             theme_changed: false,
             settings_open: false,
+            last_cmd: None,
+            pick_kinds: Default::default(),
+            hover: Default::default(),
+            halo: None,
+            halo_asked: false,
             ribbon_tab: 0,
             view_turn: None,
             tree_open: true,
@@ -1176,37 +1191,12 @@ impl NurbixApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.sketch.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.sketch.is_some()
+            || self.halo.is_some()
+            || ctx.egui_wants_keyboard_input()
+            || crate::keys::waiting()
+        {
             return;
-        }
-        let (undo, redo, del, fit, k0, k1, k3, k7) = ctx.input(|i| {
-            let cmd = i.modifiers.command;
-            (
-                cmd && !i.modifiers.shift && i.key_pressed(Key::Z),
-                (cmd && i.modifiers.shift && i.key_pressed(Key::Z))
-                    || (cmd && i.key_pressed(Key::Y)),
-                i.key_pressed(Key::Delete),
-                i.key_pressed(Key::F),
-                i.key_pressed(Key::Num0),
-                i.key_pressed(Key::Num1),
-                i.key_pressed(Key::Num3),
-                i.key_pressed(Key::Num7),
-            )
-        });
-        let (save, open) = ctx.input(|i| {
-            (
-                i.modifiers.command && i.key_pressed(Key::S),
-                i.modifiers.command && i.key_pressed(Key::O),
-            )
-        });
-        if ctx.input(|i| i.key_pressed(Key::F2)) {
-            self.face_mode = !self.face_mode;
-            self.selected_face = None;
-            self.upload_pending = true;
-        }
-        if ctx.input(|i| !i.modifiers.command && i.key_pressed(Key::M)) {
-            self.measure_mode = !self.measure_mode;
-            self.measure.clear();
         }
         // Ctrl+C in measure mode copies the result as text
         if self.measure_mode
@@ -1216,61 +1206,54 @@ impl NurbixApp {
             ctx.copy_text(measure_text(&self.measure));
             self.status = tr("Measurement copied").into();
         }
-        if ctx.input(|i| !i.modifiers.command && i.key_pressed(Key::E)) {
-            self.edge_mode = !self.edge_mode;
-            self.selected_edge = None;
-            self.upload_pending = true;
-        }
-        if ctx.input(|i| !i.modifiers.command && i.key_pressed(Key::T)) {
-            self.mover.on = !self.mover.on;
-        }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            let idle = !self.mover.on && self.net_tool.is_none() && self.tol_tool.is_none();
             self.mover.on = false;
             self.net_tool = None;
             self.close_tolerances();
+            if idle && self.round.is_none() && self.picked_sub().is_some() {
+                self.drop_sub();
+            }
         }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::D)) {
-            self.when_built(Self::duplicate_selected);
+        for (k, held) in crate::keys::pressed(ctx) {
+            let Some(c) = palette::cmd_of_keys(k) else {
+                continue;
+            };
+            // (a key held down goes on undoing, but does not switch a mode to and fro)
+            if held && !matches!(c, palette::Cmd::Undo | palette::Cmd::Redo) {
+                continue;
+            }
+            if c == palette::Cmd::Delete {
+                self.delete_picked();
+            } else {
+                self.run_cmd(c);
+            }
         }
-        if save {
-            self.save();
-        }
-        if open {
-            self.open_project();
-        }
-        if undo {
-            self.do_undo();
-        }
-        if redo {
-            self.do_redo();
-        }
-        if del && self.drawing_open {
+    }
+
+    /// The delete key: what is picked on the sheet or the callout being set, else the bodies.
+    fn delete_picked(&mut self) {
+        if self.drawing_open {
             // the sheet stands in the model's place: what is picked there, never a body
             let at = self.drawing_preview.at;
             if let Some(sheet) = self.settings.drawing.sheets.get_mut(at) {
                 self.dirty |= dims::remove_picked(sheet, &mut self.drawing_preview);
             }
-        } else if del && self.tol_tool.is_some() {
+        } else if self.tol_tool.is_some() {
             // the callout being set, never the body it is on
             self.remove_callout();
-        } else if del {
+        } else {
             self.delete_selected();
         }
-        if fit {
-            self.fit_view();
-        }
-        if k0 {
-            self.camera.set_iso();
-        }
-        if k1 {
-            self.camera.set_front();
-        }
-        if k3 {
-            self.camera.set_right();
-        }
-        if k7 {
-            self.camera.set_top();
-        }
+    }
+}
+
+/// Whether the keys pressed undo (`true`) or redo (`false`), in the model and in a sketch.
+pub fn undoes(k: crate::keys::Keys) -> Option<bool> {
+    match palette::cmd_of_keys(k)? {
+        palette::Cmd::Undo => Some(true),
+        palette::Cmd::Redo => Some(false),
+        _ => None,
     }
 }
 
@@ -1451,6 +1434,10 @@ impl eframe::App for NurbixApp {
         self.draft_ui(ctx);
         self.interference_ui(ctx);
         self.palette_ui(ctx);
+        if std::mem::take(&mut self.halo_asked) {
+            self.open_halo(ctx);
+        }
+        self.halo_ui(ctx);
         self.settings_ui(ctx);
         self.explode_ui(ctx);
         self.split_ui(ctx);

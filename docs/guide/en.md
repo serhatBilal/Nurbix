@@ -34,7 +34,7 @@ On a narrow window the side panels fold away by themselves; bring them back with
 | F | fit everything |
 | 0, 1, 3, 7 | isometric, front, right, top |
 
-**Help ▸ Keyboard shortcuts** lists every shortcut.
+**Help ▸ Keyboard shortcuts** lists every shortcut and changes them: click a command's keys and press the new ones. **F4** repeats the last command, and **Space** opens the commands most used in a ring round the pointer.
 
 ### Settings
 **Edit ▸ Settings…** chooses the theme (dark or light), the accent colour, the interface scale and the language (English or Türkçe), and whether Nurbix tells you at start when a newer version is out. They are kept for the next start.

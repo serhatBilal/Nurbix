@@ -17,6 +17,8 @@ use eframe::egui;
 pub(super) fn help(c: Cmd) -> &'static str {
     match c {
         Cmd::Templates => "this project kept as what others begin with, and what every new model starts from",
+        Cmd::EdgesLike => "the other edges of the body that are the same picked too, as the rims of all holes of one size",
+        Cmd::Halo => "the commands most used for what is picked, in a ring round the pointer: hold the key, move towards one and let go",
         Cmd::Pattern => "copies of the whole selected body, as new bodies",
         Cmd::FeaturePattern => "a cut, boss or hole of the selected body repeated in a row, a grid or a circle, or mirrored, as one step of its history",
         Cmd::Thread => "a modelled ISO metric thread cut from the picked circular edge into its shaft (at the major diameter) or hole (at the tap drill); size and length in Properties",
@@ -117,7 +119,8 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::CurveIso => "View > Select faces, then click a face",
         Cmd::SheetFromSketch => "Select a sketch's body first",
         Cmd::ReleaseMate => "Select a mated body first",
-        Cmd::Undo | Cmd::Redo => "",
+        Cmd::Undo | Cmd::Redo | Cmd::Again => "",
+        Cmd::EdgesLike => "Pick an edge first",
         _ => "Select a body first",
     }
 }
@@ -129,10 +132,8 @@ pub(super) fn name_and_keys(c: Cmd) -> (String, String) {
         .find(|e| e.0 == c)
         .map_or_else(String::new, |e| tr_path(e.1));
     let last = path.rsplit(" > ").next().unwrap_or("").to_string();
-    match last.split_once("  ") {
-        Some((name, keys)) => (name.to_string(), keys.trim().to_string()),
-        None => (last, String::new()),
-    }
+    let keys = super::palette::cmd_keys(c).map_or(String::new(), |k| k.shown());
+    (last, keys)
 }
 
 /// A submenu's name, in line with the entries that have an icon.
@@ -178,7 +179,10 @@ impl NurbixApp {
 
     /// A menu entry: icon (or a tick where the command is a switch that is on), name, keys.
     pub(super) fn item(&mut self, ui: &mut egui::Ui, c: Cmd, icon: Option<Icon>) {
-        let (name, keys) = name_and_keys(c);
+        let (mut name, keys) = name_and_keys(c);
+        if let (Cmd::Again, Some(last)) = (c, self.last_cmd) {
+            name = format!("{name}: {}", name_and_keys(last).0);
+        }
         let enabled = self.cmd_enabled(c);
         let on = self.cmd_on(c);
         let pal = crate::ui::palette(ui.ctx());
@@ -282,7 +286,7 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::ExportDrawing]);
             });
             ui.menu_button(tr("Edit"), |ui| {
-                self.items(ui, &[Cmd::Undo, Cmd::Redo]);
+                self.items(ui, &[Cmd::Undo, Cmd::Redo, Cmd::Again]);
                 ui.separator();
                 self.items(ui, &[Cmd::Duplicate, Cmd::Delete]);
                 ui.separator();
@@ -473,7 +477,15 @@ impl NurbixApp {
                 self.saved_views_menu(ui);
                 self.items(ui, &[Cmd::LevelOfDetail]);
                 ui.separator();
-                self.items(ui, &[Cmd::SelectFaces, Cmd::SelectEdges]);
+                self.items(
+                    ui,
+                    &[
+                        Cmd::SelectFaces,
+                        Cmd::SelectEdges,
+                        Cmd::EdgesLike,
+                        Cmd::Halo,
+                    ],
+                );
                 ui.separator();
                 self.items(ui, &[Cmd::Explode, Cmd::Render]);
                 ui.separator();

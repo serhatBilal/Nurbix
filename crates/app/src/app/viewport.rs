@@ -181,6 +181,7 @@ impl NurbixApp {
 
         // --- picking ---
         self.view_menu(ui, rect, &resp);
+        let rounding = self.round.is_some() && !self.round_corner;
         if taken || self.net_tool.is_some() {
             // (a click on a handle picks nothing behind it, nor one beside the control points)
         } else if resp.clicked_by(PointerButton::Primary)
@@ -200,10 +201,7 @@ impl NurbixApp {
             }
         } else if resp.clicked_by(PointerButton::Primary) && self.face_mode {
             if let Some(p) = resp.interact_pointer_pos() {
-                let nx = ((p.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
-                let ny = (1.0 - (p.y - rect.top()) / rect.height() * 2.0) as f64;
-                let (o, dir) = self.camera.ray(nx, ny, aspect as f64);
-                let hit = pick_face(&self.shown_bodies(), &self.cache, o, dir);
+                let hit = self.face_at(rect, p);
                 self.face_hit = hit.map(|(_, _, p)| p);
                 self.selected_face = hit.map(|(id, f, _)| (id, f));
                 if let Some((id, _)) = self.selected_face {
@@ -233,18 +231,17 @@ impl NurbixApp {
                     self.measure.push(pt);
                 }
             }
-        } else if resp.clicked_by(PointerButton::Primary) && self.edge_mode {
+        } else if resp.clicked_by(PointerButton::Primary) && (self.edge_mode || rounding) {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (w, h) = (rect.width() as f64, rect.height() as f64);
                 let cam = self.camera.clone();
                 let project = move |v: nurbix_nurbs::Vec3| cam.project(v, w, h);
                 let cursor = [(p.x - rect.left()) as f64, (p.y - rect.top()) as f64];
-                let hit = pick_edge(&self.shown_bodies(), &self.cache, &project, cursor, 7.0);
+                let hit = self.edge_at(rect, p);
                 // Shift+click collects the edge as a curve for surfaces, Ctrl+click adds it
                 // to (or takes it from) the picked edges; so does a plain click while edges are
                 // being rounded or chamfered
                 let collect = ui.input(|i| i.modifiers.shift);
-                let rounding = self.round.is_some() && !self.round_corner;
                 let add = ui.input(|i| i.modifiers.command) || rounding;
                 if collect {
                     if let Some((id, ei)) = hit {
@@ -294,20 +291,7 @@ impl NurbixApp {
             }
         } else if resp.clicked_by(PointerButton::Primary) {
             if let Some(p) = resp.interact_pointer_pos() {
-                let nx = ((p.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
-                let ny = (1.0 - (p.y - rect.top()) / rect.height() * 2.0) as f64;
-                let (o, dir) = self.camera.ray(nx, ny, aspect as f64);
-                let hit = self.body_at(rect, p, (o, dir));
-                match hit {
-                    Some(id) if mods.command => self.toggle_bodies(&self.whole_unit(id)),
-                    None if mods.command => {}
-                    _ if hit != self.selected || !self.also().is_empty() => {
-                        // a component is picked whole, the body under the pointer first
-                        let ids = hit.map_or_else(Vec::new, |id| self.whole_unit(id));
-                        self.pick_bodies(&ids);
-                    }
-                    _ => {}
-                }
+                self.pick_click(rect, p, mods.command);
             }
         }
 
@@ -631,6 +615,7 @@ impl NurbixApp {
         self.net_draw(ui, rect);
         self.mover_ui(ui, rect);
         self.draw_select_box(ui, rect);
+        self.hover_ui(ui, rect, &resp);
         self.tol_paint(ui, rect);
         self.view_cube(ui, rect);
         self.view_bar(ui, rect);

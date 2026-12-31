@@ -13,9 +13,9 @@ use std::f64::consts::PI;
 
 mod marks;
 mod panel;
-pub use panel::end_combo;
 #[cfg(test)]
 pub use panel::has_button;
+pub use panel::{end_combo, shortcuts};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -1233,19 +1233,12 @@ impl SketchSession {
         let snapped = aim.map(|(w, _)| w);
 
         // input
-        let (undo, redo) = ui.input(|i| {
-            (
-                i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                i.modifiers.command
-                    && (i.key_pressed(egui::Key::Y)
-                        || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
-            )
-        });
-        if undo {
-            self.undo_step();
-        }
-        if redo {
-            self.redo_step();
+        for (k, _) in crate::keys::pressed(ui.ctx()) {
+            match crate::app::undoes(k).filter(|_| !crate::keys::waiting()) {
+                Some(true) => self.undo_step(),
+                Some(false) => self.redo_step(),
+                None => {}
+            }
         }
         let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
         if resp.drag_started_by(PointerButton::Primary) && self.tool == Tool::Select {

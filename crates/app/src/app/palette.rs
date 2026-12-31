@@ -4,6 +4,7 @@
 use super::leave::Go;
 use super::NurbixApp;
 use crate::i18n::tr;
+use crate::keys::Keys;
 use crate::model::{world_bounds, Analysis, Geometry};
 use crate::sketch::{SketchData, SketchOp, SketchPlane};
 use crate::sketcher::{Join, SketchSession};
@@ -33,6 +34,7 @@ pub(super) enum Cmd {
     ExportDrawing,
     Undo,
     Redo,
+    Again,
     Duplicate,
     Move,
     Delete,
@@ -109,6 +111,8 @@ pub(super) enum Cmd {
     SelectFaces,
     Measure,
     SelectEdges,
+    EdgesLike,
+    Halo,
     About,
     RepairMesh,
     SmoothMesh,
@@ -164,8 +168,8 @@ pub(super) enum Cmd {
 
 /// Every command: what the menu calls it, and words it is also found by.
 pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
-    (Cmd::OpenProject, "File > Open project…  Ctrl+O", "aç proje"),
-    (Cmd::Save, "File > Save  Ctrl+S", "kaydet"),
+    (Cmd::OpenProject, "File > Open project…", "aç proje"),
+    (Cmd::Save, "File > Save", "kaydet"),
     (Cmd::SaveAs, "File > Save as…", "farklı kaydet"),
     (
         Cmd::Templates,
@@ -238,10 +242,15 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "File > Export drawing (PDF / SVG / DXF)…",
         "teknik resim çizim tolerans pdf",
     ),
-    (Cmd::Undo, "Edit > Undo  Ctrl+Z", "geri al"),
-    (Cmd::Redo, "Edit > Redo  Ctrl+Shift+Z", "yinele ileri al"),
-    (Cmd::Duplicate, "Edit > Duplicate  Ctrl+D", "çoğalt kopyala"),
-    (Cmd::Delete, "Edit > Delete  Del", "sil"),
+    (Cmd::Undo, "Edit > Undo", "geri al"),
+    (Cmd::Redo, "Edit > Redo", "yinele ileri al"),
+    (
+        Cmd::Again,
+        "Edit > Repeat the last command",
+        "son komutu tekrarla",
+    ),
+    (Cmd::Duplicate, "Edit > Duplicate", "çoğalt kopyala"),
+    (Cmd::Delete, "Edit > Delete", "sil"),
     (
         Cmd::Parameters,
         "Edit > Parameters…",
@@ -304,7 +313,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Move,
-        "Modify > Move / rotate  T",
+        "Modify > Move / rotate",
         "taşı döndür çevir kaydır konum gizmo",
     ),
     (Cmd::Pattern, "Modify > Pattern…", "desen çoğalt dizi"),
@@ -418,11 +427,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "Analysis > Strength study…",
         "fea finite element stress static modal buckling fatigue sonlu eleman gerilme analiz frekans dayanım yorulma burkulma",
     ),
-    (Cmd::FitAll, "View > Fit all  F", "sığdır görünüm"),
-    (Cmd::Isometric, "View > Isometric  0", "izometrik görünüm"),
-    (Cmd::Front, "View > Front  1", "ön görünüm"),
-    (Cmd::Right, "View > Right  3", "sağ görünüm"),
-    (Cmd::Top, "View > Top  7", "üst görünüm"),
+    (Cmd::FitAll, "View > Fit all", "sığdır görünüm"),
+    (Cmd::Isometric, "View > Isometric", "izometrik görünüm"),
+    (Cmd::Front, "View > Front", "ön görünüm"),
+    (Cmd::Right, "View > Right", "sağ görünüm"),
+    (Cmd::Top, "View > Top", "üst görünüm"),
     (
         Cmd::Orthographic,
         "View > Orthographic",
@@ -509,9 +518,19 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "süreklilik birleşim g1 g2 g3 teğet continuity",
     ),
     (Cmd::Section, "Analysis > Section plane", "kesit düzlem"),
-    (Cmd::SelectFaces, "View > Select faces  F2", "yüz seç"),
-    (Cmd::Measure, "Analysis > Measure  M", "ölç mesafe açı"),
-    (Cmd::SelectEdges, "View > Select edges  E", "kenar seç"),
+    (Cmd::SelectFaces, "View > Select faces", "yüz seç"),
+    (Cmd::Measure, "Analysis > Measure", "ölç mesafe açı"),
+    (Cmd::SelectEdges, "View > Select edges", "kenar seç"),
+    (
+        Cmd::EdgesLike,
+        "View > All edges like it",
+        "benzer kenarlar aynı delik çap seç",
+    ),
+    (
+        Cmd::Halo,
+        "View > Commands round the pointer",
+        "halka menü imleç hızlı radial marking",
+    ),
     (Cmd::About, "Help > About Nurbix", "hakkında sürüm"),
     (
         Cmd::RepairMesh,
@@ -781,6 +800,96 @@ pub(super) fn search(query: &str) -> Vec<Cmd> {
     found.into_iter().map(|(.., c)| c).collect()
 }
 
+/// The keys commands come with; Help > Keyboard shortcuts changes them.
+const FIRST_KEYS: &[(Cmd, &str)] = &[
+    (Cmd::OpenProject, "Ctrl+O"),
+    (Cmd::Save, "Ctrl+S"),
+    (Cmd::Undo, "Ctrl+Z"),
+    (Cmd::Redo, "Ctrl+Shift+Z"),
+    (Cmd::Duplicate, "Ctrl+D"),
+    (Cmd::Delete, "Del"),
+    (Cmd::Move, "T"),
+    (Cmd::FitAll, "F"),
+    (Cmd::Isometric, "0"),
+    (Cmd::Front, "1"),
+    (Cmd::Right, "3"),
+    (Cmd::Top, "7"),
+    (Cmd::SelectFaces, "F2"),
+    (Cmd::Measure, "M"),
+    (Cmd::SelectEdges, "E"),
+    (Cmd::Again, "F4"),
+    (Cmd::Halo, "Space"),
+];
+
+/// Keys that run a command beside its own, for as long as those are the ones it came with.
+const MORE_KEYS: &[(Cmd, &str)] = &[
+    (Cmd::Redo, "Ctrl+Y"),
+    #[cfg(target_os = "macos")]
+    (Cmd::Delete, "Backspace"),
+];
+
+/// The name a command's keys are kept under.
+pub(super) fn key_id(c: Cmd) -> String {
+    format!("{c:?}")
+}
+
+/// The keys the command comes with.
+pub(super) fn first_keys(c: Cmd) -> Option<Keys> {
+    let k = FIRST_KEYS.iter().find(|k| k.0 == c)?;
+    Keys::parse(k.1)
+}
+
+/// The command's keys now.
+pub(super) fn cmd_keys(c: Cmd) -> Option<Keys> {
+    crate::keys::of(&key_id(c), first_keys(c))
+}
+
+/// The command the keys pressed run.
+pub(super) fn cmd_of_keys(k: Keys) -> Option<Cmd> {
+    let own: Vec<(Cmd, Keys)> = COMMANDS
+        .iter()
+        .filter_map(|e| Some((e.0, cmd_keys(e.0)?)))
+        .collect();
+    let more = MORE_KEYS
+        .iter()
+        .filter(|m| !crate::keys::changed(&key_id(m.0)))
+        .filter_map(|m| Some((m.0, Keys::parse(m.1)?)));
+    crate::keys::find(k, own.iter().copied()).or_else(|| crate::keys::find(k, more))
+}
+
+/// Whether Edit > Repeat the last command goes back to it (not to what is undone, looked at
+/// from another side or saved in between).
+fn repeats(c: Cmd) -> bool {
+    !matches!(
+        c,
+        Cmd::Again
+            | Cmd::Halo
+            | Cmd::EdgesLike
+            | Cmd::Undo
+            | Cmd::Redo
+            | Cmd::Delete
+            | Cmd::New
+            | Cmd::OpenProject
+            | Cmd::Save
+            | Cmd::SaveAs
+            | Cmd::FitAll
+            | Cmd::Isometric
+            | Cmd::Front
+            | Cmd::Right
+            | Cmd::Top
+            | Cmd::SelectFaces
+            | Cmd::SelectEdges
+            | Cmd::Settings
+            | Cmd::Shortcuts
+            | Cmd::Guide
+            | Cmd::Report
+            | Cmd::About
+            | Cmd::ToggleTheme
+            | Cmd::ToggleTree
+            | Cmd::ToggleProps
+    )
+}
+
 /// What the command search window holds while open.
 #[derive(Default)]
 pub(super) struct Palette {
@@ -856,6 +965,7 @@ impl NurbixApp {
         match c {
             Cmd::Undo => !self.undo.is_empty(),
             Cmd::Redo => !self.redo.is_empty(),
+            Cmd::Again => self.last_cmd.is_some_and(|c| self.cmd_enabled(c)),
             Cmd::Duplicate
             | Cmd::Delete
             | Cmd::Pattern
@@ -884,7 +994,7 @@ impl NurbixApp {
             Cmd::Fillet | Cmd::Chamfer => {
                 self.selected_edge.is_some() || self.selected_face.is_some()
             }
-            Cmd::Thread | Cmd::SurfExtend => self.selected_edge.is_some(),
+            Cmd::Thread | Cmd::SurfExtend | Cmd::EdgesLike => self.selected_edge.is_some(),
             Cmd::MoveFace
             | Cmd::DraftFaces
             | Cmd::DeleteFace
@@ -956,6 +1066,9 @@ impl NurbixApp {
         if !self.cmd_enabled(c) {
             return;
         }
+        if repeats(c) {
+            self.last_cmd = Some(c);
+        }
         if needs_bodies(c) && !self.cache.holds(&self.bodies) {
             // once they are built, rather than building them here with the window waiting
             self.when_built(move |app| app.run_cmd(c));
@@ -987,6 +1100,11 @@ impl NurbixApp {
             Cmd::ExportDrawing => self.drawing_open = true,
             Cmd::Undo => self.do_undo(),
             Cmd::Redo => self.do_redo(),
+            Cmd::Again => {
+                if let Some(c) = self.last_cmd {
+                    self.run_cmd(c);
+                }
+            }
             Cmd::Duplicate => self.duplicate_selected(),
             Cmd::Move => self.mover.on = !self.mover.on,
             Cmd::Delete => self.delete_selected(),
@@ -1155,6 +1273,9 @@ impl NurbixApp {
                 self.selected_corner = None;
                 self.upload_pending = true;
             }
+            Cmd::EdgesLike => self.pick_edges_like(),
+            // (asks for the pointer: opened with the next frame's drawing)
+            Cmd::Halo => self.halo_asked = true,
             Cmd::About => self.about_open = true,
             Cmd::Guide => self.help.guide_open = true,
             Cmd::Shortcuts => self.help.shortcuts_open = true,
@@ -1231,6 +1352,7 @@ impl NurbixApp {
     pub(super) fn palette_ui(&mut self, ctx: &egui::Context) {
         if self.sketch.is_none()
             && self.palette.is_none()
+            && !crate::keys::waiting()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K))
         {
             self.palette = Some(Palette::default());
@@ -1305,11 +1427,13 @@ impl NurbixApp {
                                 .find(|(k, ..)| k == c)
                                 .map_or("", |(_, n, _)| *n);
                             let enabled = self.cmd_enabled(*c);
-                            let resp = ui.add_enabled(
-                                enabled,
+                            let mut button =
                                 egui::Button::selectable(i == p.pick, crate::i18n::tr_path(name))
-                                    .frame_when_inactive(false),
-                            );
+                                    .frame_when_inactive(false);
+                            if let Some(k) = cmd_keys(*c) {
+                                button = button.shortcut_text(k.shown());
+                            }
+                            let resp = ui.add_enabled(enabled, button);
                             if i == p.pick {
                                 resp.scroll_to_me(None);
                             }
