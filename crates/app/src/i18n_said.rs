@@ -184,6 +184,8 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("the faces' curvature cannot run on into these rounds: one is cut short by another or by a face it touches", "yüzlerin eğriliği bu radyuslarda sürdürülemiyor: biri bir başkası ya da değdiği bir yüz tarafından kesiliyor"),
     ("these edges cannot be done in one step: their rounds or bevels run over each other; do them one after another", "bu kenarlar tek adımda yapılamıyor: radyusları ya da pahları birbirinin üzerine geliyor; sırayla yapın"),
     ("wall thickness collapses the profile", "duvar kalınlığı profili yok ediyor"),
+    ("a scale factor must be more than 0", "ölçek çarpanı 0'dan büyük olmalı"),
+    ("a face parallel to a free-form one can only be scaled by one factor all round", "serbest biçimli bir yüze paralel olan yüz yalnızca her yönde aynı çarpanla ölçeklenebilir"),
     ("only solids bounded by planes, cylinders, spheres and cones (straight or circular edges) can be shelled", "yalnızca düzlem, silindir, küre ve konilerle sınırlı katıların (düz ya da çember kenarlı) içi boşaltılabilir"),
     ("the face to open does not exist", "açılacak yüz yok"),
     ("cavity boolean failed: {}", "boşluk gövdeden çıkarılamadı: {}"),

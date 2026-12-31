@@ -55,6 +55,18 @@ def test_booleans():
     assert close(sum(f.area for f in walls), 2 * math.pi * 5 * 10, 1e-6)
 
 
+def test_stretched():
+    rod = nurbix.cylinder(5, 10)
+    s = rod.stretched((2, 1, 1), about=(0, 0, 5))
+    assert s.closed and close(s.volume, 2 * rod.volume, 1e-3), s.volume
+    assert close(rod.stretched((1, 1, 3)).volume, 3 * rod.volume)
+    try:
+        rod.stretched((1, 0, 1))
+        raise AssertionError("accepted")
+    except ValueError:
+        pass
+
+
 def test_fillet_chamfer_shell():
     b = nurbix.box(40, 30, 20)
     upright = [e.index for e in b.edges if e.kind == "line" and close(e.length, 20)]

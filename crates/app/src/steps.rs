@@ -388,7 +388,10 @@ impl Names {
                     }
                     any
                 }
-                FaceEdit::Boss { .. } | FaceEdit::Thicken { .. } | FaceEdit::Trim { .. } => false,
+                FaceEdit::Boss { .. }
+                | FaceEdit::Thicken { .. }
+                | FaceEdit::Scale { .. }
+                | FaceEdit::Trim { .. } => false,
             },
             _ => false,
         }

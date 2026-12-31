@@ -32,8 +32,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Chamfers with two distances,** or with a distance and an angle. Both are drawn on the picked edges while the
   window is open, and a click exchanges the two faces. They work on straight and round edges, whole rims, tangent
   chains and edges between curved faces, and both values can be parameters.
+- **Scale** (Modify menu): a body made larger or smaller by one factor, by another along each axis, or to a size
+  you type, as a step of its history. The new outline is drawn while you choose; faces stay exact, so a round hole
+  scaled along one axis is an exact ellipse. Also for the assistant (`scale`) and in Python (`stretched`).
 
 ### Fixed
+- **Strength analysis:** a count could run over while the inside of a body was told from its outside.
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point
   under the pointer; it was taken further along the edge.
 

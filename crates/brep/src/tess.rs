@@ -1581,6 +1581,24 @@ fn align_start(seq: Poly, axis: usize, period: f64, target: f64, near: f64) -> P
     Poly { uv: nuv, p3: np3 }
 }
 
+/// The `v` of the two poles of a surface that closes in a point at both ends of `v`: a sphere, a
+/// curve turned from axis to axis, a B-spline patch closed in `u` with both rows collapsed.
+fn pole_span(surface: &Surface) -> Option<(f64, f64)> {
+    let ends = match surface {
+        Surface::Sphere { .. } => {
+            return Some((-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2))
+        }
+        Surface::Revolution { curve, .. } => match curve.as_ref() {
+            crate::geom::Curve::Nurbs(c) => c.domain(),
+            _ => return None,
+        },
+        Surface::Nurbs(n) if surface.period_u().is_some() => n.domain_v(),
+        _ => return None,
+    };
+    let found = poles(surface).iter().filter(|p| p.1 == 0).count();
+    (found == 2).then_some(ends)
+}
+
 /// The `v` of the pole, apex or point on the axis that a loop once round it (`loop_v`, the way
 /// `w_positive`) closes the face `face` towards.
 fn pole_v(surface: &Surface, face: &Face, w_positive: bool, loop_v: &[Uv]) -> Option<f64> {
@@ -1617,6 +1635,25 @@ fn pole_v(surface: &Surface, face: &Face, w_positive: bool, loop_v: &[Uv]) -> Op
         } => {
             let t = semi_angle.tan();
             (t.abs() > 1e-12).then(|| -radius / t)
+        }
+        // a curve turned whose end lies on the axis
+        Surface::Revolution { curve, .. } => {
+            let ends = match curve.as_ref() {
+                crate::geom::Curve::Nurbs(c) => c.domain(),
+                _ => return None,
+            };
+            let on_axis = |v: f64| {
+                let p = curve.point(v);
+                poles(surface)
+                    .iter()
+                    .any(|(q, _)| (*q - p).length() < 1e-12 * (1.0 + p.length()))
+            };
+            match (on_axis(ends.0), on_axis(ends.1)) {
+                (true, true) if w_positive == face.same_sense => Some(ends.1),
+                (true, _) => Some(ends.0),
+                (false, true) => Some(ends.1),
+                _ => None,
+            }
         }
         // a B-spline patch closed in u whose v boundary collapses to a point
         Surface::Nurbs(n) => {
@@ -2026,7 +2063,7 @@ fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<P
     let surface = &face.surface;
     let (pu, pv) = match (surface, surface.period_u(), surface.period_v()) {
         (Surface::Torus { major, minor, .. }, Some(pu), _) if minor >= major => (pu, None),
-        (Surface::Sphere { .. }, Some(pu), _) => (pu, None),
+        (_, Some(pu), _) if pole_span(surface).is_some() => (pu, None),
         (_, Some(pu), Some(pv)) => (pu, Some(pv)),
         _ => return Some(None),
     };
@@ -2090,7 +2127,7 @@ fn whole_surface(face: &Face, p: &TessParams, rings: &[Poly]) -> Option<Option<P
                     false => (inner - half + tip, inner + half - tip),
                 }
             }
-            _ => (-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+            _ => pole_span(surface)?,
         },
     };
     let u1 = u0 + pu;

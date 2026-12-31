@@ -44,6 +44,7 @@ pub mod sheet;
 pub mod shell;
 pub mod sketch2d;
 pub mod ssi;
+pub mod stretch;
 pub mod surfacing;
 pub mod sweep;
 pub mod tess;

@@ -66,6 +66,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Lip => "a lip raised from, or a groove cut into, the picked rim of a shelled body",
         Cmd::Mirror => "the body's mirror image joined to it, or as a body that follows it: across a main plane, the flat face picked or a reference plane",
         Cmd::SurfOffset => "the selected surface body's parallel at a distance, as a body that follows it",
+        Cmd::Scale => "the selected body made larger or smaller: by one factor, another along each axis, or to a size",
         Cmd::SurfThicken => "the selected surface body made a solid of a thickness, as a step of its history",
         Cmd::SurfExtend => "the surface carried on past the edge picked (E), tangent to it",
         Cmd::SurfTrim => "the selected surface body cut exactly by a surface, a solid or curves laid on it, one side kept; or both surfaces cut and joined",
@@ -394,6 +395,7 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::Boss, Cmd::Lip, Cmd::OwnFeature]);
                 ui.separator();
                 self.item(ui, Cmd::Move, Some(Icon::Move));
+                self.item(ui, Cmd::Scale, Some(Icon::Scale));
                 self.items(ui, &[Cmd::Pattern, Cmd::FeaturePattern]);
                 self.item(ui, Cmd::Mirror, Some(Icon::Mirror));
                 ui.menu_button(sub("Mirror copy"), |ui| {

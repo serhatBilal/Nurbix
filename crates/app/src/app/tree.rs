@@ -82,6 +82,7 @@ fn body_icon(label: &str) -> Icon {
         "Skin surface" | "Coons surface" | "Gordon surface" | "Fill" | "Blend surface"
         | "Offset surface" | "Extend surface" | "Trim surface" | "Match surface" => Icon::Plane,
         "Thicken" => Icon::Thicken,
+        "Scale" => Icon::Scale,
         "Mirror image" | "Mirror and join" => Icon::Mirror,
         "Mold core" | "Mold cavity" => Icon::Mold,
         "Spline through points"

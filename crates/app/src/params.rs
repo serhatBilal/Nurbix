@@ -84,9 +84,10 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
             let values = &mut Arc::make_mut(p).values;
             values.iter_mut().find(|v| v.0 == field).map(|v| &mut v.1)
         }
-        Geometry::FaceEdit { edit, .. } => edit
-            .value_mut()
-            .and_then(|(name, v)| (name == field).then_some(v)),
+        Geometry::FaceEdit { edit, .. } => {
+            let mut own = edit.values_mut().into_iter();
+            own.find(|(name, _)| *name == field).map(|(_, v)| v)
+        }
         Geometry::Linked { make, .. } => {
             use crate::derived::Make as M;
             match (make, field) {
@@ -267,6 +268,10 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Wall",
         "Distance",
         "Second distance",
+        "Factor",
+        "Factor X",
+        "Factor Y",
+        "Factor Z",
         "Bulge",
         "From",
         "To",
@@ -397,8 +402,8 @@ pub fn round_places(g: &Geometry) -> Vec<(Vec<u32>, &'static str)> {
             Geometry::FilletCorner { .. } => out.push((at, "Corner radius")),
             Geometry::Shell { .. } => out.push((at, "Wall")),
             Geometry::FaceEdit { edit, .. } => {
-                if let Some((name, _)) = edit.clone().value_mut() {
-                    out.push((at, name));
+                for (name, _) in edit.clone().values_mut() {
+                    out.push((at.clone(), name));
                 }
             }
             Geometry::Pattern { kind, .. } => {

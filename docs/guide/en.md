@@ -93,6 +93,7 @@ A sketch is a drawing on a plane. Start one on a main plane (**Create ▸ Sketch
 - **Shell:** **Modify ▸ Shell…** hollows the body to a wall thickness; a face picked with **F2** stays open.
 - **Hole:** pick a flat face (**F2**), then **Modify ▸ Hole…**: simple, counterbored, countersunk or tapped, metric sizes M1.6 to M24, through or to a depth.
 - **Thread:** pick the round edge at a shaft's or hole's end, then **Modify ▸ Thread**.
+- **Scale:** **Modify ▸ Scale…** makes a body larger or smaller: by a factor, by another along each axis, or to a size you type.
 - **Pattern, mirror, boolean, split:** **Modify ▸ Pattern…** (copies in a row or round an axis), **Feature pattern…**, **Mirror…** (the image joined to the body, or a body that follows it), **Boolean…** (union, subtract, intersect), **Split body…**.
 - **Standard parts:** **Create ▸ Standard part…** adds bolts, nuts and washers.
 - **Gears:** **Create ▸ Gears…** makes two gears that fit each other: give the teeth, the module and the width. With power and speed it checks their strength. **Insert** puts them in mesh so that one turns the other.

@@ -49,6 +49,8 @@ class Part:
         """The part turned by `angle` degrees about the direction `axis` through `origin`."""
     def scaled(self, factor: float) -> "Part":
         """The part scaled by `factor` about the origin."""
+    def stretched(self, by: Point, about: Point = (0.0, 0.0, 0.0)) -> "Part":
+        """Made larger or smaller by the factors `by` along x, y and z, about a point."""
     def mirrored(self, normal: Point, origin: Point = (0.0, 0.0, 0.0)) -> "Part":
         """The exact mirror image across the plane through `origin` with `normal`."""
     def pattern_linear(self, count: int, step: Point) -> List["Part"]:

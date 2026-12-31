@@ -260,6 +260,9 @@ fn tools() -> Value {
          "inputSchema": schema(json!({}), &[])}
     ]);
     let all = list.as_array_mut().expect("a list");
+    all.push(json!({"name": "scale", "description": "A body made larger or smaller about the point `about` (default the middle of its box), as a step of its history: by `factor` all round, or by `factors` along the axes it was modelled in. Faces stay exact; a round hole scaled unevenly becomes an elliptical one.",
+         "inputSchema": schema(json!({"body": body, "factor": amount,
+            "factors": {"type": "array", "items": amount, "minItems": 3, "maxItems": 3}, "about": point}), &["body"])}));
     all.extend(crate::mcp_parts::tools());
     all.extend(crate::mcp_motion::tools());
     all.extend(crate::mcp_strength::tools());
@@ -707,6 +710,7 @@ impl Session {
             "deviation" => self.deviation(args),
             "relief" => self.relief(args),
             "minkowski" => self.minkowski(args),
+            "scale" => self.scale(args),
             "roof" => self.roof(args),
             "mirror" => {
                 let (body, part) = self.part_of(string(args, "body")?)?;
@@ -1568,6 +1572,13 @@ pub(crate) mod tests {
         let both = json!({"body": "cube", "distance": 1, "second": 2, "angle": 30, "edges": [3]});
         let (t, e) = tool(&mut block, "chamfer", both);
         assert!(e && t.contains("not both"), "{t}");
+        // made twice as long along x
+        let long = json!({"body": "cube", "factors": [2, 1, 1]});
+        let (t, e) = tool(&mut block, "scale", long);
+        assert!(!e, "{t}");
+        assert!((volume(&mut block, "cube") - 1980.0).abs() < 1e-6);
+        let (t, e) = tool(&mut block, "scale", json!({"body": "cube", "factor": 0}));
+        assert!(e && t.contains("more than 0"), "{t}");
         // a STEP file of it reads back as one solid
         let dir = std::env::temp_dir().join(format!("nurbix-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

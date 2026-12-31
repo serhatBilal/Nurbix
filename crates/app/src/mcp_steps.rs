@@ -850,6 +850,50 @@ impl Session {
         told(self.change(i, geom, bound), &part)
     }
 
+    pub(crate) fn scale(&mut self, args: &Value) -> Result<Value, String> {
+        let (body, world) = self.part_of(string(args, "body")?)?;
+        let i = self.index(&body)?;
+        let factors = match (args.get("factor"), args.get("factors")) {
+            (Some(one), None) => vec![self.amount(Some(one), "factor")?],
+            (None, Some(Value::Array(all))) if all.len() == 3 => {
+                let each = all.iter().map(|v| self.amount(Some(v), "factors"));
+                each.collect::<Result<Vec<_>, _>>()?
+            }
+            _ => return Err("give `factor`, or `factors` [x, y, z]".into()),
+        };
+        let place = self.bodies[i].world_xform();
+        let about = match vec3(args.get("about"), "about")? {
+            Some(p) => p,
+            None => {
+                let (lo, hi) = world.bounds().ok_or("the body is empty")?;
+                (lo + hi) * 0.5
+            }
+        };
+        let base = match self.under(i) {
+            Some(base) => base,
+            None => return Err("this body is scaled where it stands already".into()),
+        };
+        let about = place.inverse().point(about);
+        let each = factors.len() == 3;
+        let by = [0, 1, 2].map(|k| factors[if each { k } else { 0 }].v);
+        let edit = crate::model::FaceEdit::Scale {
+            about: [about.x, about.y, about.z],
+            by,
+            each,
+        };
+        let part = base.geom.part().ok_or("the body is not a solid")?;
+        edit.apply(&part)?;
+        let k = params::line_len(&base.geom) as u32;
+        let names = match each {
+            true => ["Factor X", "Factor Y", "Factor Z"],
+            false => ["Factor"; 3],
+        };
+        let bound = (factors.into_iter().zip(names))
+            .map(|(f, name)| (vec![k], name.to_string(), f.expr))
+            .collect();
+        self.change(i, Geometry::FaceEdit { base, edit }, bound)
+    }
+
     pub(crate) fn hole(&mut self, args: &Value) -> Result<Value, String> {
         let (body, world) = self.part_of(string(args, "body")?)?;
         let i = self.index(&body)?;

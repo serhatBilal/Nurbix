@@ -144,6 +144,7 @@ pub enum Icon {
     Copy,
     Explode,
     Thicken,
+    Scale,
     Trash,
     Pencil,
     Up,
@@ -990,6 +991,25 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.20, 0.38), (0.08, 0.5), (0.20, 0.62)]);
             line(&[(0.80, 0.38), (0.92, 0.5), (0.80, 0.62)]);
         }
+        // a small square grown into a large one
+        Icon::Scale => {
+            line(&[
+                (0.10, 0.56),
+                (0.44, 0.56),
+                (0.44, 0.90),
+                (0.10, 0.90),
+                (0.10, 0.56),
+            ]);
+            line(&[
+                (0.10, 0.40),
+                (0.10, 0.10),
+                (0.90, 0.10),
+                (0.90, 0.90),
+                (0.60, 0.90),
+            ]);
+            line(&[(0.52, 0.48), (0.74, 0.26)]);
+            line(&[(0.56, 0.26), (0.74, 0.26), (0.74, 0.44)]);
+        }
         Icon::MoveFace => {
             cube(0.42, 0.50, 0.9);
             line(&[(0.42, 0.38), (0.42, 0.06)]);
@@ -1180,7 +1200,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 140] = [
+pub const ALL: [Icon; 141] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1318,6 +1338,7 @@ pub const ALL: [Icon; 140] = [
     Icon::Copy,
     Icon::Explode,
     Icon::Thicken,
+    Icon::Scale,
     Icon::Trash,
     Icon::Pencil,
     Icon::Up,

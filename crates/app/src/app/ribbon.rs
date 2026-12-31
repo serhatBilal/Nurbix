@@ -90,6 +90,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     "Place",
                     vec![
                         (Run(Cmd::Move), Icon::Move, "Move"),
+                        (Run(Cmd::Scale), Icon::Scale, "Scale"),
                         (
                             List(&[
                                 (Cmd::Pattern, Icon::Pattern),

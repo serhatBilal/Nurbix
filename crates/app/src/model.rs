@@ -295,6 +295,13 @@ pub enum FaceEdit {
     },
     /// The body joined with its own mirror image.
     Mirror(crate::derived::MirrorPlane),
+    /// The whole body made larger or smaller about a point: along each of its axes by a factor
+    /// of its own with `each`, by the first one all round otherwise.
+    Scale {
+        about: [f64; 3],
+        by: [f64; 3],
+        each: bool,
+    },
     /// A feature of one's own placed on a face.
     Placed(Arc<crate::own::Placed>),
     /// A step a member of the family does without: `step`, made on nothing, in its place in
@@ -320,13 +327,18 @@ impl FaceEdit {
         }
     }
 
-    /// The step's one value and its name, where it has one.
-    pub fn value_mut(&mut self) -> Option<(&'static str, &mut f64)> {
+    /// The step's values and their names.
+    pub fn values_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
         match self {
-            FaceEdit::Offset { d, .. } | FaceEdit::Extend { d, .. } => Some(("Distance", d)),
-            FaceEdit::Draft { angle, .. } => Some(("Draft (°)", angle)),
-            FaceEdit::Thicken { d } => Some(("Thickness", d)),
-            _ => None,
+            FaceEdit::Offset { d, .. } | FaceEdit::Extend { d, .. } => vec![("Distance", d)],
+            FaceEdit::Draft { angle, .. } => vec![("Draft (°)", angle)],
+            FaceEdit::Thicken { d } => vec![("Thickness", d)],
+            FaceEdit::Scale { by, each: true, .. } => ["Factor X", "Factor Y", "Factor Z"]
+                .into_iter()
+                .zip(by)
+                .collect(),
+            FaceEdit::Scale { by, .. } => vec![("Factor", &mut by[0])],
+            _ => Vec::new(),
         }
     }
 
@@ -344,6 +356,7 @@ impl FaceEdit {
                 }
             }
             FaceEdit::Thicken { .. } => "Thicken",
+            FaceEdit::Scale { .. } => "Scale",
             FaceEdit::Extend { .. } => "Extend surface",
             FaceEdit::Trim { .. } => "Trim surface",
             FaceEdit::Match { .. } => "Match surface",
@@ -415,6 +428,13 @@ impl FaceEdit {
                     .map_err(|e| e.to_string())?;
                 return Ok(nurbix_brep::unify(&both));
             }
+            FaceEdit::Scale { about, by, each } => {
+                let how = nurbix_brep::stretch::Stretch {
+                    about: v(about),
+                    by: if *each { *by } else { [by[0]; 3] },
+                };
+                return nurbix_brep::stretch::stretched(part, how).map_err(|e| e.to_string());
+            }
             FaceEdit::Placed(p) => return p.apply(part, 0),
             FaceEdit::LeftOut { .. } => return Ok(part.clone()),
         }
@@ -450,6 +470,11 @@ impl FaceEdit {
                 format!("{} (left out)", history(&step.0).pop().unwrap_or_default())
             }
             FaceEdit::Thicken { d } => format!("Thicken {d:.3}"),
+            FaceEdit::Scale { by, each: true, .. } => {
+                let k = by.map(|v| (v * 1e4).round() / 1e4);
+                format!("Scale {} × {} × {}", k[0], k[1], k[2])
+            }
+            FaceEdit::Scale { by, .. } => format!("Scale {}", (by[0] * 1e4).round() / 1e4),
             FaceEdit::Extend { d, .. } => format!("Extend surface {d:.3}"),
             FaceEdit::Match { continuity, .. } => format!("Match surface {continuity:?}"),
             FaceEdit::Sculpt { shaping, .. } => {
@@ -900,7 +925,13 @@ pub fn round_sizes_mut(g: &mut Geometry) -> Vec<(&'static str, &mut f64)> {
             Geometry::FaceEdit { base, edit } => {
                 walk(&mut Arc::make_mut(base).geom, out);
                 let name = edit.label();
-                if let Some((_, v)) = edit.value_mut() {
+                for (what, v) in edit.values_mut() {
+                    let name = match what {
+                        "Factor X" => "Scale X",
+                        "Factor Y" => "Scale Y",
+                        "Factor Z" => "Scale Z",
+                        _ => name,
+                    };
                     out.push((name, v));
                 }
             }
@@ -7451,6 +7482,54 @@ mod tests {
         // too wide for the face, or an angle past the other one, is told
         assert!(build(&g(30.0, false)).error.is_some());
         assert!(build(&g(95.0, true)).error.is_some());
+    }
+
+    #[test]
+    fn a_body_scales_as_a_step_of_its_history() {
+        let drilled = Geometry::Boolean {
+            a: Arc::new(Operand {
+                geom: Geometry::Box {
+                    sx: 10.0,
+                    sy: 10.0,
+                    sz: 4.0,
+                },
+                xf: Xform::IDENTITY,
+            }),
+            b: Arc::new(Operand {
+                geom: Geometry::Cylinder { r: 2.0, h: 8.0 },
+                xf: Xform::translation(Vec3::new(5.0, 5.0, -2.0)),
+            }),
+            op: nurbix_mesh::csg::BoolOp::Subtract,
+        };
+        let was = build(&drilled).volume;
+        let g = |by, each| Geometry::FaceEdit {
+            base: Arc::new(Operand {
+                geom: drilled.clone(),
+                xf: Xform::IDENTITY,
+            }),
+            edit: FaceEdit::Scale {
+                about: [5.0, 5.0, 0.0],
+                by,
+                each,
+            },
+        };
+        let (even, long) = (g([2.0, 9.0, 9.0], false), g([3.0, 1.0, 1.0], true));
+        assert!((build(&even).volume / was - 8.0).abs() < 0.01);
+        assert!((build(&long).volume / was - 3.0).abs() < 0.01);
+        let (lo, hi) = build(&long).bounds;
+        assert!((lo.x + 10.0).abs() < 1e-9 && (hi.x - 20.0).abs() < 1e-9);
+        assert_eq!(history(&even).last().unwrap(), "Scale 2");
+        assert_eq!(history(&long).last().unwrap(), "Scale 3 × 1 × 1");
+        // the factors are values to change, by themselves and by a parameter
+        let mut now = long.clone();
+        let names: Vec<_> = round_sizes_mut(&mut now).iter().map(|s| s.0).collect();
+        assert_eq!(names, ["Scale X", "Scale Y", "Scale Z"]);
+        *crate::params::value_mut(&mut now, "Factor Z").unwrap() = 2.0;
+        assert!((build(&now).volume / was - 6.0).abs() < 0.02);
+        // the faces keep their names, so what was picked on them is found again
+        let part = |g: &Geometry| g.part().unwrap();
+        assert_eq!(part(&drilled).names, part(&long).names);
+        assert!(build(&g([0.0, 1.0, 1.0], true)).error.is_some());
     }
 
     #[test]

@@ -3,7 +3,11 @@
 use super::*;
 
 /// The values of Properties that are counts and factors, not lengths.
-const PLAIN: [&str; 14] = [
+const PLAIN: [&str; 18] = [
+    "Factor",
+    "Factor X",
+    "Factor Y",
+    "Factor Z",
     "Ribs",
     "Count",
     "Count 2",
@@ -182,6 +186,11 @@ impl NurbixApp {
                     }
                     crate::model::FaceEdit::Draft { angle, .. } => {
                         dv(ui, "Draft (°)", angle, -89.0, &mut geom_changed);
+                    }
+                    edit @ crate::model::FaceEdit::Scale { .. } => {
+                        for (name, by) in edit.values_mut() {
+                            dv(ui, name, by, 1e-4, &mut geom_changed);
+                        }
                     }
                     crate::model::FaceEdit::Thicken { d } => {
                         dv(ui, "Thickness", d, f64::MIN, &mut geom_changed);
@@ -890,8 +899,10 @@ impl NurbixApp {
                     ui.label(format!("{} · {step}", tr(name)));
                     let now = *size;
                     // (counts and angles go by their own numbers; a move goes either way)
-                    let plain = ["count", "angle", "Draft"].iter().any(|w| name.contains(w));
-                    let size_only = ["Fillet", "Chamfer", "Corner", "Shell"]
+                    let plain = ["count", "angle", "Draft", "Scale"]
+                        .iter()
+                        .any(|w| name.contains(w));
+                    let size_only = ["Fillet", "Chamfer", "Corner", "Shell", "Scale"]
                         .iter()
                         .any(|w| name.starts_with(w));
                     let drag = if plain {

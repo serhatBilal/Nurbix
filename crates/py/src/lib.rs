@@ -427,6 +427,18 @@ impl PyPart {
         }))
     }
 
+    /// The part made larger or smaller by the factors `by` along x, y and z, about a point.
+    #[pyo3(signature = (by, about = (0.0, 0.0, 0.0)))]
+    fn stretched(&self, by: P3, about: P3) -> PyResult<PyPart> {
+        let how = nurbix_brep::stretch::Stretch {
+            about: Vec3::new(about.0, about.1, about.2),
+            by: [by.0, by.1, by.2],
+        };
+        nurbix_brep::stretch::stretched(&self.part, how)
+            .map(PyPart::new)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
     /// This part and `other` as one (`a + b`).
     fn union(&self, py: Python<'_>, other: &PyPart) -> PyResult<PyPart> {
         self.combine(py, other, BoolOp::Union)

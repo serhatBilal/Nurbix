@@ -798,6 +798,12 @@ enum FaceEditDto {
     Thicken {
         d: f64,
     },
+    /// The body made larger or smaller, by one factor (the first) or with `each` by three.
+    Scale {
+        about: [f64; 3],
+        by: [f64; 3],
+        each: bool,
+    },
     Extend {
         edge: EdgeDto,
         d: f64,
@@ -2287,6 +2293,11 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
                         outside: lip.outside,
                     },
                     E::Thicken { d } => FaceEditDto::Thicken { d: *d },
+                    E::Scale { about, by, each } => FaceEditDto::Scale {
+                        about: *about,
+                        by: *by,
+                        each: *each,
+                    },
                     E::Extend { edge, d } => FaceEditDto::Extend {
                         edge: edge_to(edge),
                         d: *d,
@@ -2701,6 +2712,7 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                         },
                     },
                     FaceEditDto::Thicken { d } => E::Thicken { d },
+                    FaceEditDto::Scale { about, by, each } => E::Scale { about, by, each },
                     FaceEditDto::Extend { edge, d } => E::Extend {
                         edge: edge_from(edge),
                         d,
@@ -4304,6 +4316,11 @@ mod tests {
                 angle: 2.5,
             },
             FaceEdit::Delete { face: face(7) },
+            FaceEdit::Scale {
+                about: [1.0, 0.0, -2.5],
+                by: [1.5, 0.75, 2.0],
+                each: true,
+            },
             FaceEdit::Sculpt {
                 face: face(3),
                 shaping: nurbix_brep::sculpt::Shaping {

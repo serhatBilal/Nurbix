@@ -141,6 +141,7 @@ pub(super) enum Cmd {
     Lip,
     SurfOffset,
     SurfThicken,
+    Scale,
     SurfExtend,
     SurfTrim,
     NetPoints,
@@ -641,6 +642,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "sac metal eskiz",
     ),
     (
+        Cmd::Scale,
+        "Modify > Scale…",
+        "ölçekle büyüt küçült boyut",
+    ),
+    (
         Cmd::MoveFace,
         "Modify > Move face…",
         "yüz taşı doğrudan düzenle",
@@ -999,6 +1005,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::DeleteFace
             | Cmd::SurfOffset
             | Cmd::SurfThicken
+            | Cmd::Scale
             | Cmd::SurfExtend
             | Cmd::SurfTrim
             | Cmd::NetPoints
@@ -1044,6 +1051,7 @@ impl NurbixApp {
             | Cmd::Mold
             | Cmd::SurfOffset
             | Cmd::SurfThicken
+            | Cmd::Scale
             | Cmd::SurfTrim
             | Cmd::SurfIntersect
             | Cmd::CurveCombine
@@ -1269,6 +1277,7 @@ impl NurbixApp {
             Cmd::MirrorZ => self.mirror_selected([0.0, 0.0, 1.0]),
             Cmd::Boolean => self.bool_dialog = Some((self.selected, None, BoolOp::Subtract)),
             Cmd::Split => self.open_split(),
+            Cmd::Scale => self.when_built(Self::open_scale),
             Cmd::Unify => self.unify_selected(),
             Cmd::MeshToSolid => self.mesh_to_solid(),
             Cmd::Knit => self.open_knit(),

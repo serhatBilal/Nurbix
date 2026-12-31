@@ -731,12 +731,14 @@ impl Body {
                         // (the same way round: it looks out of this one as it does out of the body)
                         let j = f.iter().position(|n| *n == s[0]).unwrap_or(0);
                         let same = f[(j + 1) % 3] == s[1];
-                        votes[id as usize][same as usize] += 1;
+                        let told = &mut votes[id as usize][same as usize];
+                        *told = told.saturating_add(1);
                         continue;
                     }
                     let o = net.near[t as usize][i];
                     if o == NONE {
-                        votes[id as usize][0] += usize::MAX / 4;
+                        // (the end of space: outside, whatever else is told)
+                        votes[id as usize][0] = usize::MAX / 2;
                     } else if part[o as usize] == NONE {
                         part[o as usize] = id;
                         stack.push(o);
