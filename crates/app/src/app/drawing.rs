@@ -164,6 +164,7 @@ fn dressed(
         given: on_sheet(given, k),
         hole_table: setup.hole_table.clone(),
         bend_table: setup.bend_table,
+        cut_table: setup.cut_table,
         revisions: setup.revisions.clone(),
         ..ann.clone()
     }
@@ -266,6 +267,9 @@ pub(crate) fn drawing_views_of(
         &|spec, open| nurbix_brep::cutaway::opened(&hlr_bodies, spec, open),
     );
     ann.bends = bends;
+    for (k, i) in mesh_of.iter().enumerate() {
+        ann.cuts.extend(cuts_of(&bodies[*i], &meshes[k].0));
+    }
     // one part gets its features dimensioned and toleranced; several, as an assembly
     // drawing, only their overall sizes
     // (curves drawn beside a part are none themselves)
@@ -458,6 +462,54 @@ fn item_box(sheet: &Sheet, it: &nurbix_mesh::drawing::Item) -> Option<[f64; 4]> 
         add([t.at[0] + t.height, t.at[1] + t.height]);
     }
     (b[2] >= b[0]).then_some(b)
+}
+
+/// What the members of a frame are cut from, each kind with a place on one of them that can be
+/// seen in the isometric view, `mesh` being the frame as it stands.
+fn cuts_of(b: &crate::model::Body, mesh: &TriMesh) -> Vec<nurbix_mesh::drawing::CutRow> {
+    let crate::model::Geometry::Linked {
+        from,
+        make: crate::derived::Make::Frame(f),
+    } = &b.geom
+    else {
+        return Vec::new();
+    };
+    let Ok(made) = f.made(from) else {
+        return Vec::new();
+    };
+    let xf = b.world_xform();
+    let back = Side::Isometric.spec().dir;
+    let back = back * (-1.0 / back.length());
+    let density = match b.density == super::properties::UNSET {
+        true => crate::frames::STEEL,
+        false => b.density,
+    };
+    let places = |m: usize| {
+        let (own, group) = (&made.members[m], &f.groups[made.groups[m]]);
+        let [w, h] = group.is.shape.size();
+        // (out of the member itself, towards who looks)
+        let out = back * (0.8 * w.hypot(h) * xf.s);
+        [0.0, 0.25, -0.25].map(move |t| {
+            let p = xf.point(own.mid.o + own.mid.z * (t * own.length));
+            (p, p + out)
+        })
+    };
+    let seen =
+        |o: Vec3| !(0..mesh.triangles.len()).any(|t| ray_hits(o, back, mesh.triangle_vertices(t)));
+    (made.rows.iter())
+        .map(|r| {
+            let mut all = r.members.iter().flat_map(|m| places(*m));
+            let first = all.clone().next().map(|p| p.0);
+            nurbix_mesh::drawing::CutRow {
+                count: r.members.len(),
+                section: r.size.clone(),
+                length: crate::cutting::short(r.length * xf.s),
+                cuts: r.cuts_as("FITTED", |t| format!(", {t}°")),
+                mass: format!("{:.2}", 1e-3 * r.mass(density) * xf.s.powi(3)),
+                anchor: all.find(|p| seen(p.1)).map(|p| p.0).or(first),
+            }
+        })
+        .collect()
 }
 
 /// The parts list of an assembly drawing: a row per line of the bill of materials, its
@@ -1544,6 +1596,33 @@ mod tests {
         // the pins' anchor is on a pin, seen from the isometric view's side (its top end)
         let a = rows[1].anchor.unwrap();
         assert!(a.z > 20.0 - 1e-9 && ((a.x - 10.0).hypot(a.y - 15.0) <= 2.0 + 1e-6));
+    }
+
+    #[test]
+    fn a_frame_has_its_cut_list_on_the_sheet() {
+        let bodies = vec![crate::holding::body(
+            3,
+            crate::fittings::tests::stand(900.0),
+        )];
+        let mut cache = BuiltCache::default();
+        refresh_cache(&bodies, &mut cache);
+        let svg = |cut_table: bool| {
+            let setup = Setup {
+                cut_table,
+                ..Setup::default()
+            };
+            let made = drawing_file_of(&bodies, &cache, &setup, "a", DrawingFormat::Svg);
+            String::from_utf8(made.unwrap()).unwrap()
+        };
+        let (without, with) = (svg(false), svg(true));
+        for want in [">SECTION<", ">SHS 50x50x3<", ">45° / 45°<", ">QTY<"] {
+            assert!(with.contains(want) && !without.contains(want), "{want}");
+        }
+        // (each row's number twice: in the table and in a balloon)
+        assert_eq!(
+            with.matches(">3<").count(),
+            without.matches(">3<").count() + 2
+        );
     }
 
     /// The world meshes of the bodies, as the drawing makes them.

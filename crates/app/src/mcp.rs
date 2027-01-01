@@ -281,6 +281,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_compare::tools());
     all.extend(crate::mcp_wires::tools());
     all.extend(crate::mcp_metal::tools());
+    all.extend(crate::mcp_frames::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -687,6 +688,13 @@ impl Session {
             "curve" => self.curve(args),
             "blend" => self.blend(args),
             "sheet_metal" => self.sheet_metal(args),
+            "frame_lines" => self.frame_lines(args),
+            "profiles" => self.profiles(args),
+            "frame" => self.frame(args),
+            "gusset_plates" => self.gusset_plates(args),
+            "end_plates" => self.end_plates(args),
+            "weld_beads" => self.weld_beads(args),
+            "cut_list" => self.cut_list(args),
             "sheet_from_solid" => self.sheet_from_solid(args),
             "lofted_sheet" => self.lofted_sheet(args),
             "sheet_step" => self.sheet_step(args),

@@ -6,7 +6,7 @@ use super::bends::{len_row, lines_of};
 use super::framing::Held;
 use super::NurbixApp;
 use crate::derived::{Make, Source};
-use crate::fittings::{sorted, Between, Fit, Welded};
+use crate::fittings::{between, sorted, Fit, Welded};
 use crate::i18n::{tf, tr, tr_said};
 use crate::model::{refresh_cache, FaceRef, Geometry};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
@@ -339,7 +339,7 @@ impl NurbixApp {
                     return;
                 };
                 for c in corners(p, None, 0.0) {
-                    let new = ordered(p, *k, c.faces, c.flip);
+                    let new = between(p, *k, c.faces, c.flip);
                     let Some(new) = new.filter(|n| c.is.like(&own) && !all.contains(n)) else {
                         continue;
                     };
@@ -412,7 +412,7 @@ impl NurbixApp {
                 let best = found
                     .into_iter()
                     .min_by(|a, b| far(a).total_cmp(&far(b)))
-                    .and_then(|c| Some((ordered(&part, k, c.faces, c.flip)?, c.is)));
+                    .and_then(|c| Some((between(&part, k, c.faces, c.flip)?, c.is)));
                 match best {
                     Some((new, is)) => {
                         if let Some(i) = all.iter().position(|c| *c == new) {
@@ -637,23 +637,6 @@ impl NurbixApp {
             }
         }
     }
-}
-
-/// The corner of two faces of part `k`, the steeper side first.
-fn ordered(part: &Part, k: usize, faces: [usize; 2], flip: bool) -> Option<Between> {
-    let [a, b] = faces;
-    let is = corner_of((part, a), (part, b), flip, 0.0).ok()?;
-    let steep = |i: usize| (is.ways[i].z.abs() * 1e6).round() as i64;
-    // (`flip` is told of the two whichever comes first)
-    let [a, b] = match (steep(1), a) > (steep(0), b) {
-        true => [b, a],
-        false => [a, b],
-    };
-    let of = |f: usize| FaceRef::of(part, f).map(|r| (k, r));
-    Some(Between {
-        sides: [of(a)?, of(b)?],
-        flip,
-    })
 }
 
 /// The plate an end gets first: a foot with holes where it looks down, else a cap.

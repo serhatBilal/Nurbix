@@ -120,7 +120,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Caps, plugs and feet with bolt holes** on the ends of members, which can be made shorter for them.
 - **Weld beads** along the seams between solids, found by themselves: in one run or in stretches, with their length and
   mass; flush seams and places with no room for a bead are told apart.
-- **Cut list** of a frame: count, section, length, end cuts and mass, to copy or to save as CSV.
+- **Cut list** of a frame: count, section, length, end cuts and mass, to copy or to save as CSV, or as a table on the
+  drawing with balloons.
+- **Cutting plan**: which pieces are sawn from which bar of the stock, for one or several lengths of bars, with the saw
+  cut; it tells where no plan takes less.
+- **Strength of frames as beams**, each section worked out from its real outline: bending, torsion and shear.
+- **Frames for AI assistants**: `frame_lines`, `profiles`, `frame`, `gusset_plates`, `end_plates`, `weld_beads` and
+  `cut_list`.
 - **Bend tables**: K-factors, allowances or deductions by thickness, radius and angle, typed in or read from a CSV
   file, in place of one K-factor.
 - **Bends on drawings**: a flat pattern's bend lines say `UP 90° R2`, or have tags and a table.

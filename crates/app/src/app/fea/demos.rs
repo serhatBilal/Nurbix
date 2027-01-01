@@ -148,25 +148,38 @@ impl NurbixApp {
     /// `--demo frame`: a gantry of square tube, braced at its corners, under a load on its
     /// rail and a push at its top.
     pub(in crate::app) fn demo_frame(&mut self) {
-        let mut d = crate::sketch::SketchData::new(crate::sketch::SketchPlane::Xz);
-        for [a, b] in [
-            [[0.0, 0.0], [0.0, 900.0]],
-            [[0.0, 900.0], [1400.0, 900.0]],
-            [[1400.0, 900.0], [1400.0, 0.0]],
-            [[0.0, 650.0], [250.0, 900.0]],
-            [[1400.0, 650.0], [1150.0, 900.0]],
-        ] {
-            let (p, q) = (d.sk.add_point(a[0], a[1]), d.sk.add_point(b[0], b[1]));
-            d.sk.add_line(p, q);
-        }
-        let op = crate::sketch::SketchOp::Weldment { section: 0 };
-        let id = self.add(
-            Geometry::Sketch {
-                data: Arc::new(d),
-                op,
-            },
-            [0.0; 3],
-        );
+        use crate::derived::Make;
+        use crate::frames::{Along, FrameGroup, Frames, Which};
+        let v = |x: f64, z: f64| Vec3::new(x, 0.0, z);
+        let lines = [
+            [v(0.0, 0.0), v(0.0, 900.0)],
+            [v(0.0, 900.0), v(1400.0, 900.0)],
+            [v(1400.0, 900.0), v(1400.0, 0.0)],
+            [v(0.0, 650.0), v(250.0, 900.0)],
+            [v(1400.0, 650.0), v(1150.0, 900.0)],
+        ];
+        let edge = |[a, b]: [Vec3; 2]| {
+            let line = nurbix_brep::Curve::Line { o: a, dir: b - a };
+            nurbix_brep::Edge::new(line, a, b, true)
+        };
+        let wires = nurbix_brep::wire::wire_part(lines.map(edge).into(), "lines");
+        let lines = self.add(Geometry::Brep(Arc::new(wires)), [0.0; 3]);
+        let Some(size) = nurbix_brep::profiles::find("SHS 50x50x4") else {
+            return;
+        };
+        let Some(b) = self.bodies.iter_mut().find(|b| b.id == lines) else {
+            return;
+        };
+        b.visible = false;
+        let from = vec![crate::derived::Source::new(b, nurbix_brep::Xform::IDENTITY)];
+        let f = Frames::new(vec![FrameGroup {
+            size: size.name.clone(),
+            is: nurbix_brep::structure::Group::of(size.shape.clone()),
+            lines: vec![Along::All(0)],
+            which: Which::All,
+        }]);
+        let make = Make::Frame(Box::new(f));
+        let id = self.add(Geometry::Linked { from, make }, [0.0; 3]);
         let joint = |x: f64, z: f64| Some(On::Joint([x, 0.0, z]));
         let acts = vec![
             (joint(0.0, 0.0), What::Fixed),

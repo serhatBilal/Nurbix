@@ -424,6 +424,8 @@ pub struct Setup {
     pub hole_table: Option<String>,
     /// The bends of a flat pattern in a table, tagged on the view.
     pub bend_table: bool,
+    /// What the members of frames are cut from, in a table.
+    pub cut_table: bool,
     /// The table of revisions, the first first.
     pub revisions: Vec<Revision>,
     /// The other positions drawn.
@@ -481,6 +483,7 @@ impl Default for Setup {
             given: Vec::new(),
             hole_table: None,
             bend_table: false,
+            cut_table: false,
             revisions: Vec::new(),
             others: Vec::new(),
         }

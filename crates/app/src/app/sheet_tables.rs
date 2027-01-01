@@ -78,6 +78,15 @@ pub(super) fn tables_ui(ui: &mut egui::Ui, setup: &mut Setup, p: &Preview) {
                 "The bends of the flat pattern in a table: which way, angle, inside radius, length and what they take of the flat sheet. On the view each has its tag instead of a note.",
             ));
     }
+    if p.views
+        .as_ref()
+        .is_some_and(|(_, ann)| !ann.cuts.is_empty())
+    {
+        ui.checkbox(&mut setup.cut_table, tr("Cut list"))
+            .on_hover_text(tr(
+                "What the members of a frame are cut from in a table: count, section, length, cuts and mass. Each piece has a balloon in the isometric view of a frame drawn alone.",
+            ));
+    }
     // the revisions: a card of two lines each
     ui.label(tr("Revisions"));
     let mut gone = None;

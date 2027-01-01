@@ -1921,6 +1921,7 @@ dependencies = [
  "nurbix-nurbs",
  "rayon",
  "robust",
+ "spade",
 ]
 
 [[package]]

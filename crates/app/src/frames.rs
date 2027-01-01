@@ -320,16 +320,23 @@ impl CutRow {
 
     /// The cuts at its ends in a few signs: `45° / 45°`, whether they lean the same way.
     pub fn cuts(&self) -> String {
+        let turned = |t: &str| format!(", {}", crate::i18n::tf!("turned {}°", t));
+        self.cuts_as(crate::i18n::tr("to shape"), turned)
+    }
+
+    /// The same with a word for an end cut to the shape of another, and one for how far the
+    /// second is turned.
+    pub fn cuts_as(&self, shape: &str, turned: impl Fn(&str) -> String) -> String {
         let one = |a: Option<f64>| match a {
             Some(a) => format!("{}°", few(a, 2)),
-            None => crate::i18n::tr("to shape").to_string(),
+            None => shape.to_string(),
         };
         let both = format!("{} / {}", one(self.angles[0]), one(self.angles[1]));
         match self.turn.map(|t| few(t.abs(), 1)) {
             Some(t) if t != "0" => {
                 let turn = few(self.turn.unwrap_or(0.0), 1);
                 let turn = if t == "180" { t } else { turn };
-                format!("{both}, {}", crate::i18n::tf!("turned {}°", turn))
+                format!("{both}{}", turned(&turn))
             }
             _ => both,
         }

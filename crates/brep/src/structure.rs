@@ -16,7 +16,7 @@ use crate::xform::Xform;
 use nurbix_mesh::csg::BoolOp;
 use nurbix_nurbs::Vec3;
 use std::f64::consts::PI;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// What members have in common.
 #[derive(Clone, Debug, PartialEq)]
@@ -755,6 +755,96 @@ pub fn meetings(bars: &[Bar], groups: &[Group], how: &How) -> R<Vec<Meeting>> {
     Ok(plan(bars, groups, how)?.meetings)
 }
 
+/// A frame as lines between joints, for its beams to be worked out: every member from joint to
+/// joint, parted where another ends on it and every few degrees of a bend.
+#[derive(Clone, Debug, Default)]
+pub struct Beams {
+    pub joints: Vec<Vec3>,
+    /// So many of them, the first, are at the ends of members; the others are steps of a bend.
+    pub meets: usize,
+    pub beams: Vec<BeamOf>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BeamOf {
+    pub ends: [usize; 2],
+    pub bar: usize,
+    pub group: usize,
+    /// The way the section's second axis points.
+    pub up: Vec3,
+}
+
+pub fn beams(bars: &[Bar], groups: &[Group], how: &How) -> R<Beams> {
+    let plan = plan(bars, groups, how)?;
+    let tol = 1e-6 * plan.size;
+    let mut out = Beams::default();
+    let ends: Vec<Vec3> = (plan.bars.iter())
+        .flat_map(|b| [b.way.at(0.0), b.way.at(b.way.long())])
+        .collect();
+    let mut joints: Vec<(Vec3, bool)> = Vec::new();
+    let mut joint = |p: Vec3, met: bool| {
+        let near = |q: &(Vec3, bool)| (q.0 - p).length() < 2.0 * tol;
+        let k = joints.iter().position(near).unwrap_or_else(|| {
+            joints.push((p, false));
+            joints.len() - 1
+        });
+        joints[k].1 |= met;
+        k
+    };
+    for (i, b) in plan.bars.iter().enumerate() {
+        let long = b.way.long();
+        let mut at = vec![(0.0, true), (long, true)];
+        at.extend((ends.iter()).filter_map(|p| Some((b.way.along(*p, tol)?, true))));
+        if let Way::Arc { by, .. } = b.way {
+            let n = (by / 0.15).ceil() as usize;
+            at.extend((1..n).map(|k| (long * k as f64 / n as f64, false)));
+        }
+        // (a step next to an end is left out)
+        at.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        let mut kept: Vec<(f64, bool)> = Vec::new();
+        for (s, met) in at {
+            let room = |k: &(f64, bool)| if met && k.1 { 2.0 * tol } else { 0.02 * long };
+            match kept.last() {
+                Some(k) if s - k.0 < room(k) => {
+                    if met && !k.1 {
+                        kept.pop();
+                        kept.push((s, met));
+                    }
+                }
+                _ => kept.push((s, met)),
+            }
+        }
+        for w in kept.windows(2) {
+            let ends = [
+                joint(b.way.at(w[0].0), w[0].1),
+                joint(b.way.at(w[1].0), w[1].1),
+            ];
+            out.beams.push(BeamOf {
+                ends,
+                bar: i,
+                group: b.group,
+                up: b.frame(0.5 * (w[0].0 + w[1].0)).y,
+            });
+        }
+    }
+    // the joints first
+    let mut order: Vec<usize> = (0..joints.len()).collect();
+    order.sort_by_key(|k| !joints[*k].1);
+    let mut at = vec![0; order.len()];
+    order.iter().enumerate().for_each(|(k, o)| at[*o] = k);
+    for b in &mut out.beams {
+        b.ends = b.ends.map(|e| at[e]);
+    }
+    out.meets = joints.iter().filter(|j| j.1).count();
+    out.joints = order.iter().map(|k| joints[*k].0).collect();
+    Ok(out)
+}
+
+/// The section of a group as it stands on its lines, the line through 0, 0.
+pub fn outline(g: &Group) -> Option<Profile> {
+    Some(Section::of(g, 0.0)?.whole)
+}
+
 fn plan(bars: &[Bar], groups: &[Group], how: &How) -> R<Plan> {
     if bars.is_empty() {
         return Err(FrameError::Empty);
@@ -1241,7 +1331,7 @@ impl Plan {
     fn cut(
         &self,
         i: usize,
-        hulls: &[OnceLock<Option<Part>>],
+        hulls: &[Option<Part>],
         (aside, back, plain): (f64, bool, bool),
     ) -> R<Option<(Part, [bool; 2])>> {
         let b = &self.bars[i];
@@ -1255,11 +1345,7 @@ impl Plan {
                 round.reverse();
             }
             for (j, at, n) in round {
-                let hull = hulls[j].get_or_init(|| {
-                    let p = &self.sections[self.bars[j].group].hull;
-                    self.solid(j, p)
-                });
-                let hull = hull.as_ref().ok_or(FrameError::Short(j))?;
+                let hull = hulls[j].as_ref().ok_or(FrameError::Short(j))?;
                 let by = n * (aside * r);
                 let cut = match plain {
                     true => None,
@@ -1286,7 +1372,7 @@ impl Plan {
         Ok(sound(&part).then_some((part, flat)))
     }
 
-    fn member(&self, i: usize, hulls: &[OnceLock<Option<Part>>]) -> R<Member> {
+    fn member(&self, i: usize, hulls: &[Option<Part>]) -> R<Member> {
         let b = &self.bars[i];
         let ways = [
             (0.0, false, false),
@@ -1529,25 +1615,27 @@ fn bent(p: &Profile, f: &Frame, o: Vec3, axis: Vec3, turn: f64) -> Option<Part> 
 
 /// The members of the frame, each a solid of its own.
 pub fn frame(bars: &[Bar], groups: &[Group], how: &How) -> R<Vec<Member>> {
+    use rayon::prelude::*;
     let plan = plan(bars, groups, how)?;
-    let hulls: Vec<OnceLock<Option<Part>>> = bars.iter().map(|_| OnceLock::new()).collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let made: Vec<OnceLock<R<Member>>> = bars.iter().map(|_| OnceLock::new()).collect();
-    let work = || loop {
-        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Some(slot) = made.get(i) else { return };
-        let _ = slot.set(plan.member(i, &hulls));
+    // what others are cut to first: nothing waits for anything then, however many frames are
+    // made at once
+    let mut needed = vec![false; bars.len()];
+    for (j, ..) in plan
+        .bars
+        .iter()
+        .flat_map(|b| &b.cuts)
+        .flat_map(|c| &c.round)
+    {
+        needed[*j] = true;
+    }
+    let hull = |j: usize| {
+        let p = &plan.sections[plan.bars[j].group].hull;
+        needed[j].then(|| plan.solid(j, p)).flatten()
     };
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    std::thread::scope(|s| {
-        for _ in 1..cores.min(8).min(bars.len()) {
-            s.spawn(work);
-        }
-        work();
-    });
-    made.into_iter()
-        .enumerate()
-        .map(|(i, m)| m.into_inner().unwrap_or(Err(FrameError::Broken(i))))
+    let hulls: Vec<Option<Part>> = (0..bars.len()).into_par_iter().map(hull).collect();
+    (0..bars.len())
+        .into_par_iter()
+        .map(|i| plan.member(i, &hulls))
         .collect()
 }
 
@@ -1794,6 +1882,20 @@ mod tests {
         )];
         let err = frame(&sharp, &[of("SHS 50x50x4")], &How::default()).unwrap_err();
         assert_eq!(err, FrameError::Sharp(0));
+    }
+
+    #[test]
+    fn many_frames_at_once_do_not_wait_for_each_other() {
+        use rayon::prelude::*;
+        let bars = [
+            line(v(0.0, 0.0, 0.0), v(0.0, 0.0, 400.0), 0),
+            line(v(0.0, 0.0, 200.0), v(300.0, 0.0, 200.0), 0),
+            line(v(0.0, 0.0, 200.0), v(0.0, 300.0, 350.0), 0),
+        ];
+        let g = [of("CHS 33.7x2.6")];
+        let made = |_| frame(&bars, &g, &How::default()).unwrap().len();
+        let all: Vec<usize> = (0..64).into_par_iter().map(made).collect();
+        assert_eq!(all, vec![3; 64]);
     }
 
     #[test]

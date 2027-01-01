@@ -18,6 +18,7 @@ pub mod mesh;
 pub mod modal;
 pub mod plastic;
 mod precond;
+pub mod section;
 pub mod shell;
 pub mod skin;
 pub mod solve;

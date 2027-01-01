@@ -332,24 +332,43 @@ impl Holes {
     }
 }
 
-/// How high the tables in the upper right corner are (the revisions, the bends under them), with
-/// a little room under each; nothing without any.
-pub(super) fn corner_high(ann: &Annotations) -> f64 {
+/// How high the tables in the upper right corner are, with a little room under each: the
+/// revisions, under them the bends, under these the pieces of frames.
+fn corner_stack(ann: &Annotations) -> [f64; 3] {
     let high = |n: usize| match n {
         0 => 0.0,
         n => ROW * (n + 1) as f64 + 5.0,
     };
-    high(ann.revisions.len()) + high(if ann.bend_table { ann.bends.len() } else { 0 })
+    [
+        high(ann.revisions.len()),
+        high(if ann.bend_table { ann.bends.len() } else { 0 }),
+        high(super::cuts::listed(ann).len()),
+    ]
+}
+
+/// How high they are together; nothing without any.
+pub(super) fn corner_high(ann: &Annotations) -> f64 {
+    corner_stack(ann).iter().sum()
 }
 
 /// The table of bends, under that of the revisions.
 pub(super) fn bends(sheet: &mut Sheet, ann: &Annotations) {
-    let Some((cols, rows)) = super::bends::table(ann) else {
-        return;
-    };
-    let under = corner_high(ann) - ROW * (rows.len() + 1) as f64 - 5.0;
-    let corner = [sheet.width - 10.0, sheet.height - 10.0 - under];
-    draw(sheet, &cols, &rows, corner, false);
+    if let Some((cols, rows)) = super::bends::table(ann) {
+        let corner = [
+            sheet.width - 10.0,
+            sheet.height - 10.0 - corner_stack(ann)[0],
+        ];
+        draw(sheet, &cols, &rows, corner, false);
+    }
+}
+
+/// The table of what members are cut from, under both.
+pub(super) fn cuts(sheet: &mut Sheet, ann: &Annotations) {
+    if let Some((cols, rows)) = super::cuts::table(ann) {
+        let [a, b, _] = corner_stack(ann);
+        let corner = [sheet.width - 10.0, sheet.height - 10.0 - a - b];
+        draw(sheet, &cols, &rows, corner, false);
+    }
 }
 
 /// The table of revisions, in the sheet's upper right corner.

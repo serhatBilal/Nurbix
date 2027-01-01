@@ -264,8 +264,25 @@ fn together(parts: Vec<Part>, name: &str) -> Part {
     }
 }
 
+/// The corner of two faces of part `k`, the steeper side first.
+pub fn between(part: &Part, k: usize, faces: [usize; 2], flip: bool) -> Option<Between> {
+    let [a, b] = faces;
+    let is = nurbix_brep::plates::corner_of((part, a), (part, b), flip, 0.0).ok()?;
+    let steep = |i: usize| (is.ways[i].z.abs() * 1e6).round() as i64;
+    // (`flip` is told of the two whichever comes first)
+    let [a, b] = match (steep(1), a) > (steep(0), b) {
+        true => [b, a],
+        false => [a, b],
+    };
+    let of = |f: usize| FaceRef::of(part, f).map(|r| (k, r));
+    Some(Between {
+        sides: [of(a)?, of(b)?],
+        flip,
+    })
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::derived::{Make, Wires};
     use crate::frames::{Along, FrameGroup, Frames, Which};
@@ -287,7 +304,7 @@ mod tests {
     }
 
     /// A stand of square tube `x` wide.
-    fn stand(x: f64) -> Geometry {
+    pub(crate) fn stand(x: f64) -> Geometry {
         let size = nurbix_brep::profiles::find("SHS 50x50x3").unwrap();
         let group = FrameGroup {
             size: size.name.clone(),

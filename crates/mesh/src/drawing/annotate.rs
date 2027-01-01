@@ -186,6 +186,9 @@ pub struct Annotations {
     /// The bends of the flat patterns drawn, and whether they are listed in a table.
     pub bends: Vec<super::BendNote>,
     pub bend_table: bool,
+    /// What the members of the frames drawn are cut from, and whether that is listed.
+    pub cuts: Vec<super::CutRow>,
+    pub cut_table: bool,
     /// The other positions (of [`super::Setup::others`]) that cannot be reached.
     pub stuck: Vec<usize>,
 }
@@ -2002,6 +2005,11 @@ pub(super) fn annotate_view(
         let here = |r: &PartRow| (r.seen || ctx.shown_cut(r).is_none()).then_some(r.anchor?);
         to.extend(parts.iter().filter_map(|r| Some((r.item, map(here(r)?)))));
     }
+    // (the pieces of a frame that is drawn alone)
+    if v.name == "Isometric" && parts.is_empty() {
+        let all = super::cuts::listed(ctx.ann).iter().enumerate();
+        to.extend(all.filter_map(|(i, r)| Some((i + 1, map(r.anchor?)))));
+    }
     let inside = parts.iter().filter(|r| !r.seen).filter_map(|r| {
         let (_, p) = ctx.shown_cut(r).filter(|c| c.0 == vi)?;
         Some((r.item, mapv(p[0], p[1])))
@@ -3332,6 +3340,7 @@ pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet
     }
     tables::revisions(&mut sheet, ann);
     tables::bends(&mut sheet, ann);
+    tables::cuts(&mut sheet, ann);
     // the notes given to the whole part, over the title block
     let first = ty1 + above + given::NOTE_STEP * notes.len() as f64;
     for (i, t) in notes.into_iter().enumerate() {

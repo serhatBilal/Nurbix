@@ -146,6 +146,7 @@ pub enum Icon {
     Gusset,
     EndPlate,
     Weld,
+    CutPlan,
     EdgeWall,
     BendLine,
     SheetTabs,
@@ -1126,6 +1127,19 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             fill(&bead, soft);
             closed(&bead);
         }
+        Icon::CutPlan => {
+            // a bar parted into pieces, its rest hatched
+            closed(&[(0.06, 0.34), (0.94, 0.34), (0.94, 0.66), (0.06, 0.66)]);
+            for x in [0.32, 0.54, 0.72] {
+                line(&[(x, 0.22), (x, 0.78)]);
+            }
+            fill(
+                &[(0.06, 0.34), (0.32, 0.34), (0.32, 0.66), (0.06, 0.66)],
+                soft,
+            );
+            thin_line(&[(0.76, 0.66), (0.90, 0.34)]);
+            thin_line(&[(0.86, 0.66), (0.94, 0.48)]);
+        }
         Icon::EdgeWall => {
             closed(&[(0.06, 0.80), (0.28, 0.62), (0.68, 0.62), (0.46, 0.80)]);
             let wall = [(0.46, 0.80), (0.68, 0.62), (0.68, 0.24), (0.46, 0.42)];
@@ -1449,7 +1463,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 157] = [
+pub const ALL: [Icon; 158] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1589,6 +1603,7 @@ pub const ALL: [Icon; 157] = [
     Icon::Gusset,
     Icon::EndPlate,
     Icon::Weld,
+    Icon::CutPlan,
     Icon::EdgeWall,
     Icon::BendLine,
     Icon::SheetTabs,

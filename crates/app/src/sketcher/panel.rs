@@ -924,7 +924,14 @@ impl SketchSession {
                     let tool = self.tool_index.is_some();
                     // (and only what joins a body lies round its face)
                     let wrap = self.on_round && (tool || self.join != Join::New);
-                    let shown = |i: usize| i < 11 || if i == 13 { wrap } else { !tool };
+                    // (members are put on curves by a command of their own now)
+                    let old = matches!(self.op, SketchOp::Weldment { .. });
+                    let shown = |i: usize| match i {
+                        9 => old,
+                        13 => wrap,
+                        11 | 12 => !tool,
+                        _ => true,
+                    };
                     for (i, n) in NAMES.iter().enumerate().filter(|(i, _)| shown(*i)) {
                         ui.selectable_value(&mut which, i, tr(n));
                     }

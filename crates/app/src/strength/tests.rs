@@ -389,7 +389,7 @@ fn a_weldment_is_a_frame() {
     let m = beams::members(&w.0[0]).unwrap();
     assert_eq!((m.joints.len(), m.beams.len()), (4, 3));
     let i = (40f64.powi(4) - 34f64.powi(4)) / 12.0;
-    close(m.section.bend[0], i, 1e-12);
+    close(m.sections[0].bend[0], i, 1e-12);
     // (held at the posts' feet, by their end faces)
     let foot = |x: f64| face(&w.1, 1, move |p| p.z.abs() < 1e-9 && (p.x - x).abs() < 21.0);
     let top = On::Joint([0.0, 0.0, 1000.0]);
@@ -448,7 +448,7 @@ fn what_cannot_be_is_said() {
     s.size = 3.0;
     assert!(no(&s).contains("as a whole"), "{}", no(&s));
     s.model = As::Beams;
-    assert!(no(&s).contains("weldment"));
+    assert!(no(&s).contains("frame of members"));
     s = study(
         7,
         &[(top, What::Fixed), (top, What::Force([1.0, 0.0, 0.0]))],
@@ -474,4 +474,104 @@ fn a_study_is_kept_as_text() {
     // the least there can be
     let s: Study = serde_json::from_str(r#"{"body": 3}"#).unwrap();
     assert_eq!((s.body, s.count, s.stuff), (3, 6, Stuff::at(0)));
+}
+
+/// A member of the section `size` along `path`, as a body.
+fn framed(path: nurbix_brep::Edge, size: &str, anchor: [f64; 2]) -> Geometry {
+    use crate::derived::Make;
+    use crate::frames::{Along, FrameGroup, Frames, Which};
+    use nurbix_brep::structure::Group;
+    let shape = nurbix_brep::profiles::find(size).unwrap().shape.clone();
+    let group = FrameGroup {
+        size: size.into(),
+        is: Group {
+            anchor,
+            ..Group::of(shape)
+        },
+        lines: vec![Along::All(0)],
+        which: Which::All,
+    };
+    let lines = Geometry::Brep(Arc::new(nurbix_brep::wire::wire_part(vec![path], "line")));
+    let from = vec![crate::derived::Source::new(
+        &crate::holding::body(9, lines),
+        nurbix_brep::Xform::IDENTITY,
+    )];
+    Geometry::Linked {
+        from,
+        make: Make::Frame(Box::new(Frames::new(vec![group]))),
+    }
+}
+
+fn straight(a: Vec3, b: Vec3) -> nurbix_brep::Edge {
+    let line = nurbix_brep::Curve::Line { o: a, dir: b - a };
+    nurbix_brep::Edge::new(line, a, b, true)
+}
+
+/// The torsion constants the tables give (cm⁴).
+#[test]
+fn sections_of_the_catalogue_twist_as_the_tables_say() {
+    let (a, b) = (Vec3::ZERO, Vec3::new(1000.0, 0.0, 0.0));
+    for (size, twist, tol) in [
+        ("IPE 100", 1.20, 0.05),
+        ("IPE 300", 20.1, 0.03),
+        ("HEA 100", 5.24, 0.03),
+        ("HEB 200", 59.3, 0.03),
+        ("UPN 100", 2.81, 0.08),
+        ("SHS 50x50x3", 32.1, 0.05),
+        ("CHS 60.3x3.2", 2.0 * 23.5, 0.01),
+    ] {
+        let w = world(vec![(framed(straight(a, b), size, [0.0; 2]), [0.0; 3])]);
+        let m = beams::members(&w.0[0]).unwrap();
+        close(m.sections[0].twist[0] / 1e4, twist, tol);
+    }
+}
+
+/// A bent cantilever gives by pi F R^3 / 4 E I where it is pushed towards its foot's plane;
+/// one held at its edge bends under a pull.
+#[test]
+fn frames_of_members_are_worked_out_as_beams() {
+    let r = 1000.0;
+    let (foot, tip) = (Vec3::ZERO, Vec3::new(r, 0.0, r));
+    let frame = nurbix_brep::Frame::new(
+        Vec3::new(r, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+    );
+    let arc = nurbix_brep::Curve::Circle { frame, radius: r };
+    let arc = nurbix_brep::Edge::new(arc, foot, tip, true);
+    let w = world(vec![(framed(arc, "CHS 48.3x3.2", [0.0; 2]), [0.0; 3])]);
+    let m = beams::members(&w.0[0]).unwrap();
+    assert_eq!(m.meets, 2);
+    assert!(m.joints.len() > 8);
+    let fixed = On::Joint([0.0; 3]);
+    let pushed = On::Joint([r, 0.0, r]);
+    let mut s = study(
+        1,
+        &[
+            (fixed, What::Fixed),
+            (pushed, What::Force([0.0, 0.0, -100.0])),
+        ],
+    );
+    s.model = As::Beams;
+    let o = run(&s, &w);
+    let down = o.skins[0].moves[0].iter().map(|v| -v.z);
+    let i = m.sections[0].bend[0];
+    close(
+        down.fold(0.0, f64::max),
+        std::f64::consts::PI * 100.0 * r.powi(3) / (4.0 * s.stuff.young * i),
+        0.02,
+    );
+    // a pull through the top of its section: the bending goes with half its height
+    let line = straight(Vec3::ZERO, Vec3::new(2000.0, 0.0, 0.0));
+    let w = world(vec![(framed(line, "SHS 50x50x3", [0.0, 1.0]), [0.0; 3])]);
+    let pulled = On::Joint([2000.0, 0.0, 0.0]);
+    let mut s = study(
+        1,
+        &[
+            (fixed, What::Fixed),
+            (pulled, What::Force([1000.0, 0.0, 0.0])),
+        ],
+    );
+    s.model = As::Beams;
+    close(figure(&run(&s, &w), "largest bending moment"), 25.0, 0.01);
 }

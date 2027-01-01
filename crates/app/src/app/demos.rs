@@ -2222,6 +2222,15 @@ impl NurbixApp {
                 app.demo_members(d);
             }
             (_, Some(d @ ("gussets" | "feet" | "welds" | "welded"))) => app.demo_fittings(d),
+            (_, Some(d @ ("cutting-plan" | "cut-table"))) => {
+                app.demo_fittings("stand");
+                if d == "cutting-plan" {
+                    app.open_cutting();
+                } else {
+                    app.settings.drawing.sheets[0].cut_table = true;
+                    app.drawing_open = true;
+                }
+            }
             (_, Some(d @ ("sheet-loft" | "sheet-loft-made" | "sheet-loft-flat"))) => {
                 app.demo_lofted(d);
             }

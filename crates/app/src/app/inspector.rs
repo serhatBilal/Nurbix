@@ -92,6 +92,7 @@ impl NurbixApp {
         let mut open_skeleton = false;
         let mut open_fitting = false;
         let mut count_welds = false;
+        let mut open_cutting = false;
         let mut count_members = false;
         let mut told: Option<String> = None;
         let mut look_changed = false;
@@ -918,6 +919,7 @@ impl NurbixApp {
                         let density = (b.density != self::properties::UNSET).then_some(b.density);
                         let said = super::framing::cut_list_ui(ui, &made.rows, density);
                         told = (!said.is_empty()).then_some(said);
+                        open_cutting = ui.button(tr("Cutting plan…")).clicked();
                     }
                     Some(Err(_)) => {}
                     None => count_members = ui.button(tr("Work it out")).clicked(),
@@ -1421,6 +1423,8 @@ impl NurbixApp {
             self.open_skeleton_of(id);
         } else if open_fitting {
             self.open_fitting_of(id);
+        } else if open_cutting {
+            self.open_cutting();
         } else if count_welds {
             self.count_welds(id);
         } else if count_members {

@@ -42,6 +42,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Gussets => "plates in the corners members meet in, flat or round ones: click the corners, or take all like one; they follow the members",
         Cmd::EndPlates => "caps, plugs and feet with bolt holes on the ends of members",
         Cmd::WeldBeads => "the beads along the seams between solids, found by themselves, with their length and mass; in one run or in stretches",
+        Cmd::CuttingPlan => "which pieces of all frames shown are sawn from which bar of the stock, so that as little as can be is left",
         Cmd::FlatPattern => "the selected body laid flat, with its holes and bend lines: sheet metal or any solid that is bent sheet, one read from a file too; seen from the face picked, or its largest",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
         Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
@@ -405,6 +406,8 @@ impl NurbixApp {
                     self.item(ui, Cmd::Gussets, Some(Icon::Gusset));
                     self.item(ui, Cmd::EndPlates, Some(Icon::EndPlate));
                     self.item(ui, Cmd::WeldBeads, Some(Icon::Weld));
+                    ui.separator();
+                    self.item(ui, Cmd::CuttingPlan, Some(Icon::CutPlan));
                 });
                 ui.separator();
                 ui.menu_button(sub("Curves in space"), |ui| {

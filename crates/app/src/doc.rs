@@ -2083,6 +2083,8 @@ struct FileDto {
     strength: Vec<crate::strength::Study>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chains: Vec<crate::chain::Chain>,
+    #[serde(default, skip_serializing_if = "crate::cutting::Stock::usual")]
+    stock: crate::cutting::Stock,
 }
 
 /// A reference plane (`a` origin, `b` normal, `c` x), axis (`a` point, `b` direction) or
@@ -2169,6 +2171,8 @@ struct DrawingDto {
     /// The bends of a flat pattern in a table.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     bend_table: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cut_table: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     revisions: Vec<RevisionDto>,
     /// What moves drawn a second time, with a mate at another value.
@@ -2703,6 +2707,7 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
             .collect(),
         hole_table: d.hole_table.clone(),
         bend_table: d.bend_table,
+        cut_table: d.cut_table,
         others: (d.others.iter())
             .map(|o| OtherDto {
                 body: o.body,
@@ -2805,6 +2810,7 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
         placed: d.placed.into_iter().filter_map(placed_of).collect(),
         hole_table: d.hole_table,
         bend_table: d.bend_table,
+        cut_table: d.cut_table,
         others: (d.others.into_iter())
             .filter(|o| o.value.is_finite())
             .map(|o| nurbix_mesh::drawing::Other {
@@ -3044,6 +3050,8 @@ pub struct Settings {
     pub strength: Vec<crate::strength::Study>,
     /// The tolerance chains.
     pub chains: Vec<crate::chain::Chain>,
+    /// The bars members are cut from.
+    pub stock: crate::cutting::Stock,
 }
 
 /// A configuration of the project: parameters with other expressions, and features left out
@@ -4507,6 +4515,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         motion: settings.motion.clone(),
         strength: settings.strength.clone(),
         chains: settings.chains.clone(),
+        stock: settings.stock.clone(),
     };
     serde_json::to_string(&dto).expect("document serialises")
 }
@@ -4575,6 +4584,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         motion: dto.motion,
         strength: dto.strength,
         chains: dto.chains,
+        stock: dto.stock,
     };
     let mut settings = settings;
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();
@@ -5811,6 +5821,7 @@ mod tests {
                         dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
                         hole_table: Some("Top".into()),
                         bend_table: true,
+                        cut_table: true,
                         others: vec![nurbix_mesh::drawing::Other {
                             body: 3,
                             mate: 1,

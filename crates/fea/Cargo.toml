@@ -13,3 +13,5 @@ nurbix-mesh = { path = "../mesh" }
 rayon = "1"
 # exact orientation predicates for the Delaunay mesh
 robust = "1"
+# cross-sections of beams in triangles
+spade = "2"

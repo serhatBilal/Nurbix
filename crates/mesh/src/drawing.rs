@@ -12,6 +12,7 @@ mod annotate;
 mod arrange;
 mod bends;
 mod check;
+mod cuts;
 mod dwg;
 pub mod gdt;
 mod given;
@@ -25,6 +26,7 @@ pub use annotate::{
 };
 pub use bends::BendNote;
 pub use check::{check, Checked, Field, Finding, What};
+pub use cuts::CutRow;
 pub use dwg::to_dwg;
 pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};

@@ -171,13 +171,13 @@ const PIECES: usize = 12;
 type K12 = [[f64; 12]; 12];
 
 /// The matrix of a system, each row from its first entry to the diagonal, and its factor.
-struct Skyline {
+pub(crate) struct Skyline {
     first: Vec<usize>,
     rows: Vec<Vec<f64>>,
 }
 
 impl Skyline {
-    fn new(first: Vec<usize>) -> Skyline {
+    pub(crate) fn new(first: Vec<usize>) -> Skyline {
         let rows = first
             .iter()
             .enumerate()
@@ -186,13 +186,13 @@ impl Skyline {
         Skyline { first, rows }
     }
 
-    fn add(&mut self, a: usize, b: usize, v: f64) {
+    pub(crate) fn add(&mut self, a: usize, b: usize, v: f64) {
         let (r, c) = (a.max(b), a.min(b));
         self.rows[r][c - self.first[r]] += v;
     }
 
     /// Itself as `L Lᵀ`; `None` when something can move without a force.
-    fn factor(mut self) -> Option<Skyline> {
+    pub(crate) fn factor(mut self) -> Option<Skyline> {
         for k in 0..self.rows.len() {
             let (done, rest) = self.rows.split_at_mut(k);
             let (row, from) = (&mut rest[0], self.first[k]);
@@ -215,7 +215,7 @@ impl Skyline {
         Some(self)
     }
 
-    fn solve(&self, b: &[f64]) -> Vec<f64> {
+    pub(crate) fn solve(&self, b: &[f64]) -> Vec<f64> {
         let mut x = b.to_vec();
         for (k, row) in self.rows.iter().enumerate() {
             let from = self.first[k];

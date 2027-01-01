@@ -25,6 +25,7 @@ mod checks;
 mod components;
 mod copying;
 mod cut2d;
+mod cutlist;
 mod demos;
 mod deviation;
 mod dims;
@@ -545,6 +546,7 @@ pub struct NurbixApp {
     skeleton: Option<framing::SkeletonDialog>,
     framing: Option<framing::FrameDialog>,
     fitting: Option<fitting::FittingDialog>,
+    cutting: Option<cutlist::CutDialog>,
     /// Modify ▸ Feature pattern…, while open.
     feature_pattern: Option<patterns::FeaturePatternDialog>,
     /// Create ▸ Standard part…, while open.
@@ -916,6 +918,7 @@ impl NurbixApp {
             skeleton: None,
             framing: None,
             fitting: None,
+            cutting: None,
             feature_pattern: None,
             standard_part: None,
             gears: None,
@@ -1572,6 +1575,7 @@ impl eframe::App for NurbixApp {
         self.skeleton_ui(ctx);
         self.framing_ui(ctx);
         self.fitting_ui(ctx);
+        self.cutting_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);
         self.gears_ui(ctx);

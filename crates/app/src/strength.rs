@@ -49,7 +49,7 @@ pub enum As {
     Solid,
     /// A wall of one thickness, or a surface given one.
     Thin,
-    /// The members of a weldment.
+    /// The members of a frame.
     Beams,
 }
 
@@ -60,7 +60,7 @@ impl As {
         match self {
             As::Solid => "Solid",
             As::Thin => "Thin wall (shell)",
-            As::Beams => "Beams (weldment)",
+            As::Beams => "Beams (frame of members)",
         }
     }
 }

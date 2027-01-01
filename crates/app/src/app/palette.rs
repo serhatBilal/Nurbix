@@ -145,6 +145,7 @@ pub(super) enum Cmd {
     Gussets,
     EndPlates,
     WeldBeads,
+    CuttingPlan,
     Skeleton,
     Frame,
     EdgeWall,
@@ -719,6 +720,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::WeldBeads,
         "Create > Frames > Weld beads…",
         "kaynak dikişi köşe kaynağı punta weld bead fillet seam",
+    ),
+    (
+        Cmd::CuttingPlan,
+        "Create > Frames > Cutting plan…",
+        "kesim planı boy kesme stok testere fire çubuk cut list bar nesting saw stock kerf optimize",
     ),
     (
         Cmd::EdgeWall,
@@ -1572,6 +1578,7 @@ impl NurbixApp {
             Cmd::Gussets => self.when_built(Self::open_gussets),
             Cmd::EndPlates => self.when_built(Self::open_end_plates),
             Cmd::WeldBeads => self.when_built(Self::open_weld),
+            Cmd::CuttingPlan => self.open_cutting(),
             Cmd::EdgeWall => self.open_bends(super::bends::Kind::Wall),
             Cmd::BendLine => self.open_bends(super::bends::Kind::Bend),
             Cmd::SheetTabs => self.open_bends(super::bends::Kind::Tabs),

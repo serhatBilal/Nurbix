@@ -551,7 +551,7 @@ impl NurbixApp {
                 .and_then(|b| strength::beams::members(b).ok()),
             _ => None,
         };
-        let joints = joints.map_or(0, |m| m.joints.len());
+        let joints = joints.map_or(0, |m| m.meets);
         let state = &mut self.fea;
         let mut ask: Vec<Do> = Vec::new();
         let mut open = true;
@@ -650,7 +650,7 @@ impl NurbixApp {
         if study.model == As::Beams && bare {
             let b = self.bodies.iter().find(|b| b.id == study.body);
             if let Some(m) = b.and_then(|b| strength::beams::members(b).ok()) {
-                for (k, p) in m.joints.iter().enumerate() {
+                for (k, p) in m.joints.iter().enumerate().take(m.meets) {
                     let Some(p) = on(*p) else { continue };
                     let col = match k == self.fea.joint {
                         true => Color32::from_rgb(255, 170, 60),
