@@ -198,6 +198,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   each thickness and material by itself. Better layouts are looked for as long as you like. Every sheet goes out as DXF
   or SVG or straight to 2D cutting for a program, with a cutting list to print. Also for the assistant (`nest`).
 - **2D cutting finishes one part before it begins the next,** which saves most of the way between cuts on a full sheet.
+- **Vibration in strength studies.** Three new things a study can look for: the **harmonic response** to loads or a
+  shake of the supports over a range of frequencies, with the curve and its worst frequency; the **response in
+  time** to a load there at once, a pulse or a table, played or looked at moment by moment; and **random
+  vibration** from a table of levels (g²/Hz), with root mean squares and three times those. Assistants ask for
+  them through the `strength` tool.
 
 ### Fixed
 - **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".

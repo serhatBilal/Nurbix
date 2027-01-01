@@ -17,6 +17,8 @@ pub struct Mode {
     pub frequency: f64,
     /// Displacement of every node, scaled so the largest is 1 long.
     pub shape: Vec<Vec3>,
+    /// The shape this many times as large swings as a mass of 1 (φᵀ M φ = 1).
+    pub norm: f64,
     /// Effective mass along x, y and z as fractions of the part's mass: how much of the part
     /// moves with this mode when the supports shake along that axis.
     pub mass_fraction: [f64; 3],
@@ -760,6 +762,7 @@ pub fn modes(
             Mode {
                 frequency: l.max(0.0).sqrt() / std::f64::consts::TAU,
                 shape: v.iter().map(|v| *v * (1.0 / big)).collect(),
+                norm: big,
                 mass_fraction: fractions,
             }
         })

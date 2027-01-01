@@ -151,6 +151,11 @@ impl Scale {
     }
 }
 
+/// Whether an outcome is one of movement that goes on.
+fn moving(o: &Outcome) -> bool {
+    !o.modes.is_empty() || matches!(o.kind, Kind::Harmonic | Kind::Transient)
+}
+
 /// The measures an outcome has, the first the one to begin with.
 fn measures(o: &Outcome) -> Vec<Measure> {
     let mut out: Vec<Measure> = match o.kind {
@@ -248,14 +253,14 @@ impl NurbixApp {
                 if !has.contains(&self.fea.measure) {
                     self.fea.measure = has.first().copied().unwrap_or(Measure::Stress);
                 }
-                self.fea.shape = 0;
+                self.fea.shape = o.worst;
                 self.fea.on = true;
                 self.fea.shown = Some(Shown {
                     study,
                     bodies: self.state_of(ids),
                     outcome: Arc::new(o),
                 });
-                self.fea_draw(1.0);
+                self.fea_draw(None);
             }
         }
     }
@@ -287,7 +292,10 @@ impl NurbixApp {
 
     /// How many times larger than it is the movement is drawn.
     fn fea_scale(&self, o: &Outcome) -> f64 {
-        let far = o.farthest(0);
+        let far = match o.range(Measure::Moved) {
+            Some([_, most]) => most.0,
+            None => o.farthest(0),
+        };
         let all = o.skins.iter().flat_map(|s| &s.at);
         let (lo, hi) = all.fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
             let p = [p.x, p.y, p.z];
@@ -299,7 +307,7 @@ impl NurbixApp {
         let size = (v3(hi) - v3(lo)).length();
         match (o.kind, far > 0.0) {
             (_, false) => 0.0,
-            (Kind::Static, _) => {
+            (Kind::Static | Kind::Harmonic | Kind::Transient, _) => {
                 // a round figure
                 let v = 0.08 * size / far;
                 let by = 10f64.powf(v.log10().floor());
@@ -314,21 +322,44 @@ impl NurbixApp {
         }
     }
 
-    /// The triangles as they are looked at, `phase` of the movement on.
-    fn fea_draw(&mut self, phase: f64) {
+    /// The triangles as they are looked at: at rest, or so much of a round of their movement on.
+    fn fea_draw(&mut self, clock: Option<f64>) {
         let Some(o) = self.fea.shown.as_ref().map(|s| s.outcome.clone()) else {
             return;
         };
-        let by = self.fea_scale(&o) * phase;
+        let (swing, other) = clock.map_or((0.0, 1.0), |c| {
+            let a = c * std::f64::consts::TAU;
+            match o.kind {
+                Kind::Harmonic => (a.sin(), a.cos()),
+                _ => (0.0, a.sin()),
+            }
+        });
+        let by = self.fea_scale(&o)
+            * if o.kind == Kind::Transient {
+                1.0
+            } else {
+                other
+            };
+        let aside = self.fea_scale(&o) * swing;
         let modes = matches!(o.kind, Kind::Modes | Kind::Buckling);
         let far = o.farthest(self.fea.shape).max(1e-300);
         let scale = Scale::of(&o, self.fea.measure);
         let mut out = Drawn::default();
         for s in &o.skins {
-            let moves = s.moves.get(self.fea.shape);
-            let at: Vec<Vec3> = match moves {
-                Some(m) => s.at.iter().zip(m).map(|(p, m)| *p + *m * by).collect(),
-                None => s.at.clone(),
+            let shown = match (o.kind, clock) {
+                (Kind::Harmonic, _) => 0,
+                (Kind::Transient, Some(c)) => (c * s.moves.len() as f64) as usize,
+                _ => self.fea.shape,
+            };
+            let moves = s.moves.get(shown);
+            // (a swing's other half)
+            let half = s.moves.get(1).filter(|_| o.kind == Kind::Harmonic);
+            let at: Vec<Vec3> = match (moves, half) {
+                (Some(m), Some(h)) => (s.at.iter().zip(m).zip(h))
+                    .map(|((p, m), h)| *p + *m * by - *h * aside)
+                    .collect(),
+                (Some(m), None) => s.at.iter().zip(m).map(|(p, m)| *p + *m * by).collect(),
+                _ => s.at.clone(),
             };
             let values = s
                 .fields
@@ -394,7 +425,7 @@ impl NurbixApp {
     fn fea_do(&mut self, what: Do) {
         match what {
             Do::Work => self.fea_work(),
-            Do::Redraw => self.fea_draw(1.0),
+            Do::Redraw => self.fea_draw(None),
             Do::New => {
                 let own = self.fea_study().map(|s| s.body);
                 match self.selected.or(own) {
@@ -566,6 +597,7 @@ impl NurbixApp {
             what_ui(ui, &mut study, bodies);
             stuff_ui(ui, &mut study);
             acts_ui(ui, &mut study, bodies, state, joints, &mut ask);
+            shaking::shaken_ui(ui, &mut study);
             whole_ui(ui, &mut study, &mut ask);
             ui.add_space(6.0);
             ui.label(
@@ -593,14 +625,16 @@ impl NurbixApp {
     /// Modes swing while they are looked at.
     fn fea_swing(&mut self, ctx: &egui::Context) {
         let Some(s) = self.fea_showing() else { return };
-        if !self.fea.swing
-            || self.work.inline
-            || !matches!(s.outcome.kind, Kind::Modes | Kind::Buckling)
-        {
+        if !self.fea.swing || self.work.inline || !moving(&s.outcome) {
             return;
         }
+        let round = if s.outcome.kind == Kind::Transient {
+            6.0
+        } else {
+            1.6
+        };
         let t = ctx.input(|i| i.time);
-        self.fea_draw((t * std::f64::consts::TAU / 1.6).sin());
+        self.fea_draw(Some((t / round).fract()));
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 
@@ -839,8 +873,8 @@ impl NurbixApp {
             )
         };
         let times = self.fea_scale(o);
-        let under = (o.kind == Kind::Static && times > 0.0)
-            .then(|| tf!("drawn bent {} times", short(times)));
+        let bent = matches!(o.kind, Kind::Static | Kind::Harmonic | Kind::Transient);
+        let under = (bent && times > 0.0).then(|| tf!("drawn bent {} times", short(times)));
         // at the left, clear of the view cube, on a card so it reads over any model
         let pal = crate::ui::palette(ui.ctx());
         let painter = ui.painter_at(rect);
@@ -1074,7 +1108,7 @@ fn outcome_ui(
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.on, tr("Show"));
         redraw |= ui.checkbox(&mut state.lines, tr("Elements")).changed();
-        if !o.modes.is_empty() {
+        if moving(o) {
             redraw |= ui.checkbox(&mut state.swing, tr("Moving")).changed();
         }
         redraw |= (ui.checkbox(&mut state.others, tr("Other bodies")))
@@ -1091,7 +1125,8 @@ fn outcome_ui(
             });
             redraw |= was != state.measure;
             ui.end_row();
-            if o.skins.first().is_some_and(|s| s.moves.len() > 1) {
+            let two = o.kind == Kind::Static;
+            if two && o.skins.first().is_some_and(|s| s.moves.len() > 1) {
                 ui.label(tr("State"));
                 let was = state.shape;
                 choice(ui, "study_shape", &mut state.shape, &[0, 1], &|k| {
@@ -1114,6 +1149,19 @@ fn outcome_ui(
     }
     if o.path.len() > 2 {
         path_ui(ui, &o.path);
+    }
+    if o.times.len() > 1 && !state.swing {
+        ui.horizontal(|ui| {
+            ui.label(tr("Moment"));
+            let last = o.times.len() - 1;
+            let at = state.shape.min(last);
+            let s = egui::Slider::new(&mut state.shape, 0..=last)
+                .custom_formatter(|k, _| format!("{} ms", short(o.times[(k as usize).min(last)])));
+            redraw |= ui.add(s).changed() || at != state.shape;
+        });
+    }
+    if o.curve.len() > 2 {
+        shaking::curve_ui(ui, o, state.measure);
     }
     if !o.reactions.is_empty() || !o.heat.is_empty() {
         ui.weak(tr(if o.heat.is_empty() {
@@ -1282,7 +1330,7 @@ fn what_ui(ui: &mut egui::Ui, study: &mut Study, bodies: &[Body]) {
             number(ui, &mut study.size, 0.05, [0.0, 1e4]);
             ui.end_row();
         }
-        if matches!(study.kind, Kind::Modes | Kind::Buckling) {
+        if matches!(study.kind, Kind::Modes | Kind::Buckling) || study.kind.shaken() {
             crate::ui::named(ui, tr("How many modes"));
             ui.add(egui::DragValue::new(&mut study.count).range(1..=40));
             ui.end_row();
@@ -1516,7 +1564,7 @@ const DOWN: [(&str, [f64; 3]); 5] = [
 ];
 
 fn whole_ui(ui: &mut egui::Ui, study: &mut Study, ask: &mut Vec<Do>) {
-    if study.kind == Kind::Modes {
+    if study.kind == Kind::Modes || study.kind.shaken() {
         return;
     }
     if !crate::ui::section(ui, tr("On the whole body")) {
@@ -1694,3 +1742,4 @@ fn wear_ui(ui: &mut egui::Ui, w: &mut Wear) {
 }
 
 mod demos;
+mod shaking;

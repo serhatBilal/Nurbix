@@ -413,6 +413,9 @@ Limits:
 
 - **Stress and deflection** under forces, pressures, torques, weight, turning and warmth.
 - **Natural frequencies**, with how much of the part's mass swings along X, Y and Z in each mode. A part held nowhere, or not in every direction, is studied as it is: the ways it can move as a whole are left out and counted in a note.
+- **Harmonic response**: the loads, or the supports shaken by so many g, swing at every frequency of a range. Told are the worst frequency, the stress and the movement there, and a curve of both over the range; the part is shown swinging.
+- **Response in time**: a load there at once, a pulse (square, half a sine, triangle, sawtooth) or a table of times and shares, on the loads or as a shake of the supports. The colours are the most at any time; the movement can be played or looked at moment by moment.
+- **Random vibration**: a shake given by its levels (g²/Hz by frequency), as in tests of electronics and transport. Told are the root mean square of the stress and three times that, which is passed for 0.3 % of the time and is what the colours and the safety factor are of.
 - **Buckling**: how many times the loads the part buckles at.
 - **Heat transfer**: the steady temperatures between faces held at a temperature, heated, or cooled by convection, and what flows through each.
 
@@ -421,6 +424,8 @@ The body is **taken as** one of three:
 - **Solid**: tetrahedra with curved sides (10 nodes). The elements stand on the body's own faces and edges, are smaller where it bends or its walls are thin, and grow inwards. **Element size** 0 leaves the size to the program. A body whose walls lie nearer to each other than elements of that size can follow falls back to a coarser way of meshing that may bevel sharp edges; the outcome says so.
 - **Thin wall (shell)**: the middle of a wall of one thickness, found from the solid's two sides, or a surface body with the thickness given. Far quicker than a solid for sheet metal, boxes and tanks.
 - **Beams (frame of members)**: a frame made by *Frame of members…*, its members as beams, the joints stiff or **pinned**. The section's area, bending, torsion and shear are worked out from its real outline with its radii, checked against the tables; a member whose place on its line is off its middle bends under a pull as it should; bent members are taken in short straight steps. Joints are held and loaded by themselves, members by their faces. Gussets, end plates and welds are bodies of their own and are not part of it.
+
+**What shakes it** (the three studies of vibration): the loads on the body all swing together, or its supports are shaken along a direction; movements are then told relative to the supports. The answer is a sum of the part's natural modes, as many as asked for and on until they reach half as far again as the highest frequency (40 at most; the outcome says when that is not enough), and what the other modes would add is taken as following at once. Every mode has the same **damping**, in percent of the critical one: it alone decides how high the peaks are, so take it from a test or a standard where it matters. These studies take the body as a solid, by itself, and its material as elastic.
 
 **What nothing holds** in some direction is worked out all the same when the loads balance that way (a shaft in two bearings with a torque in and the same out), and a note tells it; else it is refused. The view shows the outcome alone; **Other bodies** shows the rest of the model beside it.
 
@@ -442,6 +447,9 @@ Checked against theory in the tests:
 | Case | Within |
 |---|---|
 | Cantilever: deflection, natural frequencies and Euler load, each as a solid and as a shell | 4 % of beam theory, which leaves out what the clamped end does |
+| Bar swung by a force at its end: below and beyond its natural frequency, and at it | 0.3 % (stress 1 %) |
+| Bar with a load there at once: the highest it goes | 0.3 % |
+| Bar shaken by white noise (Miles) | 1 % |
 | Torsion of a shaft | 2 % |
 | Tube under inner pressure (Lamé) | 2 % |
 | Bar warmed between two walls | 0.1 % |
@@ -454,7 +462,7 @@ Checked against theory in the tests:
 | A box as a shell and as a solid | 6 % of each other |
 | Two glued halves of a bar and one piece | 0.05 % |
 
-What it does not do: large movements (all is worked out on the shape before it bends), friction, impact and vibration under a changing load, and welds. Stress at a sharp inner corner grows without end as elements get smaller; round the corner as it will be made to get a figure there. Results are estimates for design, not certified calculations.
+What it does not do: large movements (all is worked out on the shape before it bends), friction, impact, and welds. Stress at a sharp inner corner grows without end as elements get smaller; round the corner as it will be made to get a figure there. Results are estimates for design, not certified calculations.
 
 Demo scenes: `--demo fea`, `modal`, `buckling`, `thermal`, `bonded`, `contact`, `yielding`, `thin`, `frame`.
 

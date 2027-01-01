@@ -434,7 +434,8 @@ pub fn work(
         out.notes.push(ROUGH.into());
     }
     // the heat, for itself or for the stress it makes
-    let flows = matches!(study.warm, Some(Warm::Flow(_))) && study.kind != Kind::Modes;
+    let still = study.kind != Kind::Modes && !study.kind.shaken();
+    let flows = matches!(study.warm, Some(Warm::Flow(_))) && still;
     if study.kind == Kind::Heat || flows {
         let (t, which) = heat(study, &first, &m)?;
         out.figure(
@@ -451,11 +452,15 @@ pub fn work(
             load.warm = Some((warmer, study.stuff.grows * 1e-6));
         }
     }
-    if let (Some(Warm::Even(by)), true) = (study.warm, study.kind != Kind::Modes) {
+    if let (Some(Warm::Even(by)), true) = (study.warm, still) {
         load.warm = Some((vec![by; m.mesh.nodes.len()], study.stuff.grows * 1e-6));
     }
     match study.kind {
         Kind::Heat => out.skins.push(skin),
+        Kind::Harmonic | Kind::Transient | Kind::Random => {
+            let problem = m.problem(material, nurbix_fea::Bulk::default());
+            shaken::work(study, &problem, (skin, &nodes), &mut out, told)?;
+        }
         Kind::Static => {
             let problem = m.problem(material, load);
             let solution = if study.yields {

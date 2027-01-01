@@ -5,6 +5,7 @@
 //! newtons and MPa unless it says otherwise.
 
 pub mod beams;
+pub mod shaken;
 pub mod solid;
 pub mod thin;
 
@@ -26,10 +27,29 @@ pub enum Kind {
     Modes,
     Buckling,
     Heat,
+    /// Loads or supports swinging at a range of frequencies.
+    Harmonic,
+    /// Loads or a shake running their course in time.
+    Transient,
+    /// A shake known by its spectrum.
+    Random,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Static, Kind::Modes, Kind::Buckling, Kind::Heat];
+    pub const ALL: [Kind; 7] = [
+        Kind::Static,
+        Kind::Modes,
+        Kind::Harmonic,
+        Kind::Transient,
+        Kind::Random,
+        Kind::Buckling,
+        Kind::Heat,
+    ];
+
+    /// Whether what acts changes in time.
+    pub fn shaken(self) -> bool {
+        matches!(self, Kind::Harmonic | Kind::Transient | Kind::Random)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -37,6 +57,9 @@ impl Kind {
             Kind::Modes => "Natural frequencies",
             Kind::Buckling => "Buckling",
             Kind::Heat => "Heat transfer",
+            Kind::Harmonic => "Harmonic response",
+            Kind::Transient => "Response in time",
+            Kind::Random => "Random vibration",
         }
     }
 }
@@ -497,6 +520,9 @@ pub struct Study {
     /// W made inside.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub made: f64,
+    /// What shakes the body, and how, in the studies of that.
+    #[serde(default, skip_serializing_if = "is_usual")]
+    pub shaking: shaken::Shaking,
 }
 
 impl Study {
@@ -519,6 +545,7 @@ impl Study {
             life: None,
             count: 6,
             made: 0.0,
+            shaking: shaken::Shaking::default(),
         }
     }
 
@@ -535,6 +562,7 @@ impl Study {
         self.stuff.check()?;
         let heat = self.acts.iter().any(|a| a.what.is_heat());
         match self.kind {
+            k if k.shaken() => self.shaking.check(self),
             Kind::Static | Kind::Buckling if !self.acts.iter().any(|a| a.what.holds()) => {
                 Err("nothing holds the body: hold a face".into())
             }
@@ -603,7 +631,8 @@ pub struct Skin {
     /// The sides of the elements.
     pub lines: Vec<[u32; 2]>,
     pub fields: Vec<(Measure, Vec<f64>)>,
-    /// Under load (and unloaded again, where something yielded), or mode by mode.
+    /// Under load (and unloaded again, where something yielded), mode by mode, the two halves
+    /// of a swing, or time by time.
     pub moves: Vec<Vec<Vec3>>,
 }
 
@@ -630,6 +659,11 @@ pub struct Outcome {
     pub modes: Vec<(f64, [f64; 3])>,
     /// The share of the load and the largest displacement, where the material may yield.
     pub path: Vec<[f64; 2]>,
+    /// The largest movement and stress by frequency (Hz) or time (ms).
+    pub curve: Vec<[f64; 3]>,
+    /// The times of the movements (ms), and which of them is the worst.
+    pub times: Vec<f64>,
+    pub worst: usize,
     /// The heat flowing in through each condition's face (W).
     pub heat: Vec<(usize, f64)>,
     /// A solid's mesh, for other programs.
@@ -697,6 +731,16 @@ impl Outcome {
                 }
             });
         }
+        if self.kind == Kind::Harmonic {
+            for [f, moved, stress] in self.peaks(6) {
+                out.push(format!(
+                    "at {} Hz: {} mm, {} MPa",
+                    short(f),
+                    short(moved),
+                    short(stress)
+                ));
+            }
+        }
         for (m, k) in [
             (Measure::Stress, 1),
             (Measure::Warmth, 1),
@@ -740,6 +784,18 @@ impl Outcome {
         out
     }
 
+    /// The tops of the curve, the highest stress first, as many as `most`.
+    pub fn peaks(&self, most: usize) -> Vec<[f64; 3]> {
+        let top = self.curve.iter().map(|c| c[2]).fold(0.0, f64::max);
+        let mut out: Vec<[f64; 3]> = (self.curve.windows(3))
+            .filter(|w| w[1][2] > w[0][2] && w[1][2] >= w[2][2] && w[1][2] > 1e-3 * top)
+            .map(|w| w[1])
+            .collect();
+        out.sort_by(|a, b| b[2].total_cmp(&a[2]));
+        out.truncate(most);
+        out
+    }
+
     /// The forces of the supports; what is nothing beside the largest is nothing.
     pub fn held(&self) -> Vec<(usize, [f64; 3])> {
         let most = self
@@ -764,6 +820,7 @@ impl Outcome {
                 strong && life.is_none_or(|(w, r)| r[0].0 >= w.wanted.min(1e9))
             }
             Kind::Buckling => self.modes.iter().all(|m| m.0 > 1.0),
+            k if k.shaken() => of(Measure::Stress).is_none_or(|r| r[1].0 <= study.stuff.yields),
             _ => true,
         }
     }

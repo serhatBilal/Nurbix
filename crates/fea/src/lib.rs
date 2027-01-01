@@ -1,6 +1,7 @@
 //! Finite element analysis for Nurbix: tetrahedral meshing of a solid's surface (isosurface
 //! stuffing), quadratic elements, linear static, modal, buckling and heat transfer analysis,
-//! bonded and frictionless-contact assemblies, and CalculiX / VTK output.
+//! answers to loads that change in time, bonded and frictionless-contact assemblies, and CalculiX /
+//! VTK output.
 #![forbid(unsafe_code)]
 #![allow(clippy::needless_range_loop)]
 
@@ -18,6 +19,7 @@ pub mod mesh;
 pub mod modal;
 pub mod plastic;
 mod precond;
+pub mod response;
 pub mod section;
 pub mod shell;
 pub mod skin;

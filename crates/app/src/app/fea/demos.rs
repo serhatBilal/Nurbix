@@ -51,6 +51,24 @@ impl NurbixApp {
         self.study_demo(id, acts, |s| s.size = 3.0);
     }
 
+    /// `--demo harmonic`, `transient` and `random`: a tongue on a block, shaken by its foot.
+    pub(in crate::app) fn demo_shaken(&mut self, kind: Kind) {
+        let foot = self.study_box([20.0, 30.0, 40.0], [0.0; 3]);
+        let tongue = self.study_box([90.0, 30.0, 5.0], [10.0, 0.0, 30.0]);
+        if !self.combine(foot, tongue, nurbix_mesh::csg::BoolOp::Union) {
+            return;
+        }
+        let Some(id) = self.bodies.last().map(|b| b.id) else {
+            return;
+        };
+        let acts = vec![(self.study_face(id, 2, 0.0), What::Fixed)];
+        self.study_demo(id, acts, |s| {
+            (s.size, s.kind) = (3.0, kind);
+            s.shaking.base = Some([0.0, 0.0, if kind == Kind::Transient { 30.0 } else { 1.0 }]);
+            s.shaking.pulse = strength::shaken::Pulse::HalfSine;
+        });
+    }
+
     /// `--demo modal`: the same bar, its first modes found.
     pub(in crate::app) fn demo_modal(&mut self) {
         let id = self.study_box([100.0, 20.0, 10.0], [0.0; 3]);
@@ -114,7 +132,7 @@ impl NurbixApp {
         ];
         self.study_demo(id, acts, |s| (s.size, s.yields) = (3.0, true));
         self.fea.measure = Measure::Yielded;
-        self.fea_draw(1.0);
+        self.fea_draw(None);
     }
 
     /// `--demo shell`: a hollowed box, open on top, with pressure in it.

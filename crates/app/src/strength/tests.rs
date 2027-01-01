@@ -575,3 +575,80 @@ fn frames_of_members_are_worked_out_as_beams() {
     s.model = As::Beams;
     close(figure(&run(&s, &w), "largest bending moment"), 25.0, 0.01);
 }
+
+#[test]
+fn a_tongue_shaken_answers_as_its_first_mode_does() {
+    use super::shaken::Pulse;
+    let w = world(vec![(block(100.0, 20.0, 4.0), [0.0; 3])]);
+    let (root, tip) = (
+        face(&w.1, 1, |p| p.x < 1e-9),
+        face(&w.1, 1, |p| p.x > 100.0 - 1e-9),
+    );
+    let push = What::Force([0.0, 0.0, -20.0]);
+    let mut s = study(1, &[(root, What::Fixed), (tip, push)]);
+    s.size = 3.0;
+    let i = 20.0 * 64.0 / 12.0;
+    let (own, g) = (7.85e-9 * 80.0, 9806.65f64);
+    let w1 = 1.8751f64.powi(2) / 1e4 * f64::sqrt(210e3 * i / own);
+    let f1 = w1 / std::f64::consts::TAU;
+    // the foot shaken by 1 g: at its own frequency the tip goes 1.566 / 2ζ times g / ω²
+    s.kind = Kind::Harmonic;
+    s.shaking.base = Some([0.0, 0.0, 1.0]);
+    s.shaking.damping = 1.0;
+    let o = run(&s, &w);
+    close(figure(&o, "worst frequency"), f1, 0.03);
+    let swing = 1.566 * g / (w1 * w1);
+    close(figure(&o, "largest displacement"), swing * 50.0, 0.05);
+    let still = own * g * 1e8 / (8.0 * 210e3 * i);
+    close(
+        figure(&o, "beside a still load"),
+        swing * 50.0 / still,
+        0.05,
+    );
+    assert_eq!((o.skins[0].moves.len(), o.skins[0].fields.len()), (2, 3));
+    close(o.peaks(3)[0][0], f1, 0.03);
+    // (shown from where it is farthest)
+    close(o.farthest(0), swing * 50.0, 0.05);
+    // the same by its levels: Miles' rule, and three times that
+    s.kind = Kind::Random;
+    s.shaking.levels = vec![[20.0, 0.01], [2000.0, 0.01]];
+    close(s.shaking.whole(), (0.01f64 * 1980.0).sqrt(), 1e-9);
+    let rms = (0.5 * std::f64::consts::PI * f1 * 50.0 * 0.01).sqrt();
+    close(
+        figure(&run(&s, &w), "largest displacement"),
+        3.0 * swing * rms,
+        0.05,
+    );
+    // a load there at once goes nearly twice as far as one put on slowly
+    s.kind = Kind::Transient;
+    s.shaking.base = None;
+    let sag = 20.0 * 1e6 / (3.0 * 210e3 * i);
+    let o = run(&s, &w);
+    let far = figure(&o, "largest displacement") / sag;
+    assert!(far > 1.85 && far < 2.0, "{far}");
+    assert_eq!(o.times.len(), o.skins[0].moves.len());
+    close(o.farthest(o.worst), far * sag, 0.02);
+    close(figure(&o, "most at"), 500.0 / f1, 0.05);
+    // one put on over ten swings does not
+    s.shaking.pulse = Pulse::Table(vec![[0.0, 0.0], [1e4 / f1, 1.0]]);
+    let far = figure(&run(&s, &w), "largest displacement") / sag;
+    assert!(far > 0.97 && far < 1.06, "{far}");
+    // (pulses of half a swing: π/2 and 2 times by the textbook, less for the damping, of the
+    // 97% of the sag that is the first mode's)
+    for (pulse, name, by) in [
+        (Pulse::HalfSine, "half-sine", 1.50),
+        (Pulse::Square, "square", 1.93),
+    ] {
+        assert_eq!(serde_json::to_value(&pulse).unwrap(), name);
+        (s.shaking.pulse, s.shaking.lasts) = (pulse, 500.0 / f1);
+        close(figure(&run(&s, &w), "largest displacement") / sag, by, 0.04);
+    }
+    let refused = |s: &Study| work(s, &w.0, &w.1, &|_| true).unwrap_err();
+    s.acts.truncate(1);
+    assert!(refused(&s).contains("nothing acts"));
+    s.shaking.base = Some([0.0; 3]);
+    assert!(refused(&s).contains("which way"));
+    s.shaking.base = Some([1.0, 0.0, 0.0]);
+    s.model = As::Thin;
+    assert!(refused(&s).contains("solids only"));
+}

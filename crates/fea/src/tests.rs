@@ -1262,3 +1262,181 @@ fn what_balances_needs_no_holding() {
     let e = twisted(1e4).err().unwrap();
     assert!(e.contains("still move as a whole"), "{e}");
 }
+
+/// A bar that only stretches: held at x = 0, kept from moving aside at two of its sides, and
+/// of a material that does not grow thin; with a force of 1000 N at its free end.
+fn stretching(mesh: &Tet10Mesh, end: Vec<crate::mesh::BoundaryFace>) -> Problem<'_> {
+    let mut slides = Vec::new();
+    for (i, p) in mesh.nodes.iter().enumerate() {
+        for (off, way) in [
+            (p.x, Vec3::new(1.0, 0.0, 0.0)),
+            (p.y, Vec3::new(0.0, 1.0, 0.0)),
+            (p.z, Vec3::new(0.0, 0.0, 1.0)),
+        ] {
+            if off.abs() < 1e-9 {
+                slides.push((i as u32, way));
+            }
+        }
+    }
+    Problem {
+        mesh,
+        material: Material {
+            poisson: 0.0,
+            ..Material::STEEL
+        },
+        fixed: Vec::new(),
+        slides,
+        loads: vec![(end, Load::Force(Vec3::new(1000.0, 0.0, 0.0)))],
+        bulk: Default::default(),
+    }
+}
+
+/// The nodes at both ends of a bar 100 long.
+fn ends(mesh: &Tet10Mesh) -> [u32; 2] {
+    [0.0, 100.0].map(|x| {
+        let at = |p: &Vec3| (p.x - x).abs() + (p.y - 5.0).abs() + (p.z - 5.0).abs();
+        (0..mesh.nodes.len() as u32)
+            .min_by(|a, b| at(&mesh.nodes[*a as usize]).total_cmp(&at(&mesh.nodes[*b as usize])))
+            .unwrap()
+    })
+}
+
+#[test]
+fn a_bar_answers_swinging_loads_as_a_wave_does() {
+    use crate::response::{Drive, Reduced};
+    let (mesh, _, end) = bar([40, 2, 2]);
+    let p = stretching(&mesh, end);
+    let m = p.material;
+    let found = crate::modes(&mesh, m, &[], &p.slides, 4, 1e-7).unwrap();
+    // a quarter wave along the bar, then three, five and seven of them
+    let c = (m.young / m.density).sqrt();
+    let f1 = c / 400.0;
+    for (k, mode) in found.modes.iter().enumerate() {
+        let f = (2 * k + 1) as f64 * f1;
+        assert!(
+            (mode.frequency / f - 1.0).abs() < 2e-3,
+            "{k}: {}",
+            mode.frequency
+        );
+    }
+    let nodes = ends(&mesh);
+    let still = 1000.0 * 100.0 / (m.young * 100.0);
+    let r = Reduced::new(&p, &found, Drive::Loads, 1e-4, &nodes).unwrap();
+    // slowly: the static answer; faster: F L / EA · tan kL / kL at the end and F / A / cos kL
+    // where it is held
+    for share in [0.0, 0.25, 0.5, 0.8, 1.6] {
+        let a = r.at(share * f1);
+        let kl = share * std::f64::consts::FRAC_PI_2;
+        let (moved, pulled) = match kl {
+            0.0 => (1.0, 1.0),
+            _ => (kl.tan().abs() / kl, 1.0 / kl.cos().abs()),
+        };
+        assert!(
+            (a.moved[1] / (still * moved) - 1.0).abs() < 3e-3,
+            "{share}: {}",
+            a.moved[1]
+        );
+        assert!(
+            (a.von_mises[0] / (10.0 * pulled) - 1.0).abs() < 1e-2,
+            "{share}: {}",
+            a.von_mises[0]
+        );
+    }
+    // at its own frequency: 1 / 2ζ times what the first mode gives of the static answer
+    let r = Reduced::new(&p, &found, Drive::Loads, 0.01, &nodes).unwrap();
+    let pi2 = std::f64::consts::PI.powi(2);
+    let top = 8.0 / pi2 * 50.0 * still;
+    let curve = r.sweep(0.2 * f1, 2.0 * f1, 60);
+    let most = curve
+        .iter()
+        .fold([0.0f64; 3], |a, b| if b[1] > a[1] { *b } else { a });
+    assert!(
+        (most[0] / f1 - 1.0).abs() < 3e-3 && (most[1] / top - 1.0).abs() < 3e-3,
+        "{most:?} {top}"
+    );
+    // a load there at once: the end goes to twice the static answer, less what of the wave is
+    // not among the modes, and comes back
+    let r = Reduced::new(&p, &found, Drive::Loads, 1e-6, &nodes).unwrap();
+    let run = r.run(&[[0.0, 1.0]], 2.0 / f1, 20).unwrap();
+    let sum: f64 = (0..4).map(|k| f64::from(2 * k + 1).powi(-2)).sum();
+    let want = still * (1.0 + 8.0 / pi2 * sum);
+    assert!(
+        (run.moved[1] / want - 1.0).abs() < 3e-3,
+        "{} {want}",
+        run.moved[1]
+    );
+    let at = run
+        .curve
+        .iter()
+        .max_by(|a, b| a[1].total_cmp(&b[1]))
+        .unwrap()[0];
+    let round = (at * f1).fract();
+    assert!((round - 0.5).abs() < 0.02, "{round}");
+    // (the curve is of the largest of all: here the end's)
+    assert!((run.curve.iter().map(|c| c[1]).fold(0.0, f64::max) - run.moved[1]).abs() < 1e-12);
+    // nothing acts any more: what is left dies away by the damping
+    let r = Reduced::new(&p, &found, Drive::Loads, 0.05, &nodes).unwrap();
+    let knock = [[0.0, 0.0], [0.1 / f1, 1.0], [0.2 / f1, 0.0]];
+    let run = r.run(&knock, 20.0 / f1, 2).unwrap();
+    let late = run
+        .curve
+        .iter()
+        .filter(|c| c[0] > 18.0 / f1)
+        .map(|c| c[1])
+        .fold(0.0, f64::max);
+    assert!(
+        late > 0.0 && late < 1.01 * run.moved[1] * (-0.05f64 * 17.0 * std::f64::consts::TAU).exp()
+    );
+    // swinging from rest it comes to the steady answer
+    let swing: Vec<[f64; 2]> = (0..=4000)
+        .map(|k| {
+            [
+                f64::from(k) / 100.0 / f1,
+                (0.6 * std::f64::consts::TAU * f64::from(k) / 100.0).sin(),
+            ]
+        })
+        .collect();
+    let run = r.run(&swing, 40.0 / f1, 2).unwrap();
+    let late = run
+        .curve
+        .iter()
+        .filter(|c| c[0] > 30.0 / f1)
+        .map(|c| c[1])
+        .fold(0.0, f64::max);
+    let steady = r.at(0.6 * f1).moved[1];
+    assert!((late / steady - 1.0).abs() < 5e-3, "{late} {steady}");
+}
+
+#[test]
+fn a_bar_shaken_at_its_foot_follows_its_first_mode() {
+    use crate::response::{Drive, Reduced};
+    let (mesh, _, end) = bar([40, 2, 2]);
+    let p = stretching(&mesh, end);
+    let m = p.material;
+    let found = crate::modes(&mesh, m, &[], &p.slides, 4, 1e-7).unwrap();
+    let c2 = m.young / m.density;
+    let f1 = c2.sqrt() / 400.0;
+    let (g, z) = (9806.65, 0.02);
+    let shake = Drive::Shake(Vec3::new(g, 0.0, 0.0));
+    let r = Reduced::new(&p, &found, shake, z, &ends(&mesh)).unwrap();
+    // slowly: as under its own weight, a L² / 2c²
+    let slow = r.at(0.0);
+    assert!((slow.moved[1] / (g * 1e4 / (2.0 * c2)) - 1.0).abs() < 1e-3);
+    assert!((slow.von_mises[0] / (m.density * g * 100.0) - 1.0).abs() < 1e-2);
+    // white noise of 0.04 g²/Hz: the first mode is a single mass on a spring, which answers
+    // with √(π/2 · f · Q · S) (Miles), and carries 4/π of that at the end
+    let flat = [[0.02 * f1, 0.04], [5.0 * f1, 0.04]];
+    let noise = r.noise(&flat).unwrap();
+    let w2 = (std::f64::consts::TAU * f1).powi(2);
+    let miles = g * (0.5 * std::f64::consts::PI * f1 / (2.0 * z) * 0.04).sqrt();
+    let want = 4.0 / std::f64::consts::PI * miles / w2;
+    assert!(
+        (noise.moved[1] / want - 1.0).abs() < 0.01,
+        "{} {want}",
+        noise.moved[1]
+    );
+    assert!(r.noise(&flat[..1]).is_err());
+    // not held: it cannot be shaken by what holds it
+    let free = crate::modes(&mesh, m, &[], &[], 2, 1e-5).unwrap();
+    assert!(Reduced::new(&p, &free, shake, z, &[0]).is_err());
+}
