@@ -155,6 +155,11 @@ impl NurbixApp {
                 self.open_film();
                 self.film_make(out.into());
             }
+            // NURBIX_PAGE=file.html writes the model as a web page, and shows the window for it
+            if let Ok(out) = std::env::var("NURBIX_PAGE") {
+                self.pages.open = true;
+                self.page_make(out.into());
+            }
             // NURBIX_PDF3D=file.pdf writes the 3D PDF of the view
             if let Ok(out) = std::env::var("NURBIX_PDF3D") {
                 if let Some((bytes, _)) = self.pdf3d_of_view("view") {

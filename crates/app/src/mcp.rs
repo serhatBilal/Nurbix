@@ -177,9 +177,10 @@ fn tools() -> Value {
             "open": {"type": "array", "items": {"type": "integer"}}}), &["body", "thickness"])},
         {"name": "measure", "description": "A body's volume, area, centre of mass, bounds and whether it is closed.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
-        {"name": "export", "description": "Write bodies (default all) to `path`, the format by its extension: .step/.stp, .iges/.igs (exact), .stl, .obj, .3mf, .glb (triangles), .nbx (project).",
+        {"name": "export", "description": "Write bodies (default all) to `path`, the format by its extension: .step/.stp, .iges/.igs (exact), .stl, .obj, .3mf, .glb (triangles), .nbx (project), .html (a web page that shows them in any browser: to turn, cut open, measure, take apart and move; `title` and `note` head it).",
          "inputSchema": schema(json!({"path": {"type": "string"},
-            "bodies": {"type": "array", "items": {"type": "string"}}}), &["path"])},
+            "bodies": {"type": "array", "items": {"type": "string"}},
+            "title": {"type": "string"}, "note": {"type": "string"}}), &["path"])},
         {"name": "solidify", "description": "Make a closed mesh body (from STL, OBJ, 3MF or JT) a solid: its planes, cylinders, cones, spheres and tori exact faces with true edges, free-form ones a face of triangles each.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "delete", "description": "Remove a body from the session.",
@@ -1469,6 +1470,28 @@ impl Session {
                     format!("Exported {tris} triangles to {}", path.display()),
                 )
             }
+            "html" | "htm" => {
+                let mut model = self.bodies.clone();
+                let named = args.get("bodies").is_some();
+                for b in model.iter_mut() {
+                    b.visible = (b.visible || named) && bodies.iter().any(|o| o.id == b.id);
+                }
+                let said = |k: &str| args.get(k).and_then(Value::as_str);
+                let (bytes, n, why) = crate::page::without_window(
+                    &model,
+                    &self.cache,
+                    &self.settings,
+                    said("title").unwrap_or(&stem),
+                    said("note").unwrap_or_default(),
+                    Default::default(),
+                )
+                .ok_or(NOTHING)?;
+                let mut done = format!("Web page of {n} bodies written to {}", path.display());
+                if let Some(e) = why {
+                    done += &format!(", without the motion: {e}");
+                }
+                (bytes, done)
+            }
             "glb" => {
                 let (bytes, n) = files::glb_file(&bodies, &self.cache).ok_or(NOTHING)?;
                 (bytes, format!("Exported {n} bodies to {}", path.display()))
@@ -1495,7 +1518,7 @@ impl Session {
             }
             _ => {
                 return Err(format!(
-                    "cannot write '.{ext}' (step, iges, stl, obj, 3mf, glb, nbx)"
+                    "cannot write '.{ext}' (step, iges, stl, obj, 3mf, glb, nbx, html)"
                 ))
             }
         };

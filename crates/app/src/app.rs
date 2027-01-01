@@ -75,6 +75,7 @@ mod nesting;
 mod netpoints;
 mod openings;
 mod own;
+mod pages;
 mod palette;
 mod parameters;
 mod patterns;
@@ -489,6 +490,7 @@ pub struct NurbixApp {
     /// Plugins: the manager window, the last run's log, and a run going on.
     render: render::RenderState,
     film: films::FilmState,
+    pages: pages::PageState,
     mold: mold::MoldState,
     plugins_open: bool,
     plugin_log: String,
@@ -912,6 +914,7 @@ impl NurbixApp {
             revision_diff: None,
             render: render::RenderState::default(),
             film: films::FilmState::default(),
+            pages: pages::PageState::default(),
             mold: mold::MoldState::default(),
             plugins_open: false,
             plugin_log: String::new(),
@@ -1622,6 +1625,7 @@ impl eframe::App for NurbixApp {
         self.plugins_ui(ctx);
         self.render_ui(ctx);
         self.film_ui(ctx);
+        self.page_ui(ctx);
         self.mold_dialog_ui(ctx);
         self.poll_plugin(ctx);
         self.continuity_dialog_ui(ctx);

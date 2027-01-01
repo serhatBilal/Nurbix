@@ -56,13 +56,13 @@ input:  .step .stp .igs .iges .x_t .x_b (Parasolid) .jt (JT 9/10) .FCStd (FreeCA
         (OCCT) .stl .obj .3mf .nbx
 output: .step .stp .igs .iges .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf .dwg,
         a picture .png .jpg, a film .mp4 .avi .gif,
-        a 3D PDF (.pdf with --3d)
+        a web page that shows the model (.html), a 3D PDF (.pdf with --3d)
 window options: --open <file>  --screenshot <png>  --demo <name>  --lang <en|tr>";
 
 /// The formats `convert` writes.
-const OUTPUTS: [&str; 19] = [
+const OUTPUTS: [&str; 21] = [
     "step", "stp", "igs", "iges", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf", "dwg",
-    "png", "jpg", "jpeg", "mp4", "avi", "gif",
+    "png", "jpg", "jpeg", "mp4", "avi", "gif", "html", "htm",
 ];
 
 fn film(loaded: &Loaded, output: &Path) -> Result<String, String> {
@@ -551,6 +551,24 @@ fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String
             (
                 bytes,
                 format!("Exported {tris} triangles to {}", output.display()),
+            )
+        }
+        "html" | "htm" => {
+            let (bytes, n, why) = crate::page::without_window(
+                &loaded.bodies,
+                &loaded.cache,
+                &loaded.settings,
+                &stem,
+                "",
+                Default::default(),
+            )
+            .ok_or(NOTHING)?;
+            if let Some(e) = why {
+                eprintln!("the page is without the motion: {e}");
+            }
+            (
+                bytes,
+                format!("Web page of {n} bodies written to {}", output.display()),
             )
         }
         // the project's film, or the model going round once
@@ -1123,6 +1141,11 @@ mod tests {
                 let glb = std::fs::read(&out).unwrap();
                 assert_eq!(&glb[0..4], b"glTF");
                 assert!(String::from_utf8_lossy(&glb).contains("\"scenes\":[{\"nodes\":[0]}]"));
+                continue;
+            }
+            if matches!(ext, "html" | "htm") {
+                let page = std::fs::read_to_string(&out).unwrap();
+                assert!(page.starts_with("<!doctype html>") && page.contains("<title>out</title>"));
                 continue;
             }
             // a drawing: its sizes written on it

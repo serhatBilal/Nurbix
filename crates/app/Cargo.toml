@@ -35,6 +35,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 rav1e = { version = "0.8", default-features = false, features = ["threading"] }
 gif = "0.14"
 color_quant = "1.1"
+# the model in a web page
+miniz_oxide = "0.8"
 
 # a 3D mouse, read from the device itself (on Linux the spacenavd service is asked instead)
 [target.'cfg(windows)'.dependencies]

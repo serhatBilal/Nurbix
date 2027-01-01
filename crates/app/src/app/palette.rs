@@ -34,6 +34,7 @@ pub(super) enum Cmd {
     Export3mf,
     ExportGlb,
     ExportPdf3d,
+    ExportPage,
     ExportDrawing,
     PrintDrawing,
     CheckDrawing,
@@ -306,6 +307,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::ExportPdf3d,
         "File > Export > Export 3D PDF…",
         "dışa aktar pdf u3d acrobat 3d",
+    ),
+    (
+        Cmd::ExportPage,
+        "File > Export > Web page…",
+        "dışa aktar web sayfası tarayıcı görüntüleyici paylaş html viewer browser share",
     ),
     (
         Cmd::ExportDrawing,
@@ -1179,6 +1185,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::Export3mf
             | Cmd::ExportGlb
             | Cmd::ExportPdf3d
+            | Cmd::ExportPage
             | Cmd::Duplicate
             | Cmd::Mirror
             | Cmd::MirrorX
@@ -1442,6 +1449,7 @@ impl NurbixApp {
             Cmd::Export3mf => self.export_3mf(),
             Cmd::ExportGlb => self.export_glb(),
             Cmd::ExportPdf3d => self.export_pdf3d(),
+            Cmd::ExportPage => self.pages.open = true,
             Cmd::ExportDrawing => self.drawing_open = true,
             Cmd::PrintDrawing => self.open_print(),
             Cmd::CheckDrawing => self.check_drawing(),

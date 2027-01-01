@@ -101,6 +101,7 @@ mod nesting;
 mod offscreen;
 mod own;
 mod own_image;
+mod page;
 mod params;
 mod partfile;
 mod pattern;

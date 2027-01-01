@@ -23,9 +23,21 @@ pub fn allowed(url: &str) -> bool {
 
 /// Open `url` with the system (browser, mail program); false when it is not allowed.
 pub fn open(url: &str) -> bool {
-    if !allowed(url) {
-        return false;
-    }
+    allowed(url) && start(url.as_ref())
+}
+
+/// Shows a web page this program wrote, in the browser; false where that cannot be.
+pub fn open_page(path: &std::path::Path) -> bool {
+    let page = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html"));
+    let whole = std::path::absolute(path)
+        .ok()
+        .filter(|p| page && p.is_file());
+    whole.is_some_and(|p| start(p.as_os_str()))
+}
+
+fn start(url: &std::ffi::OsStr) -> bool {
     let mut cmd = if cfg!(windows) {
         // (explorer opens https: and mailto: links with their programs)
         let mut c = std::process::Command::new("explorer");

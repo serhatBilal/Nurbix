@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:">
+<meta name="generator" content="Nurbix">
+<title>{{title}}</title>
+<style>
+{{style}}
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0"></canvas>
+<svg id="over"></svg>
+<div id="tags"></div>
+<div id="cube"><div id="box"></div></div>
+<div id="side">
+<header id="head"><button id="tree-on" class="tool"></button><div><h1 id="title"></h1><p id="note"></p></div></header>
+<aside id="tree"><input id="find" type="search" autocomplete="off"><div id="list"></div></aside>
+</div>
+<aside id="facts" hidden></aside>
+<div id="foot"><div id="cards"></div><nav id="tools"></nav></div>
+<div id="wait"><p id="word">…</p></div>
+<noscript><p class="stop">This page shows a 3D model and needs JavaScript.</p></noscript>
+<script type="application/octet-stream" id="model">{{data}}</script>
+<script>
+{{script}}
+</script>
+</body>
+</html>

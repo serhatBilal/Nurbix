@@ -156,6 +156,7 @@ Analysis results are estimates for design, not certified calculations: check imp
 ## Files
 - **File ▸ Import…** reads STEP, IGES, Parasolid XT, JT, Rhino 3dm, STL, OBJ, 3MF, and DXF, DWG and SVG drawings (as sketches). You can also drop a file on the window.
 - **File ▸ Export…** writes STEP (with PMI), IGES, STL, OBJ, 3MF, glTF and 3D PDF.
+- **File ▸ Export ▸ Web page…** makes one file that shows the model in any browser, on a phone too: to turn, cut open, measure, take apart and move. Send it to someone who has no CAD program. It holds triangles only, not how the model is made; choose whether masses and measuring go with it.
 - Projects are `.nbx` files. **File ▸ Open recent** lists the latest ones.
 - Unsaved work is saved in the background every two minutes; after a crash or power cut the next start offers it back.
 - **File ▸ Revisions…** keeps numbered copies of a project with notes and compares them. **Analysis ▸ Compare shapes…** shows in colour which faces changed, also between two bodies.

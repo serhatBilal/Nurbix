@@ -340,6 +340,7 @@ impl NurbixApp {
                             Cmd::ExportObj,
                             Cmd::ExportGlb,
                             Cmd::ExportPdf3d,
+                            Cmd::ExportPage,
                         ],
                     );
                 });

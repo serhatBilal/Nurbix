@@ -23,6 +23,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   motion study says, while the camera stands, goes round or goes to another view. The view plays the film while it
   is set up. Written as MP4 (AV1, free of royalties), AVI, GIF or a picture of each frame, drawn as in the view or
   made of photos; from the command line (`nurbix convert part.nbx film.mp4`) and by the assistant (`film`) too.
+- **The model as a web page** (File ▸ Export): one file of HTML that shows it in any browser, on a phone too,
+  without a network or anything to install. Whoever gets it turns it, looks through its tree, reads masses and part
+  numbers, cuts it open, measures it by its true faces and edges, takes it apart and plays its motion. It is chosen
+  what goes with it; the exact surfaces and the features never do. `nurbix convert part.step part.html`, too.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.

@@ -156,6 +156,7 @@ Analiz sonuçları tasarım için tahminlerdir, onaylı hesaplar değildir: öne
 ## Dosyalar
 - **Dosya ▸ İçe aktar…** STEP, IGES, Parasolid XT, JT, Rhino 3dm, STL, OBJ, 3MF ile DXF, DWG ve SVG çizimlerini (sketch olarak) okur. Dosyayı pencerenin üstüne bırakmak da olur.
 - **Dosya ▸ … dışa aktar** STEP (PMI ile), IGES, STL, OBJ, 3MF, glTF ve 3D PDF yazar.
+- **Dosya ▸ Dışa aktar ▸ Web sayfası…** modeli her tarayıcıda, telefonda da gösteren tek bir dosya yapar: döndürülür, kesiti alınır, ölçülür, parçalara ayrılır, hareket eder. CAD programı olmayan birine gönderin. İçinde yalnızca üçgenler vardır, modelin nasıl yapıldığı yoktur; kütlelerin ve ölçmenin gidip gitmeyeceğini siz seçersiniz.
 - Projeler `.nbx` dosyalarıdır. **Dosya ▸ Son açılanlar** en son açılanları listeler.
 - Kaydedilmemiş iş arka planda iki dakikada bir saklanır; bir çökme ya da elektrik kesintisinden sonraki açılışta geri getirilmek üzere sunulur.
 - **Dosya ▸ Revizyonlar…** bir projenin notlu, numaralı kopyalarını tutar ve karşılaştırır. **Analiz ▸ Biçimleri karşılaştır…** hangi yüzlerin değiştiğini renkle gösterir; iki gövdeyi de karşılaştırır.

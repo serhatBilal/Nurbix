@@ -2100,6 +2100,7 @@ dependencies = [
  "hidapi",
  "image",
  "log",
+ "miniz_oxide 0.8.9",
  "nurbix-3dm",
  "nurbix-brep",
  "nurbix-dwg",
