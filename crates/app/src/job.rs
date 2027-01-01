@@ -365,6 +365,13 @@ pub enum What {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         faces: Vec<FacePick>,
     },
+    /// Slots as wide as the tool, and flat faces narrower than it, cut in one way along their
+    /// middle ([`crate::job_slots`]).
+    Slots {
+        stepdown: f64,
+        /// The angle the tool goes in at, along the slot (0: straight down).
+        ramp: f64,
+    },
     /// Holes drilled, reamed or tapped, by what the tool is.
     Holes {
         which: Which,
@@ -548,6 +555,7 @@ impl What {
             What::Rough { .. } => "Roughing",
             What::Walls { .. } => "Walls and floors",
             What::Surface { .. } => "Surface finishing",
+            What::Slots { .. } => "Slots and narrow flats",
             What::Holes { .. } => "Holes",
             What::Follow { .. } => "Leaning along faces",
             What::Side { .. } => "Walls with the tool's side",
@@ -563,7 +571,7 @@ impl What {
             What::Face { .. } | What::Rough { .. } => {
                 matches!(t.kind, ToolKind::Flat | ToolKind::Bull)
             }
-            What::Walls { .. } => t.kind == ToolKind::Flat,
+            What::Walls { .. } | What::Slots { .. } => t.kind == ToolKind::Flat,
             What::Surface { .. } | What::Follow { .. } | What::Round { .. } => t.kind.mills(),
             What::Side { .. } => matches!(t.kind, ToolKind::Flat | ToolKind::Bull),
             What::Holes { .. } => t.kind.holes(),
@@ -631,6 +639,8 @@ impl Op {
                 set(apart, 100.0 * t.stepover);
             }
             What::Round { apart, .. } => set(apart, t.stepover * t.diameter),
+            // (the whole width of the tool at once)
+            What::Slots { stepdown, .. } => set(stepdown, 0.5 * t.stepdown),
             What::Holes { .. } | What::Side { .. } | What::Measure { .. } => {}
         }
     }
@@ -663,7 +673,7 @@ impl Op {
 }
 
 /// A new operation of each kind with what most parts take.
-pub fn usual() -> [What; 10] {
+pub fn usual() -> [What; 11] {
     [
         What::Face {
             stepdown: 1.0,
@@ -739,6 +749,10 @@ pub fn usual() -> [What; 10] {
             tolerance: 0.01,
             core: 0.0,
             ends: [0.0; 2],
+        },
+        What::Slots {
+            stepdown: 1.0,
+            ramp: 3.0,
         },
         What::Measure {
             x: Spot::Low,
@@ -894,6 +908,8 @@ pub struct Planned {
     pub seconds: f64,
     /// The corners of the boxes round the parts, the blank and what holds them (world).
     pub corners: Vec<Vec3>,
+    /// What every side cut off the blank, those made before the job first.
+    pub cuts: Vec<(Side, Stock)>,
 }
 
 impl Planned {
@@ -1194,9 +1210,20 @@ pub struct Bench<'a> {
     bottom: f64,
     pub now: &'a Stock,
     pub tool: &'a ToolDef,
+    /// The blank is turned work: its round faces are done.
+    pub turned: bool,
 }
 
 impl Bench<'_> {
+    /// The lowest an operation goes, and the highest anything stands.
+    pub fn lowest(&self, op: &Op) -> f64 {
+        self.depth(op.depth)
+    }
+
+    pub fn highest(&self) -> f64 {
+        self.top.max(self.peak())
+    }
+
     fn depth(&self, d: Depth) -> f64 {
         match d {
             Depth::Bottom { past } => self.bottom - past.max(0.0),
@@ -1263,6 +1290,14 @@ impl Bench<'_> {
             } => {
                 let prm = self.cam(op, (*stepdown, *stepover, 0.0));
                 let mut tp = cam::walls_floors_to(self.all, &prm, *walls, *floors, blank.bottom)?;
+                if self.turned {
+                    let mut raw = self.now.clone();
+                    raw.z = raw.tops(self.blank, raw.bottom);
+                    tp.only_through(&raw, t.diameter);
+                    if tp.passes.is_empty() {
+                        return Err("nothing to finish: the turned faces are done".into());
+                    }
+                }
                 tp.mind(self.now, t.diameter);
                 Ok(cam::program(&tp, &prm, title))
             }
@@ -1316,6 +1351,7 @@ impl Bench<'_> {
                 f.mind(self.now, t.diameter);
                 Ok(finish::program(&f, &prm, title))
             }
+            What::Slots { .. } => crate::job_slots::cut(self, op, title),
             What::Holes {
                 which,
                 cycle,
@@ -1451,7 +1487,7 @@ impl Bench<'_> {
 
 /// The cells of the material in a setup: a 24th of its smallest tool, or an eighth where
 /// that makes more than a quarter of a million of them; and the finest a million of them are.
-fn cell_of(job: &Job, s: &Setup, (w, d): (f64, f64)) -> [f64; 2] {
+fn cell_of(job: &Job, s: &Setup, (w, d): (f64, f64), turned: bool) -> [f64; 2] {
     let mills = |o: &&Op| o.on;
     let small = (s.ops.iter().filter(mills))
         .filter_map(|o| job.tools.iter().find(|t| t.number == o.tool))
@@ -1460,13 +1496,34 @@ fn cell_of(job: &Job, s: &Setup, (w, d): (f64, f64)) -> [f64; 2] {
         .fold(f64::MAX, f64::min);
     let small = if small == f64::MAX { 8.0 } else { small };
     let cells = |n: f64| (w * d / n).sqrt();
-    let own = (small / 8.0).min(cells(2.5e5).max(small / 24.0));
+    // (turned work is small, and looked at closely)
+    let fine = if turned { 64.0 } else { 24.0 };
+    let own = (small / 8.0).min(cells(2.5e5).max(small / fine));
     [own, cells(1.0e6).max(0.02)]
 }
 
 /// The job's toolpaths and what they do, worked out one operation after the other. `limits`
 /// are the machine's, for the time it takes.
 pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String> {
+    worked_out(job, input, limits, None)
+}
+
+/// [`plan`] for work that was turned, of which `cuts` were milled before.
+pub fn plan_after(
+    job: &Job,
+    input: &Input,
+    limits: &Limits,
+    cuts: &[(Side, Stock)],
+) -> Result<Planned, String> {
+    worked_out(job, input, limits, Some(cuts))
+}
+
+fn worked_out(
+    job: &Job,
+    input: &Input,
+    limits: &Limits,
+    turned: Option<&[(Side, Stock)]>,
+) -> Result<Planned, String> {
     let input = &input.fine();
     let part = world(&input.parts);
     let held = world(&input.holding);
@@ -1487,6 +1544,7 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
         })
         .collect();
     let mut work = Work::new(blank);
+    work.cuts.extend(turned.into_iter().flatten().cloned());
     // every side in cells as fine as the finest: cells seen from opposite sides are the same
     let mut views = Vec::new();
     for s in &job.setups {
@@ -1496,7 +1554,7 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
         let wide = (job.tools.iter().filter(used)).map(|t| t.diameter);
         let room = wide.fold(1.0, f64::max) + 2.0;
         let size = (hi.x - lo.x + 2.0 * room, hi.y - lo.y + 2.0 * room);
-        views.push((side, room, cell_of(job, s, size)));
+        views.push((side, room, cell_of(job, s, size, turned.is_some())));
     }
     let fine = views.iter().map(|v| v.2[0]).fold(f64::MAX, f64::min);
     let least = views.iter().map(|v| v.2[1]).fold(0.0, f64::max);
@@ -1554,6 +1612,7 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
                     bottom: lo.z,
                     now: &now,
                     tool,
+                    turned: turned.is_some(),
                 };
                 if job_lean::leans(&op.what) {
                     let slowest = match &job.turning {
@@ -1695,6 +1754,7 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
         setups,
         seconds,
         corners,
+        cuts: work.cuts,
     })
 }
 
@@ -1741,6 +1801,28 @@ impl Job {
     }
 }
 
+/// A drill `d` wide, cut at the speed and the feed per turn of the library's nearest in size.
+pub fn drill_of(d: f64, library: &[ToolDef]) -> ToolDef {
+    let like = (library.iter().filter(|t| t.kind == ToolKind::Drill))
+        .min_by(|a, b| (a.diameter - d).abs().total_cmp(&(b.diameter - d).abs()));
+    let (of, rpm, feed) = like.map_or((6.0, 2800.0, 140.0), |t| (t.diameter, t.spindle, t.feed));
+    let round = |v: f64, to: f64| ((v / to).round() * to).max(to);
+    let spindle = round(rpm * of / d, 10.0).min(20000.0);
+    let feed = round(feed * (spindle / rpm) * (d / of), 5.0);
+    ToolDef {
+        number: 1,
+        kind: ToolKind::Drill,
+        diameter: (d * 1000.0).round() / 1000.0,
+        angle: 118.0,
+        feed,
+        plunge: feed,
+        spindle,
+        stepdown: 0.0,
+        stepover: 0.0,
+        ..ToolDef::default()
+    }
+}
+
 /// An operation for each size of the holes open to the setup that no operation of it makes
 /// yet: a drill of that size (the library's, or one like it).
 pub fn drill_ops(job: &mut Job, setup: usize, input: &Input, library: &[ToolDef]) -> usize {
@@ -1774,28 +1856,7 @@ pub fn drill_ops(job: &mut Job, setup: usize, input: &Input, library: &[ToolDef]
         }
         let ready = |t: &&ToolDef| t.kind == ToolKind::Drill && (t.diameter - d).abs() < 0.02;
         let known = job.tools.iter().chain(library).find(ready).cloned();
-        let t = known.unwrap_or_else(|| {
-            // cut at the speed and the feed per turn of the drill nearest in size
-            let like = (library.iter().filter(|t| t.kind == ToolKind::Drill))
-                .min_by(|a, b| (a.diameter - d).abs().total_cmp(&(b.diameter - d).abs()));
-            let (of, rpm, feed) =
-                like.map_or((6.0, 2800.0, 140.0), |t| (t.diameter, t.spindle, t.feed));
-            let round = |v: f64, to: f64| ((v / to).round() * to).max(to);
-            let spindle = round(rpm * of / d, 10.0).min(20000.0);
-            let feed = round(feed * (spindle / rpm) * (d / of), 5.0);
-            ToolDef {
-                number: 1,
-                kind: ToolKind::Drill,
-                diameter: (d * 1000.0).round() / 1000.0,
-                angle: 118.0,
-                feed,
-                plunge: feed,
-                spindle,
-                stepdown: 0.0,
-                stepover: 0.0,
-                ..ToolDef::default()
-            }
-        });
+        let t = known.unwrap_or_else(|| drill_of(d, library));
         let number = job.with_tool(&t);
         let Some(t) = job.tools.iter().find(|t| t.number == number) else {
             continue;

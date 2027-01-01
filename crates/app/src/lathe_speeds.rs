@@ -92,7 +92,18 @@ pub fn set(
 /// The same for every operation: how many were set, and a line for each that could not be.
 pub fn set_all(job: &mut Job) -> (usize, Vec<String>) {
     let (mut n, mut wrong) = (0, Vec::new());
+    let driven = job.driven_cutting();
     for op in job.setups.iter_mut().flat_map(|s| &mut s.ops) {
+        if let What::Driven { mill, .. } = &mut op.what {
+            let Some(t) = job.mills.iter().find(|t| t.number == op.tool) else {
+                continue;
+            };
+            match crate::job_speeds::set(mill, t, &driven) {
+                Ok(_) => n += 1,
+                Err(e) => wrong.push(format!("{}: {e}", op.title())),
+            }
+            continue;
+        }
         let Some(t) = job.tools.iter().find(|t| t.number == op.tool) else {
             continue;
         };
@@ -129,7 +140,7 @@ pub fn load(op: &Op, t: &LatheTool, cutting: &Cutting) -> Option<Load> {
             speeds::load(m, &drill(t), &none, rpm, op.plunge * rpm)
         }
         // (its passes are made so that each takes the same: not worth a word)
-        What::Thread { .. } => return None,
+        What::Thread { .. } | What::Driven { .. } => return None,
     })
 }
 
@@ -152,7 +163,7 @@ pub fn troubles(op: &Op, t: &LatheTool, cutting: &Cutting, most: f64) -> Vec<Str
     }
     let (now, good) = match op.what {
         What::Groove { .. } | What::PartOff { .. } | What::Drill { .. } => (op.plunge, plunge),
-        What::Thread { .. } => (0.0, 1.0),
+        What::Thread { .. } | What::Driven { .. } => (0.0, 1.0),
         _ => (op.feed, feed),
     };
     if now > 1.6 * good {
@@ -191,7 +202,10 @@ mod tests {
     fn a_lathe_runs_by_the_material() {
         let library = default_lathe_tools();
         for what in usual() {
-            let t = library.iter().find(|t| t.kind == what.takes()).unwrap();
+            let t = library
+                .iter()
+                .find(|t| Some(t.kind) == what.takes())
+                .unwrap();
             let mut soft = Op::new(what.clone(), t);
             let mut tough = soft.clone();
             set(&mut soft, t, &of("aluminium", 0.0), 6000.0).unwrap();
@@ -215,7 +229,10 @@ mod tests {
             .into_iter()
             .find(|w| matches!(w, What::Rough { inside: false, .. }))
             .unwrap();
-        let t = library.iter().find(|t| t.kind == rough.takes()).unwrap();
+        let t = library
+            .iter()
+            .find(|t| Some(t.kind) == rough.takes())
+            .unwrap();
         let mut op = Op::new(rough, t);
         set(&mut op, t, &of("mild-steel", 0.0), 6000.0).unwrap();
         let free = load(&op, t, &of("mild-steel", 0.0)).unwrap();

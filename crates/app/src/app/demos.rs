@@ -379,7 +379,8 @@ impl NurbixApp {
             (_, Some(d)) if d == "lathe" || d.starts_with("lathe-") => {
                 // a shaft with a thread, a run-out groove, a collar and a bore in its end, turned
                 // from bar: "lathe-back" its second clamping, "lathe-part" against the finished
-                // part, "lathe-op" one operation, "lathe-play" part of the way through
+                // part, "lathe-op" one operation, "lathe-play" part of the way through;
+                // "lathe-driven…" with a keyway, flats and holes across for driven tools
                 use nurbix_brep::{Loop2, Profile, ProfileAxis, Seg2};
                 // (counter-clockwise: along the axis, up at the far end, back over the top)
                 let outline = [
@@ -427,6 +428,11 @@ impl NurbixApp {
                     ProfileAxis::X,
                     std::f64::consts::TAU,
                 );
+                let made = made.map_err(|e| e.to_string());
+                let made = match d.starts_with("lathe-driven") {
+                    true => made.and_then(milled),
+                    false => made,
+                };
                 match made {
                     Ok(p) => {
                         let shaft = Geometry::Brep(Arc::new(p));
@@ -462,7 +468,7 @@ impl NurbixApp {
                         app.work.inline = true;
                         app.lathe_demo(d);
                     }
-                    Err(e) => app.status = e.to_string(),
+                    Err(e) => app.status = e,
                 }
             }
             (_, Some("minkowski")) => {
@@ -4669,4 +4675,33 @@ impl NurbixApp {
         }
         self.fit_view();
     }
+}
+
+/// The demo's shaft with what driven tools make: a keyway, two flats on its collar, a hole
+/// across and three in its end.
+fn milled(shaft: nurbix_brep::Part) -> Result<nurbix_brep::Part, String> {
+    use nurbix_brep::primitives::{box_part, cylinder_part};
+    use nurbix_brep::Xform;
+    let to = |x: f64, y: f64, z: f64| Xform::translation(Vec3::new(x, y, z));
+    // (Z laid along X)
+    let lying = Xform {
+        r: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+        ..Xform::IDENTITY
+    };
+    let mut cuts = vec![
+        box_part(14.0, 8.0, 10.0).transformed(&to(74.0, -4.0, 9.0)),
+        cylinder_part(4.0, 10.0).transformed(&to(74.0, 0.0, 9.0)),
+        cylinder_part(4.0, 10.0).transformed(&to(88.0, 0.0, 9.0)),
+        box_part(12.0, 40.0, 10.0).transformed(&to(54.0, -20.0, 15.0)),
+        box_part(12.0, 40.0, 10.0).transformed(&to(54.0, -20.0, -25.0)),
+        cylinder_part(3.0, 40.0).transformed(&to(40.0, 0.0, -20.0)),
+    ];
+    for k in 0..3 {
+        let (s, c) = (f64::from(k) * std::f64::consts::TAU / 3.0).sin_cos();
+        let hole = cylinder_part(1.25, 12.0).transformed(&lying);
+        cuts.push(hole.transformed(&to(92.0, 8.8 * c, 8.8 * s)));
+    }
+    cuts.iter().try_fold(shaft, |p, c| {
+        nurbix_brep::boolean(&p, c, nurbix_mesh::csg::BoolOp::Subtract).map_err(|e| e.to_string())
+    })
 }

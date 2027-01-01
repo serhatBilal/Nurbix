@@ -14,6 +14,7 @@
 use crate::control::{Arcs, Part, Style, Value, W};
 use crate::post::{Frame, Out, Post};
 use crate::turn::{along_arc, Move, P};
+use crate::turn_live::{Live, Toward};
 use std::sync::Arc;
 
 /// A lathe program: its heading (first line = title) and its moves.
@@ -25,23 +26,30 @@ pub struct Program {
 
 /// What the control has in force.
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     /// The move last written, whose word is in force.
-    mode: Option<Part>,
-    at: [Option<f64>; 2],
-    feed: Option<String>,
+    pub(crate) mode: Option<Part>,
+    pub(crate) at: [Option<f64>; 2],
+    pub(crate) feed: Option<String>,
     /// The spindle turns, and the coolant runs.
-    running: bool,
-    wet: bool,
+    pub(crate) running: bool,
+    pub(crate) wet: bool,
+    /// The spindle is an axis, held by its brake, at this angle; how fast the tool is driven;
+    /// what was last said for each letter.
+    pub(crate) live: bool,
+    pub(crate) held: bool,
+    pub(crate) angle: Option<f64>,
+    pub(crate) spun: Option<f64>,
+    pub(crate) said: Vec<(char, String)>,
     /// The work offset, and how many tools this clamping had.
     offset: u32,
     tools: usize,
 }
 
-struct Writer<'a> {
-    o: Out<'a>,
-    st: State,
-    style: Arc<Style>,
+pub(crate) struct Writer<'a> {
+    pub(crate) o: Out<'a>,
+    pub(crate) st: State,
+    pub(crate) style: Arc<Style>,
     /// The tools in the order they are called.
     all: Vec<u32>,
     called: usize,
@@ -67,7 +75,23 @@ fn lacks(style: &Style, prog: &Program) -> Option<Part> {
             Part::TurnSurface,
         ),
     ];
+    let live = prog.moves.iter().filter_map(|m| match m {
+        Move::Live(l) => Some(l),
+        _ => None,
+    });
+    let driven = live.flat_map(|l| {
+        let tap = match l.from {
+            Toward::Front => Part::TapFront,
+            Toward::Side(_) => Part::TapSide,
+        };
+        [
+            (true, Part::LiveLine),
+            (l.across(), Part::PolarLine),
+            (l.taps(), tap),
+        ]
+    });
     need.into_iter()
+        .chain(driven)
         .find(|(asked, p)| *asked && style.empty(*p))
         .map(|n| n.1)
 }
@@ -106,6 +130,7 @@ pub fn write(prog: &Program, post: &Post) -> Result<String, String> {
     for m in &prog.moves {
         w.step(m);
     }
+    w.live_over();
     w.change(Part::TurnEnd, &|v| frame.word(v));
     Ok(style.lines_end(w.o.text))
 }
@@ -174,6 +199,18 @@ pub fn sample(style: &Arc<Style>, p: Part, post: &Post) -> Result<(String, Vec<b
             rapid(None, Some(22.0)),
         ]);
     }
+    if !style.empty(Part::LiveLine) {
+        moves.push(tool(7, "T7 end mill"));
+        moves.extend(driven(!style.empty(Part::PolarLine)).map(|l| Move::Live(Arc::new(l))));
+    }
+    for (p, from) in [
+        (Part::TapFront, Toward::Front),
+        (Part::TapSide, Toward::Side(90.0)),
+    ] {
+        if !style.empty(Part::LiveLine) && !style.empty(p) {
+            moves.extend([tool(9, "T9 tap"), Move::Live(Arc::new(tapped(from)))]);
+        }
+    }
     if !style.empty(Part::TurnNext) {
         moves.extend([
             Move::Setup {
@@ -204,6 +241,114 @@ pub fn sample(style: &Arc<Style>, p: Part, post: &Post) -> Result<(String, Vec<b
     Ok(style.marked(p, &|s| by(s).unwrap_or_default()))
 }
 
+/// For the sample: a slot and a round corner on the side, two holes in the front, and with
+/// `across` a rounded flat in it.
+fn driven(across: bool) -> impl Iterator<Item = Live> {
+    use crate::post::Move as M;
+    let rapid = |x: f64, y: f64, z: f64| M::Rapid {
+        x: Some(x),
+        y: Some(y),
+        z: Some(z),
+    };
+    let cut = |x: f64, y: f64, z: f64, feed: f64| M::Cut {
+        x: Some(x),
+        y: Some(y),
+        z: Some(z),
+        feed,
+        restate: false,
+    };
+    let arc = |x: f64, y: f64, cx: f64, cy: f64, ccw: bool| M::Arc {
+        x,
+        y,
+        z: if cx < -1.0 { 11.0 } else { -3.0 },
+        cx,
+        cy,
+        ccw,
+        feed: 300.0,
+    };
+    let hole = |x: f64, y: f64| M::Drill {
+        x,
+        y,
+        bottom: -8.0,
+        retract: 1.0,
+        feed: 150.0,
+        cycle: crate::post::Cycle::Drill,
+    };
+    let of = |from: Toward, moves: Vec<M>| Live {
+        from,
+        rpm: 3000.0,
+        travel: 3000.0,
+        program: crate::post::Program {
+            moves,
+            ..Default::default()
+        },
+    };
+    let side = of(
+        Toward::Side(90.0),
+        vec![
+            rapid(-34.0, 0.0, 17.0),
+            cut(-34.0, 0.0, 11.0, 100.0),
+            cut(-25.0, 0.0, 11.0, 300.0),
+            arc(-22.0, 3.0, -25.0, 3.0, true),
+            arc(-19.0, 6.0, -19.0, 3.0, false),
+            rapid(-19.0, 6.0, 17.0),
+        ],
+    );
+    let front = of(
+        Toward::Front,
+        vec![
+            rapid(6.0, 0.0, 3.0),
+            hole(6.0, 0.0),
+            hole(0.0, 6.0),
+            rapid(0.0, 6.0, 3.0),
+        ],
+    );
+    let flat = of(
+        Toward::Front,
+        vec![
+            rapid(12.0, -14.0, 3.0),
+            rapid(12.0, -14.0, -3.0),
+            cut(12.0, 4.0, -3.0, 300.0),
+            arc(8.0, 8.0, 8.0, 4.0, true),
+            cut(2.0, 8.0, -3.0, 300.0),
+            arc(-2.0, 12.0, 2.0, 12.0, false),
+            rapid(-2.0, 12.0, 3.0),
+        ],
+    );
+    [side, front].into_iter().chain(across.then_some(flat))
+}
+
+/// For the sample: a thread from a side.
+fn tapped(from: Toward) -> Live {
+    let (x, top) = match from {
+        Toward::Front => (6.0, 0.0),
+        Toward::Side(_) => (-30.0, 12.5),
+    };
+    Live {
+        from,
+        rpm: 500.0,
+        travel: 3000.0,
+        program: crate::post::Program {
+            moves: vec![
+                crate::post::Move::Rapid {
+                    x: Some(x),
+                    y: Some(0.0),
+                    z: Some(top + 3.0),
+                },
+                crate::post::Move::Drill {
+                    x,
+                    y: 0.0,
+                    bottom: top - 9.0,
+                    retract: top + 2.0,
+                    feed: 400.0,
+                    cycle: crate::post::Cycle::Tap(0.8),
+                },
+            ],
+            ..Default::default()
+        },
+    }
+}
+
 impl Writer<'_> {
     /// A text that may take the tool home, stop the spindle and turn the coolant off.
     fn change(&mut self, p: Part, more: &dyn Fn(W) -> Option<Value>) {
@@ -226,7 +371,9 @@ impl Writer<'_> {
     fn step(&mut self, m: &Move) {
         match m {
             Move::Note(n) => self.o.remark(n),
+            Move::Live(l) => self.live(l),
             Move::Tool { number, note } => {
+                self.live_over();
                 let p = match self.st.tools {
                     0 if !self.style.empty(Part::TurnFirst) => Part::TurnFirst,
                     _ => Part::TurnTool,
@@ -245,6 +392,7 @@ impl Writer<'_> {
                 self.called += 1;
             }
             Move::Setup { offset, note } => {
+                self.live_over();
                 let note = Some(self.o.comment(note)).filter(|n| !n.is_empty());
                 let wcs = self.style.offset(*offset);
                 self.change(Part::TurnNext, &|w| match w {
@@ -293,6 +441,7 @@ impl Writer<'_> {
     }
 
     fn speed(&mut self, surface: Option<f64>, turns: f64, most: f64) {
+        self.live_over();
         let p = match surface {
             Some(_) => Part::TurnSurface,
             None => Part::TurnSpin,

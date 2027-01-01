@@ -114,6 +114,27 @@ pub enum Part {
     TurnCcw,
     TurnThread,
     TurnEnd,
+    LiveOn,
+    LiveOff,
+    LiveSpin,
+    LiveStop,
+    Clamp,
+    Unclamp,
+    LiveRapid,
+    LiveLine,
+    LiveCw,
+    LiveCcw,
+    SideOn,
+    SideOff,
+    PolarOn,
+    PolarOff,
+    PolarX,
+    PolarRapid,
+    PolarLine,
+    PolarCw,
+    PolarCcw,
+    TapFront,
+    TapSide,
 }
 
 /// What kind of text it is.
@@ -366,6 +387,24 @@ const ROUND: &[W] = &[
     W::ToolNo,
 ];
 
+/// What a driven tool's move, arc and thread may say.
+const LIVE: &[W] = &[W::Xw, W::Yw, W::Zw, W::Cw, W::Fw, W::X, W::Y, W::Z, W::Feed];
+const LIVE_ARC: &[W] = &[
+    W::Xw,
+    W::Yw,
+    W::Zw,
+    W::Cw,
+    W::Iw,
+    W::Jw,
+    W::Kw,
+    W::Rw,
+    W::Fw,
+    W::X,
+    W::Y,
+    W::Z,
+    W::Feed,
+];
+const LIVE_TAP: &[W] = &[W::Xw, W::Zw, W::X, W::Z, W::Pitch, W::Rpm, W::Feed];
 /// What a tool change of a lathe may say, a move and an arc of it.
 const TURRET: &[W] = &[
     W::ToolNo,
@@ -534,6 +573,27 @@ parts! {
     TurnCcw "lathe arc anticlockwise" "Arc, anticlockwise" Kind::Move(TURN_ARC), "an arc as the program sees it, X upwards and Z to the right; I is a radius";
     TurnThread "thread pass" "One pass of a thread" Kind::Lines(&[W::Xw, W::Zw, W::X, W::Z, W::Pitch]), "along Z in step with the spindle; empty for a control that cannot";
     TurnEnd "lathe end" "End of the program" Kind::Lines(&[W::Program, W::Name, W::HomeW, W::SpindleOffW, W::CoolantOffW]), "what every program ends with";
+    LiveOn "c axis on" "The spindle as an axis" Kind::Lines(&[]), "before driven tools: the spindle turns to angles (C) instead of at a speed, feeds are for a minute";
+    LiveOff "c axis off" "The spindle as a spindle again" Kind::Lines(&[]), "after driven tools: back to turning, feeds are for a turn";
+    LiveSpin "driven tool on" "Driven tool on" Kind::Lines(&[W::Rpm]), "the tool in the turret turned";
+    LiveStop "driven tool off" "Driven tool off" Kind::Lines(&[]), "the tool in the turret stopped";
+    Clamp "spindle held" "Spindle held" Kind::Lines(&[]), "the spindle's brake, where a driven tool cuts and the spindle stands";
+    Unclamp "spindle free" "Spindle free" Kind::Lines(&[]), "the brake off again, before the spindle turns";
+    LiveRapid "driven rapid" "Rapid move of a driven tool" Kind::Move(LIVE), "to a place or an angle; empty for a lathe without driven tools";
+    LiveLine "driven line" "Cutting move of a driven tool" Kind::Move(LIVE), "a straight cut while the spindle stands; X is a diameter, the feed is for a minute";
+    LiveCw "driven arc clockwise" "Arc of a driven tool, clockwise" Kind::Move(LIVE_ARC), "an arc on the side of the work, seen from the tool: along Y and Z, J and K its centre";
+    LiveCcw "driven arc anticlockwise" "Arc of a driven tool, anticlockwise" Kind::Move(LIVE_ARC), "an arc on the side of the work, seen from the tool: along Y and Z, J and K its centre";
+    SideOn "side on" "Before cuts from the side" Kind::Lines(&[]), "the plane of arcs on the side of the work";
+    SideOff "side off" "After cuts from the side" Kind::Lines(&[]), "the lathe's own plane again";
+    PolarOn "across on" "Before cuts across the front" Kind::Lines(&[]), "from here the front is told as a flat picture, and the control turns the spindle as the cut needs it";
+    PolarOff "across off" "After cuts across the front" Kind::Lines(&[]), "the front told by X and an angle again";
+    PolarX "across x" "X across the front" Kind::Choice(&["diameter", "radius"]), "what X is in that flat picture; the other way is always a distance from the middle";
+    PolarRapid "across rapid" "Rapid move across the front" Kind::Move(LIVE), "empty for a control that knows none there: a quick cutting move takes its place";
+    PolarLine "across line" "Cutting move across the front" Kind::Move(LIVE), "a straight cut in the flat picture, whose second way is C on some controls and Y on others";
+    PolarCw "across arc clockwise" "Arc across the front, clockwise" Kind::Move(LIVE_ARC), "an arc in the flat picture, seen from the tool; I and J its centre";
+    PolarCcw "across arc anticlockwise" "Arc across the front, anticlockwise" Kind::Move(LIVE_ARC), "an arc in the flat picture, seen from the tool; I and J its centre";
+    TapFront "driven tap front" "Thread cut by a driven tap, in the front" Kind::Lines(LIVE_TAP), "from over the hole down to Z and back; empty for a control that cannot";
+    TapSide "driven tap side" "Thread cut by a driven tap, in the side" Kind::Lines(LIVE_TAP), "from over the hole down to X, a diameter, and back; empty for a control that cannot";
 }
 
 impl Part {
@@ -547,7 +607,10 @@ impl Part {
             }
             SpindleOff | CoolantOn | CoolantOff | Home | Dwell => machine != Machine::Wire,
             TurnBegin | TurnFirst | TurnTool | TurnNext | TurnSurface | TurnSpin | TurnRapid
-            | TurnLine | TurnCw | TurnCcw | TurnThread | TurnEnd => machine == Machine::Lathe,
+            | TurnLine | TurnCw | TurnCcw | TurnThread | TurnEnd | LiveOn | LiveOff | LiveSpin
+            | LiveStop | Clamp | Unclamp | LiveRapid | LiveLine | LiveCw | LiveCcw | SideOn
+            | SideOff | PolarOn | PolarOff | PolarX | PolarRapid | PolarLine | PolarCw
+            | PolarCcw | TapFront | TapSide => machine == Machine::Lathe,
             WireBegin | WireHeights | WireStart | Thread | CutWire | FirstPass | NextPass
             | WireLine | WireCw | WireCcw | WireLean | WireLeft | WireRight | WireOn | LeanLeft
             | LeanRight | TaperLeft | TaperRight | TaperOff | WireEnd => machine == Machine::Wire,
@@ -678,6 +741,80 @@ fn lathe_text(d: Dialect, p: Part) -> &'static str {
         Part::TurnThread => "G32 {x} {z} F{pitch}",
         Part::TurnEnd if free => "{coolant_off}\n{home}\n{spindle_off}\nM2",
         Part::TurnEnd => "{coolant_off}\n{home}\n{spindle_off}\nM30\n%",
+        // (the codes for the spindle as an axis are the machine builder's on a Fanuc: these are
+        // the ones its manual shows)
+        Part::LiveOn => match d {
+            HaasLathe => "G98\nM154\nG28 H0.",
+            FanucLathe => "G98\nM51 (C AXIS ON)\nG28 H0.",
+            _ => "",
+        },
+        Part::LiveOff => match d {
+            HaasLathe => "G28 H0.\nM155\nG99",
+            FanucLathe => "M50 (C AXIS OFF)\nG99",
+            _ => "",
+        },
+        Part::LiveSpin => match d {
+            HaasLathe => "G97 M133 P{rpm:0}",
+            FanucLathe => "G97 M03 S{rpm:0}",
+            _ => "",
+        },
+        Part::LiveStop => match d {
+            HaasLathe => "M135",
+            FanucLathe => "M05",
+            _ => "",
+        },
+        Part::Clamp => match d {
+            HaasLathe => "M14",
+            FanucLathe => "M31 (C AXIS HELD)",
+            _ => "",
+        },
+        Part::Unclamp => match d {
+            HaasLathe => "M15",
+            FanucLathe => "M32 (C AXIS FREE)",
+            _ => "",
+        },
+        Part::LiveRapid if !free => "<G00> {x} {y} {z} {c}",
+        Part::LiveLine if !free => "<G01> {x} {y} {z} {f}",
+        Part::LiveCw if !free => "<G02> {x} {y} {z} {j} {k} {f}",
+        Part::LiveCcw if !free => "<G03> {x} {y} {z} {j} {k} {f}",
+        Part::SideOn if !free => "G19",
+        Part::SideOff if !free => "G18",
+        Part::PolarOn => match d {
+            HaasLathe => "G17\nG112",
+            FanucLathe => "G01 F1000.\nG12.1",
+            _ => "",
+        },
+        Part::PolarOff => match d {
+            HaasLathe => "G113\nG18",
+            FanucLathe => "G13.1",
+            _ => "",
+        },
+        Part::PolarRapid if d == HaasLathe => "<G00> {x} {y} {z}",
+        Part::PolarLine => match d {
+            HaasLathe => "<G01> {x} {y} {z} {f}",
+            FanucLathe => "<G01> {x} {c} {z} {f}",
+            _ => "",
+        },
+        Part::PolarCw => match d {
+            HaasLathe => "<G02> {x} {y} {z} {i} {j} {f}",
+            FanucLathe => "<G02> {x} {c} {z} {i} {j} {f}",
+            _ => "",
+        },
+        Part::PolarCcw => match d {
+            HaasLathe => "<G03> {x} {y} {z} {i} {j} {f}",
+            FanucLathe => "<G03> {x} {c} {z} {i} {j} {f}",
+            _ => "",
+        },
+        Part::TapFront => match d {
+            HaasLathe => "G18 G99 S{rpm:0}\nG95 {z} F{pitch}\nG80\nG98",
+            FanucLathe => "M29 S{rpm:0}\nG84 {z} F{feed}\nG80",
+            _ => "",
+        },
+        Part::TapSide => match d {
+            HaasLathe => "G19 G99 S{rpm:0}\nG195 {x} F{pitch}\nG80\nG98",
+            FanucLathe => "M29 S{rpm:0}\nG88 {x} F{feed}\nG80",
+            _ => "",
+        },
         Part::SpindleOff if free => "M5",
         Part::SpindleOff => "M05",
         Part::CoolantOn if free => "M8",
@@ -750,6 +887,10 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
         Part::Step => "10",
         Part::Last if d == Heidenhain => "0",
         Part::Last => "99990",
+        Part::PolarX => match d {
+            HaasLathe => "radius",
+            _ => "diameter",
+        },
         Part::Offsets => match d {
             Sinumerik => "54 55 56 57 505 506",
             Heidenhain => "1 2 3 4 5 6",
@@ -1425,6 +1566,8 @@ pub struct Style {
     longest: usize,
     pub(crate) repeat: bool,
     pub(crate) arcs: Arcs,
+    /// X is a diameter where the front of turned work is told as a flat picture.
+    pub(crate) polar_diameter: bool,
     numbers: Numbers,
     number: (String, String),
     first: u32,
@@ -1466,7 +1609,7 @@ impl Style {
             let t = text(a.part);
             match a.kind {
                 Kind::Choice(of) => {
-                    if !of.contains(&t.trim()) {
+                    if a.part.serves(machine) && !of.contains(&t.trim()) {
                         bad(a.part, format!("one of: {}", of.join(", ")));
                     }
                 }
@@ -1547,6 +1690,7 @@ impl Style {
             comment,
             longest: whole(Part::Longest) as usize,
             repeat: word(Part::Repeat) == "yes",
+            polar_diameter: word(Part::PolarX) != "radius",
             arcs: match word(Part::Arcs).as_str() {
                 "flat" => Arcs::Flat,
                 "none" => Arcs::None,
@@ -1638,6 +1782,49 @@ impl Style {
             if !self.empty(Part::TurnThread) {
                 need(Part::TurnThread, to);
                 need(Part::TurnThread, &[&[W::Pitch]]);
+            }
+            // (without these it drives no tools)
+            if !self.empty(Part::LiveLine) {
+                let feed: &[W] = &[W::Fw, W::Feed];
+                need(Part::LiveRapid, to);
+                need(Part::LiveRapid, &[&[W::Cw]]);
+                need(Part::LiveLine, to);
+                need(Part::LiveLine, &[feed]);
+                need(Part::LiveSpin, &[&[W::Rpm]]);
+                if self.arcs != Arcs::None {
+                    for p in [Part::LiveCw, Part::LiveCcw] {
+                        need(p, to);
+                        need(p, &[&[W::Jw, W::Rw], &[W::Kw, W::Rw], feed]);
+                    }
+                }
+            }
+            if !self.empty(Part::PolarLine) {
+                let feed: &[W] = &[W::Fw, W::Feed];
+                // (the other way is called C or Y, in all of them alike)
+                let other: &[W] = match self.has(Part::PolarLine, W::Yw) {
+                    true => &[W::Yw],
+                    false => &[W::Cw],
+                };
+                need(Part::PolarLine, to);
+                need(Part::PolarLine, &[other, feed]);
+                if !self.empty(Part::PolarRapid) {
+                    need(Part::PolarRapid, to);
+                    need(Part::PolarRapid, &[other]);
+                }
+                if self.arcs != Arcs::None {
+                    for p in [Part::PolarCw, Part::PolarCcw] {
+                        need(p, to);
+                        need(p, &[other, &[W::Iw, W::Rw], &[W::Jw, W::Rw], feed]);
+                    }
+                }
+            }
+            for (p, to) in [
+                (Part::TapFront, &[W::Zw, W::Z][..]),
+                (Part::TapSide, &[W::Xw, W::X]),
+            ] {
+                if !self.empty(p) {
+                    need(p, &[to, &[W::Pitch, W::Feed]]);
+                }
             }
             return;
         }

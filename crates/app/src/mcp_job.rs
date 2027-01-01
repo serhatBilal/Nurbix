@@ -170,7 +170,7 @@ mod tests {
             let machine = serde_json::from_str::<crate::job::Turning>(&json).is_ok();
             assert!(op || machine, "{l}");
         }
-        assert_eq!(lines.len(), 6 + 10 + 7 + 3);
+        assert_eq!(lines.len(), 6 + 11 + 7 + 3);
         assert_eq!(
             serde_json::to_string(&crate::job::Turning::Hand).unwrap(),
             r#"{"by":"hand"}"#

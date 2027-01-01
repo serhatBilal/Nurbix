@@ -173,7 +173,7 @@ pub enum Cycle {
 }
 
 /// A toolpath ready for a post-processor: metric, absolute, the tool from above.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Program {
     /// The heading: what the program does, the tool and the settings (first line = title).
     pub notes: Vec<String>,

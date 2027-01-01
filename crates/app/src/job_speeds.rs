@@ -144,6 +144,12 @@ pub fn stands(what: &What, t: &ToolDef) -> Cut {
             steady: false,
         },
         What::Round { apart, .. } => skin(apart),
+        // (the whole of the tool in the work)
+        What::Slots { stepdown, .. } => Cut {
+            wide: d,
+            deep: stepdown,
+            steady: false,
+        },
         What::Holes { .. } | What::Measure { .. } => Cut {
             wide: 0.0,
             deep: 0.0,
@@ -158,6 +164,7 @@ fn stepdown(what: &mut What) -> Option<&mut f64> {
         What::Face { stepdown, .. }
         | What::Rough { stepdown, .. }
         | What::Walls { stepdown, .. }
+        | What::Slots { stepdown, .. }
         | What::Round {
             rough: true,
             stepdown,

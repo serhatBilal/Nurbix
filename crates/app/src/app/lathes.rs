@@ -6,14 +6,16 @@ use super::NurbixApp;
 use crate::controls::Chosen;
 use crate::gpu::LineVertex;
 use crate::i18n::{tf, tr, tr_said};
-use crate::job_show::{tone, Solid};
+use crate::job::What as Milled;
+use crate::job_show::{shape, tone, Solid};
 use crate::job_speeds::Cutting;
 use crate::lathe::{self, bar_for, usual, Input, Job, Op, Planned, Setup, What};
+use crate::lathe_live::{offered, view, Driven, Way};
 use crate::lathe_show::{axes, paths, solid, Lie, Player};
 use crate::lathe_speeds::{load, set, set_all, troubles};
 use crate::lathe_tools::{load_lathe_tools, save_lathe_tools, LatheKind, LatheTool};
 use crate::model::refresh_cache;
-use crate::tooling::num;
+use crate::tooling::{load_library, num, ToolDef};
 use eframe::egui::{self, Color32, RichText};
 use nurbix_mesh::control::Style;
 use nurbix_mesh::post::Machine;
@@ -50,6 +52,8 @@ pub struct LatheState {
     /// The job as the last undo step left it.
     pub rest: Option<Job>,
     pub library: Option<Vec<LatheTool>>,
+    /// The mills and drills of the milling library, for driven tools.
+    mills: Option<Vec<ToolDef>>,
 }
 
 impl Default for LatheState {
@@ -72,6 +76,7 @@ impl Default for LatheState {
             drawn: None,
             rest: None,
             library: None,
+            mills: None,
         }
     }
 }
@@ -87,6 +92,7 @@ enum Do {
     AddSetup,
     DropSetup(usize),
     AddOp(What),
+    AddDriven(Way, Milled),
     DropOp(usize),
     MoveOp(usize, bool),
     Keep(LatheTool),
@@ -138,10 +144,36 @@ impl NurbixApp {
             job.cutting.material = "alloy-steel".into();
             job.cutting.power = 3.0;
         }
+        let drives = name.starts_with("lathe-driven");
+        if let (true, Some(job)) = (drives, &mut self.settings.turning) {
+            job.machine.driven = Some(Driven::default());
+            self.lathe.mills = Some(crate::tooling::default_library());
+        }
         self.lathe_do(Do::Suggest);
         self.lathe.setup = usize::from(name == "lathe-back");
         self.lathe.show.compare = name == "lathe-part";
         self.lathe.op = matches!(name, "lathe-op" | "lathe-speeds").then_some(1);
+        // (the first driven tool's operation, and part of the way through it)
+        let driven = self
+            .settings
+            .turning
+            .as_ref()
+            .filter(|_| drives)
+            .and_then(|j| {
+                let s = j.setups.get(self.lathe.setup)?;
+                (s.ops.iter()).position(|o| matches!(o.what, What::Driven { .. }))
+            });
+        if let Some(k) = driven.filter(|_| name != "lathe-driven") {
+            self.lathe.op = Some(k);
+        }
+        if name == "lathe-driven-play" {
+            self.lathe_do(Do::Play);
+            self.lathe.playing = false;
+            if let (Some(p), Some(k)) = (&mut self.lathe.player, driven) {
+                let to = p.begins(k + 1).unwrap_or(p.total);
+                p.go(0.4 * p.begins(k).unwrap_or(0.0) + 0.6 * to);
+            }
+        }
         if name == "lathe-play" {
             self.lathe_do(Do::Play);
             self.lathe.playing = false;
@@ -154,6 +186,10 @@ impl NurbixApp {
 
     fn lathe_library(&mut self) -> Vec<LatheTool> {
         (self.lathe.library.get_or_insert_with(load_lathe_tools)).clone()
+    }
+
+    fn lathe_mills(&mut self) -> Vec<ToolDef> {
+        (self.lathe.mills.get_or_insert_with(load_library)).clone()
     }
 
     fn lathe_fresh(&self) -> bool {
@@ -181,12 +217,12 @@ impl NurbixApp {
                 return;
             }
         };
-        let library = self.lathe_library();
+        let (library, mills) = (self.lathe_library(), self.lathe_mills());
         let ids = [input.id];
         let bodies = self.state_of(&ids);
         self.run_task(tr("Turning").into(), &ids, move || {
             let made = match suggest {
-                true => lathe::suggest(&job, &input, &library),
+                true => lathe::suggest(&job, &input, &library, &mills),
                 false => lathe::plan(&job, &input).map(|p| (job.clone(), p)),
             };
             Box::new(move |app: &mut Self| {
@@ -299,8 +335,23 @@ impl NurbixApp {
                 (self.lathe.setup, self.lathe.op) = (k.saturating_sub(1), None);
                 job.drop_unused_tools();
             }
+            Do::AddDriven(way, what) => {
+                let mills = self.lathe_mills();
+                let fits = |t: &&ToolDef| what.takes(t);
+                let Some(tool) = (job.mills.iter().chain(&mills).find(fits)).cloned() else {
+                    return;
+                };
+                let number = job.with_mill(&tool, &way);
+                let mut op = crate::job::Op::new(what, &ToolDef { number, ..tool });
+                // (to the far side is through the work)
+                op.depth = crate::job::Depth::Under { top: 5.0 };
+                if let Some(s) = job.setups.get_mut(at) {
+                    s.ops.push(Op::driven(way, op));
+                    self.lathe.op = Some(s.ops.len() - 1);
+                }
+            }
             Do::AddOp(what) => {
-                let kind = what.takes();
+                let Some(kind) = what.takes() else { return };
                 let tool = (job.tools.iter().chain(&library).find(|t| t.kind == kind)).cloned();
                 let tool = tool.unwrap_or(LatheTool {
                     kind,
@@ -445,9 +496,16 @@ impl NurbixApp {
             self.lathe.solid = Some(match &self.lathe.player {
                 Some(p) => p.solid(),
                 None => {
-                    let now = s.after(op.map_or(s.ops.len(), |k| k + 1));
-                    let part = self.lathe.show.compare.then_some(&*s.part);
-                    solid(now, &Lie::of(s), part)
+                    let n = op.map_or(s.ops.len(), |k| k + 1);
+                    let compare = self.lathe.show.compare;
+                    match s.stands(n) {
+                        Some(now) => {
+                            let front = view(&s.lie, None);
+                            let part = compare.then(|| front.mesh(&o.input.mesh()));
+                            shape(now, &front, part.as_ref())
+                        }
+                        None => solid(s.after(n), &Lie::of(s), compare.then_some(&*s.part)),
+                    }
                 }
             });
         }
@@ -482,7 +540,7 @@ impl NurbixApp {
             self.lathe.open = false;
             return;
         };
-        let library = self.lathe_library();
+        let (library, mills) = (self.lathe_library(), self.lathe_mills());
         let fresh = self.lathe_fresh();
         let before = job.clone();
         let part = job
@@ -500,7 +558,7 @@ impl NurbixApp {
             let planned = outcome.as_ref().filter(|_| fresh).map(|(p, _)| &**p);
             setups_ui(ui, &mut job, state, planned, &mut ask);
             if let Some(op) = state.op {
-                op_ui(ui, &mut job, (state.setup, op), &library, &mut ask);
+                op_ui(ui, &mut job, (state.setup, op), &library, &mills, &mut ask);
             }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -599,7 +657,10 @@ fn bar_ui(
         ));
         if i.round < 0.995 {
             let pct = (100.0 * i.round).round();
-            ui.weak(tf!("{} % of its surface goes round the axis; the rest (flats, keyways, holes across) is not turned.", pct));
+            ui.weak(match job.machine.driven {
+                None => tf!("{} % of its surface goes round the axis; the rest (flats, keyways, holes across) is not turned.", pct),
+                Some(_) => tf!("{} % of its surface goes round the axis; the rest (flats, keyways, holes across) is for the driven tools.", pct),
+            });
         }
     }
     ui.checkbox(&mut job.flip, tr("The other end first"));
@@ -690,7 +751,7 @@ fn setups_ui(
         }
     });
     let k = state.setup;
-    let tools = job.tools.clone();
+    let all = job.clone();
     let Some(s) = job.setups.get_mut(k) else {
         return;
     };
@@ -739,7 +800,7 @@ fn setups_ui(
                 let c = tone(n).map(|v| (v * 255.0) as u8);
                 ui.colored_label(Color32::from_rgb(c[0], c[1], c[2]), "■");
             }
-            let mut text = RichText::new(format!("{} {}", i + 1, op.told(&tools)));
+            let mut text = RichText::new(format!("{} {}", i + 1, op.told(&all)));
             if !op.on {
                 text = text.weak();
             }
@@ -792,6 +853,28 @@ fn setups_ui(
                     ui.close();
                 }
             }
+            ui.separator();
+            let has = all.machine.driven.is_some();
+            for way in [Way::Side { at: Vec::new() }, Way::Front] {
+                let text = match way {
+                    Way::Front => tr("Driven tool from the front"),
+                    Way::Side { .. } => tr("Driven tool from the side"),
+                };
+                ui.add_enabled_ui(has, |ui| {
+                    ui.menu_button(text, |ui| {
+                        for w in offered() {
+                            if ui.button(tr(w.label())).clicked() {
+                                ask.push(Do::AddDriven(way.clone(), w));
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_disabled_hover_text(tr(
+                        "Say under Machine that the lathe has driven tools",
+                    ));
+                });
+            }
         });
         if let Some(i) = state.op {
             if ui.small_button("▲").on_hover_text(tr("earlier")).clicked() {
@@ -823,6 +906,7 @@ fn op_ui(
     job: &mut Job,
     (setup, k): (usize, usize),
     library: &[LatheTool],
+    mills: &[ToolDef],
     ask: &mut Vec<Do>,
 ) {
     let Some(mut op) = job.setups.get(setup).and_then(|s| s.ops.get(k)).cloned() else {
@@ -831,7 +915,9 @@ fn op_ui(
     if !crate::ui::section(ui, tr("Operation")) {
         return;
     }
-    let takes = op.what.takes();
+    let Some(takes) = op.what.takes() else {
+        return driven_op_ui(ui, job, (setup, k), mills, ask);
+    };
     egui::Grid::new("lathe_op").num_columns(2).show(ui, |ui| {
         crate::ui::named(ui, tr("Tool"));
         let own = job.tools.iter().find(|t| t.number == op.tool).cloned();
@@ -915,6 +1001,105 @@ fn op_ui(
     }
     if let Some(o) = job.setups.get_mut(setup).and_then(|s| s.ops.get_mut(k)) {
         *o = op;
+    }
+}
+
+/// The fields of a driven tool's operation: which way it comes, then those of milling.
+fn driven_op_ui(
+    ui: &mut egui::Ui,
+    job: &mut Job,
+    (setup, k): (usize, usize),
+    library: &[ToolDef],
+    ask: &mut Vec<Do>,
+) {
+    let cutting = job.driven_cutting();
+    let tools = job.mills.clone();
+    let op = job.setups.get_mut(setup).and_then(|s| s.ops.get_mut(k));
+    let Some(What::Driven { way, mill }) = op.map(|o| &mut o.what) else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("The tool comes"));
+        let front = *way == Way::Front;
+        if ui.radio(front, tr("from the front")).clicked() && !front {
+            *way = Way::Front;
+        }
+        if ui.radio(!front, tr("from the side")).clicked() && front {
+            *way = Way::Side { at: Vec::new() };
+        }
+    });
+    if let Way::Side { at } = way {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("With the spindle at (°)"));
+            let mut own = !at.is_empty();
+            if ui
+                .checkbox(&mut own, "")
+                .on_hover_text(tr(
+                    "Not ticked: at every angle there is something for the tool to do",
+                ))
+                .changed()
+            {
+                *at = if own { vec![0.0] } else { Vec::new() };
+            }
+            let mut gone = None;
+            for (i, c) in at.iter_mut().enumerate() {
+                ui.add(
+                    egui::DragValue::new(c)
+                        .speed(1.0)
+                        .range(-360.0..=360.0)
+                        .max_decimals(4),
+                );
+                if ui.small_button("×").clicked() {
+                    gone = Some(i);
+                }
+            }
+            if let Some(i) = gone {
+                at.remove(i);
+            }
+            if at.is_empty() {
+                ui.weak(tr("wherever there is something to do"));
+            } else if ui.small_button("+").clicked() {
+                at.push(0.0);
+            }
+        });
+    }
+    let came = way.clone();
+    // (the rest is a milling job's: one made up of this operation and its tools)
+    let mut one = crate::job::Job {
+        tools,
+        cutting,
+        setups: vec![crate::job::Setup::new(String::new(), [0.0, 0.0, 1.0], 0)],
+        ..crate::job::Job::default()
+    };
+    one.setups[0].ops.push((**mill).clone());
+    if let Some(said) = super::jobs::driven_ui(ui, &mut one, library) {
+        ask.push(Do::Say(said));
+    }
+    let Some(now) = one.setups.pop().and_then(|mut s| s.ops.pop()) else {
+        return;
+    };
+    let chosen = one.tools.iter().find(|t| t.number == now.tool).cloned();
+    let was = job.mills.iter().any(|t| t.number == now.tool);
+    if was {
+        // (a tool's own sizes changed there)
+        if let (Some(t), Some(own)) = (chosen, job.mills.iter_mut().find(|t| t.number == now.tool))
+        {
+            *own = t;
+        }
+    }
+    let number = match one.tools.iter().find(|t| t.number == now.tool) {
+        Some(t) if !was => job.with_mill(t, &came),
+        _ => now.tool,
+    };
+    let op = job.setups.get_mut(setup).and_then(|s| s.ops.get_mut(k));
+    if let Some(op) = op {
+        op.tool = number;
+        if let What::Driven { mill, .. } = &mut op.what {
+            **mill = crate::job::Op {
+                tool: number,
+                ..now
+            };
+        }
     }
 }
 
@@ -1041,6 +1226,7 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What) {
             value(ui, tr("Leave on the back (mm)"), leave, 0.05, [0.0, 50.0]);
             peck_ui(ui, peck);
         }
+        What::Driven { .. } => {}
     }
 }
 
@@ -1050,17 +1236,23 @@ fn outcome_ui(ui: &mut egui::Ui, p: &Planned, state: &mut LatheState, ask: &mut 
         ui.label(tr("Machining time"));
         ui.strong(super::gview::duration(p.seconds));
     });
-    if let Some(l) = p.setups.last().map(|s| &s.left) {
-        ui.label(if l.thickest > 0.02 {
-            let [z, r] = l.thickest_at;
-            tf!(
+    if let Some((thick, z, x, round)) = p.setups.last().map(|s| s.most_left()) {
+        let near = |v: f64| num((v * 100.0).round() / 100.0);
+        ui.label(match round {
+            _ if thick <= 0.02 => tr("Nothing is left on the part").to_string(),
+            None => tf!(
                 "Left on the part at the end: {} mm at the thickest, at Z{} (X{})",
-                num((l.thickest * 100.0).round() / 100.0),
-                num((z * 100.0).round() / 100.0),
-                num((2.0 * r * 100.0).round() / 100.0)
-            )
-        } else {
-            tr("Nothing is left on the part").to_string()
+                near(thick),
+                near(z),
+                near(x)
+            ),
+            Some(c) => tf!(
+                "Left on the part at the end: {} mm at the thickest, at Z{} (X{}, C{})",
+                near(thick),
+                near(z),
+                near(x),
+                num(c.round() % 360.0)
+            ),
         });
     }
     ui.horizontal_wrapped(|ui| {
@@ -1145,6 +1337,29 @@ fn machine_ui(ui: &mut egui::Ui, job: &mut Job) {
                 [0.0, 2000.0],
             );
             value(ui, tr("Clearance (mm)"), &mut m.clear, 0.1, [0.1, 20.0]);
+            ui.label("");
+            let mut has = m.driven.is_some();
+            if ui
+                .checkbox(&mut has, tr("Driven tools"))
+                .on_hover_text(tr("Mills, drills and taps that turn in the turret, and a spindle held at an angle or turned as the C axis"))
+                .changed()
+            {
+                m.driven = has.then(Driven::default);
+            }
+            ui.end_row();
+            if let Some(d) = &mut m.driven {
+                value(
+                    ui,
+                    tr("Their fastest (rpm)"),
+                    &mut d.most,
+                    50.0,
+                    [10.0, 100_000.0],
+                );
+                crate::ui::named(ui, tr("Y axis to each side (mm)"))
+                    .on_hover_text(tr("How far the turret goes off the middle; 0: it has no Y axis"));
+                ui.add(egui::DragValue::new(&mut d.y).speed(0.5).range(0.0..=1000.0));
+                ui.end_row();
+            }
             ui.label(tr("Controller"));
             let chosen = job.output.chosen();
             let name = match &chosen {
@@ -1186,9 +1401,15 @@ mod tests {
     fn operations_and_tools_have_their_turkish_names() {
         let keys = crate::i18n::known();
         for w in usual() {
-            for name in [w.label(), w.takes().label()] {
-                assert!(keys.contains(name), "no Turkish for {name}");
+            for name in [Some(w.label()), w.takes().map(|t| t.label())] {
+                assert!(
+                    name.is_none_or(|n| keys.contains(n)),
+                    "no Turkish for {name:?}"
+                );
             }
+        }
+        for w in [Way::Front, Way::Side { at: Vec::new() }] {
+            assert!(keys.contains(w.label()), "no Turkish for {}", w.label());
         }
     }
 }

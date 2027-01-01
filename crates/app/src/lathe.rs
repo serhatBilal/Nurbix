@@ -10,11 +10,13 @@
 use crate::i18n::tf;
 use crate::job::Output;
 use crate::job_speeds::Cutting;
+use crate::lathe_live::{self, stands, Asked, Cuts, Driven, LiveCuts, Stands, Way};
 use crate::lathe_tools::{LatheKind, LatheTool};
 use crate::model::{Body, BuiltCache, Geometry};
 use crate::thread::Thread;
-use crate::tooling::num;
+use crate::tooling::{num, ToolDef};
 use nurbix_brep::{Part, Surface, TessParams, Xform};
+use nurbix_mesh::carve::Carve;
 use nurbix_mesh::post::Dialect;
 use nurbix_mesh::turn::{self, Bar, Move, Outline, Report, Setting, Shape, Sim, Where};
 use nurbix_mesh::turn_post::{self, Program};
@@ -65,6 +67,10 @@ pub struct Machine {
     pub chuck: f64,
     /// How near the tools come at rapid.
     pub clear: f64,
+    /// Tools in the turret that turn by themselves, and the spindle as an axis (none: a plain
+    /// lathe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driven: Option<Driven>,
 }
 
 impl Default for Machine {
@@ -75,6 +81,7 @@ impl Default for Machine {
             change: 4.0,
             chuck: 160.0,
             clear: 1.0,
+            driven: None,
         }
     }
 }
@@ -96,6 +103,9 @@ pub struct Job {
     pub setups: Vec<Setup>,
     #[serde(default)]
     pub tools: Vec<LatheTool>,
+    /// The driven ones: mills, drills and taps, numbered with the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mills: Vec<ToolDef>,
     #[serde(default = "output", deserialize_with = "of_a_lathe")]
     pub output: Output,
     /// What is cut and the motor's power, which speeds follow from.
@@ -128,6 +138,7 @@ impl Default for Job {
             machine: Machine::default(),
             setups: Vec::new(),
             tools: Vec::new(),
+            mills: Vec::new(),
             cutting: Cutting::default(),
             output: output(),
         }
@@ -213,6 +224,8 @@ pub enum What {
         #[serde(default)]
         leave: f64,
     },
+    /// Milled, drilled or tapped by a driven tool ([`crate::lathe_live`]).
+    Driven { way: Way, mill: Box<crate::job::Op> },
 }
 
 /// The operations there are, with usual settings.
@@ -275,9 +288,10 @@ impl What {
         }
     }
 
-    /// The kind of tool that does it.
-    pub fn takes(&self) -> LatheKind {
-        match self {
+    /// The kind of tool that does it (a driven one is none of them).
+    pub fn takes(&self) -> Option<LatheKind> {
+        Some(match self {
+            What::Driven { .. } => return None,
             What::Face { .. } => LatheKind::Turning,
             What::Rough { inside, .. } | What::Finish { inside, .. } => match inside {
                 true => LatheKind::Boring,
@@ -289,7 +303,7 @@ impl What {
             What::Thread { inside: true, .. } => LatheKind::InnerThread,
             What::Thread { .. } => LatheKind::Thread,
             What::PartOff { .. } => LatheKind::Parting,
-        }
+        })
     }
 
     /// Its name (English; the interface says it through [`crate::i18n::tr`]).
@@ -306,6 +320,7 @@ impl What {
             What::Thread { inside: false, .. } => "Thread outside",
             What::Thread { .. } => "Thread in the bore",
             What::PartOff { .. } => "Parting off",
+            What::Driven { mill, .. } => mill.what.label(),
         }
     }
 }
@@ -347,19 +362,24 @@ impl Op {
     pub fn title(&self) -> String {
         let more = match &self.what {
             What::Thread { major, pitch, .. } => format!(" M{}×{}", num(*major), num(*pitch)),
+            What::Driven { way, .. } => format!(", {}", way.label()),
             _ => String::new(),
         };
         format!("{}{more}", self.what.label())
     }
 
     /// [`Op::title`] with its tool, in the interface's language.
-    pub fn told(&self, tools: &[LatheTool]) -> String {
+    pub fn told(&self, job: &Job) -> String {
         let more = match &self.what {
             What::Thread { major, pitch, .. } => format!(" M{}×{}", num(*major), num(*pitch)),
+            What::Driven { way, .. } => format!(", {}", crate::i18n::tr(way.label())),
             _ => String::new(),
         };
-        let tool = tools.iter().find(|t| t.number == self.tool);
-        let tool = tool.map_or_else(|| format!("T{}", self.tool), LatheTool::told);
+        let turning = job.tools.iter().find(|t| t.number == self.tool);
+        let driven = job.mills.iter().find(|t| t.number == self.tool);
+        let tool = (turning.map(LatheTool::told))
+            .or_else(|| driven.map(ToolDef::told))
+            .unwrap_or_else(|| format!("T{}", self.tool));
         format!("{}{more}, {tool}", crate::i18n::tr(self.what.label()))
     }
 }
@@ -405,6 +425,7 @@ impl Job {
             .map(|o| o.tool)
             .collect();
         self.tools.retain(|t| used.contains(&t.number));
+        self.mills.retain(|t| used.contains(&t.number));
     }
 }
 
@@ -430,6 +451,8 @@ pub struct Input {
     pub threads: Vec<AxisThread>,
     /// The share of the part's surface that lies round the axis.
     pub round: f64,
+    /// The part itself, for driven tools.
+    pub shape: crate::job::Shape,
 }
 
 /// The straight line `s` goes round, if it goes round one.
@@ -565,7 +588,7 @@ impl Input {
         let mut threads = Vec::new();
         threads_of(&body.geom, &Xform::IDENTITY, &mut threads);
         let mut input = Input::from_part(&part, &body.world_xform(), &threads)?;
-        (input.id, input.name) = (body.id, body.name.clone());
+        (input.id, input.name, input.shape.id) = (body.id, body.name.clone(), body.id);
         Ok(input)
     }
 
@@ -601,6 +624,13 @@ impl Input {
         let seen = |v: Vec3| {
             let d = v - o;
             Vec3::new(d.dot(x), d.dot(y), d.dot(z))
+        };
+        let shape = crate::job::Shape {
+            id: 0,
+            part: Some(Arc::new(part.clone())),
+            mesh: Arc::new(mesh.clone()),
+            tri_face: face.clone(),
+            at: *at,
         };
         let mut lying = TriMesh {
             vertices: mesh.vertices.iter().map(|v| seen(at.point(*v))).collect(),
@@ -660,7 +690,13 @@ impl Input {
             ],
             threads,
             round,
+            shape,
         })
+    }
+
+    /// How a clamping of the job lies in the world: its zero, X, Y and Z.
+    pub fn lie(&self, job: &Job, turned: bool) -> [Vec3; 4] {
+        self.lies[self.way(job, turned)]
     }
 
     /// Which way round the part is in a setup of the job: 0 as found, 1 the other way.
@@ -701,6 +737,11 @@ pub struct PlannedSetup {
     pub left: Report,
     /// What to look at in how the work is held.
     pub notes: Vec<String>,
+    /// The material at the start from every side, where driven tools cut of it before.
+    pub began: Option<Arc<Carve>>,
+    /// How thick what stands on the part at the end is at the most, and where (Z, the diameter,
+    /// the angle), once driven tools cut something of it.
+    pub over: Option<(f64, [f64; 3])>,
 }
 
 pub struct PlannedOp {
@@ -719,6 +760,10 @@ pub struct Made {
     pub seconds: f64,
     /// What is wrong with it.
     pub troubles: Vec<String>,
+    /// What a driven tool does in it.
+    pub driven: Option<LiveCuts>,
+    /// The material before and after it, where driven tools cut something already.
+    pub stands: Option<Stands>,
 }
 
 impl PlannedSetup {
@@ -727,6 +772,25 @@ impl PlannedSetup {
         (self.ops[..n.min(self.ops.len())].iter().rev())
             .find_map(|o| o.made.as_ref().ok().map(|m| &m.after))
             .unwrap_or(&self.start)
+    }
+
+    /// How thick what stands on the part at the end is at the most, and where: along Z, across
+    /// (a diameter) and, if it does not go round, the angle.
+    pub fn most_left(&self) -> (f64, f64, f64, Option<f64>) {
+        let [z, r] = self.left.thickest_at;
+        match self.over {
+            Some((thick, [z, x, c])) if thick > self.left.thickest => (thick, z, x, Some(c)),
+            _ => (self.left.thickest, z, 2.0 * r, None),
+        }
+    }
+
+    /// The same as it is from every side, where driven tools cut of it.
+    pub fn stands(&self, n: usize) -> Option<&Arc<Carve>> {
+        let done = &self.ops[..n.min(self.ops.len())];
+        match done.iter().rev().find_map(|o| o.made.as_ref().ok()) {
+            Some(m) => m.stands.as_ref().map(|s| &s.1),
+            None => self.began.as_ref(),
+        }
     }
 }
 
@@ -780,6 +844,7 @@ pub fn plan(job: &Job, input: &Input) -> Result<Planned, String> {
     let mut setups = Vec::new();
     let mut seconds = 0.0;
     let mut last_tool = None;
+    let mut cuts = Cuts::default();
     for (index, setup) in job.setups.iter().enumerate() {
         let now = input.way(job, setup.turned);
         if now != way {
@@ -788,11 +853,43 @@ pub fn plan(job: &Job, input: &Input) -> Result<Planned, String> {
         }
         let part = input.ends[way].clone();
         let start = bar.clone();
+        let lie = input.lies[way];
+        let before = !cuts.is_empty();
+        let mut stood = before.then(|| Arc::new(stands(&bar, &lie, &cuts)));
+        let began = stood.clone();
         let mut ops = Vec::new();
         for (k, op) in setup.ops.iter().enumerate().filter(|(_, o)| o.on) {
             nurbix_nurbs::work::checkpoint();
-            let made = make(job, setup, op, &part, &bar);
-            if let Ok(m) = &made {
+            let mut made = match &op.what {
+                What::Driven { way, mill } => {
+                    let asked = Asked {
+                        job,
+                        setup,
+                        op,
+                        input,
+                        part: &part,
+                        lie,
+                        bar: &bar,
+                        cuts: &cuts,
+                    };
+                    lathe_live::make(&asked, way, mill).map(|(m, now)| {
+                        cuts = now;
+                        m
+                    })
+                }
+                _ => make(job, setup, op, &part, &bar),
+            };
+            if let Ok(m) = &mut made {
+                // (what driven tools cut is not round: from there on it is known from every side)
+                if !cuts.is_empty() {
+                    let was = (stood.take()).unwrap_or_else(|| Arc::new(stands(&bar, &lie, &[])));
+                    let now = match &m.stands {
+                        Some(s) => s.1.clone(),
+                        None => Arc::new(stands(&m.after, &lie, &cuts)),
+                    };
+                    m.stands = Some((was, now.clone()));
+                    stood = Some(now);
+                }
                 bar = m.after.clone();
                 seconds += m.seconds;
                 if last_tool != Some(op.tool) {
@@ -803,11 +900,23 @@ pub fn plan(job: &Job, input: &Input) -> Result<Planned, String> {
             ops.push(PlannedOp { index: k, made });
         }
         let left = Sim::new((*bar).clone(), &part, None).report(-input.length);
+        let mut notes = held(setup, &start);
+        let drives = setup
+            .ops
+            .iter()
+            .any(|o| o.on && matches!(o.what, What::Driven { .. }));
+        if before && drives {
+            notes.push(tr_owned(
+                "C0 has to lie as it did before: set the spindle's zero by something milled in the setup before",
+            ));
+        }
         setups.push(PlannedSetup {
             index,
-            notes: held(setup, &start),
+            notes,
+            began,
+            over: stood.map(|s| lathe_live::left(&s, &lie, input, &input.threads(way))),
             part,
-            lie: input.lies[way],
+            lie,
             front: [1.0, -1.0][way],
             start,
             ops,
@@ -847,7 +956,7 @@ fn held(setup: &Setup, bar: &Bar) -> Vec<String> {
 fn make(job: &Job, setup: &Setup, op: &Op, part: &Outline, bar: &Bar) -> Result<Made, String> {
     let tool = (job.tools.iter().find(|t| t.number == op.tool))
         .ok_or_else(|| tf!("there is no tool T{}", op.tool))?;
-    if op.what.takes() != tool.kind {
+    if op.what.takes() != Some(tool.kind) {
         return Err(tf!("{} is no tool for this", tool.told()));
     }
     let shape = tool.shape();
@@ -969,6 +1078,7 @@ fn make(job: &Job, setup: &Setup, op: &Op, part: &Outline, bar: &Bar) -> Result<
         What::PartOff { peck, leave } => {
             turn::part_off(bar, &shape, back - leave.max(0.0), *peck, &set)?
         }
+        What::Driven { .. } => return Err("a driven tool is no turning tool".into()),
     };
     let mut sim = Sim::new(
         bar.clone(),
@@ -993,6 +1103,8 @@ fn make(job: &Job, setup: &Setup, op: &Op, part: &Outline, bar: &Bar) -> Result<
         report,
         after: Arc::new(after),
         troubles,
+        driven: None,
+        stands: None,
     })
 }
 
@@ -1095,10 +1207,16 @@ fn reach(tool: &LatheTool, side: Where, before: &Bar, after: &Bar, moves: &[Move
 
 /// What the job lacks filled in with tools of the library: the bar, one or two setups, their
 /// operations. The job with what cut nothing left out, and how it works out.
-pub fn suggest(job: &Job, input: &Input, library: &[LatheTool]) -> Result<(Job, Planned), String> {
+pub fn suggest(
+    job: &Job,
+    input: &Input,
+    library: &[LatheTool],
+    mills: &[ToolDef],
+) -> Result<(Job, Planned), String> {
     let mut now = job.clone();
     now.setups.clear();
     now.tools.clear();
+    now.mills.clear();
     let tol = 1e-3;
     let most = input.ends[0].radius();
     // from an end, how far back the outside can be turned: over the widest there is
@@ -1213,11 +1331,18 @@ pub fn suggest(job: &Job, input: &Input, library: &[LatheTool]) -> Result<(Job, 
     }
     // (where the material is known they run by it, not by the library)
     crate::lathe_speeds::set_all(&mut now);
+    let mut done = lathe_live::Done::default();
+    for k in 0..now.setups.len() {
+        lathe_live::suggest(&mut now, k, input, mills, &mut done);
+    }
     let mut planned = plan(&now, input)?;
     // what turned out to do nothing goes
     for s in planned.setups.iter_mut() {
         let setup = &mut now.setups[s.index];
-        let idle = |p: &PlannedOp| matches!(&p.made, Err(e) if idle(e));
+        let what: Vec<Op> = setup.ops.clone();
+        let idle = |p: &PlannedOp| {
+            matches!(&p.made, Err(e) if idle(e)) || lathe_live::in_vain(&what[p.index], &p.made)
+        };
         let out: Vec<usize> = s.ops.iter().filter(|p| idle(p)).map(|p| p.index).collect();
         for k in out.iter().rev() {
             setup.ops.remove(*k);
@@ -1480,9 +1605,12 @@ pub fn programs(job: &Job, planned: &Planned, title: &str) -> Result<Vec<Program
             let op = &setup.ops[k];
             if last != Some(op.tool) {
                 let tool = job.tools.iter().find(|t| t.number == op.tool);
+                let mill = job.mills.iter().find(|t| t.number == op.tool);
                 prog.moves.push(Move::Tool {
                     number: op.tool,
-                    note: tool.map_or_else(String::new, LatheTool::describe),
+                    note: (tool.map(LatheTool::describe))
+                        .or_else(|| mill.map(ToolDef::describe))
+                        .unwrap_or_default(),
                 });
                 last = Some(op.tool);
             }
@@ -1575,6 +1703,14 @@ pub fn report(job: &Job, input: &Input, planned: &Planned) -> Vec<String> {
                         let wrong = troubles(op, t, &job.cutting, job.machine.most);
                         out.extend(wrong.iter().map(|w| format!("    note: {w}")));
                     }
+                    if let What::Driven { mill, .. } = &op.what {
+                        let tool = job.mills.iter().find(|t| t.number == op.tool);
+                        let cutting = job.driven_cutting();
+                        let load = tool.and_then(|t| crate::job_speeds::load(mill, t, &cutting));
+                        out.extend(
+                            load.map(|l| format!("    {}", crate::job_speeds::line(&l, false))),
+                        );
+                    }
                 }
             }
         }
@@ -1584,6 +1720,14 @@ pub fn report(job: &Job, input: &Input, planned: &Planned) -> Vec<String> {
             s.left.thickest,
             at(s.left.thickest_at)
         ));
+        if let Some((thick, [z, x, c])) = s.over {
+            out.push(match thick > 0.0 {
+                true => format!(
+                    "  with what the driven tools cut: {thick:.2} mm at the thickest, at Z{z:.1} X{x:.1} C{:.0}", c.round() % 360.0
+                ),
+                false => "  with what the driven tools cut: nothing is left on the part".into(),
+            });
+        }
     }
     out.push(format!("time in all: {:.0} s", planned.seconds));
     out
@@ -1644,6 +1788,14 @@ pub fn sheet(job: &Job, input: &Input, planned: &Planned, title: &str) -> String
         let told = told.split_once(' ').map_or("", |(_, t)| t);
         out += &row(&[format!("T{}", t.number), told.to_string(), nose], "td");
     }
+    for t in &job.mills {
+        let told = t.told();
+        let told = told.split_once(' ').map_or("", |(_, t)| t);
+        out += &row(
+            &[format!("T{}", t.number), told.to_string(), "–".into()],
+            "td",
+        );
+    }
     out += "</table>\n";
     for s in &planned.setups {
         let setup = &job.setups[s.index];
@@ -1683,12 +1835,20 @@ pub fn sheet(job: &Job, input: &Input, planned: &Planned, title: &str) -> String
                 Ok(m) => (clock(m.seconds), m.troubles.join("; ")),
                 Err(e) => ("–".into(), crate::i18n::tr_said(e)),
             };
+            // (of a driven tool its turns and its feed in a minute)
+            let (speed, feed) = match &op.what {
+                What::Driven { mill, .. } => (
+                    tf!("{} rpm", num(mill.spindle)),
+                    tf!("{} mm/min", num(mill.feed)),
+                ),
+                _ => (num(op.speed), num(op.feed)),
+            };
             out += &row(
                 &[
                     (o.index + 1).to_string(),
-                    op.told(&job.tools),
-                    num(op.speed),
-                    num(op.feed),
+                    op.told(job),
+                    speed,
+                    feed,
                     time,
                     note,
                 ],
@@ -1759,7 +1919,7 @@ mod tests {
             "{}",
             input.round
         );
-        let (job, planned) = suggest(&Job::default(), &input, &default_lathe_tools()).unwrap();
+        let (job, planned) = suggest(&Job::default(), &input, &default_lathe_tools(), &[]).unwrap();
         let said = show(&job, &input, &planned);
         println!("{said}");
         assert_eq!(job.setups.len(), 2, "{said}");
@@ -1802,7 +1962,7 @@ mod tests {
             &[(-1.0, 31.0, 12.0), (20.0, 31.0, 15.0)],
         );
         let input = Input::from_part(&part, &Xform::IDENTITY, &[]).unwrap();
-        let (job, planned) = suggest(&Job::default(), &input, &default_lathe_tools()).unwrap();
+        let (job, planned) = suggest(&Job::default(), &input, &default_lathe_tools(), &[]).unwrap();
         let said = show(&job, &input, &planned);
         println!("{said}");
         assert_eq!(job.setups.len(), 1, "{said}");
@@ -1827,7 +1987,7 @@ mod tests {
     fn a_narrow_bore_gets_a_drill_of_its_size_and_a_sawn_piece_two_clampings() {
         let part = turned(&[(0.0, 40.0, 15.0)], &[(20.0, 41.0, 4.5)]);
         let input = Input::from_part(&part, &Xform::IDENTITY, &[]).unwrap();
-        let (job, planned) = suggest(&Job::default(), &input, &default_lathe_tools()).unwrap();
+        let (job, planned) = suggest(&Job::default(), &input, &default_lathe_tools(), &[]).unwrap();
         let said = show(&job, &input, &planned);
         assert!(
             job.tools
@@ -1838,7 +1998,7 @@ mod tests {
         assert!(sound(&planned) && job.setups.len() == 1, "{said}");
         let mut sawn = Job::default();
         sawn.blank.sawn = true;
-        let (job, planned) = suggest(&sawn, &input, &default_lathe_tools()).unwrap();
+        let (job, planned) = suggest(&sawn, &input, &default_lathe_tools(), &[]).unwrap();
         let said = show(&job, &input, &planned);
         println!("{said}");
         assert!(sound(&planned) && job.setups.len() == 2, "{said}");
@@ -1855,7 +2015,8 @@ mod tests {
         for (r, l) in [(7.5, 7.0), (250.0, 3.0), (3.0, 40.0)] {
             let part = turned(&[(0.0, l, r)], &[]);
             let input = Input::from_part(&part, &Xform::IDENTITY, &[]).unwrap();
-            let (job, planned) = suggest(&Job::default(), &input, &default_lathe_tools()).unwrap();
+            let (job, planned) =
+                suggest(&Job::default(), &input, &default_lathe_tools(), &[]).unwrap();
             let said = show(&job, &input, &planned);
             // (what is too thin to hold is told)
             let ok = if l < 5.0 {
@@ -1910,7 +2071,7 @@ mod tests {
                 let t = std::time::Instant::now();
                 let name = format!("{} {}", f.rsplit('/').next().unwrap(), b.name);
                 let size = format!("D{:.1} L{:.1} round {:.2}", 2.0 * input.ends[0].radius(), input.length, input.round);
-                match suggest(&Job::default(), &input, &default_lathe_tools()) {
+                match suggest(&Job::default(), &input, &default_lathe_tools(), &[]) {
                     Err(e) => println!("RES {name}: {size}: ERR {e}"),
                     Ok((job, p)) => {
                         let left = p.setups.last().unwrap().left;

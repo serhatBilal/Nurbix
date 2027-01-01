@@ -144,8 +144,11 @@ impl Work {
             blur: 0.0,
         };
         s.z = s.tops(&blank, lo.z);
-        // (a side looked at along another's axis: what was cut there is known to a cell)
-        let aslant = |(o, _): &&(Side, Stock)| o.z.cross(side.z).length() > 1e-6;
+        // (a side looked at along another's axis, or cells of another size: what was cut there
+        // is known to a cell)
+        let aslant = |(o, c): &&(Side, Stock)| {
+            o.z.cross(side.z).length() > 1e-6 || (c.cell - cell).abs() > 1e-9 * cell
+        };
         s.blur = (self.cuts.iter().filter(aslant))
             .map(|(_, c)| c.cell.max(c.blur))
             .chain(self.carved.iter().map(|c| c.after.cell))

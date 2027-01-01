@@ -678,7 +678,7 @@ impl Player {
         out
     }
 
-    /// The tool where it stands: turned round its axis from its outline.
+    /// The tool where it stands.
     fn cutter(&self, out: &mut Solid, tool: Tool) {
         let pose = match &self.whole {
             Some(_) => self.pose,
@@ -689,37 +689,41 @@ impl Player {
                 at.length().is_finite().then_some(Pose { at, axis })
             }
         };
-        let Some(pose) = pose else {
-            return;
-        };
-        let across = square(pose.axis);
-        let beside = pose.axis.cross(across);
-        let r = 0.5 * tool.diameter;
-        let long = tool.flute.max(4.0 * tool.diameter);
-        // its outline from the tip out and up
-        let mut line = vec![[0.0, 0.0]];
-        for k in 1..=8 {
-            let x = r * k as f64 / 8.0;
-            line.push([x, tool.rise(x).unwrap_or(0.0)]);
+        if let Some(pose) = pose {
+            cutter(out, &self.side, &pose, &tool);
         }
-        line.push([r, long]);
-        line.push([0.0, long]);
-        const N: usize = 24;
-        let point = |p: [f64; 2], k: usize| {
-            let a = std::f64::consts::TAU * k as f64 / N as f64;
-            let q = pose.up(p[1]).at + across * (p[0] * a.cos()) + beside * (p[0] * a.sin());
-            [q.x, q.y, q.z]
-        };
-        for w in line.windows(2) {
-            for k in 0..N {
-                let q = [
-                    point(w[0], k),
-                    point(w[0], k + 1),
-                    point(w[1], k + 1),
-                    point(w[1], k),
-                ];
-                out.quad(&self.side, q, [0.95, 0.78, 0.30]);
-            }
+    }
+}
+
+/// A tool at `pose` in the axes of `side`: turned round its axis from its outline.
+pub fn cutter(out: &mut Solid, side: &Side, pose: &Pose, tool: &Tool) {
+    let across = square(pose.axis);
+    let beside = pose.axis.cross(across);
+    let r = 0.5 * tool.diameter;
+    let long = tool.flute.max(4.0 * tool.diameter);
+    // its outline from the tip out and up
+    let mut line = vec![[0.0, 0.0]];
+    for k in 1..=8 {
+        let x = r * k as f64 / 8.0;
+        line.push([x, tool.rise(x).unwrap_or(0.0)]);
+    }
+    line.push([r, long]);
+    line.push([0.0, long]);
+    const N: usize = 24;
+    let point = |p: [f64; 2], k: usize| {
+        let a = std::f64::consts::TAU * k as f64 / N as f64;
+        let q = pose.up(p[1]).at + across * (p[0] * a.cos()) + beside * (p[0] * a.sin());
+        [q.x, q.y, q.z]
+    };
+    for w in line.windows(2) {
+        for k in 0..N {
+            let q = [
+                point(w[0], k),
+                point(w[0], k + 1),
+                point(w[1], k + 1),
+                point(w[1], k),
+            ];
+            out.quad(side, q, [0.95, 0.78, 0.30]);
         }
     }
 }

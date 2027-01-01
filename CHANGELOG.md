@@ -170,6 +170,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   assistant (`controller`), Python and `nurbix machine`.
 - **Lathes of your own.** What lathe programs say at their beginning, at a tool change, where the work is turned round
   or in a thread is changed in CAM ▸ Controllers, too, and a turning job is written for such a lathe.
+- **Mill-turn: driven tools in a turning job.** Say that the lathe has them (and a Y axis, if it has one), and the
+  suggestion adds what turning leaves: keyways, flats and hexagons, holes across the axis and in the front beside
+  it. Mills, drills and taps work from the side at the angles they are needed at, or across the front with the
+  spindle turning along. What they cut is checked against the part, the bar and the chuck, shown in the view and
+  played move by move, and known in the second clamping. Written for Fanuc and Haas lathes and for your own.
+- **Slots and narrow flats**, a new operation for milling too: keyways with an end mill of their width, ramped into or
+  entered from their open end.
 - **Siemens Sinumerik and Heidenhain TNC** (plain language): programs for both, with their cycles, work offsets and
   leaning tools; such programs can be opened and looked at too.
 - **Speeds and feeds by the material.** Say what the part is made of (21 materials, from hardened steel to wood) and

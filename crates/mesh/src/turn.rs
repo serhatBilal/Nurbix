@@ -13,6 +13,7 @@
 //! between them. The material is known in thin slices along the axis, each with its outer and
 //! inner radius; every move is made on it.
 
+use crate::turn_live::Live;
 use crate::TriMesh;
 use nurbix_nurbs::Vec3;
 
@@ -599,6 +600,8 @@ pub enum Move {
         turns: f64,
         most: f64,
     },
+    /// What a driven tool does while the spindle stands or turns as an axis.
+    Live(std::sync::Arc<Live>),
 }
 
 /// Settings all operations share.
@@ -1699,7 +1702,8 @@ impl Sim {
             // (its groove is not drawn on the material)
             Move::Thread { z, x, .. } => (self.at, self.threading) = ([z, x], true),
             Move::Tool { .. } | Move::Setup { .. } => self.at = [f64::NAN; 2],
-            Move::Note(_) | Move::Dwell(_) | Move::Speed { .. } => {}
+            // (what a driven tool cuts is not round)
+            Move::Note(_) | Move::Dwell(_) | Move::Speed { .. } | Move::Live(_) => {}
         }
     }
 
@@ -1950,7 +1954,7 @@ pub fn time(moves: &[Move], rapid: f64) -> f64 {
                 at = [f64::NAN; 2];
                 continue;
             }
-            Move::Note(_) => continue,
+            Move::Note(_) | Move::Live(_) => continue,
         };
         let d = match *m {
             Move::Arc { cz, cx, ccw, .. } if at[0].is_finite() => {

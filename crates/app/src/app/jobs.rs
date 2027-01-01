@@ -115,6 +115,32 @@ fn value(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: [f64; 2
     ui.end_row();
 }
 
+/// One of a few things, as a row of a grid: side by side they would wrap over the row below.
+/// Each with its name and what there is to say of it.
+fn choose<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    (label, hint): (&str, &str),
+    now: &mut T,
+    of: &[(T, &str, &str)],
+) {
+    let name = crate::ui::named(ui, label);
+    if !hint.is_empty() {
+        name.on_hover_text(hint);
+    }
+    let shown = of.iter().find(|o| o.0 == *now).map_or("", |o| o.1);
+    crate::ui::list(ui, label, 170.0)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (v, name, more) in of {
+                let item = ui.selectable_value(now, *v, *name);
+                if !more.is_empty() {
+                    item.on_hover_text(*more);
+                }
+            }
+        });
+    ui.end_row();
+}
+
 /// The name of a side, or its direction.
 fn side_name(toward: [f64; 3]) -> String {
     let near = |d: &[f64; 3]| (0..3).all(|k| (d[k] - toward[k]).abs() < 1e-9);
@@ -1084,12 +1110,33 @@ fn op_ui(
     library: &[ToolDef],
     ask: &mut Vec<Do>,
 ) {
+    if crate::ui::section(ui, tr("Operation")) {
+        fields(ui, job, (setup, k), library, false, ask);
+    }
+}
+
+/// The fields of a driven tool's operation on a lathe: of the only one of `job`, a milling job
+/// made up for it. What there is to say of it.
+pub(super) fn driven_ui(ui: &mut egui::Ui, job: &mut Job, library: &[ToolDef]) -> Option<String> {
+    let mut ask = Vec::new();
+    fields(ui, job, (0, 0), library, true, &mut ask);
+    ask.into_iter().find_map(|a| match a {
+        Do::Say(s) => Some(s),
+        _ => None,
+    })
+}
+
+fn fields(
+    ui: &mut egui::Ui,
+    job: &mut Job,
+    (setup, k): (usize, usize),
+    library: &[ToolDef],
+    driven: bool,
+    ask: &mut Vec<Do>,
+) {
     let Some(mut op) = job.setups.get(setup).and_then(|s| s.ops.get(k)).cloned() else {
         return;
     };
-    if !crate::ui::section(ui, tr("Operation")) {
-        return;
-    }
     egui::Grid::new("job_op").num_columns(2).show(ui, |ui| {
         crate::ui::named(ui, tr("Name"));
         ui.add(egui::TextEdit::singleline(&mut op.name).hint_text(tr(op.what.label())));
@@ -1136,19 +1183,21 @@ fn op_ui(
             });
             ui.end_row();
         }
-        what_ui(ui, &mut op.what, ask);
+        what_ui(ui, &mut op.what, driven, ask);
         if !crate::job_lean::leans(&op.what) && !probes {
-            crate::ui::named(ui, tr("Down to"));
-            ui.horizontal_wrapped(|ui| {
-                let bottom = matches!(op.depth, Depth::Bottom { .. });
-                if ui.radio(bottom, tr("the part's bottom")).clicked() && !bottom {
-                    op.depth = Depth::default();
-                }
-                if ui.radio(!bottom, tr("a depth")).clicked() && bottom {
-                    op.depth = Depth::Under { top: 5.0 };
-                }
-            });
-            ui.end_row();
+            let mut bottom = matches!(op.depth, Depth::Bottom { .. });
+            let was = bottom;
+            let of = [
+                (true, tr("the part's bottom"), ""),
+                (false, tr("a depth"), ""),
+            ];
+            choose(ui, (tr("Down to"), ""), &mut bottom, &of);
+            if bottom != was {
+                op.depth = match bottom {
+                    true => Depth::default(),
+                    false => Depth::Under { top: 5.0 },
+                };
+            }
             match &mut op.depth {
                 Depth::Bottom { past } => {
                     value(ui, tr("Past it (mm)"), past, 0.05, [0.0, 100.0]);
@@ -1200,8 +1249,8 @@ fn op_ui(
     }
 }
 
-/// The fields of what an operation does (rows of a grid).
-fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
+/// The fields of what an operation does (rows of a grid); `driven`: on a lathe.
+fn what_ui(ui: &mut egui::Ui, what: &mut What, driven: bool, ask: &mut Vec<Do>) {
     let deep = [0.01, 200.0];
     let percent = |ui: &mut egui::Ui, v: &mut f64| {
         let mut pct = 100.0 * *v;
@@ -1250,7 +1299,7 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             value(ui, tr("Stepdown (mm)"), stepdown, 0.05, deep);
             percent(ui, stepover);
             ui.label("");
-            ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
                 ui.checkbox(walls, tr("Walls"));
                 ui.checkbox(floors, tr("Floors"));
             });
@@ -1282,6 +1331,16 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             ui.end_row();
             faces_ui(ui, faces, tr("all"), ask);
         }
+        What::Slots { stepdown, ramp } => {
+            value(ui, tr("Stepdown (mm)"), stepdown, 0.05, deep);
+            value(
+                ui,
+                tr("Ramp in at (°, 0: straight down)"),
+                ramp,
+                0.1,
+                [0.0, 45.0],
+            );
+        }
         What::Holes {
             which,
             cycle,
@@ -1292,30 +1351,31 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             only,
             every,
         } => {
-            ui.label("");
-            ui.checkbox(every, tr("From every side"))
-                .on_hover_text(tr("Holes that open to other sides too, the tool turned to each of them by the rotary axes"));
-            ui.end_row();
-            crate::ui::named(ui, tr("Holes"));
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(*which == Which::Fitting, tr("the tool's size"))
-                    .clicked()
-                {
-                    *which = Which::Fitting;
-                }
-                if ui
-                    .selectable_label(*which == Which::All, tr("all"))
-                    .clicked()
-                {
-                    *which = Which::All;
-                }
-                let between = matches!(which, Which::Between { .. });
-                if ui.selectable_label(between, tr("between")).clicked() && !between {
-                    *which = Which::Between { from: 3.0, to: 8.0 };
-                }
-            });
-            ui.end_row();
+            if !driven {
+                ui.label("");
+                ui.checkbox(every, tr("From every side"))
+                    .on_hover_text(tr("Holes that open to other sides too, the tool turned to each of them by the rotary axes"));
+                ui.end_row();
+            }
+            let kind = |w: &Which| match w {
+                Which::Fitting => 0,
+                Which::All => 1,
+                Which::Between { .. } => 2,
+            };
+            let mut of = kind(which);
+            let all = [
+                (0, tr("the tool's size"), ""),
+                (1, tr("all"), ""),
+                (2, tr("between"), ""),
+            ];
+            choose(ui, (tr("Holes"), ""), &mut of, &all);
+            if of != kind(which) {
+                *which = match of {
+                    0 => Which::Fitting,
+                    1 => Which::All,
+                    _ => Which::Between { from: 3.0, to: 8.0 },
+                };
+            }
             if let Which::Between { from, to } = which {
                 crate::ui::named(ui, tr("Diameters from, to (mm)"));
                 ui.horizontal_wrapped(|ui| {
@@ -1324,14 +1384,13 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
                 });
                 ui.end_row();
             }
-            crate::ui::named(ui, tr("Cycle"))
-                .on_hover_text(tr("A tap and a reamer have their own"));
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(cycle, Pecking::Straight, tr("G81 drill"));
-                ui.selectable_value(cycle, Pecking::Dwell, tr("G82 dwell"));
-                ui.selectable_value(cycle, Pecking::Peck, tr("G83 peck"));
-            });
-            ui.end_row();
+            let all = [
+                (Pecking::Straight, tr("G81 drill"), ""),
+                (Pecking::Dwell, tr("G82 dwell"), ""),
+                (Pecking::Peck, tr("G83 peck"), ""),
+            ];
+            let hint = tr("A tap and a reamer have their own");
+            choose(ui, (tr("Cycle"), hint), cycle, &all);
             match cycle {
                 Pecking::Dwell => value(ui, tr("Dwell (s)"), dwell, 0.05, [0.0, 60.0]),
                 Pecking::Peck => value(ui, tr("Peck depth (mm)"), peck, 0.1, [0.05, 100.0]),
@@ -1364,31 +1423,33 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
             faces,
         } => {
             faces_ui(ui, faces, tr("all"), ask);
-            crate::ui::named(ui, tr("Along"));
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(along, Along::X, "X");
-                ui.selectable_value(along, Along::Y, "Y");
-                ui.selectable_value(along, Along::Levels, tr("levels"));
-                ui.selectable_value(along, Along::U, tr("the face"))
-                    .on_hover_text(tr("Along each face's own lines"));
-                ui.selectable_value(along, Along::V, tr("across it"))
-                    .on_hover_text(tr("Across each face's own lines"));
-            });
-            ui.end_row();
+            let all = [
+                (Along::X, "X", ""),
+                (Along::Y, "Y", ""),
+                (Along::Levels, tr("levels"), ""),
+                (Along::U, tr("the face"), tr("Along each face's own lines")),
+                (
+                    Along::V,
+                    tr("across it"),
+                    tr("Across each face's own lines"),
+                ),
+            ];
+            choose(ui, (tr("Along"), ""), along, &all);
             value(ui, tr("Lines apart (mm)"), apart, 0.01, [0.005, 50.0]);
             value(ui, tr("Tolerance (mm)"), tolerance, 0.001, [0.0001, 1.0]);
-            crate::ui::named(ui, tr("The tool stands"));
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(stance, Stance::Upright, tr("upright"))
-                    .on_hover_text(tr(
-                    "As the setup looks; it leans only where it or its holder would touch the work",
-                ));
-                ui.selectable_value(stance, Stance::Square, tr("square to the face"))
-                    .on_hover_text(tr(
-                        "Turned by the lean below; away from what it would touch",
-                    ));
-            });
-            ui.end_row();
+            let all = [
+                (
+                    Stance::Upright,
+                    tr("upright"),
+                    tr("As the setup looks; it leans only where it or its holder would touch the work"),
+                ),
+                (
+                    Stance::Square,
+                    tr("square to the face"),
+                    tr("Turned by the lean below; away from what it would touch"),
+                ),
+            ];
+            choose(ui, (tr("The tool stands"), ""), stance, &all);
             if *stance == Stance::Square {
                 value(ui, tr("Leans forward (°)"), lead, 0.1, [-60.0, 60.0]);
                 value(ui, tr("Leans to the left (°)"), tilt, 0.1, [-60.0, 60.0]);
@@ -1454,12 +1515,11 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
                 }
             });
             ui.end_row();
-            crate::ui::named(ui, tr("The tool goes"));
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(around, false, tr("along the axis"));
-                ui.selectable_value(around, true, tr("round it"));
-            });
-            ui.end_row();
+            let all = [
+                (false, tr("along the axis"), ""),
+                (true, tr("round it"), ""),
+            ];
+            choose(ui, (tr("The tool goes"), ""), around, &all);
             if *rough {
                 value(ui, tr("Stepdown (mm)"), stepdown, 0.05, deep);
                 percent(ui, apart);

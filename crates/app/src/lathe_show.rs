@@ -2,8 +2,13 @@
 //! the tools' ways in the plane they move in, and a setup's cutting move by move.
 
 use crate::gpu::LineVertex;
-use crate::job_show::{tone, Solid, GOUGED, LEFT, MADE, PLAIN};
-use crate::lathe::{Job, PlannedSetup};
+use crate::job_show::{cutter, shape, tone, Solid, GOUGED, LEFT, MADE, PLAIN};
+use crate::lathe::{Job, Made, PlannedSetup, What};
+use crate::lathe_live::{off, view, Stands};
+use nurbix_mesh::carve::Carve;
+use nurbix_mesh::cutter::{Body, Pose};
+use nurbix_mesh::setup::Side;
+use nurbix_mesh::stock::Tool;
 use nurbix_mesh::turn::{along_arc, Bar, Move, Outline, Shape, Sim, Where, P};
 use nurbix_nurbs::Vec3;
 
@@ -185,6 +190,19 @@ pub fn paths(s: &PlannedSetup, only: Option<usize>) -> Vec<LineVertex> {
         if only.is_some_and(|o| o != k) {
             continue;
         }
+        for (side, live) in made.driven.iter().flat_map(|d| &d.sides) {
+            let places = live.places();
+            for w in places.windows(2).filter(|w| w[1].1 || only.is_some()) {
+                let color = if w[1].1 { tone(k) } else { [0.55, 0.55, 0.6] };
+                out.extend([w[0].0, w[1].0].map(|p| {
+                    let p = side.from(Vec3::new(p[0], p[1], p[2]));
+                    LineVertex {
+                        pos: [p.x as f32, p.y as f32, p.z as f32],
+                        color,
+                    }
+                }));
+            }
+        }
         let mut at = [f64::NAN; 2];
         for m in &made.moves {
             for (to, cuts) in pieces(at, m) {
@@ -245,12 +263,53 @@ pub fn axes(s: &PlannedSetup, held: f64, size: f64) -> Vec<LineVertex> {
     out
 }
 
+/// A piece of a tool's way: a turning tool's in its plane, a driven one's anywhere.
+enum Way {
+    Turn([P; 2]),
+    Driven([Pose; 2]),
+}
+
 struct Step {
     op: usize,
-    from: P,
-    to: P,
+    way: Way,
     cuts: bool,
     end: f64,
+}
+
+/// What an operation's driven tool does, piece by piece, beginning at `t` seconds.
+fn driven(made: &Made, k: usize, feed: f64, front: &Side, t: &mut f64, out: &mut Vec<Step>) {
+    let Some(d) = &made.driven else { return };
+    for ((side, live), seconds) in d.sides.iter().zip(&d.seconds) {
+        let places = live.places();
+        let pose = |p: [f64; 3]| Pose {
+            at: front.to(side.from(Vec3::new(p[0], p[1], p[2]))),
+            axis: Vec3::new(
+                side.z.dot(front.x),
+                side.z.dot(front.y),
+                side.z.dot(front.z),
+            ),
+        };
+        // (its time shared out as far as each piece is long, and how fast it is gone)
+        let long = |w: &[([f64; 3], bool)]| {
+            let d = [0, 1, 2].map(|i| w[1].0[i] - w[0].0[i]);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            l / if w[1].1 {
+                feed.max(1.0)
+            } else {
+                live.travel.max(1.0)
+            }
+        };
+        let all: f64 = places.windows(2).map(long).sum();
+        for w in places.windows(2) {
+            *t += seconds * long(w) / all.max(1e-12);
+            out.push(Step {
+                op: k,
+                way: Way::Driven([pose(w[0].0), pose(w[1].0)]),
+                cuts: w[1].1,
+                end: *t,
+            });
+        }
+    }
 }
 
 /// A setup's cutting shown move by move.
@@ -263,6 +322,16 @@ pub struct Player {
     sim: Sim,
     start: Bar,
     tools: Vec<Option<(Shape, Where)>>,
+    /// The driven tools, and the material before and after the operations from where they cut.
+    mills: Vec<Option<Tool>>,
+    stands: Vec<Option<Stands>>,
+    began: Option<Carve>,
+    /// The material from every side, where a driven tool cut of it.
+    carve: Option<Carve>,
+    front: Side,
+    /// Where a driven tool stands, and how much of the step under way is done.
+    pose: Option<Pose>,
+    part_way: f64,
     pub op: Option<usize>,
 }
 
@@ -270,8 +339,14 @@ impl Player {
     pub fn new(job: &Job, s: &PlannedSetup) -> Option<Player> {
         let mut steps = Vec::new();
         let mut t = 0.0;
+        let front = view(&s.lie, None);
         for (k, op) in s.ops.iter().enumerate() {
             let Ok(made) = &op.made else { continue };
+            let what = (job.setups.get(s.index)).and_then(|s| s.ops.get(op.index));
+            if let Some(What::Driven { mill, .. }) = what.map(|o| &o.what) {
+                driven(made, k, mill.feed, &front, &mut t, &mut steps);
+                continue;
+            }
             let mut at = [f64::NAN; 2];
             // (each move's own time, shared out over its pieces)
             let mut speed = None;
@@ -314,8 +389,7 @@ impl Player {
                     t += whole * len(at, to) / all.max(1e-12);
                     steps.push(Step {
                         op: k,
-                        from: at,
-                        to,
+                        way: Way::Turn([at, to]),
                         cuts,
                         end: t,
                     });
@@ -338,6 +412,25 @@ impl Player {
             tools: (s.ops.iter())
                 .map(|o| o.made.as_ref().ok().map(|m| (m.shape, m.side)))
                 .collect(),
+            mills: (s.ops.iter())
+                .map(|o| {
+                    let d = o.made.as_ref().ok()?.driven.as_ref()?;
+                    // (only what it cuts is shown)
+                    Some(Tool {
+                        reach: 0.0,
+                        holder: 0.0,
+                        ..d.tool
+                    })
+                })
+                .collect(),
+            stands: (s.ops.iter())
+                .map(|o| o.made.as_ref().ok()?.stands.clone())
+                .collect(),
+            carve: s.began.as_deref().cloned(),
+            began: s.began.as_deref().cloned(),
+            front,
+            pose: None,
+            part_way: 0.0,
             op: None,
         })
     }
@@ -348,11 +441,56 @@ impl Player {
         if t < self.at {
             self.sim = Sim::new(self.start.clone(), &Outline::default(), None);
             (self.next, self.at, self.op) = (0, 0.0, None);
+            (self.pose, self.part_way) = (None, 0.0);
+            self.carve = self.began.clone();
         }
+        let mut turned = false;
         while let Some(s) = self.steps.get(self.next) {
             let Some((shape, side)) = self.tools[s.op] else {
                 break;
             };
+            if self.op != Some(s.op) {
+                (self.pose, self.part_way) = (None, 0.0);
+                if let Some((was, _)) = &self.stands[s.op] {
+                    (self.carve, turned) = (Some((**was).clone()), false);
+                }
+            }
+            let [from, to] = match &s.way {
+                Way::Turn(way) => *way,
+                Way::Driven([a, b]) => {
+                    self.op = Some(s.op);
+                    let began = match self.next {
+                        0 => 0.0,
+                        k => self.steps[k - 1].end,
+                    };
+                    let f = match s.end <= t {
+                        true => 1.0,
+                        false => ((t - began) / (s.end - began).max(1e-12)).clamp(0.0, 1.0),
+                    };
+                    let (to, was) = (a.between(b, f), self.part_way);
+                    if let (true, Some(now), Some(tool)) =
+                        (s.cuts && f > was, &mut self.carve, &self.mills[s.op])
+                    {
+                        let body = Body::new(tool);
+                        let from = a.between(b, was);
+                        let n = (from.apart(&to, body.long()) / (0.7 * now.cell))
+                            .ceil()
+                            .max(1.0);
+                        let all: Vec<(Pose, bool)> = (1..=n as usize)
+                            .map(|k| (from.between(&to, k as f64 / n), true))
+                            .collect();
+                        now.cut(&body, &all);
+                    }
+                    self.pose = Some(to);
+                    if s.end > t {
+                        self.part_way = f;
+                        break;
+                    }
+                    (self.next, self.part_way) = (self.next + 1, 0.0);
+                    continue;
+                }
+            };
+            turned = true;
             let mut go = |p: P, cuts: bool| {
                 let m = match cuts {
                     true => Move::Cut {
@@ -370,10 +508,10 @@ impl Player {
             if self.op != Some(s.op) {
                 self.op = Some(s.op);
                 go([f64::NAN; 2], false);
-                go(s.from, false);
+                go(from, false);
             }
             if s.end <= t {
-                go(s.to, s.cuts);
+                go(to, s.cuts);
                 self.next += 1;
                 continue;
             }
@@ -382,13 +520,15 @@ impl Player {
                 k => self.steps[k - 1].end,
             };
             let f = ((t - began) / (s.end - began).max(1e-12)).clamp(0.0, 1.0);
-            if s.from.iter().chain(&s.to).all(|v| v.is_finite()) {
-                go(
-                    [0, 1].map(|k| s.from[k] + (s.to[k] - s.from[k]) * f),
-                    s.cuts,
-                );
+            if from.iter().chain(&to).all(|v| v.is_finite()) {
+                go([0, 1].map(|k| from[k] + (to[k] - from[k]) * f), s.cuts);
             }
             break;
+        }
+        // (what was turned since goes from what the driven tools left)
+        if let (true, Some(now)) = (turned, &mut self.carve) {
+            let bar = &self.sim.bar;
+            now.less(|p| off(bar, p));
         }
         self.at = t;
     }
@@ -401,8 +541,15 @@ impl Player {
 
     /// The material as it stands now, and the tool.
     pub fn solid(&self) -> Solid {
-        let mut out = solid(&self.sim.bar, &self.lie, None);
-        if let Some((shape, side)) = self.op.and_then(|k| self.tools[k]) {
+        let mut out = match &self.carve {
+            Some(now) => shape(now, &self.front, None),
+            None => solid(&self.sim.bar, &self.lie, None),
+        };
+        if let Some(mill) = self.op.and_then(|k| self.mills[k]) {
+            if let Some(pose) = &self.pose {
+                cutter(&mut out, &self.front, pose, &mill);
+            }
+        } else if let Some((shape, side)) = self.op.and_then(|k| self.tools[k]) {
             tool(&mut out, &self.lie, self.sim.at(), &shape, side);
         }
         out
@@ -480,5 +627,65 @@ fn tool(out: &mut Solid, lie: &Lie, at: P, shape: &Shape, side: Where) {
                 TOOL,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lathe::{suggest, Input, Job};
+    use crate::lathe_live::Driven;
+    use nurbix_brep::primitives::{box_part, cylinder_part};
+    use nurbix_brep::{boolean, Xform};
+    use nurbix_mesh::csg::BoolOp;
+
+    #[test]
+    fn a_driven_tool_is_shown_cutting_what_it_cuts() {
+        // a shaft with a flat at its front
+        let flat = box_part(20.0, 40.0, 20.0);
+        let flat = flat.transformed(&Xform::translation(Vec3::new(5.0, -20.0, 68.0)));
+        let part = boolean(&cylinder_part(15.0, 80.0), &flat, BoolOp::Subtract).unwrap();
+        let input = Input::from_part(&part, &Xform::IDENTITY, &[]).unwrap();
+        let mut job = Job::default();
+        job.machine.driven = Some(Driven {
+            y: 40.0,
+            ..Driven::default()
+        });
+        let lathe = crate::lathe_tools::default_lathe_tools();
+        let mills = crate::tooling::default_library();
+        let (job, p) = suggest(&job, &input, &lathe, &mills).unwrap();
+        let s = &p.setups[0];
+        let drives = |m: &Made| m.driven.is_some();
+        let k = (s.ops.iter())
+            .position(|o| o.made.as_ref().is_ok_and(drives))
+            .unwrap();
+        assert!(s.stands(k).is_none() && s.stands(k + 1).is_some());
+        assert!(!paths(s, Some(k)).is_empty());
+        let mut player = Player::new(&job, s).unwrap();
+        let made = s.ops[k].made.as_ref().unwrap();
+        let (was, is) = made.stands.as_ref().unwrap();
+        let cut = was.volume() - is.volume();
+        let (from, to) = (player.begins(k).unwrap(), player.begins(k + 1).unwrap());
+        assert!((to - from - made.seconds).abs() < 1e-6 * made.seconds);
+        // nothing of it yet, some of it, all of it
+        let mut gone = |t: f64| {
+            player.go(t);
+            let now = player.carve.as_ref().map_or(was.volume(), Carve::volume);
+            assert!(!player.solid().tris.is_empty());
+            (was.volume() - now) / cut
+        };
+        assert!(gone(from).abs() < 0.01);
+        let half = gone(0.5 * (from + to));
+        assert!(half > 0.1 && half < 0.9, "{half}");
+        let all = gone(to);
+        assert!((all - 1.0).abs() < 0.05, "{all}");
+        // parted off after it, the cut stays
+        player.go(player.total);
+        let end = player.carve.as_ref().unwrap();
+        assert!(end.volume() < is.volume());
+        // and back
+        player.go(from);
+        let now = player.carve.as_ref().map_or(was.volume(), Carve::volume);
+        assert!((now - was.volume()).abs() < 0.01 * cut);
     }
 }

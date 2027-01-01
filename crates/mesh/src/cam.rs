@@ -106,6 +106,90 @@ impl Toolpath {
         }
         self.top = now.z.iter().copied().fold(self.top, f64::max);
     }
+
+    /// Only the ways that lead through `blank` (its tops): where nothing of it stands over the
+    /// depth of a pass under the tool, there is nothing to cut. What is left begins and ends
+    /// half a tool's width before and after that.
+    pub fn only_through(&mut self, blank: &crate::stock::Stock, diameter: f64) {
+        let r = (0.5 * diameter - 2.0 * blank.cell).max(0.25 * diameter);
+        let step = blank.cell.max(0.05 * diameter);
+        let more = (0.5 * diameter / step).ceil() as usize;
+        for pass in &mut self.passes {
+            let z = pass.z + 0.01;
+            let (mut paths, mut linked, mut open) = (Vec::new(), Vec::new(), Vec::new());
+            let mut whole = true;
+            for (i, p) in pass.paths.iter().enumerate() {
+                let closed = !pass.is_open(i);
+                let mut way: Vec<[f64; 2]> = Vec::new();
+                for (k, a) in p.iter().enumerate() {
+                    way.push(*a);
+                    let b = match p.get(k + 1) {
+                        Some(b) => *b,
+                        None if closed => p[0],
+                        None => break,
+                    };
+                    let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / step).ceil() as usize;
+                    way.extend((1..n).map(|m| {
+                        let t = m as f64 / n as f64;
+                        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+                    }));
+                }
+                let n = way.len();
+                let cuts: Vec<bool> = way
+                    .iter()
+                    .map(|q| blank.highest(q[0], q[1], r) > z)
+                    .collect();
+                if cuts.iter().all(|c| *c) {
+                    linked.push(whole && pass.linked.get(i).copied().unwrap_or(false));
+                    open.push(!closed);
+                    paths.push(p.clone());
+                    whole = true;
+                    continue;
+                }
+                whole = false;
+                // (the same a little farther both ways)
+                let near = |k: usize| {
+                    (0..=2 * more).any(|m| {
+                        let at = k as isize + m as isize - more as isize;
+                        let at = match closed {
+                            true => at.rem_euclid(n as isize),
+                            false => at,
+                        };
+                        (0..n as isize).contains(&at) && cuts[at as usize]
+                    })
+                };
+                let keep: Vec<bool> = (0..n).map(near).collect();
+                if keep.iter().all(|k| *k) {
+                    linked.push(false);
+                    open.push(!closed);
+                    paths.push(p.clone());
+                    continue;
+                }
+                // (a closed one is begun where it is left out, so that no piece is cut in two)
+                let first = match closed {
+                    true => keep.iter().position(|k| !k).unwrap_or(0),
+                    false => 0,
+                };
+                let mut piece: Vec<[f64; 2]> = Vec::new();
+                for k in 0..=n {
+                    let at = (first + k) % n;
+                    if k < n && keep[at] {
+                        piece.push(way[at]);
+                        continue;
+                    }
+                    let done = std::mem::take(&mut piece);
+                    if done.len() > 1 {
+                        linked.push(false);
+                        open.push(true);
+                        paths.push(simplify(&done, 1e-6));
+                    }
+                }
+            }
+            (pass.paths, pass.linked, pass.open) = (paths, linked, open);
+            pass.free.clear();
+        }
+        self.passes.retain(|p| !p.paths.is_empty());
+    }
 }
 
 pub(crate) struct Grid {

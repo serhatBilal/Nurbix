@@ -3,6 +3,7 @@
 
 use crate::controls::Chosen;
 use crate::lathe::{plan, report, sheet, sound, suggest, write_files, Input, Job};
+use crate::lathe_live::Driven;
 use crate::mcp::{text, Session};
 use nurbix_mesh::post::Machine;
 use serde_json::Value;
@@ -39,6 +40,10 @@ impl Session {
             }
             job.cutting.rpm = 0.0;
         }
+        if let Some(d) = args.get("driven_tools") {
+            let d = serde_json::from_value::<Driven>(d.clone());
+            job.machine.driven = Some(d.map_err(|e| format!("'driven_tools': {e}"))?);
+        }
         let mut unset = Vec::new();
         if flag("speeds") {
             if job.cutting.material().is_none() {
@@ -50,7 +55,9 @@ impl Session {
         let input = Input::of(&job, &self.bodies, &self.cache)?;
         let empty = job.setups.iter().all(|s| s.ops.is_empty());
         let planned = if flag("suggest") {
-            let (made, planned) = suggest(&job, &input, &crate::lathe_tools::load_lathe_tools())?;
+            let library = crate::lathe_tools::load_lathe_tools();
+            let mills = crate::tooling::load_library();
+            let (made, planned) = suggest(&job, &input, &library, &mills)?;
             job = made;
             planned
         } else if empty {
@@ -127,5 +134,38 @@ mod tests {
         assert!(tool("turning", json!({"remove": true})).is_ok());
         assert!(tool("turning", json!({"remove": true})).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn driven_tools_mill_what_turning_leaves() {
+        let mut s = Session::default();
+        let mut tool = |name: &str, args: Value| {
+            let v = s.run(name, &args)?;
+            Ok::<_, String>(v["content"][0]["text"].as_str().unwrap_or("").to_string())
+        };
+        let made = [
+            json!({"shape": "cylinder", "size": [15, 60], "name": "shaft"}),
+            json!({"shape": "box", "size": [20, 40, 20], "at": [5, -20, 48], "name": "beside"}),
+        ];
+        for m in made {
+            tool("create", m).unwrap();
+        }
+        let cut = json!({"op": "subtract", "a": "shaft", "b": "beside"});
+        tool("boolean", cut).unwrap();
+        // without them what does not go round is only said
+        let plain = tool("turning", json!({"suggest": true})).unwrap();
+        assert!(!plain.contains("driven tools cut"), "{plain}");
+        let driven = json!({"most": 5000, "y": 30});
+        let said = tool("turning", json!({"suggest": true, "driven_tools": driven})).unwrap();
+        assert!(
+            said.contains("from the side") && said.contains("cut: nothing is left"),
+            "{said}"
+        );
+        let job: Value = serde_json::from_str(said.rsplit("job: ").next().unwrap()).unwrap();
+        assert_eq!(job["machine"]["driven"]["y"], 30.0, "{job}");
+        // given back: the same; from the front instead: with the spindle turning along
+        assert!(tool("turning", json!({"job": job})).is_ok());
+        let wrong = json!({"suggest": true, "driven_tools": {"y": 3}});
+        assert!(tool("turning", wrong).unwrap_err().contains("driven_tools"));
     }
 }

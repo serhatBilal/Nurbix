@@ -108,7 +108,7 @@ const WIRE: [Group; 5] = [
 ];
 
 /// Those of a lathe.
-const TURN: [Group; 4] = [
+const TURN: [Group; 6] = [
     (
         "Program",
         &[
@@ -145,6 +145,37 @@ const TURN: [Group; 4] = [
         ],
     ),
     ("Threads", &[Part::TurnThread]),
+    (
+        "Driven tools",
+        &[
+            Part::LiveOn,
+            Part::LiveOff,
+            Part::LiveSpin,
+            Part::LiveStop,
+            Part::Clamp,
+            Part::Unclamp,
+            Part::LiveRapid,
+            Part::LiveLine,
+            Part::TapFront,
+            Part::TapSide,
+        ],
+    ),
+    (
+        "Driven tools: on the side and across the front",
+        &[
+            Part::SideOn,
+            Part::SideOff,
+            Part::LiveCw,
+            Part::LiveCcw,
+            Part::PolarOn,
+            Part::PolarOff,
+            Part::PolarX,
+            Part::PolarRapid,
+            Part::PolarLine,
+            Part::PolarCw,
+            Part::PolarCcw,
+        ],
+    ),
 ];
 
 /// How numbers, comments and files are written, whatever the machine.
