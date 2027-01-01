@@ -123,7 +123,7 @@ impl Aabb {
         v.iter().for_each(|p| b.grow(*p));
         b
     }
-    fn meets(&self, b: &Aabb) -> bool {
+    pub fn meets(&self, b: &Aabb) -> bool {
         self.lo.x <= b.hi.x
             && b.lo.x <= self.hi.x
             && self.lo.y <= b.hi.y

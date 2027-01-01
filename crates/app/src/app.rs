@@ -74,6 +74,7 @@ mod positions;
 mod print;
 mod project;
 mod properties;
+mod pulling;
 mod punch;
 mod quality;
 pub(crate) use deviation::measured as deviation_measured;
@@ -599,6 +600,7 @@ pub struct NurbixApp {
     flat_seen: Option<metal::Seen>,
     selected_edge: Option<(u64, usize)>,
     mover: mover::Mover,
+    pulling: pulling::Pulling,
     /// The selection box being drawn in the view: where it began and where it is.
     select_from: Option<Pos2>,
     select_to: Option<Pos2>,
@@ -955,6 +957,7 @@ impl NurbixApp {
             flat_seen: None,
             selected_edge: None,
             mover: mover::Mover::default(),
+            pulling: Default::default(),
             select_from: None,
             select_to: None,
             pointed: false,

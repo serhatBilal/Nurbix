@@ -36,6 +36,7 @@ pub mod stock;
 pub mod tessellate;
 pub mod threemf;
 pub mod timing;
+pub mod touch;
 pub mod tree;
 pub mod turn;
 pub mod turn_post;

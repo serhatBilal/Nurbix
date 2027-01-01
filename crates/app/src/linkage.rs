@@ -570,6 +570,286 @@ impl Loop {
     }
 }
 
+impl Loop {
+    /// The poses, with the values to write back to the mates.
+    fn made(&self, poses: Vec<Pose>, values: &[f64]) -> Made {
+        let read = self.joints.iter().enumerate();
+        let read = read.filter(|(_, j)| j.value != Value::None).map(|(n, j)| {
+            let to = j.mate.held_gap();
+            // (a drive that has arrived has its very value)
+            let gap = match (values[n] - to).abs() <= SAME {
+                true => to,
+                false => values[n],
+            };
+            let along = j
+                .along
+                .map(|(of, ratio, offset)| offset + ratio * values[of]);
+            (j.at, gap, along)
+        });
+        Made {
+            poses,
+            values: read.collect(),
+        }
+    }
+
+    /// The poses at which point `grab` of unit `u` (where it stood at first) is as near as the
+    /// mates let it come to the line through `ray.0` along `ray.1`, from `poses` on; and the
+    /// values there. Limits hold.
+    fn pulled(
+        &self,
+        poses: &[Pose],
+        values: &[f64],
+        (u, grab): (usize, Vec3),
+        (o, d): (Vec3, Vec3),
+    ) -> Option<(Vec<Pose>, Vec<f64>)> {
+        let d = unit_or(d);
+        let (x, y) = (perp(d), d.cross(perp(d)));
+        let off = |poses: &[Pose]| {
+            let rel = poses[u].point(grab) - o;
+            [rel.dot(x) / self.size, rel.dot(y) / self.size]
+        };
+        let n = 6 * poses.len();
+        // (a turn costs more than a shift: what can come along without one does)
+        let cost = |c: usize| if c % 6 < 3 { 1.0 } else { 0.15 };
+        let mut wanted: Vec<(usize, f64)> = Vec::new();
+        for _ in 0..=self.joints.len() {
+            let mut at = poses.to_vec();
+            for _ in 0..40 {
+                let mut e = self.errors(&at, values, &wanted);
+                let Slopes { rows: mut jac, .. } = self.slopes(&at, values, &wanted);
+                let hard = e.len();
+                e.extend(off(&at));
+                let h = 1e-5;
+                let mut pull = vec![vec![0.0; n]; 2];
+                for c in 0..6 {
+                    let mut way = [Vec3::ZERO; 2];
+                    let axis = [x, y, d][c % 3];
+                    way[c / 3] = axis * if c < 3 { h * self.size } else { h };
+                    let side = |s: f64| {
+                        let mut p = at.clone();
+                        p[u] = self.nudged(u, &at[u], way[0] * s, way[1] * s);
+                        off(&p)
+                    };
+                    let (more, less) = (side(1.0), side(-1.0));
+                    // (back from these axes to those of the world)
+                    for r in 0..2 {
+                        let slope = (more[r] - less[r]) / (2.0 * h);
+                        for (k, a) in [axis.x, axis.y, axis.z].into_iter().enumerate() {
+                            pull[r][6 * u + 3 * (c / 3) + k] += slope * a;
+                        }
+                    }
+                }
+                jac.extend(pull);
+                let m = e.len();
+                let mut jjt = vec![vec![0.0; m]; m];
+                for a in 0..m {
+                    for b in 0..=a {
+                        let s: f64 = (0..n).map(|c| jac[a][c] * jac[b][c] * cost(c)).sum();
+                        (jjt[a][b], jjt[b][a]) = (s, s);
+                    }
+                }
+                let trace: f64 = (0..m).map(|a| jjt[a][a]).sum();
+                let damp = 1e-12 * trace / m as f64 + 1e-18;
+                for (a, row) in jjt.iter_mut().enumerate() {
+                    // (the mates hold, the pull gives way)
+                    row[a] += if a < hard { damp } else { 3e-3 };
+                }
+                let y = solve_dense(jjt, e.iter().map(|x| -x).collect())?;
+                let mut step = vec![0.0; n];
+                for (row, y) in jac.iter().zip(&y) {
+                    for (c, (s, j)) in step.iter_mut().zip(row).enumerate() {
+                        *s += j * y * cost(c);
+                    }
+                }
+                let long = step.chunks(6).fold(0.0f64, |m, c| {
+                    let (shift, by) = (Vec3::new(c[0], c[1], c[2]), Vec3::new(c[3], c[4], c[5]));
+                    m.max(shift.length() / 2.0).max(by.length() / 0.35)
+                });
+                let cut = if long > 1.0 { 1.0 / long } else { 1.0 };
+                for (k, c) in step.chunks(6).enumerate() {
+                    let shift = Vec3::new(c[0], c[1], c[2]) * (self.size * cut);
+                    at[k] = self.nudged(k, &at[k], shift, Vec3::new(c[3], c[4], c[5]) * cut);
+                }
+                if long < 1e-6 {
+                    break;
+                }
+            }
+            let at = self.solve(&at, values, &wanted, 40)?;
+            let now = self.values(&at, values);
+            // the one farthest past its limits stops there, and the others go on
+            let over = |k: usize, v: f64| {
+                let [a, b] = self.joints[k].limits?;
+                let (a, b) = (a.min(b), a.max(b));
+                let (past, stop) = if v < a { (a - v, a) } else { (v - b, b) };
+                let free = self.joints[k].value == Value::Free;
+                (past > SAME && free && wanted.iter().all(|w| w.0 != k)).then_some((k, past, stop))
+            };
+            let worst = (0..now.len()).filter_map(|k| over(k, now[k]));
+            match worst.max_by(|a, b| a.1.total_cmp(&b.1)) {
+                Some((k, _, stop)) => wanted.push((k, stop)),
+                None => return Some((at, now)),
+            }
+        }
+        None
+    }
+}
+
+/// A body being dragged within its mates: it and all that moves with it, as they stood when it
+/// was taken.
+pub struct Drag {
+    whole: Loop,
+    /// The bodies, by the unit they are of, with where each stood.
+    of: Vec<(u64, usize, Xform)>,
+    at: (usize, Vec3),
+    poses: Vec<Pose>,
+    values: Vec<f64>,
+}
+
+impl Drag {
+    /// Body `id` taken at the point `grab` (in the world). None if it has no mate that holds it.
+    pub fn new(bodies: &[Body], id: u64, grab: Vec3) -> Option<Drag> {
+        let units = mated_units(bodies);
+        let at: HashMap<u64, usize> = bodies.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let i = *at.get(&id)?;
+        let own = units.iter().position(|u| u.contains(&i))?;
+        if outward(bodies, &units[own]).is_empty() {
+            return None;
+        }
+        // all that is joined to it, other than by what stands still
+        let links = linked(bodies, &units, &at);
+        let mut group = vec![own];
+        let mut k = 0;
+        while k < group.len() {
+            for &n in &links[group[k]] {
+                if n != GROUND && !group.contains(&n) {
+                    group.push(n);
+                }
+            }
+            k += 1;
+        }
+        let mut unit_of: HashMap<usize, usize> = HashMap::new();
+        for (n, &u) in group.iter().enumerate() {
+            units[u].iter().for_each(|&i| {
+                unit_of.insert(i, n);
+            });
+        }
+        let (whole, values) = whole_of(bodies, &units, &group, &unit_of, &at)?;
+        let of = unit_of.iter().map(|(&i, &n)| {
+            let b = &bodies[i];
+            (b.id, n, crate::assembly::placed(b))
+        });
+        Some(Drag {
+            of: of.collect(),
+            at: (0, grab),
+            poses: vec![Xform::IDENTITY; group.len()],
+            whole,
+            values,
+        })
+    }
+
+    /// The bodies that may move, each with the unit it is of.
+    pub fn moving(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        self.of.iter().map(|b| (b.0, b.1))
+    }
+
+    /// Where the point it was taken at is now.
+    pub fn grip(&self) -> Vec3 {
+        self.poses[self.at.0].point(self.at.1)
+    }
+
+    /// Pulls the point it was taken at toward the line through `o` along `d`, and puts the
+    /// bodies there. `free` says whether they may stand as they would: it is asked every
+    /// `stride` of the way (so many times at most, the rest is left for the next pull), and
+    /// where it says no they stop a hair before. Returns whether they were stopped.
+    pub fn pull(
+        &mut self,
+        bodies: &mut [Body],
+        (o, d): (Vec3, Vec3),
+        (stride, most): (f64, f64),
+        mut free: impl FnMut(&[Body]) -> bool,
+    ) -> bool {
+        // (the line, seen from where the point is now)
+        let d = unit_or(d);
+        let from = self.grip();
+        let way = o + d * (from - o).dot(d) - from;
+        let long = way.length();
+        if long < 1e-9 {
+            return false;
+        }
+        let steps = (long / stride).ceil().clamp(1.0, most);
+        let step = way * (stride.min(long / steps) / long);
+        for k in 1..=steps as usize {
+            let was = (self.poses.clone(), self.values.clone());
+            let start = self.grip();
+            let mut go = |me: &mut Drag, part: f64| {
+                let aim = from + step * (k as f64 - 1.0 + part);
+                let Some(next) = me.whole.pulled(&was.0, &was.1, me.at, (aim, d)) else {
+                    return false;
+                };
+                (me.poses, me.values) = next;
+                me.put(bodies);
+                free(bodies)
+            };
+            if go(self, 1.0) {
+                // (as far as its mates let it)
+                if (self.grip() - start).length() < 1e-4 * step.length() {
+                    break;
+                }
+                continue;
+            }
+            let (mut lo, mut hi) = (0.0, 1.0);
+            let mut best = was.clone();
+            while (hi - lo) * step.length() > 1e-3 {
+                let mid = 0.5 * (lo + hi);
+                match go(self, mid) {
+                    true => (lo, best) = (mid, (self.poses.clone(), self.values.clone())),
+                    false => hi = mid,
+                }
+            }
+            (self.poses, self.values) = best;
+            self.put(bodies);
+            return true;
+        }
+        false
+    }
+
+    /// The bodies where they have been pulled to, their mates with the values they have there.
+    fn put(&self, bodies: &mut [Body]) {
+        for &(id, n, stood) in &self.of {
+            if let Some(b) = bodies.iter_mut().find(|b| b.id == id) {
+                crate::assembly::place(b, &stood.then(&self.poses[n]));
+            }
+        }
+        let made = self.whole.made(self.poses.clone(), &self.values);
+        for ((i, k), gap, along) in made.values {
+            let m = &mut bodies[i].mates[k];
+            m.gap = gap;
+            if let Some(a) = along {
+                m.along = a;
+            }
+        }
+        // a face lying on another alone keeps the place it was slid to
+        for j in self
+            .whole
+            .joints
+            .iter()
+            .filter(|j| j.alone && j.mate.kind == MateKind::Face)
+        {
+            let (i, k) = j.at;
+            let to = bodies[i].mates[k].to;
+            let Some(anchor) = bodies.iter().find(|b| b.id == to) else {
+                continue;
+            };
+            let back = anchor.world_xform().inverse();
+            let m = &bodies[i].mates[k];
+            let p = back.point(bodies[i].world_xform().point(v3(m.origin)));
+            let (o, n) = (v3(m.to_origin), unit_or(v3(m.to_dir)));
+            let on = p - n * (p - o).dot(n);
+            bodies[i].mates[k].to_origin = [on.x, on.y, on.z];
+        }
+    }
+}
+
 /// The turn (radians) from the direction `from` to `to` about `axis`.
 fn turn(axis: Vec3, from: Vec3, to: Vec3) -> f64 {
     axis.dot(from.cross(to)).atan2(from.dot(to))
@@ -641,16 +921,8 @@ fn cluster(from: usize, links: &[HashSet<usize>]) -> Vec<usize> {
 
 const GROUND: usize = usize::MAX;
 
-/// Puts together the loops that placing one body after another did not settle: `before` holds
-/// where the bodies stood (position, rotation) before that was tried. Returns whether any
-/// loop was closed; the others are left as they are.
-pub fn close(bodies: &mut [Body], before: &[([f64; 3], [f64; 3])]) -> bool {
-    let units = mated_units(bodies);
-    let at: HashMap<u64, usize> = bodies.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
-    let mut off = unsettled(bodies, &units, &at);
-    if off.is_empty() {
-        return false;
-    }
+/// The units each one's mates join it to (`GROUND`: what stands still).
+fn linked(bodies: &[Body], units: &[Vec<usize>], at: &HashMap<u64, usize>) -> Vec<HashSet<usize>> {
     let mut unit_at: HashMap<usize, usize> = HashMap::new();
     for (u, unit) in units.iter().enumerate() {
         // (what has no mate to others stands still)
@@ -680,6 +952,20 @@ pub fn close(bodies: &mut [Body], before: &[([f64; 3], [f64; 3])]) -> bool {
             }
         }
     }
+    links
+}
+
+/// Puts together the loops that placing one body after another did not settle: `before` holds
+/// where the bodies stood (position, rotation) before that was tried. Returns whether any
+/// loop was closed; the others are left as they are.
+pub fn close(bodies: &mut [Body], before: &[([f64; 3], [f64; 3])]) -> bool {
+    let units = mated_units(bodies);
+    let at: HashMap<u64, usize> = bodies.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut off = unsettled(bodies, &units, &at);
+    if off.is_empty() {
+        return false;
+    }
+    let links = linked(bodies, &units, &at);
     let mut closed = false;
     while let Some(u) = off.pop() {
         let group = cluster(u, &links);
@@ -736,13 +1022,14 @@ struct Made {
     values: Vec<((usize, usize), f64, Option<f64>)>,
 }
 
-fn attempt(
+/// The units `group` with their mates as they stand, and the values those have.
+fn whole_of(
     bodies: &[Body],
     units: &[Vec<usize>],
     group: &[usize],
     unit_of: &HashMap<usize, usize>,
     at: &HashMap<u64, usize>,
-) -> Option<Made> {
+) -> Option<(Loop, Vec<f64>)> {
     let mut joints: Vec<Joint> = Vec::new();
     for &u in group {
         let own = outward(bodies, &units[u]);
@@ -826,22 +1113,20 @@ fn attempt(
     // the values as they stand, counted in turns as the mates count them
     let gaps: Vec<f64> = whole.joints.iter().map(|j| j.mate.gap).collect();
     let values = whole.values(&start, &gaps);
+    Some((whole, values))
+}
+
+fn attempt(
+    bodies: &[Body],
+    units: &[Vec<usize>],
+    group: &[usize],
+    unit_of: &HashMap<usize, usize>,
+    at: &HashMap<u64, usize>,
+) -> Option<Made> {
+    let (whole, values) = whole_of(bodies, units, group, unit_of, at)?;
+    let start = vec![Xform::IDENTITY; group.len()];
     let (poses, values) = whole.run(&start, &values)?;
-    let read = whole.joints.iter().enumerate();
-    let read = read.filter(|(_, j)| j.value != Value::None).map(|(n, j)| {
-        let to = j.mate.held_gap();
-        // (a drive that has arrived has its very value)
-        let gap = match (values[n] - to).abs() <= SAME {
-            true => to,
-            false => values[n],
-        };
-        let along = j
-            .along
-            .map(|(of, ratio, offset)| offset + ratio * values[of]);
-        (j.at, gap, along)
-    });
-    let values = read.collect();
-    Some(Made { poses, values })
+    Some(whole.made(poses, &values))
 }
 
 /// The turns of hinges among several mates of a body read from where the bodies stand (files
@@ -1184,5 +1469,237 @@ mod tests {
         joined(&b);
         assert!((b[2 * n - 1].offset() - top).length() > 1.0);
         println!("{} arms: {:?} a frame", 2 * n, clock.elapsed() / 10);
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+    use crate::model::{hinge_mated, slider_mated, solve_mates, Follow, Geometry};
+
+    const DOWN: Vec3 = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: -1.0,
+    };
+
+    fn at(x: f64, y: f64) -> Vec3 {
+        Vec3::new(x, y, 0.0)
+    }
+
+    fn ball(id: u64, p: Vec3) -> Body {
+        crate::assembly::tests::body(id, Geometry::Sphere { r: 1.0 }, [p.x, p.y, p.z])
+    }
+
+    /// Seen from above, over the point (`x`, `y`).
+    fn over(x: f64, y: f64) -> (Vec3, Vec3) {
+        (Vec3::new(x, y, 500.0), DOWN)
+    }
+
+    const ALL: (f64, f64) = (f64::INFINITY, 24.0);
+
+    /// Pulled there in a few goes, as a hand does; whatever it does the mates hold and are at
+    /// rest after it.
+    fn pull(d: &mut Drag, b: &mut [Body], to: (f64, f64)) {
+        let from = d.grip();
+        for k in 1..=6 {
+            let t = f64::from(k) / 6.0;
+            let ray = over(from.x + (to.0 - from.x) * t, from.y + (to.1 - from.y) * t);
+            d.pull(b, ray, ALL, |_| true);
+            let was = b.to_vec();
+            solve_mates(b);
+            for (x, y) in b.iter().zip(&was) {
+                assert!(
+                    (x.offset() - y.offset()).length() < 1e-6,
+                    "body {} moves on: {:?} {:?}",
+                    x.id,
+                    y.pos,
+                    x.pos
+                );
+            }
+            for i in 0..b.len() {
+                assert!(crate::model::mates_error(b, i) < 1e-7);
+            }
+        }
+    }
+
+    fn crank() -> Vec<Body> {
+        // ground 100, crank 30, rod 90, rocker 60, as in the tests above
+        let pin = {
+            let (a, c) = (at(0.0, 30.0), at(100.0, 0.0));
+            let d = (c - a).length();
+            let x = (90.0f64.powi(2) - 60.0f64.powi(2) + d * d) / (2.0 * d);
+            let h = (90.0f64.powi(2) - x * x).sqrt();
+            let u = (c - a) * (1.0 / d);
+            a + u * x + (-DOWN).cross(u) * h
+        };
+        let mut all = vec![
+            ball(1, Vec3::ZERO),
+            ball(2, Vec3::ZERO),
+            ball(3, at(100.0, 0.0)),
+            ball(4, at(0.0, 30.0)),
+        ];
+        for (i, to, p) in [
+            (1, 0, Vec3::ZERO),
+            (2, 0, at(100.0, 0.0)),
+            (3, 1, at(0.0, 30.0)),
+            (3, 2, pin),
+        ] {
+            let alone = Body {
+                mates: vec![],
+                ..all[i].clone()
+            };
+            let m = hinge_mated(&alone, (p, -DOWN), &all[to], (p, -DOWN)).mates;
+            all[i].mates.extend(m);
+        }
+        all
+    }
+
+    #[test]
+    fn a_crank_goes_round_with_the_hand() {
+        let mut b = crank();
+        // by its pin, a quarter round
+        let mut d = Drag::new(&b, 2, at(0.0, 30.0)).unwrap();
+        assert_eq!(d.moving().count(), 3);
+        pull(&mut d, &mut b, (30.0, 0.0));
+        assert!((d.grip() - at(30.0, 0.0)).length() < 0.2, "{:?}", d.grip());
+        let w = b[1].world_xform();
+        assert!((w.point(at(0.0, 30.0)) - d.grip()).length() < 1e-7);
+        // farther out than it reaches: as near as it comes, on its circle
+        pull(&mut d, &mut b, (0.0, -90.0));
+        assert!((d.grip().length() - 30.0).abs() < 1e-7);
+        assert!(d.grip().y < -29.0, "{:?}", d.grip());
+        // by the rod, the whole goes along
+        let mid = {
+            let m = &b[3].mates[1];
+            let w = b[3].world_xform();
+            (w.point(v3(b[3].mates[0].origin)) + w.point(v3(m.origin))) * 0.5
+        };
+        let was = b[1].mates[0].gap;
+        let mut d = Drag::new(&b, 4, mid).unwrap();
+        pull(&mut d, &mut b, (mid.x - 8.0, mid.y));
+        assert!((b[1].mates[0].gap - was).abs() > 3.0);
+        assert!((d.grip() - at(mid.x - 8.0, mid.y)).length() < 6.0);
+    }
+
+    #[test]
+    fn a_slide_keeps_to_its_axis_and_its_limits() {
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let ground = ball(1, Vec3::ZERO);
+        let mut car = slider_mated(
+            &ball(2, at(10.0, 0.0)),
+            (at(10.0, 0.0), x),
+            &ground,
+            (Vec3::ZERO, x),
+        );
+        car.mates[0].limits = Some([0.0, 40.0]);
+        let mut b = vec![ground, car];
+        solve_mates(&mut b);
+        let was = b[1].mates[0].gap;
+        let mut d = Drag::new(&b, 2, at(10.0, 1.0)).unwrap();
+        pull(&mut d, &mut b, (25.0, 30.0));
+        assert!((b[1].pos[0] - 25.0).abs() < 1e-3 && b[1].pos[1].abs() < 1e-9);
+        assert!((b[1].mates[0].gap - was - 15.0).abs() < 1e-3);
+        pull(&mut d, &mut b, (300.0, 0.0));
+        assert!(
+            (b[1].mates[0].gap - 40.0).abs() < 1e-6,
+            "{}",
+            b[1].mates[0].gap
+        );
+        // and back from there
+        pull(&mut d, &mut b, (12.0, 0.0));
+        assert!((b[1].pos[0] - 12.0).abs() < 1e-3, "{:?}", b[1].pos);
+    }
+
+    #[test]
+    fn a_plate_slides_on_the_face_it_lies_on() {
+        let ground = ball(1, Vec3::ZERO);
+        let mut plate = ball(2, at(5.0, 5.0));
+        let m = plate.mate_to(
+            MateKind::Face,
+            (at(5.0, 5.0), DOWN),
+            &ground,
+            (at(5.0, 5.0), -DOWN),
+        );
+        plate.mates.push(m);
+        let mut b = vec![ground, plate];
+        solve_mates(&mut b);
+        let mut d = Drag::new(&b, 2, Vec3::new(7.0, 5.0, 2.0)).unwrap();
+        pull(&mut d, &mut b, (37.0, -12.0));
+        assert!(
+            (d.grip() - Vec3::new(37.0, -12.0, 2.0)).length() < 0.5,
+            "{:?}",
+            d.grip()
+        );
+        assert!(b[1].pos[2].abs() < 1e-8);
+    }
+
+    #[test]
+    fn wheels_in_mesh_turn_together_whichever_is_taken() {
+        let z = -DOWN;
+        let mut b = vec![
+            ball(1, Vec3::ZERO),
+            ball(2, Vec3::ZERO),
+            ball(3, at(60.0, 0.0)),
+        ];
+        for (i, p) in [(1, Vec3::ZERO), (2, at(60.0, 0.0))] {
+            b[i] = hinge_mated(&b[i].clone(), (p, z), &b[0].clone(), (p, z));
+        }
+        b[2].mates[0].follow = Some(Follow {
+            kind: crate::model::Coupling::Gear,
+            body: 2,
+            mate: 0,
+            a: 20.0,
+            b: 40.0,
+            offset: 0.0,
+        });
+        solve_mates(&mut b);
+        let (one, two) = (b[1].mates[0].gap, b[2].mates[0].gap);
+        let mut d = Drag::new(&b, 2, at(20.0, 0.0)).unwrap();
+        pull(&mut d, &mut b, (0.0, 20.0));
+        let turn = |b: &[Body]| (b[1].mates[0].gap - one, b[2].mates[0].gap - two);
+        let (t, u) = turn(&b);
+        assert!(
+            (t - 90.0).abs() < 1.0 && (u + 0.5 * t).abs() < 1e-5,
+            "{t} {u}"
+        );
+        let mut d = Drag::new(&b, 3, at(60.0, 40.0)).unwrap();
+        pull(&mut d, &mut b, (100.0, 0.0));
+        let (s, v) = turn(&b);
+        assert!(
+            (v - u + 90.0).abs() < 1.0 && (s + 2.0 * v).abs() < 1e-4,
+            "{s} {v}"
+        );
+    }
+
+    #[test]
+    fn what_is_in_the_way_stops_it() {
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let ground = ball(1, Vec3::ZERO);
+        let car = slider_mated(
+            &ball(2, Vec3::ZERO),
+            (Vec3::ZERO, x),
+            &ground,
+            (Vec3::ZERO, x),
+        );
+        let mut b = vec![ground, car];
+        let mut d = Drag::new(&b, 2, Vec3::ZERO).unwrap();
+        // (a wall at 33, thinner than the way in one go)
+        let wall = |b: &[Body]| !(33.0..34.0).contains(&b[1].pos[0]);
+        assert!(d.pull(&mut b, over(80.0, 0.0), (0.9, 200.0), wall));
+        assert!((b[1].pos[0] - 33.0).abs() < 2e-3 && b[1].pos[0] < 33.0);
+        assert!((b[1].mates[0].gap - b[1].pos[0]).abs() < 1e-9);
+        // no farther than so many strides at a time
+        assert!(!d.pull(&mut b, over(-80.0, 0.0), (0.5, 24.0), wall));
+        assert!((b[1].pos[0] - 21.0).abs() < 1e-2, "{:?}", b[1].pos);
+    }
+
+    #[test]
+    fn what_has_no_mates_is_not_dragged_so() {
+        let b = vec![ball(1, Vec3::ZERO), ball(2, at(5.0, 0.0))];
+        assert!(Drag::new(&b, 2, Vec3::ZERO).is_none());
+        // what others hang on neither
+        let b = crank();
+        assert!(Drag::new(&b, 1, Vec3::ZERO).is_none());
     }
 }

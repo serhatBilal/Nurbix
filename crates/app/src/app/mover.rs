@@ -5,7 +5,6 @@
 
 use super::NurbixApp;
 use crate::assembly::Model;
-use crate::i18n::tr;
 use eframe::egui::{self, pos2, Color32, PointerButton, Pos2, Rect, Shape, Stroke, Vec2};
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
@@ -245,7 +244,9 @@ impl NurbixApp {
     /// Whether the handles are in use: the pointer on one of them, or one taken.
     pub(super) fn mover_busy(&self) -> bool {
         self.mover.on
-            && (self.mover.hot.is_some() || self.mover.grab.as_ref().is_some_and(|g| g.held))
+            && (self.mover.hot.is_some()
+                || self.mover.grab.as_ref().is_some_and(|g| g.held)
+                || self.pulling.held.is_some())
     }
 
     /// Takes, drags and leaves the handles; before the view takes the drag for itself.
@@ -254,6 +255,16 @@ impl NurbixApp {
         // (the exploded view shows bodies where they are not)
         if !self.mover.on || self.explode_open {
             self.mover.grab = None;
+            self.pull_end();
+            return;
+        }
+        if self.pulling.held.is_some() {
+            let at = resp.interact_pointer_pos();
+            match at.filter(|_| resp.dragged_by(PointerButton::Primary)) {
+                Some(p) => self.pull_to(rect, p),
+                None => self.pull_end(),
+            }
+            ui.ctx().request_repaint();
             return;
         }
         let picked = self.picked_bodies();
@@ -306,22 +317,27 @@ impl NurbixApp {
             ui.ctx().request_repaint();
             return;
         }
-        let Some((c, layout)) = self
+        let laid = self
             .mover_centre()
-            .and_then(|c| Some((c, self.mover_layout(rect, c)?)))
-        else {
-            return;
-        };
+            .and_then(|c| Some((c, self.mover_layout(rect, c)?)));
+        let handle = |p: Pos2| Self::handle_at(&laid.as_ref()?.1, p);
         if let Some(p) = resp.hover_pos() {
-            self.mover.hot = Self::handle_at(&layout, p);
+            self.mover.hot = handle(p);
         }
         if resp.drag_started_by(PointerButton::Primary) {
             let Some(p) = ui.input(|i| i.pointer.press_origin()) else {
                 return;
             };
-            let Some(handle) = Self::handle_at(&layout, p) else {
+            let (Some(handle), Some((c, _))) = (handle(p), &laid) else {
+                // (the body itself)
+                if self.pull_start(rect, p) {
+                    if let Some(now) = resp.interact_pointer_pos() {
+                        self.pull_to(rect, now);
+                    }
+                }
                 return;
             };
+            let c = *c;
             let Some(from) = reading(handle, c, self.view_ray(rect, p)) else {
                 return;
             };
@@ -376,24 +392,17 @@ impl NurbixApp {
         if !self.mover.on || self.explode_open {
             return;
         }
+        self.pull_ui(ui, rect);
         let pal = crate::ui::palette(ui.ctx());
         let painter = ui.painter_at(rect);
         let Some((c, layout)) = self
             .mover_centre()
             .and_then(|c| Some((c, self.mover_layout(rect, c)?)))
         else {
-            let p = rect.center_top() + Vec2::new(0.0, 22.0);
-            let font = egui::FontId::proportional(13.0);
-            painter.text(
-                p,
-                egui::Align2::CENTER_TOP,
-                tr("Move: click a body (T or Esc leaves)"),
-                font,
-                pal.text_dim,
-            );
             return;
         };
-        let held = self.mover.grab.as_ref().is_some_and(|g| g.held);
+        let pulled = self.pulling.held.is_some();
+        let held = pulled || self.mover.grab.as_ref().is_some_and(|g| g.held);
         for (h, pts) in &layout.shapes {
             let (Handle::Along(k) | Handle::Across(k) | Handle::About(k)) = *h;
             let base = [
@@ -436,7 +445,7 @@ impl NurbixApp {
         if let Some(p) = self.on_screen(rect, c) {
             painter.circle_filled(p, 3.5, pal.text);
         }
-        if self.mover.hot.is_some() {
+        if self.mover.hot.is_some() || pulled {
             ui.ctx().set_cursor_icon(if held {
                 egui::CursorIcon::Grabbing
             } else {

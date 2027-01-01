@@ -147,6 +147,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   either gets wider. A part runs along a path of edges or along a curve, turning with it if you like. A roller, a
   ball or a flat face follows a cam. Two cylinders touch, beside each other or one in the other; a ball lies on a
   face or keeps to an axis. Also for the assistant (`mate`).
+- **Mechanisms move by hand.** With Move on, drag a body itself: it goes as its mates let it, and all that hangs on it
+  follows, also round closed linkages and through gears. With *Stop at contact* it stops at what it runs into, or
+  slides along it.
 
 ### Fixed
 - **Mates go along with the faces they were made on** when a shape changes: a lid stays on a box that gets higher, in

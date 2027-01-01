@@ -17,6 +17,7 @@ mod changes;
 mod cli;
 mod clip;
 mod console;
+mod contact;
 mod crash;
 mod cutting;
 mod derived;
