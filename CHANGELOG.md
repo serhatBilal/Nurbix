@@ -175,6 +175,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   bears. Every operation shows its cutting speed, chip, power and torque, and says what does not suit the tool or the
   motor. The tool library fills in its speeds for a material, and CAM ▸ Cutting data works them out for any tool.
   Also for the assistant (`cutting_data`).
+- **Zero found by a touch probe**, as the first operation of a setup: sides, middles and the top of the blank, or
+  faces you pick (holes, bosses, grooves, walls), are touched on the machine and the work offset is corrected. The
+  program is written with the machine's own cycles for Fanuc and Haas (Renishaw) and Heidenhain, and with plain
+  probing moves for LinuxCNC and Siemens. Where the probe would not reach a surface freely, it is refused.
 - **Nesting** (CAM menu). The project's plates and bent sheets, laid flat for it, are laid out on the sheets they are
   cut from: close together, turned as you allow, small parts in the holes of large ones, leftovers before whole sheets,
   each thickness and material by itself. Better layouts are looked for as long as you like. Every sheet goes out as DXF

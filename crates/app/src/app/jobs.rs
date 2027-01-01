@@ -9,7 +9,7 @@ use crate::gpu::LineVertex;
 use crate::i18n::{tf, tr, tr_said};
 use crate::job::{
     self, Along, BlankShape, Depth, FacePick, Input, Job, Op, Pecking, Planned, Rotary, Setup,
-    Stance, Turning, Way, What, Which, Zero, SIDES,
+    Spot, Stance, Turning, Way, What, Which, Zero, SIDES,
 };
 use crate::job_show::{axes, coarse, paths, shape, solid, tone, Player, Solid};
 use crate::job_speeds::{set_all, Cutting};
@@ -176,6 +176,11 @@ impl NurbixApp {
             }
             self.job_do(Do::Suggest);
             self.jobs.op = speeds.then_some(1);
+            // ("job-probe": its zero found by a probe first)
+            if let (true, [.., what]) = (name == "job-probe", crate::job::usual()) {
+                self.job_do(Do::AddOp(what));
+                self.job_work(false);
+            }
         }
         self.jobs.setup = usize::from(name == "job-under");
         self.jobs.show.compare = name.ends_with("-part");
@@ -374,13 +379,19 @@ impl NurbixApp {
             }
             Do::AddOp(what) => {
                 let fits = |t: &&ToolDef| what.takes(t);
-                let tool =
-                    (job.tools.iter().chain(&library).find(fits).cloned()).unwrap_or_default();
+                let found = job.tools.iter().chain(&library).find(fits).cloned();
+                let measures = matches!(what, What::Measure { .. });
+                let tool = found.unwrap_or_else(|| match measures {
+                    true => crate::tooling::probe(10),
+                    false => ToolDef::default(),
+                });
                 let number = job.with_tool(&tool);
                 let tool = ToolDef { number, ..tool };
                 if let Some(s) = job.setups.get_mut(at) {
-                    s.ops.push(Op::new(what, &tool));
-                    self.jobs.op = Some(s.ops.len() - 1);
+                    // (the zero is found before anything is cut)
+                    let to = if measures { 0 } else { s.ops.len() };
+                    s.ops.insert(to, Op::new(what, &tool));
+                    self.jobs.op = Some(to);
                 }
             }
             Do::DropOp(k) => {
@@ -426,7 +437,8 @@ impl NurbixApp {
                 let faces = op.and_then(|o| match &mut o.what {
                     What::Surface { faces, .. }
                     | What::Follow { faces, .. }
-                    | What::Side { faces, .. } => Some(faces),
+                    | What::Side { faces, .. }
+                    | What::Measure { faces, .. } => Some(faces),
                     _ => None,
                 });
                 if let Some(faces) = faces {
@@ -985,11 +997,11 @@ fn setups_ui(
                     ui.add(egui::Label::new(RichText::new(t).weak()).wrap());
                 }
                 if state.op == Some(i) {
-                    ui.weak(tf!(
-                        "{}, removes {} mm³",
-                        super::gview::duration(m.time.total),
-                        m.report.removed.round()
-                    ));
+                    let time = super::gview::duration(m.time.total);
+                    ui.weak(match op.what {
+                        What::Measure { .. } => time,
+                        _ => tf!("{}, removes {} mm³", time, m.report.removed.round()),
+                    });
                 }
             }
         }
@@ -1106,24 +1118,25 @@ fn op_ui(
                 }
             });
         ui.end_row();
-        value(ui, tr("Feed (mm/min)"), &mut op.feed, 5.0, [1.0, 1e5]);
-        value(
-            ui,
-            tr("Plunge feed (mm/min)"),
-            &mut op.plunge,
-            5.0,
-            [1.0, 1e5],
-        );
-        value(ui, tr("Spindle (rpm)"), &mut op.spindle, 50.0, [0.0, 1e5]);
-        ui.label("");
-        ui.vertical(|ui| {
-            let mut said = None;
-            op_speeds(ui, job, &mut op, &mut said);
-            ask.extend(said.map(Do::Say));
-        });
-        ui.end_row();
+        let probes = matches!(op.what, What::Measure { .. });
+        let (feed, plunge) = match probes {
+            true => (tr("First touch (mm/min)"), tr("Second touch (mm/min)")),
+            false => (tr("Feed (mm/min)"), tr("Plunge feed (mm/min)")),
+        };
+        value(ui, feed, &mut op.feed, 5.0, [1.0, 1e5]);
+        value(ui, plunge, &mut op.plunge, 5.0, [1.0, 1e5]);
+        if !probes {
+            value(ui, tr("Spindle (rpm)"), &mut op.spindle, 50.0, [0.0, 1e5]);
+            ui.label("");
+            ui.vertical(|ui| {
+                let mut said = None;
+                op_speeds(ui, job, &mut op, &mut said);
+                ask.extend(said.map(Do::Say));
+            });
+            ui.end_row();
+        }
         what_ui(ui, &mut op.what, ask);
-        if !crate::job_lean::leans(&op.what) {
+        if !crate::job_lean::leans(&op.what) && !probes {
             crate::ui::named(ui, tr("Down to"));
             ui.horizontal_wrapped(|ui| {
                 let bottom = matches!(op.depth, Depth::Bottom { .. });
@@ -1161,16 +1174,20 @@ fn op_ui(
                 // (its operations follow it)
                 ui.label(format!("T{}", t.number));
                 ui.end_row();
-                edge_rows(ui, "job_edge", t);
-                value(ui, tr("Flute length (mm)"), &mut t.flute, 0.5, [0.0, 500.0]);
+                let probe = t.kind == ToolKind::Probe;
+                if probe {
+                    let ball = tr("Ball diameter (mm)");
+                    value(ui, ball, &mut t.diameter, 0.05, [0.3, 30.0]);
+                } else {
+                    edge_rows(ui, "job_edge", t);
+                    value(ui, tr("Flute length (mm)"), &mut t.flute, 0.5, [0.0, 500.0]);
+                }
                 value(ui, tr("Sticks out (mm)"), &mut t.reach, 0.5, [0.0, 1000.0]);
-                value(
-                    ui,
-                    tr("Holder diameter (mm)"),
-                    &mut t.holder,
-                    0.5,
-                    [0.0, 500.0],
-                );
+                let wide = match probe {
+                    true => tr("Body diameter (mm)"),
+                    false => tr("Holder diameter (mm)"),
+                };
+                value(ui, wide, &mut t.holder, 0.5, [0.0, 500.0]);
                 if t.kind == ToolKind::Tap {
                     value(ui, tr("Pitch (mm)"), &mut t.pitch, 0.05, [0.05, 20.0]);
                 }
@@ -1463,6 +1480,65 @@ fn what_ui(ui: &mut egui::Ui, what: &mut What, ask: &mut Vec<Do>) {
                     ui.add(egui::DragValue::new(v).speed(0.1).range(-100.0..=1e4));
                 }
             });
+            ui.end_row();
+        }
+        What::Measure {
+            x,
+            y,
+            top,
+            faces,
+            deep: below,
+            within,
+            travel,
+        } => {
+            faces_ui(ui, faces, tr("the blank"), ask);
+            if faces.is_empty() {
+                for (axis, letter, spot) in [("Along X", 'X', x), ("Along Y", 'Y', y)] {
+                    crate::ui::named(ui, tr(axis));
+                    let name = |s: Spot| match s {
+                        Spot::No => tr("nothing").to_string(),
+                        Spot::Low => tf!("the side at {}", format!("−{letter}")),
+                        Spot::High => tf!("the side at {}", format!("+{letter}")),
+                        Spot::Middle => tr("the middle of both sides").to_string(),
+                    };
+                    crate::ui::list(ui, &format!("job_spot_{letter}"), 170.0)
+                        .selected_text(name(*spot))
+                        .show_ui(ui, |ui| {
+                            for s in [Spot::No, Spot::Low, Spot::High, Spot::Middle] {
+                                ui.selectable_value(spot, s, name(s));
+                            }
+                        });
+                    ui.end_row();
+                }
+                crate::ui::named(ui, tr("Height"));
+                ui.checkbox(top, tr("the top"));
+                ui.end_row();
+            }
+            value(
+                ui,
+                tr("Sides touched below the top (mm)"),
+                below,
+                0.1,
+                [0.1, 500.0],
+            );
+            value(
+                ui,
+                tr("Zero set by hand to within (mm)"),
+                within,
+                0.1,
+                [0.05, 100.0],
+            );
+            value(ui, tr("Feed in the air (mm/min)"), travel, 10.0, [1.0, 1e5]);
+            ui.label("");
+            ui.add(
+                egui::Label::new(
+                    RichText::new(tr(
+                        "Set the zero by hand first. The probe's length is measured to the ball's lowest point, and its ball calibrated on the machine.",
+                    ))
+                    .weak(),
+                )
+                .wrap(),
+            );
             ui.end_row();
         }
     }

@@ -180,7 +180,7 @@ pub fn example(five: bool, body: u64, part: &Part) -> Job {
         tool(ToolKind::Ball, 2, 8.0),
         tool(ToolKind::Drill, 3, 6.0),
     ];
-    let [_, rough, _, _, holes, _, side, round, fine] = usual();
+    let [_, rough, _, _, holes, _, side, round, fine, _] = usual();
     let op = |w: What, t: usize| Op::new(w, &tools[t]);
     let every = match holes {
         What::Holes {
@@ -1253,7 +1253,7 @@ mod tests {
                 ..tool(ToolKind::Drill, 3, 6.0)
             },
         ];
-        let [.., holes, _, _, rough, fine] = usual();
+        let [.., holes, _, _, rough, fine, _] = usual();
         let mut top = Setup::new("Top".into(), [0.0, 0.0, 1.0], 0);
         let op = |w: &What, t: usize| Op::new(w.clone(), &tools[t]);
         let mut holes = op(&holes, 2);

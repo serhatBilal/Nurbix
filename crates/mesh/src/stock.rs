@@ -435,13 +435,32 @@ impl Sim {
     /// One move made, `tools` by their numbers.
     pub fn make(&mut self, m: &Move, tools: &[(u32, Tool)]) {
         match *m {
-            Move::Note(_) | Move::Spindle { .. } | Move::Dwell(_) => {}
+            Move::Note(_) | Move::Spindle { .. } | Move::Dwell(_) | Move::Sense(_) => {}
             // (another side has another stock: see [`crate::setup`])
             Move::Side { .. } => self.pos = [f64::NAN; 3],
             // (seen from one side a leaning tool cannot be told: see [`crate::carve`])
             Move::Lean { .. } | Move::Axes { .. } | Move::Follow(_) => self.pos = [f64::NAN; 3],
             // (thermal cutting: not simulated as milling)
             Move::Probe { set_z, .. } => self.pos[2] = set_z,
+            // (it takes nothing off and must run into nothing: up to just before it touches)
+            Move::Find(ref f) => {
+                let [x, y, z] = f.start();
+                self.go([Some(x), Some(y), Some(z)], false);
+                let shy = self.tol + 1.5 * self.stock.cell + self.stock.blur;
+                let mut from = f.start();
+                for l in f.path() {
+                    let mut to = l.to;
+                    if l.touches {
+                        let d: [f64; 3] = std::array::from_fn(|k| to[k] - from[k]);
+                        let len = d.iter().map(|d| d * d).sum::<f64>().sqrt();
+                        let t = (1.0 - shy / len.max(1e-9)).max(0.0);
+                        to = std::array::from_fn(|k| from[k] + d[k] * t);
+                    }
+                    let [x, y, z] = to;
+                    self.go([Some(x), Some(y), Some(z)], false);
+                    from = l.to;
+                }
+            }
             Move::Tool { number, .. } => {
                 if let Some((_, t)) = tools.iter().find(|(n, _)| *n == number) {
                     self.tool = *t;

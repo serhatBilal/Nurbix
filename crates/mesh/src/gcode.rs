@@ -199,6 +199,10 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
                 continue;
             }
         }
+        if code.contains(['#', '[', '$']) {
+            warn(&mut rep, "arithmetic (left out)".into());
+            continue;
+        }
         let words = match words(code) {
             Ok(w) => w,
             Err(e) => {
@@ -267,6 +271,20 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
                     let s = seconds('P').or(get('X')).or(get('F')).unwrap_or(0.0);
                     waits = true;
                     moves.push(Move::Dwell(s));
+                    skip_motion = true;
+                }
+                // a macro: of Renishaw's, the one that only goes somewhere is followed
+                650 => {
+                    let p = get('P').unwrap_or(0.0);
+                    if p == 9810.0 {
+                        motion_word = Some(1);
+                    } else {
+                        warn(&mut rep, format!("G65 P{} (not followed)", fmt(p)));
+                        skip_motion = true;
+                    }
+                }
+                100 => {
+                    warn(&mut rep, "G10 (left out: an offset set)".into());
                     skip_motion = true;
                 }
                 280 | 300 | 530 => {

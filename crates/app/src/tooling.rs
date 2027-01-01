@@ -21,10 +21,13 @@ pub enum ToolKind {
     Tap,
     /// A reamer or a boring bar: in and out at the feed.
     Reamer,
+    /// A touch probe with a ball of `diameter`: it turns off nothing and never turns itself. Its
+    /// feeds are those of its first touch and of its second one.
+    Probe,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 7] = [
+    pub const ALL: [ToolKind; 8] = [
         ToolKind::Flat,
         ToolKind::Ball,
         ToolKind::Bull,
@@ -32,6 +35,7 @@ impl ToolKind {
         ToolKind::Drill,
         ToolKind::Tap,
         ToolKind::Reamer,
+        ToolKind::Probe,
     ];
 
     pub fn label(self) -> &'static str {
@@ -43,6 +47,7 @@ impl ToolKind {
             ToolKind::Drill => "drill",
             ToolKind::Tap => "tap",
             ToolKind::Reamer => "reamer",
+            ToolKind::Probe => "touch probe",
         }
     }
 
@@ -138,7 +143,7 @@ impl ToolDef {
     pub fn solid(&self) -> Tool {
         Tool {
             shape: match self.kind {
-                ToolKind::Ball => Shape::Ball,
+                ToolKind::Ball | ToolKind::Probe => Shape::Ball,
                 ToolKind::Bull => Shape::Bull(self.corner),
                 ToolKind::VBit => Shape::Point(if self.angle > 0.0 { self.angle } else { 90.0 }),
                 ToolKind::Drill => Shape::Point(self.point()),
@@ -184,6 +189,7 @@ impl ToolDef {
             ToolKind::Ball | ToolKind::Drill | ToolKind::VBit => 2,
             ToolKind::Flat | ToolKind::Bull | ToolKind::Tap => 3,
             ToolKind::Reamer => 6,
+            ToolKind::Probe => 1,
         })
     }
 
@@ -228,6 +234,23 @@ impl ToolDef {
 pub fn num(v: f64) -> String {
     let s = format!("{v:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A touch probe as most are: a ball of 6 mm on a stylus of 50 under a body of 40.
+pub fn probe(number: u32) -> ToolDef {
+    ToolDef {
+        number,
+        kind: ToolKind::Probe,
+        diameter: 6.0,
+        feed: 200.0,
+        plunge: 40.0,
+        spindle: 0.0,
+        stepdown: 0.0,
+        stepover: 0.0,
+        reach: 50.0,
+        holder: 40.0,
+        ..ToolDef::default()
+    }
 }
 
 /// A start: common tools with moderate data for aluminium on a small machine.
@@ -295,6 +318,7 @@ pub fn default_library() -> Vec<ToolDef> {
             stepover: 0.0,
             ..mill(9, "", ToolKind::Tap, 8.0, [625.0, 625.0, 500.0])
         },
+        probe(10),
     ]
 }
 

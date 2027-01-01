@@ -75,7 +75,7 @@ pub fn runs(t: &ToolDef) -> Option<speeds::Tool> {
         ToolKind::Drill => Does::Drill,
         ToolKind::Reamer => Does::Ream,
         ToolKind::Tap => Does::Tap { pitch: t.pitch },
-        ToolKind::VBit => return None,
+        ToolKind::VBit | ToolKind::Probe => return None,
     };
     Some(speeds::Tool {
         does,
@@ -144,7 +144,7 @@ pub fn stands(what: &What, t: &ToolDef) -> Cut {
             steady: false,
         },
         What::Round { apart, .. } => skin(apart),
-        What::Holes { .. } => Cut {
+        What::Holes { .. } | What::Measure { .. } => Cut {
             wide: 0.0,
             deep: 0.0,
             steady: false,
@@ -259,6 +259,10 @@ pub fn set_all(job: &mut Job) -> (usize, Vec<String>) {
             let Some(t) = job.tools.iter().find(|t| t.number == op.tool) else {
                 continue;
             };
+            // (nothing is cut by it)
+            if t.kind == ToolKind::Probe {
+                continue;
+            }
             match set(op, t, &job.cutting) {
                 Ok(_) => n += 1,
                 Err(e) => wrong.push(format!("{}: {e}", op.title(&job.tools))),
@@ -404,7 +408,8 @@ mod tests {
             ..Job::default()
         };
         let mut s = Setup::new("Top".into(), [0.0, 0.0, 1.0], 0);
-        for what in usual() {
+        let cuts = |w: &What| !matches!(w, What::Measure { .. });
+        for what in usual().into_iter().filter(cuts) {
             let lib = default_library();
             let t = lib.iter().find(|t| what.takes(t)).unwrap().clone();
             let number = job.with_tool(&t);
@@ -412,6 +417,18 @@ mod tests {
         }
         job.setups.push(s);
         job
+    }
+
+    #[test]
+    fn a_probe_is_left_as_it_is() {
+        let mut j = job("aluminium");
+        let [.., w] = usual();
+        let t = crate::tooling::probe(50);
+        j.tools.push(t.clone());
+        let n = j.setups[0].ops.len();
+        j.setups[0].ops.push(Op::new(w, &t));
+        assert_eq!(set_all(&mut j), (n, vec![]));
+        assert_eq!(j.setups[0].ops[n].feed, t.feed);
     }
 
     #[test]

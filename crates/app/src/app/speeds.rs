@@ -207,7 +207,7 @@ impl NurbixApp {
                 crate::ui::list(ui, "speeds-tool", 190.0)
                     .selected_text(tr(st.tool.kind.label()))
                     .show_ui(ui, |ui| {
-                        for k in ToolKind::ALL.into_iter().filter(|k| *k != ToolKind::VBit) {
+                        for k in ToolKind::ALL.into_iter().filter(|k| !matches!(k, ToolKind::VBit | ToolKind::Probe)) {
                             ui.selectable_value(&mut st.tool.kind, k, tr(k.label()));
                         }
                         ui.separator();

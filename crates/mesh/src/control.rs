@@ -12,9 +12,13 @@
 //!
 //! The texts for Siemens and Heidenhain are after their manuals ("SINUMERIK 840D sl Cycles",
 //! 11/2006; "Mold-making with 3- to 5-axis simultaneous milling", 09/2018; "TNC 640,
-//! Programming of Machining Cycles", 01/2021). No program has been run on a machine.
+//! Programming of Machining Cycles", 01/2021). Measuring is after Renishaw's "Inspection Plus"
+//! manual (H-2000-6222) for Fanuc and Haas, "TNC 640, Programming of Measuring Cycles", 01/2022,
+//! "SINUMERIK 840D sl, Job Planning", 03/2013, and LinuxCNC's G-code reference. No program has
+//! been run on a machine.
 
 use crate::post::{Cycle, Dialect, Move, Pace, Post, Program};
+use crate::probe::{Feature, Find};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -64,6 +68,15 @@ pub enum Part {
     TapOver,
     Dwell,
     Probe,
+    Still,
+    ProbeOn,
+    ProbeOff,
+    FindTop,
+    FindSide,
+    FindWall,
+    FindGroove,
+    FindBoss,
+    FindHole,
     TipOn,
     TipOff,
     Inverse,
@@ -161,6 +174,26 @@ words! {
     PeckUm "peck_um" "the depth of a peck in thousandths of a millimetre",
     Pitch "pitch" "the thread's pitch",
     Set "set" "the height to be counted where the probe touched",
+    OffsetNo "offset" "the work offset's place: 1 for the first, 2 for the second",
+    Axis "axis" "the letter of the axis measured along",
+    AxisNo "axis_no" "the same as a number: 1 for X, 2 for Y, 3 for Z",
+    Way "way" "1 where the probe goes up that axis, -1 where it goes down it",
+    At "at" "where the surface is in the drawing",
+    Ball "ball" "where the ball's middle is as it touches there (from above: its lowest point)",
+    FromW "from" "where the probe sets out from, along that axis",
+    Reach "reach" "how far the probe goes at most, along that axis",
+    Off "off" "how far it backs off between its two touches, with its sign for a single surface",
+    Middle "middle" "where the middle is in the drawing, along that axis",
+    Size "size" "the width, or the diameter",
+    LowFrom "low_from" "where the probe sets out from to the surface on the low side",
+    LowReach "low_reach" "how far it goes there at most",
+    HighFrom "high_from" "where it sets out from to the surface on the high side",
+    HighReach "high_reach" "how far it goes there at most",
+    Height "height" "the height of the ball's middle as it touches",
+    Clear "clear" "the gap between the ball and the surface before it goes there",
+    Search "search" "how far past the surface it goes at most",
+    Travel "travel" "the feed where nothing should be",
+    Fast "fast" "the feed of the first touch",
 }
 
 const TOOL: &[W] = &[
@@ -217,6 +250,71 @@ const HOLE: &[W] = &[
     W::Peck,
     W::PeckUm,
     W::Pitch,
+];
+
+const SINGLE: &[W] = &[
+    W::X,
+    W::Y,
+    W::Z,
+    W::Height,
+    W::Start,
+    W::Axis,
+    W::AxisNo,
+    W::Way,
+    W::At,
+    W::Ball,
+    W::FromW,
+    W::Reach,
+    W::Off,
+    W::Clear,
+    W::Search,
+    W::Travel,
+    W::Fast,
+    W::Feed,
+    W::OffsetNo,
+    W::Wcs,
+    W::ToolNo,
+];
+const DOUBLE: &[W] = &[
+    W::X,
+    W::Y,
+    W::Z,
+    W::Height,
+    W::Start,
+    W::Axis,
+    W::AxisNo,
+    W::Middle,
+    W::Size,
+    W::LowFrom,
+    W::LowReach,
+    W::HighFrom,
+    W::HighReach,
+    W::Off,
+    W::Clear,
+    W::Search,
+    W::Travel,
+    W::Fast,
+    W::Feed,
+    W::OffsetNo,
+    W::Wcs,
+    W::ToolNo,
+];
+const ROUND: &[W] = &[
+    W::X,
+    W::Y,
+    W::Z,
+    W::Height,
+    W::Start,
+    W::Size,
+    W::Off,
+    W::Clear,
+    W::Search,
+    W::Travel,
+    W::Fast,
+    W::Feed,
+    W::OffsetNo,
+    W::Wcs,
+    W::ToolNo,
 ];
 
 macro_rules! parts {
@@ -276,6 +374,15 @@ parts! {
     EndCycle "end of cycle" "End of a cycle" Kind::Lines(&[]), "after the last hole of a cycle";
     Dwell "dwell" "Wait" Kind::Lines(&[W::Seconds, W::Ms]), "a wait where the tool is";
     Probe "probe" "Height sensing" Kind::Lines(&[W::Z, W::Feed, W::Set]), "a torch goes down until it touches, and its height is set there";
+    Still "tool that stands" "Tool that does not turn" Kind::Lines(TOOL), "a tool taken that must not turn: a probe";
+    ProbeOn "probe on" "Probe on" Kind::Lines(&[W::ToolNo, W::Wcs]), "the probe switched on, over the work; empty for one that is always on";
+    ProbeOff "probe off" "Probe off" Kind::Lines(&[W::ToolNo, W::Wcs]), "the probe switched off again";
+    FindTop "measure top" "Top measured" Kind::Lines(SINGLE), "a level surface touched from above, and the work offset in force corrected by it. Empty: this control cannot measure it";
+    FindSide "measure side" "Side measured" Kind::Lines(SINGLE), "the same for a surface square to X or Y";
+    FindWall "measure wall" "Middle of a wall measured" Kind::Lines(DOUBLE), "two surfaces along X or Y touched from outside; their middle is corrected";
+    FindGroove "measure groove" "Middle of a groove measured" Kind::Lines(DOUBLE), "the same from inside";
+    FindBoss "measure boss" "Boss measured" Kind::Lines(ROUND), "something round touched from outside; empty: as a wall along X and one along Y";
+    FindHole "measure hole" "Hole measured" Kind::Lines(ROUND), "the same from inside; empty: as a groove along X and one along Y";
     TipOn "tip on" "Tip follows, on" Kind::Lines(&[W::ToolNo, W::Wcs]), "the control keeps the tool's tip on its way while rotary axes turn; empty for a control that cannot";
     TipOff "tip off" "Tip follows, off" Kind::Lines(&[W::ToolNo, W::Wcs]), "and no longer does so";
     Inverse "inverse time" "Feed by time" Kind::Lines(&[]), "feeds from here on say one over the minutes a move takes; empty for a control that cannot";
@@ -297,6 +404,22 @@ impl Part {
             .map(|a| a.part)
     }
 }
+
+/// A surface touched twice on LinuxCNC: where the probe touched is in #5061 to #5063, and the
+/// offset is set so that this place is where the drawing has it.
+const TOUCH_NGC: &str = "G1 Z{Z} F{travel}\nG38.2 {axis}{reach} F{fast}\nG91\nG1 {axis}{off} F{travel}\nG90\nG38.2 {axis}{reach} F{feed}\nG10 L20 P{offset} {axis}[{ball}+#<_{axis}>-#506{axis_no}]\nG1 {axis}{from} F{travel}\nG1 Z{start} F{travel}";
+
+/// Where the probe touched nothing a Siemens control does not go on.
+macro_rules! touched {
+    () => {
+        "STOPRE\nWHILE $AC_MEA[1]==0\nMSG(\"THE PROBE TOUCHED NOTHING\")\nM0\nENDWHILE"
+    };
+}
+
+/// The same in Siemens' own language, which every one of its controls reads (the parameters of
+/// its measuring cycles change from one to the next): `MEAS=1` stops where the first probe
+/// touches, `$AA_MW` is where that was, `$P_UIFR` are the work offsets.
+const TOUCH_MPF: &str = concat!("G1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{from} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+R99-({ball})\nG{wcs}\nG1 Z{start} F{travel}");
 
 /// The text of a part for a control Nurbix knows.
 pub fn standard(d: Dialect, p: Part) -> &'static str {
@@ -489,6 +612,61 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Sinumerik | Heidenhain => "",
             Fanuc | Haas => "G31 Z{Z} F{feed}\nG92 Z{set}",
             _ => "G38.2 Z{Z} F{feed}\nG92 Z{set}",
+        },
+        Part::Still => match d {
+            Plain | Grbl => "{note}\n{coolant_off}\n{spindle_off}\n{stop}",
+            LinuxCnc | Mach3 => "{note}\n{coolant_off}\n{spindle_off}\nT{tool} M6",
+            Fanuc => "{note}\n{coolant_off}\n{spindle_off}\n{home}\nT{tool} M06",
+            Haas => "{note}\n{coolant_off}\n{spindle_off}\nT{tool} M06",
+            Sinumerik => "{note}\n{coolant_off}\n{spindle_off}\n{home}\nT{tool}\nM6",
+            Heidenhain => "{note}\n{coolant_off}\n{spindle_off}\n{home}\nTOOL CALL {tool} Z",
+        },
+        Part::ProbeOn => match d {
+            Fanuc | Haas => "G65 P9832",
+            Sinumerik => "SPOS=0",
+            _ => "",
+        },
+        Part::ProbeOff if fanuc => "G65 P9833",
+        Part::ProbeOff => "",
+        Part::FindTop => match d {
+            // (a control that knows no tool lengths: the height found would be the probe's own)
+            Plain | Grbl | Mach3 => "",
+            LinuxCnc => TOUCH_NGC,
+            Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9811 Z{at} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
+            Sinumerik => TOUCH_MPF,
+            Heidenhain => "TCH PROBE 417 PRESET IN TS AXIS ~\n  Q263={X} ;1ST POINT 1ST AXIS ~\n  Q264={Y} ;1ST POINT 2ND AXIS ~\n  Q294={at} ;1ST POINT 3RD AXIS ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q333={at} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+        },
+        Part::FindSide => match d {
+            Plain | Mach3 => "",
+            Grbl => "G1 Z{Z} F{travel}\nG38.2 {axis}{reach} F{fast}\nG91\nG1 {axis}{off} F{travel}\nG90\nG38.2 {axis}{reach} F{feed}\nG10 L20 P{offset} {axis}{ball}\nG1 {axis}{from} F{travel}\nG1 Z{start} F{travel}",
+            LinuxCnc => TOUCH_NGC,
+            Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9811 {axis}{at} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
+            Sinumerik => TOUCH_MPF,
+            Heidenhain => "TCH PROBE 419 PRESET IN ONE AXIS ~\n  Q263={X} ;1ST POINT 1ST AXIS ~\n  Q264={Y} ;1ST POINT 2ND AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q267={way} ;TRAVERSE DIRECTION ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q333={at} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+        },
+        Part::FindWall => match d {
+            Plain | Mach3 | Grbl => "",
+            LinuxCnc => "G1 {axis}{low_from} F{travel}\nG1 Z{Z} F{travel}\nG38.2 {axis}{low_reach} F{fast}\nG91\nG1 {axis}-{off} F{travel}\nG90\nG38.2 {axis}{low_reach} F{feed}\n#<low>=#506{axis_no}\nG1 {axis}{low_from} F{travel}\nG1 Z{start} F{travel}\nG1 {axis}{high_from} F{travel}\nG1 Z{Z} F{travel}\nG38.2 {axis}{high_reach} F{fast}\nG91\nG1 {axis}{off} F{travel}\nG90\nG38.2 {axis}{high_reach} F{feed}\n#<high>=#506{axis_no}\nG1 {axis}{high_from} F{travel}\nG1 Z{start} F{travel}\nG1 {axis}[[#<low>+#<high>]/2] F{travel}\nG10 L20 P{offset} {axis}{middle}",
+            Fanuc | Haas => "G65 P9812 {axis}{size} Z{Z} R{clear} Q{search} S{offset}",
+            Sinumerik => concat!("G1 {axis}{low_from} F{travel}\nG1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{low_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}-{off} F{travel}\nG90\nMEAS=1 G1 {axis}{low_reach} F{feed}\n", touched!(), "\nR98=$AA_MW[{axis}]\nG1 {axis}{low_from} F{travel}\nG1 Z{start} F{travel}\nG1 {axis}{high_from} F{travel}\nG1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{high_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{high_reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{high_from} F{travel}\nG1 Z{start} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+(R98+R99)/2-({middle})\nG{wcs}\nG1 {axis}{middle} F{travel}"),
+            Heidenhain => "TCH PROBE 409 RIDGE CENTER PRESET ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q311={size} ;RIDGE WIDTH ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q405={middle} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+        },
+        Part::FindGroove => match d {
+            Plain | Mach3 | Grbl => "",
+            LinuxCnc => "G1 Z{Z} F{travel}\nG1 {axis}{low_from} F{travel}\nG38.2 {axis}{low_reach} F{fast}\nG91\nG1 {axis}{off} F{travel}\nG90\nG38.2 {axis}{low_reach} F{feed}\n#<low>=#506{axis_no}\nG1 {axis}{high_from} F{travel}\nG38.2 {axis}{high_reach} F{fast}\nG91\nG1 {axis}-{off} F{travel}\nG90\nG38.2 {axis}{high_reach} F{feed}\n#<high>=#506{axis_no}\nG1 {axis}[[#<low>+#<high>]/2] F{travel}\nG10 L20 P{offset} {axis}{middle}\nG1 Z{start} F{travel}",
+            Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9812 {axis}{size} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
+            Sinumerik => concat!("G1 Z{Z} F{travel}\nG1 {axis}{low_from} F{travel}\nMEAS=1 G1 {axis}{low_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{low_reach} F{feed}\n", touched!(), "\nR98=$AA_MW[{axis}]\nG1 {axis}{high_from} F{travel}\nMEAS=1 G1 {axis}{high_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}-{off} F{travel}\nG90\nMEAS=1 G1 {axis}{high_reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{middle} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+(R98+R99)/2-({middle})\nG{wcs}\nG1 {axis}{middle} F{travel}\nG1 Z{start} F{travel}"),
+            Heidenhain => "TCH PROBE 408 SLOT CENTER PRESET ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q311={size} ;SLOT WIDTH ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320=+0 ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q301=+0 ;MOVE TO CLEARANCE ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q405={middle} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+        },
+        Part::FindBoss => match d {
+            Fanuc | Haas => "G65 P9814 D{size} Z{Z} R{clear} Q{search} S{offset}",
+            Heidenhain => "TCH PROBE 413 PRESET OUTS. CIRCLE ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q262={size} ;NOMINAL DIAMETER ~\n  Q325=+0 ;STARTING ANGLE ~\n  Q247=+90 ;STEPPING ANGLE ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q301=+1 ;MOVE TO CLEARANCE ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q331={X} ;PRESET ~\n  Q332={Y} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET ~\n  Q423=+4 ;NO. OF PROBE POINTS ~\n  Q365=+1 ;TYPE OF TRAVERSE\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+            _ => "",
+        },
+        Part::FindHole => match d {
+            Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9814 D{size} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
+            Heidenhain => "TCH PROBE 412 PRESET INSIDE CIRCLE ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q262={size} ;NOMINAL DIAMETER ~\n  Q325=+0 ;STARTING ANGLE ~\n  Q247=+90 ;STEPPING ANGLE ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320=+0 ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q301=+0 ;MOVE TO CLEARANCE ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q331={X} ;PRESET ~\n  Q332={Y} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET ~\n  Q423=+4 ;NO. OF PROBE POINTS ~\n  Q365=+1 ;TYPE OF TRAVERSE\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+            _ => "",
         },
         Part::TipOn => match d {
             Fanuc => "G43.4 H{tool:2}",
@@ -784,8 +962,67 @@ fn sample_turning(follows: bool) -> Vec<Move> {
     out
 }
 
+/// The same for a probe: everything it can measure on a block with a hole and a boss.
+fn sample_measuring(style: &Style) -> Vec<Move> {
+    let one = |feature, place, clear| Find {
+        feature,
+        place,
+        over: 25.0,
+        depth: -6.0,
+        clear,
+        search: 5.0,
+        ball: 6.0,
+        travel: 2000.0,
+        fast: 200.0,
+        slow: 40.0,
+    };
+    let side = |axis, at| Feature::Surface { axis, up: true, at };
+    let middle = |axis, size, inside| Feature::Middle { axis, size, inside };
+    let round = |size, inside| Feature::Round { size, inside };
+    let finds: Vec<Find> = [
+        one(side(2, 0.0), [20.0, 20.0], 6.0),
+        one(side(0, -10.0), [-10.0, 15.0], 6.0),
+        one(side(1, -10.0), [15.0, -10.0], 6.0),
+        one(middle(0, 60.0, false), [20.0, 15.0], 6.0),
+        one(middle(1, 24.0, true), [20.0, 15.0], 0.0),
+        one(round(40.0, false), [20.0, 15.0], 6.0),
+        one(round(30.0, true), [20.0, 15.0], 0.0),
+    ]
+    .into_iter()
+    .filter(|f| style.lacks(f).is_none())
+    .collect();
+    if finds.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![Move::Tool {
+        number: 5,
+        spindle: 0.0,
+        note: "T5 touch probe D6".into(),
+    }];
+    for (k, f) in finds.into_iter().enumerate() {
+        let [x, y, z] = f.start();
+        out.push(Move::Rapid {
+            x: Some(x),
+            y: Some(y),
+            z: None,
+        });
+        if k == 0 {
+            out.push(Move::Rapid {
+                x: None,
+                y: None,
+                z: Some(z),
+            });
+            out.push(Move::Sense(true));
+        }
+        out.push(Move::Find(f));
+    }
+    out.push(Move::Sense(false));
+    out
+}
+
 /// The sample for `style`, with what it cannot do left out, and how far the tool goes astray where
-/// the program is read back. (Rotary axes stand in the sample, but are not read back.)
+/// the program is read back. (Rotary axes and measuring stand in the sample, but are not read
+/// back.)
 pub fn checked(style: &Arc<Style>, post: &Post) -> (Program, Option<f64>) {
     let mut prog = sample();
     if !style.taps() {
@@ -808,6 +1045,7 @@ pub fn checked(style: &Arc<Style>, post: &Post) -> (Program, Option<f64>) {
     if style.turns() && (style.follows() || style.times()) {
         prog.moves.extend(sample_turning(style.follows()));
     }
+    prog.moves.extend(sample_measuring(style));
     (prog, far.is_finite().then_some(far))
 }
 
@@ -1088,6 +1326,23 @@ impl Style {
             );
         }
         need(Part::Dwell, &[&[W::Seconds, W::Ms]]);
+        let offset: &[W] = &[W::OffsetNo, W::Wcs];
+        let axis: &[W] = &[W::Axis, W::AxisNo];
+        for (p, place, along) in [
+            (Part::FindTop, &[W::At, W::Ball][..], false),
+            (Part::FindSide, &[W::At, W::Ball], true),
+            (Part::FindWall, &[W::Size, W::LowReach], true),
+            (Part::FindGroove, &[W::Size, W::LowReach], true),
+            (Part::FindBoss, &[W::Size], false),
+            (Part::FindHole, &[W::Size], false),
+        ] {
+            if !self.empty(p) {
+                need(p, &[place, offset]);
+                if along {
+                    need(p, &[axis]);
+                }
+            }
+        }
     }
 
     /// Whether the text of `p` has the word.
@@ -1111,6 +1366,30 @@ impl Style {
 
     pub fn taps(&self) -> bool {
         !self.empty(Part::Tap) || !self.empty(Part::TapOver)
+    }
+
+    /// The part that says how `f` is measured, a round one as two middles where there is none
+    /// for it.
+    pub(crate) fn finds(&self, f: &Find) -> Part {
+        let p = match f.feature {
+            Feature::Surface { axis: 2, .. } => Part::FindTop,
+            Feature::Surface { .. } => Part::FindSide,
+            Feature::Middle { inside: true, .. } => Part::FindGroove,
+            Feature::Middle { .. } => Part::FindWall,
+            Feature::Round { inside: true, .. } => Part::FindHole,
+            Feature::Round { .. } => Part::FindBoss,
+        };
+        match p {
+            Part::FindHole if self.empty(p) => Part::FindGroove,
+            Part::FindBoss if self.empty(p) => Part::FindWall,
+            p => p,
+        }
+    }
+
+    /// The part this control would need a text of to measure `f`.
+    pub fn lacks(&self, f: &Find) -> Option<Part> {
+        let p = self.finds(f);
+        self.empty(p).then_some(p)
     }
 
     /// Whether it has words for rotary axes.

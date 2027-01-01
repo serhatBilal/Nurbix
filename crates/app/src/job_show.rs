@@ -346,6 +346,10 @@ fn pieces(from: [f64; 3], m: &Move) -> Vec<([f64; 3], bool)> {
             ([x, y, bottom], true),
             ([x, y, from[2]], false),
         ],
+        Move::Find(ref f) => std::iter::once(f.start())
+            .chain(f.path().iter().map(|l| l.to))
+            .map(|p| (p, false))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -367,7 +371,7 @@ pub fn paths(planned: &Planned, setup: usize, only: Option<usize>, most: usize) 
         for m in &made.program.moves {
             for (to, cuts) in pieces(pos, m) {
                 // (the rapid moves of a single operation only)
-                let shown = cuts || only.is_some();
+                let shown = cuts || only.is_some() || matches!(m, Move::Find(_));
                 if shown && pos.iter().chain(&to).all(|v| v.is_finite()) {
                     let color = if cuts { color } else { [0.55, 0.25, 0.25] };
                     out.extend([pos, to].map(|p| {
@@ -512,7 +516,11 @@ impl Player {
                     let known = pos.iter().chain(&to).all(|v| v.is_finite());
                     let d = [0, 1, 2].map(|k| to[k] - pos[k]);
                     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                    let speed = if cuts { feed } else { limits.rapid[0].max(1.0) };
+                    let speed = match m {
+                        Move::Find(f) => f.travel.max(1.0),
+                        _ if cuts => feed,
+                        _ => limits.rapid[0].max(1.0),
+                    };
                     let now = axis(m);
                     let turn = angle(was, now).to_degrees() / limits.turn.max(1.0);
                     if known {

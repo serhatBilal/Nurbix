@@ -257,6 +257,19 @@ pub fn estimate(prog: &Program, lim: &Limits) -> Timing {
                 go(&mut run, &mut pos, at, feed.is_none(), feed.unwrap_or(0.0));
             }
             Move::Follow(_) => flush(&mut run, &mut t),
+            Move::Sense(_) => flush(&mut run, &mut t),
+            Move::Find(ref f) => {
+                go(&mut run, &mut pos, f.start(), true, 0.0);
+                flush(&mut run, &mut t);
+                for l in f.path() {
+                    go(&mut run, &mut pos, l.to, false, l.feed);
+                    t.at_feed += 0.0;
+                    if l.touches {
+                        flush(&mut run, &mut t);
+                    }
+                }
+                flush(&mut run, &mut t);
+            }
             Move::Dwell(s) => {
                 flush(&mut run, &mut t);
                 t.waiting += s.max(0.0);

@@ -24,6 +24,11 @@ fn kinds() -> Result<Vec<String>, String> {
             .into(),
     );
     out.push(
+        "a probe's `x` and `y` are \"no\", \"low\", \"high\" or \"middle\" of the blank; put it first in its \
+         setup, with a tool of the kind \"probe\", whose `feed` and `plunge` are its two touches"
+            .into(),
+    );
+    out.push(
         "faces are {\"body\": its number, \"index\": the face's, \"at\": [a point on it]}".into(),
     );
     out.push("machines (`turning`; by hand: {\"by\":\"hand\"}):".into());
@@ -162,7 +167,7 @@ mod tests {
             let machine = serde_json::from_str::<crate::job::Turning>(&json).is_ok();
             assert!(op || machine, "{l}");
         }
-        assert_eq!(lines.len(), 5 + 9 + 7 + 3);
+        assert_eq!(lines.len(), 6 + 10 + 7 + 3);
         assert_eq!(
             serde_json::to_string(&crate::job::Turning::Hand).unwrap(),
             r#"{"by":"hand"}"#

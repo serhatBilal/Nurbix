@@ -44,6 +44,7 @@ mod cutting;
 mod flexed;
 mod job;
 mod job_lean;
+mod job_probe;
 mod job_show;
 mod job_speeds;
 mod keys;

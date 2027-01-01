@@ -29,6 +29,7 @@ pub mod offset2d;
 pub mod pdf3d;
 pub mod points;
 pub mod post;
+pub mod probe;
 pub mod relief;
 pub mod render;
 pub mod repair;

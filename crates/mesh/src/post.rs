@@ -20,6 +20,7 @@
 //! brackets; all but the plain one write them in ASCII.
 
 use crate::control::{Arcs, Part, Style, Value, W};
+use crate::probe::{Feature, Find};
 use std::sync::Arc;
 
 /// One step of a toolpath.
@@ -113,6 +114,11 @@ pub enum Move {
     /// axes turn (`G43.4`, on Haas `G234`; LinuxCNC's kinematics do it by themselves), or no
     /// longer.
     Follow(bool),
+    /// The probe in the spindle switched on, or off again.
+    Sense(bool),
+    /// A surface or a middle found by the probe, and the work offset in force corrected by it;
+    /// it begins where the probe is ([`Find::start`]) and ends there.
+    Find(Find),
 }
 
 /// What the rotary axes turn to: their letters and degrees.
@@ -279,6 +285,7 @@ impl Program {
                 feed,
                 set_z: up(set_z),
             },
+            Move::Find(f) => Move::Find(f.moved(angle, by)),
             other => other,
         });
         Program {
@@ -524,7 +531,10 @@ impl Out<'_> {
 
     /// The first tool, or another one.
     fn tool(&mut self, st: &mut State, number: u32, rpm: f64, note: Option<&str>) {
+        // (a program without tool changes of its own switches a torch on by itself)
+        let still = note.is_some() && rpm <= 0.0;
         let p = match st.tools {
+            _ if still => Part::Still,
             0 => Part::FirstTool,
             _ => Part::Tool,
         };
@@ -547,13 +557,14 @@ impl Out<'_> {
                 self.within(Part::CoolantOff, &|_| None)
             }
             W::HomeW => self.within(Part::Home, &|_| None),
+            W::StopW if still && st.tools == 0 => None,
             W::StopW => self.within(Part::Stop, &|_| None),
             _ => None,
         };
         let lines = self.style.lines(p, true, &value);
         self.put_lines(&lines);
         st.tools += 1;
-        st.dry = false;
+        st.dry = still;
         st.tool = Some(number);
         st.rpm = rpm;
         st.offset_due = self.due(number);
@@ -830,6 +841,26 @@ impl Out<'_> {
         self.rapid(st, None, None, Some(start));
     }
 
+    /// Something measured, and the work offset corrected by it.
+    fn find(&mut self, st: &State, f: &Find) {
+        let p = self.style.finds(f);
+        if self.style.empty(p) {
+            let name = p.about().name.to_lowercase();
+            self.cannot(&format!("not on this controller: {name}"));
+            return;
+        }
+        let as_two = f.halves().filter(|_| {
+            // (no cycle for a round one)
+            matches!(p, Part::FindWall | Part::FindGroove)
+        });
+        let tool = st.tool.unwrap_or(self.post.tool);
+        let wcs = self.style.offset(st.offset);
+        for f in as_two.as_ref().map_or(std::slice::from_ref(f), |f| &f[..]) {
+            let words = find_words(f, tool, st.offset, &wcs);
+            self.put(p, &|w| one_of(&words, w));
+        }
+    }
+
     fn wait(&mut self, seconds: f64) {
         self.put(Part::Dwell, &|w| match w {
             W::Seconds => Some(Value::Number(seconds)),
@@ -905,6 +936,64 @@ fn rotary(c: char) -> Option<W> {
 
 fn tool_word(w: W, number: u32) -> Option<Value> {
     (w == W::ToolNo).then_some(Value::Count(number))
+}
+
+fn find_words(f: &Find, tool: u32, offset: u32, wcs: &str) -> Vec<(W, Value)> {
+    let ways = f.approaches();
+    let (axis, first) = ways[0];
+    let back = crate::probe::BACK.min((first.touch - first.from).abs());
+    let mut place = f.place;
+    let (mut z, mut height) = (f.depth, f.depth + 0.5 * f.ball);
+    let letter = ["X", "Y", "Z"][axis];
+    let mut out = vec![
+        (W::Axis, Value::Text(letter.into())),
+        (W::AxisNo, Value::Count(axis as u32 + 1)),
+        (W::Start, Value::Place(f.over)),
+        (W::Clear, Value::Number(f.clear)),
+        (W::Search, Value::Number(f.search)),
+        (W::Travel, Value::Number(f.travel)),
+        (W::Fast, Value::Number(f.fast)),
+        (W::Feed, Value::Number(f.slow)),
+        (W::OffsetNo, Value::Count(offset + 1)),
+        (W::Wcs, Value::Text(wcs.into())),
+        (W::ToolNo, Value::Count(tool)),
+    ];
+    match f.feature {
+        Feature::Surface { axis, at, .. } => {
+            if axis == 2 {
+                (z, height) = (first.from, at);
+            } else {
+                place[axis] = at;
+            }
+            out.extend([
+                (W::Way, Value::Place(first.way)),
+                (W::At, Value::Place(at)),
+                (W::Ball, Value::Place(first.touch)),
+                (W::FromW, Value::Place(first.from)),
+                (W::Reach, Value::Place(first.reach)),
+                (W::Off, Value::Number(-first.way * back)),
+            ]);
+        }
+        Feature::Middle { size, .. } | Feature::Round { size, .. } => {
+            let (low, high) = (first, ways[1].1);
+            out.extend([
+                (W::Middle, Value::Place(f.place[axis])),
+                (W::Size, Value::Number(size)),
+                (W::LowFrom, Value::Place(low.from)),
+                (W::LowReach, Value::Place(low.reach)),
+                (W::HighFrom, Value::Place(high.from)),
+                (W::HighReach, Value::Place(high.reach)),
+                (W::Off, Value::Number(back)),
+            ]);
+        }
+    }
+    out.extend([
+        (W::X, Value::Place(place[0])),
+        (W::Y, Value::Place(place[1])),
+        (W::Z, Value::Place(z)),
+        (W::Height, Value::Place(height)),
+    ]);
+    out
 }
 
 fn spindle_word(w: W, rpm: f64, number: u32) -> Option<Value> {
@@ -1030,6 +1119,7 @@ fn straightened(prog: &Program, arcs: Arcs, by_radius: bool, tol: f64) -> Progra
             Move::Axes { at: p, .. } => at = p.map(Some),
             Move::Probe { set_z, .. } => at[2] = Some(set_z),
             Move::Tool { .. } | Move::Side { .. } | Move::Follow(_) => at = [None; 3],
+            Move::Find(ref f) => at = f.start().map(Some),
             _ => {}
         }
     }
@@ -1222,6 +1312,29 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 st.feed = None;
                 st.z = Some(*set_z);
             }
+            Move::Sense(on) => {
+                o.end_cycle(&mut st);
+                o.length(&mut st);
+                let t = st.tool.unwrap_or(post.tool);
+                let wcs = style.offset(st.offset);
+                let p = match on {
+                    true => Part::ProbeOn,
+                    false => Part::ProbeOff,
+                };
+                o.put(p, &|w| match w {
+                    W::Wcs => Some(Value::Text(wcs.clone())),
+                    w => tool_word(w, t),
+                });
+                (st.mode, st.feed) = (None, None);
+            }
+            Move::Find(f) => {
+                o.end_cycle(&mut st);
+                o.length(&mut st);
+                o.find(&st, f);
+                // (its own moves, its own feeds, and the zero is another one)
+                (st.mode, st.feed) = (None, None);
+                (st.x, st.y, st.z) = (None, None, None);
+            }
             Move::Rapid { x, y, z } => o.rapid(&mut st, *x, *y, *z),
             Move::Cut {
                 x,
@@ -1279,6 +1392,8 @@ pub fn write(prog: &Program, post: &Post) -> String {
             | Move::Lean { .. }
             | Move::Axes { .. }
             | Move::Follow(_)
+            | Move::Sense(_)
+            | Move::Find(_)
             | Move::Probe { .. } => {}
         }
     }
@@ -1303,6 +1418,179 @@ mod tests {
             arc_tolerance: 0.0,
             ..Post::default()
         }
+    }
+
+    /// A probe that finds the top, the left side, and the middle of a hole.
+    fn measuring() -> Program {
+        let one = |feature, place| {
+            Move::Find(Find {
+                feature,
+                place,
+                over: 30.0,
+                depth: -8.0,
+                clear: 6.0,
+                search: 5.0,
+                ball: 6.0,
+                travel: 2000.0,
+                fast: 200.0,
+                slow: 40.0,
+            })
+        };
+        let to = |x: f64, y: f64| Move::Rapid {
+            x: Some(x),
+            y: Some(y),
+            z: None,
+        };
+        let surface = |axis, at| Feature::Surface { axis, up: true, at };
+        let moves = vec![
+            Move::Tool {
+                number: 9,
+                spindle: 0.0,
+                note: "T9 D6 touch probe".into(),
+            },
+            to(10.0, 12.0),
+            Move::Rapid {
+                x: None,
+                y: None,
+                z: Some(30.0),
+            },
+            Move::Sense(true),
+            one(surface(2, 0.0), [10.0, 12.0]),
+            to(-34.0, 5.0),
+            one(surface(0, -25.0), [-25.0, 5.0]),
+            to(8.0, 0.0),
+            one(
+                Feature::Round {
+                    size: 40.0,
+                    inside: true,
+                },
+                [8.0, 0.0],
+            ),
+            Move::Sense(false),
+            Move::Tool {
+                number: 1,
+                spindle: 5000.0,
+                note: "T1".into(),
+            },
+            to(0.0, 0.0),
+        ];
+        Program {
+            notes: vec!["measured".into()],
+            spindle: 0.0,
+            moves,
+        }
+    }
+
+    #[test]
+    fn a_probe_corrects_the_offset() {
+        let with = |d: Dialect| {
+            write(
+                &measuring(),
+                &Post {
+                    coolant: true,
+                    ..at(d)
+                },
+            )
+        };
+        let has = |g: &str, lines: &[&str]| {
+            let mut left = g;
+            for l in lines {
+                let k = left.find(l).unwrap_or_else(|| panic!("{l:?} not in\n{g}"));
+                left = &left[k + l.len()..];
+            }
+        };
+        // Renishaw's cycles: the probe does not turn, its length counts, it is switched on
+        // over the work and off again
+        for d in [Dialect::Fanuc, Dialect::Haas] {
+            has(
+                &with(d),
+                &[
+                    "T9 M06\nG00 X10. Y12.\nG43 H09 Z30.\nG65 P9832\n",
+                    "G65 P9810 Z6. F2000.\nG65 P9811 Z0. Q5. S1\nG65 P9810 Z30. F2000.\n",
+                    "G00 X-34. Y5.\nG65 P9810 Z-8. F2000.\nG65 P9811 X-25. Q5. S1\n",
+                    "G65 P9814 D40. Q5. S1\n",
+                    "G65 P9833\n",
+                    "T1 M06\nS5000 M03\nM08\n",
+                ],
+            );
+        }
+        // LinuxCNC: two touches, and the place of the touch made the one of the drawing
+        has(
+            &with(Dialect::LinuxCnc),
+            &[
+                "G43 H9 Z30\nG1 Z6 F2000\nG38.2 Z-5 F200\nG91\nG1 Z2 F2000\nG90\nG38.2 Z-5 F40\n",
+                "G10 L20 P1 Z[0+#<_Z>-#5063]\nG1 Z6 F2000\nG1 Z30 F2000\n",
+                "G38.2 X-23 F200\nG91\nG1 X-2 F2000\nG90\nG38.2 X-23 F40\n",
+                "G10 L20 P1 X[-28+#<_X>-#5061]\n",
+                "G38.2 X-14 F200\n",
+                "#<low>=#5061\nG1 X19 F2000\nG38.2 X30 F200\n",
+                "#<high>=#5061\nG1 X[[#<low>+#<high>]/2] F2000\nG10 L20 P1 X8\n",
+                "#<high>=#5062\nG1 Y[[#<low>+#<high>]/2] F2000\nG10 L20 P1 Y0\n",
+            ],
+        );
+        // Siemens: the language's own measuring, the frame of G54
+        has(
+            &with(Dialect::Sinumerik),
+            &[
+                "T9\nM6\nG0 X10 Y12\nD1 Z30\nSPOS=0\n",
+                "MEAS=1 G1 X-23 F200\nSTOPRE\nWHILE $AC_MEA[1]==0\n",
+                "R99=$AA_MW[X]\n",
+                "$P_UIFR[1,X,TR]=$P_UIFR[1,X,TR]+R99-(-28)\nG54\n",
+                "$P_UIFR[1,Y,TR]=$P_UIFR[1,Y,TR]+(R98+R99)/2-(0)\nG54\n",
+            ],
+        );
+        // Heidenhain: cycles that write the row of the preset table
+        has(
+            &with(Dialect::Heidenhain),
+            &[
+                "TOOL CALL 9 Z\n",
+                "TCH PROBE 417 PRESET IN TS AXIS ~\n  Q263=+10 ",
+                "  Q333=+0 ;PRESET ~\n",
+                "TCH PROBE 419 PRESET IN ONE AXIS ~\n  Q263=-25 ;1ST POINT 1ST AXIS ~\n  Q264=+5 ",
+                "  Q261=-5 ;MEASURING HEIGHT ~\n",
+                "  Q272=1 ;MEASURING AXIS ~\n  Q267=+1 ;TRAVERSE DIRECTION ~\n  Q305=1 ",
+                "  Q333=-25 ;PRESET ~\n",
+                "TCH PROBE 412 PRESET INSIDE CIRCLE ~\n  Q321=+8 ",
+                "  Q262=40 ;NOMINAL DIAMETER ~\n",
+                "  Q331=+8 ;PRESET ~\n  Q332=+0 ;PRESET ~\n",
+            ],
+        );
+        // the spindle never turns while the probe is in it
+        for d in Dialect::ALL {
+            let g = with(d);
+            let k = g.find("T9 D6").unwrap();
+            let end = g[k..].find("(T1)").or(g[k..].find("; T1")).unwrap();
+            let held = &g[k..k + end];
+            assert!(!held.contains("M3") && !held.contains("M03"), "{d:?}\n{g}");
+            assert!(!held.contains("M8") && !held.contains("M08"), "{d:?}\n{g}");
+        }
+        // what a control cannot measure is said, and it stops there
+        let g = with(Dialect::Grbl);
+        assert_eq!(g.matches("not on this controller").count(), 2, "{g}");
+        has(
+            &g,
+            &[
+                "(not on this controller: top measured)\nM0\n",
+                "G38.2 X-23 F200\nG91\nG1 X-2 F2000\nG90\nG38.2 X-23 F40\nG10 L20 P1 X-28\nG1 X-34 F2000\nG1 Z30 F2000\n",
+                "(not on this controller: middle of a groove measured)\nM0\n",
+            ],
+        );
+        // on the third work offset
+        let mut p = measuring();
+        p.moves.insert(
+            0,
+            Move::Side {
+                offset: 2,
+                turn: Vec::new(),
+                stop: false,
+                note: "other".into(),
+            },
+        );
+        has(&write(&p, &at(Dialect::Haas)), &["G56\n", " S3\n"]);
+        has(
+            &write(&p, &at(Dialect::Sinumerik)),
+            &["G56\n", "$P_UIFR[3,Z,TR]=", "G56\n"],
+        );
     }
 
     #[test]

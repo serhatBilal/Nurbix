@@ -426,6 +426,36 @@ pub enum What {
         /// This much of the part's length left out at each end.
         ends: [f64; 2],
     },
+    /// Where the work really is, found by a touch probe: the setup's work offset is corrected
+    /// by it ([`crate::job_probe`]).
+    Measure {
+        /// What of the blank is touched along X and along Y.
+        x: Spot,
+        y: Spot,
+        /// Its top too.
+        top: bool,
+        /// These faces of the parts instead.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<FacePick>,
+        /// Sides are touched this far below their upper edge.
+        deep: f64,
+        /// How far off the zero set by hand may be.
+        within: f64,
+        /// How fast the probe goes where nothing should be (mm/min).
+        travel: f64,
+    },
+}
+
+/// What a probe looks for along an axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Spot {
+    No,
+    /// The side at the axis' low end, or at its high end.
+    Low,
+    High,
+    /// The middle between both.
+    Middle,
 }
 
 /// Which way the lines over a surface run.
@@ -523,6 +553,7 @@ impl What {
             What::Side { .. } => "Walls with the tool's side",
             What::Round { rough: true, .. } => "Roughing round an axis",
             What::Round { .. } => "Finishing round an axis",
+            What::Measure { .. } => "Zero found by a probe",
         }
     }
 
@@ -536,6 +567,7 @@ impl What {
             What::Surface { .. } | What::Follow { .. } | What::Round { .. } => t.kind.mills(),
             What::Side { .. } => matches!(t.kind, ToolKind::Flat | ToolKind::Bull),
             What::Holes { .. } => t.kind.holes(),
+            What::Measure { .. } => t.kind == ToolKind::Probe,
         }
     }
 }
@@ -599,7 +631,7 @@ impl Op {
                 set(apart, 100.0 * t.stepover);
             }
             What::Round { apart, .. } => set(apart, t.stepover * t.diameter),
-            What::Holes { .. } | What::Side { .. } => {}
+            What::Holes { .. } | What::Side { .. } | What::Measure { .. } => {}
         }
     }
 
@@ -631,7 +663,7 @@ impl Op {
 }
 
 /// A new operation of each kind with what most parts take.
-pub fn usual() -> [What; 9] {
+pub fn usual() -> [What; 10] {
     [
         What::Face {
             stepdown: 1.0,
@@ -707,6 +739,15 @@ pub fn usual() -> [What; 9] {
             tolerance: 0.01,
             core: 0.0,
             ends: [0.0; 2],
+        },
+        What::Measure {
+            x: Spot::Low,
+            y: Spot::Low,
+            top: true,
+            faces: Vec::new(),
+            deep: 5.0,
+            within: 3.0,
+            travel: 2000.0,
         },
     ]
 }
@@ -1140,10 +1181,18 @@ pub struct Bench<'a> {
     all: &'a TriMesh,
     /// What holds the parts.
     pub held: &'a TriMesh,
+    /// The blank as it was at first, in the setup's axes and in the world.
+    pub blank: &'a TriMesh,
+    pub whole: &'a TriMesh,
+    /// What was made before: the setups, and the operations of this one.
+    pub job: &'a Job,
+    pub before: (&'a [PlannedSetup], &'a [PlannedOp]),
+    /// Which setup of the job this is.
+    pub setup: usize,
     /// The parts' top and bottom.
     top: f64,
     bottom: f64,
-    now: &'a Stock,
+    pub now: &'a Stock,
     pub tool: &'a ToolDef,
 }
 
@@ -1311,6 +1360,7 @@ impl Bench<'_> {
             What::Follow { .. } | What::Side { .. } | What::Round { .. } => {
                 Err("this operation leans the tool".into())
             }
+            What::Measure { .. } => crate::job_probe::measure(self, op, title).map(|m| m.program),
         }
     }
 
@@ -1405,6 +1455,7 @@ fn cell_of(job: &Job, s: &Setup, (w, d): (f64, f64)) -> [f64; 2] {
     let mills = |o: &&Op| o.on;
     let small = (s.ops.iter().filter(mills))
         .filter_map(|o| job.tools.iter().find(|t| t.number == o.tool))
+        .filter(|t| t.kind != ToolKind::Probe)
         .map(|t| t.diameter)
         .fold(f64::MAX, f64::min);
     let small = if small == f64::MAX { 8.0 } else { small };
@@ -1455,6 +1506,7 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
     for (index, (s, (side, room, _))) in job.setups.iter().zip(views).enumerate() {
         let mesh = side.mesh(&part);
         let holding = side.mesh(&held);
+        let raw = side.mesh(&work.blank);
         let mut all = mesh.clone();
         all.append(&holding);
         all.append(&plugs(job, input, &side));
@@ -1493,6 +1545,11 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
                     part: &mesh,
                     all: &all,
                     held: &holding,
+                    blank: &raw,
+                    whole: &work.blank,
+                    job,
+                    before: (&setups, &ops),
+                    setup: index,
                     top: hi.z,
                     bottom: lo.z,
                     now: &now,
@@ -1555,7 +1612,14 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
                         notes: made.notes,
                     });
                 }
-                let mut program = bench.work(op, &op.title(&job.tools))?;
+                let title = op.title(&job.tools);
+                let (mut program, notes) = match op.what {
+                    What::Measure { .. } => {
+                        let m = crate::job_probe::measure(&bench, op, &title)?;
+                        (m.program, m.notes)
+                    }
+                    _ => (bench.work(op, &title)?, Vec::new()),
+                };
                 let run = |program: &Program| {
                     let mut sim = Sim::on((*now).clone(), &mesh, 0.02_f64.max(0.05 * cell));
                     if !holding.triangles.is_empty() {
@@ -1579,7 +1643,7 @@ pub fn plan(job: &Job, input: &Input, limits: &Limits) -> Result<Planned, String
                     report,
                     after: Arc::new(sim.stock),
                     carved: None,
-                    notes: Vec::new(),
+                    notes,
                 })
             })();
             if let Ok(m) = &made {
@@ -1863,7 +1927,7 @@ pub fn suggest(job: &mut Job, input: &Input, library: &[ToolDef]) -> Result<usiz
 }
 
 /// Leaves the operations out of a job, and of what was worked out for it, that turned out to
-/// cut nothing (a tap cuts a thread, which is not seen). How many.
+/// cut nothing (a tap cuts a thread, which is not seen; a probe cuts nothing). How many.
 pub fn prune(job: &mut Job, planned: &mut Planned, limits: &Limits) -> usize {
     let mut n = 0;
     for s in planned.setups.iter_mut().rev() {
@@ -1877,7 +1941,7 @@ pub fn prune(job: &mut Job, planned: &mut Planned, limits: &Limits) -> usize {
                 continue;
             };
             let tool = job.tools.iter().find(|t| t.number == op.tool);
-            let taps = tool.is_some_and(|t| t.kind == ToolKind::Tap);
+            let taps = tool.is_some_and(|t| matches!(t.kind, ToolKind::Tap | ToolKind::Probe));
             match &s.ops[k].made {
                 Ok(m) if taps || m.report.removed > least => continue,
                 Ok(m) => planned.seconds -= m.time.total + limits.tool_change,
@@ -2079,6 +2143,16 @@ pub fn programs(
             }
             (tool, rpm, still) = (Some(t.number), op.spindle, false);
             let cuts = made.program.moved(angle, by);
+            for m in &cuts.moves {
+                let Move::Find(f) = m else { continue };
+                if let Some(p) = style.lacks(f) {
+                    return Err(format!(
+                        "'{}' cannot measure this: its text '{}' is empty",
+                        style.name,
+                        p.about().name
+                    ));
+                }
+            }
             if homes || machine.is_some() {
                 // over the work first, then down (the tool changer leaves the tool high up)
                 let first = cuts.moves.iter().find_map(|m| match *m {
@@ -2333,7 +2407,7 @@ pub fn sheet(job: &Job, planned: &Planned, title: &str) -> String {
                 &[
                     (o.index + 1).to_string(),
                     op.told(&job.tools),
-                    num(op.spindle),
+                    known(op.spindle),
                     num(op.feed),
                     time,
                     note,

@@ -53,7 +53,7 @@ pub(super) struct Controllers {
 }
 
 /// The parts as they are listed.
-const GROUPS: [(&str, &[Part]); 8] = [
+const GROUPS: [(&str, &[Part]); 9] = [
     (
         "Program",
         &[
@@ -73,6 +73,7 @@ const GROUPS: [(&str, &[Part]); 8] = [
             Part::Home,
             Part::SpindleOn,
             Part::SpindleOff,
+            Part::Still,
             Part::LaserOn,
             Part::CoolantOn,
             Part::CoolantOff,
@@ -89,6 +90,19 @@ const GROUPS: [(&str, &[Part]); 8] = [
             Part::Repeat,
             Part::Dwell,
             Part::Probe,
+        ],
+    ),
+    (
+        "Measuring",
+        &[
+            Part::ProbeOn,
+            Part::ProbeOff,
+            Part::FindTop,
+            Part::FindSide,
+            Part::FindWall,
+            Part::FindGroove,
+            Part::FindBoss,
+            Part::FindHole,
         ],
     ),
     (

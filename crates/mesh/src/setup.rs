@@ -102,7 +102,9 @@ impl Work {
     fn stands(&self, p: Vec3, slack: f64) -> bool {
         self.cuts.iter().all(|(side, stock)| {
             let q = side.to(p);
-            stock.height(q.x, q.y).is_none_or(|h| q.z <= h + slack)
+            // (cut down to the blank's very bottom is cut through: no film of no thickness)
+            let there = |h: f64| h > stock.bottom + slack && q.z <= h + slack;
+            stock.height(q.x, q.y).is_none_or(there)
         }) && self.carved.iter().all(|c| c.air(c.side.to(p)) <= slack)
     }
 
