@@ -129,6 +129,7 @@ pub(super) enum Cmd {
     VCarve,
     OpenGcode,
     ToolLibrary,
+    CuttingData,
     Controllers,
     MachiningJob,
     Turning,
@@ -655,6 +656,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::ToolLibrary,
         "CAM > Tool library…",
         "takım kütüphanesi freze",
+    ),
+    (
+        Cmd::CuttingData,
+        "CAM > Cutting data…",
+        "speeds and feeds rpm chip load kesme hızı devir ilerleme hesaplama malzeme güç tork",
     ),
     (
         Cmd::Controllers,
@@ -1635,6 +1641,7 @@ impl NurbixApp {
                 self.gcode_open_file();
             }
             Cmd::ToolLibrary => self.tools.open = true,
+            Cmd::CuttingData => self.speeds.open = true,
             Cmd::Controllers => self.open_controllers(),
             Cmd::MachiningJob => self.open_jobs(),
             Cmd::Turning => self.open_lathe(),

@@ -95,6 +95,7 @@ impl Session {
         if let Some(c) = args.get("controller").and_then(Value::as_str) {
             job.output.take(&crate::controls::Chosen::find(c)?);
         }
+        crate::mcp_speeds::take(&mut job.cutting, args)?;
         self.refresh();
         let input = Input::of(&job, &self.bodies, &self.cache)?;
         let limits = Default::default();
@@ -103,11 +104,19 @@ impl Session {
         if job.setups.iter().all(|s| s.ops.is_empty()) {
             return Err("the job has no operations: give them in 'job', or 'suggest' some".into());
         }
+        let mut unset = Vec::new();
+        if flag("speeds") {
+            if job.cutting.material().is_none() {
+                return Err("say what is cut with 'material'".into());
+            }
+            unset = crate::job_speeds::set_all(&mut job).1;
+        }
         let mut planned = plan(&job, &input, &limits)?;
         if suggested {
             prune(&mut job, &mut planned, &limits);
         }
         let mut said = report(&job, &planned);
+        said.extend(unset.iter().map(|w| format!("speeds not set: {w}")));
         if let Some(p) = args.get("path").and_then(Value::as_str) {
             if !sound(&planned) && !flag("anyway") {
                 said.insert(

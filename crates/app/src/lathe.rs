@@ -9,6 +9,7 @@
 
 use crate::i18n::tf;
 use crate::job::Output;
+use crate::job_speeds::Cutting;
 use crate::lathe_tools::{LatheKind, LatheTool};
 use crate::model::{Body, BuiltCache, Geometry};
 use crate::thread::Thread;
@@ -97,6 +98,9 @@ pub struct Job {
     pub tools: Vec<LatheTool>,
     #[serde(default = "output")]
     pub output: Output,
+    /// What is cut and the motor's power, which speeds follow from.
+    #[serde(default, skip_serializing_if = "Cutting::none")]
+    pub cutting: Cutting,
 }
 
 fn output() -> Output {
@@ -115,6 +119,7 @@ impl Default for Job {
             machine: Machine::default(),
             setups: Vec::new(),
             tools: Vec::new(),
+            cutting: Cutting::default(),
             output: output(),
         }
     }
@@ -199,6 +204,48 @@ pub enum What {
         #[serde(default)]
         leave: f64,
     },
+}
+
+/// The operations there are, with usual settings.
+pub fn usual() -> Vec<What> {
+    let mut out = vec![What::Face {
+        depth: 1.5,
+        leave: 0.0,
+    }];
+    for inside in [false, true] {
+        out.push(What::Rough {
+            inside,
+            depth: if inside { 1.0 } else { 2.0 },
+            leave: 0.3,
+        });
+        out.push(What::Finish { inside, leave: 0.0 });
+        out.push(What::Groove {
+            inside,
+            peck: 0.0,
+            over: 0.4,
+        });
+        out.push(What::Thread {
+            inside,
+            major: 20.0,
+            pitch: 2.5,
+            from: 0.0,
+            to: -20.0,
+            passes: 0,
+            spring: 1,
+        });
+    }
+    out.insert(
+        1,
+        What::Drill {
+            tip: None,
+            peck: 0.0,
+        },
+    );
+    out.push(What::PartOff {
+        peck: 0.0,
+        leave: 0.0,
+    });
+    out
 }
 
 impl What {
@@ -309,6 +356,14 @@ impl Op {
 }
 
 impl Job {
+    /// The job without what its speeds were worked out from: no toolpath hangs on that.
+    pub fn but_cutting(&self) -> Job {
+        let mut job = self.clone();
+        job.cutting = Cutting::default();
+        job.tools.iter_mut().for_each(|t| t.carbide = false);
+        job
+    }
+
     /// The number `tool` has in the job, put into it if it is not there yet.
     pub fn with_tool(&mut self, tool: &LatheTool) -> u32 {
         let same = |t: &&LatheTool| {
@@ -1147,6 +1202,8 @@ pub fn suggest(job: &Job, input: &Input, library: &[LatheTool]) -> Result<(Job, 
     if now.setups.iter().all(|s| s.ops.is_empty()) {
         return Err("the library has no lathe tools for this part".into());
     }
+    // (where the material is known they run by it, not by the library)
+    crate::lathe_speeds::set_all(&mut now);
     let mut planned = plan(&now, input)?;
     // what turned out to do nothing goes
     for s in planned.setups.iter_mut() {
@@ -1499,6 +1556,16 @@ pub fn report(job: &Job, input: &Input, planned: &Planned) -> Vec<String> {
                         m.report.removed
                     ));
                     out.extend(m.troubles.iter().map(|t| format!("    WARNING: {t}")));
+                    let op = &setup.ops[o.index];
+                    if let Some(t) = job.tools.iter().find(|t| t.number == op.tool) {
+                        use crate::lathe_speeds::{load, troubles};
+                        let load = load(op, t, &job.cutting);
+                        out.extend(
+                            load.map(|l| format!("    {}", crate::job_speeds::line(&l, false))),
+                        );
+                        let wrong = troubles(op, t, &job.cutting, job.machine.most);
+                        out.extend(wrong.iter().map(|w| format!("    note: {w}")));
+                    }
                 }
             }
         }

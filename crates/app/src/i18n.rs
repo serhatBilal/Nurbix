@@ -58,7 +58,7 @@ pub fn turkish() -> bool {
     lang() == Lang::Tr
 }
 
-fn table() -> &'static HashMap<&'static str, &'static str> {
+pub(crate) fn table() -> &'static HashMap<&'static str, &'static str> {
     static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let all = turkish::PAIRS.iter().chain(turkish_said::SAID);

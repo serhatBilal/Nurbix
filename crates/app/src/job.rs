@@ -7,6 +7,7 @@
 use crate::controls::Chosen;
 use crate::i18n::tf;
 use crate::job_lean;
+use crate::job_speeds::{set, Cutting};
 use crate::model::{Body, BuiltCache, FaceRef};
 use crate::tooling::{num, ToolDef, ToolKind};
 use nurbix_brep::{Part, TessParams, Xform};
@@ -51,6 +52,9 @@ pub struct Job {
     pub turning: Turning,
     #[serde(default)]
     pub output: Output,
+    /// What is cut and what the machine can do, which speeds and feeds follow from.
+    #[serde(default, skip_serializing_if = "Cutting::none")]
+    pub cutting: Cutting,
 }
 
 /// What the parts are cut from.
@@ -1641,6 +1645,16 @@ pub const SIDES: [(&str, [f64; 3]); 6] = [
 ];
 
 impl Job {
+    /// The job without what its speeds were worked out from: no toolpath hangs on that.
+    pub fn but_cutting(&self) -> Job {
+        let mut job = self.clone();
+        job.cutting = Cutting::default();
+        job.tools
+            .iter_mut()
+            .for_each(|t| (t.hss, t.teeth) = (None, 0));
+        job
+    }
+
     /// A tool for the job: the one it has already, else a copy of `t` under a number that is
     /// free. Its number.
     pub fn with_tool(&mut self, t: &ToolDef) -> u32 {
@@ -1726,6 +1740,7 @@ pub fn drill_ops(job: &mut Job, setup: usize, input: &Input, library: &[ToolDef]
         if let What::Holes { peck, .. } = &mut op.what {
             *peck = (0.75 * d).max(0.5);
         }
+        let _ = set(&mut op, t, &job.cutting);
         job.setups[setup].ops.push(op);
         n += 1;
     }
@@ -1837,6 +1852,8 @@ pub fn suggest(job: &mut Job, input: &Input, library: &[ToolDef]) -> Result<usiz
                 Some(top) => Depth::Under { top },
                 None => Depth::Bottom { past },
             };
+            // (where the material is known the tool runs by it, not by the library)
+            let _ = set(&mut op, t, &job.cutting);
             job.setups[k].ops.push(op);
             n += 1;
         }
@@ -2141,6 +2158,15 @@ pub fn report(job: &Job, planned: &Planned) -> Vec<String> {
                     ));
                     out.extend(m.troubles().iter().map(|t| format!("    WARNING: {t}")));
                     out.extend(m.notes.iter().map(|t| format!("    note: {t}")));
+                    let op = &setup.ops[o.index];
+                    if let Some(t) = job.tools.iter().find(|t| t.number == op.tool) {
+                        let load = crate::job_speeds::load(op, t, &job.cutting);
+                        out.extend(load.map(|l| {
+                            format!("    {}", crate::job_speeds::line(&l, t.kind.mills()))
+                        }));
+                        let wrong = crate::job_speeds::troubles(op, t, &job.cutting);
+                        out.extend(wrong.iter().map(|w| format!("    note: {w}")));
+                    }
                 }
             }
         }

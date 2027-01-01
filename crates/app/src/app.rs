@@ -79,6 +79,7 @@ mod properties;
 mod pulling;
 mod punch;
 mod quality;
+mod speeds;
 mod through;
 pub(crate) use deviation::measured as deviation_measured;
 pub(crate) use quality::between;
@@ -540,6 +541,7 @@ pub struct NurbixApp {
     explode_axes: [bool; 3],
     exploding: exploding::Exploding,
     controllers: controllers::Controllers,
+    speeds: speeds::SpeedsState,
     /// Modify ▸ Split body, while open.
     split: Option<SplitDialog>,
     /// Create ▸ Reference geometry, while open.
@@ -920,6 +922,7 @@ impl NurbixApp {
             explode_axes: [true; 3],
             exploding: Default::default(),
             controllers: Default::default(),
+            speeds: Default::default(),
             split: None,
             ref_dialog: None,
             hole_dialog: None,
@@ -1539,6 +1542,7 @@ impl eframe::App for NurbixApp {
         self.relief_dialog_ui(ctx);
         self.tool_library_ui(ctx);
         self.controllers_ui(ctx);
+        self.speeds_ui(ctx);
         self.minkowski_dialog_ui(ctx);
         self.vcarve_dialog_ui(ctx);
         self.gcode_dialog_ui(ctx);

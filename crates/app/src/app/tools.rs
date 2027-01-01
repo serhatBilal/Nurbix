@@ -18,6 +18,8 @@ pub struct ToolLibrary {
     /// The tool numbers the 2.5D and the 3-axis paths are cut with (in a job).
     pub rough_tool: Option<u32>,
     pub finish_tool: Option<u32>,
+    /// What they are to cut when their speeds are filled in.
+    pub cutting: crate::job_speeds::Cutting,
 }
 
 /// What a click in the library asks for.
@@ -35,15 +37,16 @@ impl NurbixApp {
         let tools = self.tools.tools.get_or_insert_with(load_library);
         let (mut use_, mut gone, mut save, mut reset, mut close) =
             (None, None, false, false, false);
+        let mut fill = false;
         crate::ui::task_window(tr("Tool library"))
-            .floating(900.0, 520.0)
+            .floating(1040.0, 560.0)
             .show(ctx, |ui| {
                 ui.weak(tr(
                     "Your tools and their cutting data (kept for you, not in the project). Use puts a tool into a CAM window; its number is the T a job changes to.",
                 ));
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    egui::Grid::new("tool-library").striped(true).num_columns(12).show(ui, |ui| {
-                        for h in ["T", "Name", "Kind", "D", "r / angle", "Feed", "Plunge", "rpm", "Stepdown", "Stepover %", "Use", ""] {
+                    egui::Grid::new("tool-library").striped(true).num_columns(14).show(ui, |ui| {
+                        for h in ["T", "Name", "Kind", "D", "r / angle", "HSS", "Teeth", "Feed", "Plunge", "rpm", "Stepdown", "Stepover %", "Use", ""] {
                             ui.strong(tr(h));
                         }
                         ui.end_row();
@@ -68,6 +71,17 @@ impl NurbixApp {
                                 _ => {
                                     ui.label("");
                                 }
+                            }
+                            let mut hss = t.of_hss();
+                            let of = ui.checkbox(&mut hss, "");
+                            if of.changed() {
+                                t.hss = Some(hss);
+                            }
+                            of.on_hover_text(tr("Of high-speed steel; if not ticked, of carbide"));
+                            let mut teeth = t.cuts();
+                            let drag = egui::DragValue::new(&mut teeth).speed(0.05).range(1..=40);
+                            if ui.add_enabled(t.kind.mills(), drag).changed() {
+                                t.teeth = teeth;
                             }
                             ui.add(egui::DragValue::new(&mut t.feed).speed(5.0).range(1.0..=1e5));
                             ui.add(egui::DragValue::new(&mut t.plunge).speed(5.0).range(1.0..=1e5));
@@ -99,7 +113,23 @@ impl NurbixApp {
                         }
                     });
                 });
+                let cutting = &mut self.tools.cutting;
+                egui::Grid::new("library-material")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        super::speeds::material_rows(ui, "library-stuff", cutting);
+                    });
                 ui.horizontal(|ui| {
+                    fill = ui
+                        .add_enabled(
+                            cutting.material().is_some(),
+                            egui::Button::new(tr("Fill in speeds and feeds")),
+                        )
+                        .on_hover_text(tr(
+                            "For every tool, by this material and the tool's own depth of cut and stepover",
+                        ))
+                        .on_disabled_hover_text(tr("Say what is cut"))
+                        .clicked();
                     if ui.button(tr("Add tool")).clicked() {
                         let number = tools.iter().map(|t| t.number).max().unwrap_or(0) + 1;
                         let mut t = default_library()[0].clone();
@@ -114,6 +144,11 @@ impl NurbixApp {
             });
         if let Some(k) = gone {
             tools.remove(k);
+        }
+        if fill {
+            tools
+                .iter_mut()
+                .for_each(|t| crate::job_speeds::fill(t, &self.tools.cutting));
         }
         if reset {
             *tools = default_library();

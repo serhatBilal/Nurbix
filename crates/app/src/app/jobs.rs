@@ -2,6 +2,7 @@
 //! out of what, the setups and their operations, the toolpaths worked out and looked at move by
 //! move, and the G-code of it all.
 
+use super::speeds::{edge_rows, limit_rows, material_rows, op_speeds};
 use super::NurbixApp;
 use crate::controls::Chosen;
 use crate::gpu::LineVertex;
@@ -11,6 +12,7 @@ use crate::job::{
     Stance, Turning, Way, What, Which, Zero, SIDES,
 };
 use crate::job_show::{axes, coarse, paths, shape, solid, tone, Player, Solid};
+use crate::job_speeds::{set_all, Cutting};
 use crate::model::refresh_cache;
 use crate::tooling::{load_library, num, ToolDef, ToolKind};
 use eframe::egui::{self, Color32, RichText};
@@ -83,6 +85,8 @@ enum Do {
     Work,
     Suggest,
     Drills,
+    Speeds,
+    Say(String),
     Save,
     Sheet,
     AddSetup([f64; 3], String),
@@ -126,7 +130,17 @@ impl NurbixApp {
         self.jobs.open = true;
         self.lathe.open = false;
         if self.settings.machining.is_none() {
-            let mut job = Job::default();
+            // (the machine is most likely the same as last time, the material what the body is of)
+            let kept = crate::prefs::get("machine");
+            let mut job = Job {
+                cutting: kept
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default(),
+                ..Job::default()
+            };
+            let seen = self.bodies.iter().find(|b| b.visible);
+            let of = seen.and_then(|b| Cutting::guess(1000.0 * b.density));
+            job.cutting.material = of.map_or(String::new(), |m| m.key.into());
             job.setups
                 .push(Setup::new(tr("Top").to_string(), SIDES[0].1, 0));
             self.settings.machining = Some(job);
@@ -149,7 +163,19 @@ impl NurbixApp {
             self.job_work(false);
             self.jobs.op = name.ends_with("-op").then_some(1);
         } else {
+            // ("job-speeds": of a known material, on a small machine)
+            let speeds = name == "job-speeds";
+            if let (true, Some(job)) = (speeds, &mut self.settings.machining) {
+                job.cutting = Cutting {
+                    material: "stainless".into(),
+                    rpm: 10_000.0,
+                    feed: 5000.0,
+                    power: 1.5,
+                    ..Cutting::default()
+                };
+            }
             self.job_do(Do::Suggest);
+            self.jobs.op = speeds.then_some(1);
         }
         self.jobs.setup = usize::from(name == "job-under");
         self.jobs.show.compare = name.ends_with("-part");
@@ -170,17 +196,18 @@ impl NurbixApp {
         self.jobs.library.get_or_insert_with(load_library).clone()
     }
 
-    /// Whether what was worked out is still of the job and the bodies as they are.
     /// The job as worked out, if it still is the same one.
     pub(super) fn job_planned(&self) -> Option<Arc<Planned>> {
         let made = self.jobs.outcome.as_ref().filter(|_| self.job_fresh());
         made.map(|o| o.planned.clone())
     }
 
+    /// Whether what was worked out is still of the job and the bodies as they are.
     fn job_fresh(&self) -> bool {
         self.jobs.outcome.as_ref().is_some_and(|o| {
             let ids: Vec<u64> = o.bodies.iter().map(|b| b.0).collect();
-            self.settings.machining.as_ref() == Some(&o.job) && self.state_of(&ids) == o.bodies
+            let same = |j: &Job| *j == o.job || j.but_cutting() == o.job.but_cutting();
+            self.settings.machining.as_ref().is_some_and(same) && self.state_of(&ids) == o.bodies
         })
     }
 
@@ -317,6 +344,17 @@ impl NurbixApp {
                     self.job_work(true);
                 }
                 return;
+            }
+            Do::Say(said) => {
+                self.status = said;
+                return;
+            }
+            Do::Speeds => {
+                let (n, wrong) = set_all(&mut job);
+                self.status = match wrong.first() {
+                    None => tf!("Machining job: {} operations run by the material", n),
+                    Some(w) => tf!("Machining job: {}", tr_said(w)),
+                };
             }
             Do::AddSetup(toward, name) => {
                 let offset = (job.setups.len() as u32).min(5);
@@ -647,6 +685,14 @@ impl NurbixApp {
                 {
                     ask.push(Do::Suggest);
                 }
+                if ui
+                    .add_enabled(some && job.cutting.material().is_some(), egui::Button::new(tr("Speeds by the material")))
+                    .on_hover_text(tr("Spindle and feeds of every operation as the material, its tool and the machine ask for them, and passes no deeper than suits the tool"))
+                    .on_disabled_hover_text(tr("Say under Work what the part is made of"))
+                    .clicked()
+                {
+                    ask.push(Do::Speeds);
+                }
             });
             match (&outcome, fresh) {
                 (Some(p), true) => outcome_ui(ui, &job, p, state, &mut ask),
@@ -677,6 +723,17 @@ impl NurbixApp {
             });
         });
         if job != before {
+            if job.cutting.limits() != before.cutting.limits() {
+                // (kept for the next job, without what this one is made of)
+                let machine = Cutting {
+                    material: String::new(),
+                    pace: String::new(),
+                    ..job.cutting.clone()
+                };
+                if let Ok(v) = serde_json::to_value(machine) {
+                    crate::prefs::set("machine", v);
+                }
+            }
             self.settings.machining = Some(job);
             self.dirty = true;
         }
@@ -769,6 +826,11 @@ fn stock_ui(ui: &mut egui::Ui, job: &mut Job, names: (&str, &str, &str), ask: &m
             }
         }
     });
+    egui::Grid::new("job_material")
+        .num_columns(2)
+        .show(ui, |ui| {
+            material_rows(ui, "job_stuff", &mut job.cutting);
+        });
 }
 
 /// The setups and the operations of the picked one.
@@ -1053,6 +1115,13 @@ fn op_ui(
             [1.0, 1e5],
         );
         value(ui, tr("Spindle (rpm)"), &mut op.spindle, 50.0, [0.0, 1e5]);
+        ui.label("");
+        ui.vertical(|ui| {
+            let mut said = None;
+            op_speeds(ui, job, &mut op, &mut said);
+            ask.extend(said.map(Do::Say));
+        });
+        ui.end_row();
         what_ui(ui, &mut op.what, ask);
         if !crate::job_lean::leans(&op.what) {
             crate::ui::named(ui, tr("Down to"));
@@ -1092,6 +1161,7 @@ fn op_ui(
                 // (its operations follow it)
                 ui.label(format!("T{}", t.number));
                 ui.end_row();
+                edge_rows(ui, "job_edge", t);
                 value(ui, tr("Flute length (mm)"), &mut t.flute, 0.5, [0.0, 500.0]);
                 value(ui, tr("Sticks out (mm)"), &mut t.reach, 0.5, [0.0, 1000.0]);
                 value(
@@ -1577,6 +1647,7 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
             });
             ui.end_row();
         }
+        limit_rows(ui, &mut job.cutting);
         crate::ui::named(ui, tr("Controller"));
         let chosen = job.output.chosen();
         let name = match &chosen {

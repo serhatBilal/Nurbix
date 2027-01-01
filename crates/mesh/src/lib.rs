@@ -34,6 +34,7 @@ pub mod repair;
 pub mod setup;
 pub mod shapes;
 pub mod skeleton;
+pub mod speeds;
 pub mod stock;
 pub mod tessellate;
 pub mod threemf;

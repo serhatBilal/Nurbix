@@ -1,11 +1,14 @@
 //! `NURBIX_POINTER`: the mouse and the keyboard played before a screenshot is taken, one step
 //! a frame, so that what is done by dragging can be looked at and checked. Steps are parted by
-//! `;`: `at X Y` (points), `down`, `up`, `rdown`, `rup`, `key T`, `press T` / `release T`, `hold ctrl` / `hold shift`,
+//! `;`: `at X Y` (points), `down`, `up`, `rdown`, `rup`, `wheel -300` (points, down the page), `key T`, `press T` / `release T`, `hold ctrl` / `hold shift`,
 //! `free` (the modifiers let go), `type some text`, `drop PATH` (a file let go over the window), `copy`, `cut`, `paste`,
 //! `rest 1.5` (seconds), `now` (the picture
 //! even while work goes on in the background), `wait`.
 
-use eframe::egui::{pos2, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
+use eframe::egui::{
+    pos2, vec2, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2,
+    RawInput, TouchPhase,
+};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -78,6 +81,16 @@ impl Script {
             "up" => raw.events.push(button(PointerButton::Primary, false)),
             "rdown" => raw.events.push(button(PointerButton::Secondary, true)),
             "rup" => raw.events.push(button(PointerButton::Secondary, false)),
+            "wheel" => {
+                let by = words.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                raw.events.push(Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0.0, by),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Wheel,
+                    modifiers: self.mods,
+                });
+            }
             "hold" => {
                 self.mods |= match words.next() {
                     Some("shift") => Modifiers::SHIFT,

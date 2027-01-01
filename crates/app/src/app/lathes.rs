@@ -6,8 +6,10 @@ use super::NurbixApp;
 use crate::gpu::LineVertex;
 use crate::i18n::{tf, tr, tr_said};
 use crate::job_show::{tone, Solid};
-use crate::lathe::{self, bar_for, Input, Job, Op, Planned, Setup, What};
+use crate::job_speeds::Cutting;
+use crate::lathe::{self, bar_for, usual, Input, Job, Op, Planned, Setup, What};
 use crate::lathe_show::{axes, paths, solid, Lie, Player};
+use crate::lathe_speeds::{load, set, set_all, troubles};
 use crate::lathe_tools::{load_lathe_tools, save_lathe_tools, LatheKind, LatheTool};
 use crate::model::refresh_cache;
 use crate::tooling::num;
@@ -76,6 +78,8 @@ impl Default for LatheState {
 enum Do {
     Work,
     Suggest,
+    Speeds,
+    Say(String),
     Save,
     Sheet,
     Part,
@@ -107,8 +111,15 @@ impl NurbixApp {
         self.lathe.open = true;
         if self.settings.turning.is_none() {
             let part = self.picked_bodies().first().copied();
+            let of = part.and_then(|id| self.bodies.iter().find(|b| b.id == id));
+            let of = of.or_else(|| self.bodies.iter().find(|b| b.visible));
+            let of = of.and_then(|b| Cutting::guess(1000.0 * b.density));
             self.settings.turning = Some(Job {
                 part,
+                cutting: Cutting {
+                    material: of.map_or(String::new(), |m| m.key.into()),
+                    ..Cutting::default()
+                },
                 ..Job::default()
             });
         }
@@ -121,10 +132,14 @@ impl NurbixApp {
         self.settings.turning = None;
         self.lathe.library = Some(crate::lathe_tools::default_lathe_tools());
         self.open_lathe();
+        if let (true, Some(job)) = (name == "lathe-speeds", &mut self.settings.turning) {
+            job.cutting.material = "alloy-steel".into();
+            job.cutting.power = 3.0;
+        }
         self.lathe_do(Do::Suggest);
         self.lathe.setup = usize::from(name == "lathe-back");
         self.lathe.show.compare = name == "lathe-part";
-        self.lathe.op = (name == "lathe-op").then_some(1);
+        self.lathe.op = matches!(name, "lathe-op" | "lathe-speeds").then_some(1);
         if name == "lathe-play" {
             self.lathe_do(Do::Play);
             self.lathe.playing = false;
@@ -142,7 +157,8 @@ impl NurbixApp {
     fn lathe_fresh(&self) -> bool {
         self.lathe.outcome.as_ref().is_some_and(|o| {
             let ids: Vec<u64> = o.bodies.iter().map(|b| b.0).collect();
-            self.settings.turning.as_ref() == Some(&o.job) && self.state_of(&ids) == o.bodies
+            let same = |j: &Job| *j == o.job || j.but_cutting() == o.job.but_cutting();
+            self.settings.turning.as_ref().is_some_and(same) && self.state_of(&ids) == o.bodies
         })
     }
 
@@ -237,6 +253,17 @@ impl NurbixApp {
             Do::Suggest => {
                 (self.lathe.setup, self.lathe.op) = (0, None);
                 return self.lathe_work(true);
+            }
+            Do::Say(said) => {
+                self.status = said;
+                return;
+            }
+            Do::Speeds => {
+                let (n, wrong) = set_all(&mut job);
+                self.status = match wrong.first() {
+                    None => tf!("Turning: {} operations run by the material", n),
+                    Some(w) => tf!("Turning: {}", tr_said(w)),
+                };
             }
             Do::Save => return self.lathe_save(),
             Do::Sheet => return self.lathe_sheet(),
@@ -494,6 +521,17 @@ impl NurbixApp {
                 {
                     ask.push(Do::Suggest);
                 }
+                if ui
+                    .add_enabled(
+                        some && job.cutting.material().is_some(),
+                        egui::Button::new(tr("Speeds by the material")),
+                    )
+                    .on_hover_text(tr("Speed and feeds of every operation as the material, its tool and the machine ask for them, and cuts no deeper than suits the insert"))
+                    .on_disabled_hover_text(tr("Say above what the part is made of"))
+                    .clicked()
+                {
+                    ask.push(Do::Speeds);
+                }
             });
             match (&outcome, fresh) {
                 (Some((p, _)), true) => outcome_ui(ui, p, state, &mut ask),
@@ -585,6 +623,7 @@ fn bar_ui(
         value(ui, tr("Its hole (mm)"), &mut b.hole, 0.5, wide);
         value(ui, tr("More before the face (mm)"), &mut b.front, 0.1, wide);
         value(ui, tr("More behind the back (mm)"), &mut b.back, 0.5, wide);
+        super::speeds::material_rows(ui, "lathe_stuff", &mut job.cutting);
         ui.label("");
         ui.checkbox(&mut b.sawn, tr("Sawn to length"))
             .on_hover_text(tr(
@@ -592,6 +631,37 @@ fn bar_ui(
             ));
         ui.end_row();
     });
+}
+
+/// Under an operation's feeds: what they ask of the tool and the machine, and a button that sets
+/// them by the material.
+fn speeds_ui(ui: &mut egui::Ui, job: &Job, op: &mut Op, ask: &mut Vec<Do>) {
+    let Some(t) = job.tools.iter().find(|t| t.number == op.tool) else {
+        return;
+    };
+    let most = job.machine.most;
+    if ui
+        .add_enabled(
+            job.cutting.material().is_some(),
+            egui::Button::new(tr("By the material")),
+        )
+        .on_disabled_hover_text(tr("Say above what the part is made of"))
+        .clicked()
+    {
+        let said = match set(op, t, &job.cutting, most) {
+            Ok(s) => s.iter().map(|s| tr_said(s)).collect::<Vec<_>>().join("; "),
+            Err(e) => tr_said(&e),
+        };
+        ask.push(Do::Say(said));
+    }
+    let colours = crate::ui::palette(ui.ctx());
+    if let Some(l) = load(op, t, &job.cutting) {
+        let text = RichText::new(crate::job_speeds::line(&l, false)).small();
+        ui.label(text.color(colours.text_dim));
+    }
+    for w in troubles(op, t, &job.cutting, most) {
+        ui.label(RichText::new(tr_said(&w)).small().color(colours.warn));
+    }
 }
 
 /// The clampings and the operations of the picked one.
@@ -745,48 +815,6 @@ fn setups_ui(
     });
 }
 
-/// The operations there are, with usual settings.
-fn usual() -> Vec<What> {
-    let mut out = vec![What::Face {
-        depth: 1.5,
-        leave: 0.0,
-    }];
-    for inside in [false, true] {
-        out.push(What::Rough {
-            inside,
-            depth: if inside { 1.0 } else { 2.0 },
-            leave: 0.3,
-        });
-        out.push(What::Finish { inside, leave: 0.0 });
-        out.push(What::Groove {
-            inside,
-            peck: 0.0,
-            over: 0.4,
-        });
-        out.push(What::Thread {
-            inside,
-            major: 20.0,
-            pitch: 2.5,
-            from: 0.0,
-            to: -20.0,
-            passes: 0,
-            spring: 1,
-        });
-    }
-    out.insert(
-        1,
-        What::Drill {
-            tip: None,
-            peck: 0.0,
-        },
-    );
-    out.push(What::PartOff {
-        peck: 0.0,
-        leave: 0.0,
-    });
-    out
-}
-
 /// The fields of the picked operation and of its tool.
 fn op_ui(
     ui: &mut egui::Ui,
@@ -840,6 +868,9 @@ fn op_ui(
             0.005,
             [0.001, 5.0],
         );
+        ui.label("");
+        ui.vertical(|ui| speeds_ui(ui, job, &mut op, ask));
+        ui.end_row();
         what_ui(ui, &mut op.what);
         let ranged = matches!(
             op.what,
@@ -920,6 +951,10 @@ fn tool_ui(ui: &mut egui::Ui, t: &mut LatheTool) {
     if t.kind == LatheKind::Drill {
         value(ui, tr("Diameter (mm)"), &mut t.diameter, 0.1, [0.1, 200.0]);
         value(ui, tr("Point angle (°)"), &mut t.point, 0.5, [10.0, 180.0]);
+        ui.label("");
+        ui.checkbox(&mut t.carbide, tr("Of carbide"))
+            .on_hover_text(tr("If not ticked, of high-speed steel"));
+        ui.end_row();
     }
     if t.kind.inner() {
         value(
@@ -1084,6 +1119,13 @@ fn machine_ui(ui: &mut egui::Ui, job: &mut Job) {
                 &mut m.most,
                 50.0,
                 [10.0, 50_000.0],
+            );
+            value(
+                ui,
+                tr("Motor of the spindle (kW)"),
+                &mut job.cutting.power,
+                0.05,
+                [0.0, 500.0],
             );
             value(
                 ui,

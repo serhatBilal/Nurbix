@@ -170,6 +170,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   assistant (`controller`), Python and `nurbix machine`.
 - **Siemens Sinumerik and Heidenhain TNC** (plain language): programs for both, with their cycles, work offsets and
   leaning tools; such programs can be opened and looked at too.
+- **Speeds and feeds by the material.** Say what the part is made of (21 materials, from hardened steel to wood) and
+  what the machine can do, and milling and turning jobs run by it: spindle, feeds, and passes no deeper than the tool
+  bears. Every operation shows its cutting speed, chip, power and torque, and says what does not suit the tool or the
+  motor. The tool library fills in its speeds for a material, and CAM ▸ Cutting data works them out for any tool.
+  Also for the assistant (`cutting_data`).
 
 ### Fixed
 - **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".

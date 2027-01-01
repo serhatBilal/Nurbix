@@ -320,6 +320,7 @@ impl NurbixApp {
                 app.work.inline = true;
                 app.job_demo(d);
             }
+            (_, Some("speeds")) => app.speeds.open = true,
             (_, Some(d @ ("controls" | "controls-wrong" | "controls-none"))) => {
                 app.demo_controllers(d)
             }

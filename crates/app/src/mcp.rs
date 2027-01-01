@@ -284,6 +284,8 @@ fn tools() -> Value {
     all.extend(crate::mcp_compare::tools());
     all.extend(crate::mcp_wires::tools());
     all.push(crate::mcp_controls::tools());
+    all.push(crate::mcp_speeds::tools());
+    crate::mcp_speeds::join(all);
     all.extend(crate::mcp_metal::tools());
     all.extend(crate::mcp_frames::tools());
     all.extend(crate::mcp_sheets::tools());
@@ -733,6 +735,7 @@ impl Session {
             "cam" => self.cam(args),
             "machining" => self.machining(args),
             "controller" => self.controller(args),
+            "cutting_data" => self.cutting_data(args),
             "turning" => self.turning(args),
             "couple" => self.couple(args),
             "motion" => self.motion(args),

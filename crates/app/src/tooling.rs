@@ -91,6 +91,12 @@ pub struct ToolDef {
     pub reach: f64,
     #[serde(default)]
     pub holder: f64,
+    /// Of high-speed steel, not of carbide (none: not said, see [`ToolDef::of_hss`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hss: Option<bool>,
+    /// How many teeth cut (0: not said, see [`ToolDef::cuts`]).
+    #[serde(default)]
+    pub teeth: u32,
 }
 
 impl Default for ToolDef {
@@ -111,6 +117,8 @@ impl Default for ToolDef {
             flute: 0.0,
             reach: 0.0,
             holder: 0.0,
+            hss: None,
+            teeth: 0,
         }
     }
 }
@@ -149,6 +157,34 @@ impl ToolDef {
             reach: self.reach,
             holder: self.holder,
         }
+    }
+
+    /// Whether it is of high-speed steel: as said, or as most of its kind are. (A drill taken for
+    /// carbide that is not would burn; the other way round it is only slow.)
+    pub fn of_hss(&self) -> bool {
+        (self.hss).unwrap_or(matches!(
+            self.kind,
+            ToolKind::Drill | ToolKind::Tap | ToolKind::Reamer
+        ))
+    }
+
+    /// How many teeth it cuts with: as said, as its name says ("3 flutes"), or as most have.
+    pub fn cuts(&self) -> u32 {
+        if self.teeth > 0 {
+            return self.teeth;
+        }
+        let words: Vec<&str> = self.name.split_whitespace().collect();
+        let said = words.windows(2).find_map(|w| {
+            let n = w[0].parse::<u32>().ok()?;
+            let word = w[1].to_lowercase();
+            let teeth = ["flute", "teeth", "tooth", "ağız", "ağızlı", "diş"];
+            (teeth.iter().any(|t| word.starts_with(t)) && (1..=40).contains(&n)).then_some(n)
+        });
+        said.unwrap_or(match self.kind {
+            ToolKind::Ball | ToolKind::Drill | ToolKind::VBit => 2,
+            ToolKind::Flat | ToolKind::Bull | ToolKind::Tap => 3,
+            ToolKind::Reamer => 6,
+        })
     }
 
     /// The angle of a drill's point (degrees).

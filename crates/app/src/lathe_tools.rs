@@ -79,9 +79,11 @@ pub struct LatheTool {
     pub corner: f64,
     #[serde(default)]
     pub depth: f64,
-    /// A drill's diameter.
+    /// A drill's diameter, and whether it is of carbide (else of high-speed steel).
     #[serde(default)]
     pub diameter: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carbide: bool,
     /// The narrowest hole it goes into and how far (0: not known).
     #[serde(default)]
     pub least: f64,
@@ -108,6 +110,7 @@ impl Default for LatheTool {
             corner: 0.0,
             depth: 0.0,
             diameter: 0.0,
+            carbide: false,
             least: 0.0,
             reach: 0.0,
             speed: 150.0,

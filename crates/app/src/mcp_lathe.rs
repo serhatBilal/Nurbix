@@ -36,6 +36,20 @@ impl Session {
         if let Some(d) = args.get("bar").and_then(Value::as_f64) {
             job.blank.diameter = d;
         }
+        crate::mcp_speeds::take(&mut job.cutting, args)?;
+        if let Some(rpm) = args.get("machine").and_then(|m| m.get("rpm")?.as_f64()) {
+            if rpm > 0.0 {
+                job.machine.most = rpm;
+            }
+            job.cutting.rpm = 0.0;
+        }
+        let mut unset = Vec::new();
+        if flag("speeds") {
+            if job.cutting.material().is_none() {
+                return Err("say what is cut with 'material'".into());
+            }
+            unset = crate::lathe_speeds::set_all(&mut job).1;
+        }
         self.refresh();
         let input = Input::of(&job, &self.bodies, &self.cache)?;
         let empty = job.setups.iter().all(|s| s.ops.is_empty());
@@ -49,6 +63,7 @@ impl Session {
             plan(&job, &input)?
         };
         let mut said = report(&job, &input, &planned);
+        said.extend(unset.iter().map(|w| format!("speeds not set: {w}")));
         if let Some(p) = args.get("path").and_then(Value::as_str) {
             if !sound(&planned) && !flag("anyway") {
                 said.insert(
