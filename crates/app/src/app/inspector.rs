@@ -89,6 +89,7 @@ impl NurbixApp {
         let mut open_bends = false;
         let mut open_punch = false;
         let mut open_lofted = false;
+        let mut open_infill = false;
         let mut open_frame = false;
         let mut open_skeleton = false;
         let mut open_fitting = false;
@@ -536,6 +537,13 @@ impl NurbixApp {
                                 self.loft_wanted = Some(id);
                             }
                             ui.end_row();
+                        }
+                        M::Lattice(how) => {
+                            for (name, v) in how.values_mut() {
+                                let least = if name == "Skin thickness" { 0.0 } else { 1e-3 };
+                                dv(ui, name, v, least, &mut geom_changed);
+                            }
+                            open_infill |= super::infill::infill_rows(ui, how);
                         }
                         M::LoftedSheet { how, .. } => {
                             geom_changed |= super::lofted::lofted_rows(ui, how);
@@ -1427,6 +1435,8 @@ impl NurbixApp {
             self.open_bends_of(id, top_at);
         } else if open_punch {
             self.open_punch_of(id, top_at);
+        } else if open_infill {
+            self.open_infill_of(id);
         } else if open_lofted {
             self.open_lofted_of(id);
         } else if open_frame {

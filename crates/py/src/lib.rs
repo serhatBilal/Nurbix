@@ -25,6 +25,7 @@ use pyo3::prelude::*;
 use std::sync::{Arc, OnceLock};
 
 mod cage;
+mod lattice;
 mod more;
 
 type P3 = (f64, f64, f64);
@@ -1157,6 +1158,49 @@ fn read(py: Python<'_>, path: String) -> PyResult<Vec<PyPart>> {
         .map_err(PyIOError::new_err)
 }
 
+/// Named meshes as the bytes of an STL, OBJ, 3MF or glTF (`.glb`) file, by the extension of
+/// `path`.
+fn mesh_bytes(path: &str, meshes: Vec<(String, TriMesh)>) -> Result<Vec<u8>, String> {
+    Ok(match extension(path).as_str() {
+        "stl" | "obj" => {
+            let mut all = TriMesh::default();
+            for (_, m) in &meshes {
+                all.append(m);
+            }
+            if extension(path) == "stl" {
+                nurbix_mesh::io::write_stl_binary(&all)
+            } else {
+                nurbix_mesh::io::write_obj(&all).into_bytes()
+            }
+        }
+        "3mf" => nurbix_mesh::threemf::write_3mf(
+            &meshes
+                .into_iter()
+                .map(|(name, mesh)| nurbix_mesh::threemf::Object {
+                    name,
+                    mesh,
+                    color: None,
+                })
+                .collect::<Vec<_>>(),
+        ),
+        "glb" => nurbix_mesh::gltf::write_glb(
+            &meshes
+                .iter()
+                .map(|(name, mesh)| nurbix_mesh::gltf::Object {
+                    name,
+                    mesh,
+                    color: [0.7, 0.72, 0.75],
+                })
+                .collect::<Vec<_>>(),
+        ),
+        other => {
+            return Err(format!(
+                "'.{other}' files are not written (step, stp, iges, igs, stl, obj, 3mf, glb)"
+            ))
+        }
+    })
+}
+
 /// Write `parts` to `path`: STEP and IGES keep the exact geometry; STL, OBJ, 3MF and glTF
 /// (`.glb`) get its triangles.
 #[pyfunction]
@@ -1178,42 +1222,7 @@ fn write(py: Python<'_>, path: String, parts: Vec<PyRef<'_, PyPart>>) -> PyResul
         let bytes: Vec<u8> = match extension(&path).as_str() {
             "step" | "stp" => nurbix_step::write_step(&solids, &name).into_bytes(),
             "igs" | "iges" => nurbix_iges::write_iges(&solids, &name).0.into_bytes(),
-            "stl" | "obj" => {
-                let mut all = TriMesh::default();
-                for (_, m) in &meshes {
-                    all.append(m);
-                }
-                if extension(&path) == "stl" {
-                    nurbix_mesh::io::write_stl_binary(&all)
-                } else {
-                    nurbix_mesh::io::write_obj(&all).into_bytes()
-                }
-            }
-            "3mf" => nurbix_mesh::threemf::write_3mf(
-                &meshes
-                    .into_iter()
-                    .map(|(name, mesh)| nurbix_mesh::threemf::Object {
-                        name,
-                        mesh,
-                        color: None,
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            "glb" => nurbix_mesh::gltf::write_glb(
-                &meshes
-                    .iter()
-                    .map(|(name, mesh)| nurbix_mesh::gltf::Object {
-                        name,
-                        mesh,
-                        color: [0.7, 0.72, 0.75],
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            other => {
-                return Err(format!(
-                    "'.{other}' files are not written (step, stp, iges, igs, stl, obj, 3mf, glb)"
-                ))
-            }
+            _ => mesh_bytes(&path, meshes)?,
         };
         std::fs::write(&path, bytes).map_err(|e| format!("{path}: {e}"))
     })
@@ -1241,6 +1250,7 @@ fn nurbix(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(more::pipe, m)?)?;
     m.add_function(wrap_pyfunction!(more::relief, m)?)?;
     m.add_function(wrap_pyfunction!(more::minkowski, m)?)?;
+    m.add_function(wrap_pyfunction!(lattice::lattice, m)?)?;
     m.add_function(wrap_pyfunction!(more::drawing, m)?)?;
     m.add_function(wrap_pyfunction!(more::rough_gcode, m)?)?;
     m.add_function(wrap_pyfunction!(more::finish_gcode, m)?)?;

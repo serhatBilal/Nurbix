@@ -254,6 +254,34 @@ def test_sweeps_lofts_pipes_coils_roofs():
     assert close(roof.volume, 100 * math.tan(math.radians(30)) / 12 * 50, 1e-3)
 
 
+def test_lattice():
+    block = nurbix.box(24, 20, 16)
+    top = [i for i, f in enumerate(block.faces) if f.normal and f.normal[2] > 0.9]
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "light.stl")
+        points, triangles = nurbix.lattice(block, size=8, open=top, path=path)
+        assert os.path.getsize(path) == 84 + 50 * len(triangles)
+    assert len(points) > 1000 and max(max(t) for t in triangles) < len(points)
+    assert max(p[2] for p in points) <= 16 + 1e-9
+
+    def volume(points, triangles):
+        v = 0.0
+        for a, b, c in triangles:
+            (x, y, z), q, r = points[a], points[b], points[c]
+            v += x * (q[1] * r[2] - q[2] * r[1]) + y * (q[2] * r[0] - q[0] * r[2])
+            v += z * (q[0] * r[1] - q[1] * r[0])
+        return v / 6
+
+    share = volume(*nurbix.lattice(block, "octet", size=8, fills=0.15, skin=0)) / block.volume
+    assert abs(share - 0.15) < 0.02
+    for wrong in [dict(cell="sponge"), dict(size=-1), dict(open=[9]), dict(fills=2)]:
+        try:
+            nurbix.lattice(block, **wrong)
+            assert False, wrong
+        except ValueError:
+            pass
+
+
 def test_mesh_tools_drawings_and_gcode():
     cube = nurbix.box(10, 10, 10)
     grown = nurbix.minkowski(cube, nurbix.sphere(1))

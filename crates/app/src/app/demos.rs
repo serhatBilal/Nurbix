@@ -476,6 +476,7 @@ impl NurbixApp {
                     Err(e) => app.status = e,
                 }
             }
+            (_, Some(d)) if d.starts_with("lattice") => app.demo_lattice(d),
             (_, Some("minkowski")) => {
                 // a plate rounded all over by a ball
                 let plate = app.add(
@@ -2914,6 +2915,45 @@ impl NurbixApp {
 
     /// A square outline and a round one above it, the window open that makes the sheet between
     /// them, the sheet made, or laid flat beside it.
+    /// A bracket filled with a gyroid, its top left open ("lattice"), the window on it
+    /// ("lattice-window"), or a block of struts that grow thicker downward ("lattice-struts").
+    fn demo_lattice(&mut self, what: &str) {
+        self.work.inline = true;
+        let block = Geometry::Box {
+            sx: 60.0,
+            sy: 40.0,
+            sz: 24.0,
+        };
+        let id = self.add(block, [0.0; 3]);
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = Some(id);
+        let part = self.cache.get(id).and_then(|c| c.part.clone());
+        let top = part.and_then(|p| {
+            let all = (0..p.faces.len()).filter_map(|i| crate::model::FaceRef::of(&p, i));
+            all.max_by(|a, b| a.at[2].total_cmp(&b.at[2]))
+        });
+        self.open_infill();
+        let struts = what.contains("struts");
+        self.show_infill(|how| {
+            use nurbix_mesh::lattice::Cell;
+            (how.size, how.thick) = (12.0, 1.2);
+            match struts {
+                true => {
+                    (how.cell, how.skin, how.round) = (Cell::Octet, 0.0, 0.2);
+                    how.grows = Some((2, true, 2.4));
+                }
+                false => how.open.extend(top),
+            }
+        });
+        if !what.contains("window") {
+            if let Some(d) = self.infill.take() {
+                self.apply_infill(d);
+            }
+        }
+        self.fit_view();
+        self.work.inline = false;
+    }
+
     fn demo_lofted(&mut self, what: &str) {
         use nurbix_brep::{wire::wire_part, Curve as C, Edge, Frame};
         use nurbix_nurbs::Vec3;

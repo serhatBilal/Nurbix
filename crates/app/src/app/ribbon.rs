@@ -68,6 +68,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::Fillet), Icon::Fillet, "Fillet"),
                         (Run(Cmd::Chamfer), Icon::Chamfer, "Chamfer"),
                         (Run(Cmd::Shell), Icon::Shell, "Shell"),
+                        (Run(Cmd::Lattice), Icon::Lattice, "Lattice"),
                         (Run(Cmd::Hole), Icon::Hole, "Hole"),
                         (Run(Cmd::Thread), Icon::Thread, "Thread"),
                         (

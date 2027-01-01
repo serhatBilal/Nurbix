@@ -118,6 +118,10 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
                 (M::Sweep(s), "Size at the end") => s.size.end_mut(1),
                 (M::Sweep(s), "Turn at the start (°)") => s.turn.end_mut(0),
                 (M::Sweep(s), "Turn at the end (°)") => s.turn.end_mut(1),
+                (M::Lattice(l), _) => {
+                    let mut own = l.values_mut().into_iter();
+                    own.find(|(name, _)| *name == field).map(|(_, v)| v)
+                }
                 (M::Mold { margin, .. }, "Block margin") => Some(margin),
                 (M::Mold { at, .. }, "Parting plane at") => at.as_mut(),
                 _ => None,
@@ -296,6 +300,10 @@ pub fn node_at_mut<'a>(g: &'a mut Geometry, at: &[u32]) -> Option<&'a mut Geomet
 /// Every value of the shape `g` that can be bound: its place, its name and what it is now.
 pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
     const FIELDS: &[&str] = &[
+        "Cell size",
+        "Wall thickness",
+        "Strut thickness",
+        "Skin thickness",
         "Length X",
         "Length Y",
         "Length Z",

@@ -209,6 +209,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Reports of strength studies.** **Report…** writes a study on a page to print or to keep as PDF: the verdict, the
   material, every support and load, all figures and pictures painted by stress, displacement and safety factor. Also
   on the command line (`nurbix strength project.nbx study report.html`) and for the assistant.
+- **Lattice fillings.** Modify ▸ Lattice filling… puts a cell repeated over and over in place of a body's inside:
+  gyroid, diamond, Schwarz P and lidinoid walls, a honeycomb, or cubic, centred, octet, tetrahedral and foam
+  struts, under a skin of its own thickness or without one. The cell is picked by its picture; its thickness or
+  the share it fills is set, the one worked out from the other; walls and struts can get thicker toward one side,
+  cells longer along an axis; faces clicked in the view stay open, so that powder and resin get out. The lattice
+  follows the body it was made from, is measured and weighed like any other, and goes out as STL, 3MF or OBJ. Also
+  for the assistant (`lattice`) and in Python (`nurbix.lattice`).
 - **Freeform bodies.** Create ▸ Freeform… begins a smooth body, a grip, a housing or a mug, as a box, a ball, a
   cylinder, a ring, a sheet or from a body of flat faces, and shapes it by its cage: pick points, edges or faces in
   the view and move, turn or scale them; draw faces out, sink smaller ones into them, join two by a handle, put rings
@@ -230,6 +237,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - Seams where one smooth spline face runs on into the next, with the same curvature, are no longer drawn as edges of
   the body.
 - A spline face with a pinched spot is no longer shown with hundreds of thousands of triangles.
+- STEP and IGES files leave out bodies of more than 100 000 triangles, and say so: they made files of gigabytes that
+  no program could read.
 
 ### Fixed
 - A bearing load in a strength study that also pulls along its hole no longer loses that part of it.

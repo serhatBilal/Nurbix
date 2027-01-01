@@ -222,6 +222,13 @@ impl NurbixApp {
         {
             // (a corner or an end that gets a plate, a seam)
         } else if resp.clicked_by(PointerButton::Primary)
+            && self.infill.is_some()
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.infill_click(rect, p))
+        {
+            // (a face the lattice is open at)
+        } else if resp.clicked_by(PointerButton::Primary)
             && resp
                 .interact_pointer_pos()
                 .is_some_and(|p| self.mate_click(rect, p, mods.command))
@@ -542,6 +549,7 @@ impl NurbixApp {
         self.draw_lofted(ui, rect);
         self.draw_framing(ui, rect);
         self.draw_fitting(ui, rect);
+        self.draw_infill(ui, rect);
         self.draw_mate(ui, rect);
         self.draw_pattern(ui, rect);
         self.fea_overlay(ui, rect);

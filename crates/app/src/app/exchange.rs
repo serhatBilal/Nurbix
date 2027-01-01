@@ -9,6 +9,24 @@ fn is_drawing(path: &std::path::Path) -> bool {
         .any(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e)))
 }
 
+/// What is said of a STEP or IGES file once it is written.
+fn written(file: &crate::files::CadFile, path: &std::path::Path) -> String {
+    let to = path.display();
+    if file.left > 0 {
+        tf!("Exported {} bodies to {}; {} left out: too many triangles for STEP and IGES, write them as STL or 3MF", file.bodies, to, file.left)
+    } else if file.skipped > 0 || file.faceted > 0 {
+        tf!(
+            "Exported {} bodies to {} ({} as flat triangles, {} faces left out)",
+            file.bodies,
+            to,
+            file.faceted,
+            file.skipped
+        )
+    } else {
+        tf!("Exported {} bodies to {}", file.bodies, to)
+    }
+}
+
 impl NurbixApp {
     /// Runs a plugin in the background with the visible bodies as its input.
     pub(super) fn run_plugin(&mut self, plugin: crate::plugins::Plugin) {
@@ -343,12 +361,17 @@ impl NurbixApp {
         let path = path.to_path_buf();
         self.when_built(move |app| {
             refresh_cache(&app.bodies, &mut app.cache);
+            let shown = app.bodies.iter().filter(|b| b.visible).count();
+            if shown > 0 && crate::files::too_fine(&app.bodies, &app.cache) == shown {
+                app.status = crate::i18n::tr_said(crate::files::TOO_FINE);
+                return;
+            }
             let (bodies, cache) = app.model_copy();
             let pmi = app.pmi.clone();
             app.export_task(path, move |path| {
                 let file =
                     crate::files::cad_file(&bodies, &bodies.assembly, &cache, &pmi, &stem, iges)?;
-                let said = file.written(path);
+                let said = written(&file, path);
                 Some((file.text.into_bytes(), said))
             });
         });

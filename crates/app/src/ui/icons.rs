@@ -79,6 +79,7 @@ pub enum Icon {
     EdgePick,
     Relief,
     Minkowski,
+    Lattice,
     Parameters,
     Unify,
     Knit,
@@ -877,6 +878,21 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             line(&[(0.08, 0.80), (0.92, 0.80)]);
         }
+        Icon::Lattice => {
+            // a block whose inside is struts
+            closed(&[(0.14, 0.14), (0.86, 0.14), (0.86, 0.86), (0.14, 0.86)]);
+            for (a, b) in [(0.14, 0.50), (0.50, 0.86)] {
+                for (c, d) in [(0.14, 0.50), (0.50, 0.86)] {
+                    thin_line(&[(a, c), (b, d)]);
+                    thin_line(&[(b, c), (a, d)]);
+                }
+            }
+            fill(
+                &[(0.50, 0.42), (0.58, 0.50), (0.50, 0.58), (0.42, 0.50)],
+                soft,
+            );
+            closed(&[(0.50, 0.42), (0.58, 0.50), (0.50, 0.58), (0.42, 0.50)]);
+        }
         Icon::Minkowski => {
             closed(&[(0.20, 0.30), (0.62, 0.30), (0.62, 0.72), (0.20, 0.72)]);
             arc(0.66, 0.30, 0.16, -PI * 0.5, 0.0);
@@ -1508,7 +1524,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 161] = [
+pub const ALL: [Icon; 162] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1582,6 +1598,7 @@ pub const ALL: [Icon; 161] = [
     Icon::EdgePick,
     Icon::Relief,
     Icon::Minkowski,
+    Icon::Lattice,
     Icon::Parameters,
     Icon::Unify,
     Icon::Knit,

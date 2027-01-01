@@ -291,6 +291,7 @@ fn tools() -> Value {
     crate::mcp_speeds::join(all);
     all.extend(crate::mcp_metal::tools());
     all.extend(crate::mcp_free::tools());
+    all.extend(crate::mcp_infill::tools());
     all.extend(crate::mcp_frames::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
@@ -762,6 +763,7 @@ impl Session {
             "deviation" => self.deviation(args),
             "relief" => self.relief(args),
             "minkowski" => self.minkowski(args),
+            "lattice" => self.lattice(args),
             "scale" => self.scale(args),
             "flex" => self.flex(args),
             "full_round" => self.full_round(args),
@@ -1115,8 +1117,12 @@ impl Session {
                     false => format!("volume {:.3} mm3", c.volume * wx.s.powi(3)),
                 };
                 let note = c.note.as_ref().map_or(String::new(), |e| format!(" ({e})"));
+                let faces = match faces {
+                    0 => format!("{} triangles", c.mesh.triangles.len()),
+                    n => format!("{n} faces"),
+                };
                 format!(
-                    "{name}: {faces} faces, {holds}, bounds {:?} to {:?}{note}",
+                    "{name}: {faces}, {holds}, bounds {:?} to {:?}{note}",
                     [round(lo.x), round(lo.y), round(lo.z)],
                     [round(hi.x), round(hi.y), round(hi.z)],
                 )
@@ -1343,6 +1349,25 @@ impl Session {
     }
 
     fn measure(&self, name: &str) -> Result<Value, String> {
+        let i = self.index(name)?;
+        let b = &self.bodies[i];
+        let built = self.cache.get(b.id).filter(|c| c.error.is_none());
+        if let Some(c) = built.filter(|c| c.part.is_none() && !c.mesh.triangles.is_empty()) {
+            // (a body of triangles: what they say)
+            let wx = b.world_xform();
+            let mut m = (*c.mesh).clone();
+            m.vertices.iter_mut().for_each(|v| *v = wx.point(*v));
+            let (lo, hi) = m.bounds().ok_or("no triangles")?;
+            let count = m.triangles.len();
+            m.weld((hi - lo).length() * 1e-9);
+            let middle = m.centroid().unwrap_or((lo + hi) * 0.5);
+            return Ok(text(
+                json!({"volume": round(m.signed_volume()), "area": round(m.surface_area()),
+                       "centre": arr3(middle), "bounds": [arr3(lo), arr3(hi)],
+                       "closed": m.is_closed(), "triangles": count})
+                .to_string(),
+            ));
+        }
         let (_, part) = self.part_of(name)?;
         let (mesh, tags, closed) = Self::mesh(&part);
         let (lo, hi) = mesh.bounds().ok_or("no triangles")?;
@@ -1416,7 +1441,10 @@ impl Session {
                     &stem,
                     ext.starts_with('i'),
                 )
-                .ok_or(NOTHING)?;
+                .ok_or(match files::too_fine(&bodies, &self.cache) {
+                    0 => NOTHING,
+                    _ => files::TOO_FINE,
+                })?;
                 let done = file.written(path);
                 (file.text.into_bytes(), done)
             }

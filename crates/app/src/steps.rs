@@ -542,6 +542,7 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
                 f(*k, Hold::Face(face));
             }
         }
+        Make::Lattice(how) => how.open.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Flat(how) => how.face.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Sweep(s) => {
             match &mut s.section {

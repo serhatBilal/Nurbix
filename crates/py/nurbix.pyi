@@ -344,6 +344,18 @@ def relief(path: str, width: Optional[float] = None, height: Optional[float] = N
     """A relief from a picture (.png, .jpg) or a table of heights (.csv, .txt)."""
 def minkowski(a: Part, b: Part) -> Part:
     """The Minkowski sum of two parts (one convex), faceted."""
+Cell = Literal["gyroid", "diamond", "schwarz_p", "lidinoid", "honeycomb", "cubic", "centred",
+               "octet", "tetrahedral", "foam"]
+def lattice(part: Part, cell: Cell = "gyroid", size: float = 10.0,
+            thickness: Optional[float] = None, fills: Optional[float] = None,
+            skin: Optional[float] = None, open: Optional[Sequence[int]] = None,
+            stretch: Point = (1.0, 1.0, 1.0), joints: float = 0.0, path: Optional[str] = None,
+            ) -> Tuple[List[Point], List[Tuple[int, int, int]]]:
+    """A lattice in place of the part's inside, as triangles, written to `path` too where one is
+    given (.stl, .3mf, .obj, .glb). `thickness` of its walls or struts (by default a tenth of the
+    cell) or `fills`, the share of the inside that is material (0.01 to 0.8); `skin`: how thick the
+    part stays under its faces (by default 0.15 of the cell, 0: no skin); `open`: the faces without
+    one; `joints`: how softly struts run into one another."""
 def drawing(parts: Sequence[Part], path: str, title: Optional[str] = None) -> None:
     """A technical drawing written as .pdf, .svg or .dxf."""
 Controller = Literal["plain", "grbl", "linuxcnc", "mach3", "fanuc", "haas"]

@@ -85,6 +85,7 @@ pub(super) enum Cmd {
     SplitFaces,
     Unify,
     MeshToSolid,
+    Lattice,
     Roughing,
     Finishing25,
     Finishing,
@@ -389,6 +390,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "özellik desen ayna simetri delik dizi dairesel doğrusal",
     ),
     (Cmd::Shell, "Modify > Shell…", "kabuk oy et kalınlığı"),
+    (
+        Cmd::Lattice,
+        "Modify > Lattice filling…",
+        "örgü dolgu kafes petek gyroid infill honeycomb strut lighten hafiflet 3d baskı",
+    ),
     (Cmd::Fillet, "Modify > Fillet edge…", "yuvarla radyüs kenar"),
     (Cmd::Chamfer, "Modify > Chamfer edge…", "pah kenar"),
     (
@@ -1157,6 +1163,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::SheetTabs
             | Cmd::PunchForm
             | Cmd::LoftedSheet
+            | Cmd::Lattice
             | Cmd::Gussets
             | Cmd::CutParts
             | Cmd::EndPlates
@@ -1288,6 +1295,7 @@ impl NurbixApp {
                 .selected
                 .and_then(|id| self.bodies.iter().find(|b| b.id == id))
                 .is_some_and(|b| matches!(b.geom, Geometry::Sketch { .. })),
+            Cmd::Lattice => self.can_infill(),
             Cmd::LoftedSheet => self.outlines(None).len() >= 2 || self.selected_face.is_some(),
             Cmd::SurfSkin => self.curves.len() >= 2,
             Cmd::SurfCoons => self.curves.len() == 4,
@@ -1612,6 +1620,7 @@ impl NurbixApp {
             Cmd::FlatPattern => self.flat_of_selected(),
             Cmd::ToSheet => self.open_walls(),
             Cmd::LoftedSheet => self.open_lofted(),
+            Cmd::Lattice => self.open_infill(),
             Cmd::Skeleton => self.open_skeleton(),
             Cmd::Frame => self.when_built(Self::open_frame),
             Cmd::Gussets => self.when_built(Self::open_gussets),

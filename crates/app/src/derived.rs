@@ -302,6 +302,8 @@ pub enum Make {
     Frame(Box<crate::frames::Frames>),
     /// Gussets, end plates or weld beads on the sources.
     Fit(Box<crate::fittings::Fit>),
+    /// The first source with a lattice in place of its inside: triangles, no exact faces.
+    Lattice(Box<crate::infill::Infill>),
 }
 
 /// What a sweep carries: a flat face of a source (a solid), or curves (a surface).
@@ -371,6 +373,7 @@ impl Make {
             Make::Trim { .. } => "Trim surface",
             Make::Frame(_) => "Member frame",
             Make::Fit(f) => f.label(),
+            Make::Lattice(_) => "Lattice",
         }
     }
 
@@ -378,7 +381,7 @@ impl Make {
     /// it, the body is built of it, what follows the body asks for it again).
     pub fn part(&self, from: &[Source]) -> Result<Part, String> {
         // (curves cost nothing and change with every move of the hand)
-        if matches!(self, Make::Wires(_)) {
+        if matches!(self, Make::Wires(_) | Make::Lattice(_)) {
             return self.made(from);
         }
         static LAST: std::sync::Mutex<Vec<Made>> = std::sync::Mutex::new(Vec::new());
@@ -485,6 +488,7 @@ impl Make {
             }
             Make::Frame(f) => Ok(f.made(from)?.part()),
             Make::Fit(f) => f.part(from),
+            Make::Lattice(_) => Err(crate::infill::NO_FACES.into()),
             Make::LoftedSheet { ends, how } => {
                 let end = |(k, face): &(usize, Option<FaceRef>)| {
                     let part = from.get(*k).ok_or("an outline's body is missing")?.part()?;

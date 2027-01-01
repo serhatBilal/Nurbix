@@ -1720,7 +1720,7 @@ pub fn evaluated(o: &Arc<Operand>) -> Option<Arc<Part>> {
 
 impl Operand {
     /// Tessellated operand in world coordinates.
-    fn world_mesh(&self) -> TriMesh {
+    pub(crate) fn world_mesh(&self) -> TriMesh {
         let built = build(&self.geom);
         let mut m = (*built.mesh).clone();
         for v in &mut m.vertices {
@@ -3793,6 +3793,13 @@ pub fn explain_failure(geom: &Geometry) -> String {
                     .to_string()
             }
         },
+        Geometry::Linked {
+            from,
+            make: crate::derived::Make::Lattice(how),
+        } => match how.made(from) {
+            Err(e) => format!("lattice failed: {e}"),
+            Ok(_) => crate::infill::NO_FACES.to_string(),
+        },
         Geometry::Linked { from, make } => match make.part(from) {
             Err(e) => format!("{} failed: {e}", make.label().to_lowercase()),
             Ok(_) => "no solid".to_string(),
@@ -3942,6 +3949,15 @@ pub fn build(geom: &Geometry) -> Built {
             if let Geometry::Freeform { cage, rough: true } = geom {
                 if let Ok(m) = cage.quick(8000) {
                     return finish(m, Vec::new(), false, 0);
+                }
+            }
+            if let Geometry::Linked {
+                from,
+                make: crate::derived::Make::Lattice(how),
+            } = geom
+            {
+                if let Ok(f) = how.made(from) {
+                    return finish(f.mesh.clone(), f.edges.clone(), false, 0);
                 }
             }
             let Geometry::Mesh(m) = geom else {

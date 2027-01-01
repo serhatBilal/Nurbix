@@ -51,6 +51,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SplitFaces => "the faces of the selected body parted where a plane crosses them, the body still one: for draft from a parting line, loads and rounds on part of a face",
         Cmd::Unify => "neighbouring faces of one plane, cylinder or cone made one face, and edges of one line or circle one edge",
         Cmd::MeshToSolid => "a closed mesh (STL, OBJ, 3MF, JT) made a solid: its planes, cylinders, cones, spheres and tori exact faces, free-form ones faces of triangles",
+        Cmd::Lattice => "a body's inside made of a cell repeated over and over (gyroid, honeycomb, octet struts and others), under a skin or without one: light and stiff, for 3D printing",
         Cmd::Minkowski => "a body swept over a convex one: rounded by a ball, grown by a box",
         Cmd::RepairMesh => "the selected mesh checked and healed: points welded, degenerate and repeated triangles dropped, turned one way and outward, holes filled",
         Cmd::SmoothMesh => "the selected mesh smoothed (Taubin: bumps out, its size kept; open edges stay)",
@@ -121,6 +122,7 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::Fillet | Cmd::Chamfer => {
             "Click an edge (View > Select edges) or a face, for all its edges (View > Select faces)"
         }
+        Cmd::Lattice => "A solid is needed",
         Cmd::LoftedSheet => "Two outlines are needed: sketches left as curves or as a flat face, or flat faces of bodies",
         Cmd::EdgeWall | Cmd::BendLine | Cmd::SheetTabs => {
             "Click a straight edge of the sheet first"
@@ -456,6 +458,7 @@ impl NurbixApp {
                 self.item(ui, Cmd::FullRound, Some(Icon::FullRound));
                 for (c, i) in [
                     (Cmd::Shell, Icon::Shell),
+                    (Cmd::Lattice, Icon::Lattice),
                     (Cmd::Hole, Icon::Hole),
                     (Cmd::Thread, Icon::Thread),
                 ] {

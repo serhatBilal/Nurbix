@@ -506,7 +506,10 @@ fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String
                 &stem,
                 iges,
             )
-            .ok_or(NOTHING)?;
+            .ok_or(match files::too_fine(&loaded.bodies, &loaded.cache) {
+                0 => NOTHING,
+                _ => files::TOO_FINE,
+            })?;
             let done = file.written(output);
             (file.text.into_bytes(), done)
         }

@@ -37,6 +37,7 @@ mod gpu;
 mod holding;
 mod hole;
 mod i18n;
+mod infill;
 mod linkage;
 mod links;
 
@@ -63,6 +64,7 @@ mod mcp_elements;
 mod mcp_family;
 mod mcp_frames;
 mod mcp_free;
+mod mcp_infill;
 mod mcp_job;
 mod mcp_lathe;
 mod mcp_metal;

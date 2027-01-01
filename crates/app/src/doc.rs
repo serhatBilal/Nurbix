@@ -53,6 +53,50 @@ struct FaceDto {
     name: Option<u64>,
 }
 
+/// A body's filling (see `crate::infill::Infill`).
+#[derive(Serialize, Deserialize)]
+struct LatticeDto {
+    cell: String,
+    size: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stretch: Option<[f64; 3]>,
+    thick: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grows: Option<(usize, bool, f64)>,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    round: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    skin: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    open: Vec<FaceDto>,
+}
+
+fn lattice_to(l: &crate::infill::Infill) -> LatticeDto {
+    LatticeDto {
+        cell: l.cell.name().into(),
+        size: l.size,
+        stretch: (l.stretch != [1.0; 3]).then_some(l.stretch),
+        thick: l.thick,
+        grows: l.grows,
+        round: l.round,
+        skin: l.skin,
+        open: l.open.iter().map(face_to).collect(),
+    }
+}
+
+fn lattice_from(l: LatticeDto) -> Result<crate::infill::Infill, String> {
+    Ok(crate::infill::Infill {
+        cell: nurbix_mesh::lattice::Cell::named(&l.cell)?,
+        size: l.size,
+        stretch: l.stretch.unwrap_or([1.0; 3]),
+        thick: l.thick,
+        grows: l.grows,
+        round: l.round,
+        skin: l.skin,
+        open: l.open.into_iter().map(face_from).collect(),
+    })
+}
+
 /// A flat face something lies on (see `crate::place::Face`).
 #[derive(Serialize, Deserialize)]
 struct LainDto {
@@ -326,6 +370,7 @@ enum MakeDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heal: Option<f64>,
     },
+    Lattice(Box<LatticeDto>),
     Mold {
         pull: [f64; 3],
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1259,6 +1304,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             margin: *margin,
             core: *core,
         },
+        M::Lattice(l) => MakeDto::Lattice(Box::new(lattice_to(l))),
         M::Flat(how) if *how == crate::flat::FlatHow::default() => MakeDto::Flat,
         M::Flat(how) => MakeDto::FlatFrom {
             strokes: how.strokes,
@@ -1458,6 +1504,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             margin,
             core,
         },
+        MakeDto::Lattice(l) => M::Lattice(Box::new(lattice_from(*l)?)),
         MakeDto::Flat => M::Flat(Default::default()),
         MakeDto::FlatFrom {
             face,
@@ -5566,6 +5613,44 @@ mod tests {
                 panic!()
             };
             assert_eq!(make, made);
+        }
+    }
+
+    #[test]
+    fn lattices_round_trip() {
+        use crate::derived::Make;
+        use crate::infill::Infill;
+        for cell in nurbix_mesh::lattice::Cell::ALL {
+            let plain = Infill {
+                cell,
+                ..Infill::default()
+            };
+            let all = Infill {
+                stretch: [1.0, 1.5, 0.5],
+                grows: Some((1, true, 2.5)),
+                round: 0.25,
+                skin: 0.0,
+                open: vec![crate::model::FaceRef {
+                    index: 3,
+                    at: [1.0, 2.0, 3.0],
+                    name: Some(77),
+                }],
+                ..plain.clone()
+            };
+            for how in [plain, all] {
+                let made = Make::Lattice(Box::new(how));
+                let g = Geometry::Linked {
+                    from: Vec::new(),
+                    make: made.clone(),
+                };
+                let json = serde_json::to_string(&geom_to(&g)).unwrap();
+                let Geometry::Linked { make, .. } =
+                    geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(make, made);
+            }
         }
     }
 

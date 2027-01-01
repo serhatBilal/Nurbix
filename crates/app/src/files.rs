@@ -636,8 +636,26 @@ fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
     })
 }
 
-/// The visible bodies as B-Rep parts in world placement (mesh bodies as faceted parts), the
-/// bodies they come from, and how many of them are faceted. `cache` must be up to date.
+/// The most triangles a body of them is written to STEP or IGES with: each is a face of its own
+/// there, a kilobyte of text, and no program reads millions of them back.
+const MOST_FACETS: usize = 100_000;
+
+/// How many of the visible bodies are of too many triangles for STEP and IGES.
+pub fn too_fine(bodies: &[Body], cache: &BuiltCache) -> usize {
+    let fine = |b: &&Body| {
+        let built = cache.get(b.id);
+        built.is_some_and(|c| c.part.is_none() && c.mesh.triangles.len() > MOST_FACETS)
+    };
+    bodies.iter().filter(|b| b.visible).filter(fine).count()
+}
+
+/// What to say where nothing but such bodies is there.
+pub const TOO_FINE: &str =
+    "these bodies have too many triangles for STEP and IGES: write them as STL or 3MF";
+
+/// The visible bodies as B-Rep parts in world placement (mesh bodies as faceted parts, those of
+/// too many triangles left out), the bodies they come from, and how many of them are faceted.
+/// `cache` must be up to date.
 pub fn export_parts(bodies: &[Body], cache: &BuiltCache) -> (Vec<Part>, Vec<u64>, usize) {
     let mut parts = Vec::new();
     let mut ids = Vec::new();
@@ -661,6 +679,9 @@ pub fn export_parts(bodies: &[Body], cache: &BuiltCache) -> (Vec<Part>, Vec<u64>
                 let Some(built) = cache.get(b.id) else {
                     continue;
                 };
+                if built.mesh.triangles.len() > MOST_FACETS {
+                    continue;
+                }
                 let wx = b.world_xform();
                 let mut m = (*built.mesh).clone();
                 for v in &mut m.vertices {
@@ -777,12 +798,21 @@ pub struct CadFile {
     pub faceted: usize,
     /// Faces left out (IGES has no mesh faces).
     pub skipped: usize,
+    /// Bodies left out: too many triangles.
+    pub left: usize,
 }
 
 impl CadFile {
     /// The status line once written to `path`.
     pub fn written(&self, path: &Path) -> String {
-        if self.skipped > 0 || self.faceted > 0 {
+        if self.left > 0 {
+            format!(
+                "Exported {} bodies to {}; {} left out: too many triangles for STEP and IGES, write them as STL or 3MF",
+                self.bodies,
+                path.display(),
+                self.left
+            )
+        } else if self.skipped > 0 || self.faceted > 0 {
             format!(
                 "Exported {} bodies to {} ({} written as faceted, {} faces skipped)",
                 self.bodies,
@@ -1154,7 +1184,8 @@ pub fn cad_file(
     stem: &str,
     iges: bool,
 ) -> Option<CadFile> {
-    let count = bodies.iter().filter(|b| b.visible).count();
+    let left = too_fine(bodies, cache);
+    let count = bodies.iter().filter(|b| b.visible).count() - left;
     // what was read with the bodies and what was given to them here
     let pmi = &crate::callout::with_given(bodies, cache, pmi);
     let tree = (!iges && bodies.iter().any(|b| b.visible && b.member.is_some())).then(|| {
@@ -1208,6 +1239,7 @@ pub fn cad_file(
         bodies: if laid.is_some() { count } else { parts.len() },
         faceted,
         skipped,
+        left,
     })
 }
 
