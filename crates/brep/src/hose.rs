@@ -281,8 +281,12 @@ pub fn solids(h: &Hose, w: &Want) -> Result<Vec<(Piece, Part)>, String> {
 }
 
 /// The tube along a rod from `own[0]` to `own[1]`: smooth surfaces through rings square to it.
-fn tube(rod: &Rod, own: [f64; 2], od: f64, id: f64) -> Result<Part, String> {
+/// Without a bore (`id` 0) it is full.
+pub fn tube(rod: &Rod, own: [f64; 2], od: f64, id: f64) -> Result<Part, String> {
     let odd = || "the hose could not be made".to_string();
+    if !(own[1] - own[0] > 1e-6 && od > id) {
+        return Err(odd());
+    }
     // the rod's places between the two, evenly enough
     let mut at = vec![0.0];
     for w in rod.points.windows(2) {
@@ -300,7 +304,7 @@ fn tube(rod: &Rod, own: [f64; 2], od: f64, id: f64) -> Result<Part, String> {
     }
     pts.push(rod.along(own[1]).0);
     let long: f64 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-    let ends = [rod.ways[0] * long, rod.ways[1] * long];
+    let ends = own.map(|s| rod.way(s) * long);
     let line = fit::interpolate_curve_ends(&pts, 3, &ends[..1], &ends[1..]).map_err(|_| odd())?;
     // rings at the same places, turned no more than they must be from one to the next
     let params: Vec<f64> = {
@@ -407,7 +411,12 @@ fn tube(rod: &Rod, own: [f64; 2], od: f64, id: f64) -> Result<Part, String> {
     let (outer, inner) = (0.5 * od, 0.5 * id);
     let rings = [outer, inner].map(|r| [ring(&frames[0], r), ring(&frames[n], r)]);
     let mut faces = Vec::new();
-    for (k, r) in [outer, inner].into_iter().enumerate() {
+    let bored = inner > 1e-9;
+    for (k, r) in [outer, inner]
+        .into_iter()
+        .enumerate()
+        .filter(|w| w.0 == 0 || bored)
+    {
         // (along the hose, then round it: the surface looks inward)
         faces.push(Face {
             surface: wall(r)?,
@@ -420,7 +429,10 @@ fn tube(rod: &Rod, own: [f64; 2], od: f64, id: f64) -> Result<Part, String> {
         faces.push(Face {
             surface: Surface::Plane(Frame::new(f.o, out, f.x)),
             same_sense: true,
-            loops: vec![one(co(&rings[0][k], k == 1)), one(co(&rings[1][k], k == 0))],
+            loops: match bored {
+                true => vec![one(co(&rings[0][k], k == 1)), one(co(&rings[1][k], k == 0))],
+                false => vec![one(co(&rings[0][k], k == 1))],
+            },
         });
     }
     Ok(Part {
@@ -596,6 +608,29 @@ mod tests {
                 assert!(volume(&p.1) > 50.0);
             }
         }
+    }
+
+    #[test]
+    fn a_stretch_of_a_full_tube() {
+        let held = Held {
+            through: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(300.0, 120.0, 0.0)],
+            out: Some(Vec3::new(1.0, 0.0, 0.0)),
+            into: Some(Vec3::new(1.0, 0.0, 0.0)),
+            straight: [10.0; 2],
+        };
+        let r = crate::rod::shortest(&held, 30.0, None).unwrap().0;
+        let p = tube(&r, [20.0, 220.0], 8.0, 0.0).unwrap();
+        assert_eq!(p.faces.len(), 3);
+        let (mut m, told) = crate::tessellate_part(&p, &crate::TessParams::for_part(&p));
+        m.weld(1e-6);
+        assert!(told.failures.is_empty() && m.is_watertight());
+        let want = std::f64::consts::PI * 16.0 * 200.0;
+        assert!(
+            (m.signed_volume() - want).abs() < 0.02 * want,
+            "{}",
+            m.signed_volume()
+        );
+        assert!(tube(&r, [20.0, 20.0], 8.0, 0.0).is_err());
     }
 
     #[test]

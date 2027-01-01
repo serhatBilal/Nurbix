@@ -94,6 +94,7 @@ impl NurbixApp {
         let mut open_skeleton = false;
         let (mut open_pipes, mut count_pipes) = (false, false);
         let (mut open_hose, mut count_hose) = (false, false);
+        let (mut open_harness, mut count_harness, mut open_board) = (false, false, false);
         let mut open_fitting = false;
         let mut count_welds = false;
         let mut open_cutting = false;
@@ -592,6 +593,14 @@ impl NurbixApp {
                             open_pipes |= ui.button(tr("Lines and openings…")).clicked();
                             ui.end_row();
                         }
+                        M::Harness(h) => {
+                            for (name, v) in h.values_mut() {
+                                dv(ui, name, v, 0.0, &mut geom_changed);
+                            }
+                            ui.label("");
+                            open_harness |= ui.button(tr("Connectors and wires…")).clicked();
+                            ui.end_row();
+                        }
                         M::Hose(h) => {
                             geom_changed |= super::hoses::size_rows(ui, "made", h);
                             let own = ["Inside diameter", "Outside diameter", "Least radius"];
@@ -984,6 +993,23 @@ impl NurbixApp {
                     }
                     Some(Err(_)) => {}
                     None => count_pipes = ui.button(tr("Work it out")).clicked(),
+                }
+            }
+        }
+        if let Geometry::Linked {
+            from,
+            make: crate::derived::Make::Harness(h),
+        } = &b.geom
+        {
+            if crate::ui::section(ui, tr("Parts list")) {
+                match h.known(from) {
+                    Some(Ok(made)) => {
+                        let (said, board) = super::harnesses::lists_ui(ui, h, &made);
+                        open_board |= board;
+                        told = (!said.is_empty()).then_some(said).or(told);
+                    }
+                    Some(Err(_)) => {}
+                    None => count_harness = ui.button(tr("Work it out")).clicked(),
                 }
             }
         }
@@ -1519,6 +1545,12 @@ impl NurbixApp {
             self.open_pipes_of(id);
         } else if count_pipes {
             self.count_pipes(id);
+        } else if open_harness {
+            self.open_harness_of(id);
+        } else if open_board {
+            self.open_board_of(id);
+        } else if count_harness {
+            self.count_harness(id);
         } else if open_hose {
             self.open_hose_of(id);
         } else if count_hose {

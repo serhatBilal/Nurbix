@@ -159,6 +159,53 @@ fn hermite(a: Vec3, b: Vec3, ways: [Vec3; 2], m: f64, bulge: Vec3, u: f64) -> Ve
         + bulge * side
 }
 
+/// The place on a line of points nearest to `p`: how far along it, and where.
+pub fn nearest_on(line: &[Vec3], p: Vec3) -> (f64, Vec3) {
+    let mut best = (f64::INFINITY, 0.0, line.first().copied().unwrap_or(p));
+    let mut at = 0.0;
+    for w in line.windows(2) {
+        let d = w[1] - w[0];
+        let l = d.length();
+        let t = ((p - w[0]).dot(d) / (l * l).max(1e-300)).clamp(0.0, 1.0);
+        let q = w[0] + d * t;
+        let off = (p - q).length();
+        if off < best.0 {
+            best = (off, at + t * l, q);
+        }
+        at += l;
+    }
+    (best.1, best.2)
+}
+
+/// A smooth line through the places a rod is held at, with no thought of its bends.
+pub fn smooth(held: &Held) -> Vec<Vec3> {
+    let mut through = held.through.clone();
+    let last = through.len().saturating_sub(1);
+    if last == 0 {
+        return through;
+    }
+    let ends = [through[0], through[last]];
+    if let Some(w) = held.out {
+        through[0] += unit(w) * held.straight[0];
+    }
+    if let Some(w) = held.into {
+        through[last] = through[last] - unit(w) * held.straight[1];
+    }
+    let ways = ways_at(&through, held.out, held.into);
+    let mut line = vec![ends[0]];
+    for i in 0..last {
+        let of = [ways[i], ways[i + 1]];
+        let at = |k: i32| {
+            let u = f64::from(k) / 24.0;
+            hermite(through[i], through[i + 1], of, 1.0, Vec3::ZERO, u)
+        };
+        line.extend((i32::from(i > 0)..=24).map(at));
+    }
+    line.push(ends[1]);
+    line.dedup_by(|a, b| (*a - *b).length() < 1e-9);
+    line
+}
+
 /// The ways of a smooth line through the points at each of them.
 fn ways_at(through: &[Vec3], out: Option<Vec3>, into: Option<Vec3>) -> Vec<Vec3> {
     let n = through.len();
@@ -692,11 +739,26 @@ impl Rod {
         (r, self.points[at])
     }
 
+    /// The tightest bend between the places `span` along it.
+    pub fn tightest_in(&self, span: [f64; 2]) -> (f64, Vec3) {
+        let (r, at) = self.tight_in(span);
+        (r, self.points[at])
+    }
+
     /// The same by the number of the point.
     fn tight(&self) -> (f64, usize) {
+        self.tight_in([0.0, self.length])
+    }
+
+    fn tight_in(&self, span: [f64; 2]) -> (f64, usize) {
         let p = &self.points;
         let mut best = (f64::INFINITY, 0);
-        for i in 1..p.len() - 1 {
+        let mut s = vec![0.0];
+        for w in p.windows(2) {
+            s.push(s[s.len() - 1] + (w[1] - w[0]).length());
+        }
+        let within = |i: usize| span[0] - 1e-6 <= s[i] && s[i] <= span[1] + 1e-6;
+        for i in (1..p.len() - 1).filter(|i| within(*i)) {
             let (a, b) = (p[i] - p[i - 1], p[i + 1] - p[i]);
             let turn = a.cross(b).length().atan2(a.dot(b));
             let r = 0.25 * (a.length() + b.length()) / (0.5 * turn).tan().max(1e-12);
@@ -706,7 +768,7 @@ impl Rod {
                 best = (r, i);
             }
         }
-        for c in &self.held {
+        for c in self.held.iter().filter(|c| within(c[0])) {
             let way = match c[1] > c[0] {
                 true => self.ways[0],
                 false => self.ways[1] * -1.0,
@@ -719,6 +781,32 @@ impl Rod {
             }
         }
         best
+    }
+
+    /// The place nearest to `p`: how far along it, and where.
+    pub fn nearest(&self, p: Vec3) -> (f64, Vec3) {
+        nearest_on(&self.points, p)
+    }
+
+    /// The way it goes at the place `s` along it, smooth from link to link.
+    pub fn way(&self, s: f64) -> Vec3 {
+        let p = &self.points;
+        let n = p.len() - 1;
+        let mid = |i: usize| unit(p[i + 1] - p[i]);
+        // the ways of its links stand at their middles, those given at its ends
+        let mut before = (0.0, self.ways[0]);
+        let mut at = 0.0;
+        for i in 0..n {
+            let l = (p[i + 1] - p[i]).length();
+            let here = (at + 0.5 * l, mid(i));
+            if s <= here.0 {
+                let t = ((s - before.0) / (here.0 - before.0).max(1e-300)).clamp(0.0, 1.0);
+                return unit(before.1 * (1.0 - t) + here.1 * t);
+            }
+            (before, at) = (here, at + l);
+        }
+        let t = ((s - before.0) / (at - before.0).max(1e-300)).clamp(0.0, 1.0);
+        unit(before.1 * (1.0 - t) + self.ways[1] * t)
     }
 
     /// The place `s` along it from its beginning, and the way there.
@@ -778,8 +866,19 @@ fn weighed(held: &Held, radius: f64, weight: Weight) -> Option<Rod> {
 
 /// How long a rod is at the least.
 fn least_of(held: &Held) -> f64 {
-    let gaps = held.through.windows(2).map(|w| (w[1] - w[0]).length());
-    held.straight[0] + held.straight[1] + gaps.sum::<f64>()
+    // (its straight ends lead it nearer to the next place, or away from there)
+    let mut through = held.through.clone();
+    let mut straight = 0.0;
+    if let (Some(w), Some(p)) = (held.out, through.first_mut()) {
+        *p += unit(w) * held.straight[0];
+        straight += held.straight[0];
+    }
+    if let (Some(w), Some(p)) = (held.into, through.last_mut()) {
+        *p = *p - unit(w) * held.straight[1];
+        straight += held.straight[1];
+    }
+    let gaps = through.windows(2).map(|w| (w[1] - w[0]).length());
+    straight + gaps.sum::<f64>()
 }
 
 /// The shortest rod for a radius, the stretch with the tightest bend made longer until there is
@@ -961,6 +1060,54 @@ mod tests {
             into: Some(into),
             straight: [0.0; 2],
         }
+    }
+
+    #[test]
+    fn a_straight_one_is_no_longer_than_its_way() {
+        let mut h = held(
+            vec![v(0.0, 0.0, 0.0), v(600.0, 0.0, 0.0)],
+            v(1.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+        );
+        h.straight = [30.0; 2];
+        let r = shortest(&h, 30.0, None).unwrap().0;
+        assert!((600.0..602.0).contains(&r.length), "{}", r.length);
+        h.through.insert(1, v(200.0, 0.0, 0.0));
+        let r = shortest(&h, 30.0, None).unwrap().0;
+        assert!((600.0..603.0).contains(&r.length), "{}", r.length);
+    }
+
+    #[test]
+    fn places_ways_and_bends_of_a_stretch() {
+        let h = held(
+            vec![v(0.0, 0.0, 0.0), v(200.0, 0.0, 0.0)],
+            v(0.0, 0.0, 1.0),
+            v(0.0, 0.0, -1.0),
+        );
+        let r = rest(&h, 100.0 * PI, None, 4.0).unwrap();
+        // the top of half a circle
+        let (s, top) = r.nearest(v(100.0, 0.0, 300.0));
+        assert!((s - 50.0 * PI).abs() < 1.5 && (top.z - 100.0).abs() < 0.5);
+        assert!((r.way(s) - v(1.0, 0.0, 0.0)).length() < 2e-2);
+        assert!((r.way(0.0) - v(0.0, 0.0, 1.0)).length() < 1e-9);
+        assert!((r.way(r.length) - v(0.0, 0.0, -1.0)).length() < 1e-9);
+        // a line with a bend only in its second half
+        let h = Held {
+            through: vec![v(0.0, 0.0, 0.0), v(300.0, 0.0, 0.0), v(400.0, 0.0, 120.0)],
+            out: Some(v(1.0, 0.0, 0.0)),
+            into: Some(v(0.0, 0.0, 1.0)),
+            straight: [0.0; 2],
+        };
+        let r = shortest(&h, 30.0, None).unwrap().0;
+        let (first, second) = (
+            r.tightest_in([0.0, 200.0]).0,
+            r.tightest_in([250.0, r.length]).0,
+        );
+        assert!(first > second && (second - r.tightest().0).abs() < 1e-9);
+        // roughly the same way without thinking of it
+        let rough = smooth(&h);
+        let long: f64 = rough.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        assert!((long - r.length).abs() < 0.1 * long, "{long} {}", r.length);
     }
 
     #[test]

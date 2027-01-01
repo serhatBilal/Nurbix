@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 mod annotate;
 mod arrange;
 mod bends;
+mod board;
 mod check;
 mod cuts;
 mod dwg;
@@ -25,6 +26,7 @@ pub use annotate::{
     Tolerances,
 };
 pub use bends::BendNote;
+pub use board::{board_sheets, Board, Listed, Stand, Stretch};
 pub use check::{check, Checked, Field, Finding, What};
 pub use cuts::CutRow;
 pub use dwg::to_dwg;

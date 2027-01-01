@@ -75,6 +75,7 @@ fn body_icon(label: &str) -> Icon {
         "Lattice" => Icon::Lattice,
         "Pipe run" => Icon::Pipes,
         "Hose" => Icon::Hose,
+        "Cable harness" => Icon::Harness,
         "Boolean" => Icon::Boolean,
         "Chamfer" => Icon::Chamfer,
         "Fillet" | "Corner blend" => Icon::Fillet,

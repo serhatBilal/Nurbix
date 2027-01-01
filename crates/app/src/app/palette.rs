@@ -156,6 +156,7 @@ pub(super) enum Cmd {
     Skeleton,
     Pipes,
     Hose,
+    Harness,
     Frame,
     EdgeWall,
     BendLine,
@@ -749,6 +750,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Hose,
         "Create > Hose…",
         "hortum hidrolik rakor kelepçe esnek boru hose hydraulic fitting clamp flexible bend radius",
+    ),
+    (
+        Cmd::Harness,
+        "Create > Cable harness…",
+        "kablo demeti tesisatı konnektör tel listesi soket pano cable wire harness loom connector wiring bundle formboard",
     ),
     (
         Cmd::Skeleton,
@@ -1636,6 +1642,7 @@ impl NurbixApp {
             Cmd::Skeleton => self.open_skeleton(),
             Cmd::Pipes => self.open_pipes(),
             Cmd::Hose => self.open_hose(),
+            Cmd::Harness => self.open_harness(),
             Cmd::Frame => self.when_built(Self::open_frame),
             Cmd::Gussets => self.when_built(Self::open_gussets),
             Cmd::CutParts => self.open_through(),

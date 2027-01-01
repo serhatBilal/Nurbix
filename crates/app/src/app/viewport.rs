@@ -139,6 +139,7 @@ impl NurbixApp {
         self.free_input(ui, rect, &resp);
         self.pipes_input(ui, rect, &resp);
         self.hose_input(ui, rect, &resp);
+        self.harness_input(ui, rect, &resp);
         self.refresh_pmi();
         let tolerancing = self.tol_input(ui, rect, &resp);
         let taken = tolerancing
@@ -147,6 +148,7 @@ impl NurbixApp {
             || self.free_busy()
             || self.pipes_busy()
             || self.hose_busy()
+            || self.harness_busy()
             || self.select_box(ui, rect, &resp);
         let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
@@ -239,6 +241,13 @@ impl NurbixApp {
                 .is_some_and(|p| self.hose_click(rect, p))
         {
             // (an opening or a point of a hose)
+        } else if resp.clicked_by(PointerButton::Primary)
+            && self.harness.is_some()
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.harness_click(rect, p))
+        {
+            // (a connector or a bundle of a cable harness)
         } else if resp.clicked_by(PointerButton::Primary)
             && self.infill.is_some()
             && resp
@@ -569,6 +578,7 @@ impl NurbixApp {
         self.draw_fitting(ui, rect);
         self.draw_pipes(ui, rect);
         self.draw_hose(ui, rect);
+        self.draw_harness(ui, rect);
         self.draw_infill(ui, rect);
         self.draw_mate(ui, rect);
         self.draw_pattern(ui, rect);
@@ -728,7 +738,9 @@ impl NurbixApp {
         let open = self.bodies.assembly.open;
         let moves = self.moving_shown();
         let alone = self.fea_alone();
-        let anew = self.pipes_anew().or(self.hose_anew());
+        let anew = (self.pipes_anew())
+            .or(self.hose_anew())
+            .or(self.harness_anew());
         let steps = self.exploding();
         let plain = open.is_none() && alone.is_none() && anew.is_none();
         if !steps && self.explode == 0.0 && !moves && plain {

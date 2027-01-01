@@ -415,6 +415,7 @@ enum MakeDto {
     Fit(Box<FitDto>),
     Pipes(Box<PipesDto>),
     Hose(Box<HoseDto>),
+    Harness(Box<HarnessDto>),
     Sweep(Box<SweepDto>),
     Trim {
         ahead: bool,
@@ -569,6 +570,189 @@ struct HoseDto {
     length: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     droop: Option<f64>,
+}
+
+/// A cable harness (see `crate::harness::Harness`).
+#[derive(Serialize, Deserialize)]
+struct HarnessDto {
+    plugs: Vec<PlugDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bundles: Vec<BundleDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    wires: Vec<WireDto>,
+    bend: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    straight: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    allowance: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    slack: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PlugDto {
+    name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    part: String,
+    pins: usize,
+    rows: usize,
+    pitch: f64,
+    /// bare, block or round
+    look: String,
+    long: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    turn: f64,
+    seat: SeatDto,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SeatDto {
+    Free([f64; 3], [f64; 3]),
+    On(usize, [f64; 3], [f64; 3]),
+    Opening(usize, EdgeDto),
+}
+
+#[derive(Serialize, Deserialize)]
+struct BundleDto {
+    spots: Vec<SpotDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<f64>,
+    /// none, tape, sleeve, conduit or shrink, and how thick it is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cover: Option<(String, f64)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SpotDto {
+    Plug(usize),
+    At([f64; 3]),
+    Clip(usize, EdgeDto),
+    On([f64; 3]),
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireDto {
+    name: String,
+    ends: [(usize, String); 2],
+    size: f64,
+    od: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    colour: String,
+}
+
+fn harness_to(h: &crate::harness::Harness) -> HarnessDto {
+    use crate::harness::{Cover, Seat, Spot};
+    let seat = |s: &Seat| match s {
+        Seat::Free { at, way } => SeatDto::Free(*at, *way),
+        Seat::On { from, at, way } => SeatDto::On(*from, *at, *way),
+        Seat::Opening(k, e) => SeatDto::Opening(*k, edge_to(e)),
+    };
+    let spot = |s: &Spot| match s {
+        Spot::Plug(k) => SpotDto::Plug(*k),
+        Spot::At(p) => SpotDto::At(*p),
+        Spot::Clip(k, e) => SpotDto::Clip(*k, edge_to(e)),
+        Spot::On(p) => SpotDto::On(*p),
+    };
+    let plug = |p: &crate::harness::Plug| PlugDto {
+        name: p.name.clone(),
+        part: p.part.clone(),
+        pins: p.pins,
+        rows: p.rows,
+        pitch: p.pitch,
+        look: p.look.key().into(),
+        long: p.long,
+        turn: p.turn,
+        seat: seat(&p.seat),
+    };
+    let bundle = |l: &crate::harness::Line| BundleDto {
+        spots: l.spots.iter().map(spot).collect(),
+        length: l.length,
+        cover: (l.cover != Cover::Bare).then(|| (l.cover.key().into(), l.thick)),
+    };
+    let wire = |w: &crate::harness::Wire| WireDto {
+        name: w.name.clone(),
+        ends: w.ends.clone(),
+        size: w.size,
+        od: w.od,
+        colour: w.colour.clone(),
+    };
+    HarnessDto {
+        plugs: h.plugs.iter().map(plug).collect(),
+        bundles: h.lines.iter().map(bundle).collect(),
+        wires: h.wires.iter().map(wire).collect(),
+        bend: h.bend,
+        straight: h.straight,
+        allowance: h.allowance,
+        slack: h.slack,
+    }
+}
+
+fn harness_from(h: HarnessDto) -> Result<crate::harness::Harness, String> {
+    use crate::harness::{Cover, Harness, Line, Look, Plug, Seat, Spot, Wire};
+    let seat = |s: SeatDto| match s {
+        SeatDto::Free(at, way) => Seat::Free { at, way },
+        SeatDto::On(from, at, way) => Seat::On { from, at, way },
+        SeatDto::Opening(k, e) => Seat::Opening(k, edge_from(e)),
+    };
+    let spot = |s: SpotDto| match s {
+        SpotDto::Plug(k) => Spot::Plug(k),
+        SpotDto::At(p) => Spot::At(p),
+        SpotDto::Clip(k, e) => Spot::Clip(k, edge_from(e)),
+        SpotDto::On(p) => Spot::On(p),
+    };
+    let plug = |p: PlugDto| -> Result<Plug, String> {
+        let look = Look::of(&p.look).ok_or(format!("unknown connector '{}'", p.look))?;
+        Ok(Plug {
+            look,
+            seat: seat(p.seat),
+            name: p.name,
+            part: p.part,
+            pins: p.pins,
+            rows: p.rows,
+            pitch: p.pitch,
+            long: p.long,
+            turn: p.turn,
+        })
+    };
+    let bundle = |l: BundleDto| -> Result<Line, String> {
+        let (cover, thick) = match l.cover {
+            Some((key, thick)) => {
+                let of = Cover::of(&key).ok_or(format!("unknown cover of a bundle '{key}'"))?;
+                (of, thick)
+            }
+            None => (Cover::Bare, 0.0),
+        };
+        Ok(Line {
+            spots: l.spots.into_iter().map(spot).collect(),
+            length: l.length,
+            cover,
+            thick,
+        })
+    };
+    let n = h.plugs.len();
+    if h.wires.iter().any(|w| w.ends.iter().any(|e| e.0 >= n)) {
+        return Err("a wire goes to a connector there is not".into());
+    }
+    let wire = |w: WireDto| Wire {
+        name: w.name,
+        ends: w.ends,
+        size: w.size,
+        od: w.od,
+        colour: w.colour,
+    };
+    Ok(Harness {
+        plugs: h.plugs.into_iter().map(plug).collect::<Result<_, _>>()?,
+        lines: (h.bundles.into_iter())
+            .map(bundle)
+            .collect::<Result<_, _>>()?,
+        wires: h.wires.into_iter().map(wire).collect(),
+        bend: h.bend,
+        straight: h.straight,
+        allowance: h.allowance,
+        slack: h.slack,
+    })
 }
 
 fn stop_to(s: &crate::piping::Stop) -> PipeStopDto {
@@ -1425,6 +1609,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
         M::Fit(f) => MakeDto::Fit(Box::new(fit_to(f))),
         M::Pipes(p) => MakeDto::Pipes(Box::new(pipes_to(p))),
         M::Hose(h) => MakeDto::Hose(Box::new(hose_to(h))),
+        M::Harness(h) => MakeDto::Harness(Box::new(harness_to(h))),
         M::LoftedSheet { ends, how } => MakeDto::LoftedSheet {
             ends: (ends.each_ref()).map(|(k, f)| (*k, f.as_ref().map(face_to))),
             thickness: how.thickness,
@@ -1615,6 +1800,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
         MakeDto::Fit(f) => M::Fit(Box::new(fit_from(*f))),
         MakeDto::Pipes(p) => M::Pipes(Box::new(pipes_from(*p)?)),
         MakeDto::Hose(h) => M::Hose(Box::new(hose_from(*h)?)),
+        MakeDto::Harness(h) => M::Harness(Box::new(harness_from(*h)?)),
         MakeDto::LoftedSheet {
             ends,
             thickness,
@@ -5920,6 +6106,62 @@ mod tests {
         };
         for h in [plain, own] {
             let make = Make::Hose(Box::new(h));
+            let g = Geometry::Linked {
+                from: Vec::new(),
+                make: make.clone(),
+            };
+            let json = serde_json::to_string(&geom_to(&g)).unwrap();
+            let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+            assert!(matches!(back, Geometry::Linked { make: m, .. } if m == make));
+        }
+    }
+
+    #[test]
+    fn harnesses_round_trip() {
+        use crate::derived::Make;
+        use crate::harness::{Cover, Harness, Line, Look, Plug, Seat, Spot, Wire};
+        let edge = nurbix_brep::EdgeRef {
+            index: 4,
+            sig: Some(([1.0, 2.0, 3.0], [0.0, 0.0, 1.0])),
+            faces: Some(([7, 8], 1)),
+        };
+        let (at, way) = ([1.0, 2.0, 3.0], [0.0, 1.0, 0.0]);
+        let seats = [
+            Seat::Free { at, way },
+            Seat::On { from: 0, at, way },
+            Seat::Opening(1, edge),
+        ];
+        let plug = |(k, seat): (usize, Seat)| Plug {
+            part: format!("part {k}"),
+            look: Look::ALL[k],
+            turn: 15.0 * k as f64,
+            ..Plug::new(format!("X{k}"), 2 + k, seat)
+        };
+        let all = Harness {
+            plugs: seats.into_iter().enumerate().map(plug).collect(),
+            lines: vec![
+                Line::new(vec![Spot::Plug(0), Spot::At(at), Spot::Plug(1)]),
+                Line {
+                    length: Some(300.0),
+                    cover: Cover::Conduit,
+                    thick: 1.5,
+                    ..Line::new(vec![Spot::On(at), Spot::Clip(1, edge), Spot::Plug(2)])
+                },
+            ],
+            wires: vec![Wire {
+                name: "W1".into(),
+                ends: [(0, "1".into()), (2, "A".into())],
+                size: 0.75,
+                od: 1.9,
+                colour: "RD/BK".into(),
+            }],
+            bend: 5.0,
+            straight: 12.0,
+            allowance: 20.0,
+            slack: 0.0,
+        };
+        for h in [Harness::default(), all] {
+            let make = Make::Harness(Box::new(h));
             let g = Geometry::Linked {
                 from: Vec::new(),
                 make: make.clone(),

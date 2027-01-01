@@ -17,6 +17,7 @@ use nurbix_nurbs::Vec3;
 
 mod bends;
 mod bevels;
+mod boards;
 mod cam;
 mod cards;
 mod chains;
@@ -45,6 +46,7 @@ mod framing;
 mod freeform;
 mod gview;
 mod halo;
+mod harnesses;
 mod help;
 mod holes;
 mod hoses;
@@ -565,6 +567,8 @@ pub struct NurbixApp {
     fitting: Option<fitting::FittingDialog>,
     pipes: Option<pipes::PipesDialog>,
     hose: Option<hoses::HoseDialog>,
+    harness: Option<harnesses::HarnessDialog>,
+    board: Option<boards::BoardWindow>,
     /// The window that fills a body with a lattice.
     infill: Option<infill::InfillDialog>,
     through: Option<through::CutDialog>,
@@ -952,6 +956,8 @@ impl NurbixApp {
             fitting: None,
             pipes: None,
             hose: None,
+            harness: None,
+            board: None,
             infill: None,
             through: None,
             cutting: None,
@@ -1636,6 +1642,8 @@ impl eframe::App for NurbixApp {
         self.fitting_ui(ctx);
         self.pipes_ui(ctx);
         self.hose_ui(ctx);
+        self.harness_ui(ctx);
+        self.board_ui(ctx);
         self.infill_ui(ctx);
         self.through_ui(ctx);
         self.cutting_ui(ctx);

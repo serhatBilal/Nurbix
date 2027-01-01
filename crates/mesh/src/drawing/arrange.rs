@@ -14,7 +14,7 @@ pub(super) struct Placement {
 }
 
 /// The standard scales, largest first.
-const SCALES: [f64; 15] = [
+pub(super) const SCALES: [f64; 15] = [
     50.0, 20.0, 10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001,
 ];
 

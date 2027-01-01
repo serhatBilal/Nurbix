@@ -494,6 +494,12 @@ impl NurbixApp {
                 app.drawing_open = true;
             }
             (_, Some(d)) if d.starts_with("hose") => app.demo_hose(d),
+            (_, Some("harness-sheet")) => {
+                app.demo_harness("harness");
+                app.settings.drawing.sheets[0].cut_table = true;
+                app.drawing_open = true;
+            }
+            (_, Some(d)) if d.starts_with("harness") => app.demo_harness(d),
             (_, Some("minkowski")) => {
                 // a plate rounded all over by a ball
                 let plate = app.add(
@@ -3173,6 +3179,106 @@ impl NurbixApp {
         self.selected = Some(id);
         if what.contains("window") {
             self.open_hose_of(id);
+        }
+        self.fit_view();
+        self.work.inline = false;
+    }
+
+    /// The wiring of a small machine: a control box, two motors, a switch and a lamp on a base
+    /// plate ("harness"), the window on it at the connectors, the bundles or the wires
+    /// ("harness-window", "harness-lines", "harness-wires"), its board drawing
+    /// ("harness-board"), or the window with nothing laid yet ("harness-bare").
+    fn demo_harness(&mut self, what: &str) {
+        use crate::harness::{usual_od, Around, Cover, Harness, Plug, Seat, Spot, Wire};
+        use nurbix_brep::{primitives::box_part, Xform};
+        self.work.inline = true;
+        let bodies = [
+            ("Base plate", [900.0, 420.0, 10.0], [0.0, 0.0, -10.0]),
+            ("Control box", [180.0, 120.0, 140.0], [20.0, 150.0, 0.0]),
+            ("Motor", [90.0, 90.0, 90.0], [760.0, 280.0, 0.0]),
+            ("Motor", [90.0, 90.0, 90.0], [760.0, 40.0, 0.0]),
+            ("Limit switch", [40.0, 25.0, 50.0], [430.0, 370.0, 0.0]),
+            ("Lamp", [50.0, 50.0, 60.0], [420.0, 20.0, 0.0]),
+        ];
+        let mut from = Vec::new();
+        for (name, [x, y, z], pos) in bodies {
+            let id = self.add(Geometry::Brep(Arc::new(box_part(x, y, z))), pos);
+            self.rename(id, tr(name).into());
+            let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
+                return;
+            };
+            from.push(crate::derived::Source::new(b, Xform::IDENTITY));
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        if what.contains("bare") {
+            self.open_harness();
+            self.fit_view();
+            self.work.inline = false;
+            return;
+        }
+        let seats = [
+            ("X1", "SK-12F", 12, 1, [180.0, 60.0, 40.0], [1.0, 0.0, 0.0]),
+            ("M1", "SK-4M", 4, 2, [0.0, 45.0, 30.0], [-1.0, 0.0, 0.0]),
+            ("M2", "SK-4M", 4, 3, [0.0, 45.0, 30.0], [-1.0, 0.0, 0.0]),
+            ("S1", "SK-2M", 2, 4, [20.0, 0.0, 25.0], [0.0, -1.0, 0.0]),
+            ("H1", "SK-2M", 2, 5, [25.0, 50.0, 25.0], [0.0, 1.0, 0.0]),
+        ];
+        let plug = |(name, part, pins, from, at, way): (&str, &str, usize, usize, _, _)| Plug {
+            part: part.into(),
+            ..Plug::new(name.into(), pins, Seat::On { from, at, way })
+        };
+        let mut h = Harness {
+            plugs: seats.into_iter().map(plug).collect(),
+            ..Harness::default()
+        };
+        let mut around = Around::default();
+        for (k, s) in from.iter().enumerate() {
+            around.places.insert(k, s.of.xf);
+        }
+        if h.lay_all(&around).is_err() {
+            return;
+        }
+        // (one of them led round by a point)
+        if let Some(l) = h.lines.get_mut(0) {
+            l.spots.insert(1, Spot::At([420.0, 200.0, 40.0]));
+            (l.cover, l.thick) = (Cover::Sleeve, Cover::Sleeve.usual());
+        }
+        let wires = [
+            (1, "1", 1, "1", 2.5, "BN"),
+            (2, "2", 1, "2", 2.5, "BK"),
+            (3, "3", 1, "3", 2.5, "GY"),
+            (4, "4", 1, "4", 2.5, "GNYE"),
+            (5, "5", 2, "1", 1.5, "BN"),
+            (6, "6", 2, "2", 1.5, "BK"),
+            (7, "7", 2, "3", 1.5, "GY"),
+            (8, "8", 2, "4", 1.5, "GNYE"),
+            (9, "9", 3, "1", 0.5, "BU"),
+            (10, "10", 3, "2", 0.5, "RD"),
+            (11, "11", 4, "1", 0.75, "WH"),
+            (12, "12", 4, "2", 0.75, "VT"),
+        ];
+        h.wires = (wires.into_iter())
+            .map(|(k, pin, to, other, size, colour)| Wire {
+                name: format!("W{k}"),
+                ends: [(0, pin.into()), (to, other.into())],
+                size,
+                od: usual_od(size),
+                colour: colour.into(),
+            })
+            .collect();
+        let name = tr("Cable harness");
+        let make = crate::derived::Make::Harness(Box::new(h));
+        let id = self.add(Geometry::Linked { from, make }, [0.0; 3]);
+        self.rename(id, format!("{name} {id}"));
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = Some(id);
+        let tabs = [("window", 0), ("lines", 1), ("wires", 2)];
+        for (_, k) in tabs.iter().filter(|t| what.contains(t.0)) {
+            self.open_harness_of(id);
+            self.harness_tab(*k);
+        }
+        if what.contains("board") {
+            self.open_board_of(id);
         }
         self.fit_view();
         self.work.inline = false;

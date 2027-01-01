@@ -58,6 +58,11 @@ pub(crate) fn drawing_files_of(
 ) -> Vec<Vec<u8>> {
     let made = sheets_of(bodies, cache, drawing, only, title);
     let sheets: Vec<Sheet> = made.into_iter().map(|m| m.sheet).collect();
+    files_of(&sheets, title, format)
+}
+
+/// The files of sheets: a PDF holds them all, the other formats one each.
+pub(crate) fn files_of(sheets: &[Sheet], title: &str, format: DrawingFormat) -> Vec<Vec<u8>> {
     if sheets.is_empty() {
         return Vec::new();
     }
@@ -69,7 +74,7 @@ pub(crate) fn drawing_files_of(
             let now = since.map_or(0, |d| d.as_secs());
             sheets.iter().map(|s| to_dwg(s, now)).collect()
         }
-        DrawingFormat::Pdf => vec![to_pdf_pages(&sheets, title)],
+        DrawingFormat::Pdf => vec![to_pdf_pages(sheets, title)],
     }
 }
 
@@ -535,6 +540,14 @@ fn pipes_of(b: &crate::model::Body, mesh: &TriMesh) -> Vec<nurbix_mesh::drawing:
             };
             made.rows.iter().map(of).collect()
         }
+        Make::Harness(h) => {
+            let Ok(made) = h.made(from) else {
+                return Vec::new();
+            };
+            let of =
+                |r: &crate::harness::Row| (r.count, r.on_sheet(), 0.0, made.places(r, &h.plugs));
+            made.rows.iter().map(of).collect()
+        }
         _ => return Vec::new(),
     };
     let xf = b.world_xform();
@@ -861,7 +874,7 @@ pub(super) fn paint(
 }
 
 /// How many times larger than fitting a sheet is looked at, and its place (mm) in the middle.
-type Zoom = (f32, [f64; 2]);
+pub(super) type Zoom = (f32, [f64; 2]);
 
 /// `was` after the wheel (it zooms about the pointer) and a drag with the middle or the right
 /// button (it moves the sheet) over `area`, where `fit` points make a millimetre when the
@@ -894,31 +907,58 @@ fn zoomed(
     (now > 1.0 + 1e-4).then_some((now, c))
 }
 
+/// The paper of a sheet in what is left of `ui`, whole or as `zoom` has it: what the pointer did
+/// on it, where it is painted, its place on the screen and the points a millimetre takes there.
+pub(super) fn paper(
+    ui: &mut egui::Ui,
+    sheet: &Sheet,
+    zoom: &mut Option<Zoom>,
+) -> (egui::Response, egui::Painter, egui::Rect, f32) {
+    let avail = ui.available_size();
+    let fit = ((avail.x - 4.0) / sheet.width as f32)
+        .min((avail.y - 4.0) / sheet.height as f32)
+        .max(0.2);
+    let (area, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+    let whole = (1.0, [0.5 * sheet.width, 0.5 * sheet.height]);
+    *zoom = zoomed(ui, &resp, area, fit, zoom.unwrap_or(whole));
+    let (times, centre) = zoom.unwrap_or(whole);
+    let k = fit * times;
+    let corner = area.center() - egui::vec2(centre[0] as f32, -centre[1] as f32) * k;
+    let size = egui::vec2(sheet.width as f32, sheet.height as f32) * k;
+    let rect = egui::Rect::from_min_size(corner - egui::vec2(0.0, size.y), size);
+    let painter = ui.painter_at(area);
+    painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
+    (resp, painter, rect, k)
+}
+
+/// A sheet to look at only: the wheel zooms, the middle or right button moves it, a double click
+/// shows it whole.
+pub(super) fn look_at(ui: &mut egui::Ui, sheet: &Sheet, zoom: &mut Option<Zoom>) {
+    let (resp, painter, rect, k) = paper(ui, sheet, zoom);
+    let to = |p: [f64; 2]| {
+        egui::pos2(
+            rect.left() + p[0] as f32 * k,
+            rect.bottom() - p[1] as f32 * k,
+        )
+    };
+    paint(&painter, sheet, k, &to, egui::Color32::from_gray(30), None);
+    if resp.double_clicked() {
+        *zoom = None;
+    }
+}
+
 impl Preview {
     /// The sheet drawn to fit what is left of `ui`; dragging a view moves it, dragging a
     /// dimension moves its line, a click picks a dimension or callout. While a dimension is
     /// being placed the pointer picks what it holds to (`key` names it) and where it stands.
     pub(super) fn show(&mut self, ui: &mut egui::Ui, setup: &mut Setup, key: &super::dims::Key) {
-        use egui::{pos2, Color32, Pos2, Sense};
+        use egui::{pos2, Color32, Pos2};
         let sheet = &self.sheet;
-        let avail = ui.available_size();
         if sheet.width <= 0.0 {
             ui.weak(tr("Nothing to draw"));
             return;
         }
-        let fit = ((avail.x - 4.0) / sheet.width as f32)
-            .min((avail.y - 4.0) / sheet.height as f32)
-            .max(0.2);
-        let (area, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
-        let whole = (1.0, [0.5 * sheet.width, 0.5 * sheet.height]);
-        self.zoom = zoomed(ui, &resp, area, fit, self.zoom.unwrap_or(whole));
-        let (times, centre) = self.zoom.unwrap_or(whole);
-        let k = fit * times;
-        let corner = area.center() - egui::vec2(centre[0] as f32, -centre[1] as f32) * k;
-        let size = egui::vec2(sheet.width as f32, sheet.height as f32) * k;
-        let rect = egui::Rect::from_min_size(corner - egui::vec2(0.0, size.y), size);
-        let painter = ui.painter_at(area);
-        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        let (resp, painter, rect, k) = paper(ui, sheet, &mut self.zoom);
         let to = |p: [f64; 2]| -> Pos2 {
             pos2(
                 rect.left() + p[0] as f32 * k,

@@ -120,6 +120,23 @@ impl NurbixApp {
             let f = part.faces.get(face)?;
             let (u, v) = f.surface.inverse(p, None);
             let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
+            // (on a flat face along the axes nobody aims at hundredths)
+            let unit = if crate::units::inches() { 25.4 } else { 1.0 };
+            let step = self
+                .per_point(rect, p)
+                .map(|s| 0.2 * round_step(s * 3.0, unit));
+            let flat = matches!(f.surface, nurbix_brep::geom::Surface::Plane(_));
+            let across = (0..3).find(|k| n.dot(axis(*k)).abs() > 1.0 - 1e-9);
+            let p = match (step, across.filter(|_| flat)) {
+                (Some(step), Some(k)) => {
+                    let neat = |i: usize, v: f64| match i == k {
+                        true => v,
+                        false => (v / step).round() * step,
+                    };
+                    Vec3::new(neat(0, p.x), neat(1, p.y), neat(2, p.z))
+                }
+                _ => p,
+            };
             return Some(Clicked::Point(p + n * half));
         }
         // in the plane through the last point that faces the viewer most

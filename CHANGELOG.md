@@ -228,6 +228,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   be, or one of a given length whose tightest bend is told and marked; it can hang by its weight, and go through
   points and clips. Hydraulic hose by EN 853 with crimped fittings and union nuts, or any hose pushed on and
   clamped; cut length and parts on the list and on drawings. For the assistant: `hose`.
+- **Cable harnesses** (Create menu, Piping tab): connectors on bodies, bundles between them through points and
+  clips, branching off one another or laid by one button, and the wires from pin to pin, typed, joined connector to
+  connector or read from a table. Each wire takes the shortest way: that gives its cut length, resistance and
+  weight, and how thick each bundle is and how tightly it may bend. The board drawing spreads it out flat in its
+  true length, on paper or in full size, with the tables of wires, pins and parts. For the assistant: `harness`.
 - **Freeform bodies.** Create ▸ Freeform… begins a smooth body, a grip, a housing or a mug, as a box, a ball, a
   cylinder, a ring, a sheet or from a body of flat faces, and shapes it by its cage: pick points, edges or faces in
   the view and move, turn or scale them; draw faces out, sink smaller ones into them, join two by a handle, put rings

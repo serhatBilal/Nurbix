@@ -38,6 +38,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::PunchForm => "dimples, beads, louvers, bridges or collars round a hole punched in the picked wall of a sheet, one or a grid of them; marked in the flat pattern",
         Cmd::SheetTabs => "tabs on the picked edge of a sheet, and slots for them in another body that follow them",
         Cmd::Pipes => "pipes from opening to opening with their elbows, tees, reducers and flanges, or bent from one tube; they follow the bodies they join, and there is a parts list",
+        Cmd::Harness => "connectors, the bundles of wires between them and a wire list: cut lengths, how thick each bundle is, and a flat drawing of the board to make it on",
         Cmd::Hose => "a hose from opening to opening in the shape it takes by itself, as short as its bend radius allows or as long as it is cut, with its fittings or clamps",
         Cmd::Skeleton => "the lines members of a frame stand on: a frame with bays, levels and braces, a truss, or straight lines from point to point; their measures can be parameters",
         Cmd::Frame => "beams, tubes, angles and slotted profiles of the catalogue along the lines and edges picked, mitred, butted or cut to the shape of what they meet, with a cut list",
@@ -423,6 +424,7 @@ impl NurbixApp {
                 });
                 self.item(ui, Cmd::Pipes, Some(Icon::Pipes));
                 self.item(ui, Cmd::Hose, Some(Icon::Hose));
+                self.item(ui, Cmd::Harness, Some(Icon::Harness));
                 ui.separator();
                 ui.menu_button(sub("Curves in space"), |ui| {
                     self.items(

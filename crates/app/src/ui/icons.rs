@@ -147,6 +147,7 @@ pub enum Icon {
     LoftedSheet,
     Pipes,
     Hose,
+    Harness,
     Skeleton,
     Frame,
     Gusset,
@@ -1117,6 +1118,17 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.46, 0.92), (0.50, 0.32)]);
             line(&[(0.92, 0.76), (0.68, 0.22)]);
         }
+        Icon::Harness => {
+            // a trunk of wires with a branch, a connector at each end
+            let box_at =
+                |x: f32, y: f32| [(x, y), (x + 0.20, y), (x + 0.20, y + 0.24), (x, y + 0.24)];
+            closed(&box_at(0.06, 0.52));
+            closed(&box_at(0.74, 0.52));
+            closed(&box_at(0.56, 0.10));
+            line(&[(0.26, 0.60), (0.74, 0.60)]);
+            line(&[(0.26, 0.68), (0.74, 0.68)]);
+            line(&[(0.44, 0.60), (0.52, 0.48), (0.66, 0.44), (0.66, 0.34)]);
+        }
         Icon::Hose => {
             // a hose from nut to nut, hanging between them
             let bow = |r: f32| -> Vec<(f32, f32)> {
@@ -1581,7 +1593,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 164] = [
+pub const ALL: [Icon; 165] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1722,6 +1734,7 @@ pub const ALL: [Icon; 164] = [
     Icon::LoftedSheet,
     Icon::Pipes,
     Icon::Hose,
+    Icon::Harness,
     Icon::Skeleton,
     Icon::Frame,
     Icon::Gusset,

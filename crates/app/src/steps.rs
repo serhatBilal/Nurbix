@@ -544,6 +544,7 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
         }
         Make::Pipes(p) => p.edges_mut().for_each(|(k, e)| f(k, Hold::Edge(e))),
         Make::Hose(h) => h.edges_mut().for_each(|(k, e)| f(k, Hold::Edge(e))),
+        Make::Harness(h) => h.edges_mut().for_each(|(k, e)| f(k, Hold::Edge(e))),
         Make::Lattice(how) => how.open.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Flat(how) => how.face.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Sweep(s) => {

@@ -303,6 +303,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     vec![
                         (Run(Cmd::Pipes), Icon::Pipes, "Pipes"),
                         (Run(Cmd::Hose), Icon::Hose, "Hose"),
+                        (Run(Cmd::Harness), Icon::Harness, "Cable harness"),
                         (Run(Cmd::CurvePoints), Icon::SkSpline, "Spline"),
                     ],
                 ),

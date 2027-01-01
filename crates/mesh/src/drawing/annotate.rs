@@ -3172,14 +3172,19 @@ fn part_cells(parts: &[PartRow], cols: &[arrange::Column]) -> Vec<Vec<String>> {
 /// more than a step smaller — or at the scale given, with a border and a title block holding
 /// the scale, the general tolerances and the projection symbol.
 pub fn layout_annotated(views: &[View], ann: &Annotations, title: &str) -> Sheet {
+    layout_on(views, ann, title, ann.format.size())
+}
+
+/// [`layout_annotated`] with the border and the title block on paper of another size.
+pub(super) fn layout_on(views: &[View], ann: &Annotations, title: &str, paper: [f64; 2]) -> Sheet {
     let full = Ctx::new(views, ann);
     let levels: Vec<Ctx> = (0..4).map(|l| full.degraded(l)).collect();
     let roomy = full.roomy();
     let (ctx, placed, overfull) = arrange::arranged(views, &levels, roomy.as_ref());
     let (scale, iso_scale) = (placed.scale, placed.iso_scale);
     let mut sheet = Sheet {
-        width: ann.format.size()[0],
-        height: ann.format.size()[1],
+        width: paper[0],
+        height: paper[1],
         scale,
         overfull,
         left_out: ctx.level,
