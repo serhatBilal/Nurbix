@@ -925,8 +925,7 @@ fn player_ui(ui: &mut egui::Ui, o: &Outcome, state: &mut MotionState) -> bool {
     let end = o.seconds();
     let mut save = false;
     ui.horizontal(|ui| {
-        let sign = if state.playing { "⏸" } else { "▶" };
-        let r = ui.add(egui::Button::new(sign).min_size(egui::vec2(28.0, 0.0)));
+        let r = crate::ui::play_button(ui, false, state.playing);
         if r.on_hover_text(tr("Play or stop")).clicked() {
             if !state.playing && state.at >= end {
                 state.at = 0.0;

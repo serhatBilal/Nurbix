@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 /// A body to draw, in world coordinates.
+#[derive(Clone, Copy)]
 pub enum HlrBody<'a> {
     /// A solid's boundary.
     Brep(&'a Part),

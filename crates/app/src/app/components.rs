@@ -57,6 +57,10 @@ impl NurbixApp {
                 );
             }
         }
+        // (what comes apart in the exploded view goes along; no change of the drawing's own)
+        for drawing in [&mut self.settings.drawing, &mut self.drawing_rest] {
+            crate::explode::refresh(&self.bodies, &mut drawing.exploded);
+        }
         self.at_rest = assembly::Rest::of(&self.bodies, &self.settings.bindings);
         self.upload_pending |= changed;
     }

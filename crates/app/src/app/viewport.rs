@@ -655,6 +655,7 @@ impl NurbixApp {
             );
         }
         self.net_draw(ui, rect);
+        self.trails_ui(ui, rect);
         self.mover_ui(ui, rect);
         self.draw_select_box(ui, rect);
         self.hover_ui(ui, rect, &resp);
@@ -693,10 +694,13 @@ impl NurbixApp {
         let open = self.bodies.assembly.open;
         let moves = self.moving_shown();
         let alone = self.fea_alone();
-        if self.explode == 0.0 && open.is_none() && !moves && alone.is_none() {
+        let steps = self.exploding();
+        if !steps && self.explode == 0.0 && open.is_none() && !moves && alone.is_none() {
             return std::borrow::Cow::Borrowed(&self.bodies);
         }
-        let mut out = exploded(&self.bodies, &self.cache, self.explode, self.explode_axes);
+        let evenly = if steps { 0.0 } else { self.explode };
+        let mut out = exploded(&self.bodies, &self.cache, evenly, self.explode_axes);
+        self.show_apart(&mut out);
         if moves {
             self.moving_pose(&mut out);
         }
@@ -718,40 +722,6 @@ impl NurbixApp {
                 .for_each(|b| b.visible = false);
         }
         std::borrow::Cow::Owned(out)
-    }
-
-    /// The Exploded view window: how far apart, along which axes.
-    pub(super) fn explode_ui(&mut self, ctx: &egui::Context) {
-        if !self.explode_open {
-            return;
-        }
-        let (before, axes) = (self.explode, self.explode_axes);
-        let mut open = true;
-        crate::ui::task_window(tr("Exploded view"))
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.add(
-                    egui::Slider::new(&mut self.explode, 0.0..=3.0)
-                        .text(tr("apart"))
-                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
-                )
-                .on_hover_text(tr("how far each body moves out from the middle, as a share of its distance from it"));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Along"));
-                    ui.checkbox(&mut self.explode_axes[0], "X");
-                    ui.checkbox(&mut self.explode_axes[1], "Y");
-                    ui.checkbox(&mut self.explode_axes[2], "Z");
-                });
-                ui.weak(tr("For viewing only: the bodies keep their places in the model."));
-            });
-        if (self.explode, self.explode_axes) != (before, axes) {
-            self.upload_pending = true;
-        }
-        if !open {
-            self.explode_open = false;
-            self.explode = 0.0;
-            self.upload_pending = true;
-        }
     }
 
     pub(super) fn section_ui(&mut self, ctx: &egui::Context) {

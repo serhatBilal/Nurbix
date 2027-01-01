@@ -310,7 +310,7 @@ mod tests {
         let mut p = Preview::default();
         p.at = k;
         p.views = drawing_views_of(&b.bodies, &b.cache, drawing, k);
-        p.held = held_of(&b.bodies, &b.cache, &drawing.sheets[k]);
+        p.held = held_of(&b.bodies, &b.cache, (drawing, k));
         p.given = standing(&b.bodies, &b.cache, drawing);
         let (views, ann) = p.views.as_ref().unwrap();
         p.sheet = sheet_of(views, ann, drawing, k, "t", &p.held, &p.given);

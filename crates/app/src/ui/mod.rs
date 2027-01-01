@@ -40,6 +40,31 @@ pub fn set_theme(ctx: &egui::Context, t: theme::Theme) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("nurbix-theme"), t));
 }
 
+/// The button of a player: play (a triangle; to the left when `back`), or stop while
+/// `playing` (two bars, which the fonts lack).
+pub fn play_button(ui: &mut egui::Ui, back: bool, playing: bool) -> egui::Response {
+    let button = egui::Button::new("").min_size(egui::vec2(28.0, 0.0));
+    let resp = ui.add(button);
+    let (c, color) = (resp.rect.center(), ui.style().interact(&resp).text_color());
+    let none = egui::Stroke::NONE;
+    if playing {
+        for x in [-2.5, 2.5] {
+            let bar = egui::Rect::from_center_size(c + egui::vec2(x, 0.0), egui::vec2(2.5, 9.0));
+            ui.painter().rect_filled(bar, 0.5, color);
+        }
+    } else {
+        let way = if back { -1.0 } else { 1.0 };
+        let mut pts = [(-3.5, -4.5), (4.5, 0.0), (-3.5, 4.5)];
+        if back {
+            pts.reverse();
+        }
+        let pts = pts.map(|(x, y)| c + egui::vec2(way * x, y)).to_vec();
+        let shape = egui::Shape::convex_polygon(pts, color, none);
+        ui.painter().add(shape);
+    }
+    resp
+}
+
 /// A section's header in a panel: its name with a chevron, the whole row a switch that folds
 /// the section away (remembered). Returns whether the section is open.
 pub fn section(ui: &mut egui::Ui, title: &str) -> bool {

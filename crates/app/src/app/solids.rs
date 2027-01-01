@@ -1068,6 +1068,10 @@ impl NurbixApp {
         // what was made from the first body is made from it as it is now
         crate::derived::hand_over(&mut self.bodies, a, id);
         crate::place::hand_over(&mut self.settings.references, a, id);
+        let steps = self.settings.drawing.exploded.steps.iter_mut();
+        for x in steps.flat_map(|s| &mut s.bodies).filter(|x| **x == a) {
+            *x = id;
+        }
         for sheet in &mut self.settings.drawing.sheets {
             for x in sheet.bodies.iter_mut().flatten().filter(|x| **x == a) {
                 *x = id;

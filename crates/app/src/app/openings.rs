@@ -264,7 +264,7 @@ mod tests {
             time += 0.35;
             p.near_up_to_date(&bodies, &cache, drawing);
             let (views, ann) = p.views.clone().unwrap();
-            p.held = held_of(&bodies, &cache, &drawing.sheets[0]);
+            p.held = held_of(&bodies, &cache, (drawing, 0));
             p.sheet = sheet_of(&views, &ann, drawing, 0, "t", &p.held, &p.given);
             let input = RawInput {
                 screen_rect: Some(area),

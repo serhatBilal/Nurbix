@@ -1451,9 +1451,7 @@ fn outcome_ui(ui: &mut egui::Ui, job: &Job, p: &Planned, state: &mut JobState, a
         .on_hover_text(tr("Green: done; yellow: still on it; red: cut too deep"));
     });
     ui.horizontal(|ui| {
-        let text = if state.playing { "⏸" } else { "▶" };
-        if ui
-            .button(text)
+        if crate::ui::play_button(ui, false, state.playing)
             .on_hover_text(tr("The setup cut move by move"))
             .clicked()
         {

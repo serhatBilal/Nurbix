@@ -96,7 +96,7 @@ pub(crate) fn sheets_of(
         .filter(|k| only.is_none_or(|o| o == *k))
         .filter_map(|at| {
             let (views, ann) = drawing_views_of(bodies, cache, drawing, at)?;
-            let held = held_of(bodies, cache, &drawing.sheets[at]);
+            let held = held_of(bodies, cache, (drawing, at));
             let ann = dressed(&ann, drawing, at, &held, &given);
             let sheet = layout_annotated(&views, &ann, title);
             Some(Made {
@@ -178,8 +178,10 @@ pub(crate) type Placement = (usize, Placed, Vec<Held>);
 pub(crate) fn held_of(
     bodies: &[crate::model::Body],
     cache: &BuiltCache,
-    setup: &Setup,
+    (drawing, k): (&Drawing, usize),
 ) -> Vec<Placement> {
+    let setup = &drawing.sheets[k];
+    let bodies = &*crate::explode::on_sheet(bodies, drawing, setup);
     let find = |t: &Target| crate::holding::find(bodies, cache, t);
     setup
         .placed
@@ -209,6 +211,8 @@ pub(crate) fn drawing_views_of(
     k: usize,
 ) -> Option<(Vec<View>, Annotations)> {
     let setup = drawing.sheets.get(k)?;
+    let at_home = bodies;
+    let bodies = &*crate::explode::on_sheet(bodies, drawing, setup);
     let mut meshes: Vec<(TriMesh, Vec<Vec<Vec3>>)> = Vec::new();
     // the exact boundary of each, where it has one (in world coordinates)
     let mut parts: Vec<Option<nurbix_brep::topo::Part>> = Vec::new();
@@ -289,12 +293,43 @@ pub(crate) fn drawing_views_of(
         }
         ann.parts = parts_list(&drawn, cache, &meshes, &mesh_of);
     }
-    for (i, o) in setup.others.iter().enumerate() {
-        if !other_position(bodies, cache, setup, o, &mut views) {
-            ann.stuck.push(i);
+    if setup.exploded && drawing.exploded.trails {
+        let drawn: Vec<crate::model::Body> = mesh_of.iter().map(|i| at_home[*i].clone()).collect();
+        let ways = crate::explode::trails(&drawn, cache, &drawing.exploded, f64::INFINITY);
+        draw_trails(&hlr_bodies, &ways, &mut views);
+    } else if !setup.exploded {
+        for (i, o) in setup.others.iter().enumerate() {
+            if !other_position(bodies, cache, setup, o, &mut views) {
+                ann.stuck.push(i);
+            }
         }
     }
     Some((views, ann))
+}
+
+/// The lines along which things came apart, where nothing is before them, on the views in
+/// projection and the isometric one.
+fn draw_trails(bodies: &[nurbix_brep::hlr::HlrBody], ways: &[[Vec3; 2]], views: &mut [View]) {
+    use nurbix_brep::hlr::{prepare, view_of, HlrBody};
+    let (none, n) = (TriMesh::default(), bodies.len());
+    let edges: Vec<Vec<Vec3>> = ways.iter().map(|w| w.to_vec()).collect();
+    let ways = HlrBody::Mesh {
+        mesh: &none,
+        edges: &edges,
+    };
+    let bodies: Vec<HlrBody> = bodies.iter().copied().chain([ways]).collect();
+    let scene = prepare(&bodies);
+    for v in views {
+        let Some(side) = Side::of_name(&v.name) else {
+            continue;
+        };
+        let g = view_of(&scene, &side.spec(), &|i| i == n);
+        let seen = g.lines.into_iter().filter(|l| l.kind == Kind::Visible);
+        v.ghost.lines.extend(seen.map(|l| Line {
+            kind: Kind::Phantom,
+            ..l
+        }));
+    }
 }
 
 /// Draw what stands elsewhere with the mate `o` names at its other value on the views in
@@ -1364,6 +1399,10 @@ impl NurbixApp {
                 .map(|s| (&s.bodies, &s.views))
                 .collect::<Vec<_>>(),
         );
+        let made_of = match setup.exploded {
+            true => format!("{made_of} {:?}", drawing.exploded),
+            false => made_of,
+        };
         // (another position is as the mates have it)
         let made_of = match setup.others.is_empty() {
             true => made_of,
@@ -1415,7 +1454,7 @@ impl NurbixApp {
         }
         let laid = (drawing.clone(), k, sheet_pmi::given_to(&self.bodies));
         if p.laid.as_ref() != Some(&laid) {
-            p.held = held_of(&self.bodies, &self.cache, setup);
+            p.held = held_of(&self.bodies, &self.cache, (drawing, k));
             p.given = standing(&self.bodies, &self.cache, drawing);
             p.sheet = match &p.views {
                 Some((views, ann)) => sheet_of(views, ann, drawing, k, &title, &p.held, &p.given),
@@ -1482,6 +1521,7 @@ mod tests {
     ) -> Option<Vec<u8>> {
         let drawing = Drawing {
             sheets: vec![setup.clone()],
+            ..Drawing::default()
         };
         drawing_files_of(bodies, cache, &drawing, None, title, format)
             .into_iter()

@@ -158,6 +158,8 @@ impl NurbixApp {
                 continue;
             }
             if let Some(built) = self.cache.get(b.id) {
+                let by = self.blown(b.id);
+                sum += Vec3::new(by[0], by[1], by[2]);
                 sum += b
                     .world_xform()
                     .point((built.bounds.0 + built.bounds.1) * 0.5);
@@ -211,7 +213,9 @@ impl NurbixApp {
                         at((x * t.cos() + y * t.sin()) * ARC)
                     })
                     .collect();
-                shapes.extend(arc.map(|s| (Handle::About(k), s)));
+                // (what comes apart goes straight)
+                let turns = arc.filter(|_| !self.exploding());
+                shapes.extend(turns.map(|s| (Handle::About(k), s)));
             }
         }
         Some(Layout { per_point, shapes })
@@ -241,9 +245,26 @@ impl NurbixApp {
         best.map(|(_, h)| h)
     }
 
+    /// Whether there are handles: of Move, or those that make the steps of an exploded view
+    /// (which shows bodies where they are not).
+    fn handles_on(&self) -> bool {
+        match self.explode_open {
+            true => self.exploding(),
+            false => self.mover.on,
+        }
+    }
+
+    /// How the model was after a move: it can be typed over as long as nothing else is done.
+    fn mover_stamp(&self) -> (usize, u64) {
+        match self.exploding() {
+            true => (self.settings.drawing.exploded.steps.len(), u64::MAX),
+            false => (self.undo.len(), self.edits),
+        }
+    }
+
     /// Whether the handles are in use: the pointer on one of them, or one taken.
     pub(super) fn mover_busy(&self) -> bool {
-        self.mover.on
+        self.handles_on()
             && (self.mover.hot.is_some()
                 || self.mover.grab.as_ref().is_some_and(|g| g.held)
                 || self.pulling.held.is_some())
@@ -252,8 +273,7 @@ impl NurbixApp {
     /// Takes, drags and leaves the handles; before the view takes the drag for itself.
     pub(super) fn mover_input(&mut self, ui: &egui::Ui, rect: Rect, resp: &egui::Response) {
         self.mover.hot = None;
-        // (the exploded view shows bodies where they are not)
-        if !self.mover.on || self.explode_open {
+        if !self.handles_on() {
             self.mover.grab = None;
             self.pull_end();
             return;
@@ -268,7 +288,7 @@ impl NurbixApp {
             return;
         }
         let picked = self.picked_bodies();
-        let stamp = (self.undo.len(), self.edits);
+        let stamp = self.mover_stamp();
         if self
             .mover
             .grab
@@ -330,7 +350,7 @@ impl NurbixApp {
             };
             let (Some(handle), Some((c, _))) = (handle(p), &laid) else {
                 // (the body itself)
-                if self.pull_start(rect, p) {
+                if !self.exploding() && self.pull_start(rect, p) {
                     if let Some(now) = resp.interact_pointer_pos() {
                         self.pull_to(rect, now);
                     }
@@ -373,6 +393,16 @@ impl NurbixApp {
         if g.before.is_some() && g.value == [0.0; 2] {
             return;
         }
+        if self.exploding() {
+            let (x, y) = (g.value[0], g.value[1]);
+            let by = match g.handle {
+                Handle::Along(k) | Handle::About(k) => axis(k) * x,
+                Handle::Across(k) => axis(k + 1) * x + axis(k + 2) * y,
+            };
+            let first = g.before.take().is_some();
+            self.drag_blast([by.x, by.y, by.z], first);
+            return;
+        }
         if let Some(before) = g.before.take() {
             self.push_undo(before);
         }
@@ -389,10 +419,12 @@ impl NurbixApp {
 
     /// Draws the handles, the move's size beside them, and the field to type it in.
     pub(super) fn mover_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        if !self.mover.on || self.explode_open {
+        if !self.handles_on() {
             return;
         }
-        self.pull_ui(ui, rect);
+        if !self.exploding() {
+            self.pull_ui(ui, rect);
+        }
         let pal = crate::ui::palette(ui.ctx());
         let painter = ui.painter_at(rect);
         let Some((c, layout)) = self
@@ -499,7 +531,7 @@ impl NurbixApp {
             self.make_move(&mut g);
         }
         if !g.held {
-            g.stamp = (self.undo.len(), self.edits);
+            g.stamp = self.mover_stamp();
         }
         self.mover.grab = Some(g);
     }

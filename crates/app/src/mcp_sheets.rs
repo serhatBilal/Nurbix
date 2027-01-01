@@ -61,6 +61,7 @@ pub(crate) fn tools() -> Vec<Value> {
                 "date": {"type": "string"}, "material": {"type": "string"}, "number": {"type": "string"}, "revision": {"type": "string"}}},
             "hole_table": {"description": "the round holes of a view in a table (tag, X and Y from its corner, size, depth) in place of their callouts: a side's name, or true for the one with the most (a sheet of a single part)"},
             "cut_table": {"type": "boolean", "description": "what the members of the frames drawn are cut from in a table, each piece with a balloon in the isometric view"},
+            "exploded": {"type": "boolean", "description": "the bodies taken apart, as `explode` has them"},
             "bend_table": {"type": "boolean", "description": "the bends of a flat pattern in a table, each tagged on the view, in place of a note on each"},
             "other_positions": {"type": "array", "description": "what moves drawn a second time in dash and two dots, where it stands with a mate at another value", "items": {"type": "object", "properties": {
                 "body": {"type": "string"}, "mate": {"type": "integer", "description": "which of the body's mates, counted from 0 (0 if left out): a hinge, a slider or an angle"}, "value": {"type": "number", "description": "degrees, or mm for a slider"}}, "required": ["body", "value"]}},
@@ -72,6 +73,9 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({"name": "sheets", "description": "Say what the technical drawing's sheets are (all of them, in order), each with its paper, scale, bodies and views; a sheet without `views` gets front, top, left and isometric. Sections: `step` [where along the line, the plane's place past it], `bend` [where, degrees]. `half`: one half cut, the other seen from outside. On a side `open`: broken-out sections. Details: `centre` as shares of the view's width and height (0 to 1). Broken views: the band taken out `from`, `to` as shares of the width. A section or detail may be of a view on another sheet of the same bodies; it is marked there. Says how each sheet came out. Without `sheets`: says what they are. Kept with the session's project; `drawing` writes them.",
                "inputSchema": schema(json!({"sheets": {"type": "array", "items": sheet}}), &[])}),
+        json!({"name": "explode", "description": "How the model comes apart, for an exploded view: steps, one after the other, each of which moves bodies or components `by` a way. Display only: the model stays as it is. `by_itself` works the steps out: screws the way they are screwed out, the rest along what holds it, each clear of the others, the outermost first. Without arguments: says what the steps are. `render` with `exploded` shows it, and so does a sheet with `exploded` (`sheets`).",
+               "inputSchema": schema(json!({"steps": {"type": "array", "description": "all of them, in order; an empty list takes them away", "items": {"type": "object", "properties": {"move": {"type": "array", "items": {"type": "string"}, "description": "names of bodies or components"}, "by": point}, "required": ["move", "by"]}},
+                   "by_itself": {"type": "boolean"}, "trails": {"type": "boolean", "description": "lines from where things were, on sheets (default yes)"}}), &[])}),
         json!({"name": "dimensions", "description": "Dimensions placed by hand on a view of a sheet of the drawing (`sheets`), measuring the model's own edges and faces, so that they follow it. Each of `add` is on a `view` (as Front or Section A-A; on Isometric it gives true lengths, drawn in the plane it lies in) and measures `of`: one thing (an edge's length, a circle's or a round face's diameter or radius) or two (the distance or the angle between them). A thing is a body with an `edge` (numbers from `edges`), one `end` of that edge, or a `face` (numbers from `faces`; a flat one seen from the side). `way` is for two points and for one edge: horizontal, vertical or aligned; the one that measures if left out (on Isometric horizontal is over the ground, and what lies along an axis can be drawn in two planes: horizontal or vertical in the one, aligned in the other). Says what each on the sheet measures, by number.",
                "inputSchema": schema(json!({
                    "sheet": {"type": "integer", "description": "1 if left out"},
@@ -343,6 +347,9 @@ impl Session {
             }
         }
         s.cut_table = v.get("cut_table").and_then(Value::as_bool).unwrap_or(false);
+        s.exploded = v.get("exploded").and_then(Value::as_bool).unwrap_or(false);
+        // (what is taken apart is not measured, unless asked for)
+        s.bare = s.exploded && v.get("dimensions").is_none();
         s.bend_table = v
             .get("bend_table")
             .and_then(Value::as_bool)
@@ -393,6 +400,61 @@ impl Session {
         Ok(s)
     }
 
+    /// `explode`: how the model comes apart, step by step.
+    pub(crate) fn explode(&mut self, args: &Value) -> Result<Value, String> {
+        self.refresh();
+        let mut all = self.settings.drawing.exploded.clone();
+        if args.get("by_itself").and_then(Value::as_bool) == Some(true) {
+            all.steps = crate::explode::by_itself(&self.bodies, &self.cache);
+            if all.steps.is_empty() {
+                return Err("nothing to take apart: it takes two bodies or components".into());
+            }
+        }
+        if let Some(list) = args.get("steps") {
+            let list = list.as_array().ok_or("'steps' must be a list")?;
+            all.steps.clear();
+            for s in list {
+                let mut step = nurbix_mesh::drawing::Blast::default();
+                let names = s.get("move").and_then(Value::as_array);
+                for n in names.ok_or("'move' must be names")? {
+                    let n = n.as_str().ok_or("'move' must be names")?;
+                    match self.component(n) {
+                        Some(c) => step.comps.push(c),
+                        None => step.bodies.push(self.bodies[self.index(n)?].id),
+                    }
+                }
+                if step.comps.is_empty() && step.bodies.is_empty() {
+                    return Err("a step has to move something".into());
+                }
+                let by = vec3(s.get("by"), "by")?.ok_or("'by' is needed")?;
+                step.by = [by.x, by.y, by.z];
+                all.steps.push(step);
+            }
+        }
+        if let Some(on) = args.get("trails").and_then(Value::as_bool) {
+            all.trails = on;
+        }
+        crate::explode::refresh(&self.bodies, &mut all);
+        self.settings.drawing.exploded = all;
+        let names = self.names();
+        let all = &self.settings.drawing.exploded;
+        let told = all.steps.iter().enumerate().map(|(k, s)| {
+            let comps = s.comps.iter().filter_map(|c| names.comps.get(c));
+            let bodies = self.bodies.iter().zip(&names.bodies);
+            let bodies = bodies.filter(|(b, _)| s.bodies.contains(&b.id));
+            let of: Vec<&str> = (comps.map(String::as_str))
+                .chain(bodies.map(|(_, n)| n.as_str()))
+                .collect();
+            let by = s.by.map(crate::mcp::round);
+            format!("step {}: {} by {by:?}", k + 1, of.join(", "))
+        });
+        let told: Vec<String> = told.collect();
+        Ok(text(match told.is_empty() {
+            true => "no steps".into(),
+            false => told.join("\n"),
+        }))
+    }
+
     /// `sheets`: what the drawing's sheets are, and how they come out.
     pub(crate) fn sheets(&mut self, args: &Value) -> Result<Value, String> {
         if let Some(list) = args.get("sheets") {
@@ -400,7 +462,10 @@ impl Session {
                 .as_array()
                 .filter(|l| !l.is_empty())
                 .ok_or("'sheets' must be a list of one sheet or more")?;
-            let mut drawing = Drawing { sheets: Vec::new() };
+            let mut drawing = Drawing {
+                sheets: Vec::new(),
+                exploded: self.settings.drawing.exploded.clone(),
+            };
             let mut order: Vec<Vec<usize>> = vec![Vec::new(); list.len()];
             // letters given first: those left out take what remains
             for v in list {
@@ -473,8 +538,8 @@ impl Session {
             match made {
                 None => line += "; nothing to draw",
                 Some((views, ann)) => {
-                    let held = held_of(&self.bodies, &self.cache, s);
                     let drawing = &self.settings.drawing;
+                    let held = held_of(&self.bodies, &self.cache, (drawing, k));
                     let sheet = sheet_of(&views, &ann, drawing, k, "", &held, &given);
                     let there: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
                     line += &format!("; scale {}", scale_label(sheet.scale));
@@ -672,7 +737,7 @@ impl Session {
             });
         }
         let setup = &drawing.sheets[k];
-        let held = held_of(&self.bodies, &self.cache, setup);
+        let held = held_of(&self.bodies, &self.cache, (&drawing, k));
         let sheet = sheet_of(&views, &ann, &drawing, k, "", &held, &given);
         let mut lines = vec![format!(
             "sheet {}: {} dimensions placed{}",
@@ -735,6 +800,7 @@ impl Session {
                     bodies: Some(ids),
                     ..Setup::default()
                 }],
+                ..Drawing::default()
             }
         } else {
             self.settings.drawing.clone()
@@ -786,6 +852,50 @@ mod tests {
             r["content"][0]["text"].as_str().unwrap_or("").to_string(),
             r["isError"].as_bool().unwrap_or(false),
         )
+    }
+
+    #[test]
+    fn a_box_comes_apart_in_steps_on_a_sheet_and_the_model_stays() {
+        let mut s = Session::default();
+        for (name, z) in [("Base", 0.0), ("Lid", 20.0)] {
+            let args = json!({"shape": "box", "name": name, "size": [60, 40, 20], "at": [0, 0, z]});
+            assert!(!call(&mut s, "create", args).1);
+        }
+        let was: Vec<[f64; 3]> = s.bodies.iter().map(|b| b.pos).collect();
+        let (t, bad) = call(&mut s, "explode", json!({"by_itself": true}));
+        assert!(!bad && t.starts_with("step 1: Lid by [0.0, 0.0, "), "{t}");
+        let steps = json!({"steps": [{"move": ["Lid"], "by": [0, 0, 50]}]});
+        let (t, bad) = call(&mut s, "explode", steps);
+        assert!(!bad && t == "step 1: Lid by [0.0, 0.0, 50.0]", "{t}");
+        let high = |s: &mut Session, apart: bool| {
+            let sheet = json!({"sheets": [{"scale": 1, "exploded": apart, "dimensions": "chain"}]});
+            assert!(!call(s, "sheets", sheet).1);
+            let drawing = s.settings.drawing.clone();
+            let (views, _) = drawing_views_of(&s.bodies, &s.cache, &drawing, 0).unwrap();
+            let v = views.iter().find(|v| v.name == "Front").unwrap();
+            let ys = v.lines.iter().flat_map(|l| [l.a[1], l.b[1]]);
+            let (lo, hi) = ys.fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(y), b.max(y)));
+            (hi - lo, v.ghost.lines.len())
+        };
+        assert_eq!(high(&mut s, false), (40.0, 0));
+        let (size, ways) = high(&mut s, true);
+        assert!((size - 90.0).abs() < 1e-9 && ways > 0, "{size} {ways}");
+        assert!(s.bodies.iter().map(|b| b.pos).eq(was));
+        // (kept with the project, and wrong names told)
+        let (back, set) =
+            crate::doc::load_project(&crate::doc::save_project(&s.bodies, &s.settings), 1).unwrap();
+        assert_eq!(set.drawing, s.settings.drawing);
+        assert_eq!(back.len(), 2);
+        let wrong = json!({"steps": [{"move": ["Cover"], "by": [0, 0, 5]}]});
+        assert!(call(&mut s, "explode", wrong).1);
+        assert!(
+            call(
+                &mut s,
+                "explode",
+                json!({"steps": [{"move": [], "by": [0, 0, 5]}]})
+            )
+            .1
+        );
     }
 
     #[test]

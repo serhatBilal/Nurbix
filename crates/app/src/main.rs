@@ -24,6 +24,7 @@ mod doc;
 mod dxfin;
 mod element;
 mod equation;
+mod explode;
 mod expr;
 mod family;
 mod fastener;

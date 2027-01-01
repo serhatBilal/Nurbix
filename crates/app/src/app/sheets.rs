@@ -260,6 +260,7 @@ pub(super) fn views_ui(ui: &mut egui::Ui, drawing: &mut Drawing, p: &mut Preview
     if !crate::ui::section(ui, tr("Views")) {
         return;
     }
+    let any_steps = !drawing.exploded.steps.is_empty();
     let letter = drawing.free_letter();
     // what a view can be taken from: one here first, then the ones of the other sheets
     let mut others: Vec<String> = Vec::new();
@@ -369,6 +370,17 @@ pub(super) fn views_ui(ui: &mut egui::Ui, drawing: &mut Drawing, p: &mut Preview
     }
     if let Some(i) = gone {
         s.remove_view(i);
+    }
+    if any_steps || s.exploded {
+        let r = ui.checkbox(&mut s.exploded, tr("Taken apart"));
+        if r.on_hover_text(tr(
+            "the bodies as the steps of Assembly > Exploded view leave them",
+        ))
+        .changed()
+        {
+            // (what is taken apart is not measured, unless asked for)
+            s.bare = s.exploded;
+        }
     }
 }
 

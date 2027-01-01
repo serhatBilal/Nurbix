@@ -2210,6 +2210,8 @@ struct FileDto {
     /// Written only when not the defaults (files without it read as the defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     drawing: Option<DrawingDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exploded: Option<ExplodedDto>,
     /// The drawing's sheets after the first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sheets: Vec<DrawingDto>,
@@ -2328,11 +2330,55 @@ struct DrawingDto {
     bend_table: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cut_table: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    exploded: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     revisions: Vec<RevisionDto>,
     /// What moves drawn a second time, with a mate at another value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     others: Vec<OtherDto>,
+}
+
+/// How the model comes apart, step by step.
+#[derive(Serialize, Deserialize)]
+struct ExplodedDto {
+    steps: Vec<BlastDto>,
+    #[serde(default = "yes")]
+    trails: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BlastDto {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bodies: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    components: Vec<u64>,
+    by: [f64; 3],
+}
+
+fn exploded_to(e: &nurbix_mesh::drawing::Exploded) -> Option<ExplodedDto> {
+    let step = |s: &nurbix_mesh::drawing::Blast| BlastDto {
+        bodies: s.bodies.clone(),
+        components: s.comps.clone(),
+        by: s.by,
+    };
+    (*e != Default::default()).then(|| ExplodedDto {
+        steps: e.steps.iter().map(step).collect(),
+        trails: e.trails,
+    })
+}
+
+fn exploded_of(e: ExplodedDto) -> nurbix_mesh::drawing::Exploded {
+    let step = |s: BlastDto| nurbix_mesh::drawing::Blast {
+        bodies: s.bodies,
+        comps: s.components,
+        by: s.by,
+        ..Default::default()
+    };
+    nurbix_mesh::drawing::Exploded {
+        steps: e.steps.into_iter().map(step).collect(),
+        trails: e.trails,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2863,6 +2909,7 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
         hole_table: d.hole_table.clone(),
         bend_table: d.bend_table,
         cut_table: d.cut_table,
+        exploded: d.exploded,
         others: (d.others.iter())
             .map(|o| OtherDto {
                 body: o.body,
@@ -2966,6 +3013,7 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
         hole_table: d.hole_table,
         bend_table: d.bend_table,
         cut_table: d.cut_table,
+        exploded: d.exploded,
         others: (d.others.into_iter())
             .filter(|o| o.value.is_finite())
             .map(|o| nurbix_mesh::drawing::Other {
@@ -4657,7 +4705,12 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
     };
     let mut sheets = settings.drawing.sheets.iter();
     let first = sheets.next().map(sheet_dto);
-    let drawing = first.filter(|_| settings.drawing != Default::default());
+    let exploded = exploded_to(&settings.drawing.exploded);
+    let plain = nurbix_mesh::drawing::Drawing {
+        exploded: settings.drawing.exploded.clone(),
+        ..Default::default()
+    };
+    let drawing = first.filter(|_| settings.drawing != plain);
     let sheets: Vec<DrawingDto> = sheets.map(sheet_dto).collect();
     let live: Live = bodies.iter().map(|b| b.id).collect();
     let dto = FileDto {
@@ -4666,6 +4719,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         bodies: bodies.iter().map(|b| body_to(b, &live, thin(b))).collect(),
         assembly: assembly.map(assembly_to),
         drawing,
+        exploded,
         sheets,
         references: settings
             .references
@@ -4729,12 +4783,14 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
             dto.version
         ));
     }
-    let settings = Settings {
-        drawing: match dto.drawing {
-            Some(d) => nurbix_mesh::drawing::Drawing {
-                sheets: std::iter::once(d).chain(dto.sheets).map(setup_of).collect(),
-            },
-            None => Default::default(),
+    let mut settings = Settings {
+        drawing: {
+            let mut drawing = nurbix_mesh::drawing::Drawing::default();
+            if let Some(d) = dto.drawing {
+                drawing.sheets = std::iter::once(d).chain(dto.sheets).map(setup_of).collect();
+            }
+            drawing.exploded = dto.exploded.map_or_else(Default::default, exploded_of);
+            drawing
         },
         references: dto
             .references
@@ -4777,7 +4833,6 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         chains: dto.chains,
         stock: dto.stock,
     };
-    let mut settings = settings;
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();
     let bodies: Result<Vec<(Body, usize)>, String> =
         dto.bodies.into_iter().map(body_from).collect();
@@ -4810,6 +4865,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
     model.assembly = Arc::new(assembly);
     let mut next_id = model.last_id() + 1;
     crate::assembly::settle(&mut model, &mut settings.bindings, &mut next_id);
+    crate::explode::refresh(&model, &mut settings.drawing.exploded);
     Ok((model, settings))
 }
 
@@ -5972,6 +6028,14 @@ mod tests {
         ];
         let set = Settings {
             drawing: Drawing {
+                exploded: nurbix_mesh::drawing::Exploded {
+                    steps: vec![nurbix_mesh::drawing::Blast {
+                        bodies: vec![3],
+                        by: [1.0, 0.0, 2.5],
+                        ..Default::default()
+                    }],
+                    trails: false,
+                },
                 sheets: vec![
                     Setup::default(),
                     nurbix_mesh::drawing::Setup {
@@ -6014,6 +6078,7 @@ mod tests {
                         dim_style: nurbix_mesh::drawing::DimStyle::Ordinate,
                         hole_table: Some("Top".into()),
                         bend_table: true,
+                        exploded: true,
                         cut_table: true,
                         others: vec![nurbix_mesh::drawing::Other {
                             body: 3,

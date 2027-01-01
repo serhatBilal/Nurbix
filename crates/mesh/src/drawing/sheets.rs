@@ -430,6 +430,8 @@ pub struct Setup {
     pub revisions: Vec<Revision>,
     /// The other positions drawn.
     pub others: Vec<Other>,
+    /// The bodies stand as the steps of [`Drawing::exploded`] leave them.
+    pub exploded: bool,
 }
 
 /// Another position of what moves, drawn on the views in projection and the isometric one:
@@ -483,6 +485,7 @@ impl Default for Setup {
             given: Vec::new(),
             hole_table: None,
             bend_table: false,
+            exploded: false,
             cut_table: false,
             revisions: Vec::new(),
             others: Vec::new(),
@@ -514,12 +517,44 @@ impl Setup {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawing {
     pub sheets: Vec<Setup>,
+    /// How what is drawn comes apart.
+    pub exploded: Exploded,
+}
+
+/// An exploded view: what moves from its place, and how far, one step after the other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exploded {
+    pub steps: Vec<Blast>,
+    /// With lines from where things were.
+    pub trails: bool,
+}
+
+impl Default for Exploded {
+    fn default() -> Self {
+        Exploded {
+            steps: Vec::new(),
+            trails: true,
+        }
+    }
+}
+
+/// A step of an [`Exploded`] view.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Blast {
+    /// What moves: bodies by themselves, and components, by their numbers.
+    pub bodies: Vec<u64>,
+    pub comps: Vec<u64>,
+    /// The bodies each of the components is made of.
+    pub within: Vec<Vec<u64>>,
+    /// How far, in the model.
+    pub by: [f64; 3],
 }
 
 impl Default for Drawing {
     fn default() -> Self {
         Drawing {
             sheets: vec![Setup::default()],
+            exploded: Exploded::default(),
         }
     }
 }

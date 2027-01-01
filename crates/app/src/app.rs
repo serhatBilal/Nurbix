@@ -34,6 +34,7 @@ pub(crate) mod drawing_check;
 mod elements;
 mod equations;
 mod exchange;
+mod exploding;
 mod faces;
 mod family;
 mod fasteners;
@@ -536,6 +537,7 @@ pub struct NurbixApp {
     explode_open: bool,
     explode: f64,
     explode_axes: [bool; 3],
+    exploding: exploding::Exploding,
     /// Modify ▸ Split body, while open.
     split: Option<SplitDialog>,
     /// Create ▸ Reference geometry, while open.
@@ -914,6 +916,7 @@ impl NurbixApp {
             explode_open: false,
             explode: 0.0,
             explode_axes: [true; 3],
+            exploding: Default::default(),
             split: None,
             ref_dialog: None,
             hole_dialog: None,

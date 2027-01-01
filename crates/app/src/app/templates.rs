@@ -73,6 +73,7 @@ fn settings_of(k: usize) -> Settings {
     Settings {
         drawing: Drawing {
             sheets: vec![sheet],
+            ..Drawing::default()
         },
         ..Settings::default()
     }

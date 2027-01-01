@@ -182,7 +182,8 @@ fn tools() -> Value {
             "bodies": {"type": "array", "items": {"type": "string"}}}), &["path"])},
         {"name": "render", "description": "A picture (PNG) of bodies (default all) from the front right, above.",
          "inputSchema": schema(json!({"bodies": {"type": "array", "items": {"type": "string"}},
-            "width": {"type": "integer"}, "height": {"type": "integer"}}), &[])},
+            "width": {"type": "integer"}, "height": {"type": "integer"},
+            "exploded": {"type": ["boolean", "number"], "description": "taken apart as `explode` has it, or after so many of its steps"}}), &[])},
         {"name": "solidify", "description": "Make a closed mesh body (from STL, OBJ, 3MF or JT) a solid: its planes, cylinders, cones, spheres and tori exact faces with true edges, free-form ones a face of triangles each.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "delete", "description": "Remove a body from the session.",
@@ -668,6 +669,7 @@ impl Session {
             "solidify" => self.solidify(string(args, "body")?),
             "export" => self.export(args),
             "render" => self.render(args),
+            "explode" => self.explode(args),
             "delete" => {
                 let name = string(args, "body")?;
                 match self.component(name) {
@@ -1447,7 +1449,13 @@ impl Session {
 
     fn render(&self, args: &Value) -> Result<Value, String> {
         use nurbix_mesh::render;
-        let bodies = self.chosen(args)?;
+        let mut bodies = self.chosen(args)?;
+        let done = match args.get("exploded") {
+            Some(Value::Bool(true)) => f64::INFINITY,
+            Some(n) => n.as_f64().unwrap_or(0.0),
+            None => 0.0,
+        };
+        crate::explode::apart(&mut bodies, &self.settings.drawing.exploded, done);
         let dim = |key: &str, default: u64| {
             args.get(key)
                 .and_then(Value::as_u64)

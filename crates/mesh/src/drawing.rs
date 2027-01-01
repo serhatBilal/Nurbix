@@ -31,8 +31,8 @@ pub use dwg::to_dwg;
 pub use given::Given;
 pub use pdf::{to_pdf, to_pdf_pages};
 pub use sheets::{
-    compose, Broken, Detail, Drawing, Drawn, Format, GivenAt, Half, HiddenLines, Opening, Other,
-    Paper, Revision, Section, Setup, Shown, Side,
+    compose, Blast, Broken, Detail, Drawing, Drawn, Exploded, Format, GivenAt, Half, HiddenLines,
+    Opening, Other, Paper, Revision, Section, Setup, Shown, Side,
 };
 
 /// One body to draw: its triangles and its model edges (polylines), in world coordinates.

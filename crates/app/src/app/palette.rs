@@ -1573,10 +1573,7 @@ impl NurbixApp {
             Cmd::LevelOfDetail => self.lod = !self.lod,
             Cmd::Mate => self.open_mate(),
             Cmd::ReleaseMate => self.release_mates(),
-            Cmd::Explode => {
-                self.explode_open = !self.explode_open;
-                self.explode = if self.explode_open { 0.5 } else { 0.0 };
-            }
+            Cmd::Explode => self.toggle_explode(),
             Cmd::SheetMetal => add(
                 self,
                 Geometry::SheetMetal(nurbix_brep::sheet::SheetMetal::default()),

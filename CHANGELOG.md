@@ -159,8 +159,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Cut through parts** (Assembly): a hole drilled through everything a body goes through, where the parts are put
   together. It is there only, and the part stays whole, or in every one of the part. Any other step can be put on
   one component alone as well (*Change here only*). Assistants have them as `cut_through` and `here_only`.
+- **Exploded views in steps.** Assembly ▸ Exploded view takes a model apart one thing after the other: by itself
+  (screws the way they are screwed out, the rest along what holds it, each clear of the others) or by dragging what
+  you pick, a step for each drag. Play it apart and together, change or reorder the steps, and tick Taken apart on a
+  drawing's sheet for an exploded drawing with its parts list and balloons. Also for the assistant (`explode`).
 
 ### Fixed
+- **The stop sign of the players** (motion, milling, turning) was an empty box.
 - **Mates that contradict each other** no longer push two bodies on and on across the model: they stay where they are,
   and the conflict is shown as before.
 - **Components in components:** a body deleted in one of two alike parts of an open component came back; mates were lost

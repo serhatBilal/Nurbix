@@ -507,6 +507,7 @@ impl NurbixApp {
             (_, Some("trolley")) => app.demo_trolley(),
             (_, Some("centred")) => app.demo_centred(),
             (_, Some("lift")) => app.demo_lift(),
+            (_, Some(d @ ("apart" | "apart-sheet"))) => app.demo_apart(d == "apart-sheet"),
             (_, Some(d @ ("mirrored" | "drilled"))) => app.demo_mirrored(d == "drilled"),
             (_, Some("curvature")) => {
                 app.add(
