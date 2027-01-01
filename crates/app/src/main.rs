@@ -64,6 +64,7 @@ mod mcp_lathe;
 mod mcp_metal;
 mod mcp_more;
 mod mcp_motion;
+mod mcp_nest;
 mod mcp_own;
 mod mcp_parts;
 mod mcp_patterns;
@@ -78,6 +79,7 @@ mod model;
 #[cfg(test)]
 mod naming_measure;
 mod nav;
+mod nesting;
 mod own;
 mod own_image;
 mod params;

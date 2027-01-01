@@ -14,6 +14,8 @@ use nurbix_nurbs::Vec3;
 /// The 2D cutting dialog's settings and its last plan, and the V-carve dialog's.
 pub struct Cut2dState {
     pub open: bool,
+    /// Which sheet of the nesting is cut (none: what is shown).
+    pub from: Option<usize>,
     pub params: Cut2dParams,
     /// How far past the bottom of the sheet the router cuts.
     pub breakthrough: f64,
@@ -28,6 +30,7 @@ impl Default for Cut2dState {
     fn default() -> Self {
         Cut2dState {
             open: false,
+            from: None,
             params: Cut2dParams::new(Machine::Router),
             breakthrough: 0.5,
             plan: None,
@@ -44,7 +47,7 @@ type Sheet = (Vec<Vec<[f64; 2]>>, f64, f64);
 impl NurbixApp {
     /// The visible bodies' section halfway up them (their outlines and holes in the plane),
     /// and their bottom and top.
-    fn sheet_outline(&mut self) -> Option<Sheet> {
+    fn shown_outline(&mut self) -> Option<Sheet> {
         refresh_cache(&self.bodies, &mut self.cache);
         let mut mesh = nurbix_mesh::TriMesh::default();
         for b in self.bodies.iter().filter(|b| b.visible) {
@@ -66,6 +69,17 @@ impl NurbixApp {
             .map(|l| l.into_iter().map(|p| [p.x, p.y]).collect())
             .collect();
         (!loops.is_empty()).then_some((loops, lo.z, hi.z))
+    }
+
+    /// What is cut: a sheet of the nesting (its corner the zero, its top at 0) or what is shown.
+    fn sheet_outline(&mut self) -> Option<Sheet> {
+        match self.cut2d.from {
+            Some(k) => {
+                let (loops, thick) = self.nest_sheet(k)?;
+                (!loops.is_empty()).then_some((loops, -thick, 0.0))
+            }
+            None => self.shown_outline(),
+        }
     }
 
     pub(super) fn cut2d_generate(&mut self) {
@@ -142,6 +156,9 @@ impl NurbixApp {
         }
         let (mut generate, mut save, mut close) = (false, false, false);
         let planned = self.cut2d.plan.is_some();
+        let sheets = self.nest_sheets().len();
+        let was = self.cut2d.from;
+        self.cut2d.from = was.filter(|k| *k < sheets);
         let (st, post) = (&mut self.cut2d, &mut self.cam.post);
         crate::ui::task_window(tr("2D cutting"))
             .show(ctx, |ui| {
@@ -149,6 +166,23 @@ impl NurbixApp {
                     "The visible bodies cut out of a sheet along their outline and holes (their \
                      section halfway up), holes first.",
                 ));
+                if sheets > 0 {
+                    let name = |of: Option<usize>| match of {
+                        Some(k) => tf!("Sheet {} of the nesting", k + 1),
+                        None => tr("The visible bodies").to_string(),
+                    };
+                    crate::ui::rows(ui, "cut2d-of", |ui| {
+                        ui.label(tr("What is cut"));
+                        crate::ui::list(ui, "cut2d-from", 200.0)
+                            .selected_text(name(st.from))
+                            .show_ui(ui, |ui| {
+                                for of in std::iter::once(None).chain((0..sheets).map(Some)) {
+                                    ui.selectable_value(&mut st.from, of, name(of));
+                                }
+                            });
+                        ui.end_row();
+                    });
+                }
                 let p = &mut st.params;
                 let before = p.machine;
                 egui::ComboBox::from_label(tr("Machine"))
@@ -268,6 +302,9 @@ impl NurbixApp {
                     close = ui.button(tr("Close")).clicked();
                 });
             });
+        if self.cut2d.from != was {
+            self.cut2d.plan = None;
+        }
         let p = &mut self.cut2d.params;
         p.stepdown = p.stepdown.max(0.05);
         p.width = p.width.max(0.0);
@@ -284,7 +321,7 @@ impl NurbixApp {
     }
 
     pub(super) fn vcarve_generate(&mut self) {
-        let Some((loops, _, top)) = self.sheet_outline() else {
+        let Some((loops, _, top)) = self.shown_outline() else {
             self.cut2d.v_plan = None;
             self.status = tr("No visible body to carve").to_string();
             return;
@@ -408,7 +445,13 @@ impl NurbixApp {
                 painter.add(egui::Shape::line(pts, Stroke::new(1.5, col)));
             }
         }
-        let Some((cut, p)) = &self.cut2d.plan else {
+        // (a sheet of the nesting is shown in its window)
+        let Some((cut, p)) = self
+            .cut2d
+            .plan
+            .as_ref()
+            .filter(|_| self.cut2d.from.is_none())
+        else {
             return;
         };
         let painter = ui.painter_at(rect);

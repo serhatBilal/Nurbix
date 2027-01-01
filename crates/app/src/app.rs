@@ -63,6 +63,7 @@ mod mold;
 mod motion;
 mod mover;
 mod moving;
+mod nesting;
 mod netpoints;
 mod openings;
 mod own;
@@ -632,6 +633,7 @@ pub struct NurbixApp {
     lathe: lathes::LatheState,
     /// The motion study's.
     moving: moving::MotionState,
+    nesting: nesting::NestState,
     /// The Minkowski sum window: the body and the convex body.
     minkowski_dialog: Option<(Option<u64>, Option<u64>)>,
     gview: gview::GcodeView,
@@ -984,6 +986,7 @@ impl NurbixApp {
             jobs: Default::default(),
             lathe: Default::default(),
             moving: Default::default(),
+            nesting: Default::default(),
             minkowski_dialog: None,
             gview: gview::GcodeView::default(),
             continuity_dialog: None,
@@ -1088,6 +1091,7 @@ impl NurbixApp {
         params.machining = self.jobs.rest.clone();
         params.turning = self.lathe.rest.clone();
         params.motion = self.moving.rest.clone();
+        params.nesting = self.nesting.rest.clone();
         params.strength = self.fea.rest.clone();
         params.chains = self.chains.rest.clone();
         self.drawing_stepped = true;
@@ -1112,6 +1116,7 @@ impl NurbixApp {
         self.jobs.rest = self.settings.machining.clone();
         self.lathe.rest = self.settings.turning.clone();
         self.moving.rest = self.settings.motion.clone();
+        self.nesting.rest = self.settings.nesting.clone();
         self.fea.rest = self.settings.strength.clone();
         self.chains.rest = self.settings.chains.clone();
     }
@@ -1127,6 +1132,7 @@ impl NurbixApp {
             && self.settings.machining == self.jobs.rest
             && self.settings.turning == self.lathe.rest
             && self.settings.motion == self.moving.rest
+            && self.settings.nesting == self.nesting.rest
             && self.settings.strength == self.fea.rest
             && self.settings.chains == self.chains.rest;
         if same || ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some()) {
@@ -1543,6 +1549,7 @@ impl eframe::App for NurbixApp {
         self.tool_library_ui(ctx);
         self.controllers_ui(ctx);
         self.speeds_ui(ctx);
+        self.nesting_ui(ctx);
         self.minkowski_dialog_ui(ctx);
         self.vcarve_dialog_ui(ctx);
         self.gcode_dialog_ui(ctx);

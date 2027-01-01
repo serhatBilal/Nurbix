@@ -321,6 +321,7 @@ impl NurbixApp {
                 app.job_demo(d);
             }
             (_, Some("speeds")) => app.speeds.open = true,
+            (_, Some(d @ ("nesting" | "nesting-cut" | "nesting-empty"))) => app.demo_nesting(d),
             (_, Some(d @ ("controls" | "controls-wrong" | "controls-none"))) => {
                 app.demo_controllers(d)
             }

@@ -174,6 +174,8 @@ pub struct TaskWindow<'a> {
     open: Option<&'a mut bool>,
     /// The size it floats at; `None` docks it.
     float: Option<egui::Vec2>,
+    /// Put to the left edge now, off the side panel.
+    aside: bool,
 }
 
 /// A tool named `title`: a tab of the right side panel.
@@ -182,6 +184,7 @@ pub fn task_window<'a>(title: impl Into<String>) -> TaskWindow<'a> {
         title: title.into(),
         open: None,
         float: None,
+        aside: false,
     }
 }
 
@@ -198,6 +201,12 @@ impl<'a> TaskWindow<'a> {
         self
     }
 
+    /// When it floats: moved to the left edge now, so that the side panel can be seen.
+    pub fn aside(mut self, now: bool) -> Self {
+        self.aside = now;
+        self
+    }
+
     pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
         let title = self.title;
         if let Some(size) = self.float {
@@ -211,6 +220,12 @@ impl<'a> TaskWindow<'a> {
                 .default_pos(area.center())
                 .default_size(size)
                 .constrain_to(area);
+            if self.aside {
+                let mid = area.center().y;
+                w = w
+                    .pivot(egui::Align2::LEFT_CENTER)
+                    .current_pos(egui::pos2(area.left(), mid));
+            }
             if let Some(o) = self.open {
                 w = w.open(o);
             }

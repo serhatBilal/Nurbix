@@ -298,27 +298,29 @@ pub fn plan(loops: &[Vec<P2>], p: &Cut2dParams) -> Result<Cut2d, String> {
     // run inside it
     let kept_left = p.side != Side::Inside;
     let depth = offset2d::depths(&paths);
-    // holes first (deepest first), then nearest first from where the tool is
-    let mut todo: Vec<usize> = (0..paths.len()).collect();
+    // one part with all that is in it after the other, the nearest next; in it its holes
+    // first (the deepest first), then nearest first from where the tool is
+    let mut parts = families(&paths, &depth);
     let mut order = Vec::with_capacity(paths.len());
     let mut at = [0.0, 0.0];
-    while !todo.is_empty() {
-        let deepest = todo.iter().map(|&i| depth[i]).max().unwrap_or(0);
-        let k = (0..todo.len())
-            .filter(|&k| depth[todo[k]] == deepest)
-            .min_by(|&a, &b| {
-                let d = |i: usize| {
-                    paths[i]
-                        .iter()
-                        .map(|q| (q[0] - at[0]).hypot(q[1] - at[1]))
-                        .fold(f64::MAX, f64::min)
-                };
-                d(todo[a]).total_cmp(&d(todo[b]))
-            })
-            .unwrap_or(0);
-        let i = todo.swap_remove(k);
-        at = paths[i][0];
-        order.push(i);
+    let off = |i: usize, at: P2| {
+        let d = paths[i].iter().map(|q| (q[0] - at[0]).hypot(q[1] - at[1]));
+        d.fold(f64::MAX, f64::min)
+    };
+    while !parts.is_empty() {
+        let near: Vec<f64> = parts.iter().map(|p| off(p[0], at)).collect();
+        let k = (0..parts.len()).min_by(|&a, &b| near[a].total_cmp(&near[b]));
+        let mut todo = parts.swap_remove(k.unwrap_or(0));
+        while !todo.is_empty() {
+            let deepest = todo.iter().map(|&i| depth[i]).max().unwrap_or(0);
+            let k = (0..todo.len())
+                .filter(|&k| depth[todo[k]] == deepest)
+                .min_by(|&a, &b| off(todo[a], at).total_cmp(&off(todo[b], at)))
+                .unwrap_or(0);
+            let i = todo.swap_remove(k);
+            at = paths[i][0];
+            order.push(i);
+        }
     }
     let mut contours = Vec::with_capacity(order.len());
     let mut short_leads = 0;
@@ -367,6 +369,36 @@ pub fn plan(loops: &[Vec<P2>], p: &Cut2dParams) -> Result<Cut2d, String> {
         lost,
         short_leads,
     })
+}
+
+/// The loops by the outermost one they lie in, which comes first of each.
+fn families(paths: &[Vec<P2>], depth: &[usize]) -> Vec<Vec<usize>> {
+    let (outer, inner): (Vec<usize>, Vec<usize>) = (0..paths.len()).partition(|&i| depth[i] == 0);
+    let boxes: Vec<[P2; 2]> = (outer.iter())
+        .map(|&i| {
+            let start = [[f64::MAX; 2], [f64::MIN; 2]];
+            paths[i].iter().fold(start, |[a, b], q| {
+                [
+                    [a[0].min(q[0]), a[1].min(q[1])],
+                    [b[0].max(q[0]), b[1].max(q[1])],
+                ]
+            })
+        })
+        .collect();
+    let mut out: Vec<Vec<usize>> = outer.iter().map(|&i| vec![i]).collect();
+    for i in inner {
+        let q = paths[i][0];
+        let of = (0..outer.len()).find(|&k| {
+            let [a, b] = boxes[k];
+            (0..2).all(|d| a[d] <= q[d] && q[d] <= b[d])
+                && offset2d::inside(std::slice::from_ref(&paths[outer[k]]), q)
+        });
+        match of {
+            Some(k) => out[k].push(i),
+            None => out.push(vec![i]),
+        }
+    }
+    out
 }
 
 /// The closed tool centre path `l` (cutter radius `r`) with a dogbone at each corner the
@@ -1120,6 +1152,27 @@ mod tests {
             f.contains("G31 Z-10. F300.") && f.contains("G04 X0.5"),
             "{f}"
         );
+    }
+
+    #[test]
+    fn a_part_is_done_before_the_next_is_begun() {
+        let square = |x: f64, y: f64, a: f64| vec![[x, y], [x + a, y], [x + a, y + a], [x, y + a]];
+        // two frames with a small plate in the window of each, one far from the other
+        let mut loops = Vec::new();
+        for x in [0.0, 200.0] {
+            loops.push(square(x, 0.0, 100.0));
+            loops.push(square(x + 20.0, 20.0, 60.0));
+            loops.push(square(x + 35.0, 35.0, 30.0));
+        }
+        let cut = plan(&loops, &Cut2dParams::new(Machine::Laser)).unwrap();
+        let wide = |c: &Contour| {
+            let x = c.path.iter().map(|q| q[0]);
+            let (lo, hi) = x.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+            ((hi - lo).round() as i64, lo > 150.0)
+        };
+        let order: Vec<(i64, bool)> = cut.contours.iter().map(wide).collect();
+        let one = |far: bool| [(30, far), (60, far), (100, far)];
+        assert_eq!(order, [one(false), one(true)].concat());
     }
 
     #[test]

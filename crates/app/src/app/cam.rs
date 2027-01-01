@@ -831,7 +831,9 @@ impl NurbixApp {
             }
         }
         if let Some((cut, p)) = &self.cut2d.plan {
-            if p.machine == nurbix_mesh::cut2d::Machine::Router {
+            // (a sheet of the nesting is not what is shown)
+            let here = self.cut2d.from.is_none();
+            if here && p.machine == nurbix_mesh::cut2d::Machine::Router {
                 let prog = nurbix_mesh::cut2d::program(cut, p, "simulation");
                 runs.push((
                     tr("2D cutting").to_string(),

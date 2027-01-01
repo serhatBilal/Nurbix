@@ -175,6 +175,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   bears. Every operation shows its cutting speed, chip, power and torque, and says what does not suit the tool or the
   motor. The tool library fills in its speeds for a material, and CAM ▸ Cutting data works them out for any tool.
   Also for the assistant (`cutting_data`).
+- **Nesting** (CAM menu). The project's plates and bent sheets, laid flat for it, are laid out on the sheets they are
+  cut from: close together, turned as you allow, small parts in the holes of large ones, leftovers before whole sheets,
+  each thickness and material by itself. Better layouts are looked for as long as you like. Every sheet goes out as DXF
+  or SVG or straight to 2D cutting for a program, with a cutting list to print. Also for the assistant (`nest`).
+- **2D cutting finishes one part before it begins the next,** which saves most of the way between cuts on a full sheet.
 
 ### Fixed
 - **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".

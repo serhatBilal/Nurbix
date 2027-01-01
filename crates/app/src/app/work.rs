@@ -199,7 +199,7 @@ impl Work {
 }
 
 /// A body's revision and place in one number.
-fn stamp(b: &crate::model::Body) -> u64 {
+pub(super) fn stamp(b: &crate::model::Body) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     b.rev.hash(&mut h);

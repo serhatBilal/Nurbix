@@ -24,6 +24,7 @@ pub mod lean;
 pub mod lod;
 pub mod mesh;
 pub mod minkowski;
+pub mod nest;
 pub mod offset2d;
 pub mod pdf3d;
 pub mod points;

@@ -65,6 +65,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Turning => "a shaft or a bush made on a lathe from bar: facing, drilling, roughing, finishing, grooves, threads and parting off, turned end for end, checked, played and saved as G-code",
         Cmd::Moving => "how the mechanism moves under motors, gravity, loads, springs and friction: speeds, the forces in the joints, the torque and the power it takes, as curves over time",
         Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
+        Cmd::Nesting => "the flat parts and bent sheets of the project laid out on the sheets they are cut from, close together, with a drawing and a program of every sheet and a cutting list",
         Cmd::CuttingData => "spindle speed and feeds for a tool in a material, and the power, the torque and the force they take",
         Cmd::Controllers => "how programs are written for your machine: the tool change, the beginning and the end, cycles, arcs, numbers, each as you want it, with a program to see it in",
         Cmd::SaveJob => "the 2.5D paths, the 3-axis finish and the drilling made so far in one program, changing tools between them",
@@ -510,6 +511,7 @@ impl NurbixApp {
                         Cmd::Finishing,
                         Cmd::Drilling,
                         Cmd::Cut2d,
+                        Cmd::Nesting,
                         Cmd::VCarve,
                     ],
                 );

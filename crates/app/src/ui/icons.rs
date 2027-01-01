@@ -49,6 +49,7 @@ pub enum Icon {
     Finishing,
     Drilling,
     Cut2d,
+    Nesting,
     Simulate,
     Gcode,
     Tools,
@@ -632,6 +633,28 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.5, 0.08), (0.5, 0.40)]);
             dot(0.5, 0.40, 0.05);
             thin_line(&[(0.26, 0.62), (0.50, 0.62), (0.50, 0.74), (0.74, 0.74)]);
+        }
+        Icon::Nesting => {
+            // parts close together on a sheet
+            closed(&[(0.10, 0.16), (0.90, 0.16), (0.90, 0.86), (0.10, 0.86)]);
+            thin_line(&[
+                (0.20, 0.26),
+                (0.20, 0.76),
+                (0.50, 0.76),
+                (0.50, 0.60),
+                (0.36, 0.60),
+                (0.36, 0.26),
+                (0.20, 0.26),
+            ]);
+            thin_line(&[
+                (0.46, 0.26),
+                (0.46, 0.50),
+                (0.62, 0.50),
+                (0.62, 0.76),
+                (0.78, 0.76),
+                (0.78, 0.26),
+                (0.46, 0.26),
+            ]);
         }
         Icon::Motion => {
             // a crank going round, and the rod it swings
@@ -1463,7 +1486,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 158] = [
+pub const ALL: [Icon; 159] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1507,6 +1530,7 @@ pub const ALL: [Icon; 158] = [
     Icon::Finishing,
     Icon::Drilling,
     Icon::Cut2d,
+    Icon::Nesting,
     Icon::Simulate,
     Icon::Gcode,
     Icon::Tools,

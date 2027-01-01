@@ -364,6 +364,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     "Cutting",
                     vec![
                         (Run(Cmd::Cut2d), Icon::Cut2d, "2D cutting"),
+                        (Run(Cmd::Nesting), Icon::Nesting, "Nesting"),
                         (Run(Cmd::VCarve), Icon::SkText, "V-carve"),
                     ],
                 ),

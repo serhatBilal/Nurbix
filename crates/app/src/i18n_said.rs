@@ -746,4 +746,11 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("the spindle does not turn so fast", "iş mili bu kadar hızlı dönmüyor"),
     ("the machine does not go so fast", "tezgâh bu kadar hızlı gitmiyor"),
     ("the tool gives way by about {} mm: a shorter or thicker one, or a lighter cut", "takım yaklaşık {} mm esniyor: daha kısa ya da kalın takım, ya da daha hafif paso"),
+    ("a part is no longer there", "bir parça artık yok"),
+    ("there is nothing to lay out", "yerleştirilecek bir şey yok"),
+    ("a sheet needs a length and a width", "bir levhanın boyu ve eni olmalı"),
+    ("a part has no closed outline", "bir parçanın kapalı dış hattı yok"),
+    ("the layout came out wrong: parts too near each other", "yerleşim hatalı çıktı: parçalar birbirine fazla yakın"),
+    ("{} % of it stands out of the sheet and is not cut from it", "%{} kadarı sacın dışına taşıyor, sacdan kesilmez"),
+    ("not as thick everywhere: cut along its outline halfway through it", "kalınlığı her yerde aynı değil: ortasındaki dış hat boyunca kesilir"),
 ];

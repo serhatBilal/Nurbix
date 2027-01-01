@@ -130,6 +130,7 @@ pub(super) enum Cmd {
     OpenGcode,
     ToolLibrary,
     CuttingData,
+    Nesting,
     Controllers,
     MachiningJob,
     Turning,
@@ -642,6 +643,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (Cmd::VCarve, "CAM > V-carve…", "v oyma gravür yazı"),
     (Cmd::OpenGcode, "CAM > Open G-code…", "g-code oku görüntüle"),
+    (
+        Cmd::Nesting,
+        "CAM > Nesting…",
+        "nest sheets plates layout yerleşim yerleştirme sac levha plaka kesim lazer plazma fire",
+    ),
     (
         Cmd::MachiningJob,
         "CAM > Machining job…",
@@ -1635,6 +1641,7 @@ impl NurbixApp {
             Cmd::Relief => self.relief.open = true,
             Cmd::Minkowski => self.minkowski_dialog = Some((self.selected, None)),
             Cmd::Cut2d => self.cut2d.open = true,
+            Cmd::Nesting => self.nesting.open = true,
             Cmd::VCarve => self.cut2d.v_open = true,
             Cmd::OpenGcode => {
                 self.gview.open = true;
