@@ -222,6 +222,31 @@ fn made_from_mut(g: &mut Geometry) -> Option<&mut Geometry> {
     }
 }
 
+/// The cage of the freeform body at the start of the main line of `g`, where it begins with
+/// one.
+pub fn cage_of(g: &Geometry) -> Option<&Arc<nurbix_brep::subd::Cage>> {
+    match g {
+        Geometry::Freeform { cage, .. } => Some(cage),
+        _ => cage_of(made_from(g)?),
+    }
+}
+
+/// Puts another cage in its place; `rough`: seen as triangles for now, where no step follows.
+pub fn put_cage(g: &mut Geometry, new: nurbix_brep::subd::Cage, rough: bool) -> bool {
+    let rough = rough && matches!(g, Geometry::Freeform { .. });
+    let mut at = g;
+    loop {
+        if let Geometry::Freeform { cage, rough: r } = at {
+            (*cage, *r) = (Arc::new(new), rough);
+            return true;
+        }
+        match made_from_mut(at) {
+            Some(next) => at = next,
+            None => return false,
+        }
+    }
+}
+
 /// How many things the main line of `g` holds.
 pub fn line_len(g: &Geometry) -> usize {
     let mut n = 1;

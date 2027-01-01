@@ -136,10 +136,14 @@ impl NurbixApp {
         self.puck_moves(ui, rect);
         self.mover_input(ui, rect, &resp);
         self.net_input(ui, rect, &resp);
+        self.free_input(ui, rect, &resp);
         self.refresh_pmi();
         let tolerancing = self.tol_input(ui, rect, &resp);
-        let taken =
-            tolerancing || self.mover_busy() || self.net_busy() || self.select_box(ui, rect, &resp);
+        let taken = tolerancing
+            || self.mover_busy()
+            || self.net_busy()
+            || self.free_busy()
+            || self.select_box(ui, rect, &resp);
         let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
         let drag = [
@@ -183,7 +187,7 @@ impl NurbixApp {
         // --- picking ---
         self.view_menu(ui, rect, &resp);
         let rounding = self.round.is_some() && !self.round_corner;
-        if taken || self.net_tool.is_some() {
+        if taken || self.net_tool.is_some() || self.free_tool.is_some() {
             // (a click on a handle picks nothing behind it, nor one beside the control points)
         } else if resp.clicked_by(PointerButton::Primary)
             && (self.wire_tool.as_ref().is_some_and(|d| d.takes_points())
@@ -656,6 +660,7 @@ impl NurbixApp {
             );
         }
         self.net_draw(ui, rect);
+        self.free_draw(ui, rect);
         self.trails_ui(ui, rect);
         self.mover_ui(ui, rect);
         self.draw_select_box(ui, rect);

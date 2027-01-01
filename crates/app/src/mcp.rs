@@ -290,6 +290,7 @@ fn tools() -> Value {
     all.push(crate::mcp_nest::tools());
     crate::mcp_speeds::join(all);
     all.extend(crate::mcp_metal::tools());
+    all.extend(crate::mcp_free::tools());
     all.extend(crate::mcp_frames::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
@@ -331,7 +332,8 @@ fn tools() -> Value {
 }
 
 /// The tools that change nothing in the session.
-const READ_ONLY: [&str; 13] = [
+const READ_ONLY: [&str; 14] = [
+    "cage",
     "check_drawing",
     "compare",
     "joins",
@@ -702,6 +704,8 @@ impl Session {
             "curve" => self.curve(args),
             "blend" => self.blend(args),
             "sheet_metal" => self.sheet_metal(args),
+            "freeform" => self.freeform(args),
+            "cage" => self.cage(args),
             "frame_lines" => self.frame_lines(args),
             "profiles" => self.profiles(args),
             "frame" => self.frame(args),

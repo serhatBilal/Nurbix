@@ -267,7 +267,7 @@ impl Levels {
         }
         let long = |v: &[[f32; 3]]| -> f32 {
             let of = |r: &[f32; 3]| r.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>();
-            v.par_iter().map(of).sum::<f64>().sqrt() as f32
+            crate::solve::total(v, of).sqrt() as f32
         };
         let mut most = 0.0f32;
         for _ in 0..rounds {
@@ -809,10 +809,7 @@ fn stretch<const B: usize>(m: &Made<B>, inv: &[Block<B, B>]) -> f64 {
             })
             .collect();
         let long = |v: &[[f64; B]]| {
-            v.par_iter()
-                .map(|r| r.iter().map(|c| c * c).sum::<f64>())
-                .sum::<f64>()
-                .sqrt()
+            crate::solve::total(v, |r| r.iter().map(|c| c * c).sum::<f64>()).sqrt()
         };
         let (was, now) = (long(&x), long(&y));
         if now <= 0.0 {

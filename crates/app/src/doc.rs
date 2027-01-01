@@ -1757,6 +1757,15 @@ enum GeomDto {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
     },
+    /// A freeform body: the points of its cage, its faces, sharp edges and sharp corners.
+    Freeform {
+        points: Vec<[f64; 3]>,
+        faces: Vec<Vec<u32>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sharp: Vec<[u32; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        corners: Vec<u32>,
+    },
     Fillet {
         base: Box<OperandDto>,
         edge: usize,
@@ -3775,6 +3784,12 @@ fn geom_dto(g: &Geometry, live: &Live) -> GeomDto {
         Geometry::Brep(p) => GeomDto::Brep {
             step: nurbix_step::write_step(std::slice::from_ref(p.as_ref()), &p.name),
         },
+        Geometry::Freeform { cage, .. } => GeomDto::Freeform {
+            points: cage.points.iter().map(|v| [v.x, v.y, v.z]).collect(),
+            faces: cage.faces.clone(),
+            sharp: cage.sharp.iter().copied().collect(),
+            corners: cage.corners.iter().copied().collect(),
+        },
         Geometry::Mesh(m) => GeomDto::Mesh {
             vertices: m.vertices.iter().map(|v| [v.x, v.y, v.z]).collect(),
             triangles: m.triangles.clone(),
@@ -4338,6 +4353,28 @@ fn geom_from(g: GeomDto) -> Result<Geometry, String> {
                 .next()
                 .ok_or("empty embedded solid")?;
             Geometry::Brep(Arc::new(part))
+        }
+        GeomDto::Freeform {
+            points,
+            faces,
+            sharp,
+            corners,
+        } => {
+            let points = points.into_iter().map(|[x, y, z]| Vec3::new(x, y, z));
+            let sharp = sharp
+                .into_iter()
+                .map(|[a, b]| nurbix_brep::subd::pair(a, b));
+            let cage = nurbix_brep::subd::Cage {
+                points: points.collect(),
+                faces,
+                sharp: sharp.collect(),
+                corners: corners.into_iter().collect(),
+            };
+            cage.sides()?;
+            Geometry::Freeform {
+                cage: Arc::new(cage),
+                rough: false,
+            }
         }
         GeomDto::Mesh {
             vertices,
@@ -5738,6 +5775,26 @@ mod tests {
         body["mate"] = one;
         let old = load_string(&v.to_string(), 0).unwrap();
         assert_eq!(old[1].mates, vec![first]);
+    }
+
+    #[test]
+    fn a_freeform_body_keeps_its_cage() {
+        let mut cage = nurbix_brep::subd::Cage::block([20.0, 30.0, 40.0], [1, 2, 1]);
+        cage.sharp.insert([0, 1]);
+        cage.corners.insert(3);
+        let g = Geometry::Freeform {
+            cage: Arc::new(cage.clone()),
+            rough: true,
+        };
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+        let Geometry::Freeform { cage: now, rough } = back else {
+            panic!()
+        };
+        assert!(*now == cage && !rough);
+        // (one no surface follows is no project's)
+        let bad = json.replace("\"faces\":[[", "\"faces\":[[999,");
+        assert!(geom_from(serde_json::from_str(&bad).unwrap()).is_err());
     }
 
     #[test]

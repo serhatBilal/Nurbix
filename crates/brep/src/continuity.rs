@@ -521,6 +521,42 @@ pub fn joins(part: &Part, angle: f64) -> Vec<(usize, Join)> {
     edges.iter().enumerate().filter_map(one).collect()
 }
 
+/// Whether the surface runs on from one face into the other over their common edge as if it
+/// were one: no crease, no step in its curvature (looked at in a few points).
+pub fn runs_on(f: &crate::topo::Face, g: &crate::topo::Face, edge: &Edge) -> bool {
+    let (ta, tb) = edge.range();
+    let len = (1..=8)
+        .map(|i| ta + (tb - ta) * i as f64 / 8.0)
+        .fold((0.0, edge.start), |(l, p), t| {
+            let q = edge.curve.point(t);
+            (l + (q - p).length(), q)
+        })
+        .0;
+    let mut hints = [None; 2];
+    [0.5, 0.25, 0.75].into_iter().all(|s| {
+        let t = ta + (tb - ta) * s;
+        let (p, along) = (edge.curve.point(t), unit(edge.curve.tangent(t)));
+        let [(n, kf), (m, kg)] = [0, 1].map(|k| {
+            let face = [f, g][k];
+            let (u, v) = face.surface.inverse(p, hints[k]);
+            hints[k] = Some((u, v));
+            let n = unit(face.surface.normal(u, v));
+            let across = unit(n.cross(along));
+            let k = [along, across].map(|d| face.surface.normal_curvature(u, v, d));
+            (n, k)
+        });
+        let way = if n.dot(m) < 0.0 { -1.0 } else { 1.0 };
+        let sense = if f.same_sense == g.same_sense {
+            1.0
+        } else {
+            -1.0
+        };
+        way == sense
+            && n.cross(m).length() < 1e-3
+            && (0..2).all(|i| apart(kf[i], kg[i] * way, 0.2 / len.max(1e-300)) < 0.03)
+    })
+}
+
 /// A side of a patch's parameter domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {

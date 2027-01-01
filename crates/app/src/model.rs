@@ -109,6 +109,12 @@ pub enum Geometry {
         from: Vec<crate::derived::Source>,
         make: crate::derived::Make,
     },
+    /// A freeform body by its cage (see `nurbix_brep::subd`).
+    Freeform {
+        cage: Arc<nurbix_brep::subd::Cage>,
+        /// As triangles only, for as long as it is pulled.
+        rough: bool,
+    },
     /// B-Rep imported from STEP.
     Brep(Arc<Part>),
     /// Faceted mesh imported from STL / OBJ.
@@ -759,6 +765,7 @@ impl Geometry {
             Geometry::Thread(_) => "Thread",
             Geometry::Element(ref e) => e.kind(),
             Geometry::SheetMetal(_) => "Sheet metal",
+            Geometry::Freeform { .. } => "Freeform",
             Geometry::Sketch { .. } => "Sketch",
             Geometry::Linked { ref make, .. } => make.label(),
             Geometry::Brep(p) if p.is_wire() => "Curves",
@@ -833,6 +840,8 @@ impl Geometry {
                 }
             }
             Geometry::SheetMetal(ref s) => base(s.part().ok()?),
+            Geometry::Freeform { rough: true, .. } => None,
+            Geometry::Freeform { ref cage, .. } => base(nurbix_brep::subd::body(cage, "").ok()?.0),
             Geometry::Boolean { ref a, ref b, op } => {
                 // exact B-Rep result when both operands are B-Reps
                 let pa = evaluated(a)?.transformed(&a.xf);
@@ -3819,6 +3828,9 @@ pub fn explain_failure(geom: &Geometry) -> String {
         }
         Geometry::Sketch { .. } => "the sketch does not produce a solid".to_string(),
         Geometry::Element(e) => e.part().err().unwrap_or_else(|| "no solid".to_string()),
+        Geometry::Freeform { cage, .. } => nurbix_brep::subd::body(cage, "")
+            .err()
+            .unwrap_or_else(|| "no solid".to_string()),
         _ => "no solid".to_string(),
     }
 }
@@ -3878,6 +3890,8 @@ pub fn build(geom: &Geometry) -> Built {
             // edges: keep them pickable but do not draw them
             let mut faces_using: std::collections::HashMap<*const nurbix_brep::Edge, Vec<usize>> =
                 Default::default();
+            // (nor are those between two splines that go on into each other as one surface)
+            let mut smooth = 0;
             for (fi, f) in part.faces.iter().enumerate() {
                 for l in &f.loops {
                     for ce in &l.coedges {
@@ -3894,7 +3908,7 @@ pub fn build(geom: &Geometry) -> Built {
                     .get(&Arc::as_ptr(&e))
                     .map_or(&[][..], |v| &v[..]);
                 let seam = uses.len() == 2 && uses[0] == uses[1];
-                if !seam {
+                if !seam && !(smooth < 3000 && flows(&part, uses, &e, &mut smooth)) {
                     edges.extend(poly.windows(2).map(|w| [w[0], w[1]]));
                 }
                 edge_polys.push(poly);
@@ -3925,6 +3939,11 @@ pub fn build(geom: &Geometry) -> Built {
             return built;
         }
         None => {
+            if let Geometry::Freeform { cage, rough: true } = geom {
+                if let Ok(m) = cage.quick(8000) {
+                    return finish(m, Vec::new(), false, 0);
+                }
+            }
             let Geometry::Mesh(m) = geom else {
                 // an empty or invalid sketch has no solid yet
                 let mut b = Built::empty();
@@ -3939,6 +3958,21 @@ pub fn build(geom: &Geometry) -> Built {
         }
     };
     finish(mesh, edges, flat, failed)
+}
+
+/// Whether an edge only parts one smooth surface in two spline faces; `looked` counts those
+/// looked at.
+fn flows(part: &Part, uses: &[usize], e: &nurbix_brep::Edge, looked: &mut usize) -> bool {
+    let [f, g] = uses else {
+        return false;
+    };
+    let two = [&part.faces[*f], &part.faces[*g]];
+    let splines = |f: &nurbix_brep::Face| matches!(f.surface, nurbix_brep::Surface::Nurbs(_));
+    if !two.iter().all(|f| splines(f)) {
+        return false;
+    }
+    *looked += 1;
+    nurbix_brep::continuity::runs_on(two[0], two[1], e)
 }
 
 fn finish(mesh: TriMesh, edges: Vec<[Vec3; 2]>, flat: bool, failed: usize) -> Built {

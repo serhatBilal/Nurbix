@@ -24,6 +24,7 @@ use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::sync::{Arc, OnceLock};
 
+mod cage;
 mod more;
 
 type P3 = (f64, f64, f64);
@@ -1236,6 +1237,7 @@ fn nurbix(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(interference, m)?)?;
     m.add_class::<more::PySketch>()?;
     m.add_class::<more::PyPath>()?;
+    m.add_class::<cage::PyCage>()?;
     m.add_function(wrap_pyfunction!(more::pipe, m)?)?;
     m.add_function(wrap_pyfunction!(more::relief, m)?)?;
     m.add_function(wrap_pyfunction!(more::minkowski, m)?)?;

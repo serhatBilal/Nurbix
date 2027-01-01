@@ -49,6 +49,7 @@ pub(super) enum Cmd {
     AddSphere,
     AddCone,
     AddTorus,
+    Freeform,
     SketchXy,
     SketchXz,
     SketchYz,
@@ -326,6 +327,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::AddSphere, "Create > Sphere", "küre"),
     (Cmd::AddCone, "Create > Cone", "koni"),
     (Cmd::AddTorus, "Create > Torus", "simit halka"),
+    (
+        Cmd::Freeform,
+        "Create > Freeform…",
+        "serbest biçim kafes yontma organik alt bölme çek sculpt subd subdivision t-spline organic cage form",
+    ),
     (
         Cmd::SketchXy,
         "Create > Sketch on plane > XY (top)",
@@ -1645,6 +1651,7 @@ impl NurbixApp {
             Cmd::SmoothMesh => self.repair_mesh(true),
             Cmd::Deviation => self.deviation.open = true,
             Cmd::Relief => self.relief.open = true,
+            Cmd::Freeform => self.open_freeform(),
             Cmd::Minkowski => self.minkowski_dialog = Some((self.selected, None)),
             Cmd::Cut2d => self.cut2d.open = true,
             Cmd::Nesting => self.nesting.open = true,

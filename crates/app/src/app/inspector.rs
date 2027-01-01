@@ -83,6 +83,7 @@ impl NurbixApp {
         let mut open_tool: Option<usize> = None;
         let mut geom_changed = false;
         let mut open_net = false;
+        let mut open_cage = false;
         let mut open_own = false;
         let mut open_walls = false;
         let mut open_bends = false;
@@ -397,6 +398,14 @@ impl NurbixApp {
                 Geometry::Boolean { op, .. } => {
                     ui.label(tr("Operation"));
                     ui.label(tr(super::solids::op_name(*op)));
+                    ui.end_row();
+                }
+                Geometry::Freeform { cage, .. } => {
+                    ui.label(tr("Cage"));
+                    open_cage |= ui.button(tr("Edit the cage…")).clicked();
+                    ui.end_row();
+                    ui.label(tr("Faces of the cage"));
+                    ui.label(cage.faces.len().to_string());
                     ui.end_row();
                 }
                 Geometry::SheetMetal(s) => {
@@ -1400,6 +1409,9 @@ impl NurbixApp {
             self.upload_pending = true;
         }
 
+        if open_cage {
+            self.open_freeform();
+        }
         if open_net {
             self.selected_face = None;
             self.open_net_tool();

@@ -7,6 +7,19 @@ use crate::mesh::{gauss4, shape_derivs, BoundaryFace, Tet10Mesh, ABAQUS_FACES, E
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
 
+/// The sum of `of` over `all`, added up in the same pieces whatever threads do it: the last digits
+/// are the same every time, and so is what a long way of steps makes of them.
+pub(crate) fn total<T: Sync>(all: &[T], of: impl Fn(&T) -> f64 + Sync) -> f64 {
+    let own = all.par_chunks(1024).map(|c| c.iter().map(&of).sum());
+    own.collect::<Vec<f64>>().iter().sum()
+}
+
+pub(crate) fn dot(a: &[Vec3], b: &[Vec3]) -> f64 {
+    let own = (a.par_chunks(1024).zip(b.par_chunks(1024)))
+        .map(|(a, b)| a.iter().zip(b).map(|(x, y)| x.dot(*y)).sum());
+    own.collect::<Vec<f64>>().iter().sum()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
     /// Young's modulus (MPa = N/mm² with millimetres).
@@ -971,7 +984,6 @@ pub(crate) fn pcg_until(
             .zip(&pre)
             .for_each(|((zi, ri), m)| *zi = mul3(m, *ri)),
     };
-    let dot = |a: &[Vec3], b: &[Vec3]| -> f64 { a.par_iter().zip(b).map(|(x, y)| x.dot(*y)).sum() };
     let mut r = f.to_vec();
     mask(&mut r);
     let bnorm = dot(&r, &r).sqrt();

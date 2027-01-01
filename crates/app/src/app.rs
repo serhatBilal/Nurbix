@@ -42,6 +42,7 @@ mod fasteners;
 mod fea;
 mod fitting;
 mod framing;
+mod freeform;
 mod gview;
 mod halo;
 mod help;
@@ -646,6 +647,8 @@ pub struct NurbixApp {
     scale_tool: Option<scales::ScaleTool>,
     flex_tool: Option<flexes::FlexTool>,
     net_tool: Option<netpoints::NetTool>,
+    free_tool: Option<freeform::FreeTool>,
+    free_start: Option<freeform::FreeStart>,
     /// The window of a curve tool (Create ▸ Curves in space).
     wire_tool: Option<wires::WireTool>,
     equation_tool: Option<equations::EquationTool>,
@@ -998,6 +1001,8 @@ impl NurbixApp {
             scale_tool: None,
             flex_tool: None,
             net_tool: None,
+            free_tool: None,
+            free_start: None,
             wire_tool: None,
             equation_tool: None,
             equation_wanted: None,
@@ -1335,7 +1340,9 @@ impl NurbixApp {
         }
         self.clipboard_keys(ctx);
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            let idle = !self.mover.on && self.net_tool.is_none() && self.tol_tool.is_none();
+            let shaping = self.escape_freeform();
+            let idle =
+                !self.mover.on && !shaping && self.net_tool.is_none() && self.tol_tool.is_none();
             self.mover.on = false;
             self.net_tool = None;
             self.close_tolerances();
@@ -1373,7 +1380,7 @@ impl NurbixApp {
         } else if self.tol_tool.is_some() {
             // the callout being set, never the body it is on
             self.remove_callout();
-        } else {
+        } else if !self.delete_in_freeform() {
             self.delete_selected();
         }
     }
@@ -1580,6 +1587,7 @@ impl eframe::App for NurbixApp {
         self.scale_tool_ui(ctx);
         self.flex_tool_ui(ctx);
         self.net_tool_ui(ctx);
+        self.freeform_ui(ctx);
         self.wire_ui(ctx);
         self.equation_ui(ctx);
         self.combs_ui(ctx);

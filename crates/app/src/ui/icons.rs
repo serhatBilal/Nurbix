@@ -18,6 +18,7 @@ pub enum Icon {
     Sphere,
     Cone,
     Torus,
+    Freeform,
     Sketch,
     Plane,
     Fillet,
@@ -359,6 +360,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             disc(0.5, 0.52, 0.38, 0.22, accent.gamma_multiply(0.30));
             ellipse(0.5, 0.52, 0.38, 0.22, 0.0, TAU);
             ellipse(0.5, 0.50, 0.15, 0.07, 0.0, TAU);
+        }
+        Icon::Freeform => {
+            // a smooth shape in its cage
+            disc(0.5, 0.56, 0.27, 0.25, accent.gamma_multiply(0.30));
+            ellipse(0.5, 0.56, 0.27, 0.25, 0.0, TAU);
+            thin_line(&[(0.14, 0.34), (0.46, 0.14), (0.88, 0.28), (0.86, 0.72)]);
+            thin_line(&[(0.14, 0.34), (0.16, 0.80), (0.54, 0.92), (0.86, 0.72)]);
+            thin_line(&[(0.14, 0.34), (0.56, 0.44), (0.88, 0.28)]);
+            thin_line(&[(0.56, 0.44), (0.54, 0.92)]);
+            for (x, y) in [(0.14, 0.34), (0.46, 0.14), (0.88, 0.28), (0.56, 0.44)] {
+                disc(x, y, 0.055, 0.055, accent);
+            }
         }
         Icon::Sketch => {
             closed(&[(0.10, 0.70), (0.40, 0.52), (0.90, 0.70), (0.60, 0.88)]);
@@ -1495,7 +1508,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 160] = [
+pub const ALL: [Icon; 161] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1508,6 +1521,7 @@ pub const ALL: [Icon; 160] = [
     Icon::Sphere,
     Icon::Cone,
     Icon::Torus,
+    Icon::Freeform,
     Icon::Sketch,
     Icon::Plane,
     Icon::Fillet,

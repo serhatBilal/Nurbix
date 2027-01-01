@@ -45,6 +45,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::CuttingPlan => "which pieces of all frames shown are sawn from which bar of the stock, so that as little as can be is left",
         Cmd::FlatPattern => "the selected body laid flat, with its holes and bend lines: sheet metal or any solid that is bent sheet, one read from a file too; seen from the face picked, or its largest",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
+        Cmd::Freeform => "a smooth body that follows a cage of points, edges and faces pulled into shape in the view: grips, housings, mugs; the selected freeform body is taken up again",
         Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
         Cmd::SketchSplit => "lines drawn on the face part it: its pieces take a load, a draft or a round each by itself, the body stays as it is",
         Cmd::SplitFaces => "the faces of the selected body parted where a plane crosses them, the body still one: for draft from a parting line, loads and rounds on part of a face",
@@ -371,6 +372,7 @@ impl NurbixApp {
                     (Cmd::AddSphere, Icon::Sphere),
                     (Cmd::AddCone, Icon::Cone),
                     (Cmd::AddTorus, Icon::Torus),
+                    (Cmd::Freeform, Icon::Freeform),
                 ] {
                     self.item(ui, c, Some(i));
                 }

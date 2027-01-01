@@ -209,6 +209,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Reports of strength studies.** **Report…** writes a study on a page to print or to keep as PDF: the verdict, the
   material, every support and load, all figures and pictures painted by stress, displacement and safety factor. Also
   on the command line (`nurbix strength project.nbx study report.html`) and for the assistant.
+- **Freeform bodies.** Create ▸ Freeform… begins a smooth body, a grip, a housing or a mug, as a box, a ball, a
+  cylinder, a ring, a sheet or from a body of flat faces, and shapes it by its cage: pick points, edges or faces in
+  the view and move, turn or scale them; draw faces out, sink smaller ones into them, join two by a handle, put rings
+  of edges in, close holes, make edges sharp. One half can go along with the other. The body is made of few exact
+  spline faces that run on into each other without a crease, so shells, holes, rounds, drawings and STEP files work
+  on it like on any other, and stay when the cage is pulled again. Also for the assistant (`freeform`, `cage`) and in
+  Python (`nurbix.Cage`).
 - **The lightest stiff shape (topology optimisation).** A strength study can look for the shape a part should have: give
   the room there is, what holds and loads it and how much may stay, and it finds where the material belongs. It can
   be the same on both sides, or all along an axis to be cut out of a plate, with a thinnest wall. The shape is then
@@ -218,6 +225,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   told. The outcome shows what every bolt bears before and after the loads, how near it is to yielding, and how much
   of the friction that holds the joint is used. Bodies that press on each other may now rub.
 - **Strength studies tell how far they are** and stop when told to.
+
+### Changed
+- Seams where one smooth spline face runs on into the next, with the same curvature, are no longer drawn as edges of
+  the body.
+- A spline face with a pinched spot is no longer shown with hundreds of thousands of triangles.
 
 ### Fixed
 - A bearing load in a strength study that also pulls along its hole no longer loses that part of it.

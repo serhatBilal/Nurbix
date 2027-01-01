@@ -318,6 +318,40 @@ def test_mesh():
     assert len(fine[1]) > 4 * len(coarse[1])
 
 
+def test_cage():
+    c = nurbix.Cage.cylinder(30, 70)
+    (top,) = c.looking((0, 0, 1))
+    c.inset([top], 0.15)
+    c.draw_out([top], -60)
+    cup = c.part("cup")
+    assert cup.name == "cup" and 3e4 < cup.volume < 9e4
+    # the surface is the same from a net parted finer
+    c.refine()
+    assert close(c.part().volume, cup.volume, 1e-3)
+    # a block with all its edges sharp is a block, one let go of is smaller
+    block = nurbix.box(20, 30, 40)
+    sharp, smooth = nurbix.Cage.of(block), nurbix.Cage.of(block, sharp=False)
+    assert close(sharp.part().volume, 24000, 1e-9) and smooth.part().volume < 20000
+    smooth.sharpen(smooth.round(smooth.looking((0, 0, -1))))
+    low = min(p[2] for p in smooth.points)
+    smooth.move_by((0, 0, 10), points=[k for k, p in enumerate(smooth.points) if p[2] == low])
+    assert len(smooth.faces) == 6
+    # a handle
+    d = nurbix.Cage.box(40, 40, 60, (2, 2, 4))
+    a, b = [f for f in d.looking((1, 0, 0)) if d.middle(f)[1] > 0 and abs(d.middle(f)[2]) > 20]
+    d.draw_out([a], 20)
+    d.draw_out([b], 20)
+    d.join(a, b, 2)
+    assert d.part().volume > nurbix.Cage.box(40, 40, 60, (2, 2, 4)).part().volume
+    for bad in (lambda: d.join(0, 999), lambda: d.close(d.edges[0]), lambda: d.mirror("up"),
+                lambda: nurbix.Cage([(0, 0, 0)], [[0, 1, 2]])):
+        try:
+            bad()
+            raise AssertionError("accepted")
+        except (ValueError, IndexError):
+            pass
+
+
 def test_files():
     part = (nurbix.box(40, 30, 10) - nurbix.cylinder(5, 20).moved(20, 15, -5)).named("plate")
     with tempfile.TemporaryDirectory() as d:

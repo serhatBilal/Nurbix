@@ -2696,21 +2696,66 @@ fn classify_faces(
 
 /// Parameter steps (du, dv) so that normal turning ≤ `max_angle` and sag ≤ `defl`.
 fn grid_steps(s: &Surface, lo: Uv, hi: Uv, p: &TessParams) -> (f64, f64) {
-    let n = 6;
     let (mut du, mut dv) = (f64::INFINITY, f64::INFINITY);
+    steps_at(s, lo, hi, p, 6, |_, by| {
+        du = du.min(by[0]);
+        dv = dv.min(by[1]);
+    });
+    (du, dv)
+}
+
+/// The rows of a face's inner grid, close together only where the surface turns sharply there:
+/// for one with a tight spot on it, all of which would else be meshed as fine as that.
+fn local_rows(s: &Surface, lo: Uv, hi: Uv, p: &TessParams) -> [Vec<f64>; 2] {
+    const N: usize = 16;
+    let mut steps = [[f64::INFINITY; N + 1]; 2];
+    steps_at(s, lo, hi, p, N, |at, by| {
+        for k in 0..2 {
+            steps[k][at[k]] = steps[k][at[k]].min(by[k]);
+        }
+    });
+    [0, 1].map(|k| {
+        let (lo, hi) = [(lo.0, hi.0), (lo.1, hi.1)][k];
+        let wide = (hi - lo) / N as f64;
+        let mut out = Vec::new();
+        for i in 0..N {
+            let step = steps[k][i].min(steps[k][i + 1]);
+            let many = (wide / step).ceil().clamp(1.0, 64.0) as usize;
+            let from = lo + wide * i as f64;
+            out.extend((0..many).map(|j| from + wide * j as f64 / many as f64));
+        }
+        // (the sides themselves are the boundary's)
+        out.remove(0);
+        out
+    })
+}
+
+/// How far a step may go along u and along v at `n + 1` by `n + 1` points of a face.
+fn steps_at(
+    s: &Surface,
+    lo: Uv,
+    hi: Uv,
+    p: &TessParams,
+    n: usize,
+    mut found: impl FnMut([usize; 2], [f64; 2]),
+) {
     let (eu, ev) = ((hi.0 - lo.0) / 64.0, (hi.1 - lo.1) / 64.0);
     for i in 0..=n {
         for j in 0..=n {
             let u = lo.0 + (hi.0 - lo.0) * i as f64 / n as f64;
             let v = lo.1 + (hi.1 - lo.1) * j as f64 / n as f64;
             let (p0, n0) = (s.point(u, v), s.normal(u, v));
+            let (mut du, mut dv) = (f64::INFINITY, f64::INFINITY);
             let step = |q: Vec3, nq: Vec3, e: f64, out: &mut f64| {
                 let ang = n0.dot(nq).clamp(-1.0, 1.0).acos();
                 if ang > 1e-9 && e > 0.0 {
                     let rate = ang / e;
                     let speed = (q - p0).length() / e;
                     let by_sag = (8.0 * p.deflection / (rate * speed.max(1e-12))).sqrt();
-                    *out = out.min((p.max_angle / rate).min(by_sag));
+                    // (a surface pinched at a point turns there within less than can be seen:
+                    // no reason to make all of it that fine)
+                    let least = 0.05 * p.deflection / speed.max(1e-12);
+                    *out = out.min((p.max_angle / rate).min(by_sag).max(least));
                 }
             };
             // probe inwards on the last row and column: past a B-spline's domain end the surface
@@ -2725,9 +2770,9 @@ fn grid_steps(s: &Surface, lo: Uv, hi: Uv, p: &TessParams) -> (f64, f64) {
             }
             step(qu, s.normal(pu, v), eu, &mut du);
             step(qv, s.normal(u, pv), ev, &mut dv);
+            found([i, j], [du, dv]);
         }
     }
-    (du, dv)
 }
 
 pub fn tessellate_face(face: &Face, p: &TessParams) -> Option<TriMesh> {
@@ -3017,7 +3062,21 @@ fn tessellate_face_metric(
             cells(&creases[1], ((hi.1 - lo.1) / dv).ceil()).clamp(1.0, 2000.0),
         );
         const CELLS: f64 = 250_000.0;
-        if fu * fv > CELLS {
+        // (a spline face, or one beside it, with a tight spot: fine there only)
+        let free = match surface {
+            Surface::Nurbs(_) => true,
+            Surface::Offset { base, .. } => matches!(**base, Surface::Nurbs(_)),
+            _ => false,
+        };
+        let mut own: Option<[Vec<f64>; 2]> = None;
+        if free && fu * fv > 20_000.0 && straight.is_none() && creases.iter().all(Option::is_none) {
+            let rows = local_rows(surface, lo, hi, p);
+            let many = [0, 1].map(|k| rows[k].len() as f64 + 1.0);
+            if many[0] * many[1] < 0.7 * fu * fv {
+                ([fu, fv], own) = (many, Some(rows));
+            }
+        }
+        if own.is_none() && fu * fv > CELLS {
             let k = (CELLS / (fu * fv)).sqrt();
             if creases[0].is_none() {
                 fu = (fu * k).ceil().max(1.0);
@@ -3046,12 +3105,13 @@ fn tessellate_face_metric(
             c.clone()
                 .unwrap_or_else(|| (1..n).map(|i| lo + step * i as f64).collect())
         };
-        lattice = Some((
-            rows(&creases[0], nu, lo.0, cu),
-            rows(&creases[1], nv, lo.1, cv),
-            cu,
-            cv,
-        ));
+        let [us, vs] = own.unwrap_or_else(|| {
+            [
+                rows(&creases[0], nu, lo.0, cu),
+                rows(&creases[1], nv, lo.1, cv),
+            ]
+        });
+        lattice = Some((us, vs, cu, cv));
     }
     // spade rejects non-zero magnitudes below ~1e-19, so flush noise to zero
     let snap = |x: f64| if x.abs() < 1e-14 { 0.0 } else { x };
@@ -3230,9 +3290,14 @@ fn tessellate_face_metric(
     let straight = matches!(surface, Surface::Cylinder { .. } | Surface::Cone { .. });
     if (p.refine || periods.iter().any(Option::is_some)) && !matches!(surface, Surface::Plane(_)) {
         let mut budget = 4_000usize;
+        // (the surface at the points so far, and the edges known to be near enough to it: most
+        // are still there the next time round)
+        let mut on: Vec<Option<Vec3>> = Vec::new();
+        let mut near = std::collections::HashSet::new();
         for _ in 0..6 {
             let mut adds: Vec<(f64, Uv)> = Vec::new();
             let mut seen = std::collections::HashSet::new();
+            on.resize(info.len(), None);
             let inside = classify_faces(&cdt, &uses);
             for f in cdt.inner_faces() {
                 if !inside[f.fix().index()] {
@@ -3243,13 +3308,15 @@ fn tessellate_face_metric(
                         continue;
                     }
                     let (ia, ib) = (e.from().fix().index(), e.to().fix().index());
-                    if !seen.insert((ia.min(ib), ia.max(ib))) {
+                    let key = (ia.min(ib), ia.max(ib));
+                    if near.contains(&key) || !seen.insert(key) {
                         continue;
                     }
                     // the surface's own sag: a boundary point off the surface (the model's
                     // slack) is no reason to split, and splitting towards it never ends
                     let (ua, ub) = (info[ia].0, info[ib].0);
-                    let (pa, pb) = (surface.point(ua.0, ua.1), surface.point(ub.0, ub.1));
+                    let [pa, pb] = [(ia, ua), (ib, ub)]
+                        .map(|(i, u)| *on[i].get_or_insert_with(|| surface.point(u.0, u.1)));
                     let um = (0.5 * (ua.0 + ub.0), 0.5 * (ua.1 + ub.1));
                     let round =
                         |way: f64, period: Option<f64>| period.is_some_and(|x| way.abs() > x / 3.0);
@@ -3278,6 +3345,8 @@ fn tessellate_face_metric(
                     };
                     if off > most * p.deflection {
                         adds.push((off, um));
+                    } else {
+                        near.insert(key);
                     }
                 }
             }

@@ -59,6 +59,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                             Icon::Sphere,
                             "Other",
                         ),
+                        (Run(Cmd::Freeform), Icon::Freeform, "Freeform"),
                     ],
                 ),
                 (

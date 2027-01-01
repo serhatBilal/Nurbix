@@ -249,7 +249,17 @@ impl NurbsSurface {
         };
         // (points that coincide but for rounding lie in no direction from each other)
         if !on_side || along_u.min(along_v) > 1e-9 * along_u.max(along_v) {
-            return one(su.cross(sv), 1e-14);
+            let n = su.cross(sv);
+            let corner = side(u, u0, u1) && side(v, v0, v1);
+            if !corner || n.length() > 1e-9 * su.length() * sv.length() {
+                return one(n, 1e-14);
+            }
+            // a corner whose two sides run on one line: as a little way into the surface
+            let d = self.partials(u, v, 2);
+            let a = if u - u0 < u1 - u { u1 - u0 } else { u0 - u1 };
+            let b = if v - v0 < v1 - v { v1 - v0 } else { v0 - v1 };
+            let (u_in, v_in) = (d[2][0] * a + d[1][1] * b, d[1][1] * a + d[0][2] * b);
+            return one(u_in.cross(sv) + su.cross(v_in), 1e-14);
         }
         let suv = self.partials(u, v, 2)[1][1];
         let twist = suv.length() * (u1 - u0) * (v1 - v0);
@@ -261,5 +271,32 @@ impl NurbsSurface {
             true => one(su.cross(suv) * way(u, u0, u1), 1e-14),
             false => one(suv.cross(sv) * way(v, v0, v1), 1e-14),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At a corner whose sides run on one line the normal is the one just inside of it.
+    #[test]
+    fn a_straight_corner_has_the_normal_beside_it() {
+        // (x, y) = (u² − v², 2uv), a half plane bent up
+        let p = |x: f64, y: f64| Vec3::new(x, y, 0.3 * y);
+        let net = [
+            [p(0., 0.), p(0., 0.), p(-1., 0.)],
+            [p(0., 0.), p(0., 1.), p(-1., 2.)],
+            [p(1., 0.), p(1., 1.), p(0., 2.)],
+        ];
+        let mut points: Vec<Vec3> = net.into_iter().flatten().collect();
+        points[1] = p(-0.4, 0.);
+        points[3] = p(0.4, 0.);
+        let k = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let s = NurbsSurface::new(2, 2, k.clone(), k, 3, 3, &points, &[1.0; 9]).unwrap();
+        let (at, near) = (
+            s.normal_at(0.0, 0.0).unwrap(),
+            s.normal_at(1e-3, 1e-3).unwrap(),
+        );
+        assert!(at.dot(near) > 1.0 - 1e-6, "{at:?} {near:?}");
     }
 }

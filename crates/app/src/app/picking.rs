@@ -309,6 +309,7 @@ impl NurbixApp {
         let busy = self.measure_mode
             || self.wire_tool.is_some()
             || self.net_tool.is_some()
+            || self.free_tool.is_some()
             || self.mover.on
             || self.select_from.is_some()
             || ui.input(|i| i.pointer.any_down());

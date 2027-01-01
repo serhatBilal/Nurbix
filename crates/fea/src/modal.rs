@@ -6,7 +6,7 @@
 use crate::hold::Hold;
 use crate::mesh::{jacobian_det, Tet10Mesh, EDGES};
 use crate::precond::Levels;
-use crate::solve::{inv3, mul3, mul_all, stiffness, Bsr, Material};
+use crate::solve::{dot, inv3, mul3, mul_all, stiffness, Bsr, Material};
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
 
@@ -112,10 +112,6 @@ impl Mass {
     fn mul(&self, k: &Bsr, x: &[&[Vec3]]) -> Vec<Vec<Vec3>> {
         mul_all(k, x, |at, v| v * self.val[at])
     }
-}
-
-fn dot(a: &[Vec3], b: &[Vec3]) -> f64 {
-    a.par_iter().zip(b).map(|(x, y)| x.dot(*y)).sum()
 }
 
 fn axpy(y: &mut [Vec3], a: f64, x: &[Vec3]) {
@@ -370,10 +366,14 @@ const PIECE: usize = 512;
 fn gram(a: &[&[Vec3]], b: &[&[Vec3]]) -> Vec<Vec<f64>> {
     let none = || vec![vec![0.0; b.len()]; a.len()];
     let size = a.first().map_or(0, |v| v.len());
-    (0..size.div_ceil(PIECE))
-        .into_par_iter()
-        .fold(none, |mut out, k| {
-            let own = k * PIECE..((k + 1) * PIECE).min(size);
+    // (the same stretches whatever threads take them, so that the last digits are the same
+    // every time)
+    const STRETCH: usize = 16 * PIECE;
+    let stretch = |from: usize| {
+        let mut out = none();
+        let end = (from + STRETCH).min(size);
+        for at in (from..end).step_by(PIECE) {
+            let own = at..(at + PIECE).min(end);
             for (row, a) in out.iter_mut().zip(a) {
                 for (s, b) in row.iter_mut().zip(b) {
                     *s += a[own.clone()]
@@ -383,15 +383,18 @@ fn gram(a: &[&[Vec3]], b: &[&[Vec3]]) -> Vec<Vec<f64>> {
                         .sum::<f64>();
                 }
             }
-            out
-        })
-        .reduce(none, |mut a, b| {
-            a.iter_mut()
-                .flatten()
-                .zip(b.iter().flatten())
-                .for_each(|(a, b)| *a += b);
-            a
-        })
+        }
+        out
+    };
+    let all: Vec<usize> = (0..size).step_by(STRETCH).collect();
+    let all: Vec<Vec<Vec<f64>>> = all.into_par_iter().map(stretch).collect();
+    all.into_iter().fold(none(), |mut a, b| {
+        a.iter_mut()
+            .flatten()
+            .zip(b.iter().flatten())
+            .for_each(|(a, b)| *a += b);
+        a
+    })
 }
 
 /// Adds `c(i, j)` of every `a[i]` to the j-th of `to`.

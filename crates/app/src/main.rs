@@ -62,6 +62,7 @@ mod mcp_controls;
 mod mcp_elements;
 mod mcp_family;
 mod mcp_frames;
+mod mcp_free;
 mod mcp_job;
 mod mcp_lathe;
 mod mcp_metal;

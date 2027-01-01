@@ -765,14 +765,12 @@ fn the_shape_found_bears_what_the_body_did() {
     assert!((f - Vec3::new(0.0, 1000.0, 0.0)).length() < 10.0, "{f:?}");
     assert!(o.borne(&s), "{:?}", o.figures);
     // the same on both sides of its middle
-    let m = nurbix_mesh::TriMesh::clone(found);
-    let side = |up: bool| -> f64 {
-        let all = (0..m.triangles.len()).map(|t| m.triangle_vertices(t));
-        all.filter(|t| (t[0].y > 20.0) == up)
-            .map(|[a, b, c]| (b - a).cross(c - a).length())
-            .sum()
-    };
-    close(side(true), side(false), 0.08);
+    let middle = found.centroid().unwrap();
+    assert!((middle.y - 20.0).abs() < 0.1, "{middle:?}");
+    // and the very same when it is looked for again
+    let again = run(&s, &w);
+    assert_eq!(figure(&again, "gives way more"), more);
+    assert_eq!(figure(&again, "stays"), figure(&o, "stays"));
     let refused = |s: &Study| work(s, &w.0, &w.1, &|_| true).unwrap_err();
     s.shape.keep = 100.0;
     assert!(refused(&s).contains("has to stay"));

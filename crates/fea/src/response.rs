@@ -137,7 +137,7 @@ impl Reduced {
         for m in &modes.modes {
             let omega = TAU * m.frequency;
             let own: Vec<Vec3> = m.shape.iter().map(|v| *v * m.norm).collect();
-            let share: f64 = own.par_iter().zip(&force).map(|(a, b)| a.dot(*b)).sum();
+            let share: f64 = crate::solve::dot(&own, &force);
             let by = share / (omega * omega);
             (rest.par_iter_mut().zip(&own)).for_each(|(r, v)| *r = *r - *v * by);
             out.omega.push(omega);

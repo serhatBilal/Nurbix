@@ -396,8 +396,8 @@ mod tests {
     /// Everything the program and its kernel say goes wrong has its Turkish.
     #[test]
     fn every_error_has_its_turkish() {
-        const KERNEL: &str = "brep: boolean continuity direct features fill fillet gear helix loft \
-            mold pipe plastic profile sections sections/along sheet shell surfacing sweep thread \
+        const KERNEL: &str = "brep: boolean cage continuity direct features fill fillet gear helix loft \
+            mold pipe plastic profile sections sections/along sheet shell surfacing subd sweep thread \
             structure plates beads weldment wire; nurbs: construct; step: lib; iges: lib; fea: assembly buckling \
             contact fatigue fill frame hold modal plastic shell skin solve stuff thermal; mesh: lib cam cam/adaptive cut2d drill finish \
             minkowski nest points relief vcarve";
