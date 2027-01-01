@@ -102,6 +102,18 @@ pub enum Part {
     TaperRight,
     TaperOff,
     WireEnd,
+    TurnBegin,
+    TurnFirst,
+    TurnTool,
+    TurnNext,
+    TurnSurface,
+    TurnSpin,
+    TurnRapid,
+    TurnLine,
+    TurnCw,
+    TurnCcw,
+    TurnThread,
+    TurnEnd,
 }
 
 /// What kind of text it is.
@@ -176,6 +188,7 @@ words! {
     Fw "f" "F and the feed, if it changes",
     Iw "i" "I and how far the arc's centre is along X from its start",
     Jw "j" "J and how far the arc's centre is along Y from its start",
+    Kw "k" "K and how far the arc's centre is along Z from its start",
     Rw "r" "R and the arc's radius",
     X "X" "where to along X, the number alone",
     Y "Y" "where to along Y, the number alone",
@@ -228,6 +241,8 @@ words! {
     Plane "plane" "the height of the lower outline over the table",
     TopW "top" "the height of the upper outline over the table",
     Thick "thick" "how far the upper outline lies over the lower one",
+    Surface "speed" "the cutting speed, in metres a minute",
+    Most "most" "the fastest the spindle may turn",
 }
 
 const TOOL: &[W] = &[
@@ -351,6 +366,29 @@ const ROUND: &[W] = &[
     W::ToolNo,
 ];
 
+/// What a tool change of a lathe may say, a move and an arc of it.
+const TURRET: &[W] = &[
+    W::ToolNo,
+    W::Next,
+    W::Note,
+    W::Wcs,
+    W::HomeW,
+    W::SpindleOffW,
+    W::CoolantOffW,
+    W::StopW,
+];
+const TURN: &[W] = &[W::Xw, W::Zw, W::Fw, W::X, W::Z, W::Feed];
+const TURN_ARC: &[W] = &[
+    W::Xw,
+    W::Zw,
+    W::Iw,
+    W::Kw,
+    W::Rw,
+    W::Fw,
+    W::X,
+    W::Z,
+    W::Feed,
+];
 const PASS: &[W] = &[W::Data, W::Register, W::Distance, W::Feed];
 const PLANES: &[W] = &[W::Plane, W::TopW, W::Thick];
 const START: &[W] = &[W::X, W::Y, W::HeightsW, W::Plane, W::TopW, W::Thick];
@@ -484,21 +522,36 @@ parts! {
     TaperRight "taper right" "Taper to the right" Kind::Lines(&[W::Angle]), "the wire's upper end leans to the right of its way by an angle";
     TaperOff "taper off" "Taper off" Kind::Lines(&[W::Angle]), "the wire upright again";
     WireEnd "wire end" "End of the program" Kind::Lines(&[W::Program, W::Name]), "what every program ends with";
+    TurnBegin "lathe begin" "Beginning of the program" Kind::Lines(&[W::Program, W::Name, W::Title, W::Notes, W::Wcs]), "what every program begins with";
+    TurnFirst "lathe first tool" "First tool" Kind::Lines(TURRET), "the first tool of a clamping; empty: as a tool change";
+    TurnTool "lathe tool" "Tool change" Kind::Lines(TURRET), "the turret taken away and turned to another tool";
+    TurnNext "next clamping" "The work clamped anew" Kind::Lines(&[W::Note, W::Wcs, W::HomeW, W::SpindleOffW, W::CoolantOffW, W::StopW]), "the operator turns the work round, and the next work offset counts";
+    TurnSurface "cutting speed" "Cutting speed kept up" Kind::Lines(&[W::Surface, W::Most, W::ToolNo]), "the spindle started, and turning faster the smaller the diameter, up to a limit";
+    TurnSpin "spindle turns" "Spindle at a number of turns" Kind::Lines(&[W::Rpm, W::Most, W::ToolNo]), "the spindle started at one speed: for threads and holes on the axis";
+    TurnRapid "lathe rapid" "Rapid move" Kind::Move(&[W::Xw, W::Zw, W::X, W::Z]), "a move at the machine's own speed; X is a diameter";
+    TurnLine "lathe line" "Cutting move" Kind::Move(TURN), "a straight cut; X is a diameter, the feed is for a turn";
+    TurnCw "lathe arc clockwise" "Arc, clockwise" Kind::Move(TURN_ARC), "an arc as the program sees it, X upwards and Z to the right; I is a radius";
+    TurnCcw "lathe arc anticlockwise" "Arc, anticlockwise" Kind::Move(TURN_ARC), "an arc as the program sees it, X upwards and Z to the right; I is a radius";
+    TurnThread "thread pass" "One pass of a thread" Kind::Lines(&[W::Xw, W::Zw, W::X, W::Z, W::Pitch]), "along Z in step with the spindle; empty for a control that cannot";
+    TurnEnd "lathe end" "End of the program" Kind::Lines(&[W::Program, W::Name, W::HomeW, W::SpindleOffW, W::CoolantOffW]), "what every program ends with";
 }
 
 impl Part {
-    /// The machine it is for alone; none: it is for any.
-    pub fn machine(self) -> Option<Machine> {
+    /// Whether controls of such a machine have it.
+    pub fn serves(self, machine: Machine) -> bool {
         use Part::*;
         match self {
             Extension | LineEnds | Decimals | Point | Sign | Spaces | Letters | Longest
             | Comment | Repeat | Arcs | Numbers | Number | From | Step | Last | Offsets | Stop => {
-                None
+                true
             }
+            SpindleOff | CoolantOn | CoolantOff | Home | Dwell => machine != Machine::Wire,
+            TurnBegin | TurnFirst | TurnTool | TurnNext | TurnSurface | TurnSpin | TurnRapid
+            | TurnLine | TurnCw | TurnCcw | TurnThread | TurnEnd => machine == Machine::Lathe,
             WireBegin | WireHeights | WireStart | Thread | CutWire | FirstPass | NextPass
             | WireLine | WireCw | WireCcw | WireLean | WireLeft | WireRight | WireOn | LeanLeft
-            | LeanRight | TaperLeft | TaperRight | TaperOff | WireEnd => Some(Machine::Wire),
-            _ => Some(Machine::Mill),
+            | LeanRight | TaperLeft | TaperRight | TaperOff | WireEnd => machine == Machine::Wire,
+            _ => machine == Machine::Mill,
         }
     }
 
@@ -583,6 +636,65 @@ fn wire_text(d: Dialect, p: Part) -> &'static str {
     }
 }
 
+/// The texts of the lathes Nurbix knows: what their programs always had.
+fn lathe_text(d: Dialect, p: Part) -> &'static str {
+    use Dialect::*;
+    let free = d == LinuxCncLathe;
+    match p {
+        Part::TurnBegin => match d {
+            HaasLathe => "%\nO{program:5} {title}\n{notes}\nG00 G18 G21 G40 G97 G99 G{wcs}",
+            LinuxCncLathe => "{title}\n{notes}\nG0 G7 G18 G21 G40 G49 G90 G95 G97 G{wcs}",
+            _ => "%\nO{program:4} {title}\n{notes}\nG00 G18 G21 G40 G97 G99 G{wcs}",
+        },
+        Part::TurnFirst => match d {
+            HaasLathe => "{home}\n{note}\nT{tool}{tool:2}",
+            LinuxCncLathe => "{home}\n{note}\nT{tool} M6 G43",
+            _ => "{home}\n{note}\nT{tool:2}{tool:2}",
+        },
+        Part::TurnTool => match d {
+            HaasLathe => "{coolant_off}\n{home}\nM01\n{note}\nT{tool}{tool:2}",
+            LinuxCncLathe => {
+                "{coolant_off}\n{home}\n{spindle_off}\nM1\n{note}\nT{tool} M6 G43"
+            }
+            _ => "{coolant_off}\n{home}\nM01\n{note}\nT{tool:2}{tool:2}",
+        },
+        Part::TurnNext => match free {
+            true => "{coolant_off}\n{home}\n{spindle_off}\n{note}\n{stop}\nG0 G7 G18 G21 G40 G49 G90 G95 G97 G{wcs}",
+            false => "{coolant_off}\n{home}\n{spindle_off}\n{note}\n{stop}\nG00 G18 G21 G40 G97 G99 G{wcs}",
+        },
+        Part::TurnSurface if free => "G96 D{most:0} S{speed:0} M3",
+        Part::TurnSurface => "G50 S{most:0}\nG96 S{speed:0} M03",
+        Part::TurnSpin if free => "G97 S{rpm:0} M3",
+        Part::TurnSpin => "G97 S{rpm:0} M03",
+        Part::TurnRapid if free => "<G0> {x} {z}",
+        Part::TurnRapid => "<G00> {x} {z}",
+        Part::TurnLine if free => "<G1> {x} {z} {f}",
+        Part::TurnLine => "<G01> {x} {z} {f}",
+        Part::TurnCw if free => "<G2> {x} {z} {i} {k} {f}",
+        Part::TurnCw => "<G02> {x} {z} {i} {k} {f}",
+        Part::TurnCcw if free => "<G3> {x} {z} {i} {k} {f}",
+        Part::TurnCcw => "<G03> {x} {z} {i} {k} {f}",
+        Part::TurnThread if free => "G33 {x} {z} K{pitch}",
+        Part::TurnThread => "G32 {x} {z} F{pitch}",
+        Part::TurnEnd if free => "{coolant_off}\n{home}\n{spindle_off}\nM2",
+        Part::TurnEnd => "{coolant_off}\n{home}\n{spindle_off}\nM30\n%",
+        Part::SpindleOff if free => "M5",
+        Part::SpindleOff => "M05",
+        Part::CoolantOn if free => "M8",
+        Part::CoolantOn => "M08",
+        Part::CoolantOff if free => "M9",
+        Part::CoolantOff => "M09",
+        Part::Home if free => "G91 G28 X0\nG91 G28 Z0\nG90",
+        Part::Home => "G28 U0.\nG28 W0.",
+        Part::Stop if free => "M0",
+        Part::Stop => "M00",
+        Part::Dwell if free => "G4 P{seconds}",
+        // (thousandths of a second)
+        Part::Dwell => "G04 P{ms:0}",
+        _ => "",
+    }
+}
+
 /// The text of a part for a control Nurbix knows.
 pub fn standard(d: Dialect, p: Part) -> &'static str {
     use Dialect::*;
@@ -590,21 +702,22 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
     let text = matches!(p.about().kind, Kind::Lines(_) | Kind::Move(_));
     match d.machine() {
         Machine::Wire if text => return wire_text(d, p),
-        Machine::Mill if p.machine() == Some(Machine::Wire) => return "",
+        Machine::Lathe if text => return lathe_text(d, p),
+        m if !p.serves(m) => return "",
         _ => {}
     }
     match p {
         Part::Extension => match d {
             Grbl => "gcode",
-            LinuxCnc => "ngc",
+            LinuxCnc | LinuxCncLathe => "ngc",
             Mach3 => "tap",
-            Plain | Fanuc | Haas | Robocut | Sodick | Accutex => "nc",
+            Plain | Fanuc | Haas | Robocut | Sodick | Accutex | FanucLathe | HaasLathe => "nc",
             Sinumerik => "mpf",
             Heidenhain => "h",
         },
         Part::LineEnds => "lf",
         Part::Decimals => match d {
-            Fanuc | Haas | Sinumerik | Heidenhain => "3",
+            Fanuc | Haas | Sinumerik | Heidenhain | FanucLathe | HaasLathe => "3",
             _ => "4",
         },
         Part::Point if fanuc || d.machine() == Machine::Wire => "always",
@@ -614,7 +727,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
         Part::Spaces => "yes",
         Part::Letters => match d {
             Plain => "any",
-            Fanuc | Haas | Robocut | Sodick | Accutex => "capitals",
+            Fanuc | Haas | Robocut | Sodick | Accutex | FanucLathe | HaasLathe => "capitals",
             _ => "ascii",
         },
         Part::Longest if d == Grbl => "80",
@@ -650,7 +763,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "%\nO{program:5} {title}\n{notes}\nG00 G17 G21 G40 G49 G80 G90 G94 G{wcs}",
             Sinumerik => "{notes}\nG17 G40 G71 G90 G94 G{wcs}",
             Heidenhain => "BEGIN PGM {name} MM\n{notes}\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::FirstTool => match d {
             Plain | Grbl => "{note}\n{spindle_on}\n{coolant_on}",
@@ -659,7 +772,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "{note}\nT{tool} M06\n{spindle_on}\n{coolant_on}",
             Sinumerik => "{note}\n{home}\nT{tool}\nM6\n{spindle_on}\n{coolant_on}",
             Heidenhain => "{note}\n{home}\nTOOL CALL {tool} Z S{rpm:0}\nM3\n{coolant_on}",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::Tool => match d {
             Plain | Grbl => "{note}\n{coolant_off}\nM5\nM0\n{spindle_on}\n{coolant_on}",
@@ -668,7 +781,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "{note}\n{coolant_off}\nM05\nT{tool} M06\n{spindle_on}\n{coolant_on}",
             Sinumerik => "{note}\n{coolant_off}\nM5\n{home}\nT{tool}\nM6\n{spindle_on}\n{coolant_on}",
             Heidenhain => "{note}\n{coolant_off}\nM5\n{home}\nTOOL CALL {tool} Z S{rpm:0}\nM3\n{coolant_on}",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::SpindleOn => match d {
             Fanuc | Haas => "S{rpm:0} M03",
@@ -690,7 +803,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G91 G28 Z0.\nG90",
             Sinumerik => "SUPA G0 Z0 D0",
             Heidenhain => "L Z+0 R0 FMAX M91",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::Stop if fanuc => "M00",
         Part::Stop => "M0",
@@ -704,7 +817,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             LinuxCnc | Mach3 => "G43 H{tool}",
             Fanuc | Haas => "G43 H{tool:2}",
             Sinumerik => "D1",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::Rapid => match d {
             Grbl => "<G0> {x} {y} {z}",
@@ -793,7 +906,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "{note}\n{coolant_off}\n{spindle_off}\nT{tool} M06",
             Sinumerik => "{note}\n{coolant_off}\n{spindle_off}\n{home}\nT{tool}\nM6",
             Heidenhain => "{note}\n{coolant_off}\n{spindle_off}\n{home}\nTOOL CALL {tool} Z",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::ProbeOn => match d {
             Fanuc | Haas => "G65 P9832",
@@ -809,7 +922,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9811 Z{at} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
             Sinumerik => TOUCH_MPF,
             Heidenhain => "TCH PROBE 417 PRESET IN TS AXIS ~\n  Q263={X} ;1ST POINT 1ST AXIS ~\n  Q264={Y} ;1ST POINT 2ND AXIS ~\n  Q294={at} ;1ST POINT 3RD AXIS ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q333={at} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::FindSide => match d {
             Plain | Mach3 => "",
@@ -818,7 +931,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9811 {axis}{at} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
             Sinumerik => TOUCH_MPF,
             Heidenhain => "TCH PROBE 419 PRESET IN ONE AXIS ~\n  Q263={X} ;1ST POINT 1ST AXIS ~\n  Q264={Y} ;1ST POINT 2ND AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q267={way} ;TRAVERSE DIRECTION ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q333={at} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::FindWall => match d {
             Plain | Mach3 | Grbl => "",
@@ -826,7 +939,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9812 {axis}{size} Z{Z} R{clear} Q{search} S{offset}",
             Sinumerik => concat!("G1 {axis}{low_from} F{travel}\nG1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{low_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}-{off} F{travel}\nG90\nMEAS=1 G1 {axis}{low_reach} F{feed}\n", touched!(), "\nR98=$AA_MW[{axis}]\nG1 {axis}{low_from} F{travel}\nG1 Z{start} F{travel}\nG1 {axis}{high_from} F{travel}\nG1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{high_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{high_reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{high_from} F{travel}\nG1 Z{start} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+(R98+R99)/2-({middle})\nG{wcs}\nG1 {axis}{middle} F{travel}"),
             Heidenhain => "TCH PROBE 409 RIDGE CENTER PRESET ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q311={size} ;RIDGE WIDTH ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q405={middle} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::FindGroove => match d {
             Plain | Mach3 | Grbl => "",
@@ -834,7 +947,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9812 {axis}{size} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
             Sinumerik => concat!("G1 Z{Z} F{travel}\nG1 {axis}{low_from} F{travel}\nMEAS=1 G1 {axis}{low_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{low_reach} F{feed}\n", touched!(), "\nR98=$AA_MW[{axis}]\nG1 {axis}{high_from} F{travel}\nMEAS=1 G1 {axis}{high_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}-{off} F{travel}\nG90\nMEAS=1 G1 {axis}{high_reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{middle} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+(R98+R99)/2-({middle})\nG{wcs}\nG1 {axis}{middle} F{travel}\nG1 Z{start} F{travel}"),
             Heidenhain => "TCH PROBE 408 SLOT CENTER PRESET ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q311={size} ;SLOT WIDTH ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320=+0 ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q301=+0 ;MOVE TO CLEARANCE ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q405={middle} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::FindBoss => match d {
             Fanuc | Haas => "G65 P9814 D{size} Z{Z} R{clear} Q{search} S{offset}",
@@ -853,7 +966,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Sinumerik => "TRAORI\nG{wcs} D1",
             Heidenhain => "FUNCTION TCPM F TCP AXIS POS PATHCTRL AXIS",
             Plain | Grbl | Mach3 => "",
-            Robocut | Sodick | Accutex => "",
+            _ => "",
         },
         Part::TipOff => match d {
             Fanuc | Haas => "G49",
@@ -1505,6 +1618,29 @@ impl Style {
             }
             return;
         }
+        need(Part::Dwell, &[&[W::Seconds, W::Ms]]);
+        if self.machine == Machine::Lathe {
+            let to: &[&[W]] = &[&[W::Xw, W::X], &[W::Zw, W::Z]];
+            need(Part::TurnRapid, to);
+            need(Part::TurnLine, to);
+            need(Part::TurnLine, &[&[W::Fw, W::Feed]]);
+            if self.arcs != Arcs::None {
+                for p in [Part::TurnCw, Part::TurnCcw] {
+                    need(p, to);
+                    need(p, &[&[W::Iw, W::Rw], &[W::Kw, W::Rw], &[W::Fw, W::Feed]]);
+                }
+            }
+            need(Part::TurnTool, &[&[W::ToolNo]]);
+            need(Part::TurnSpin, &[&[W::Rpm]]);
+            if !self.empty(Part::TurnSurface) {
+                need(Part::TurnSurface, &[&[W::Surface]]);
+            }
+            if !self.empty(Part::TurnThread) {
+                need(Part::TurnThread, to);
+                need(Part::TurnThread, &[&[W::Pitch]]);
+            }
+            return;
+        }
         need(Part::Rapid, &[&[W::Xw], &[W::Yw], &[W::Zw]]);
         need(
             Part::Line,
@@ -1543,7 +1679,6 @@ impl Style {
                 &[&[W::Bottom, W::Down], &[W::Pitch, W::Feed]],
             );
         }
-        need(Part::Dwell, &[&[W::Seconds, W::Ms]]);
         let offset: &[W] = &[W::OffsetNo, W::Wcs];
         let axis: &[W] = &[W::Axis, W::AxisNo];
         for (p, place, along) in [
@@ -1629,7 +1764,7 @@ impl Style {
 
     /// Whether the program's number stands in its programs, and whether lines may be numbered.
     pub fn numbered(&self) -> (bool, bool) {
-        let named = [Part::Begin, Part::End]
+        let named = [Part::Begin, Part::End, Part::TurnBegin, Part::TurnEnd]
             .iter()
             .any(|p| self.has(*p, W::Program));
         (named, self.numbers == Numbers::Asked)
@@ -1637,7 +1772,9 @@ impl Style {
 
     /// Whether the tool's number is written.
     pub fn names_tools(&self) -> bool {
-        self.has(Part::FirstTool, W::ToolNo) || self.has(Part::Tool, W::ToolNo)
+        [Part::FirstTool, Part::Tool, Part::TurnTool]
+            .iter()
+            .any(|p| self.has(*p, W::ToolNo))
     }
 
     pub(crate) fn offset(&self, k: u32) -> String {
@@ -1665,7 +1802,16 @@ impl Style {
 
     /// A number as the control reads it.
     pub(crate) fn number(&self, v: f64) -> String {
-        let s = format!("{v:.*}", self.decimals);
+        self.digits(v, self.decimals)
+    }
+
+    /// A small one, with four places after the point at least: a feed a turn.
+    pub(crate) fn fine(&self, v: f64) -> String {
+        self.digits(v, self.decimals.max(4))
+    }
+
+    fn digits(&self, v: f64, decimals: usize) -> String {
+        let s = format!("{v:.decimals$}");
         let s = match self.point {
             Point::Full => s,
             _ if !s.contains('.') => s,

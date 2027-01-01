@@ -96,7 +96,7 @@ pub struct Job {
     pub setups: Vec<Setup>,
     #[serde(default)]
     pub tools: Vec<LatheTool>,
-    #[serde(default = "output")]
+    #[serde(default = "output", deserialize_with = "of_a_lathe")]
     pub output: Output,
     /// What is cut and the motor's power, which speeds follow from.
     #[serde(default, skip_serializing_if = "Cutting::none")]
@@ -105,9 +105,18 @@ pub struct Job {
 
 fn output() -> Output {
     Output {
-        controller: Dialect::Fanuc.key().into(),
+        controller: Dialect::FanucLathe.key().into(),
         ..Output::default()
     }
+}
+
+/// An output read, its controller the lathe of that make: projects once said the make alone.
+fn of_a_lathe<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Output, D::Error> {
+    let mut out = Output::deserialize(from)?;
+    if let Some(d) = out.dialect().turning() {
+        out.controller = d.key().into();
+    }
+    Ok(out)
 }
 
 impl Default for Job {
@@ -1764,7 +1773,7 @@ mod tests {
             .ops
             .iter()
             .any(|o| matches!(o.what, What::Thread { major, .. } if major == 20.0)));
-        for d in turn_post::DIALECTS {
+        for d in Dialect::LATHE {
             let mut job = job.clone();
             job.output.controller = d.key().into();
             let text = turn_post::write(
@@ -1780,6 +1789,9 @@ mod tests {
         assert!(sheet(&job, &input, &planned, "x").contains("<h2>2. "));
         // the same job read back
         let text = serde_json::to_string(&job).unwrap();
+        assert_eq!(serde_json::from_str::<Job>(&text).unwrap(), job);
+        // (as projects had it before)
+        let text = text.replace("fanuc-lathe", "fanuc");
         assert_eq!(serde_json::from_str::<Job>(&text).unwrap(), job);
     }
 

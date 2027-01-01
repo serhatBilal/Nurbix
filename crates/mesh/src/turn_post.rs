@@ -1,4 +1,5 @@
-//! Lathe programs as G-code for Fanuc (G-code system A), Haas and LinuxCNC.
+//! Lathe programs, by the texts of their control ([`crate::control`]): Fanuc (G-code system A),
+//! Haas, LinuxCNC, or one of your own.
 //!
 //! X is a diameter, Z counts from the work offset, arcs go by their centre (`I`, `K` from where
 //! they start, `I` a radius), feeds are millimetres a turn, and the cutting speed is kept up by
@@ -10,8 +11,10 @@
 //! LinuxCNC's documentation of lathes, `G7`, `G33`, `G95` and `G96`, and Haas's of `G32`, `G50`
 //! and `G96` say what these controls take.
 
-use crate::post::{Dialect, Out, Post};
-use crate::turn::{Move, P};
+use crate::control::{Arcs, Part, Style, Value, W};
+use crate::post::{Frame, Out, Post};
+use crate::turn::{along_arc, Move, P};
+use std::sync::Arc;
 
 /// A lathe program: its heading (first line = title) and its moves.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,252 +23,252 @@ pub struct Program {
     pub moves: Vec<Move>,
 }
 
-/// The controls lathe programs are written for.
-pub const DIALECTS: [Dialect; 3] = [Dialect::Fanuc, Dialect::Haas, Dialect::LinuxCnc];
-
 /// What the control has in force.
+#[derive(Default)]
 struct State {
-    /// The motion word last written (`0`, `1`, …; 33 for a thread).
-    mode: Option<u8>,
+    /// The move last written, whose word is in force.
+    mode: Option<Part>,
     at: [Option<f64>; 2],
     feed: Option<String>,
+    /// The spindle turns, and the coolant runs.
     running: bool,
-}
-
-impl State {
-    fn new() -> State {
-        State {
-            mode: None,
-            at: [None; 2],
-            feed: None,
-            running: false,
-        }
-    }
+    wet: bool,
+    /// The work offset, and how many tools this clamping had.
+    offset: u32,
+    tools: usize,
 }
 
 struct Writer<'a> {
     o: Out<'a>,
     st: State,
+    style: Arc<Style>,
+    /// The tools in the order they are called.
+    all: Vec<u32>,
+    called: usize,
 }
 
-impl Writer<'_> {
-    fn fanuc(&self) -> bool {
-        self.o.post.dialect.fanuc_like()
-    }
-
-    /// `X` and `Z` words of a move to `to`, only what changes.
-    fn axes(&mut self, to: [Option<f64>; 2]) -> String {
-        let mut s = String::new();
-        for (k, name, scale) in [(1, 'X', 2.0), (0, 'Z', 1.0)] {
-            let Some(v) = to[k] else { continue };
-            let new = self.o.number(scale * v);
-            if self.st.at[k].is_some_and(|a| self.o.number(scale * a) == new) {
-                continue;
-            }
-            s.push_str(&format!(" {name}{new}"));
-            self.st.at[k] = Some(v);
-        }
-        s
-    }
-
-    fn motion(&mut self, g: u8) -> String {
-        if self.st.mode == Some(g) {
-            return String::new();
-        }
-        self.st.mode = Some(g);
-        if g < 10 {
-            self.o.word(g)
-        } else {
-            format!("G{g}")
-        }
-    }
-
-    fn feed(&mut self, f: f64) -> String {
-        // (a feed a turn is small: four decimals)
-        let s = format!("{f:.4}");
-        let s = s.trim_end_matches('0');
-        let s = match self.fanuc() {
-            true => s.to_string(),
-            false => s.trim_end_matches('.').to_string(),
-        };
-        if self.st.feed.as_deref() == Some(&s) {
-            return String::new();
-        }
-        self.st.feed = Some(s.clone());
-        format!(" F{s}")
-    }
-
-    fn put(&mut self, words: String) {
-        let words = words.trim();
-        if !words.is_empty() {
-            self.o.line(words);
-        }
-    }
-
-    /// The tool home, X first, the spindle standing where `stop`.
-    fn home(&mut self, stop: bool) {
-        let coolant = self.o.post.coolant && self.st.running;
-        if coolant {
-            self.o.line(if self.fanuc() { "M09" } else { "M9" });
-        }
-        if self.fanuc() {
-            self.o.line("G28 U0.");
-            self.o.line("G28 W0.");
-        } else {
-            self.o.line("G91 G28 X0");
-            self.o.line("G91 G28 Z0");
-            self.o.line("G90");
-        }
-        if stop && self.st.running {
-            self.o.line(if self.fanuc() { "M05" } else { "M5" });
-            self.st.running = false;
-        }
-        (self.st.mode, self.st.at, self.st.feed) = (None, [None; 2], None);
-    }
-
-    fn speed(&mut self, surface: Option<f64>, turns: f64, most: f64) {
-        let whole = |v: f64| format!("{}", v.round().max(0.0));
-        let on = if self.fanuc() { "M03" } else { "M3" };
-        match (surface, self.fanuc()) {
-            (Some(v), true) => {
-                self.o.line(&format!("G50 S{}", whole(most)));
-                self.o.line(&format!("G96 S{} {on}", whole(v)));
-            }
-            (Some(v), false) => {
-                self.o
-                    .line(&format!("G96 D{} S{} {on}", whole(most), whole(v)));
-            }
-            (None, _) => self
-                .o
-                .line(&format!("G97 S{} {on}", whole(turns.min(most)))),
-        }
-        if self.o.post.coolant && !self.st.running {
-            self.o.line(if self.fanuc() { "M08" } else { "M8" });
-        }
-        self.st.running = true;
-    }
-
-    fn arc(&mut self, to: P, c: P, ccw: bool, feed: f64) {
-        let from = [
-            self.st.at[0].unwrap_or(to[0]),
-            self.st.at[1].unwrap_or(to[1]),
-        ];
-        self.st.mode = None;
-        let mut s = self.o.word(if ccw { 3 } else { 2 });
-        // (both ends always said: a full word is read by every control)
-        s.push_str(&format!(
-            " X{} Z{} I{} K{}",
-            self.o.number(2.0 * to[1]),
-            self.o.number(to[0]),
-            self.o.number(c[1] - from[1]),
-            self.o.number(c[0] - from[0]),
-        ));
-        s.push_str(&self.feed(feed));
-        self.st.at = to.map(Some);
-        self.put(s);
-        // (the next straight cut says `G1` again)
-        self.st.mode = None;
-    }
+/// Why `style` cannot write it, if it cannot: the text it would need.
+fn lacks(style: &Style, prog: &Program) -> Option<Part> {
+    let any = |f: fn(&Move) -> bool| prog.moves.iter().any(f);
+    let need = [
+        (any(|m| matches!(m, Move::Tool { .. })), Part::TurnTool),
+        (any(|m| matches!(m, Move::Thread { .. })), Part::TurnThread),
+        (any(|m| matches!(m, Move::Setup { .. })), Part::TurnNext),
+        (
+            any(|m| {
+                matches!(
+                    m,
+                    Move::Speed {
+                        surface: Some(_),
+                        ..
+                    }
+                )
+            }),
+            Part::TurnSurface,
+        ),
+    ];
+    need.into_iter()
+        .find(|(asked, p)| *asked && style.empty(*p))
+        .map(|n| n.1)
 }
 
 /// The program for the control of `post`.
 pub fn write(prog: &Program, post: &Post) -> Result<String, String> {
-    if !DIALECTS.contains(&post.dialect) {
+    let Some(dialect) = post.dialect.turning() else {
+        let name = post.dialect.name();
+        return Err(format!("no lathe programs are written for {name}"));
+    };
+    let post = &Post {
+        dialect,
+        ..post.clone()
+    };
+    let style = post.style();
+    if let Some(p) = lacks(&style, prog) {
         return Err(format!(
-            "no lathe programs are written for {}",
-            post.dialect.name()
+            "'{}' cannot cut this: its text '{}' is empty",
+            style.name,
+            p.about().name
         ));
     }
+    let tool = |m: &Move| match m {
+        Move::Tool { number, .. } => Some(*number),
+        _ => None,
+    };
     let mut w = Writer {
-        // (the texts of a control of your own are for milling)
-        o: Out::new(post, crate::control::Style::standard(post.dialect)),
-        st: State::new(),
+        o: Out::new(post, style.clone()),
+        st: State::default(),
+        style: style.clone(),
+        all: prog.moves.iter().filter_map(tool).collect(),
+        called: 0,
     };
-    let fanuc = w.fanuc();
-    let title = prog.notes.first().map(String::as_str).unwrap_or("Nurbix");
-    if fanuc {
-        let digits = if post.dialect == Dialect::Haas { 5 } else { 4 };
-        w.o.bare("%");
-        let title = w.o.comment(title);
-        w.o.bare(&format!("O{:0digits$} {title}", post.program));
-    } else {
-        let title = w.o.comment(title);
-        w.o.bare(&title);
-    }
-    for n in prog.notes.iter().skip(1) {
-        let n = w.o.comment(n);
-        w.o.bare(&n);
-    }
-    let mut offset = 0;
-    let heading = |w: &mut Writer, offset: u32| {
-        if fanuc {
-            w.o.line(&format!("G00 G18 G21 G40 G97 G99 G{}", 54 + offset.min(5)));
-        } else {
-            w.o.line(&format!(
-                "G0 G7 G18 G21 G40 G49 G90 G95 G97 G{}",
-                54 + offset.min(5)
-            ));
-        }
-    };
-    heading(&mut w, offset);
-    let mut first = true;
+    let frame = Frame::of(&w.o, &prog.notes, post);
+    w.o.put(Part::TurnBegin, &|v| frame.word(v));
     for m in &prog.moves {
+        w.step(m);
+    }
+    w.change(Part::TurnEnd, &|v| frame.word(v));
+    Ok(style.lines_end(w.o.text))
+}
+
+/// A program that shows what `style` does: a shaft turned at both ends. Its lines, and which of
+/// them the text of `p` wrote.
+pub fn sample(style: &Arc<Style>, p: Part, post: &Post) -> Result<(String, Vec<bool>), String> {
+    let rapid = |z: Option<f64>, x: Option<f64>| Move::Rapid { z, x };
+    let cut = |z: f64, x: f64| Move::Cut { z, x, feed: 0.25 };
+    let tool = |number: u32, note: &str| Move::Tool {
+        number,
+        note: note.into(),
+    };
+    let fast = Move::Speed {
+        surface: Some(180.0),
+        turns: 0.0,
+        most: 2500.0,
+    };
+    let arc = |z: f64, x: f64, cz: f64, cx: f64, ccw: bool| Move::Arc {
+        z,
+        x,
+        cz,
+        cx,
+        ccw,
+        feed: 0.15,
+    };
+    let mut moves = vec![
+        tool(1, "T1 outside"),
+        fast.clone(),
+        rapid(Some(2.0), Some(16.0)),
+        cut(0.0, 16.0),
+        arc(-4.0, 20.0, -4.0, 16.0, true),
+        cut(-25.0, 20.0),
+        arc(-30.0, 25.0, -25.0, 25.0, false),
+        cut(-40.0, 30.0),
+        rapid(None, Some(33.0)),
+        tool(3, "T3 blade"),
+        Move::Speed {
+            surface: Some(90.0),
+            turns: 0.0,
+            most: 2000.0,
+        },
+        rapid(Some(-20.0), Some(21.0)),
+        Move::Cut {
+            z: -20.0,
+            x: 17.0,
+            feed: 0.08,
+        },
+        Move::Dwell(0.5),
+        rapid(None, Some(21.0)),
+    ];
+    if !style.empty(Part::TurnThread) {
+        moves.extend([
+            tool(5, "T5 thread"),
+            Move::Speed {
+                surface: None,
+                turns: 700.0,
+                most: 2500.0,
+            },
+            rapid(Some(5.0), Some(19.2)),
+            Move::Thread {
+                z: -19.0,
+                x: 19.2,
+                pitch: 1.5,
+            },
+            rapid(None, Some(22.0)),
+        ]);
+    }
+    if !style.empty(Part::TurnNext) {
+        moves.extend([
+            Move::Setup {
+                offset: 1,
+                note: "turned end for end".into(),
+            },
+            tool(1, "T1 outside"),
+            fast,
+            rapid(Some(2.0), Some(0.0)),
+            cut(0.0, 0.0),
+            cut(0.0, 30.0),
+        ]);
+    }
+    let prog = Program {
+        notes: vec!["sample".into(), "a shaft turned at both ends".into()],
+        moves,
+    };
+    let by = |control: Option<Arc<Style>>| {
+        write(
+            &prog,
+            &Post {
+                control,
+                ..post.clone()
+            },
+        )
+    };
+    by(Some(style.clone()))?;
+    Ok(style.marked(p, &|s| by(s).unwrap_or_default()))
+}
+
+impl Writer<'_> {
+    /// A text that may take the tool home, stop the spindle and turn the coolant off.
+    fn change(&mut self, p: Part, more: &dyn Fn(W) -> Option<Value>) {
+        let (o, st) = (&self.o, &self.st);
+        let (running, wet) = (st.running, st.wet);
+        let lines = self.style.lines(p, true, &|w| match w {
+            W::HomeW => o.within(Part::Home, &|_| None),
+            W::StopW => o.within(Part::Stop, &|_| None),
+            W::SpindleOffW if running => o.within(Part::SpindleOff, &|_| None),
+            W::CoolantOffW if wet => o.within(Part::CoolantOff, &|_| None),
+            w => more(w),
+        });
+        self.o.put_lines(&lines);
+        self.st.running &= !self.style.has(p, W::SpindleOffW);
+        // (and back on with the next tool, whatever turned it off)
+        self.st.wet = false;
+        (self.st.mode, self.st.at, self.st.feed) = (None, [None; 2], None);
+    }
+
+    fn step(&mut self, m: &Move) {
         match m {
-            Move::Note(n) => {
-                let n = w.o.comment(n);
-                w.o.line(&n);
-            }
+            Move::Note(n) => self.o.remark(n),
             Move::Tool { number, note } => {
-                w.home(!fanuc);
-                if !first {
-                    w.o.line(if fanuc { "M01" } else { "M1" });
-                }
-                first = false;
-                let note = w.o.comment(note);
-                w.o.line(&note);
-                match post.dialect {
-                    Dialect::Fanuc => w.o.line(&format!("T{number:02}{number:02}")),
-                    Dialect::Haas => w.o.line(&format!("T{number}{number:02}")),
-                    _ => w.o.line(&format!("T{number} M6 G43")),
-                }
+                let p = match self.st.tools {
+                    0 if !self.style.empty(Part::TurnFirst) => Part::TurnFirst,
+                    _ => Part::TurnTool,
+                };
+                let note = Some(self.o.comment(note)).filter(|n| !n.is_empty());
+                let next = self.all.get(self.called + 1).copied();
+                let wcs = self.style.offset(self.st.offset);
+                self.change(p, &|w| match w {
+                    W::Note => note.clone().map(Value::Text),
+                    W::ToolNo => Some(Value::Count(*number)),
+                    W::Next => next.map(Value::Count),
+                    W::Wcs => Some(Value::Text(wcs.clone())),
+                    _ => None,
+                });
+                self.st.tools += 1;
+                self.called += 1;
             }
-            Move::Setup { offset: to, note } => {
-                offset = *to;
-                w.home(true);
-                let note = w.o.comment(note);
-                w.o.line(&note);
-                w.o.line(if fanuc { "M00" } else { "M0" });
-                heading(&mut w, offset);
-                first = true;
+            Move::Setup { offset, note } => {
+                let note = Some(self.o.comment(note)).filter(|n| !n.is_empty());
+                let wcs = self.style.offset(*offset);
+                self.change(Part::TurnNext, &|w| match w {
+                    W::Note => note.clone().map(Value::Text),
+                    W::Wcs => Some(Value::Text(wcs.clone())),
+                    _ => None,
+                });
+                (self.st.offset, self.st.tools) = (*offset, 0);
             }
             Move::Speed {
                 surface,
                 turns,
                 most,
-            } => w.speed(*surface, *turns, *most),
+            } => self.speed(*surface, *turns, *most),
             Move::Dwell(s) => {
-                let s = match fanuc {
-                    // (thousandths of a second)
-                    true => format!("G04 P{}", (1000.0 * s).round()),
-                    false => format!("G4 P{}", w.o.number(*s)),
-                };
-                w.o.line(&s);
+                let s = *s;
+                self.o.put(Part::Dwell, &|w| match w {
+                    W::Seconds => Some(Value::Number(s)),
+                    W::Ms => Some(Value::Number(1000.0 * s)),
+                    _ => None,
+                });
             }
-            Move::Rapid { z, x } => {
-                let axes = w.axes([*z, *x]);
-                if !axes.is_empty() {
-                    let g = w.motion(0);
-                    w.put(format!("{g}{axes}"));
-                }
-            }
-            Move::Cut { z, x, feed } => {
-                let axes = w.axes([Some(*z), Some(*x)]);
-                if !axes.is_empty() {
-                    let g = w.motion(1);
-                    let f = w.feed(*feed);
-                    w.put(format!("{g}{axes}{f}"));
-                }
-            }
+            Move::Rapid { z, x } => self.go(Part::TurnRapid, [*z, *x], None),
+            Move::Cut { z, x, feed } => self.go(Part::TurnLine, [Some(*z), Some(*x)], Some(*feed)),
             Move::Arc {
                 z,
                 x,
@@ -273,36 +276,149 @@ pub fn write(prog: &Program, post: &Post) -> Result<String, String> {
                 cx,
                 ccw,
                 feed,
-            } => w.arc([*z, *x], [*cz, *cx], *ccw, *feed),
+            } => self.arc([*z, *x], [*cz, *cx], *ccw, *feed),
             Move::Thread { z, x, pitch } => {
-                let axes = w.axes([Some(*z), Some(*x)]);
-                w.st.mode = None;
-                if fanuc {
-                    w.st.feed = None;
-                    let f = w.feed(*pitch);
-                    w.put(format!("G32{axes}{f}"));
-                    // (the next cut's feed is not the thread's)
-                    w.st.feed = None;
-                } else {
-                    let k = w.o.number(*pitch);
-                    w.put(format!("G33{axes} K{k}"));
-                }
+                let (to, pitch) = ([Some(*z), Some(*x)], *pitch);
+                let moved = self.moved(to);
+                let style = self.style.clone();
+                self.o.put(Part::TurnThread, &|w| match w {
+                    W::Pitch => Some(Value::Text(style.fine(pitch))),
+                    w => place(w, to, moved),
+                });
+                self.st.at = to;
+                // (the next cut says its word and its feed again)
+                (self.st.mode, self.st.feed) = (None, None);
             }
         }
     }
-    w.home(true);
-    if fanuc {
-        w.o.line("M30");
-        w.o.bare("%");
-    } else {
-        w.o.line("M2");
+
+    fn speed(&mut self, surface: Option<f64>, turns: f64, most: f64) {
+        let p = match surface {
+            Some(_) => Part::TurnSurface,
+            None => Part::TurnSpin,
+        };
+        self.o.put(p, &|w| match w {
+            W::Surface => surface.map(Value::Number),
+            W::Most => Some(Value::Number(most)),
+            W::Rpm => Some(Value::Number(turns.min(most).max(0.0))),
+            _ => None,
+        });
+        self.st.running = true;
+        if self.o.post.coolant && !self.st.wet {
+            self.st.wet = self.o.put(Part::CoolantOn, &|_| None);
+        }
     }
-    Ok(w.o.text)
+
+    /// Which of Z and X a move changes, as they are written.
+    fn moved(&self, to: [Option<f64>; 2]) -> [bool; 2] {
+        [(0, 1.0), (1, 2.0)].map(|(k, by)| {
+            let said = |v: f64| self.style.number(by * v);
+            to[k].is_some_and(|v| self.st.at[k].map(said) != Some(said(v)))
+        })
+    }
+
+    fn go(&mut self, p: Part, to: [Option<f64>; 2], feed: Option<f64>) {
+        let moved = self.moved(to);
+        if moved == [false; 2] && !self.style.repeat {
+            return;
+        }
+        let shown = match self.style.repeat {
+            true => to.map(|t| t.is_some()),
+            false => moved,
+        };
+        let feed = feed.map(|f| self.feed(f));
+        let mode = self.style.repeat || self.st.mode != Some(p);
+        self.o.put_move(p, mode, &|w| {
+            place(w, to, shown).or_else(|| feed_word(w, feed.as_ref()))
+        });
+        self.st.mode = Some(p);
+        for k in [0, 1] {
+            self.st.at[k] = to[k].or(self.st.at[k]);
+        }
+    }
+
+    /// The feed as it is written, and whether it is another one.
+    fn feed(&mut self, f: f64) -> (String, bool) {
+        // (a feed a turn is small: four decimals)
+        let s = self.style.fine(f);
+        let other = self.style.repeat || self.st.feed.as_deref() != Some(&s);
+        self.st.feed = Some(s.clone());
+        (s, other)
+    }
+
+    fn arc(&mut self, to: P, c: P, ccw: bool, feed: f64) {
+        let from = [0, 1].map(|k| self.st.at[k].unwrap_or(to[k]));
+        if self.style.arcs == Arcs::None {
+            for q in along_arc(from, to, c, ccw, 0.002) {
+                self.go(Part::TurnLine, q.map(Some), Some(feed));
+            }
+            return;
+        }
+        let p = match ccw {
+            true => Part::TurnCcw,
+            false => Part::TurnCw,
+        };
+        let r = (c[0] - from[0]).hypot(c[1] - from[1]);
+        // (a radius alone does not say which of two arcs: no more than half a turn of it)
+        let (a, b) = (
+            [from[0] - c[0], from[1] - c[1]],
+            [to[0] - c[0], to[1] - c[1]],
+        );
+        let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+        let turn = (if ccw { turn } else { -turn }).rem_euclid(std::f64::consts::TAU);
+        if self.style.has(p, W::Rw) && turn > 3.1 {
+            let s = (0.5 * if ccw { turn } else { -turn }).sin_cos();
+            let mid = [
+                c[0] + a[0] * s.1 - a[1] * s.0,
+                c[1] + a[0] * s.0 + a[1] * s.1,
+            ];
+            self.arc(mid, c, ccw, feed);
+            self.arc(to, c, ccw, feed);
+            return;
+        }
+        let feed = self.feed(feed);
+        // (both ends always said: a full word is read by every control)
+        self.o.put_move(p, true, &|w| {
+            Some(match w {
+                W::Iw => Value::Axis('I', c[1] - from[1]),
+                W::Kw => Value::Axis('K', c[0] - from[0]),
+                W::Rw => Value::Letter('R', r),
+                w => {
+                    return place(w, to.map(Some), [true; 2]).or_else(|| feed_word(w, Some(&feed)))
+                }
+            })
+        });
+        self.st.at = to.map(Some);
+        // (the next straight cut says `G1` again)
+        self.st.mode = None;
+    }
+}
+
+/// A word of a place `to` (`z`, `x`, a radius), of which `shown` are written.
+fn place(w: W, to: [Option<f64>; 2], shown: [bool; 2]) -> Option<Value> {
+    Some(match w {
+        W::Xw => Value::Axis('X', 2.0 * to[1].filter(|_| shown[1])?),
+        W::Zw => Value::Axis('Z', to[0].filter(|_| shown[0])?),
+        W::X => Value::Place(2.0 * to[1]?),
+        W::Z => Value::Place(to[0]?),
+        _ => return None,
+    })
+}
+
+fn feed_word(w: W, feed: Option<&(String, bool)>) -> Option<Value> {
+    let (said, other) = feed?;
+    match w {
+        W::Fw if *other => Some(Value::Text(format!("F{said}"))),
+        W::Feed => Some(Value::Text(said.clone())),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::Control;
+    use crate::post::Dialect;
 
     fn program() -> Program {
         Program {
@@ -427,5 +543,73 @@ mod tests {
             assert!(cnc.lines().any(|l| l == line), "{line}\n{cnc}");
         }
         assert!(write(&program(), &post(Dialect::Grbl)).is_err());
+        // the coolant goes off for a tool change and comes back with every tool
+        assert_eq!(fanuc.matches("M08").count(), 2, "{fanuc}");
+        assert_eq!(fanuc.matches("M09").count(), 2, "{fanuc}");
+    }
+
+    #[test]
+    fn the_sample_shows_every_text_there_is() {
+        use crate::control::{standard, Kind, PARTS};
+        use crate::post::Machine;
+        for d in Dialect::LATHE {
+            let style = Style::standard(d);
+            for a in PARTS.iter().filter(|a| a.part.serves(Machine::Lathe)) {
+                let (text, marks) = sample(&style, a.part, &post(d)).unwrap();
+                // (some stand within the text of another)
+                let within = [Part::Home, Part::SpindleOff, Part::CoolantOff, Part::Stop];
+                if matches!(a.kind, Kind::Lines(_) | Kind::Move(_))
+                    && !standard(d, a.part).is_empty()
+                    && !within.contains(&a.part)
+                {
+                    assert!(marks.contains(&true), "{d:?} {}\n{text}", a.key);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lathe_of_one_s_own_writes_what_it_is_told() {
+        let mut c = Control::new("Old lathe", Dialect::FanucLathe);
+        c.set(
+            Part::TurnTool,
+            "{coolant_off}\nG00 X200. Z100.\nT{tool:2}00\nT{tool:2}{tool:2}",
+        );
+        c.set(Part::TurnFirst, "");
+        c.set(Part::TurnCw, "<G02> {x} {z} {r} {f}");
+        c.set(Part::TurnCcw, "<G03> {x} {z} {r} {f}");
+        assert_eq!(c, Control::read(&c.write()).unwrap());
+        let by = |c: &Control| {
+            let p = Post {
+                control: Some(Arc::new(c.style().unwrap())),
+                ..post(c.base)
+            };
+            write(&program(), &p)
+        };
+        let text = by(&c).unwrap();
+        assert!(text.contains("T1200\nT1212\n"), "{text}");
+        assert!(text.contains("G03 X20. Z-1. R1.\n"), "{text}");
+        assert!(!text.contains("M01"), "{text}");
+        // without arcs, in short lines
+        c.set(Part::Arcs, "none");
+        assert!(!by(&c).unwrap().contains("G03"));
+        c.reset(Part::Arcs);
+        // what it cannot do is said
+        c.set(Part::TurnThread, "");
+        assert!(by(&c).unwrap_err().contains("thread"));
+        for (p, t, said) in [
+            (Part::TurnLine, "G01 {x} {f}", "{z} / {Z}"),
+            (Part::TurnThread, "G32 {x} {z}", "{pitch}"),
+            (Part::TurnSpin, "M03", "{rpm}"),
+            (Part::TurnTool, "M00", "{tool}"),
+        ] {
+            let mut c = c.clone();
+            c.set(p, t);
+            let wrong = c.style().unwrap_err();
+            assert!(
+                wrong.iter().any(|w| w.part == p && w.what.contains(said)),
+                "{wrong:?}"
+            );
+        }
     }
 }

@@ -4,14 +4,14 @@ use crate::controls::{all, keep, remove, Chosen};
 use crate::mcp::{text, Session};
 use nurbix_mesh::control::{checked, Control, Kind, Part, PARTS};
 use nurbix_mesh::post::{Dialect, Machine, Post};
-use nurbix_mesh::wire_post;
+use nurbix_mesh::{turn_post, wire_post};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Every part of a control: what it is for, what may stand there, and what does.
 fn told(c: &Control) -> Vec<String> {
     let mut out = Vec::new();
-    for a in PARTS {
+    for a in PARTS.iter().filter(|a| a.part.serves(c.base.machine())) {
         let may = match a.kind {
             Kind::Choice(of) => of.join(" | "),
             Kind::Whole => "a whole number".into(),
@@ -51,10 +51,18 @@ fn about(c: &Control, sample: bool) -> Vec<String> {
         arc_tolerance: 0.01,
         ..Post::default()
     };
-    if c.base.machine() == Machine::Wire {
-        match wire_post::sample(&style, Part::WireBegin, &post) {
+    let own = match c.base.machine() {
+        Machine::Mill => None,
+        Machine::Wire => Some((
+            wire_post::sample(&style, Part::WireBegin, &post),
+            "two openings",
+        )),
+        Machine::Lathe => Some((turn_post::sample(&style, Part::TurnBegin, &post), "a shaft")),
+    };
+    if let Some((made, of)) = own {
+        match made {
             Ok((text, _)) if sample => out.push(text),
-            Ok(_) => out.push("it writes the sample program of two openings".into()),
+            Ok(_) => out.push(format!("it writes the sample program of {of}")),
             Err(e) => out.push(format!("WARNING: {e}")),
         }
         return out;
@@ -79,6 +87,8 @@ impl Session {
         let Some(name) = word("name") else {
             let mut said = vec!["known:".to_string()];
             said.extend(Dialect::ALL.map(|d| format!("  {} ({})", d.key(), d.name())));
+            said.push("lathes:".into());
+            said.extend(Dialect::LATHE.map(|d| format!("  {} ({})", d.key(), d.name())));
             said.push("wire erosion machines:".into());
             said.extend(Dialect::WIRE.map(|d| format!("  {} ({})", d.key(), d.name())));
             said.push("the user's own:".into());
@@ -149,7 +159,7 @@ impl Session {
 
 /// What `tools/list` tells of it.
 pub(crate) fn tools() -> Value {
-    json!({"name": "controller", "description": "How CAM programs are written for a machine. Without `name`: the controllers Nurbix knows and the user's own. With it: that one's texts, and whether a sample program it writes goes the right way when read back. To make one: `name`, `like` (the controller most like the machine) and `set` with the parts that differ (`parts` tells them all, `sample` shows a program). It is kept in the user's library; `machining` and `cam` take its name as `controller`.",
+    json!({"name": "controller", "description": "How CAM programs are written for a machine. Without `name`: the controllers Nurbix knows and the user's own. With it: that one's texts, and whether a sample program it writes goes the right way when read back. To make one: `name`, `like` (the controller most like the machine) and `set` with the parts that differ (`parts` tells them all, `sample` shows a program). It is kept in the user's library; `machining`, `cam`, `turning` (a lathe) and `wire_cutting` (a wire erosion machine) take its name as `controller`.",
         "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string"},
             "like": {"type": "string", "description": "plain, grbl, linuxcnc, mach3, fanuc, haas, sinumerik, heidenhain, or one of the user's own"},

@@ -312,6 +312,10 @@ pub enum Dialect {
     Robocut,
     Sodick,
     Accutex,
+    /// Lathes: Fanuc (G-code system A), Haas and LinuxCNC ([`crate::turn_post`]).
+    FanucLathe,
+    HaasLathe,
+    LinuxCncLathe,
 }
 
 /// What a control moves.
@@ -321,21 +325,43 @@ pub enum Machine {
     Mill,
     /// The wire of a wire erosion machine.
     Wire,
+    /// Work that turns.
+    Lathe,
 }
 
 impl Dialect {
     /// Those of wire erosion machines.
     pub const WIRE: [Dialect; 3] = [Dialect::Robocut, Dialect::Sodick, Dialect::Accutex];
 
+    /// Those of lathes.
+    pub const LATHE: [Dialect; 3] = [
+        Dialect::FanucLathe,
+        Dialect::HaasLathe,
+        Dialect::LinuxCncLathe,
+    ];
+
     /// All of them, whatever they move.
     pub fn every() -> impl Iterator<Item = Dialect> {
-        Dialect::ALL.into_iter().chain(Dialect::WIRE)
+        (Dialect::ALL.into_iter())
+            .chain(Dialect::WIRE)
+            .chain(Dialect::LATHE)
+    }
+
+    /// The lathe of the same make, if lathe programs are written for it.
+    pub fn turning(self) -> Option<Dialect> {
+        match self {
+            Dialect::Fanuc => Some(Dialect::FanucLathe),
+            Dialect::Haas => Some(Dialect::HaasLathe),
+            Dialect::LinuxCnc => Some(Dialect::LinuxCncLathe),
+            d => Dialect::LATHE.contains(&d).then_some(d),
+        }
     }
 
     pub fn machine(self) -> Machine {
-        match Dialect::WIRE.contains(&self) {
-            true => Machine::Wire,
-            false => Machine::Mill,
+        match self {
+            d if Dialect::WIRE.contains(&d) => Machine::Wire,
+            d if Dialect::LATHE.contains(&d) => Machine::Lathe,
+            _ => Machine::Mill,
         }
     }
 
@@ -363,6 +389,9 @@ impl Dialect {
             Dialect::Robocut => "Fanuc ROBOCUT",
             Dialect::Sodick => "Sodick",
             Dialect::Accutex => "AccuteX",
+            Dialect::FanucLathe => "Fanuc (lathe)",
+            Dialect::HaasLathe => "Haas (lathe)",
+            Dialect::LinuxCncLathe => "LinuxCNC (lathe)",
         }
     }
 
@@ -381,6 +410,9 @@ impl Dialect {
             Dialect::Robocut => "robocut",
             Dialect::Sodick => "sodick",
             Dialect::Accutex => "accutex",
+            Dialect::FanucLathe => "fanuc-lathe",
+            Dialect::HaasLathe => "haas-lathe",
+            Dialect::LinuxCncLathe => "linuxcnc-lathe",
         }
     }
 
@@ -390,7 +422,8 @@ impl Dialect {
 
     /// Fanuc-style controllers: `%` lines, `O` numbers, decimal points everywhere.
     pub fn fanuc_like(self) -> bool {
-        matches!(self, Dialect::Fanuc | Dialect::Haas | Dialect::Robocut)
+        use Dialect::*;
+        matches!(self, Fanuc | Haas | Robocut | FanucLathe | HaasLathe)
     }
 }
 
@@ -477,15 +510,6 @@ impl<'a> Out<'a> {
 
     pub(crate) fn comment(&self, text: &str) -> String {
         self.style.comment(text, self.post.line_numbers)
-    }
-
-    /// `G0`/`G1` as the dialect spells them.
-    pub(crate) fn word(&self, g: u8) -> String {
-        if self.post.dialect.fanuc_like() {
-            format!("G0{g}")
-        } else {
-            format!("G{g}")
-        }
     }
 
     /// The lines of a part of the control; whether there were any.
@@ -1197,7 +1221,7 @@ pub(crate) struct Frame {
 impl Frame {
     pub(crate) fn of(o: &Out, notes: &[String], post: &Post) -> Frame {
         let said = notes.iter().map(|n| o.comment(n));
-        let titled = [Part::Begin, Part::WireBegin]
+        let titled = [Part::Begin, Part::WireBegin, Part::TurnBegin]
             .iter()
             .any(|p| o.style.has(*p, W::Title));
         Frame {

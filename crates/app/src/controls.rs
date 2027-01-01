@@ -49,11 +49,18 @@ impl Chosen {
 
     /// [`Chosen::find`], for a machine of a kind.
     pub fn for_a(machine: Machine, what: &str) -> Result<Chosen, String> {
-        let found = Chosen::find(what)?;
-        match (found.machine() == machine, machine) {
-            (true, _) => Ok(found),
-            (_, Machine::Mill) => Err(format!("'{what}' is a wire erosion machine")),
-            (_, Machine::Wire) => Err(format!("'{what}' is no wire erosion machine")),
+        let found = match (Chosen::find(what)?, machine) {
+            // (a make has both)
+            (Chosen::Known(d), Machine::Lathe) => Chosen::Known(d.turning().unwrap_or(d)),
+            (found, _) => found,
+        };
+        match found.machine() {
+            m if m == machine => Ok(found),
+            Machine::Mill => Err(format!("'{what}' is the controller of a milling machine")),
+            Machine::Wire => Err(format!(
+                "'{what}' is the controller of a wire erosion machine"
+            )),
+            Machine::Lathe => Err(format!("'{what}' is the controller of a lathe")),
         }
     }
 

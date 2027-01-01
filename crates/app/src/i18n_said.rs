@@ -790,7 +790,8 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("the piece would come loose after the first pass: leave a tab", "parça ilk pasodan sonra düşer: bir köprü bırakın"),
     ("the tab is nearly as long as the outline", "köprü neredeyse hattın kendisi kadar uzun"),
     ("'{}' cannot cut this: its text '{}' is empty", "'{}' bunu kesemez: '{}' metni boş"),
-    ("'{}' is a wire erosion machine", "'{}' bir tel erozyon tezgâhı"),
-    ("'{}' is no wire erosion machine", "'{}' bir tel erozyon tezgâhı değil"),
+    ("'{}' is the controller of a wire erosion machine", "'{}' bir tel erozyon tezgâhının denetleyicisi"),
+    ("'{}' is the controller of a milling machine", "'{}' bir frezenin denetleyicisi"),
+    ("'{}' is the controller of a lathe", "'{}' bir tornanın denetleyicisi"),
     ("the wire cuts into the wall on its way from the start hole: put the hole elsewhere", "tel başlangıç deliğinden gelirken duvara giriyor: deliği başka yere koyun"),
 ];

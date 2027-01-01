@@ -229,7 +229,7 @@ fn tools() -> Value {
          "inputSchema": schema(json!({"suggest": {"type": "boolean"},
             "job": {"type": "object", "description": "the job, in the shape a call returns it (without it, the project's)"},
             "body": body, "bar": {"type": "number", "description": "the bar's diameter (default: the next common size)"},
-            "controller": {"type": "string", "enum": ["fanuc", "haas", "linuxcnc"]},
+            "controller": {"type": "string", "description": "fanuc, haas, linuxcnc, or the name of a lathe of the user's own (see controller)"},
             "path": {"type": "string"}, "sheet": {"type": "string", "description": "an .html file"},
             "anyway": {"type": "boolean", "description": "write it in spite of warnings"},
             "remove": {"type": "boolean", "description": "take the job out of the project"}}), &[])},

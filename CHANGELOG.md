@@ -168,6 +168,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   out, with the lines of the part you are changing standing out, and is read back to see that the tool still goes the
   same way. They are kept in a library, go with the project, and can be given to others as a file. Also for the
   assistant (`controller`), Python and `nurbix machine`.
+- **Lathes of your own.** What lathe programs say at their beginning, at a tool change, where the work is turned round
+  or in a thread is changed in CAM ▸ Controllers, too, and a turning job is written for such a lathe.
 - **Siemens Sinumerik and Heidenhain TNC** (plain language): programs for both, with their cycles, work offsets and
   leaning tools; such programs can be opened and looked at too.
 - **Speeds and feeds by the material.** Say what the part is made of (21 materials, from hardened steel to wood) and
@@ -192,6 +194,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 
 ### Fixed
 - **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".
+- **Lathe programs** turned the coolant off at the first tool change and not on again for the next tools.
 - **The stop sign of the players** (motion, milling, turning) was an empty box.
 - **Mates that contradict each other** no longer push two bodies on and on across the model: they stay where they are,
   and the conflict is shown as before.

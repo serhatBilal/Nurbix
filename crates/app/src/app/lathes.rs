@@ -3,6 +3,7 @@
 //! G-code of it all.
 
 use super::NurbixApp;
+use crate::controls::Chosen;
 use crate::gpu::LineVertex;
 use crate::i18n::{tf, tr, tr_said};
 use crate::job_show::{tone, Solid};
@@ -15,7 +16,7 @@ use crate::model::refresh_cache;
 use crate::tooling::num;
 use eframe::egui::{self, Color32, RichText};
 use nurbix_mesh::control::Style;
-use nurbix_mesh::turn_post::DIALECTS;
+use nurbix_mesh::post::Machine;
 use std::sync::Arc;
 
 /// A job worked out: the job and the body as they were, the outcome.
@@ -1145,27 +1146,30 @@ fn machine_ui(ui: &mut egui::Ui, job: &mut Job) {
             );
             value(ui, tr("Clearance (mm)"), &mut m.clear, 0.1, [0.1, 20.0]);
             ui.label(tr("Controller"));
-            let now = job.output.dialect();
-            crate::ui::list(ui, "lathe_post", 170.0)
-                .selected_text(tr(now.name()))
-                .show_ui(ui, |ui| {
-                    for d in DIALECTS {
-                        if ui.selectable_label(d == now, tr(d.name())).clicked() {
-                            job.output.controller = d.key().into();
-                        }
-                    }
-                });
+            let chosen = job.output.chosen();
+            let name = match &chosen {
+                Chosen::Known(d) => tr(d.name()).to_string(),
+                Chosen::Own(c) => c.name.clone(),
+            };
+            if let Some(c) =
+                super::controllers::controller_list(ui, "lathe_post", &name, Machine::Lathe)
+            {
+                job.output.take(&c);
+            }
             ui.end_row();
+            let numbered = (chosen.post())
+                .map(|p| p.style().numbered())
+                .unwrap_or_default();
             ui.label("");
             ui.vertical(|ui| {
                 ui.checkbox(&mut job.output.coolant, tr("Flood coolant"));
                 ui.checkbox(&mut job.output.apart, tr("A file for each setup"));
-                if now.fanuc_like() {
+                if numbered.1 {
                     ui.checkbox(&mut job.output.line_numbers, tr("Line numbers"));
                 }
             });
             ui.end_row();
-            if now.fanuc_like() {
+            if numbered.0 {
                 ui.label(tr("Program number"));
                 ui.add(egui::DragValue::new(&mut job.output.program).range(1..=9999));
                 ui.end_row();

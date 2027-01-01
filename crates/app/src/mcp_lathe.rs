@@ -1,8 +1,10 @@
 //! The assistant's `turning` tool: the project's turning job set, suggested, worked out, checked
 //! and written as G-code (see [`crate::lathe`]).
 
+use crate::controls::Chosen;
 use crate::lathe::{plan, report, sheet, sound, suggest, write_files, Input, Job};
 use crate::mcp::{text, Session};
+use nurbix_mesh::post::Machine;
 use serde_json::Value;
 use std::path::Path;
 
@@ -25,13 +27,7 @@ impl Session {
             job.part = Some(self.bodies[self.index(n)?].id);
         }
         if let Some(c) = args.get("controller").and_then(Value::as_str) {
-            let known = nurbix_mesh::turn_post::DIALECTS
-                .iter()
-                .any(|d| d.key() == c);
-            if !known {
-                return Err(format!("no lathe programs are written for '{c}'"));
-            }
-            job.output.controller = c.into();
+            (job.output).take(&Chosen::for_a(Machine::Lathe, c)?);
         }
         if let Some(d) = args.get("bar").and_then(Value::as_f64) {
             job.blank.diameter = d;

@@ -6,7 +6,7 @@ use super::NurbixApp;
 use crate::controls::{self, Chosen, Own};
 use crate::i18n::{tf, tr, tr_said};
 use eframe::egui::{self, vec2, Align, Color32, RichText, Sense};
-use nurbix_mesh::control::{checked, standard, Control, Kind, Part, Trouble};
+use nurbix_mesh::control::{checked, standard, Control, Kind, Part, Style, Trouble};
 use nurbix_mesh::post::{Dialect, Machine, Post};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -51,6 +51,9 @@ pub(super) struct Controllers {
     /// Throwing one away was asked for.
     sure: bool,
 }
+
+/// What writes a sample: by a style, with the lines marked that a part's text wrote.
+type Sample = fn(&Arc<Style>, Part, &Post) -> Result<(String, Vec<bool>), String>;
 
 /// The parts as they are listed.
 type Group = (&'static str, &'static [Part]);
@@ -104,6 +107,46 @@ const WIRE: [Group; 5] = [
     ),
 ];
 
+/// Those of a lathe.
+const TURN: [Group; 4] = [
+    (
+        "Program",
+        &[
+            Part::TurnBegin,
+            Part::TurnEnd,
+            Part::TurnNext,
+            Part::Offsets,
+            Part::Stop,
+        ],
+    ),
+    (
+        "Tool and spindle",
+        &[
+            Part::TurnFirst,
+            Part::TurnTool,
+            Part::Home,
+            Part::TurnSurface,
+            Part::TurnSpin,
+            Part::SpindleOff,
+            Part::CoolantOn,
+            Part::CoolantOff,
+        ],
+    ),
+    (
+        "Moves and arcs",
+        &[
+            Part::TurnRapid,
+            Part::TurnLine,
+            Part::TurnCw,
+            Part::TurnCcw,
+            Part::Arcs,
+            Part::Repeat,
+            Part::Dwell,
+        ],
+    ),
+    ("Threads", &[Part::TurnThread]),
+];
+
 /// How numbers, comments and files are written, whatever the machine.
 const WRITING: [Group; 3] = [
     (
@@ -130,6 +173,7 @@ fn groups(c: &Control) -> Vec<Group> {
     match c.base.machine() {
         Machine::Mill => GROUPS.iter().chain(&WRITING).copied().collect(),
         Machine::Wire => WIRE.iter().chain(&WRITING).copied().collect(),
+        Machine::Lathe => TURN.iter().chain(&WRITING).copied().collect(),
     }
 }
 
@@ -138,6 +182,7 @@ fn first(c: &Control) -> Part {
     match c.base.machine() {
         Machine::Mill => Part::Begin,
         Machine::Wire => Part::WireBegin,
+        Machine::Lathe => Part::TurnBegin,
     }
 }
 
@@ -323,16 +368,22 @@ impl NurbixApp {
         let chosen = Chosen::Own(c.clone());
         match chosen.post() {
             Ok(p) => {
-                if chosen.machine() == Machine::Wire {
-                    let job = self.settings.wire_cutting.get_or_insert_default();
-                    job.output.take(&chosen);
-                    self.status = tf!("Programs are now written for {}", c.name);
-                    return;
-                }
-                let post = &mut self.cam.post;
-                (post.dialect, post.control) = (p.dialect, p.control);
-                if let Some(job) = &mut self.settings.machining {
-                    job.output.take(&chosen);
+                match chosen.machine() {
+                    Machine::Wire => {
+                        let job = self.settings.wire_cutting.get_or_insert_default();
+                        job.output.take(&chosen);
+                    }
+                    Machine::Lathe => {
+                        let job = self.settings.turning.get_or_insert_default();
+                        job.output.take(&chosen);
+                    }
+                    Machine::Mill => {
+                        let post = &mut self.cam.post;
+                        (post.dialect, post.control) = (p.dialect, p.control);
+                        if let Some(job) = &mut self.settings.machining {
+                            job.output.take(&chosen);
+                        }
+                    }
                 }
                 self.status = tf!("Programs are now written for {}", c.name);
             }
@@ -371,13 +422,19 @@ impl NurbixApp {
             wrong.iter().for_each(|w| sound.reset(w.part));
             shown.wrong = wrong;
         }
-        let wire = control.base.machine() == Machine::Wire;
-        if let (true, Ok(style)) = (wire, sound.style()) {
+        // (no program of these is read back)
+        let own = match control.base.machine() {
+            Machine::Wire => Some(nurbix_mesh::wire_post::sample as Sample),
+            Machine::Lathe => Some(nurbix_mesh::turn_post::sample as Sample),
+            Machine::Mill => None,
+        };
+        if let (Some(sample), Ok(style)) = (own, sound.style()) {
             let post = Post {
                 dialect: control.base,
+                coolant: true,
                 ..Post::default()
             };
-            match nurbix_mesh::wire_post::sample(&Arc::new(style), part, &post) {
+            match sample(&Arc::new(style), part, &post) {
                 Ok((text, marks)) => {
                     shown.lines = text.lines().map(str::to_string).collect();
                     shown.marks = marks;
@@ -456,7 +513,7 @@ impl NurbixApp {
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new(tr("No controllers of your own yet")).strong());
                         ui.label(RichText::new(tr(
-                            "Nurbix writes programs for eight controllers, and for wire erosion machines, as they come from their makers. Where your machine wants something else (another tool change, its own home, line numbers, a macro), begin with the one most like it and change only that.",
+                            "Nurbix writes programs for eight controllers, and for lathes and wire erosion machines, as they come from their makers. Where your machine wants something else (another tool change, its own home, line numbers, a macro), begin with the one most like it and change only that.",
                         )).weak());
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
@@ -631,10 +688,15 @@ impl NurbixApp {
 impl NurbixApp {
     /// `--demo controls`: a Fanuc of one's own, its tool change being written; `controls-wrong`
     /// with a word it does not know; `controls-none` with nothing in the library;
-    /// `controls-wire` one of a machine with a wire.
+    /// `controls-wire` one of a machine with a wire, `controls-lathe` one of a lathe.
     pub(super) fn demo_controllers(&mut self, d: &str) {
         self.controllers.open = true;
         if d == "controls-none" {
+            return;
+        }
+        if d == "controls-lathe" {
+            self.new_controller(Dialect::FanucLathe);
+            self.controllers.part = Some(Part::TurnTool);
             return;
         }
         if d == "controls-wire" {
@@ -943,10 +1005,15 @@ fn put_in(ctx: &egui::Context, id: egui::Id, text: &mut String, word: &str) {
 /// The program as the control writes it.
 fn program(ui: &mut egui::Ui, st: &mut Controllers) {
     let colours = crate::ui::palette(ui.ctx());
+    let mill = |e: &Edited| e.control.base.machine() == Machine::Mill;
     ui.horizontal(|ui| {
         ui.selectable_value(&mut st.job, false, tr("A sample"))
             .on_hover_text(tr("A short program with a bit of everything"));
-        ui.selectable_value(&mut st.job, true, tr("The machining job"));
+        if st.list.get(st.at).is_some_and(mill) {
+            ui.selectable_value(&mut st.job, true, tr("The machining job"));
+        } else {
+            st.job = false;
+        }
     });
     let Some(s) = &st.shown else { return };
     if let Some(why) = &s.why {
@@ -1017,11 +1084,11 @@ mod tests {
 
     #[test]
     fn every_part_of_a_control_is_listed_once() {
-        for d in [Dialect::Fanuc, Dialect::Robocut] {
+        for d in [Dialect::Fanuc, Dialect::Robocut, Dialect::FanucLathe] {
             let groups = groups(&Control::new("any", d));
             let listed: Vec<Part> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
             for a in PARTS {
-                let here = a.part.machine().is_none_or(|m| m == d.machine());
+                let here = a.part.serves(d.machine());
                 assert_eq!(
                     listed.iter().filter(|p| **p == a.part).count(),
                     usize::from(here),
@@ -1035,7 +1102,7 @@ mod tests {
     #[test]
     fn everything_told_of_a_control_has_its_turkish() {
         let known = crate::i18n::known();
-        let groups = GROUPS.iter().chain(&WIRE).chain(&WRITING);
+        let groups = GROUPS.iter().chain(&WIRE).chain(&TURN).chain(&WRITING);
         let mut missing: Vec<&str> = groups.map(|g| g.0).collect();
         missing.extend(PARTS.iter().flat_map(|a| [a.name, a.help]));
         missing.extend(nurbix_mesh::control::W::ALL.iter().map(|w| w.help()));

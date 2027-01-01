@@ -322,9 +322,13 @@ impl NurbixApp {
             }
             (_, Some("speeds")) => app.speeds.open = true,
             (_, Some(d @ ("nesting" | "nesting-cut" | "nesting-empty"))) => app.demo_nesting(d),
-            (_, Some(d @ ("controls" | "controls-wrong" | "controls-none" | "controls-wire"))) => {
-                app.demo_controllers(d)
-            }
+            (
+                _,
+                Some(
+                    d @ ("controls" | "controls-wrong" | "controls-none" | "controls-wire"
+                    | "controls-lathe"),
+                ),
+            ) => app.demo_controllers(d),
             (_, Some(d)) if d == "job" || d.starts_with("job-") => {
                 // a plate with a bowl, a round pocket and holes, a pocket under it, machined out
                 // of its blank from both sides: "job-part" against the finished part, "job-under"
