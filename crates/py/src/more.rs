@@ -468,19 +468,36 @@ pub fn drawing(parts: Vec<PyRef<'_, PyPart>>, path: &str, title: Option<String>)
     std::fs::write(path, bytes).map_err(|e| PyIOError::new_err(format!("{path}: {e}")))
 }
 
-/// The controller G-code is written for.
+/// The controller G-code is written for: one Nurbix knows, or the file of one's own.
 fn post_for(controller: &str) -> PyResult<nurbix_mesh::post::Post> {
+    use nurbix_mesh::control::Control;
     use nurbix_mesh::post::{Dialect, Post};
-    let dialect = match controller {
-        "plain" => Dialect::Plain,
-        k => Dialect::from_key(k).ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "controller '{k}': plain, grbl, linuxcnc, mach3, fanuc or haas"
-            ))
-        })?,
-    };
+    if let Some(dialect) = Dialect::from_key(controller) {
+        return Ok(Post {
+            dialect,
+            ..Default::default()
+        });
+    }
+    let path = std::path::Path::new(controller);
+    if !path.is_file() {
+        let known: Vec<&str> = Dialect::ALL.iter().map(|d| d.key()).collect();
+        return Err(PyValueError::new_err(format!(
+            "controller '{controller}': {}, or the file of a controller",
+            known.join(", ")
+        )));
+    }
+    let bad = |e: String| PyValueError::new_err(format!("{controller}: {e}"));
+    let text = std::fs::read_to_string(path).map_err(|e| bad(e.to_string()))?;
+    let control = Control::read(&text).map_err(bad)?;
+    let style = control.style().map_err(|w| {
+        let first = w
+            .first()
+            .map(|t| format!("{}: {}", t.part.about().key, t.what));
+        bad(first.unwrap_or_default())
+    })?;
     Ok(Post {
-        dialect,
+        dialect: control.base,
+        control: Some(std::sync::Arc::new(style)),
         ..Default::default()
     })
 }

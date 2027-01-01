@@ -139,14 +139,8 @@ impl Session {
         use nurbix_mesh::{cam, drill, finish, post};
         let path = Path::new(string(args, "path")?).to_path_buf();
         let op = string(args, "operation")?.to_string();
-        let dialect = match args
-            .get("controller")
-            .and_then(Value::as_str)
-            .unwrap_or("plain")
-        {
-            "plain" => post::Dialect::Plain,
-            key => post::Dialect::from_key(key).ok_or_else(|| format!("no controller '{key}'"))?,
-        };
+        let chosen = args.get("controller").and_then(Value::as_str);
+        let post = crate::controls::Chosen::find(chosen.unwrap_or("plain"))?.post()?;
         let get = |k: &str| args.get(k).and_then(Value::as_f64);
         let positive = |k: &str| -> Result<Option<f64>, String> {
             match get(k) {
@@ -240,18 +234,12 @@ impl Session {
             }
             other => return Err(format!("no operation '{other}' (rough, finish, drill)")),
         };
-        let gcode = post::write(
-            &program,
-            &post::Post {
-                dialect,
-                ..Default::default()
-            },
-        );
+        let gcode = post::write(&program, &post);
         std::fs::write(&path, &gcode).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(text(format!(
             "{summary}; {} lines of G-code for {} written to {}. Check it before running a machine.",
             gcode.lines().count(),
-            dialect.name(),
+            post.style().name,
             path.display()
         )))
     }

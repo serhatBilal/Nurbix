@@ -3,6 +3,7 @@
 //! move, and the G-code of it all.
 
 use super::NurbixApp;
+use crate::controls::Chosen;
 use crate::gpu::LineVertex;
 use crate::i18n::{tf, tr, tr_said};
 use crate::job::{
@@ -13,7 +14,6 @@ use crate::job_show::{axes, coarse, paths, shape, solid, tone, Player, Solid};
 use crate::model::refresh_cache;
 use crate::tooling::{load_library, num, ToolDef, ToolKind};
 use eframe::egui::{self, Color32, RichText};
-use nurbix_mesh::post::Dialect;
 use std::sync::Arc;
 
 /// A job worked out: the job as it was, the bodies as they were, the outcome.
@@ -171,6 +171,12 @@ impl NurbixApp {
     }
 
     /// Whether what was worked out is still of the job and the bodies as they are.
+    /// The job as worked out, if it still is the same one.
+    pub(super) fn job_planned(&self) -> Option<Arc<Planned>> {
+        let made = self.jobs.outcome.as_ref().filter(|_| self.job_fresh());
+        made.map(|o| o.planned.clone())
+    }
+
     fn job_fresh(&self) -> bool {
         self.jobs.outcome.as_ref().is_some_and(|o| {
             let ids: Vec<u64> = o.bodies.iter().map(|b| b.0).collect();
@@ -426,8 +432,14 @@ impl NurbixApp {
         let Some(planned) = self.jobs.outcome.as_ref().map(|o| o.planned.clone()) else {
             return;
         };
-        let post = job.output.post();
-        let Some(path) = super::cam::gcode_dialog("job", post.dialect) else {
+        let style = match job.output.post() {
+            Ok(p) => p.style(),
+            Err(e) => {
+                self.status = tf!("Machining job: {}", tr_said(&e));
+                return;
+            }
+        };
+        let Some(path) = super::cam::gcode_dialog("job", &style.extension) else {
             return;
         };
         self.status = match job::write_files(&job, &planned, &path) {
@@ -1566,28 +1578,42 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
             ui.end_row();
         }
         crate::ui::named(ui, tr("Controller"));
-        let mut dialect = Dialect::from_key(&job.output.controller).unwrap_or_default();
-        crate::ui::list(ui, "job_post", 170.0)
-            .selected_text(tr(dialect.name()))
-            .show_ui(ui, |ui| {
-                for d in Dialect::ALL {
-                    ui.selectable_value(&mut dialect, d, tr(d.name()));
-                }
-            });
-        if dialect.key() != job.output.controller {
-            job.output.controller = dialect.key().into();
+        let chosen = job.output.chosen();
+        let name = match &chosen {
+            Chosen::Known(d) => tr(d.name()).to_string(),
+            Chosen::Own(c) => c.name.clone(),
+        };
+        if let Some(c) = super::controllers::controller_list(ui, "job_post", &name) {
+            job.output.take(&c);
         }
         ui.end_row();
+        // (the project has a copy of its own: the library's may have changed since)
+        if let Chosen::Own(c) = &chosen {
+            let library = crate::controls::all();
+            let now = library.iter().find(|o| o.control.name == c.name);
+            if let Some(o) = now.filter(|o| o.control != *c && o.control.style().is_ok()) {
+                ui.label("");
+                if ui
+                    .button(tr("Take the library's"))
+                    .on_hover_text(tr("This project has the controller as it was; the one of that name in your library has been changed since"))
+                    .clicked()
+                {
+                    job.output.take(&Chosen::Own(o.control.clone()));
+                }
+                ui.end_row();
+            }
+        }
+        let numbered = chosen.post().map(|p| p.style().numbered()).unwrap_or_default();
         ui.label("");
         ui.vertical(|ui| {
             ui.checkbox(&mut job.output.coolant, tr("Flood coolant"));
             ui.checkbox(&mut job.output.apart, tr("A file for each setup"));
-            if matches!(dialect, Dialect::Fanuc | Dialect::Haas) {
+            if numbered.1 {
                 ui.checkbox(&mut job.output.line_numbers, tr("Line numbers"));
             }
         });
         ui.end_row();
-        if matches!(dialect, Dialect::Fanuc | Dialect::Haas) {
+        if numbered.0 {
             crate::ui::named(ui, tr("Program number"));
             ui.add(egui::DragValue::new(&mut job.output.program).range(1..=9999));
             ui.end_row();

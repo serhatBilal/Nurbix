@@ -8,9 +8,10 @@ use crate::tooling::ToolKind;
 use nurbix_brep::{Part, Surface, Xform};
 use nurbix_mesh::axes::{Kind, Machine};
 use nurbix_mesh::carve::Carve;
+use nurbix_mesh::control::Style;
 use nurbix_mesh::cutter::{unit, Keep};
 use nurbix_mesh::lean::{self, Around, Ask, Bore, Facet, Going, Ruling, Spin, Stand, Touch, Turns};
-use nurbix_mesh::post::{Dialect, Move, Program};
+use nurbix_mesh::post::{Move, Program};
 use nurbix_mesh::setup::Side;
 use nurbix_mesh::tree::Tree;
 use nurbix_mesh::TriMesh;
@@ -918,17 +919,22 @@ type Words = Vec<(char, f64)>;
 pub fn on_machine(
     m: &Machine,
     prog: &Program,
-    dialect: Dialect,
+    style: &Style,
     (tol, reach): (f64, f64),
 ) -> Result<(Words, Vec<Move>), String> {
-    if dialect == Dialect::Grbl {
-        return Err("GRBL has no rotary axes".into());
+    if !style.turns() {
+        return Err(format!("'{}' has no rotary axes", style.name));
     }
-    let knows = matches!(dialect, Dialect::Fanuc | Dialect::Haas | Dialect::LinuxCnc);
-    if m.follows && !knows {
+    if m.follows && !style.follows() {
         return Err(format!(
-            "{} cannot keep the tool's tip on its way while the axes turn",
-            dialect.name()
+            "'{}' cannot keep the tool's tip on its way while the axes turn",
+            style.name
+        ));
+    }
+    if !m.follows && !style.times() {
+        return Err(format!(
+            "'{}' has no feed by time, which turning axes need where it does not keep the tool's tip on its way itself",
+            style.name
         ));
     }
     if !m.table() && !m.follows {
@@ -1227,7 +1233,7 @@ mod tests {
                 let mut job = job.clone();
                 job.output.controller = "linuxcnc".into();
                 let made = programs(&job, &plan, "example").unwrap();
-                let text = nurbix_mesh::post::write(&made[0].1, &job.output.post());
+                let text = nurbix_mesh::post::write(&made[0].1, &job.output.post().unwrap());
                 assert!(text.contains("G93\nA360 F"), "{text}");
                 assert!(text.lines().count() < 20_000);
             }
@@ -1344,6 +1350,7 @@ mod tests {
             (Rotary::HeadBTableC, true, "haas"),
             (Rotary::HeadAc, true, "linuxcnc"),
             (Rotary::HeadBc, true, "fanuc"),
+            (Rotary::HeadBTableC, true, "sinumerik"),
         ] {
             job.output.controller = controller.into();
             job.turning = Turning::rotary(axes);

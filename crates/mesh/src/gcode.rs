@@ -61,8 +61,87 @@ struct State {
     cycle_level: Option<f64>,
 }
 
+/// A Siemens cycle (`MCALL CYCLE81(…)`): its `G` cycle, and where it goes.
+struct Called {
+    motion: u32,
+    level: f64,
+    r: f64,
+    z: f64,
+    q: f64,
+    p: f64,
+}
+
+/// What a line for a Siemens control says that no other one reads.
+enum Siemens {
+    /// A cycle, at every place from here on or only here.
+    Cycle(Called, bool),
+    /// The cycle called at every place is over.
+    Over,
+    /// Coordinates of the machine.
+    Machine,
+    Unknown(String),
+}
+
+/// The line `code` if it is one only a Siemens control reads.
+fn siemens(code: &str) -> Option<Siemens> {
+    let code = code.trim_start_matches(['N', 'n']);
+    let code = code.trim_start_matches(|c: char| c.is_ascii_digit()).trim();
+    let upper = code.to_ascii_uppercase();
+    let (always, rest) = match upper.strip_prefix("MCALL") {
+        Some(r) => (true, r.trim()),
+        None => (false, upper.as_str()),
+    };
+    if always && rest.is_empty() {
+        return Some(Siemens::Over);
+    }
+    if rest.starts_with("SUPA") || rest.starts_with("G153") {
+        return Some(Siemens::Machine);
+    }
+    if let Some(args) = rest.strip_prefix("CYCLE") {
+        let (number, args) = args.split_once('(')?;
+        let args: Vec<Option<f64>> = args
+            .trim_end()
+            .trim_end_matches(')')
+            .split(',')
+            .map(|a| a.trim().parse().ok())
+            .collect();
+        let of = |k: usize| args.get(k).copied().flatten();
+        let plane = of(1).unwrap_or(0.0);
+        let z = of(3).or(of(4).map(|d| plane - d));
+        let (q, p, motion) = match number.trim() {
+            "81" => (0.0, 0.0, 81),
+            "82" => (0.0, of(5).unwrap_or(0.0), 82),
+            "83" => {
+                let first = of(6).or(of(5).map(|d| plane - d));
+                (first.unwrap_or(0.0), of(8).unwrap_or(0.0), 83)
+            }
+            "84" => (0.0, 0.0, 84),
+            "85" => (0.0, 0.0, 85),
+            n => return Some(Siemens::Unknown(format!("CYCLE{n}"))),
+        };
+        let z = z?;
+        let c = Called {
+            motion,
+            level: of(0).unwrap_or(plane),
+            r: plane + of(2).unwrap_or(0.0),
+            z,
+            q,
+            p,
+        };
+        return Some(Siemens::Cycle(c, always));
+    }
+    let word: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+    (word.len() > 1).then(|| Siemens::Unknown(rest.split(['(', ' ']).next().unwrap_or("").into()))
+}
+
 /// `text` read as the moves the tool makes; arcs off the XY plane become lines within `tol`.
+/// A Heidenhain program in plain language is read as well (see [`crate::klartext`]).
 pub fn read(text: &str, tol: f64) -> (Program, Report) {
+    if crate::klartext::is(text) {
+        return crate::klartext::read(text);
+    }
+    // (a Siemens cycle in force at every place)
+    let mut called: Option<Called> = None;
     let mut st = State {
         pos: [f64::NAN; 3],
         motion: 0,
@@ -97,6 +176,29 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
         if code.is_empty() || code.starts_with('%') || code.starts_with('/') {
             continue;
         }
+        // (parentheses are comments to the others)
+        match siemens(raw.split(';').next().unwrap_or("").trim()) {
+            None => {}
+            Some(Siemens::Over) => {
+                called = None;
+                continue;
+            }
+            Some(Siemens::Machine) => {
+                warn(&mut rep, "SUPA (left out: machine coordinates)".into());
+                continue;
+            }
+            Some(Siemens::Unknown(w)) => {
+                warn(&mut rep, format!("{w} (not understood)"));
+                continue;
+            }
+            Some(Siemens::Cycle(c, always)) => {
+                match always {
+                    true => called = Some(c),
+                    false => at_place(&mut moves, &mut st, &c, [None; 3]),
+                }
+                continue;
+            }
+        }
         let words = match words(code) {
             Ok(w) => w,
             Err(e) => {
@@ -129,7 +231,7 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
         if words.iter().any(|w| w.0 == 'O') && words.len() == 1 {
             continue;
         }
-        let mut skip_motion = false;
+        let (mut skip_motion, mut waits) = (false, false);
         let mut motion_word = None;
         for &g in &gs {
             let gi = (g * 10.0).round() as i64;
@@ -141,6 +243,12 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
                     rep.inch = true;
                 }
                 210 => st.scale = 1.0,
+                // (units too, on a Siemens control)
+                700 | 7000 if axes_none(&words) => {
+                    st.scale = 25.4;
+                    rep.inch = true;
+                }
+                710 | 7100 if axes_none(&words) => st.scale = 1.0,
                 900 => st.absolute = true,
                 910 => st.absolute = false,
                 901 => st.arc_absolute = true,
@@ -155,8 +263,9 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
                     motion_word = Some((gi / 10) as u32)
                 }
                 40 => {
-                    // a dwell: P seconds (X on Fanuc)
-                    let s = seconds('P').or(get('X')).unwrap_or(0.0);
+                    // a dwell: P seconds (X on Fanuc, F on a Siemens control)
+                    let s = seconds('P').or(get('X')).or(get('F')).unwrap_or(0.0);
+                    waits = true;
                     moves.push(Move::Dwell(s));
                     skip_motion = true;
                 }
@@ -207,10 +316,11 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
                 // offsets, compensation off, feed per minute, exact stop, path blending: no
                 // change to the path
                 400 | 430 | 490 | 540 | 550 | 560 | 570 | 580 | 590 | 610 | 640 | 940 => {}
+                5050..=5990 => {}
                 _ => warn(&mut rep, format!("G{} (not understood)", fmt(g))),
             }
         }
-        if let Some(f) = get('F') {
+        if let Some(f) = get('F').filter(|_| !waits) {
             st.feed = f * st.scale;
         }
         if let Some(s) = get('S') {
@@ -255,6 +365,10 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
         }
         let axes: [Option<f64>; 3] = [get('X'), get('Y'), get('Z')];
         if axes.iter().all(|a| a.is_none()) && !(motion_word.is_some() && get('R').is_some()) {
+            continue;
+        }
+        if let (Some(c), [x, y, None]) = (&called, axes) {
+            at_place(&mut moves, &mut st, c, [x, y, None]);
             continue;
         }
         // where the block goes
@@ -322,7 +436,19 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
         }
         st.pos = to;
     }
-    // the report's sums, from the moves
+    measure(&moves, &mut rep);
+    (
+        Program {
+            notes,
+            spindle: 0.0,
+            moves,
+        },
+        rep,
+    )
+}
+
+/// The report's sums, from the moves.
+pub(crate) fn measure(moves: &[Move], rep: &mut Report) {
     let mut pos = [f64::NAN; 3];
     let grow = |b: &mut Option<([f64; 3], [f64; 3])>, p: [f64; 3]| {
         if p.iter().any(|v| v.is_nan()) {
@@ -338,7 +464,7 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
             None => *b = Some((p, p)),
         }
     };
-    for m in &moves {
+    for m in moves {
         let (to, cut) = match *m {
             Move::Rapid { x, y, z } => (
                 [
@@ -402,14 +528,11 @@ pub fn read(text: &str, tol: f64) -> (Program, Report) {
         }
         pos = to;
     }
-    (
-        Program {
-            notes,
-            spindle: 0.0,
-            moves,
-        },
-        rep,
-    )
+}
+
+/// Whether a line goes nowhere.
+fn axes_none(words: &[(char, f64, bool)]) -> bool {
+    !words.iter().any(|w| matches!(w.0, 'X' | 'Y' | 'Z' | 'P'))
 }
 
 /// A number as written (`38.2`, `81`).
@@ -585,6 +708,15 @@ fn emit_arc(moves: &mut Vec<Move>, st: &State, to: [f64; 3], a: ArcGeom, ccw: bo
     }
 }
 
+/// A Siemens cycle where the tool is, or at another place.
+fn at_place(moves: &mut Vec<Move>, st: &mut State, c: &Called, axes: [Option<f64>; 3]) {
+    let was = st.motion;
+    (st.motion, st.cycle_level, st.initial_back) = (c.motion, Some(c.level), true);
+    (st.cycle_r, st.cycle_z, st.cycle_q, st.cycle_p) = (c.r, c.z, c.q, c.p);
+    cycle(moves, st, axes, &|_| None, None);
+    (st.motion, st.cycle_level) = (was, None);
+}
+
 /// A canned cycle at the block's position, spelled out: to the retract plane at rapid, down
 /// to the depth at the feed (in pecks for `G73`/`G83`, a dwell at the bottom for `G82`/`G89`),
 /// out at rapid (`G73`, `G81`–`G83`) or at the feed (boring, tapping), then to the initial
@@ -703,96 +835,106 @@ fn on_arc(p: [f64; 3], q: [f64; 2], c: [f64; 2], ccw: bool, t: [f64; 2]) -> bool
     off <= sweep
 }
 
+/// The tool's path: a point every so often along the moves (arcs sampled finely).
+fn trace(p: &Program) -> Vec<[f64; 3]> {
+    let mut pos = [0.0; 3];
+    let mut out = Vec::new();
+    for m in &p.moves {
+        match *m {
+            Move::Rapid { x, y, z } | Move::Cut { x, y, z, .. } => {
+                pos = [
+                    x.unwrap_or(pos[0]),
+                    y.unwrap_or(pos[1]),
+                    z.unwrap_or(pos[2]),
+                ];
+                out.push(pos);
+            }
+            Move::Arc {
+                x,
+                y,
+                z,
+                cx,
+                cy,
+                ccw,
+                ..
+            } => {
+                let r = (pos[0] - cx).hypot(pos[1] - cy);
+                let a0 = (pos[1] - cy).atan2(pos[0] - cx);
+                let mut sweep = (y - cy).atan2(x - cx) - a0;
+                if ccw && sweep <= 0.0 {
+                    sweep += 2.0 * PI;
+                }
+                if !ccw && sweep >= 0.0 {
+                    sweep -= 2.0 * PI;
+                }
+                for k in 1..=64 {
+                    let t = k as f64 / 64.0;
+                    let a = a0 + sweep * t;
+                    out.push([
+                        cx + r * a.cos(),
+                        cy + r * a.sin(),
+                        pos[2] + (z - pos[2]) * t,
+                    ]);
+                }
+                pos = [x, y, z];
+            }
+            Move::Drill {
+                x,
+                y,
+                bottom,
+                retract,
+                ..
+            } => {
+                let level = pos[2];
+                out.push([x, y, level]);
+                out.push([x, y, retract]);
+                out.push([x, y, bottom]);
+                out.push([x, y, level]);
+                pos = [x, y, level];
+            }
+            Move::Probe { set_z, .. } => pos[2] = set_z,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The largest distance from a point of `a` to the polyline `b`.
+fn away(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
+    a.iter()
+        .map(|p| {
+            b.windows(2)
+                .map(|w| {
+                    let d = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
+                    let v = [p[0] - w[0][0], p[1] - w[0][1], p[2] - w[0][2]];
+                    let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                    let t = if l2 > 0.0 {
+                        ((v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let o = [v[0] - d[0] * t, v[1] - d[1] * t, v[2] - d[2] * t];
+                    (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt()
+                })
+                .fold(f64::MAX, f64::min)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// How far the tool goes astray where `text`, read back, is followed in place of `prog`: the
+/// farthest any point of one path is from the other.
+pub fn astray(prog: &Program, text: &str) -> f64 {
+    let (was, back) = (trace(prog), trace(&read(text, 1e-3).0));
+    if back.len() < 2 || was.len() < 2 {
+        return f64::INFINITY;
+    }
+    away(&was, &back).max(away(&back, &was))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::post::{write, Dialect, Post};
-
-    /// The tool's path: a point every so often along the moves (arcs sampled finely).
-    fn trace(p: &Program) -> Vec<[f64; 3]> {
-        let mut pos = [0.0; 3];
-        let mut out = Vec::new();
-        for m in &p.moves {
-            match *m {
-                Move::Rapid { x, y, z } | Move::Cut { x, y, z, .. } => {
-                    pos = [
-                        x.unwrap_or(pos[0]),
-                        y.unwrap_or(pos[1]),
-                        z.unwrap_or(pos[2]),
-                    ];
-                    out.push(pos);
-                }
-                Move::Arc {
-                    x,
-                    y,
-                    z,
-                    cx,
-                    cy,
-                    ccw,
-                    ..
-                } => {
-                    let r = (pos[0] - cx).hypot(pos[1] - cy);
-                    let a0 = (pos[1] - cy).atan2(pos[0] - cx);
-                    let mut sweep = (y - cy).atan2(x - cx) - a0;
-                    if ccw && sweep <= 0.0 {
-                        sweep += 2.0 * PI;
-                    }
-                    if !ccw && sweep >= 0.0 {
-                        sweep -= 2.0 * PI;
-                    }
-                    for k in 1..=64 {
-                        let t = k as f64 / 64.0;
-                        let a = a0 + sweep * t;
-                        out.push([
-                            cx + r * a.cos(),
-                            cy + r * a.sin(),
-                            pos[2] + (z - pos[2]) * t,
-                        ]);
-                    }
-                    pos = [x, y, z];
-                }
-                Move::Drill {
-                    x,
-                    y,
-                    bottom,
-                    retract,
-                    ..
-                } => {
-                    let level = pos[2];
-                    out.push([x, y, level]);
-                    out.push([x, y, retract]);
-                    out.push([x, y, bottom]);
-                    out.push([x, y, level]);
-                    pos = [x, y, level];
-                }
-                Move::Probe { set_z, .. } => pos[2] = set_z,
-                _ => {}
-            }
-        }
-        out
-    }
-
-    /// The largest distance from a point of `a` to the polyline `b`.
-    fn away(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
-        a.iter()
-            .map(|p| {
-                b.windows(2)
-                    .map(|w| {
-                        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
-                        let v = [p[0] - w[0][0], p[1] - w[0][1], p[2] - w[0][2]];
-                        let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-                        let t = if l2 > 0.0 {
-                            ((v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / l2).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let o = [v[0] - d[0] * t, v[1] - d[1] * t, v[2] - d[2] * t];
-                        (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt()
-                    })
-                    .fold(f64::MAX, f64::min)
-            })
-            .fold(0.0, f64::max)
-    }
 
     /// Nurbix's programs of several kinds.
     fn programs() -> Vec<(&'static str, Program)> {
@@ -862,7 +1004,9 @@ mod tests {
                     let (back, rep) = read(&text, 1e-3);
                     let path = trace(&back);
                     // the same path both ways, to the arcs' tolerance and the digits written
-                    let slack = arcs + if d.fanuc_like() { 2e-3 } else { 2e-4 };
+                    let coarse =
+                        d.fanuc_like() || matches!(d, Dialect::Sinumerik | Dialect::Heidenhain);
+                    let slack = arcs + if coarse { 2e-3 } else { 2e-4 };
                     let (a, b) = (away(&path, &orig), away(&orig, &path));
                     assert!(
                         a <= slack && b <= slack,
@@ -872,7 +1016,7 @@ mod tests {
                     let odd: Vec<&String> = rep
                         .warnings
                         .keys()
-                        .filter(|w| !w.starts_with("G28") && !w.starts_with("G92"))
+                        .filter(|w| !w.contains("machine coordinates") && !w.starts_with("G92"))
                         .collect();
                     assert!(odd.is_empty(), "{name} {d:?}: {odd:?}");
                 }

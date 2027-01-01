@@ -29,7 +29,7 @@ usage:
   nurbix check <project.nbx> --drawing
                                    its drawing looked over for what it lacks, gives twice or shows
                                    badly; fails when something has to be put right
-  nurbix machine <project.nbx> <output.nc>
+  nurbix machine <project.nbx> <output.nc> [controller]
                                    the project's machining job worked out, checked and written
                                    as G-code; fails when an operation runs into something
   nurbix turn <project.nbx> <output.nc>
@@ -582,12 +582,22 @@ fn num(x: f64) -> String {
 
 /// The machining job of a project as G-code (a file for each setup, where the job asks for it).
 fn machine(args: &[String]) -> Result<String, String> {
-    let [file, output] = args else {
-        return Err("usage: nurbix machine <project.nbx> <output.nc>".into());
-    };
-    let loaded = load(Path::new(file))?;
-    let job = (loaded.settings.machining.as_ref())
+    let (file, output, controller) =
+        match args {
+            [f, o] => (f, o, None),
+            [f, o, c] => (f, o, Some(c)),
+            _ => return Err(
+                "usage: nurbix machine <project.nbx> <output.nc> [controller, or the file of one]"
+                    .into(),
+            ),
+        };
+    let mut loaded = load(Path::new(file))?;
+    let job = (loaded.settings.machining.as_mut())
         .ok_or_else(|| format!("{file}: there is no machining job in it"))?;
+    if let Some(c) = controller {
+        job.output.take(&crate::controls::Chosen::find(c)?);
+    }
+    let job = &*job;
     let input = crate::job::Input::of(job, &loaded.bodies, &loaded.cache)?;
     let planned = crate::job::plan(job, &input, &Default::default())?;
     let mut said = crate::job::report(job, &planned);

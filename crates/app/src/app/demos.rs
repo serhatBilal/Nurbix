@@ -320,6 +320,9 @@ impl NurbixApp {
                 app.work.inline = true;
                 app.job_demo(d);
             }
+            (_, Some(d @ ("controls" | "controls-wrong" | "controls-none"))) => {
+                app.demo_controllers(d)
+            }
             (_, Some(d)) if d == "job" || d.starts_with("job-") => {
                 // a plate with a bowl, a round pocket and holes, a pocket under it, machined out
                 // of its blank from both sides: "job-part" against the finished part, "job-under"

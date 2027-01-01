@@ -1443,7 +1443,7 @@ pub fn write_files(
         part(path.file_stem(), "turning"),
         part(path.extension(), "nc"),
     );
-    let post = job.output.post();
+    let post = job.output.post()?;
     let made = programs(job, planned, &stem)?;
     let mut said = Vec::new();
     for (k, prog) in made.iter().enumerate() {
@@ -1702,7 +1702,7 @@ mod tests {
             job.output.controller = d.key().into();
             let text = turn_post::write(
                 &programs(&job, &planned, "shaft").unwrap()[0],
-                &job.output.post(),
+                &job.output.post().unwrap(),
             )
             .unwrap();
             assert!(

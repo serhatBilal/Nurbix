@@ -2,6 +2,7 @@
 //! tool paths for the visible bodies, previewed in the viewport and saved as G-code for the
 //! chosen controller.
 
+use super::controllers::{controller_list, name_of};
 use super::NurbixApp;
 use crate::i18n::{tf, tr};
 use crate::model::refresh_cache;
@@ -9,7 +10,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use nurbix_mesh::cam::{finish_walls_floors, rest_rough, rough, CamParams, PreviousTool, Toolpath};
 use nurbix_mesh::drill::{groups, CycleKind, DrillParams, Hole};
 use nurbix_mesh::finish::{finish, rest_finish, Cutter, Finish, FinishParams, Strategy};
-use nurbix_mesh::post::{write, Dialect, Post};
+use nurbix_mesh::post::{write, Post};
 use nurbix_mesh::stock::{Report, Shape, Sim, Stock, Tool};
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -204,7 +205,7 @@ impl NurbixApp {
         } else {
             "roughing"
         };
-        let Some(path) = gcode_dialog(name, self.cam.post.dialect) else {
+        let Some(path) = gcode_dialog(name, &self.cam.post.style().extension) else {
             return;
         };
         let text = self.roughing_gcode(&title_of(&path));
@@ -509,7 +510,7 @@ impl NurbixApp {
         if self.cam.finish_paths.is_none() {
             return;
         }
-        let Some(path) = gcode_dialog("finishing", self.cam.post.dialect) else {
+        let Some(path) = gcode_dialog("finishing", &self.cam.post.style().extension) else {
             return;
         };
         let text = self.finishing_gcode(&title_of(&path));
@@ -559,7 +560,7 @@ impl NurbixApp {
         if self.cam.drill_holes.is_none() {
             return;
         }
-        let Some(path) = gcode_dialog("drilling", self.cam.post.dialect) else {
+        let Some(path) = gcode_dialog("drilling", &self.cam.post.style().extension) else {
             return;
         };
         let text = self.drilling_gcode(&title_of(&path));
@@ -1026,19 +1027,19 @@ pub(super) fn post_ui(ui: &mut egui::Ui, post: &mut Post) {
         .show(ui, |ui| {
             egui::Grid::new("post").num_columns(2).show(ui, |ui| {
                 ui.label(tr("Controller"));
-                egui::ComboBox::from_id_salt("post_dialect")
-                    .selected_text(tr(post.dialect.name()))
-                    .show_ui(ui, |ui| {
-                        for d in Dialect::ALL {
-                            ui.selectable_value(&mut post.dialect, d, tr(d.name()));
-                        }
-                    });
+                let now = name_of(post);
+                // (one that cannot be used cannot be picked)
+                let picked = controller_list(ui, "post_dialect", &now);
+                if let Some(Ok(p)) = picked.map(|c| c.post()) {
+                    (post.dialect, post.control) = (p.dialect, p.control);
+                }
                 ui.end_row();
-                let tools = !matches!(post.dialect, Dialect::Plain | Dialect::Grbl);
+                let style = post.style();
                 ui.label(tr("Tool number"));
-                ui.add_enabled(tools, egui::DragValue::new(&mut post.tool).range(1..=999));
+                let tool = egui::DragValue::new(&mut post.tool).range(1..=999);
+                ui.add_enabled(style.names_tools(), tool);
                 ui.end_row();
-                if matches!(post.dialect, Dialect::Fanuc | Dialect::Haas) {
+                if style.numbered().0 {
                     ui.label(tr("Program number (O)"));
                     ui.add(egui::DragValue::new(&mut post.program).range(1..=9999));
                     ui.end_row();
@@ -1070,20 +1071,16 @@ pub(super) fn post_ui(ui: &mut egui::Ui, post: &mut Post) {
         });
 }
 
-/// The usual file extension of a controller's programs.
-fn extension(d: Dialect) -> &'static str {
-    match d {
-        Dialect::Grbl => "gcode",
-        Dialect::LinuxCnc => "ngc",
-        Dialect::Mach3 => "tap",
-        Dialect::Plain | Dialect::Fanuc | Dialect::Haas => "nc",
+/// Where to save a program whose file ends with `ending`.
+pub(super) fn gcode_dialog(name: &str, ending: &str) -> Option<std::path::PathBuf> {
+    let ending = ending.trim().trim_start_matches('.');
+    let mut all = vec!["nc", "gcode", "ngc", "tap", "mpf", "h"];
+    if !ending.is_empty() && !all.contains(&ending) {
+        all.insert(0, ending);
     }
-}
-
-pub(super) fn gcode_dialog(name: &str, d: Dialect) -> Option<std::path::PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("G-code", &["nc", "gcode", "ngc", "tap"])
-        .set_file_name(format!("{name}.{}", extension(d)))
+        .add_filter("G-code", &all)
+        .set_file_name(format!("{name}.{ending}").trim_end_matches('.'))
         .save_file()
 }
 

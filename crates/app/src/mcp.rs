@@ -221,7 +221,7 @@ fn tools() -> Value {
             "parts": {"type": "array", "items": body, "description": "what to make (default: every visible body)"},
             "holding": {"type": "array", "items": body, "description": "vice jaws and clamps to keep off"},
             "blank_body": {"type": "string", "description": "a body to cut from, in place of the job's block or bar"},
-            "controller": {"type": "string", "enum": ["plain", "grbl", "linuxcnc", "mach3", "fanuc", "haas"]},
+            "controller": {"type": "string", "description": "plain, grbl, linuxcnc, mach3, fanuc, haas, sinumerik, heidenhain, or the name of one of the user's own (see controller)"},
             "path": {"type": "string"}, "sheet": {"type": "string", "description": "an .html file"},
             "anyway": {"type": "boolean", "description": "write it in spite of warnings"},
             "remove": {"type": "boolean", "description": "take the job out of the project"}}), &[])},
@@ -236,7 +236,7 @@ fn tools() -> Value {
         {"name": "cam", "description": "Toolpaths for bodies (default all, machined from above, +Z) written as G-code to `path`: rough (2.5D pockets and outlines, flat end mill), finish (3-axis ball-end raster) or drill (the round holes reachable from above). Check every program before running a machine.",
          "inputSchema": schema(json!({"operation": {"type": "string", "enum": ["rough", "finish", "drill"]},
             "path": {"type": "string"}, "bodies": {"type": "array", "items": body},
-            "controller": {"type": "string", "enum": ["plain", "grbl", "linuxcnc", "mach3", "fanuc", "haas"]},
+            "controller": {"type": "string", "description": "plain, grbl, linuxcnc, mach3, fanuc, haas, sinumerik, heidenhain, or the name of one of the user's own (see controller)"},
             "tool_diameter": {"type": "number"}, "stepover": {"type": "number", "description": "rough: a fraction of the diameter; finish: mm"},
             "stepdown": {"type": "number"}, "allowance": {"type": "number"},
             "feed": {"type": "number"}, "plunge_feed": {"type": "number"}, "spindle": {"type": "number"}}), &["operation", "path"])},
@@ -283,6 +283,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_elements::tools());
     all.extend(crate::mcp_compare::tools());
     all.extend(crate::mcp_wires::tools());
+    all.push(crate::mcp_controls::tools());
     all.extend(crate::mcp_metal::tools());
     all.extend(crate::mcp_frames::tools());
     all.extend(crate::mcp_sheets::tools());
@@ -731,6 +732,7 @@ impl Session {
             "check_drawing" => self.check_drawing(),
             "cam" => self.cam(args),
             "machining" => self.machining(args),
+            "controller" => self.controller(args),
             "turning" => self.turning(args),
             "couple" => self.couple(args),
             "motion" => self.motion(args),

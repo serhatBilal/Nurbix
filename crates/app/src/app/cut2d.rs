@@ -128,7 +128,8 @@ impl NurbixApp {
         if self.cut2d.plan.is_none() {
             return;
         }
-        let Some(path) = super::cam::gcode_dialog("cutting", self.cam.post.dialect) else {
+        let Some(path) = super::cam::gcode_dialog("cutting", &self.cam.post.style().extension)
+        else {
             return;
         };
         let text = self.cut2d_gcode(&super::cam::title_of(&path));
@@ -362,7 +363,9 @@ impl NurbixApp {
         }
         if save {
             if let Some((v, p)) = &self.cut2d.v_plan {
-                if let Some(path) = super::cam::gcode_dialog("vcarve", self.cam.post.dialect) {
+                if let Some(path) =
+                    super::cam::gcode_dialog("vcarve", &self.cam.post.style().extension)
+                {
                     let text = write(
                         &nurbix_mesh::vcarve::program(v, p, &super::cam::title_of(&path)),
                         &self.cam.post,

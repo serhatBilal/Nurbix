@@ -12,6 +12,7 @@ use crate::lathe_tools::{load_lathe_tools, save_lathe_tools, LatheKind, LatheToo
 use crate::model::refresh_cache;
 use crate::tooling::num;
 use eframe::egui::{self, Color32, RichText};
+use nurbix_mesh::control::Style;
 use nurbix_mesh::turn_post::DIALECTS;
 use std::sync::Arc;
 
@@ -330,7 +331,9 @@ impl NurbixApp {
             return;
         };
         let (job, planned) = (o.job.clone(), o.planned.clone());
-        let Some(path) = super::cam::gcode_dialog("turning", job.output.post().dialect) else {
+        let Some(path) =
+            super::cam::gcode_dialog("turning", &Style::standard(job.output.dialect()).extension)
+        else {
             return;
         };
         self.status = match lathe::write_files(&job, &planned, &path) {
@@ -1099,7 +1102,7 @@ fn machine_ui(ui: &mut egui::Ui, job: &mut Job) {
             );
             value(ui, tr("Clearance (mm)"), &mut m.clear, 0.1, [0.1, 20.0]);
             ui.label(tr("Controller"));
-            let now = job.output.post().dialect;
+            let now = job.output.dialect();
             crate::ui::list(ui, "lathe_post", 170.0)
                 .selected_text(tr(now.name()))
                 .show_ui(ui, |ui| {

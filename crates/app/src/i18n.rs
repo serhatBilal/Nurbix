@@ -210,9 +210,19 @@ pub fn tr_said(said: &str) -> String {
     }
     // a name, and what is wrong with it
     match said.split_once(": ") {
-        Some((name, rest)) => format!("{name}: {}", tr_said(rest)),
+        Some((name, rest)) => {
+            // (a part of a controller's own text goes by its Turkish name)
+            let part = nurbix_mesh::control::PARTS.iter().any(|a| a.name == name);
+            format!("{}: {}", if part { tr(name) } else { name }, tr_said(rest))
+        }
         None => said.to_string(),
     }
+}
+
+/// Whether what went wrong is told in Turkish too.
+#[cfg(test)]
+pub fn has_turkish(said: &str) -> bool {
+    translation(said, "").is_some()
 }
 
 /// `form` with its places filled by `held` as they stand.

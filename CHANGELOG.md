@@ -163,8 +163,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   (screws the way they are screwed out, the rest along what holds it, each clear of the others) or by dragging what
   you pick, a step for each drag. Play it apart and together, change or reorder the steps, and tick Taken apart on a
   drawing's sheet for an exploded drawing with its parts list and balloons. Also for the assistant (`explode`).
+- **Controllers of your own** (CAM ▸ Controllers). Change how programs are written for your machine, text by text: the
+  tool change, the beginning and the end, cycles, arcs, decimals, line numbers. A program beside it shows what comes
+  out, with the lines of the part you are changing standing out, and is read back to see that the tool still goes the
+  same way. They are kept in a library, go with the project, and can be given to others as a file. Also for the
+  assistant (`controller`), Python and `nurbix machine`.
+- **Siemens Sinumerik and Heidenhain TNC** (plain language): programs for both, with their cycles, work offsets and
+  leaning tools; such programs can be opened and looked at too.
 
 ### Fixed
+- **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".
 - **The stop sign of the players** (motion, milling, turning) was an empty box.
 - **Mates that contradict each other** no longer push two bodies on and on across the model: they stay where they are,
   and the conflict is shown as before.

@@ -217,7 +217,7 @@ impl NurbixApp {
                 tr("Save job: make some paths first (2.5D, 3-axis finishing, drilling)").into();
             return;
         }
-        let Some(path) = super::cam::gcode_dialog("job", self.cam.post.dialect) else {
+        let Some(path) = super::cam::gcode_dialog("job", &self.cam.post.style().extension) else {
             return;
         };
         let title = super::cam::title_of(&path);

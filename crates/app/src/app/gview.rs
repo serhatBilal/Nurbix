@@ -70,7 +70,10 @@ impl NurbixApp {
 
     pub(super) fn gcode_open_file(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("G-code", &["nc", "gcode", "ngc", "tap", "cnc", "txt"])
+            .add_filter(
+                "G-code",
+                &["nc", "gcode", "ngc", "tap", "mpf", "h", "cnc", "txt"],
+            )
             .pick_file()
         else {
             return;

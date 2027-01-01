@@ -269,20 +269,16 @@ pub fn default_lathe_tools() -> Vec<LatheTool> {
     ]
 }
 
-fn library_path() -> Option<std::path::PathBuf> {
-    crate::tooling::library_path().map(|p| p.with_file_name("lathe-tools.json"))
-}
-
 /// The library as saved, or the default one.
 pub fn load_lathe_tools() -> Vec<LatheTool> {
-    library_path()
+    crate::prefs::beside("lathe-tools.json")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_else(default_lathe_tools)
 }
 
 pub fn save_lathe_tools(tools: &[LatheTool]) -> Result<(), String> {
-    let path = library_path().ok_or("no configuration folder")?;
+    let path = crate::prefs::beside("lathe-tools.json").ok_or("no configuration folder")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }

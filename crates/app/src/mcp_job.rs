@@ -93,10 +93,7 @@ impl Session {
             job.blank = BlankShape::Body { id };
         }
         if let Some(c) = args.get("controller").and_then(Value::as_str) {
-            if c != "plain" && nurbix_mesh::post::Dialect::from_key(c).is_none() {
-                return Err(format!("no controller '{c}'"));
-            }
-            job.output.controller = c.into();
+            job.output.take(&crate::controls::Chosen::find(c)?);
         }
         self.refresh();
         let input = Input::of(&job, &self.bodies, &self.cache)?;

@@ -23,6 +23,7 @@ mod chains;
 mod changes;
 mod checks;
 mod components;
+mod controllers;
 mod copying;
 mod cut2d;
 mod cutlist;
@@ -538,6 +539,7 @@ pub struct NurbixApp {
     explode: f64,
     explode_axes: [bool; 3],
     exploding: exploding::Exploding,
+    controllers: controllers::Controllers,
     /// Modify ▸ Split body, while open.
     split: Option<SplitDialog>,
     /// Create ▸ Reference geometry, while open.
@@ -917,6 +919,7 @@ impl NurbixApp {
             explode: 0.0,
             explode_axes: [true; 3],
             exploding: Default::default(),
+            controllers: Default::default(),
             split: None,
             ref_dialog: None,
             hole_dialog: None,
@@ -1013,7 +1016,7 @@ impl NurbixApp {
             autosave_job: None,
             recover: Vec::new(),
         };
-        // NURBIX_POST=grbl|linuxcnc|mach3|fanuc|haas picks the controller G-code is written for
+        // NURBIX_POST=grbl|linuxcnc|mach3|fanuc|haas|sinumerik|heidenhain picks the controller G-code is written for
         if let Some(d) = std::env::var("NURBIX_POST")
             .ok()
             .and_then(|k| nurbix_mesh::post::Dialect::from_key(&k))
@@ -1535,6 +1538,7 @@ impl eframe::App for NurbixApp {
         self.deviation_dialog_ui(ctx);
         self.relief_dialog_ui(ctx);
         self.tool_library_ui(ctx);
+        self.controllers_ui(ctx);
         self.minkowski_dialog_ui(ctx);
         self.vcarve_dialog_ui(ctx);
         self.gcode_dialog_ui(ctx);

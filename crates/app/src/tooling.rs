@@ -262,26 +262,16 @@ pub fn default_library() -> Vec<ToolDef> {
     ]
 }
 
-/// Where the library is kept: the user's configuration folder.
-pub(crate) fn library_path() -> Option<std::path::PathBuf> {
-    let base = if let Some(d) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
-        std::path::PathBuf::from(d)
-    } else {
-        std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config")
-    };
-    Some(base.join("nurbix").join("tools.json"))
-}
-
 /// The library as saved, or the default one.
 pub fn load_library() -> Vec<ToolDef> {
-    library_path()
+    crate::prefs::beside("tools.json")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_else(default_library)
 }
 
 pub fn save_library(tools: &[ToolDef]) -> Result<(), String> {
-    let path = library_path().ok_or("no configuration folder")?;
+    let path = crate::prefs::beside("tools.json").ok_or("no configuration folder")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }

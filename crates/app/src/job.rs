@@ -4,6 +4,7 @@
 //! are ([`plan`]), every operation out of the material the ones before it left, and run on
 //! that material at once: what each one cuts, leaves and runs into is known with its paths.
 
+use crate::controls::Chosen;
 use crate::i18n::tf;
 use crate::job_lean;
 use crate::model::{Body, BuiltCache, FaceRef};
@@ -11,6 +12,7 @@ use crate::tooling::{num, ToolDef, ToolKind};
 use nurbix_brep::{Part, TessParams, Xform};
 use nurbix_mesh::cam::{self, Blank, CamParams};
 use nurbix_mesh::carve::{self, Bed, Carve, Carved};
+use nurbix_mesh::control::Control;
 use nurbix_mesh::drill::{self, CycleKind, DrillParams, Hole};
 use nurbix_mesh::finish::{self, FinishParams, Strategy, Within};
 use nurbix_mesh::post::{Dialect, Move, Post, Program};
@@ -186,6 +188,9 @@ impl Rotary {
 pub struct Output {
     /// The controller (see [`Dialect::key`]).
     pub controller: String,
+    /// A control of one's own, like that one, as its file says it: a project has it with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
     #[serde(default)]
     pub coolant: bool,
     #[serde(default)]
@@ -201,6 +206,7 @@ impl Default for Output {
     fn default() -> Self {
         Output {
             controller: Dialect::Plain.key().into(),
+            control: None,
             coolant: false,
             line_numbers: false,
             program: 1,
@@ -211,15 +217,40 @@ impl Default for Output {
 }
 
 impl Output {
-    pub fn post(&self) -> Post {
-        Post {
-            dialect: Dialect::from_key(&self.controller).unwrap_or_default(),
+    /// The controller Nurbix knows: the one chosen, or the one that one's own is like.
+    pub fn dialect(&self) -> Dialect {
+        Dialect::from_key(&self.controller).unwrap_or_default()
+    }
+
+    /// Programs as a control of one's own wants them, or as Nurbix's `d` does.
+    pub fn take(&mut self, chosen: &Chosen) {
+        (self.controller, self.control) = match chosen {
+            Chosen::Known(d) => (d.key().into(), None),
+            Chosen::Own(c) => (c.base.key().into(), Some(c.write())),
+        };
+    }
+
+    /// The control chosen, by its name; what cannot be read is as Nurbix's own.
+    pub fn chosen(&self) -> Chosen {
+        match self.control.as_deref().map(Control::read) {
+            Some(Ok(c)) => Chosen::Own(c),
+            _ => Chosen::Known(self.dialect()),
+        }
+    }
+
+    pub fn post(&self) -> Result<Post, String> {
+        let chosen = match &self.control {
+            Some(t) => Chosen::Own(Control::read(t)?),
+            None => Chosen::Known(self.dialect()),
+        };
+        Ok(Post {
             tool: 1,
             coolant: self.coolant,
             line_numbers: self.line_numbers,
             program: self.program,
             arc_tolerance: self.arc_tolerance,
-        }
+            ..chosen.post()?
+        })
     }
 }
 
@@ -1855,8 +1886,9 @@ pub fn programs(
     planned: &Planned,
     title: &str,
 ) -> Result<Vec<(String, Program)>, String> {
-    let post = job.output.post();
-    let homes = !matches!(post.dialect, Dialect::Plain | Dialect::Grbl);
+    let post = job.output.post()?;
+    let style = post.style();
+    let homes = style.homes();
     let mut out: Vec<(String, Program)> = Vec::new();
     let mut tool = None::<u32>;
     let mut rpm = 0.0;
@@ -1961,8 +1993,11 @@ pub fn programs(
             let Some(t) = job.tools.iter().find(|t| t.number == op.tool) else {
                 continue;
             };
-            if t.kind == ToolKind::Tap && post.dialect == Dialect::Grbl {
-                return Err("GRBL cannot tap: it does not turn the spindle with the feed".into());
+            if t.kind == ToolKind::Tap && !style.taps() {
+                return Err(format!(
+                    "'{}' cannot tap: it does not turn the spindle with the feed",
+                    style.name
+                ));
             }
             if head || job_lean::leans(&op.what) {
                 let Some(m) = &machine else {
@@ -1974,7 +2009,7 @@ pub fn programs(
                 let world = job_lean::in_world(&made.program, &s.side);
                 let tol = 0.5 * job.output.arc_tolerance.max(0.004);
                 let reach = high.unwrap_or_default();
-                let (turn, run) = job_lean::on_machine(m, &world, post.dialect, (tol, reach))?;
+                let (turn, run) = job_lean::on_machine(m, &world, &style, (tol, reach))?;
                 rise(moves);
                 moves.push(Move::Side {
                     offset: 0,
@@ -2066,7 +2101,7 @@ pub fn write_files(
         p.map_or(or.to_string(), |s| s.to_string_lossy().into_owned())
     };
     let (stem, ext) = (part(path.file_stem(), "job"), part(path.extension(), "nc"));
-    let post = job.output.post();
+    let post = job.output.post()?;
     let made = programs(job, planned, &stem)?;
     let several = made.len() > 1;
     let mut said = Vec::new();
@@ -2428,7 +2463,7 @@ pub mod tests {
         assert_eq!(programs.len(), 1);
         let mut job = job;
         job.output.controller = "fanuc".into();
-        let text = nurbix_mesh::post::write(&programs[0].1, &job.output.post());
+        let text = nurbix_mesh::post::write(&programs[0].1, &job.output.post().unwrap());
         let count = |w: &str| text.lines().filter(|l| l.contains(w)).count();
         assert_eq!((count("G55"), count("M06")), (1, 6), "{text}");
         assert!(text.contains("G84"), "tapped");
@@ -2528,7 +2563,7 @@ pub mod tests {
         let input = input(vec![plate()], Vec::new());
         let plan = plan(&job, &input, &Limits::default()).unwrap();
         let programs = programs(&job, &plan, "plate").unwrap();
-        let text = nurbix_mesh::post::write(&programs[0].1, &job.output.post());
+        let text = nurbix_mesh::post::write(&programs[0].1, &job.output.post().unwrap());
         assert!(text.contains("A180") || text.contains("A-180"), "{text}");
         assert!(!text.contains("G55"));
         // the zero is where the axes meet: the blank's top is 11 above it on both sides
@@ -2630,5 +2665,32 @@ pub mod tests {
         assert_eq!((i.parts[0].id, i.holding[0].id), (3, 1));
         job.blank = BlankShape::Body { id: 9 };
         assert!(Input::of(&job, &bodies, &cache).is_err());
+    }
+
+    #[test]
+    fn a_project_keeps_the_control_its_job_is_written_for() {
+        use nurbix_mesh::control::Part;
+        let mut c = Control::new("Köşe freze", Dialect::Haas);
+        c.set(Part::Home, "G53 G0 Z0.");
+        let mut out = Output::default();
+        out.take(&Chosen::Own(c.clone()));
+        let text = serde_json::to_string(&out).unwrap();
+        let back: Output = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.chosen(), Chosen::Own(c));
+        assert_eq!(back.controller, "haas");
+        let post = back.post().unwrap();
+        assert!(
+            nurbix_mesh::post::write(&nurbix_mesh::control::sample(), &post).contains("G53 G0 Z0.")
+        );
+        // projects from before, and what a damaged one holds
+        let old = text.replace("\"control\"", "\"other\"");
+        let old: Output = serde_json::from_str(&old).unwrap();
+        assert_eq!(old.chosen(), Chosen::Known(Dialect::Haas));
+        out.control = Some("name = X\nlike = nothing".into());
+        assert!(out.post().is_err());
+        out.take(&Chosen::Known(Dialect::Grbl));
+        assert!(
+            out.control.is_none() && !serde_json::to_string(&out).unwrap().contains("\"control\"")
+        );
     }
 }

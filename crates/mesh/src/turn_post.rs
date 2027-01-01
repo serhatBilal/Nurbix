@@ -177,11 +177,8 @@ pub fn write(prog: &Program, post: &Post) -> Result<String, String> {
         ));
     }
     let mut w = Writer {
-        o: Out {
-            post,
-            text: String::new(),
-            n: 0,
-        },
+        // (the texts of a control of your own are for milling)
+        o: Out::new(post, crate::control::Style::standard(post.dialect)),
         st: State::new(),
     };
     let fanuc = w.fanuc();

@@ -1,0 +1,1673 @@
+//! What a machine's control reads, as texts anybody can change: how a number is written, what
+//! a program begins with, how a tool is changed, what a drilled hole looks like. The controls
+//! Nurbix knows ([`Dialect`]) are such texts themselves, and one of your own
+//! ([`Control`]) is one of them with some of its texts changed.
+//!
+//! A text may have several lines and words in braces: `T{tool} M06`. What a word stands for is
+//! put in its place; `{tool:02}` is a whole number of two digits, `{rpm:0}` a whole number. A
+//! line whose words all came out empty is not written, so `{coolant_off}` takes no line where
+//! there is no coolant. In the texts of moves `<G01>` is a word that is in force until another
+//! one is: it is left out as long as it is. Lines that begin with `%`, with `O` and a number,
+//! or with a space are not numbered.
+//!
+//! The texts for Siemens and Heidenhain are after their manuals ("SINUMERIK 840D sl Cycles",
+//! 11/2006; "Mold-making with 3- to 5-axis simultaneous milling", 09/2018; "TNC 640,
+//! Programming of Machining Cycles", 01/2021). No program has been run on a machine.
+
+use crate::post::{Cycle, Dialect, Move, Pace, Post, Program};
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+/// What a control's text is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Part {
+    Extension,
+    LineEnds,
+    Decimals,
+    Point,
+    Sign,
+    Spaces,
+    Letters,
+    Longest,
+    Comment,
+    Repeat,
+    Arcs,
+    Numbers,
+    Number,
+    From,
+    Step,
+    Last,
+    Offsets,
+    Begin,
+    FirstTool,
+    Tool,
+    SpindleOn,
+    LaserOn,
+    SpindleOff,
+    CoolantOn,
+    CoolantOff,
+    Home,
+    Stop,
+    Side,
+    Length,
+    Rapid,
+    Line,
+    ArcCw,
+    ArcCcw,
+    Drill,
+    DrillDwell,
+    DrillPeck,
+    Tap,
+    Bore,
+    NextHole,
+    EndCycle,
+    TapOver,
+    Dwell,
+    Probe,
+    TipOn,
+    TipOff,
+    Inverse,
+    ByMinute,
+    End,
+}
+
+/// What kind of text it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// One of these words.
+    Choice(&'static [&'static str]),
+    /// A whole number.
+    Whole,
+    /// One line, as it stands.
+    Line,
+    /// Lines with words in them.
+    Lines(&'static [W]),
+    /// The same, for a move: words in force are in `<>`.
+    Move(&'static [W]),
+}
+
+/// A part of a control: its name in files, in the window, and what it is for.
+pub struct About {
+    pub part: Part,
+    pub key: &'static str,
+    pub name: &'static str,
+    pub help: &'static str,
+    pub kind: Kind,
+}
+
+macro_rules! words {
+    ($($w:ident $key:literal $help:literal),* $(,)?) => {
+        /// A word of a text.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum W { $($w),* }
+
+        impl W {
+            pub const ALL: &'static [W] = &[$(W::$w),*];
+
+            /// How it is written between braces.
+            pub fn key(self) -> &'static str {
+                match self { $(W::$w => $key),* }
+            }
+
+            /// What it stands for.
+            pub fn help(self) -> &'static str {
+                match self { $(W::$w => $help),* }
+            }
+        }
+    };
+}
+
+words! {
+    Program "program" "the program's number",
+    Name "name" "the program's title as a name: letters, digits and _",
+    Title "title" "the title as a comment",
+    Notes "notes" "the other lines of the heading as comments (the title too where it has no place of its own)",
+    Note "note" "what comes next, as a comment: the tool, or the work's side",
+    ToolNo "tool" "the tool's number",
+    Next "next" "the number of the tool after it (empty for the last)",
+    Rpm "rpm" "the spindle's speed",
+    Wcs "wcs" "the work offset, from the list of work offsets",
+    SpindleOnW "spindle_on" "the text that starts the spindle",
+    SpindleOffW "spindle_off" "the text that stops it (empty while it stands)",
+    CoolantOnW "coolant_on" "the text that turns the coolant on (empty without coolant)",
+    CoolantOffW "coolant_off" "the text that turns it off (empty where it is off)",
+    HomeW "home" "the text that takes the tool home",
+    StopW "stop" "the text of a stop, where the work is turned by hand",
+    LengthW "length" "the text that takes the tool's length, with the first move down",
+    Xw "x" "X and where to, if it moves",
+    Yw "y" "Y and where to, if it moves",
+    Zw "z" "Z and where to, if it moves",
+    Aw "a" "A and its degrees, if it turns",
+    Bw "b" "B and its degrees, if it turns",
+    Cw "c" "C and its degrees, if it turns",
+    Fw "f" "F and the feed, if it changes",
+    Iw "i" "I and how far the arc's centre is along X from its start",
+    Jw "j" "J and how far the arc's centre is along Y from its start",
+    Rw "r" "R and the arc's radius",
+    X "X" "where to along X, the number alone",
+    Y "Y" "where to along Y, the number alone",
+    Z "Z" "where to along Z, the number alone",
+    Cx "CX" "the arc's centre along X",
+    Cy "CY" "the arc's centre along Y",
+    Feed "feed" "the feed, the number alone",
+    Bottom "bottom" "the hole's bottom",
+    Retract "retract" "where the feed begins, over the hole",
+    Start "start" "the height the tool came from and goes back to",
+    Down "down" "from where the feed begins to the bottom (negative)",
+    Back "back" "from where the feed begins up to the height the tool came from",
+    Seconds "seconds" "how long it waits, in seconds",
+    Ms "ms" "how long it waits, in thousandths of a second",
+    Peck "peck" "the depth of a peck",
+    PeckUm "peck_um" "the depth of a peck in thousandths of a millimetre",
+    Pitch "pitch" "the thread's pitch",
+    Set "set" "the height to be counted where the probe touched",
+}
+
+const TOOL: &[W] = &[
+    W::Note,
+    W::ToolNo,
+    W::Next,
+    W::Rpm,
+    W::Wcs,
+    W::SpindleOnW,
+    W::SpindleOffW,
+    W::CoolantOnW,
+    W::CoolantOffW,
+    W::HomeW,
+    W::StopW,
+];
+const MOVE: &[W] = &[
+    W::LengthW,
+    W::Xw,
+    W::Yw,
+    W::Zw,
+    W::Aw,
+    W::Bw,
+    W::Cw,
+    W::Fw,
+    W::Feed,
+];
+const ARC: &[W] = &[
+    W::Xw,
+    W::Yw,
+    W::Zw,
+    W::Iw,
+    W::Jw,
+    W::Rw,
+    W::Fw,
+    W::X,
+    W::Y,
+    W::Z,
+    W::Cx,
+    W::Cy,
+    W::Feed,
+];
+const HOLE: &[W] = &[
+    W::X,
+    W::Y,
+    W::Bottom,
+    W::Retract,
+    W::Start,
+    W::Down,
+    W::Back,
+    W::Feed,
+    W::Rpm,
+    W::Seconds,
+    W::Ms,
+    W::Peck,
+    W::PeckUm,
+    W::Pitch,
+];
+
+macro_rules! parts {
+    ($($p:ident $key:literal $name:literal $kind:expr, $help:literal;)*) => {
+        /// Every part, in the order they are listed.
+        pub const PARTS: &[About] = &[$(About {
+            part: Part::$p,
+            key: $key,
+            name: $name,
+            help: $help,
+            kind: $kind,
+        }),*];
+    };
+}
+
+parts! {
+    Extension "extension" "File extension" Kind::Line, "what the program's file name ends with";
+    LineEnds "line ends" "Line ends" Kind::Choice(&["lf", "crlf"]), "how a line ends in the file: lf, or crlf as Windows writes it";
+    Decimals "decimals" "Decimals" Kind::Whole, "places after the point";
+    Point "point" "Decimal point" Kind::Choice(&["bare", "always", "full"]), "bare: 10 and 2.5; always: 10. and 2.5; full: 10.000 and 2.500";
+    Sign "sign" "Plus signs" Kind::Choice(&["no", "yes"]), "yes: coordinates as +10 and -10";
+    Spaces "spaces" "Spaces between words" Kind::Choice(&["yes", "no"]), "no: the words of a move stand close together, for short files";
+    Letters "letters" "Letters in comments" Kind::Choice(&["any", "ascii", "capitals"]), "ascii: letters without their marks; capitals: those only as capitals";
+    Longest "longest comment line" "Longest comment line" Kind::Whole, "comments are cut off so that a line has no more characters than this; 0 for any length";
+    Comment "comment" "Comment" Kind::Line, "a comment, with {text} for what it says; empty: none are written";
+    Repeat "repeat" "Words in force again" Kind::Choice(&["no", "yes"]), "yes: a word in <> is written in every line that asks for it";
+    Arcs "arcs" "Arcs" Kind::Choice(&["full", "flat", "none"]), "full: helices too; flat: level arcs only; none: short lines in their place";
+    Numbers "line numbers" "Line numbers" Kind::Choice(&["asked", "always", "never"]), "asked: where the program's settings want them";
+    Number "line number" "A line's number" Kind::Line, "what comes before a numbered line, with {n} for the number";
+    From "first line" "First line's number" Kind::Whole, "the number of the first line";
+    Step "line step" "Step between lines" Kind::Whole, "so much more for each line";
+    Last "last line" "Highest line number" Kind::Whole, "after it the first one comes again; 0 for none";
+    Offsets "work offsets" "Work offsets" Kind::Line, "what {wcs} stands for, for the first to the sixth work offset";
+    Begin "begin" "Beginning of the program" Kind::Lines(&[W::Program, W::Name, W::Title, W::Notes, W::Wcs]), "what every program begins with";
+    FirstTool "first tool" "First tool" Kind::Lines(TOOL), "the first tool of a program taken";
+    Tool "tool" "Tool change" Kind::Lines(TOOL), "a tool changed for another one";
+    SpindleOn "spindle on" "Spindle on" Kind::Lines(&[W::Rpm, W::ToolNo]), "the spindle started, clockwise; a torch or a beam too";
+    LaserOn "laser on" "Laser on" Kind::Lines(&[W::Rpm, W::ToolNo]), "a laser whose power goes with its speed; empty: as the spindle";
+    SpindleOff "spindle off" "Spindle off" Kind::Lines(&[]), "the spindle stopped";
+    CoolantOn "coolant on" "Coolant on" Kind::Lines(&[]), "the coolant turned on";
+    CoolantOff "coolant off" "Coolant off" Kind::Lines(&[]), "the coolant turned off";
+    Home "home" "Tool home" Kind::Lines(&[]), "the tool taken to the machine's own zero; empty for a control that does not know it";
+    Stop "stop" "Stop" Kind::Lines(&[]), "the program waits for the operator";
+    Side "side" "The work's next side" Kind::Lines(&[W::Note, W::Wcs, W::Aw, W::Bw, W::Cw, W::ToolNo, W::SpindleOffW, W::CoolantOffW, W::HomeW, W::StopW]), "the work turned to another side, by hand or by rotary axes, or another work offset";
+    Length "length" "Tool length" Kind::Lines(&[W::ToolNo]), "the tool's length taken into account; empty where the tool change does it";
+    Rapid "rapid" "Rapid move" Kind::Move(MOVE), "a move at the machine's own speed";
+    Line "line" "Cutting move" Kind::Move(MOVE), "a straight cut";
+    ArcCw "arc clockwise" "Arc, clockwise" Kind::Move(ARC), "an arc in the XY plane, seen from above";
+    ArcCcw "arc anticlockwise" "Arc, anticlockwise" Kind::Move(ARC), "an arc in the XY plane, seen from above";
+    Drill "drill" "Hole drilled" Kind::Lines(HOLE), "a cycle that drills in one go; empty: written as moves";
+    DrillDwell "drill with a wait" "Hole drilled, with a wait" Kind::Lines(HOLE), "a cycle that waits at the bottom; empty: written as moves";
+    DrillPeck "drill in pecks" "Hole drilled in pecks" Kind::Lines(HOLE), "a cycle that comes out to clear the chips; empty: written as moves";
+    Tap "tap" "Hole tapped" Kind::Lines(HOLE), "a cycle that taps a right-hand thread; empty: see the next one";
+    TapOver "tap from above" "Hole tapped from above it" Kind::Lines(HOLE), "the thread alone, the tool over the hole already; for a control without a tapping cycle. Empty as well: it cannot tap";
+    Bore "bore" "Hole reamed" Kind::Lines(HOLE), "a cycle that goes in and out at the feed; empty: written as moves";
+    NextHole "next hole" "The next hole" Kind::Lines(HOLE), "the same cycle at another place";
+    EndCycle "end of cycle" "End of a cycle" Kind::Lines(&[]), "after the last hole of a cycle";
+    Dwell "dwell" "Wait" Kind::Lines(&[W::Seconds, W::Ms]), "a wait where the tool is";
+    Probe "probe" "Height sensing" Kind::Lines(&[W::Z, W::Feed, W::Set]), "a torch goes down until it touches, and its height is set there";
+    TipOn "tip on" "Tip follows, on" Kind::Lines(&[W::ToolNo, W::Wcs]), "the control keeps the tool's tip on its way while rotary axes turn; empty for a control that cannot";
+    TipOff "tip off" "Tip follows, off" Kind::Lines(&[W::ToolNo, W::Wcs]), "and no longer does so";
+    Inverse "inverse time" "Feed by time" Kind::Lines(&[]), "feeds from here on say one over the minutes a move takes; empty for a control that cannot";
+    ByMinute "feed by minute" "Feed by the minute" Kind::Lines(&[]), "feeds are mm a minute again";
+    End "end" "End of the program" Kind::Lines(&[W::Program, W::Name, W::SpindleOffW, W::CoolantOffW, W::HomeW]), "what every program ends with";
+}
+
+impl Part {
+    pub fn about(self) -> &'static About {
+        // (the list follows the enumeration but for tapping from above)
+        PARTS.iter().find(|a| a.part == self).unwrap_or(&PARTS[0])
+    }
+
+    pub fn from_key(key: &str) -> Option<Part> {
+        let key = key.trim();
+        PARTS
+            .iter()
+            .find(|a| a.key.eq_ignore_ascii_case(key))
+            .map(|a| a.part)
+    }
+}
+
+/// The text of a part for a control Nurbix knows.
+pub fn standard(d: Dialect, p: Part) -> &'static str {
+    use Dialect::*;
+    let fanuc = d.fanuc_like();
+    match p {
+        Part::Extension => match d {
+            Grbl => "gcode",
+            LinuxCnc => "ngc",
+            Mach3 => "tap",
+            Plain | Fanuc | Haas => "nc",
+            Sinumerik => "mpf",
+            Heidenhain => "h",
+        },
+        Part::LineEnds => "lf",
+        Part::Decimals => match d {
+            Fanuc | Haas | Sinumerik | Heidenhain => "3",
+            _ => "4",
+        },
+        Part::Point if fanuc => "always",
+        Part::Point => "bare",
+        Part::Sign if d == Heidenhain => "yes",
+        Part::Sign => "no",
+        Part::Spaces => "yes",
+        Part::Letters => match d {
+            Plain => "any",
+            Fanuc | Haas => "capitals",
+            _ => "ascii",
+        },
+        Part::Longest if d == Grbl => "80",
+        Part::Longest => "0",
+        Part::Comment => match d {
+            Sinumerik | Heidenhain => "; {text}",
+            _ => "({text})",
+        },
+        Part::Repeat if d == Plain => "yes",
+        Part::Repeat => "no",
+        Part::Arcs if d == Heidenhain => "flat",
+        Part::Arcs => "full",
+        Part::Numbers if d == Heidenhain => "always",
+        Part::Numbers => "asked",
+        Part::Number if d == Heidenhain => "{n}",
+        Part::Number => "N{n}",
+        Part::From if d == Heidenhain => "0",
+        Part::From => "10",
+        Part::Step if d == Heidenhain => "1",
+        Part::Step => "10",
+        Part::Last if d == Heidenhain => "0",
+        Part::Last => "99990",
+        Part::Offsets => match d {
+            Sinumerik => "54 55 56 57 505 506",
+            Heidenhain => "1 2 3 4 5 6",
+            _ => "54 55 56 57 58 59",
+        },
+        Part::Begin => match d {
+            Plain => "{notes}\nG21 G90 G17 G94",
+            Grbl => "{notes}\nG21 G90 G17 G94 G{wcs}",
+            LinuxCnc | Mach3 => "{notes}\nG21 G90 G17 G94 G40 G49 G80 G{wcs}",
+            Fanuc => "%\nO{program:4} {title}\n{notes}\nG21 G90 G17 G94 G40 G49 G80 G{wcs}",
+            Haas => "%\nO{program:5} {title}\n{notes}\nG00 G17 G21 G40 G49 G80 G90 G94 G{wcs}",
+            Sinumerik => "{notes}\nG17 G40 G71 G90 G94 G{wcs}",
+            Heidenhain => "BEGIN PGM {name} MM\n{notes}\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+        },
+        Part::FirstTool => match d {
+            Plain | Grbl => "{note}\n{spindle_on}\n{coolant_on}",
+            LinuxCnc | Mach3 => "{note}\nT{tool} M6\n{spindle_on}\n{coolant_on}",
+            Fanuc => "{note}\n{home}\nT{tool} M06\n{spindle_on}\n{coolant_on}",
+            Haas => "{note}\nT{tool} M06\n{spindle_on}\n{coolant_on}",
+            Sinumerik => "{note}\n{home}\nT{tool}\nM6\n{spindle_on}\n{coolant_on}",
+            Heidenhain => "{note}\n{home}\nTOOL CALL {tool} Z S{rpm:0}\nM3\n{coolant_on}",
+        },
+        Part::Tool => match d {
+            Plain | Grbl => "{note}\n{coolant_off}\nM5\nM0\n{spindle_on}\n{coolant_on}",
+            LinuxCnc | Mach3 => "{note}\n{coolant_off}\nM5\nT{tool} M6\n{spindle_on}\n{coolant_on}",
+            Fanuc => "{note}\n{coolant_off}\nM05\n{home}\nT{tool} M06\n{spindle_on}\n{coolant_on}",
+            Haas => "{note}\n{coolant_off}\nM05\nT{tool} M06\n{spindle_on}\n{coolant_on}",
+            Sinumerik => "{note}\n{coolant_off}\nM5\n{home}\nT{tool}\nM6\n{spindle_on}\n{coolant_on}",
+            Heidenhain => "{note}\n{coolant_off}\nM5\n{home}\nTOOL CALL {tool} Z S{rpm:0}\nM3\n{coolant_on}",
+        },
+        Part::SpindleOn => match d {
+            Fanuc | Haas => "S{rpm:0} M03",
+            Sinumerik => "S{rpm:0} M3",
+            Heidenhain => "TOOL CALL Z S{rpm:0}\nM3",
+            _ => "M3 S{rpm}",
+        },
+        Part::LaserOn if d == Grbl => "M4 S{rpm}",
+        Part::LaserOn => "",
+        Part::SpindleOff if fanuc => "M05",
+        Part::SpindleOff => "M5",
+        Part::CoolantOn if fanuc => "M08",
+        Part::CoolantOn => "M8",
+        Part::CoolantOff if fanuc => "M09",
+        Part::CoolantOff => "M9",
+        Part::Home => match d {
+            Plain | Grbl => "",
+            LinuxCnc | Mach3 => "G53 G0 Z0",
+            Fanuc | Haas => "G91 G28 Z0.\nG90",
+            Sinumerik => "SUPA G0 Z0 D0",
+            Heidenhain => "L Z+0 R0 FMAX M91",
+        },
+        Part::Stop if fanuc => "M00",
+        Part::Stop => "M0",
+        Part::Side => match d {
+            Fanuc | Haas => "{coolant_off}\n{spindle_off}\n{home}\n{note}\n{stop}\nG{wcs}\nG00 {a} {b} {c}",
+            Heidenhain => "{coolant_off}\n{spindle_off}\n{home}\n{note}\n{stop}\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER\nL {a} {b} {c} R0 FMAX",
+            _ => "{coolant_off}\n{spindle_off}\n{home}\n{note}\n{stop}\nG{wcs}\nG0 {a} {b} {c}",
+        },
+        Part::Length => match d {
+            Plain | Grbl | Heidenhain => "",
+            LinuxCnc | Mach3 => "G43 H{tool}",
+            Fanuc | Haas => "G43 H{tool:2}",
+            Sinumerik => "D1",
+        },
+        Part::Rapid => match d {
+            Grbl => "<G0> {x} {y} {z}",
+            Fanuc | Haas => "<G00> {length} {x} {y} {z} {a} {b} {c}",
+            Heidenhain => "L {x} {y} {z} {a} {b} {c} R0 FMAX",
+            _ => "<G0> {length} {x} {y} {z} {a} {b} {c}",
+        },
+        Part::Line => match d {
+            Grbl => "<G1> {x} {y} {z} {f}",
+            Fanuc | Haas => "<G01> {x} {y} {z} {a} {b} {c} {f}",
+            Heidenhain => "L {x} {y} {z} {a} {b} {c} R0 {f}",
+            _ => "<G1> {x} {y} {z} {a} {b} {c} {f}",
+        },
+        Part::ArcCw => match d {
+            Fanuc | Haas => "<G02> {x} {y} {z} {i} {j} {f}",
+            Heidenhain => "CC X{CX} Y{CY}\nC X{X} Y{Y} DR- R0 {f}",
+            _ => "<G2> {x} {y} {z} {i} {j} {f}",
+        },
+        Part::ArcCcw => match d {
+            Fanuc | Haas => "<G03> {x} {y} {z} {i} {j} {f}",
+            Heidenhain => "CC X{CX} Y{CY}\nC X{X} Y{Y} DR+ R0 {f}",
+            _ => "<G3> {x} {y} {z} {i} {j} {f}",
+        },
+        Part::Drill => match d {
+            Grbl => "",
+            Sinumerik => "F{feed}\nMCALL CYCLE81({start},{retract},0,{bottom})\nG0 X{X} Y{Y}",
+            Heidenhain => "CYCL DEF 200 DRILLING ~\n  Q200=0 ;SET-UP CLEARANCE ~\n  Q201={down} ;DEPTH ~\n  Q206={feed} ;FEED RATE FOR PLNGNG ~\n  Q202={down:+} ;PLUNGING DEPTH ~\n  Q210=0 ;DWELL TIME AT TOP ~\n  Q203={retract} ;SURFACE COORDINATE ~\n  Q204={back} ;2ND SET-UP CLEARANCE ~\n  Q211=0 ;DWELL TIME AT DEPTH ~\n  Q395=0 ;DEPTH REFERENCE\nL X{X} Y{Y} R0 FMAX M99",
+            _ => "G98 G81 X{X} Y{Y} Z{bottom} R{retract} F{feed}",
+        },
+        Part::DrillDwell => match d {
+            Grbl => "",
+            Fanuc => "G98 G82 X{X} Y{Y} Z{bottom} R{retract} P{ms:0} F{feed}",
+            Sinumerik => "F{feed}\nMCALL CYCLE82({start},{retract},0,{bottom},,{seconds})\nG0 X{X} Y{Y}",
+            Heidenhain => "CYCL DEF 200 DRILLING ~\n  Q200=0 ;SET-UP CLEARANCE ~\n  Q201={down} ;DEPTH ~\n  Q206={feed} ;FEED RATE FOR PLNGNG ~\n  Q202={down:+} ;PLUNGING DEPTH ~\n  Q210=0 ;DWELL TIME AT TOP ~\n  Q203={retract} ;SURFACE COORDINATE ~\n  Q204={back} ;2ND SET-UP CLEARANCE ~\n  Q211={seconds} ;DWELL TIME AT DEPTH ~\n  Q395=0 ;DEPTH REFERENCE\nL X{X} Y{Y} R0 FMAX M99",
+            _ => "G98 G82 X{X} Y{Y} Z{bottom} R{retract} P{seconds} F{feed}",
+        },
+        Part::DrillPeck => match d {
+            Grbl => "",
+            Fanuc => "G98 G83 X{X} Y{Y} Z{bottom} R{retract} Q{peck_um:0} F{feed}",
+            Sinumerik => "F{feed}\nMCALL CYCLE83({start},{retract},0,{bottom},,,{peck},0,0,0,1,1)\nG0 X{X} Y{Y}",
+            Heidenhain => "CYCL DEF 200 DRILLING ~\n  Q200=0 ;SET-UP CLEARANCE ~\n  Q201={down} ;DEPTH ~\n  Q206={feed} ;FEED RATE FOR PLNGNG ~\n  Q202={peck} ;PLUNGING DEPTH ~\n  Q210=0 ;DWELL TIME AT TOP ~\n  Q203={retract} ;SURFACE COORDINATE ~\n  Q204={back} ;2ND SET-UP CLEARANCE ~\n  Q211=0 ;DWELL TIME AT DEPTH ~\n  Q395=0 ;DEPTH REFERENCE\nL X{X} Y{Y} R0 FMAX M99",
+            _ => "G98 G83 X{X} Y{Y} Z{bottom} R{retract} Q{peck} F{feed}",
+        },
+        Part::Tap => match d {
+            Grbl | LinuxCnc => "",
+            Fanuc => "M29 S{rpm:0}\nG98 G84 X{X} Y{Y} Z{bottom} R{retract} F{feed}",
+            Sinumerik => "MCALL CYCLE84({start},{retract},0,{bottom},,0,3,,{pitch},0,{rpm:0},{rpm:0})\nG0 X{X} Y{Y}",
+            Heidenhain => "CYCL DEF 207 RIGID TAPPING ~\n  Q200=0 ;SET-UP CLEARANCE ~\n  Q201={down} ;DEPTH OF THREAD ~\n  Q239={pitch} ;THREAD PITCH ~\n  Q203={retract} ;SURFACE COORDINATE ~\n  Q204={back} ;2ND SET-UP CLEARANCE\nL X{X} Y{Y} R0 FMAX M99",
+            _ => "G98 G84 X{X} Y{Y} Z{bottom} R{retract} F{feed}",
+        },
+        Part::TapOver if d == LinuxCnc => "G33.1 Z{bottom} K{pitch}",
+        Part::TapOver => "",
+        Part::Bore => match d {
+            Grbl => "",
+            Sinumerik => "MCALL CYCLE85({start},{retract},0,{bottom},,0,{feed},{feed})\nG0 X{X} Y{Y}",
+            Heidenhain => "CYCL DEF 201 REAMING ~\n  Q200=0 ;SET-UP CLEARANCE ~\n  Q201={down} ;DEPTH ~\n  Q206={feed} ;FEED RATE FOR PLNGNG ~\n  Q211=0 ;DWELL TIME AT DEPTH ~\n  Q208={feed} ;RETRACTION FEED RATE ~\n  Q203={retract} ;SURFACE COORDINATE ~\n  Q204={back} ;2ND SET-UP CLEARANCE\nL X{X} Y{Y} R0 FMAX M99",
+            _ => "G98 G85 X{X} Y{Y} Z{bottom} R{retract} F{feed}",
+        },
+        Part::NextHole => match d {
+            Grbl => "",
+            Sinumerik => "G0 X{X} Y{Y}",
+            Heidenhain => "L X{X} Y{Y} R0 FMAX M99",
+            _ => "X{X} Y{Y}",
+        },
+        Part::EndCycle => match d {
+            Grbl | Heidenhain => "",
+            Sinumerik => "MCALL",
+            _ => "G80",
+        },
+        Part::Dwell => match d {
+            Fanuc => "G04 X{seconds}",
+            Haas => "G04 P{seconds}",
+            Sinumerik => "G4 F{seconds}",
+            Heidenhain => "CYCL DEF 9.0 DWELL TIME\nCYCL DEF 9.1 DWELL {seconds}",
+            _ => "G4 P{seconds}",
+        },
+        Part::Probe => match d {
+            Sinumerik | Heidenhain => "",
+            Fanuc | Haas => "G31 Z{Z} F{feed}\nG92 Z{set}",
+            _ => "G38.2 Z{Z} F{feed}\nG92 Z{set}",
+        },
+        Part::TipOn => match d {
+            Fanuc => "G43.4 H{tool:2}",
+            Haas => "G234 H{tool:2}",
+            LinuxCnc => "G43 H{tool}",
+            Sinumerik => "TRAORI\nG{wcs} D1",
+            Heidenhain => "FUNCTION TCPM F TCP AXIS POS PATHCTRL AXIS",
+            Plain | Grbl | Mach3 => "",
+        },
+        Part::TipOff => match d {
+            Fanuc | Haas => "G49",
+            Sinumerik => "TRAFOOF",
+            Heidenhain => "FUNCTION RESET TCPM",
+            _ => "",
+        },
+        Part::Inverse => match d {
+            Grbl | Heidenhain => "",
+            _ => "G93",
+        },
+        Part::ByMinute => match d {
+            Grbl | Heidenhain => "",
+            _ => "G94",
+        },
+        Part::End => match d {
+            Fanuc | Haas => "{coolant_off}\nM05\n{home}\nM30\n%",
+            Heidenhain => "{coolant_off}\nM5\n{home}\nM30\nEND PGM {name} MM",
+            Sinumerik => "{coolant_off}\nM5\n{home}\nM30",
+            _ => "{coolant_off}\nM5\nM30",
+        },
+    }
+}
+
+/// A control of your own: one that Nurbix knows, with some of its texts changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Control {
+    pub name: String,
+    pub base: Dialect,
+    texts: BTreeMap<Part, String>,
+}
+
+/// What is wrong with a text of a control.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trouble {
+    pub part: Part,
+    pub what: String,
+}
+
+impl Control {
+    pub fn new(name: &str, base: Dialect) -> Control {
+        Control {
+            name: name.trim().into(),
+            base,
+            texts: BTreeMap::new(),
+        }
+    }
+
+    pub fn text(&self, p: Part) -> &str {
+        match self.texts.get(&p) {
+            Some(t) => t,
+            None => standard(self.base, p),
+        }
+    }
+
+    /// Whether a text is another one than that of the control it is like.
+    pub fn changed(&self, p: Part) -> bool {
+        self.texts.contains_key(&p)
+    }
+
+    pub fn set(&mut self, p: Part, text: &str) {
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        let text = lines.join("\n");
+        let text = text.trim_matches('\n');
+        match text == standard(self.base, p) {
+            true => self.texts.remove(&p),
+            false => self.texts.insert(p, text.into()),
+        };
+    }
+
+    /// The text of `p` as that of the control it is like.
+    pub fn reset(&mut self, p: Part) {
+        self.texts.remove(&p);
+    }
+
+    /// The control as a file says it.
+    pub fn read(text: &str) -> Result<Control, String> {
+        let (mut name, mut base) = (String::new(), None);
+        let mut texts: Vec<(Part, String)> = Vec::new();
+        let mut within: Option<(Part, Vec<&str>)> = None;
+        let mut done = |w: Option<(Part, Vec<&str>)>| {
+            texts.extend(w.map(|(p, lines)| (p, lines.join("\n"))));
+        };
+        let mut values: Vec<(Part, String)> = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim_end();
+            let head = line.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
+            if let Some(key) = head {
+                if let Some(p) = Part::from_key(key) {
+                    done(within.take());
+                    within = Some((p, Vec::new()));
+                    continue;
+                }
+                if within.is_none() {
+                    return Err(format!("line {}: a control has no part '{key}'", n + 1));
+                }
+            }
+            if let Some((_, lines)) = &mut within {
+                lines.push(line);
+                continue;
+            }
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                return Err(format!("line {}: neither 'key = value' nor [part]", n + 1));
+            };
+            let (key, value) = (key.trim(), value.trim());
+            match key.to_ascii_lowercase().as_str() {
+                "name" => name = value.into(),
+                "like" => {
+                    let d = Dialect::from_key(value);
+                    base = Some(d.ok_or_else(|| format!("no controller '{value}'"))?);
+                }
+                _ => {
+                    let p = Part::from_key(key);
+                    let p =
+                        p.ok_or_else(|| format!("line {}: a control has no part '{key}'", n + 1))?;
+                    values.push((p, value.into()));
+                }
+            }
+        }
+        done(within.take());
+        let base = base.ok_or("it does not say which controller it is like (like = fanuc)")?;
+        if name.is_empty() {
+            return Err("the control has no name (name = …)".into());
+        }
+        let mut c = Control::new(&name, base);
+        for (p, t) in values.into_iter().chain(texts) {
+            c.set(p, &t);
+        }
+        Ok(c)
+    }
+
+    /// As a file: what is not as in the control it is like.
+    pub fn write(&self) -> String {
+        let mut out = format!(
+            "# How Nurbix writes programs for this machine (CAM > Controllers).\nname = {}\nlike = {}\n",
+            self.name,
+            self.base.key()
+        );
+        let single = |p: Part| !matches!(p.about().kind, Kind::Lines(_) | Kind::Move(_));
+        for (p, t) in self.texts.iter().filter(|(p, _)| single(**p)) {
+            out.push_str(&format!("{} = {t}\n", p.about().key));
+        }
+        for a in PARTS.iter().filter(|a| !single(a.part)) {
+            if let Some(t) = self.texts.get(&a.part) {
+                out.push_str(&format!("\n[{}]\n{t}\n", a.key));
+            }
+        }
+        out
+    }
+
+    /// Ready to write programs, or what is wrong.
+    pub fn style(&self) -> Result<Style, Vec<Trouble>> {
+        let mut wrong = Vec::new();
+        let mut style = Style::of(&|p| self.text(p).to_string(), &mut wrong);
+        style.name = self.name.clone();
+        match wrong.is_empty() {
+            true => Ok(style),
+            false => Err(wrong),
+        }
+    }
+}
+
+/// A short program with a bit of everything, to see what a control makes of it.
+pub fn sample() -> Program {
+    let tool = |number, spindle, note: &str| Move::Tool {
+        number,
+        spindle,
+        note: note.into(),
+    };
+    let over = |x, y| Move::Rapid {
+        x: Some(x),
+        y: Some(y),
+        z: None,
+    };
+    let height = |z| Move::Rapid {
+        x: None,
+        y: None,
+        z: Some(z),
+    };
+    let cut = |x: Option<f64>, y: Option<f64>, z: Option<f64>, feed| Move::Cut {
+        x,
+        y,
+        z,
+        feed,
+        restate: false,
+    };
+    let arc = |x, y, z, [cx, cy]: [f64; 2], ccw| Move::Arc {
+        x,
+        y,
+        z,
+        cx,
+        cy,
+        ccw,
+        feed: 600.0,
+    };
+    // (each at a place of its own, or one would hide what is wrong with another)
+    let hole = |x, cycle| Move::Drill {
+        x,
+        y: 15.0,
+        bottom: -12.0,
+        retract: 2.0,
+        feed: 180.0,
+        cycle,
+    };
+    let side = |offset, turn: Vec<(char, f64)>, stop, note: &str| Move::Side {
+        offset,
+        turn,
+        stop,
+        note: note.into(),
+    };
+    let moves = vec![
+        tool(1, 4000.0, "T1 flat end mill D10"),
+        over(-10.0, 0.0),
+        height(25.0),
+        height(2.0),
+        cut(None, None, Some(-3.0), 200.0),
+        cut(Some(40.0), None, None, 600.0),
+        arc(50.0, 10.0, -3.0, [40.0, 10.0], true),
+        cut(None, Some(30.0), None, 600.0),
+        arc(50.0, 30.0, -6.0, [40.0, 30.0], false),
+        height(25.0),
+        tool(2, 2200.0, "T2 drill D5"),
+        over(10.0, 15.0),
+        height(25.0),
+        hole(10.0, Cycle::Drill),
+        hole(30.0, Cycle::Drill),
+        hole(15.0, Cycle::Dwell(0.5)),
+        hole(25.0, Cycle::Peck(3.0)),
+        tool(3, 500.0, "T3 tap M6"),
+        over(20.0, 15.0),
+        height(25.0),
+        hole(20.0, Cycle::Tap(1.0)),
+        tool(4, 800.0, "T4 reamer D6"),
+        over(35.0, 15.0),
+        height(25.0),
+        hole(35.0, Cycle::Bore),
+        side(1, Vec::new(), true, "Setup 2: turned over"),
+        tool(1, 4000.0, "T1 flat end mill D10"),
+        over(0.0, 0.0),
+        height(25.0),
+        cut(None, None, Some(-1.0), 200.0),
+        cut(Some(20.0), Some(5.0), None, 600.0),
+        height(25.0),
+        Move::Dwell(1.0),
+    ];
+    Program {
+        notes: vec!["Bracket".into(), "a sample of everything".into()],
+        spindle: 4000.0,
+        moves,
+    }
+}
+
+/// The same for rotary axes, which not every control has.
+fn sample_turning(follows: bool) -> Vec<Move> {
+    let to = |x: f64, a: f64, pace| Move::Axes {
+        at: [x, 0.0, 10.0],
+        turn: [Some(('A', a)), Some(('C', 30.0))],
+        pace,
+    };
+    let mut out = vec![Move::Side {
+        offset: 0,
+        turn: vec![('A', -45.0), ('C', 30.0)],
+        stop: false,
+        note: "Setup 3: the rotary axes turn".into(),
+    }];
+    out.push(Move::Spindle {
+        on: true,
+        rpm: 4000.0,
+        laser: false,
+    });
+    let pace = match follows {
+        true => Pace::Feed(500.0),
+        false => Pace::Minutes(0.02),
+    };
+    out.extend(follows.then_some(Move::Follow(true)));
+    out.extend([
+        to(0.0, -45.0, Pace::Rapid),
+        to(5.0, -40.0, pace),
+        to(10.0, -35.0, pace),
+    ]);
+    out.extend(follows.then_some(Move::Follow(false)));
+    out
+}
+
+/// The sample for `style`, with what it cannot do left out, and how far the tool goes astray where
+/// the program is read back. (Rotary axes stand in the sample, but are not read back.)
+pub fn checked(style: &Arc<Style>, post: &Post) -> (Program, Option<f64>) {
+    let mut prog = sample();
+    if !style.taps() {
+        let taps = |m: &Move| {
+            matches!(
+                m,
+                Move::Drill {
+                    cycle: Cycle::Tap(_),
+                    ..
+                }
+            )
+        };
+        prog.moves.retain(|m| !taps(m));
+    }
+    let post = Post {
+        control: Some(style.clone()),
+        ..post.clone()
+    };
+    let far = crate::gcode::astray(&prog, &crate::post::write(&prog, &post));
+    if style.turns() && (style.follows() || style.times()) {
+        prog.moves.extend(sample_turning(style.follows()));
+    }
+    (prog, far.is_finite().then_some(far))
+}
+
+/// How numbers keep their decimal point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Point {
+    Bare,
+    Always,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Letters {
+    Any,
+    Ascii,
+    Capitals,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arcs {
+    Full,
+    Flat,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Numbers {
+    Asked,
+    Always,
+    Never,
+}
+
+/// A piece of a line.
+#[derive(Clone, Debug, PartialEq)]
+enum Piece {
+    Text(String),
+    Word(W, Form),
+    /// In force until another one is.
+    Mode(String),
+}
+
+/// How a word's number is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    AsIs,
+    /// A whole number of so many digits at least.
+    Whole(usize),
+    /// Without its sign.
+    Size,
+}
+
+/// What a word stands for.
+#[derive(Clone, Debug)]
+pub(crate) enum Value {
+    /// A letter and where to.
+    Axis(char, f64),
+    /// A letter and a number that is no place (a feed).
+    Letter(char, f64),
+    Place(f64),
+    Number(f64),
+    /// A whole number, and one of which the last digits will do.
+    Count(u32),
+    Serial(u32),
+    Text(String),
+}
+
+type Template = Vec<Vec<Piece>>;
+
+/// A control's texts taken apart, ready to write with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Style {
+    /// The control's name.
+    pub name: String,
+    pub extension: String,
+    crlf: bool,
+    decimals: usize,
+    point: Point,
+    sign: bool,
+    spaces: bool,
+    letters: Letters,
+    comment: Option<(String, String)>,
+    longest: usize,
+    pub(crate) repeat: bool,
+    pub(crate) arcs: Arcs,
+    numbers: Numbers,
+    number: (String, String),
+    first: u32,
+    step: u32,
+    last: u32,
+    offsets: Vec<String>,
+    texts: BTreeMap<Part, Template>,
+    /// The part whose lines end with a [`MARK`].
+    mark: Option<Part>,
+}
+
+/// What ends a line written by the part looked for (see [`Style::marking`]).
+const MARK: char = '\u{1}';
+
+impl Style {
+    /// Of a control Nurbix knows.
+    pub fn standard(d: Dialect) -> Arc<Style> {
+        static ALL: OnceLock<Vec<Arc<Style>>> = OnceLock::new();
+        let all = ALL.get_or_init(|| {
+            let of = |d: &Dialect| {
+                let mut wrong = Vec::new();
+                let mut s = Style::of(&|p| standard(*d, p).to_string(), &mut wrong);
+                debug_assert!(wrong.is_empty(), "{d:?}: {wrong:?}");
+                s.name = d.name().into();
+                Arc::new(s)
+            };
+            Dialect::ALL.iter().map(of).collect()
+        });
+        let k = Dialect::ALL.iter().position(|x| *x == d).unwrap_or(0);
+        all[k].clone()
+    }
+
+    fn of(text: &dyn Fn(Part) -> String, wrong: &mut Vec<Trouble>) -> Style {
+        let mut bad = |part: Part, what: String| wrong.push(Trouble { part, what });
+        let mut texts = BTreeMap::new();
+        for a in PARTS {
+            let t = text(a.part);
+            match a.kind {
+                Kind::Choice(of) => {
+                    if !of.contains(&t.trim()) {
+                        bad(a.part, format!("one of: {}", of.join(", ")));
+                    }
+                }
+                Kind::Whole => {
+                    if t.trim().parse::<u32>().is_err() {
+                        bad(a.part, "a whole number is needed".into());
+                    }
+                }
+                Kind::Line => {
+                    if t.contains('\n') {
+                        bad(a.part, "one line is needed".into());
+                    }
+                }
+                Kind::Lines(words) | Kind::Move(words) => {
+                    let modes = matches!(a.kind, Kind::Move(_));
+                    match pieces(&t, words, modes) {
+                        Ok(t) => {
+                            texts.insert(a.part, t);
+                        }
+                        Err(e) => bad(a.part, e),
+                    }
+                }
+            }
+        }
+        let whole = |p: Part| text(p).trim().parse::<u32>().unwrap_or(0);
+        let word = |p: Part| text(p).trim().to_string();
+        let comment = word(Part::Comment);
+        let comment = match (comment.is_empty(), comment.split_once("{text}")) {
+            (true, _) => None,
+            (_, Some((a, b))) => Some((a.to_string(), b.to_string())),
+            (_, None) => {
+                bad(Part::Comment, "'{text}' has to be in it".into());
+                None
+            }
+        };
+        let number = word(Part::Number);
+        let number = match number.split_once("{n}") {
+            Some((a, b)) => (a.to_string(), format!("{b} ")),
+            None => {
+                bad(Part::Number, "'{n}' has to be in it".into());
+                (String::new(), String::new())
+            }
+        };
+        let offsets: Vec<String> = word(Part::Offsets)
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        if offsets.len() != 6 {
+            bad(
+                Part::Offsets,
+                "six are needed, with spaces between them".into(),
+            );
+        }
+        let decimals = whole(Part::Decimals) as usize;
+        if decimals > 6 {
+            bad(Part::Decimals, "at most 6".into());
+        }
+        let extension = word(Part::Extension);
+        if extension.is_empty() || !extension.chars().all(|c| c.is_ascii_alphanumeric()) {
+            bad(Part::Extension, "letters and digits are needed".into());
+        }
+        let style = Style {
+            extension,
+            crlf: word(Part::LineEnds) == "crlf",
+            decimals: decimals.min(6),
+            point: match word(Part::Point).as_str() {
+                "always" => Point::Always,
+                "full" => Point::Full,
+                _ => Point::Bare,
+            },
+            sign: word(Part::Sign) == "yes",
+            spaces: word(Part::Spaces) != "no",
+            letters: match word(Part::Letters).as_str() {
+                "ascii" => Letters::Ascii,
+                "capitals" => Letters::Capitals,
+                _ => Letters::Any,
+            },
+            comment,
+            longest: whole(Part::Longest) as usize,
+            repeat: word(Part::Repeat) == "yes",
+            arcs: match word(Part::Arcs).as_str() {
+                "flat" => Arcs::Flat,
+                "none" => Arcs::None,
+                _ => Arcs::Full,
+            },
+            numbers: match word(Part::Numbers).as_str() {
+                "always" => Numbers::Always,
+                "never" => Numbers::Never,
+                _ => Numbers::Asked,
+            },
+            number,
+            first: whole(Part::From),
+            step: whole(Part::Step).max(1),
+            last: whole(Part::Last),
+            offsets,
+            texts,
+            mark: None,
+            name: String::new(),
+        };
+        style.judge(&mut bad);
+        style
+    }
+
+    /// What a text cannot do without.
+    fn judge(&self, bad: &mut dyn FnMut(Part, String)) {
+        let mut need = |p: Part, any: &[&[W]]| {
+            if !self.texts.contains_key(&p) {
+                return;
+            }
+            for either in any {
+                if !either.iter().any(|w| self.has(p, *w)) {
+                    let names: Vec<String> =
+                        either.iter().map(|w| format!("{{{}}}", w.key())).collect();
+                    bad(p, format!("'{}' has to be in it", names.join(" / ")));
+                }
+            }
+        };
+        need(Part::Rapid, &[&[W::Xw], &[W::Yw], &[W::Zw]]);
+        need(
+            Part::Line,
+            &[&[W::Xw], &[W::Yw], &[W::Zw], &[W::Fw, W::Feed]],
+        );
+        if self.arcs != Arcs::None {
+            for p in [Part::ArcCw, Part::ArcCcw] {
+                need(p, &[&[W::Xw, W::X], &[W::Yw, W::Y], &[W::Fw, W::Feed]]);
+                need(p, &[&[W::Iw, W::Cx, W::Rw], &[W::Jw, W::Cy, W::Rw]]);
+                if self.arcs == Arcs::Full {
+                    need(p, &[&[W::Zw, W::Z]]);
+                }
+            }
+        }
+        let cycles = [
+            Part::Drill,
+            Part::DrillDwell,
+            Part::DrillPeck,
+            Part::Tap,
+            Part::Bore,
+        ];
+        let mut any = false;
+        for p in cycles.into_iter().filter(|p| !self.empty(*p)) {
+            any = true;
+            need(p, &[&[W::X], &[W::Y], &[W::Bottom, W::Down]]);
+        }
+        if any {
+            need(Part::NextHole, &[&[W::X], &[W::Y]]);
+        }
+        if !self.empty(Part::DrillPeck) {
+            need(Part::DrillPeck, &[&[W::Peck, W::PeckUm]]);
+        }
+        if !self.empty(Part::TapOver) {
+            need(
+                Part::TapOver,
+                &[&[W::Bottom, W::Down], &[W::Pitch, W::Feed]],
+            );
+        }
+        need(Part::Dwell, &[&[W::Seconds, W::Ms]]);
+    }
+
+    /// Whether the text of `p` has the word.
+    pub(crate) fn has(&self, p: Part, w: W) -> bool {
+        let of = self.texts.get(&p);
+        of.is_some_and(|t| {
+            t.iter()
+                .flatten()
+                .any(|x| matches!(x, Piece::Word(v, _) if *v == w))
+        })
+    }
+
+    pub(crate) fn empty(&self, p: Part) -> bool {
+        self.texts.get(&p).is_none_or(|t| t.is_empty())
+    }
+
+    /// Whether the control knows the machine's own zero, to take the tool there.
+    pub fn homes(&self) -> bool {
+        !self.empty(Part::Home)
+    }
+
+    pub fn taps(&self) -> bool {
+        !self.empty(Part::Tap) || !self.empty(Part::TapOver)
+    }
+
+    /// Whether it has words for rotary axes.
+    pub fn turns(&self) -> bool {
+        [W::Aw, W::Bw, W::Cw]
+            .iter()
+            .any(|w| self.has(Part::Line, *w))
+    }
+
+    /// Whether it can keep the tool's tip on its way while they turn.
+    pub fn follows(&self) -> bool {
+        self.turns() && !self.empty(Part::TipOn)
+    }
+
+    /// Whether a feed can be the time a move takes.
+    pub fn times(&self) -> bool {
+        !self.empty(Part::Inverse)
+    }
+
+    /// Whether the program's number stands in its programs, and whether lines may be numbered.
+    pub fn numbered(&self) -> (bool, bool) {
+        let named = [Part::Begin, Part::End]
+            .iter()
+            .any(|p| self.has(*p, W::Program));
+        (named, self.numbers == Numbers::Asked)
+    }
+
+    /// Whether the tool's number is written.
+    pub fn names_tools(&self) -> bool {
+        self.has(Part::FirstTool, W::ToolNo) || self.has(Part::Tool, W::ToolNo)
+    }
+
+    pub(crate) fn offset(&self, k: u32) -> String {
+        let at = (k as usize).min(self.offsets.len().saturating_sub(1));
+        self.offsets.get(at).cloned().unwrap_or_default()
+    }
+
+    /// Whether the feed in force after the cycle `p` is the one it was called with.
+    pub(crate) fn leaves_feed(&self, p: Part) -> bool {
+        let of = self.texts.get(&p);
+        of.is_some_and(|t| {
+            t.iter().any(|line| {
+                line.windows(2).any(|w| {
+                    matches!(&w[1], Piece::Word(W::Feed, _))
+                        && matches!(&w[0], Piece::Text(t) if t == "F" || t.ends_with(" F"))
+                })
+            })
+        })
+    }
+
+    /// A number as the control reads it.
+    pub(crate) fn number(&self, v: f64) -> String {
+        let s = format!("{v:.*}", self.decimals);
+        let s = match self.point {
+            Point::Full => s,
+            _ if !s.contains('.') => s,
+            _ => s.trim_end_matches('0').to_string(),
+        };
+        let s = match self.point {
+            Point::Bare => s.trim_end_matches('.').to_string(),
+            Point::Always if !s.contains('.') => format!("{s}."),
+            _ => s,
+        };
+        // (nothing below zero that is written as zero)
+        match s.strip_prefix('-') {
+            Some(t) if t.chars().all(|c| matches!(c, '0' | '.')) => t.into(),
+            _ => s,
+        }
+    }
+
+    /// A number that is a place, with its sign where the control wants one.
+    pub(crate) fn place(&self, v: f64) -> String {
+        let s = self.number(v);
+        match self.sign && !s.starts_with('-') {
+            true => format!("+{s}"),
+            false => s,
+        }
+    }
+
+    pub(crate) fn comment(&self, text: &str, numbered: bool) -> String {
+        let Some((before, after)) = &self.comment else {
+            return String::new();
+        };
+        let text: String = text
+            .chars()
+            .map(|c| match c {
+                '(' if before.contains('(') => '[',
+                ')' if before.contains('(') => ']',
+                c => c,
+            })
+            .collect();
+        let mut t = match self.letters {
+            Letters::Any => text,
+            Letters::Ascii => ascii(&text),
+            Letters::Capitals => ascii(&text).to_ascii_uppercase(),
+        };
+        if self.longest > 0 {
+            let mut room = self.longest.saturating_sub(before.len() + after.len());
+            if self.lines_numbered(numbered) {
+                room = room.saturating_sub(self.numbering(self.last.max(self.first)).len());
+            }
+            if t.chars().count() > room {
+                t = t.chars().take(room).collect();
+            }
+        }
+        format!("{before}{t}{after}")
+    }
+
+    pub(crate) fn lines_numbered(&self, asked: bool) -> bool {
+        match self.numbers {
+            Numbers::Asked => asked,
+            Numbers::Always => true,
+            Numbers::Never => false,
+        }
+    }
+
+    pub(crate) fn numbering(&self, n: u32) -> String {
+        format!("{}{n}{}", self.number.0, self.number.1)
+    }
+
+    /// The number of the line after the one numbered `n`.
+    pub(crate) fn next_number(&self, n: Option<u32>) -> u32 {
+        match n {
+            None => self.first,
+            Some(n) if self.last > 0 && n.saturating_add(self.step) > self.last => self.first,
+            Some(n) => n.saturating_add(self.step),
+        }
+    }
+
+    pub(crate) fn lines_end(&self, text: String) -> String {
+        match self.crlf {
+            true => text.replace('\n', "\r\n"),
+            false => text,
+        }
+    }
+
+    /// The lines of a part, its words as `value` has them; words in force left out unless
+    /// `mode`.
+    pub(crate) fn lines(
+        &self,
+        p: Part,
+        mode: bool,
+        value: &dyn Fn(W) -> Option<Value>,
+    ) -> Vec<String> {
+        let Some(t) = self.texts.get(&p) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for line in t {
+            let (mut s, mut words, mut said) = (String::new(), 0, 0);
+            let put = |s: &mut String, t: &str| {
+                // (no space at the beginning of a line or twice, where a word came out empty)
+                let bare = s.is_empty() || s.ends_with(' ');
+                s.push_str(if bare && words_gap(t) { &t[1..] } else { t });
+            };
+            for (k, x) in line.iter().enumerate() {
+                match x {
+                    Piece::Text(t) if k == 0 => s.push_str(t),
+                    Piece::Text(t) => put(&mut s, t),
+                    Piece::Mode(t) => {
+                        if mode {
+                            s.push_str(t);
+                        }
+                    }
+                    Piece::Word(w, form) => {
+                        words += 1;
+                        let v = value(*w).map(|v| self.say(&v, *form)).unwrap_or_default();
+                        if !v.is_empty() {
+                            said += 1;
+                            s.push_str(&v);
+                        }
+                    }
+                }
+            }
+            if words > 0 && said == 0 {
+                continue;
+            }
+            if !self.spaces && matches!(p.about().kind, Kind::Move(_)) {
+                s.retain(|c| c != ' ');
+            }
+            // (a text within it may have lines of its own)
+            out.extend(s.split('\n').map(|l| l.trim_end().to_string()));
+        }
+        if self.mark == Some(p) {
+            out.iter_mut().for_each(|l| l.push(MARK));
+        }
+        out
+    }
+
+    /// `prog` as `post` writes it, and which of its lines the text of `p` wrote.
+    pub fn marking(self: &Arc<Self>, p: Part, prog: &Program, post: &Post) -> (String, Vec<bool>) {
+        let by = |style: Arc<Style>| {
+            let control = Some(style);
+            crate::post::write(
+                prog,
+                &Post {
+                    control,
+                    ..post.clone()
+                },
+            )
+        };
+        let plain = by(self.clone());
+        let marked = by(Arc::new(Style {
+            mark: Some(p),
+            ..(**self).clone()
+        }));
+        let marks: Vec<bool> = marked.lines().map(|l| l.contains(MARK)).collect();
+        // (a mark must not change what is written)
+        let same = marked.replace(MARK, "") == plain;
+        let marks = match same {
+            true => marks,
+            false => Vec::new(),
+        };
+        (plain, marks)
+    }
+
+    fn say(&self, v: &Value, form: Form) -> String {
+        let number = |v: f64, place: bool| match form {
+            Form::Whole(n) => format!("{:0n$}", v.round().max(0.0) as u64),
+            Form::Size => self.number(v.abs()),
+            Form::AsIs if place => self.place(v),
+            Form::AsIs => self.number(v),
+        };
+        match v {
+            Value::Axis(c, v) => format!("{c}{}", number(*v, true)),
+            Value::Letter(c, v) => format!("{c}{}", number(*v, false)),
+            Value::Place(v) => number(*v, true),
+            Value::Number(v) => number(*v, false),
+            Value::Count(v) => match form {
+                Form::Whole(n) => format!("{v:0n$}"),
+                _ => v.to_string(),
+            },
+            Value::Serial(v) => match form {
+                Form::Whole(n) if n > 0 => {
+                    format!("{:0n$}", u64::from(*v) % 10u64.pow(n as u32))
+                }
+                _ => v.to_string(),
+            },
+            Value::Text(t) => t.clone(),
+        }
+    }
+}
+
+fn words_gap(t: &str) -> bool {
+    t.starts_with(' ')
+}
+
+/// A text taken apart.
+fn pieces(text: &str, words: &[W], modes: bool) -> Result<Template, String> {
+    let mut out = Vec::new();
+    if text.trim().is_empty() {
+        return Ok(out);
+    }
+    for line in text.lines() {
+        let mut of = Vec::new();
+        let mut plain = String::new();
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            let (ends, brace) = match c {
+                '{' => ('}', true),
+                '<' if modes => ('>', false),
+                _ => {
+                    plain.push(c);
+                    rest = &rest[c.len_utf8()..];
+                    continue;
+                }
+            };
+            let Some(end) = rest.find(ends) else {
+                return Err(format!("'{c}' without '{ends}': {line}"));
+            };
+            let word = &rest[1..end];
+            rest = &rest[end + 1..];
+            if !plain.is_empty() {
+                of.push(Piece::Text(std::mem::take(&mut plain)));
+            }
+            if !brace {
+                of.push(Piece::Mode(word.trim().into()));
+                continue;
+            }
+            let (key, form) = match word.split_once(':') {
+                Some((k, f)) => (k.trim(), Some(f.trim())),
+                None => (word.trim(), None),
+            };
+            let w = words.iter().copied().find(|w| w.key() == key);
+            let w = w.ok_or_else(|| match W::ALL.iter().any(|w| w.key() == key) {
+                true => format!("'{{{key}}}' means nothing here"),
+                false => format!("there is no word '{{{key}}}'"),
+            })?;
+            let form = match form {
+                None => Form::AsIs,
+                Some("+") => Form::Size,
+                Some(n) => match n.parse::<usize>() {
+                    Ok(n) if n <= 9 => Form::Whole(n),
+                    _ => return Err(format!("'{{{word}}}': after the colon a number of digits")),
+                },
+            };
+            of.push(Piece::Word(w, form));
+        }
+        if !plain.is_empty() {
+            of.push(Piece::Text(plain));
+        }
+        out.push(of);
+    }
+    Ok(out)
+}
+
+/// `s` in ASCII: Turkish letters without their marks, anything else as `?`.
+pub(crate) fn ascii(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            c if c.is_ascii() => c,
+            '\u{2044}' => '/',
+            'ç' => 'c',
+            'Ç' => 'C',
+            'ğ' => 'g',
+            'Ğ' => 'G',
+            'ı' => 'i',
+            'İ' => 'I',
+            'ö' => 'o',
+            'Ö' => 'O',
+            'ş' => 's',
+            'Ş' => 'S',
+            'ü' => 'u',
+            'Ü' => 'U',
+            'â' => 'a',
+            'î' => 'i',
+            'û' => 'u',
+            _ => '?',
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::post::write;
+
+    fn program() -> Program {
+        let drill = |x: f64| Move::Drill {
+            x,
+            y: 0.0,
+            bottom: -10.0,
+            retract: 2.0,
+            feed: 150.0,
+            cycle: Cycle::Peck(2.5),
+        };
+        let tool = |number| Move::Tool {
+            number,
+            spindle: 2000.0,
+            note: format!("Tool {number}"),
+        };
+        Program {
+            notes: vec!["Kapak (1)".into(), "second line".into()],
+            spindle: 2000.0,
+            moves: vec![
+                tool(4),
+                Move::Rapid {
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    z: None,
+                },
+                Move::Rapid {
+                    x: None,
+                    y: None,
+                    z: Some(20.0),
+                },
+                drill(0.0),
+                drill(10.0),
+                tool(12),
+                Move::Rapid {
+                    x: Some(5.0),
+                    y: Some(0.0),
+                    z: Some(5.0),
+                },
+                Move::Arc {
+                    x: -5.0,
+                    y: 0.0,
+                    z: 5.0,
+                    cx: 0.0,
+                    cy: 0.0,
+                    ccw: true,
+                    feed: 300.0,
+                },
+            ],
+        }
+    }
+
+    fn by(c: &Control) -> String {
+        let style = c.style().unwrap_or_else(|e| panic!("{e:?}"));
+        let post = Post {
+            dialect: c.base,
+            control: Some(Arc::new(style)),
+            ..Post::default()
+        };
+        write(&program(), &post)
+    }
+
+    #[test]
+    fn every_known_control_is_sound_and_survives_a_file() {
+        for d in Dialect::ALL {
+            let mut c = Control::new("Mine", d);
+            assert!(c.style().is_ok(), "{d:?}: {:?}", c.style().err());
+            assert_eq!(by(&c), {
+                let post = Post {
+                    dialect: d,
+                    ..Post::default()
+                };
+                write(&program(), &post)
+            });
+            // (every part has its place in the list, once)
+            for a in PARTS {
+                assert_eq!(Part::from_key(a.key), Some(a.part), "{}", a.key);
+                assert_eq!(PARTS.iter().filter(|b| b.part == a.part).count(), 1);
+            }
+            c.set(Part::Decimals, "2");
+            c.set(Part::End, "M9\nM30\n\n");
+            c.set(Part::Begin, standard(d, Part::Begin));
+            let text = c.write();
+            assert!(!text.contains("[begin]") && text.contains("\ndecimals = 2\n"));
+            assert_eq!(Control::read(&text), Ok(c));
+        }
+    }
+
+    #[test]
+    fn a_fanuc_of_ones_own_calls_the_next_tool_and_writes_what_it_is_told() {
+        let mut c = Control::new("VMC 3", Dialect::Fanuc);
+        c.set(Part::Decimals, "4");
+        c.set(Part::Point, "full");
+        c.set(Part::Arcs, "none");
+        c.set(Part::DrillPeck, "");
+        c.set(Part::Comment, "");
+        let change = "{note}\n{home}\nT{tool:2} M06\nT{next:2}\n{spindle_on}\n{coolant_on}";
+        c.set(Part::FirstTool, change);
+        c.set(Part::Tool, change);
+        let text = by(&c);
+        // the next tool is called, and no line is left where there is none
+        assert!(text.contains("T04 M06\nT12\nS2000 M03\n"), "{text}");
+        assert!(text.contains("T12 M06\nS2000 M03\n"), "{text}");
+        // no comments, no cycle, no arcs; the half circle in short lines on it
+        assert!(!text.contains('(') && !text.contains("G83") && !text.contains("G03"));
+        assert!(text.starts_with("%\nO0001\nG21 "), "{text}");
+        assert!(text.contains("X10.0000"), "{text}");
+        let arc = text.rsplit("T12 M06").next().unwrap();
+        let points = arc.lines().filter_map(|l| {
+            let at = |c: char| {
+                let w = l.split(' ').find(|w| w.starts_with(c))?;
+                w[1..].parse::<f64>().ok()
+            };
+            Some((at('X')?, at('Y')?))
+        });
+        let points: Vec<(f64, f64)> = points.collect();
+        assert!(points.len() > 20);
+        assert!(points.iter().all(|p| (p.0.hypot(p.1) - 5.0).abs() < 1e-3));
+        // the pecks as moves go to the bottom, and the tool comes back up
+        assert!(text.contains("Z-10.0000") && text.contains("Z20.0000"));
+    }
+
+    fn of(dialect: Dialect) -> Post {
+        Post {
+            dialect,
+            coolant: true,
+            arc_tolerance: 0.01,
+            ..Post::default()
+        }
+    }
+
+    #[test]
+    fn the_sample_read_back_goes_the_same_way_on_every_control() {
+        for d in Dialect::ALL {
+            let (style, post) = (Style::standard(d), of(d));
+            let (prog, far) = checked(&style, &post);
+            let far = far.unwrap_or(f64::INFINITY);
+            assert!(far < 0.015, "{d:?}: {far}");
+            // and what each part wrote is found
+            let (text, marks) = style.marking(Part::Tool, &prog, &post);
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(marks.len(), lines.len(), "{d:?}");
+            let marked = |w: &str| lines.iter().zip(&marks).any(|(l, m)| *m && l.contains(w));
+            assert!(!marked("X10") && !marked("X+10"), "{d:?}");
+            if style.names_tools() {
+                assert!(
+                    marked("T2") || marked("T02") || marked("CALL 2"),
+                    "{d:?}: {text}"
+                );
+            }
+            for a in PARTS {
+                assert!(
+                    !style.marking(a.part, &prog, &post).1.is_empty(),
+                    "{d:?} {}",
+                    a.key
+                );
+            }
+        }
+        // a cycle that forgets the bottom of its holes is found out
+        let mut c = Control::new("Odd", Dialect::Fanuc);
+        c.set(
+            Part::Drill,
+            "G98 G81 X{X} Y{Y} Z{retract} R{start} F{feed} (Z{bottom})",
+        );
+        let (_, far) = checked(&Arc::new(c.style().unwrap()), &of(c.base));
+        assert!(far.unwrap() > 1.0);
+    }
+
+    #[test]
+    fn what_is_wrong_is_told_by_its_part() {
+        let mut c = Control::new("Odd", Dialect::Haas);
+        for (p, t, said) in [
+            (Part::Tool, "T{number} M6", "there is no word '{number}'"),
+            (Part::End, "M30 {peck}", "'{peck}' means nothing here"),
+            (
+                Part::Line,
+                "<G1 {x} {y} {z} {f}",
+                "'<' without '>': <G1 {x} {y} {z} {f}",
+            ),
+            (Part::Rapid, "<G0> {x} {y}", "'{z}' has to be in it"),
+            (Part::Decimals, "three", "a whole number is needed"),
+            (Part::Point, "maybe", "one of: bare, always, full"),
+            (
+                Part::Offsets,
+                "54 55",
+                "six are needed, with spaces between them",
+            ),
+            (Part::Comment, "( )", "'{text}' has to be in it"),
+        ] {
+            c.set(p, t);
+            let wrong = c.style().unwrap_err();
+            assert!(
+                wrong.iter().any(|w| w.part == p && w.what == said),
+                "{p:?}: {wrong:?}"
+            );
+            c.reset(p);
+        }
+        assert!(c.style().is_ok());
+        for (text, said) in [
+            ("name = A\n", "it does not say which controller"),
+            ("like = haas\n", "the control has no name"),
+            ("name = A\nlike = selca\n", "no controller 'selca'"),
+            (
+                "name = A\nlike = haas\ncolour = red\n",
+                "line 3: a control has no part 'colour'",
+            ),
+        ] {
+            let e = Control::read(text).unwrap_err();
+            assert!(e.starts_with(said), "{e}");
+        }
+    }
+
+    #[test]
+    fn radius_arcs_are_written_in_parts_that_say_which_way_round() {
+        let mut c = Control::new("R", Dialect::Fanuc);
+        for (p, g) in [(Part::ArcCw, "G02"), (Part::ArcCcw, "G03")] {
+            c.set(p, &format!("<{g}> {{x}} {{y}} {{z}} {{r}} {{f}}"));
+        }
+        let text = by(&c);
+        assert!(
+            text.contains("G03 X0. Y5. R5. F300.\nX-5. Y0. R5.\n"),
+            "{text}"
+        );
+    }
+}

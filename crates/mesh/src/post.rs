@@ -19,7 +19,8 @@
 //! Every dialect writes comments in parentheses, with any parentheses inside them turned into
 //! brackets; all but the plain one write them in ASCII.
 
-use crate::cam::num;
+use crate::control::{Arcs, Part, Style, Value, W};
+use std::sync::Arc;
 
 /// One step of a toolpath.
 #[derive(Clone, Debug, PartialEq)]
@@ -297,16 +298,20 @@ pub enum Dialect {
     Mach3,
     Fanuc,
     Haas,
+    Sinumerik,
+    Heidenhain,
 }
 
 impl Dialect {
-    pub const ALL: [Dialect; 6] = [
+    pub const ALL: [Dialect; 8] = [
         Dialect::Plain,
         Dialect::Grbl,
         Dialect::LinuxCnc,
         Dialect::Mach3,
         Dialect::Fanuc,
         Dialect::Haas,
+        Dialect::Sinumerik,
+        Dialect::Heidenhain,
     ];
 
     pub fn name(self) -> &'static str {
@@ -317,11 +322,13 @@ impl Dialect {
             Dialect::Mach3 => "Mach3",
             Dialect::Fanuc => "Fanuc",
             Dialect::Haas => "Haas",
+            Dialect::Sinumerik => "Siemens Sinumerik",
+            Dialect::Heidenhain => "Heidenhain TNC",
         }
     }
 
     /// A name for files and the command line: `plain`, `grbl`, `linuxcnc`, `mach3`, `fanuc`,
-    /// `haas`.
+    /// `haas`, `sinumerik`, `heidenhain`.
     pub fn key(self) -> &'static str {
         match self {
             Dialect::Plain => "plain",
@@ -330,6 +337,8 @@ impl Dialect {
             Dialect::Mach3 => "mach3",
             Dialect::Fanuc => "fanuc",
             Dialect::Haas => "haas",
+            Dialect::Sinumerik => "sinumerik",
+            Dialect::Heidenhain => "heidenhain",
         }
     }
 
@@ -342,14 +351,6 @@ impl Dialect {
     /// Fanuc-style controllers: `%` lines, `O` numbers, decimal points everywhere.
     pub fn fanuc_like(self) -> bool {
         matches!(self, Dialect::Fanuc | Dialect::Haas)
-    }
-
-    /// Controllers with a tool changer and length offsets.
-    fn changes_tools(self) -> bool {
-        matches!(
-            self,
-            Dialect::LinuxCnc | Dialect::Mach3 | Dialect::Fanuc | Dialect::Haas
-        )
     }
 }
 
@@ -368,6 +369,18 @@ pub struct Post {
     /// Runs of cutting moves on a circle or a line written as one arc (`G2`/`G3`) or one
     /// line where they stay within this distance (mm) of the moves; 0 writes every move.
     pub arc_tolerance: f64,
+    /// A control of your own, in place of the dialect's (which it is like).
+    pub control: Option<Arc<Style>>,
+}
+
+impl Post {
+    /// The texts it writes with.
+    pub fn style(&self) -> Arc<Style> {
+        match &self.control {
+            Some(s) => s.clone(),
+            None => Style::standard(self.dialect),
+        }
+    }
 }
 
 impl Default for Post {
@@ -379,28 +392,37 @@ impl Default for Post {
             line_numbers: false,
             program: 1,
             arc_tolerance: 0.0,
+            control: None,
         }
     }
 }
 
-/// GRBL's line buffer.
-pub const GRBL_LINE: usize = 80;
-
 pub(crate) struct Out<'a> {
     pub(crate) post: &'a Post,
+    pub(crate) style: Arc<Style>,
     pub(crate) text: String,
-    pub(crate) n: u32,
+    /// The number of the line last numbered.
+    n: Option<u32>,
 }
 
-impl Out<'_> {
+impl<'a> Out<'a> {
+    pub(crate) fn new(post: &'a Post, style: Arc<Style>) -> Out<'a> {
+        Out {
+            post,
+            style,
+            text: String::new(),
+            n: None,
+        }
+    }
+
     /// A program line, numbered if asked.
     pub(crate) fn line(&mut self, s: &str) {
-        if self.post.line_numbers {
-            self.n = if self.n >= 99990 { 10 } else { self.n + 10 };
-            self.text.push_str(&format!("N{} ", self.n));
+        if self.style.lines_numbered(self.post.line_numbers) {
+            let n = self.style.next_number(self.n);
+            self.text.push_str(&self.style.numbering(n));
+            self.n = Some(n);
         }
-        self.text.push_str(s);
-        self.text.push('\n');
+        self.bare(s);
     }
 
     /// A line outside the numbering (`%`, the `O` line).
@@ -410,36 +432,11 @@ impl Out<'_> {
     }
 
     pub(crate) fn number(&self, v: f64) -> String {
-        if self.post.dialect.fanuc_like() {
-            decimal(v)
-        } else {
-            num(v)
-        }
+        self.style.number(v)
     }
 
     pub(crate) fn comment(&self, text: &str) -> String {
-        let text: String = text
-            .chars()
-            .map(|c| match c {
-                '(' => '[',
-                ')' => ']',
-                c => c,
-            })
-            .collect();
-        let d = self.post.dialect;
-        if d == Dialect::Plain {
-            return format!("({text})");
-        }
-        let mut t = ascii(&text);
-        if d.fanuc_like() {
-            t = t.to_ascii_uppercase();
-        }
-        if d == Dialect::Grbl {
-            // room for the parentheses and a line number
-            let room = GRBL_LINE - 2 - if self.post.line_numbers { 7 } else { 0 };
-            t.truncate(room);
-        }
-        format!("({t})")
+        self.style.comment(text, self.post.line_numbers)
     }
 
     /// `G0`/`G1` as the dialect spells them.
@@ -451,62 +448,41 @@ impl Out<'_> {
         }
     }
 
-    fn axes(&self, x: Option<f64>, y: Option<f64>, z: Option<f64>) -> String {
-        let mut s = String::new();
-        for (name, v) in [('X', x), ('Y', y), ('Z', z)] {
-            if let Some(v) = v {
-                if !s.is_empty() {
-                    s.push(' ');
-                }
-                s.push(name);
-                s.push_str(&self.number(v));
-            }
+    /// The lines of a part of the control; whether there were any.
+    fn put(&mut self, p: Part, value: &dyn Fn(W) -> Option<Value>) -> bool {
+        self.put_move(p, true, value)
+    }
+
+    fn put_move(&mut self, p: Part, mode: bool, value: &dyn Fn(W) -> Option<Value>) -> bool {
+        let lines = self.style.lines(p, mode, value);
+        self.put_lines(&lines);
+        !lines.is_empty()
+    }
+
+    /// The text of a part as the value of a word.
+    fn within(&self, p: Part, value: &dyn Fn(W) -> Option<Value>) -> Option<Value> {
+        let lines = self.style.lines(p, true, value);
+        (!lines.is_empty()).then(|| Value::Text(lines.join("\n")))
+    }
+
+    fn remark(&mut self, text: &str) {
+        let line = self.comment(text);
+        if !line.is_empty() {
+            self.line(&line);
         }
-        s
     }
-}
 
-/// `v` to three decimals with the decimal point always written (`10.`, `-2.5`, `0.`).
-fn decimal(v: f64) -> String {
-    let s = format!("{v:.3}");
-    let s = s.trim_end_matches('0');
-    if s == "-0." {
-        "0.".into()
-    } else {
-        s.into()
+    /// What this control cannot do: said, and the program stops there.
+    fn cannot(&mut self, what: &str) {
+        self.remark(what);
+        self.put(Part::Stop, &|_| None);
     }
-}
-
-/// `s` in ASCII: Turkish letters without their marks, anything else as `?`.
-fn ascii(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            c if c.is_ascii() => c,
-            '\u{2044}' => '/',
-            'ç' => 'c',
-            'Ç' => 'C',
-            'ğ' => 'g',
-            'Ğ' => 'G',
-            'ı' => 'i',
-            'İ' => 'I',
-            'ö' => 'o',
-            'Ö' => 'O',
-            'ş' => 's',
-            'Ş' => 'S',
-            'ü' => 'u',
-            'Ü' => 'U',
-            'â' => 'a',
-            'î' => 'i',
-            'û' => 'u',
-            _ => '?',
-        })
-        .collect()
 }
 
 /// What the writer knows of the machine's state.
 #[derive(Default)]
 struct State {
-    /// The motion word in force (dialects other than the plain one); `None` after a cycle.
+    /// The motion word in force; `None` after a cycle.
     mode: Option<u8>,
     feed: Option<f64>,
     /// Where the tool is, once moves have set it.
@@ -519,6 +495,8 @@ struct State {
     tool: Option<u32>,
     /// The canned cycle in force: its bottom, retract plane, feed and kind.
     cycle: Option<(f64, f64, f64, Cycle)>,
+    /// The tools the program changes to, in order, and how many it has come to.
+    all_tools: Vec<u32>,
     tools: usize,
     /// The spindle's speed last asked for.
     rpm: f64,
@@ -527,30 +505,60 @@ struct State {
     /// Feeds are given as one over the minutes a move takes (`G93`).
     inverse: bool,
     turn: Turn,
+    /// The work offset in force.
+    offset: u32,
 }
 
 impl Out<'_> {
-    fn spindle(&mut self, rpm: f64) {
-        if self.post.dialect.fanuc_like() {
-            self.line(&format!("S{} M03", rpm.round().max(0.0) as u64));
-        } else {
-            self.line(&format!("M3 S{}", num(rpm)));
-        }
-        if self.post.coolant {
-            self.line(if self.post.dialect.fanuc_like() {
-                "M08"
-            } else {
-                "M8"
-            });
+    /// The tool's length, on a line of its own.
+    fn length(&mut self, st: &mut State) {
+        if let Some(t) = st.offset_due.take() {
+            self.put(Part::Length, &|w| tool_word(w, t));
         }
     }
 
-    fn offset(&self, t: u32) -> String {
-        if self.post.dialect.fanuc_like() {
-            format!("G43 H{t:02}")
-        } else {
-            format!("G43 H{t}")
-        }
+    /// The tool whose length is still to be taken into account after tool `t` came in.
+    fn due(&self, t: u32) -> Option<u32> {
+        (!self.style.empty(Part::Length)).then_some(t)
+    }
+
+    /// The first tool, or another one.
+    fn tool(&mut self, st: &mut State, number: u32, rpm: f64, note: Option<&str>) {
+        let p = match st.tools {
+            0 => Part::FirstTool,
+            _ => Part::Tool,
+        };
+        let coolant = self.post.coolant;
+        let note = note.map(|n| self.comment(n)).filter(|n| !n.is_empty());
+        let next = st.all_tools.get(st.tools + 1).copied();
+        let spin = rpm > 0.0;
+        let value = |w: W| match w {
+            W::Note => note.clone().map(Value::Text),
+            W::ToolNo => Some(Value::Count(number)),
+            W::Next => next.map(Value::Count),
+            W::Rpm => Some(Value::Number(rpm)),
+            W::Wcs => Some(Value::Text(self.style.offset(st.offset))),
+            W::SpindleOnW if spin => {
+                self.within(Part::SpindleOn, &|w| spindle_word(w, rpm, number))
+            }
+            W::SpindleOffW if st.tools > 0 => self.within(Part::SpindleOff, &|_| None),
+            W::CoolantOnW if spin && coolant => self.within(Part::CoolantOn, &|_| None),
+            W::CoolantOffW if st.tools > 0 && coolant && !st.dry => {
+                self.within(Part::CoolantOff, &|_| None)
+            }
+            W::HomeW => self.within(Part::Home, &|_| None),
+            W::StopW => self.within(Part::Stop, &|_| None),
+            _ => None,
+        };
+        let lines = self.style.lines(p, true, &value);
+        self.put_lines(&lines);
+        st.tools += 1;
+        st.dry = false;
+        st.tool = Some(number);
+        st.rpm = rpm;
+        st.offset_due = self.due(number);
+        // (the change leaves the tool elsewhere)
+        (st.mode, st.x, st.y, st.z) = (None, None, None, None);
     }
 
     /// All the axes at once.
@@ -558,48 +566,71 @@ impl Out<'_> {
         self.end_cycle(st);
         let inverse = matches!(pace, Pace::Minutes(_));
         if inverse != st.inverse {
-            self.line(if inverse { "G93" } else { "G94" });
+            if inverse && !self.style.times() {
+                self.cannot("no feed by time here: the rotary axes cannot turn while cutting");
+            }
+            let p = match inverse {
+                true => Part::Inverse,
+                false => Part::ByMinute,
+            };
+            self.put(p, &|_| None);
             (st.inverse, st.feed) = (inverse, None);
         }
-        if let Some(t) = st.offset_due.take() {
-            let o = self.offset(t);
-            self.line(&o);
-        }
+        self.length(st);
         let g = u8::from(pace != Pace::Rapid);
-        let plain = self.post.dialect == Dialect::Plain;
-        let mut words = Vec::new();
-        if plain || st.mode != Some(g) {
-            words.push(self.word(g));
-        }
-        let was = [st.x, st.y, st.z];
+        let repeat = self.style.repeat;
         let moves =
             |o: &Self, v: f64, was: Option<f64>| was.map(|w| o.number(w)) != Some(o.number(v));
-        for (k, name) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+        let was = [st.x, st.y, st.z];
+        let mut words: Vec<(W, Value)> = Vec::new();
+        for (k, (w, name)) in [(W::Xw, 'X'), (W::Yw, 'Y'), (W::Zw, 'Z')]
+            .into_iter()
+            .enumerate()
+        {
             if moves(self, at[k], was[k]) {
-                words.push(format!("{name}{}", self.number(at[k])));
+                words.push((w, Value::Axis(name, at[k])));
             }
         }
         for (k, t) in turn.iter().enumerate() {
             if let Some((c, v)) = t {
                 if moves(self, *v, st.turn[k].map(|t| t.1)) {
-                    words.push(format!("{c}{}", self.number(*v)));
+                    words.extend(rotary(*c).map(|w| (w, Value::Axis(*c, *v))));
                 }
             }
         }
         // (nothing moves by as much as is written)
-        if words.iter().all(|w| w.starts_with('G')) {
+        if words.is_empty() {
             return;
+        }
+        if words.len()
+            > words
+                .iter()
+                .filter(|w| self.style.has(Part::Line, w.0))
+                .count()
+        {
+            self.cannot("no rotary axes on this controller");
         }
         match pace {
             // (every such line carries its own)
-            Pace::Minutes(m) => words.push(format!("F{}", self.number(1.0 / m.max(1e-5)))),
-            Pace::Feed(f) if plain || st.feed != Some(f) => {
-                words.push(format!("F{}", self.number(f)));
-                st.feed = Some(f);
+            Pace::Minutes(m) => {
+                let f = 1.0 / m.max(1e-5);
+                words.push((W::Fw, Value::Letter('F', f)));
+                words.push((W::Feed, Value::Number(f)));
             }
-            _ => {}
+            Pace::Feed(f) => {
+                if repeat || st.feed != Some(f) {
+                    words.push((W::Fw, Value::Letter('F', f)));
+                    st.feed = Some(f);
+                }
+                words.push((W::Feed, Value::Number(f)));
+            }
+            Pace::Rapid => {}
         }
-        self.line(&words.join(" "));
+        let p = match g {
+            0 => Part::Rapid,
+            _ => Part::Line,
+        };
+        self.put_move(p, repeat || st.mode != Some(g), &|w| one_of(&words, w));
         st.mode = Some(g);
         (st.x, st.y, st.z) = (Some(at[0]), Some(at[1]), Some(at[2]));
         st.turn = *turn;
@@ -608,7 +639,7 @@ impl Out<'_> {
     /// Feeds are millimetres a minute again.
     fn by_the_minute(&mut self, st: &mut State) {
         if std::mem::take(&mut st.inverse) {
-            self.line("G94");
+            self.put(Part::ByMinute, &|_| None);
             st.feed = None;
         }
     }
@@ -616,14 +647,12 @@ impl Out<'_> {
     /// Ends a canned cycle in force.
     fn end_cycle(&mut self, st: &mut State) {
         if st.cycle.take().is_some() {
-            self.line("G80");
+            self.put(Part::EndCycle, &|_| None);
             st.mode = None;
         }
     }
 
     fn rapid(&mut self, st: &mut State, x: Option<f64>, y: Option<f64>, z: Option<f64>) {
-        let axes = self.axes(x, y, z);
-        let d = self.post.dialect;
         // (to where the tool is already: no move)
         let there = |to: Option<f64>, at: Option<f64>| match (to, at) {
             (None, _) => true,
@@ -631,30 +660,27 @@ impl Out<'_> {
             _ => false,
         };
         let stays = there(x, st.x) && there(y, st.y) && there(z, st.z);
-        if axes.is_empty() || stays && d != Dialect::Plain {
+        let repeat = self.style.repeat;
+        if [x, y, z] == [None; 3] || stays && !repeat {
             return;
         }
         self.end_cycle(st);
-        let mut line = String::new();
-        if d == Dialect::Plain || st.mode != Some(0) {
-            line.push_str(&self.word(0));
-            line.push(' ');
-        }
-        if let Some(t) = st.offset_due.take() {
+        let mut words = places(x, y, z);
+        if let Some(t) = st.offset_due {
             // the length offset comes in with the first move along Z
-            if z.is_some() && x.is_none() && y.is_none() {
-                line.push_str(&self.offset(t));
-                line.push(' ');
-            } else if z.is_none() {
-                // (over the work first: the offset waits for the way down)
-                st.offset_due = Some(t);
-            } else {
-                let o = self.offset(t);
-                self.line(&o);
+            if z.is_some() && x.is_none() && y.is_none() && self.style.has(Part::Rapid, W::LengthW)
+            {
+                st.offset_due = None;
+                let length = self.within(Part::Length, &|w| tool_word(w, t));
+                words.extend(length.map(|l| (W::LengthW, l)));
+            } else if z.is_some() {
+                self.length(st);
             }
+            // (over the work first: the offset waits for the way down)
         }
-        line.push_str(&axes);
-        self.line(&line);
+        self.put_move(Part::Rapid, repeat || st.mode != Some(0), &|w| {
+            one_of(&words, w)
+        });
         st.mode = Some(0);
         if z.is_some() {
             st.z = z;
@@ -671,32 +697,23 @@ impl Out<'_> {
         f: f64,
         restate: bool,
     ) {
-        let axes = self.axes(x, y, z);
-        if axes.is_empty() {
+        if [x, y, z] == [None; 3] {
             return;
         }
         self.end_cycle(st);
-        if let Some(t) = st.offset_due.take() {
-            let o = self.offset(t);
-            self.line(&o);
-        }
+        self.length(st);
         // (the plain dialect restates as asked, and whenever the motion was another)
-        let (word, with_feed) = if self.post.dialect == Dialect::Plain {
+        let (word, with_feed) = if self.style.repeat {
             (restate || st.mode != Some(1), restate)
         } else {
             (st.mode != Some(1), st.feed != Some(f))
         };
-        let mut line = String::new();
-        if word {
-            line.push_str(&self.word(1));
-            line.push(' ');
-        }
-        line.push_str(&axes);
+        let mut words = places(x, y, z);
+        words.push((W::Feed, Value::Number(f)));
         if with_feed {
-            line.push_str(" F");
-            line.push_str(&self.number(f));
+            words.push((W::Fw, Value::Letter('F', f)));
         }
-        self.line(&line);
+        self.put_move(Part::Line, word, &|w| one_of(&words, w));
         st.mode = Some(1);
         st.feed = Some(f);
         if z.is_some() {
@@ -715,10 +732,7 @@ impl Out<'_> {
             return;
         };
         self.end_cycle(st);
-        if let Some(t) = st.offset_due.take() {
-            let o = self.offset(t);
-            self.line(&o);
-        }
+        self.length(st);
         let written = |v: f64| self.number(v).parse::<f64>().unwrap_or(v);
         let (sx, sy, ex, ey) = (written(sx), written(sy), written(x), written(y));
         let (dx, dy) = (ex - sx, ey - sy);
@@ -732,32 +746,36 @@ impl Out<'_> {
             (c[0], c[1])
         };
         let g = if ccw { 3 } else { 2 };
-        let mut line = String::new();
-        if self.post.dialect == Dialect::Plain || st.mode != Some(g) {
-            line.push_str(&self.word(g));
-            line.push(' ');
-        }
-        let zs = self.number(z);
-        let z_moves = st.z.map(|v| self.number(v)) != Some(zs.clone());
-        line.push_str(&self.axes(Some(x), Some(y), z_moves.then_some(z)));
-        line.push_str(&format!(
-            " I{} J{}",
-            self.number(cx - sx),
-            self.number(cy - sy)
-        ));
+        let z_moves = st.z.map(|v| self.number(v)) != Some(self.number(z));
+        let mut words = places(Some(x), Some(y), z_moves.then_some(z));
+        words.extend([
+            (W::X, Value::Place(x)),
+            (W::Y, Value::Place(y)),
+            (W::Z, Value::Place(z)),
+            (W::Iw, Value::Axis('I', cx - sx)),
+            (W::Jw, Value::Axis('J', cy - sy)),
+            (W::Rw, Value::Letter('R', (cx - sx).hypot(cy - sy))),
+            (W::Cx, Value::Place(cx)),
+            (W::Cy, Value::Place(cy)),
+            (W::Feed, Value::Number(f)),
+        ]);
         if st.feed != Some(f) {
-            line.push_str(" F");
-            line.push_str(&self.number(f));
+            words.push((W::Fw, Value::Letter('F', f)));
         }
-        self.line(&line);
+        let p = match ccw {
+            true => Part::ArcCcw,
+            false => Part::ArcCw,
+        };
+        let word = self.style.repeat || st.mode != Some(g);
+        self.put_move(p, word, &|w| one_of(&words, w));
         st.mode = Some(g);
         st.feed = Some(f);
         st.z = Some(z);
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// A hole as plain moves (GRBL; LinuxCNC's tapping): down to the retract plane, the cycle, back up to where
-    /// the tool started.
+    /// A hole as plain moves (GRBL; LinuxCNC's tapping): down to the retract plane, the cycle,
+    /// back up to where the tool started.
     fn drill_moves(
         &mut self,
         st: &mut State,
@@ -769,17 +787,16 @@ impl Out<'_> {
         c: Cycle,
     ) {
         let start = st.z.unwrap_or(r).max(r);
-        if let (Cycle::Tap(_), Dialect::Grbl) = (c, self.post.dialect) {
-            let line = self.comment("not tapped: this controller cannot turn the spindle back");
-            self.line(&line);
+        if matches!(c, Cycle::Tap(_)) && self.style.empty(Part::TapOver) {
+            self.remark("not tapped: this controller cannot turn the spindle back");
             return;
         }
         self.rapid(st, Some(x), Some(y), None);
         self.rapid(st, None, None, Some(r));
         match c {
-            Cycle::Tap(pitch) => {
-                let line = format!("G33.1 Z{} K{}", self.number(bottom), num(pitch));
-                self.line(&line);
+            Cycle::Tap(_) => {
+                let words = hole_words([x, y], bottom, r, start, f, st.rpm, c);
+                self.put(Part::TapOver, &|w| one_of(&words, w));
                 // (it ends where it began)
                 st.mode = None;
             }
@@ -790,7 +807,7 @@ impl Out<'_> {
             Cycle::Drill => self.cut(st, None, None, Some(bottom), f, false),
             Cycle::Dwell(s) => {
                 self.cut(st, None, None, Some(bottom), f, false);
-                self.line(&format!("G4 P{}", num(s)));
+                self.wait(s);
             }
             Cycle::Peck(q) => {
                 // back down at rapid to a little above the last peck's bottom
@@ -813,12 +830,21 @@ impl Out<'_> {
         self.rapid(st, None, None, Some(start));
     }
 
+    fn wait(&mut self, seconds: f64) {
+        self.put(Part::Dwell, &|w| match w {
+            W::Seconds => Some(Value::Number(seconds)),
+            W::Ms => Some(Value::Number(1000.0 * seconds)),
+            _ => None,
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     /// A hole as a canned cycle: the whole cycle on its first hole, only the position on the
     /// next ones while the cycle stays the same.
     fn drill_cycle(
         &mut self,
         st: &mut State,
+        p: Part,
         x: f64,
         y: f64,
         bottom: f64,
@@ -826,157 +852,289 @@ impl Out<'_> {
         f: f64,
         c: Cycle,
     ) {
-        if let Some(t) = st.offset_due.take() {
-            let o = self.offset(t);
-            self.line(&o);
-        }
+        self.length(st);
         let key = (bottom, r, f, c);
-        let at = format!("X{} Y{}", self.number(x), self.number(y));
+        let start = st.z.unwrap_or(r).max(r);
+        let words = hole_words([x, y], bottom, r, start, f, st.rpm, c);
+        let value = |w: W| one_of(&words, w);
         if st.cycle == Some(key) {
-            self.line(&at);
+            self.put(Part::NextHole, &value);
             return;
         }
-        let d = self.post.dialect;
-        if let (Cycle::Tap(_), Dialect::Fanuc) = (c, d) {
-            self.line(&format!("M29 S{}", st.rpm.round().max(0.0) as u64));
-        }
-        let (g, extra) = match c {
-            Cycle::Tap(_) => (84, String::new()),
-            Cycle::Bore => (85, String::new()),
-            Cycle::Drill => (81, String::new()),
-            Cycle::Dwell(s) => (
-                82,
-                match d {
-                    // Fanuc: milliseconds, a whole number
-                    Dialect::Fanuc => format!(" P{}", (s * 1000.0).round().max(0.0) as u64),
-                    Dialect::Haas => format!(" P{}", decimal(s)),
-                    _ => format!(" P{}", num(s)),
-                },
-            ),
-            Cycle::Peck(q) => (
-                83,
-                match d {
-                    // Fanuc: a whole number of least input increments (0.001 mm), as Q takes
-                    // no decimal point on many Fanucs; this assumes standard notation (DPI = 0
-                    // in parameter 3401): with calculator-type notation it would read as mm
-                    Dialect::Fanuc => format!(" Q{}", (q * 1000.0).round().max(1.0) as u64),
-                    _ => format!(" Q{}", self.number(q)),
-                },
-            ),
-        };
-        let line = format!(
-            "G98 G{g} {at} Z{} R{}{extra} F{}",
-            self.number(bottom),
-            self.number(r),
-            self.number(f)
-        );
-        self.line(&line);
+        self.put(p, &value);
         st.cycle = Some(key);
         st.mode = None;
-        st.feed = Some(f);
+        st.feed = self.style.leaves_feed(p).then_some(f);
+    }
+
+    fn put_lines(&mut self, lines: &[String]) {
+        for l in lines {
+            let mut c = l.chars();
+            let outside = match c.next() {
+                Some('%' | ' ') => true,
+                Some('O') => c.next().is_some_and(|c| c.is_ascii_digit()),
+                _ => false,
+            };
+            match outside {
+                true => self.bare(l),
+                false => self.line(l),
+            }
+        }
+    }
+}
+
+fn one_of(words: &[(W, Value)], w: W) -> Option<Value> {
+    words.iter().find(|x| x.0 == w).map(|x| x.1.clone())
+}
+
+fn places(x: Option<f64>, y: Option<f64>, z: Option<f64>) -> Vec<(W, Value)> {
+    [(W::Xw, 'X', x), (W::Yw, 'Y', y), (W::Zw, 'Z', z)]
+        .into_iter()
+        .filter_map(|(w, c, v)| Some((w, Value::Axis(c, v?))))
+        .collect()
+}
+
+fn rotary(c: char) -> Option<W> {
+    match c {
+        'A' => Some(W::Aw),
+        'B' => Some(W::Bw),
+        'C' => Some(W::Cw),
+        _ => None,
+    }
+}
+
+fn tool_word(w: W, number: u32) -> Option<Value> {
+    (w == W::ToolNo).then_some(Value::Count(number))
+}
+
+fn spindle_word(w: W, rpm: f64, number: u32) -> Option<Value> {
+    match w {
+        W::Rpm => Some(Value::Number(rpm)),
+        w => tool_word(w, number),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hole_words(
+    [x, y]: [f64; 2],
+    bottom: f64,
+    retract: f64,
+    start: f64,
+    feed: f64,
+    rpm: f64,
+    c: Cycle,
+) -> Vec<(W, Value)> {
+    let mut out = vec![
+        (W::X, Value::Place(x)),
+        (W::Y, Value::Place(y)),
+        (W::Bottom, Value::Place(bottom)),
+        (W::Retract, Value::Place(retract)),
+        (W::Start, Value::Place(start)),
+        (W::Down, Value::Place(bottom - retract)),
+        (W::Back, Value::Place(start - retract)),
+        (W::Feed, Value::Number(feed)),
+        (W::Rpm, Value::Number(rpm)),
+    ];
+    match c {
+        Cycle::Dwell(s) => out.extend([
+            (W::Seconds, Value::Number(s)),
+            (W::Ms, Value::Number(1000.0 * s)),
+        ]),
+        Cycle::Peck(q) => out.extend([
+            (W::Peck, Value::Number(q)),
+            (W::PeckUm, Value::Number((1000.0 * q).max(1.0))),
+        ]),
+        Cycle::Tap(pitch) => out.push((W::Pitch, Value::Number(pitch))),
+        Cycle::Drill | Cycle::Bore => {}
+    }
+    out
+}
+
+/// The arcs of `prog` a control cannot read as short lines no farther than `tol` from them,
+/// and arcs given by their radius in halves where they go round too far for that.
+fn straightened(prog: &Program, arcs: Arcs, by_radius: bool, tol: f64) -> Program {
+    let mut at = [None::<f64>; 3];
+    let mut moves = Vec::with_capacity(prog.moves.len());
+    for m in &prog.moves {
+        match *m {
+            Move::Arc {
+                x,
+                y,
+                z,
+                cx,
+                cy,
+                ccw,
+                feed,
+            } => {
+                let (from, r) = match at {
+                    [Some(a), Some(b), _] => ([a - cx, b - cy], (a - cx).hypot(b - cy)),
+                    _ => ([0.0; 2], 0.0),
+                };
+                let level = at[2].is_none_or(|a| (a - z).abs() < 1e-9);
+                let keep = match arcs {
+                    Arcs::Full => true,
+                    Arcs::Flat => level,
+                    Arcs::None => false,
+                };
+                let a0 = from[1].atan2(from[0]);
+                let turn = std::f64::consts::TAU;
+                let sweep =
+                    (((y - cy).atan2(x - cx) - a0) * if ccw { 1.0 } else { -1.0 }).rem_euclid(turn);
+                let sweep = if sweep < 1e-9 { turn } else { sweep };
+                let parts = match (keep, r > 0.0) {
+                    (_, false) => 1,
+                    (true, _) if !by_radius => 1,
+                    (true, _) => (sweep / 3.0).ceil() as usize,
+                    (false, _) => {
+                        let step = 2.0 * (1.0 - (tol / r).min(1.0)).acos();
+                        (sweep / step.clamp(1e-3, 1.0)).ceil() as usize
+                    }
+                }
+                .max(1);
+                let z0 = at[2].unwrap_or(z);
+                for k in 1..=parts {
+                    let t = k as f64 / parts as f64;
+                    let a = a0 + t * if ccw { sweep } else { -sweep };
+                    let (px, py, pz) = match k == parts {
+                        true => (x, y, z),
+                        false => (cx + r * a.cos(), cy + r * a.sin(), z0 + t * (z - z0)),
+                    };
+                    moves.push(match keep {
+                        true => Move::Arc {
+                            x: px,
+                            y: py,
+                            z: pz,
+                            cx,
+                            cy,
+                            ccw,
+                            feed,
+                        },
+                        false => Move::Cut {
+                            x: Some(px),
+                            y: Some(py),
+                            z: (!level).then_some(pz),
+                            feed,
+                            restate: false,
+                        },
+                    });
+                }
+            }
+            ref m => moves.push(m.clone()),
+        }
+        match *m {
+            Move::Rapid { x, y, z } | Move::Cut { x, y, z, .. } => {
+                at = [x.or(at[0]), y.or(at[1]), z.or(at[2])];
+            }
+            Move::Arc { x, y, z, .. } => at = [Some(x), Some(y), Some(z)],
+            Move::Drill { x, y, .. } => (at[0], at[1]) = (Some(x), Some(y)),
+            Move::Axes { at: p, .. } => at = p.map(Some),
+            Move::Probe { set_z, .. } => at[2] = Some(set_z),
+            Move::Tool { .. } | Move::Side { .. } | Move::Follow(_) => at = [None; 3],
+            _ => {}
+        }
+    }
+    Program {
+        moves,
+        ..prog.clone()
+    }
+}
+
+/// A program's title as a name: letters, digits and `_`.
+fn name_of(title: Option<&String>, number: u32) -> String {
+    let mut out = String::new();
+    for c in crate::control::ascii(title.map_or("", |t| t)).chars() {
+        match c.is_ascii_alphanumeric() {
+            true => out.push(c),
+            false if !out.is_empty() && !out.ends_with('_') => out.push('_'),
+            false => {}
+        }
+    }
+    out.truncate(24);
+    let out = out.trim_end_matches('_');
+    match out.chars().any(|c| c.is_ascii_alphabetic()) {
+        true => out.into(),
+        false => format!("P{number:04}"),
     }
 }
 
 /// `prog` as G-code for `post`'s controller.
 pub fn write(prog: &Program, post: &Post) -> String {
-    let fitted;
-    let prog = if post.arc_tolerance > 0.0 {
-        fitted = crate::arcfit::fit(prog, post.arc_tolerance);
-        &fitted
-    } else {
-        prog
-    };
-    let d = post.dialect;
-    let mut o = Out {
-        post,
-        text: String::new(),
-        n: 0,
-    };
-    let fanuc = d.fanuc_like();
-    let mut notes = prog.notes.iter();
-    if fanuc {
-        o.bare("%");
-        let name = match d {
-            Dialect::Fanuc => format!("O{:04}", post.program % 10_000),
-            _ => format!("O{:05}", post.program % 100_000),
+    let style = post.style();
+    let mut made;
+    let mut prog = prog;
+    if post.arc_tolerance > 0.0 && style.arcs != Arcs::None {
+        made = crate::arcfit::fit(prog, post.arc_tolerance);
+        prog = &made;
+    }
+    let by_radius = [Part::ArcCw, Part::ArcCcw]
+        .iter()
+        .any(|p| style.has(*p, W::Rw));
+    if style.arcs != Arcs::Full || by_radius {
+        let tol = match post.arc_tolerance > 0.0 {
+            true => post.arc_tolerance,
+            false => 0.005,
         };
-        match notes.next() {
-            Some(title) => {
-                let line = format!("{name} {}", o.comment(title));
-                o.bare(&line);
-            }
-            None => o.bare(&name),
-        }
+        made = straightened(prog, style.arcs, by_radius, tol);
+        prog = &made;
     }
-    for note in notes {
-        let line = o.comment(note);
-        o.line(&line);
-    }
-    o.line(match d {
-        Dialect::Plain => "G21 G90 G17 G94",
-        Dialect::Grbl => "G21 G90 G17 G94 G54",
-        Dialect::LinuxCnc | Dialect::Mach3 => "G21 G90 G17 G94 G40 G49 G80 G54",
-        Dialect::Fanuc => "G21 G90 G17 G94 G40 G49 G80 G54",
-        Dialect::Haas => "G00 G17 G21 G40 G49 G80 G90 G94 G54",
-    });
+    let mut o = Out::new(post, style.clone());
+    let notes: Vec<String> = prog.notes.iter().map(|n| o.comment(n)).collect();
+    let notes: Vec<String> = notes.into_iter().filter(|n| !n.is_empty()).collect();
+    let titled = usize::from(style.has(Part::Begin, W::Title));
+    let name = name_of(prog.notes.first(), post.program);
+    let frame = |w: W| match w {
+        // (as many digits as the control takes, the last ones of a longer number)
+        W::Program => Some(Value::Serial(post.program)),
+        W::Name => Some(Value::Text(name.clone())),
+        W::Title => notes.first().cloned().map(Value::Text),
+        W::Notes => (notes.len() > titled).then(|| Value::Text(notes[titled..].join("\n"))),
+        W::Wcs => Some(Value::Text(style.offset(0))),
+        _ => None,
+    };
+    o.put(Part::Begin, &frame);
     let mut st = State {
         rpm: prog.spindle,
+        all_tools: prog
+            .moves
+            .iter()
+            .filter_map(|m| match m {
+                Move::Tool { number, .. } => Some(*number),
+                _ => None,
+            })
+            .collect(),
         ..State::default()
     };
     // a program with tool changes of its own takes its first tool from them
-    if !prog.moves.iter().any(|m| matches!(m, Move::Tool { .. })) {
-        let t = post.tool;
-        match d {
-            Dialect::LinuxCnc | Dialect::Mach3 => o.line(&format!("T{t} M6")),
-            Dialect::Fanuc => {
-                o.line("G91 G28 Z0.");
-                o.line("G90");
-                o.line(&format!("T{t} M06"));
-            }
-            Dialect::Haas => o.line(&format!("T{t} M06")),
-            Dialect::Plain | Dialect::Grbl => {}
-        }
+    if st.all_tools.is_empty() {
         // (a torch or a beam is switched on by the program itself, where it cuts)
-        if prog.spindle > 0.0 {
-            o.spindle(prog.spindle);
-        }
-        st.offset_due = d.changes_tools().then_some(t);
-        st.tool = Some(t);
+        o.tool(&mut st, post.tool, prog.spindle, None);
+        st.tools = 0;
     }
     for m in &prog.moves {
         if !matches!(m, Move::Axes { .. } | Move::Note(_)) {
             o.by_the_minute(&mut st);
         }
         match m {
-            Move::Note(text) => {
-                let line = o.comment(text);
-                o.line(&line);
-            }
+            Move::Note(text) => o.remark(text),
             // (no controller reads it, and leaving out the turn would cut into the work)
-            Move::Lean { .. } => {
-                let line = o.comment("a leaning tool: no rotary axes are known for it");
-                o.line(&line);
-                o.line(if fanuc { "M00" } else { "M0" });
-            }
+            Move::Lean { .. } => o.cannot("a leaning tool: no rotary axes are known for it"),
             Move::Axes { at, turn, pace } => o.all(&mut st, *at, turn, *pace),
             Move::Follow(on) => {
                 o.end_cycle(&mut st);
                 let t = st.tool.unwrap_or(post.tool);
+                let wcs = style.offset(st.offset);
+                let value = |w: W| match w {
+                    W::Wcs => Some(Value::Text(wcs.clone())),
+                    w => tool_word(w, t),
+                };
                 if *on {
                     st.offset_due = None;
-                    match d {
-                        Dialect::Fanuc => o.line(&format!("G43.4 H{t:02}")),
-                        Dialect::Haas => o.line(&format!("G234 H{t:02}")),
-                        _ => {
-                            let line = o.offset(t);
-                            o.line(&line);
-                        }
+                    if !o.put(Part::TipOn, &value) {
+                        o.cannot("the tool's tip cannot be followed on this controller");
                     }
                 } else {
-                    if fanuc {
-                        o.line("G49");
-                    }
-                    st.offset_due = d.changes_tools().then_some(t);
+                    o.put(Part::TipOff, &value);
+                    st.offset_due = o.due(t);
                 }
                 (st.mode, st.x, st.y, st.z) = (None, None, None, None);
             }
@@ -996,35 +1154,34 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 note,
             } => {
                 o.end_cycle(&mut st);
-                if post.coolant && st.tools > 0 {
-                    o.line(if fanuc { "M09" } else { "M9" });
-                    st.dry = true;
-                }
-                if st.tools > 0 {
-                    o.line(if fanuc { "M05" } else { "M5" });
-                }
-                match d {
-                    Dialect::Fanuc | Dialect::Haas => {
-                        o.line("G91 G28 Z0.");
-                        o.line("G90");
+                st.offset = *offset;
+                let note = Some(o.comment(note)).filter(|n| !n.is_empty());
+                let turned = |c: char| {
+                    let t = turn.iter().find(|t| t.0 == c)?;
+                    Some(Value::Axis(c, t.1))
+                };
+                let (running, t) = (st.tools > 0, st.tool.unwrap_or(post.tool));
+                let lines = style.lines(Part::Side, true, &|w| match w {
+                    W::Note => note.clone().map(Value::Text),
+                    W::Wcs => Some(Value::Text(style.offset(*offset))),
+                    W::Aw => turned('A'),
+                    W::Bw => turned('B'),
+                    W::Cw => turned('C'),
+                    W::SpindleOffW if running => o.within(Part::SpindleOff, &|_| None),
+                    W::CoolantOffW if running && post.coolant => {
+                        o.within(Part::CoolantOff, &|_| None)
                     }
-                    Dialect::LinuxCnc | Dialect::Mach3 => o.line("G53 G0 Z0"),
-                    Dialect::Plain | Dialect::Grbl => {}
-                }
-                let line = o.comment(note);
-                o.line(&line);
-                if *stop {
-                    o.line(if fanuc { "M00" } else { "M0" });
-                }
-                o.line(&format!("G{}", 54 + offset.min(&5)));
-                if !turn.is_empty() {
-                    let axes = turn.iter().map(|(c, v)| format!(" {c}{}", o.number(*v)));
-                    let line = format!("{}{}", o.word(0), axes.collect::<String>());
-                    o.line(&line);
+                    W::HomeW => o.within(Part::Home, &|_| None),
+                    W::StopW if *stop => o.within(Part::Stop, &|_| None),
+                    w => tool_word(w, t),
+                });
+                o.put_lines(&lines);
+                if running && post.coolant && style.has(Part::Side, W::CoolantOffW) {
+                    st.dry = true;
                 }
                 // where the tool is counts anew, its length too
                 (st.mode, st.x, st.y, st.z) = (None, None, None, None);
-                st.offset_due = st.tool.filter(|_| d.changes_tools());
+                st.offset_due = st.tool.and_then(|t| o.due(t));
                 let mut to = turn.iter().map(|t| Some(*t));
                 st.turn = [to.next().flatten(), to.next().flatten()];
             }
@@ -1032,46 +1189,34 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 o.end_cycle(&mut st);
                 if *on {
                     st.rpm = *rpm;
-                }
-                if !*on {
-                    o.line(if fanuc { "M05" } else { "M5" });
-                } else if fanuc {
-                    o.line(&format!("S{} M03", rpm.round().max(0.0) as u64));
-                } else {
-                    let m = if *laser && d == Dialect::Grbl {
-                        "M4"
-                    } else {
-                        "M3"
+                    let t = st.tool.unwrap_or(post.tool);
+                    let p = match *laser && !style.empty(Part::LaserOn) {
+                        true => Part::LaserOn,
+                        false => Part::SpindleOn,
                     };
-                    o.line(&format!("{m} S{}", num(*rpm)));
-                }
-                if *on && std::mem::take(&mut st.dry) {
-                    o.line(if fanuc { "M08" } else { "M8" });
+                    o.put(p, &|w| spindle_word(w, *rpm, t));
+                    if std::mem::take(&mut st.dry) {
+                        o.put(Part::CoolantOn, &|_| None);
+                    }
+                } else {
+                    o.put(Part::SpindleOff, &|_| None);
                 }
             }
             Move::Dwell(seconds) => {
                 o.end_cycle(&mut st);
-                let line = match d {
-                    Dialect::Fanuc => format!("G04 X{}", decimal(*seconds)),
-                    Dialect::Haas => format!("G04 P{}", decimal(*seconds)),
-                    _ => format!("G4 P{}", num(*seconds)),
-                };
-                o.line(&line);
+                o.wait(*seconds);
             }
             Move::Probe { z, feed, set_z } => {
                 o.end_cycle(&mut st);
-                let line = if fanuc {
-                    format!("G31 Z{} F{}", decimal(*z), decimal(*feed))
-                } else {
-                    format!("G38.2 Z{} F{}", num(*z), num(*feed))
-                };
-                o.line(&line);
-                let set = if fanuc {
-                    format!("G92 Z{}", decimal(*set_z))
-                } else {
-                    format!("G92 Z{}", num(*set_z))
-                };
-                o.line(&set);
+                let made = o.put(Part::Probe, &|w| match w {
+                    W::Z => Some(Value::Place(*z)),
+                    W::Feed => Some(Value::Number(*feed)),
+                    W::Set => Some(Value::Place(*set_z)),
+                    _ => None,
+                });
+                if !made {
+                    o.cannot("no height sensing on this controller");
+                }
                 // the motion and feed in force are the probe's now
                 st.mode = None;
                 st.feed = None;
@@ -1093,12 +1238,18 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 feed,
                 cycle,
             } => {
-                let synchronised = matches!(cycle, Cycle::Tap(_)) && d == Dialect::LinuxCnc;
-                if d == Dialect::Grbl || synchronised {
+                let p = match cycle {
+                    Cycle::Drill => Part::Drill,
+                    Cycle::Dwell(_) => Part::DrillDwell,
+                    Cycle::Peck(_) => Part::DrillPeck,
+                    Cycle::Tap(_) => Part::Tap,
+                    Cycle::Bore => Part::Bore,
+                };
+                if style.empty(p) {
                     o.end_cycle(&mut st);
                     o.drill_moves(&mut st, *x, *y, *bottom, *retract, *feed, *cycle);
                 } else {
-                    o.drill_cycle(&mut st, *x, *y, *bottom, *retract, *feed, *cycle);
+                    o.drill_cycle(&mut st, p, *x, *y, *bottom, *retract, *feed, *cycle);
                 }
             }
             Move::Tool {
@@ -1107,33 +1258,7 @@ pub fn write(prog: &Program, post: &Post) -> String {
                 note,
             } => {
                 o.end_cycle(&mut st);
-                let first = st.tools == 0;
-                st.tools += 1;
-                st.tool = Some(*number);
-                let line = o.comment(note);
-                o.line(&line);
-                if !first && post.coolant && !std::mem::take(&mut st.dry) {
-                    o.line(if fanuc { "M09" } else { "M9" });
-                }
-                if d.changes_tools() {
-                    if !first {
-                        o.line(if fanuc { "M05" } else { "M5" });
-                    }
-                    if d == Dialect::Fanuc {
-                        o.line("G91 G28 Z0.");
-                        o.line("G90");
-                    }
-                    o.line(&format!("T{number} {}", if fanuc { "M06" } else { "M6" }));
-                    st.offset_due = Some(*number);
-                } else if !first {
-                    // by hand: stop the spindle and the program
-                    o.line("M5");
-                    o.line("M0");
-                }
-                o.spindle(*spindle);
-                st.rpm = *spindle;
-                // (the change leaves the tool elsewhere)
-                (st.mode, st.x, st.y, st.z) = (None, None, None, None);
+                o.tool(&mut st, *number, *spindle, Some(note));
             }
         }
         // where the tool is in the plane (arcs start from there)
@@ -1159,19 +1284,14 @@ pub fn write(prog: &Program, post: &Post) -> String {
     }
     o.by_the_minute(&mut st);
     o.end_cycle(&mut st);
-    if post.coolant {
-        o.line(if fanuc { "M09" } else { "M9" });
-    }
-    o.line(if fanuc { "M05" } else { "M5" });
-    if fanuc {
-        o.line("G91 G28 Z0.");
-        o.line("G90");
-    }
-    o.line("M30");
-    if fanuc {
-        o.bare("%");
-    }
-    o.text
+    let ended = style.lines(Part::End, true, &|w| match w {
+        W::SpindleOffW => o.within(Part::SpindleOff, &|_| None),
+        W::CoolantOffW if post.coolant => o.within(Part::CoolantOff, &|_| None),
+        W::HomeW => o.within(Part::Home, &|_| None),
+        w => frame(w),
+    });
+    o.put_lines(&ended);
+    style.lines_end(o.text)
 }
 
 #[cfg(test)]
@@ -1459,6 +1579,18 @@ mod tests {
         assert!(text.contains("D3 ball") && text.contains("op at 2"));
     }
     use super::*;
+    use crate::cam::num;
+
+    /// Those whose programs are nothing but letters and numbers (the others' are read back by
+    /// `gcode`'s tests).
+    const ISO: [Dialect; 6] = [
+        Dialect::Plain,
+        Dialect::Grbl,
+        Dialect::LinuxCnc,
+        Dialect::Mach3,
+        Dialect::Fanuc,
+        Dialect::Haas,
+    ];
     use crate::cam::{rest_rough, rough, CamParams, PreviousTool, Toolpath};
     use crate::csg::{boolean, BoolOp};
     use crate::finish::{finish, Cutter, Finish, FinishParams, Strategy};
@@ -1691,7 +1823,7 @@ mod tests {
         let prog = program();
         let plain = replay(&write(&prog, &Post::default()));
         assert!(plain.len() > 50);
-        for d in Dialect::ALL {
+        for d in ISO {
             for line_numbers in [false, true] {
                 let post = Post {
                     dialect: d,
@@ -1834,7 +1966,7 @@ mod tests {
         });
         prog.moves.extend(helix);
         let tol = 0.01;
-        for d in Dialect::ALL {
+        for d in ISO {
             let lines = Post {
                 dialect: d,
                 ..Post::default()
@@ -1951,7 +2083,7 @@ mod tests {
             };
             let text = write(&prog, &post);
             for l in text.lines() {
-                assert!(l.len() <= GRBL_LINE, "{} chars: {l}", l.len());
+                assert!(l.len() <= 80, "{} chars: {l}", l.len());
                 let code = l.split('(').next().unwrap();
                 assert!(!code.contains('T') && !code.contains("M6") && !code.contains("G43"));
                 assert!(!l.starts_with('%'));
@@ -1992,7 +2124,9 @@ mod tests {
             assert_eq!(Dialect::from_key(d.key()), Some(d));
         }
         assert_eq!(Dialect::from_key(" FANUC "), Some(Dialect::Fanuc));
-        assert_eq!(Dialect::from_key("heidenhain"), None);
+        assert_eq!(Dialect::from_key("selca"), None);
+        let fanuc = Style::standard(Dialect::Fanuc);
+        let decimal = |v: f64| fanuc.number(v);
         assert_eq!(decimal(10.0), "10.");
         assert_eq!(decimal(-2.5), "-2.5");
         assert_eq!(decimal(-0.0001), "0.");

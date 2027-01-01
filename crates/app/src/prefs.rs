@@ -25,6 +25,20 @@ pub fn path() -> Option<PathBuf> {
     Some(dir.join("nurbix").join("prefs.json"))
 }
 
+/// Another file kept beside the preferences.
+pub fn beside(name: &str) -> Option<PathBuf> {
+    let at = path()?.with_file_name(name);
+    // (on a Mac the tools were under .config before: they stay where they are)
+    if cfg!(target_os = "macos") && !at.exists() {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let old = home.map(|h| h.join(".config").join("nurbix").join(name));
+        if let Some(old) = old.filter(|o| o.exists()) {
+            return Some(old);
+        }
+    }
+    Some(at)
+}
+
 fn read_all() -> serde_json::Value {
     path()
         .and_then(|p| std::fs::read_to_string(p).ok())
