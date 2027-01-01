@@ -733,3 +733,51 @@ fn a_bolt_finds_its_other_end_and_holds_by_friction() {
     let e = work(&s, &w.0, &w.1, &|_| true).unwrap_err();
     assert!(e.contains("in line"), "{e}");
 }
+
+/// A plate held at one end and loaded across at the other, three fifths of it taken away.
+#[test]
+fn the_shape_found_bears_what_the_body_did() {
+    let w = world(vec![(block(80.0, 40.0, 8.0), [0.0; 3])]);
+    let (root, tip) = (
+        face(&w.1, 1, |p| p.x < 1e-9),
+        face(&w.1, 1, |p| p.x > 80.0 - 1e-9),
+    );
+    let push = What::Force([0.0, -1000.0, 0.0]);
+    let mut s = study(1, &[(root, What::Fixed), (tip, push)]);
+    let whole = figure(&run(&s, &w), "largest displacement");
+    s.kind = Kind::Shape;
+    (s.shape.share, s.shape.cubes, s.shape.through) = (40.0, 6000, Some(2));
+    s.shape.mirror[1] = true;
+    let o = run(&s, &w);
+    let found = &o.found.as_ref().unwrap().mesh;
+    assert!(found.is_closed());
+    let (lo, hi) = found.bounds().unwrap();
+    assert!(lo.length() < 1e-6 && (hi - Vec3::new(80.0, 40.0, 8.0)).length() < 1e-6);
+    close(found.signed_volume() / (80.0 * 40.0 * 8.0), 0.4, 0.06);
+    close(figure(&o, "stays"), 40.0, 0.06);
+    // (a plate thinned evenly to this weight, its ends kept as they are, would give way
+    // 2.9 times as far)
+    let more = figure(&o, "gives way more");
+    assert!(more > 1.1 && more < 2.6, "{more}");
+    // and the solid made of it, meshed by itself, says the same
+    close(figure(&o, "largest displacement") / whole, more, 0.15);
+    let (_, f) = o.reactions[0];
+    assert!((f - Vec3::new(0.0, 1000.0, 0.0)).length() < 10.0, "{f:?}");
+    assert!(o.borne(&s), "{:?}", o.figures);
+    // the same on both sides of its middle
+    let m = nurbix_mesh::TriMesh::clone(found);
+    let side = |up: bool| -> f64 {
+        let all = (0..m.triangles.len()).map(|t| m.triangle_vertices(t));
+        all.filter(|t| (t[0].y > 20.0) == up)
+            .map(|[a, b, c]| (b - a).cross(c - a).length())
+            .sum()
+    };
+    close(side(true), side(false), 0.08);
+    let refused = |s: &Study| work(s, &w.0, &w.1, &|_| true).unwrap_err();
+    s.shape.keep = 100.0;
+    assert!(refused(&s).contains("has to stay"));
+    (s.shape.keep, s.shape.share) = (0.0, 99.0);
+    assert!(refused(&s).contains("between 2 and 95"));
+    s.acts.truncate(1);
+    assert!(refused(&s).contains("nothing acts"));
+}

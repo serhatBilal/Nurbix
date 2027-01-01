@@ -1301,6 +1301,7 @@ impl Body {
             nodes: nodes[..self.outer as usize].to_vec(),
             face: tris.iter().map(|t| t.1).collect(),
             tris: tris.into_iter().map(|t| t.0).collect(),
+            ..Skin::default()
         };
         Ok(Filled {
             mesh: TetMesh { nodes, tets },

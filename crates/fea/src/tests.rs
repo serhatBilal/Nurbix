@@ -1595,3 +1595,52 @@ fn a_tightened_bolt_takes_little_of_what_pulls_until_the_joint_opens() {
         assert_eq!(c.pressing == 0, opens);
     }
 }
+
+/// A load across a wall at a distance from it is carried best by two bars at 45°, which no
+/// other shape of the same volume beats (Michell): it moves by 4 F L² / (E V).
+#[test]
+fn what_stays_of_a_plate_between_a_wall_and_a_load_is_two_bars() {
+    use crate::topology::{stiffest, Wish};
+    let (long, high, thick) = (40.0, 90.0, 4.0);
+    let (mesh, _, _) = box_bar([long, high, thick], [20, 46, 2]);
+    let on = boundary_of(&mesh);
+    let middle = |b: &crate::mesh::BoundaryFace| {
+        let six = crate::solve::face_six(&mesh, b);
+        six.iter()
+            .fold(Vec3::ZERO, |s, n| s + mesh.nodes[*n as usize])
+            / 6.0
+    };
+    let end: Vec<_> = (on.iter().copied())
+        .filter(|b| {
+            let p = middle(b);
+            p.x > long - 1e-6 && (p.y - 0.5 * high).abs() < 2.0
+        })
+        .collect();
+    let force = 100.0;
+    let p = Problem {
+        fixed: nodes_at_x(&mesh, 0.0),
+        slides: Vec::new(),
+        loads: vec![(end, Load::Force(Vec3::new(0.0, -force, 0.0)))],
+        ..stretching(&mesh, Vec::new())
+    };
+    let share = 0.12;
+    let wish = Wish {
+        share,
+        thinnest: 4.0,
+        cubes: 14400,
+        keep: &|_| false,
+        mirror: [false, true, false],
+        through: Some(2),
+    };
+    let s = stiffest(&p, &wish, &|_| true).unwrap();
+    let whole = solve(&p, 1e-8).unwrap();
+    let loads = crate::solve::nodal_loads(&mesh, &p.loads);
+    let moved = |u: &[Vec3]| -> f64 { u.iter().zip(&loads).map(|(u, f)| u.dot(*f)).sum() };
+    let least = {
+        let v = share * long * high * thick;
+        4.0 * force * force * long * long / (p.material.young * v)
+    };
+    let is = s.softer * moved(&whole.displacement);
+    assert!((s.share - share).abs() < 0.01 * share);
+    assert!(is > least && is < 1.05 * least, "{is} for {least}");
+}

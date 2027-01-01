@@ -517,7 +517,12 @@ mod tests {
             "strength/solid.rs",
             "strength/thin.rs",
             "strength/beams.rs",
+            "strength/shape.rs",
+            "strength/bolts.rs",
+            "strength/shaken.rs",
             "app/fea.rs",
+            "app/fea/shaping.rs",
+            "app/fea/shaking.rs",
             "element.rs",
             "element/bearing.rs",
             "element/gears.rs",
@@ -562,7 +567,7 @@ mod tests {
                     }
                     let told = said.contains(|c: char| c.is_lowercase())
                         && !lit.contains(['/', '=', '_', '\n'])
-                        && !["MPa", "Hz", " kW"].contains(&&*lit)
+                        && !["MPa", "Hz", " kW", " g"].contains(&&*lit)
                         && !["DIN ", "ISO 2338", " β"]
                             .iter()
                             .any(|s| lit.starts_with(s));

@@ -71,6 +71,7 @@ fn only(s: &Tris, of: &HashSet<u32>) -> Tris {
         nodes: s.nodes.clone(),
         tris,
         face,
+        ..Tris::default()
     }
 }
 

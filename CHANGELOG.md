@@ -203,6 +203,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   time** to a load there at once, a pulse or a table, played or looked at moment by moment; and **random
   vibration** from a table of levels (g²/Hz), with root mean squares and three times those. Assistants ask for
   them through the `strength` tool.
+- **The lightest stiff shape (topology optimisation).** A strength study can look for the shape a part should have: give
+  the room there is, what holds and loads it and how much may stay, and it finds where the material belongs. It can
+  be the same on both sides, or all along an axis to be cut out of a plate, with a thinnest wall. The shape is then
+  meshed and checked under the same loads, and can be taken as a body.
 - **Bolts and friction in strength studies.** Pick the hole under a bolt's head and it is tightened: the hole at its
   other end and whether it has a nut there are found, size and strength class are chosen from lists, the torque is
   told. The outcome shows what every bolt bears before and after the loads, how near it is to yielding, and how much

@@ -26,6 +26,7 @@ pub mod skin;
 pub mod solve;
 pub mod stuff;
 pub mod thermal;
+pub mod topology;
 
 pub use assembly::{solve_assembly, AssemblySolution, Body};
 pub use buckling::{buckling, Buckling, BucklingMode};

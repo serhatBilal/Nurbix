@@ -417,6 +417,7 @@ Limits:
 - **Response in time**: a load there at once, a pulse (square, half a sine, triangle, sawtooth) or a table of times and shares, on the loads or as a shake of the supports. The colours are the most at any time; the movement can be played or looked at moment by moment.
 - **Random vibration**: a shake given by its levels (g²/Hz by frequency), as in tests of electronics and transport. Told are the root mean square of the stress and three times that, which is passed for 0.3 % of the time and is what the colours and the safety factor are of.
 - **Buckling**: how many times the loads the part buckles at.
+- **Lightest stiff shape (topology)**: the body is the room there is; told is which part of it has to stay so that it bears the loads on its faces as stiffly as that much material can, and the shape found is checked as the solid it is (see below).
 - **Heat transfer**: the steady temperatures between faces held at a temperature, heated, or cooled by convection, and what flows through each.
 
 The body is **taken as** one of three:
@@ -434,6 +435,8 @@ The body is **taken as** one of three:
 **With others**: only the body, or the visible bodies touching it as well, **glued** to it or **pressing on** it (they may slide and lift off; bodies that overlap are taken as a press fit), with the **friction** given: 0 is none. With friction the outcome tells how much of it is used up, which is how near the bodies are to sliding on each other as a whole. Their meshes need not match. A body held by contact alone that slides away is an error with the body's number.
 
 **Bolts** tighten bodies that press on each other. Pick the wall of the hole the head stands over and press **+ Bolt**: the hole in line with it in the farthest body is found, and with it whether the bolt is screwed in there (a hole no wider than the bolt) or has a nut behind. Given are its **size**, its **strength class** (4.6 to 12.9, A2-70, A4-80), the force it is **tightened to** (0: seven tenths of what it yields at; the torque that takes is told) and how wide its head and nut, or the washers under them, bear. The bolt itself is not meshed: it pulls its two seats together with its force and is as stiff as its thread and length make it. The outcome tells for every bolt its force when tight and with the loads on, the share of its yield strength that is, and whether the joint opens. Bending of the bolt and the strength of the threads are not looked at.
+
+**What is wanted of the shape** (the lightest stiff shape): how much of the body **stays** (%), its **thinnest wall**, and how deep the body is **kept under the faces** held and loaded. **+ Stays** keeps it under other faces too, such as one a neighbour sits on. The shape can be **the same on both sides** of the body's middle and **the same all along** an axis, to be cut out of a plate. It is looked for in small cubes, roughly, finely or very finely (a minute or two to many minutes; the status bar tells how far it is and **Cancel** ends it). What is found is smoothed, cut by the body's own faces, meshed and put under the same loads once more: the outcome shows that solid, its weight, how much more it gives way than the whole body, and its stress and safety factor. **Take as a body** makes a mesh body of it; *Mesh ▸ Mesh to solid* gives that faces, or draw the part after it. The shape is the stiffest of its weight, not one of least stress: where the stress is too high, let more of the body stay. Overhangs for printing and undercuts for moulds are not looked at.
 
 **Material**: steels, stainless steels, cast iron, aluminium, titanium, brass, copper and plastics with usual least values, every figure of which can be changed. What is bought has its own certificate.
 
@@ -465,11 +468,12 @@ Checked against theory in the tests:
 | Two glued halves of a bar and one piece | 0.05 % |
 | A tightened bolt under a pull, before and after the joint opens (the two springs side by side) | 0.1 % |
 | A pressed strip pulled out against friction: how far its end comes | 1 % |
+| The stiffest shape between two supports and a load (two bars at 45°, by Michell), its compliance | 1 % |
 | Blocks pushed sideways: held up to what friction bears, and not beyond | 1 % |
 
 What it does not do: large movements (all is worked out on the shape before it bends), impact, and welds. Stress at a sharp inner corner grows without end as elements get smaller; round the corner as it will be made to get a figure there. Results are estimates for design, not certified calculations.
 
-Demo scenes: `--demo fea`, `modal`, `buckling`, `thermal`, `bonded`, `contact`, `bolted`, `harmonic`, `transient`, `random`, `yielding`, `thin`, `frame`.
+Demo scenes: `--demo fea`, `modal`, `buckling`, `thermal`, `bonded`, `contact`, `bolted`, `harmonic`, `transient`, `random`, `topology`, `yielding`, `thin`, `frame`.
 
 **Analysis ▸ Tolerance chain…:** how much the distance between two faces of an assembly varies when every part keeps to its tolerances. Pick the first face (F2), **Take the picked face**, then the second; both flat, or round (their axes count), and parallel.
 

@@ -14,6 +14,9 @@ pub struct Skin {
     pub nodes: Vec<Vec3>,
     pub tris: Vec<[u32; 3]>,
     pub face: Vec<u32>,
+    /// From this one on faces are uneven by themselves (a shape found in cubes): their small
+    /// bends ask for no small triangles.
+    pub rough: Option<u32>,
 }
 
 /// A node on a line of the surface, by the line it is on; one where lines meet or end stays.
@@ -105,6 +108,10 @@ pub fn weld(points: &[Vec3], tris: &[[u32; 3]], face: &[u32], tol: f64) -> Skin 
 }
 
 impl Skin {
+    fn is_rough(&self, face: u32) -> bool {
+        self.rough.is_some_and(|r| face >= r)
+    }
+
     fn normal(&self, t: [u32; 3]) -> Vec3 {
         let [a, b, c] = t.map(|n| self.nodes[n as usize]);
         (b - a).cross(c - a)
@@ -205,11 +212,12 @@ pub(crate) struct Lines {
 impl Lines {
     fn find(s: &Skin, was: Option<&[Vec3]>) -> Lines {
         let mut edges = HashSet::new();
-        let fold = 30f64.to_radians().cos();
+        let fold = [30.0, 70.0].map(|a: f64| a.to_radians().cos());
         for (e, on) in s.edges() {
             let stays = match on[..] {
                 [a, b] => {
                     let (m, n) = (s.normal(s.tris[a as usize]), s.normal(s.tris[b as usize]));
+                    let fold = fold[usize::from(s.is_rough(s.face[a as usize]))];
                     s.face[a as usize] != s.face[b as usize]
                         || (was.is_none() && m.dot(n) < fold * m.length() * n.length())
                 }
@@ -395,13 +403,21 @@ fn bent_size(bend: f64, size: f64, fine: f64) -> f64 {
     size.min(bend.max((fine * size).min(3.0 * bend)))
 }
 
+/// [`bent_size`] of a face that is uneven by itself.
+fn rough_size(bend: f64, size: f64) -> f64 {
+    size.min(bend.max(0.6 * size))
+}
+
 /// About how many triangles [`even`] makes of a surface for elements inside of it.
 pub fn count(s: &Skin, size: &dyn Fn(u32) -> f64, fine: f64) -> f64 {
     let lines = Lines::find(s, None);
     let bends = bends(s, &lines);
     let own = s.tris.iter().zip(&s.face).zip(bends);
     own.map(|((t, f), b)| {
-        let h = bent_size(b, size(*f), fine);
+        let h = match s.is_rough(*f) {
+            true => rough_size(b, size(*f)),
+            false => bent_size(b, size(*f), fine),
+        };
         0.5 * s.normal(*t).length() / (0.4 * h * h)
     })
     .sum()
@@ -508,12 +524,17 @@ fn wanted(
                 .get(f)
                 .and_then(|b_| b_.nearest((a + b + c) / 3.0));
             let by = near.map_or(f64::MAX, |n| shape.round[f][n.1 as usize]);
-            bent_size(by, sizes[f], fine)
+            match s.is_rough(*f) {
+                true => rough_size(by, sizes[f]),
+                false => bent_size(by, sizes[f], fine),
+            }
         })
         .collect();
-    for (t, w) in s.tris.iter().zip(&bent) {
+    let mut rough = vec![false; s.nodes.len()];
+    for ((t, f), w) in s.tris.iter().zip(&s.face).zip(&bent) {
         for n in t {
             out[*n as usize] = out[*n as usize].min(*w);
+            rough[*n as usize] |= s.is_rough(*f);
         }
     }
     out.par_iter_mut().enumerate().for_each(|(i, w)| {
@@ -522,7 +543,10 @@ fn wanted(
                 .lines
                 .nearest(s.nodes[i])
                 .map_or(f64::MAX, |n| shape.bend[n.1 as usize]);
-            *w = bent_size(bend, *w, fine);
+            *w = match rough[i] {
+                true => rough_size(bend, *w),
+                false => bent_size(bend, *w, fine),
+            };
         }
     });
     for _ in 0..12 {

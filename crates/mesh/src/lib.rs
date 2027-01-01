@@ -19,6 +19,7 @@ pub mod gcode;
 pub mod gltf;
 pub mod heal;
 pub mod io;
+pub mod iso;
 pub mod klartext;
 pub mod lean;
 pub mod lod;

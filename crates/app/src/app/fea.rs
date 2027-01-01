@@ -82,6 +82,8 @@ enum Do {
     Drop,
     Add(What),
     Bolt,
+    /// The shape found as a body of its own.
+    Take,
     Remove(usize),
     Spin,
     Export(bool),
@@ -309,7 +311,7 @@ impl NurbixApp {
         let size = (v3(hi) - v3(lo)).length();
         match (o.kind, far > 0.0) {
             (_, false) => 0.0,
-            (Kind::Static | Kind::Harmonic | Kind::Transient, _) => {
+            (Kind::Static | Kind::Shape | Kind::Harmonic | Kind::Transient, _) => {
                 // a round figure
                 let v = 0.08 * size / far;
                 let by = 10f64.powf(v.log10().floor());
@@ -453,6 +455,7 @@ impl NurbixApp {
                 }
             }
             Do::Add(w) => self.fea_add(w),
+            Do::Take => self.fea_take_shape(),
             Do::Bolt => {
                 let wide = self.selected_face.and_then(|(b, f)| {
                     let part = self.part_of(b)?;
@@ -624,6 +627,7 @@ impl NurbixApp {
             stuff_ui(ui, &mut study);
             acts_ui(ui, &mut study, bodies, state, joints, &mut ask);
             shaking::shaken_ui(ui, &mut study);
+            shaping::shape_ui(ui, &mut study);
             whole_ui(ui, &mut study, &mut ask);
             ui.add_space(6.0);
             ui.label(
@@ -684,7 +688,7 @@ impl NurbixApp {
             self.fea_marks(&painter, &on, s);
             self.fea_probe(ui, rect, s);
         }
-        if shown.is_none_or(|s| s.outcome.kind == Kind::Static) {
+        if shown.is_none_or(|s| s.outcome.kind.still()) {
             self.fea_acts(&painter, rect, &on, shown.is_none());
         }
     }
@@ -899,7 +903,7 @@ impl NurbixApp {
             )
         };
         let times = self.fea_scale(o);
-        let bent = matches!(o.kind, Kind::Static | Kind::Harmonic | Kind::Transient);
+        let bent = o.kind.still() || matches!(o.kind, Kind::Harmonic | Kind::Transient);
         let under = (bent && times > 0.0).then(|| tf!("drawn bent {} times", short(times)));
         // at the left, clear of the view cube, on a card so it reads over any model
         let pal = crate::ui::palette(ui.ctx());
@@ -1009,6 +1013,7 @@ fn said(w: &What) -> String {
             short(*t)
         ),
         What::Bolt(b) => format!("{} M{} {}", tr("Bolt"), short(b.size), b.class.label()),
+        What::Kept => tr("Stays as it is").into(),
     }
 }
 
@@ -1152,7 +1157,7 @@ fn outcome_ui(
             });
             redraw |= was != state.measure;
             ui.end_row();
-            let two = o.kind == Kind::Static;
+            let two = o.kind.still();
             if two && o.skins.first().is_some_and(|s| s.moves.len() > 1) {
                 ui.label(tr("State"));
                 let was = state.shape;
@@ -1163,6 +1168,9 @@ fn outcome_ui(
                 ui.end_row();
             }
         });
+    }
+    if let Some(f) = &o.found {
+        shaping::found_ui(ui, f, ask);
     }
     if o.skins.iter().any(|s| !s.moves.is_empty()) {
         ui.horizontal(|ui| {
@@ -1522,7 +1530,7 @@ fn acts_ui(
             }
         });
     };
-    let mut bolt = false;
+    let (mut bolt, mut kept) = (false, false);
     ui.horizontal_wrapped(|ui| {
         if study.kind != Kind::Heat {
             add(
@@ -1570,9 +1578,16 @@ fn acts_ui(
             let tip = "Through the picked round hole, where its head stands, and the one in line with it in the next body";
             bolt = ui.button(tr("+ Bolt")).on_hover_text(tr(tip)).clicked();
         }
+        if study.kind == Kind::Shape {
+            let tip = "The body stays as it is under the picked face, as it does under those held and loaded";
+            kept = ui.button(tr("+ Stays")).on_hover_text(tr(tip)).clicked();
+        }
     });
     if bolt {
         ask.push(Do::Bolt);
+    }
+    if kept {
+        ask.push(Do::Add(What::Kept));
     }
 }
 
@@ -1617,6 +1632,7 @@ fn act_ui(ui: &mut egui::Ui, a: &mut Act) {
             *h = h.max(0.0);
         }
         What::Bolt(b) => bolt_ui(ui, b),
+        What::Kept => {}
     }
 }
 
@@ -1743,7 +1759,7 @@ fn whole_ui(ui: &mut egui::Ui, study: &mut Study, ask: &mut Vec<Do>) {
             }
         }
     });
-    if study.kind != Kind::Static {
+    if !study.kind.still() {
         return;
     }
     if study.model == As::Solid && study.join == Join::Alone {
@@ -1841,3 +1857,4 @@ fn wear_ui(ui: &mut egui::Ui, w: &mut Wear) {
 
 mod demos;
 mod shaking;
+mod shaping;

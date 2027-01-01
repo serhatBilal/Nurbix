@@ -172,6 +172,44 @@ impl NurbixApp {
         });
     }
 
+    /// `--demo topology`: the lightest arm between a wall it is held at by two holes and a load
+    /// on a third.
+    pub(in crate::app) fn demo_topology(&mut self) {
+        use nurbix_brep::primitives::{box_part, cylinder_part};
+        use nurbix_brep::xform::Xform;
+        use nurbix_mesh::csg::BoolOp;
+        let mut arm = box_part(160.0, 80.0, 20.0);
+        let holes = [[14.0, 14.0, 6.0], [14.0, 66.0, 6.0], [144.0, 40.0, 8.0]];
+        for [x, y, r] in holes {
+            let at = Xform::translation(Vec3::new(x, y, -1.0));
+            let hole = cylinder_part(r, 22.0).transformed(&at);
+            match nurbix_brep::boolean(&arm, &hole, BoolOp::Subtract) {
+                Ok(p) => arm = p,
+                Err(_) => return,
+            }
+        }
+        let arm = Arc::new(arm);
+        let walls = holes.map(|[x, y, r]| {
+            let on = |p: Vec3| ((p.x - x).hypot(p.y - y) - r).abs() < 0.3;
+            arm.faces.iter().position(|f| {
+                matches!(f.surface, nurbix_brep::Surface::Cylinder { .. })
+                    && f.loops[0].polyline(0.1).into_iter().all(on)
+            })
+        });
+        let id = self.add(Geometry::Brep(arm.clone()), [0.0; 3]);
+        let what = [What::Fixed, What::Fixed, What::Bearing([0.0, -3000.0, 0.0])];
+        let acts = (walls.into_iter().zip(what))
+            .map(|(f, w)| {
+                let on = f.and_then(|f| FacePick::of(id, &arm, f));
+                (on.map(On::Face), w)
+            })
+            .collect();
+        self.study_demo(id, acts, |s| {
+            (s.kind, s.shape.share, s.shape.thinnest) = (Kind::Shape, 30.0, 6.0);
+            s.shape.mirror[2] = true;
+        });
+    }
+
     /// `--demo yielding`: a thin bar bent beyond its strength.
     pub(in crate::app) fn demo_yielding(&mut self) {
         let id = self.study_box([100.0, 20.0, 5.0], [0.0; 3]);

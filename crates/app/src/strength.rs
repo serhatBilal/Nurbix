@@ -7,6 +7,7 @@
 pub mod beams;
 pub mod bolts;
 pub mod shaken;
+pub mod shape;
 pub mod solid;
 pub mod thin;
 
@@ -34,10 +35,12 @@ pub enum Kind {
     Transient,
     /// A shake known by its spectrum.
     Random,
+    /// The stiffest shape of a given weight.
+    Shape,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Static,
         Kind::Modes,
         Kind::Harmonic,
@@ -45,7 +48,13 @@ impl Kind {
         Kind::Random,
         Kind::Buckling,
         Kind::Heat,
+        Kind::Shape,
     ];
+
+    /// Whether it ends in the stress under loads that stay as they are.
+    pub fn still(self) -> bool {
+        matches!(self, Kind::Static | Kind::Shape)
+    }
 
     /// Whether what acts changes in time.
     pub fn shaken(self) -> bool {
@@ -61,6 +70,7 @@ impl Kind {
             Kind::Harmonic => "Harmonic response",
             Kind::Transient => "Response in time",
             Kind::Random => "Random vibration",
+            Kind::Shape => "Lightest stiff shape (topology)",
         }
     }
 }
@@ -406,6 +416,8 @@ pub enum What {
     Convection(f64, f64),
     /// A bolt whose head stands over this hole.
     Bolt(bolts::Screw),
+    /// The body stays as it is under this face, where its shape is looked for.
+    Kept,
 }
 
 impl What {
@@ -529,6 +541,9 @@ pub struct Study {
     /// What shakes the body, and how, in the studies of that.
     #[serde(default, skip_serializing_if = "is_usual")]
     pub shaking: shaken::Shaking,
+    /// What is wanted of the shape, where one is looked for.
+    #[serde(default, skip_serializing_if = "is_usual")]
+    pub shape: shape::Wanted,
 }
 
 impl Study {
@@ -553,13 +568,14 @@ impl Study {
             count: 6,
             made: 0.0,
             shaking: shaken::Shaking::default(),
+            shape: shape::Wanted::default(),
         }
     }
 
     pub fn loaded(&self) -> bool {
         self.acts
             .iter()
-            .any(|a| !a.what.holds() && !a.what.is_heat())
+            .any(|a| !a.what.holds() && !a.what.is_heat() && a.what != What::Kept)
             || self.gravity != [0.0; 3]
             || self.spin.is_some_and(|s| s.speed != 0.0)
             || self.warm.is_some()
@@ -574,10 +590,12 @@ impl Study {
         }
         match self.kind {
             k if k.shaken() => self.shaking.check(self),
-            Kind::Static | Kind::Buckling if !self.acts.iter().any(|a| a.what.holds()) => {
+            Kind::Static | Kind::Buckling | Kind::Shape
+                if !self.acts.iter().any(|a| a.what.holds()) =>
+            {
                 Err("nothing holds the body: hold a face".into())
             }
-            Kind::Static | Kind::Buckling if !self.loaded() => {
+            Kind::Static | Kind::Buckling | Kind::Shape if !self.loaded() => {
                 Err("nothing acts on the body: put a load on it".into())
             }
             Kind::Heat if !heat => {
@@ -586,6 +604,7 @@ impl Study {
             Kind::Static if matches!(self.warm, Some(Warm::Flow(_))) && !heat => {
                 Err("the warmth goes by the heat conditions, and there are none".into())
             }
+            Kind::Shape => self.shape.check(self),
             _ => Ok(()),
         }
     }
@@ -678,6 +697,8 @@ pub struct Outcome {
     pub worst: usize,
     /// The heat flowing in through each condition's face (W).
     pub heat: Vec<(usize, f64)>,
+    /// The shape that was looked for.
+    pub found: Option<shape::Found>,
     /// A solid's mesh, for other programs.
     pub export: Option<std::sync::Arc<Export>>,
 }
@@ -835,7 +856,7 @@ impl Outcome {
         let of = |m: Measure| self.range(m);
         let life = study.life.as_ref().zip(of(Measure::Life));
         match self.kind {
-            Kind::Static => {
+            Kind::Static | Kind::Shape => {
                 let whole = self.path.last().is_none_or(|p| p[0] > 1.0 - 1e-9);
                 let below = || of(Measure::Stress).is_none_or(|r| r[1].0 <= study.stuff.yields);
                 let strong = whole && (study.yields || below());

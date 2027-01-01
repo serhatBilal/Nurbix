@@ -3,6 +3,7 @@
 use super::*;
 use nurbix_fea::bvh::Bvh;
 use nurbix_fea::{BoundaryFace, Hardening, Problem, Solution, Tet10Mesh, ThermalBc};
+use nurbix_mesh::TriMesh;
 use std::sync::Arc;
 
 /// Sharp edges of a part (faces meeting at more than 30°) as polylines, and their ends.
@@ -41,7 +42,7 @@ fn sharp_features(part: &Part, defl: f64) -> (Vec<Vec3>, Vec<Vec<Vec3>>) {
 }
 
 /// Said of a mesh by the lattice.
-const ROUGH: &str =
+pub(super) const ROUGH: &str =
     "the body's surface could not be meshed as it is: sharp edges may be bevelled, and stress beside them is rough";
 
 /// A body meshed, with its supports and loads.
@@ -56,9 +57,12 @@ pub(super) struct Meshed {
     /// The nodes each support holds, by its number in the study.
     held: Vec<(usize, Vec<u32>)>,
     /// Whether its edges may be bevelled.
-    rough: bool,
+    pub(super) rough: bool,
     /// The size of its elements.
-    h: f64,
+    pub(super) h: f64,
+    /// The outside in triangles that was filled, the body's face of each, and how near they
+    /// are to it.
+    pub(super) surface: (TriMesh, Vec<u32>, f64),
 }
 
 impl Meshed {
@@ -83,7 +87,7 @@ impl Meshed {
         }
     }
 
-    fn problem(&self, material: Material, bulk: nurbix_fea::Bulk) -> Problem<'_> {
+    pub(super) fn problem(&self, material: Material, bulk: nurbix_fea::Bulk) -> Problem<'_> {
         Problem {
             mesh: &self.mesh,
             material,
@@ -95,7 +99,7 @@ impl Meshed {
     }
 
     /// The outside in triangles, and the mesh's node at each of its corners.
-    fn skin(&self, body: u64) -> (Skin, Vec<u32>) {
+    pub(super) fn skin(&self, body: u64) -> (Skin, Vec<u32>) {
         let mut at = std::collections::HashMap::new();
         let mut nodes = Vec::new();
         let mut skin = Skin {
@@ -123,7 +127,7 @@ impl Meshed {
         (skin, nodes)
     }
 
-    fn size(&self) -> String {
+    pub(super) fn size(&self) -> String {
         format!(
             "{} nodes, {} elements of {} mm",
             self.mesh.nodes.len(),
@@ -169,15 +173,29 @@ fn mesh(set: &Set, h: f64, given: bool) -> Result<Meshed, String> {
     if rep.failed_faces > 0 {
         return Err("some of the body's faces could not be put in triangles".into());
     }
+    let areas = nurbix_brep::massprops::face_areas(part, &surface, &tags);
+    mesh_of(set, (surface, tags, params.deflection), &areas, h, given)
+}
+
+/// Fills `surface`: its triangles, the body's face each is on (beyond the last one: new ones,
+/// inside the body) and how near they are to it. `true_area`: of every face of the body.
+pub(super) fn mesh_of(
+    set: &Set,
+    (surface, tags, deflection): (TriMesh, Vec<u32>, f64),
+    true_area: &[f64],
+    h: f64,
+    given: bool,
+) -> Result<Meshed, String> {
+    let part = &set.part;
     let tris: Vec<[Vec3; 3]> = (0..surface.triangles.len())
         .map(|t| surface.triangle_vertices(t))
         .collect();
-    let true_area = nurbix_brep::massprops::face_areas(part, &surface, &tags);
     let points: Vec<Vec3> = tris.iter().flatten().copied().collect();
     let own: Vec<[u32; 3]> = (0..tris.len() as u32)
         .map(|t| [3 * t, 3 * t + 1, 3 * t + 2])
         .collect();
-    let skin = nurbix_fea::skin::weld(&points, &own, &tags, 1e-3 * params.deflection);
+    let mut skin = nurbix_fea::skin::weld(&points, &own, &tags, 1e-3 * deflection);
+    skin.rough = Some(part.faces.len() as u32);
     let (even, fine) = budget(&skin, h, given);
     let filled = nurbix_fea::fill::fill(&skin, &|_| even, fine, 1.4 * even);
     let rough = filled.is_err();
@@ -199,7 +217,7 @@ fn mesh(set: &Set, h: f64, given: bool) -> Result<Meshed, String> {
                 let (u, v) = own.inverse(p, None);
                 Some(own.point(u, v))
             };
-            let mesh = f.quadratic_on(&on, (4.0 * params.deflection).min(0.2 * h));
+            let mesh = f.quadratic_on(&on, (4.0 * deflection).min(0.2 * h));
             (mesh, boundary, face_of)
         }
         Err(_) => {
@@ -208,7 +226,11 @@ fn mesh(set: &Set, h: f64, given: bool) -> Result<Meshed, String> {
             if lin.tets.is_empty() {
                 return Err("the elements are too large for the body: make them smaller".into());
             }
-            let (corners, edges) = sharp_features(part, params.deflection);
+            let cut = tags.iter().any(|t| *t as usize >= part.faces.len());
+            let (corners, edges) = match cut {
+                true => Default::default(),
+                false => sharp_features(part, deflection),
+            };
             lin.snap_features(&corners, &edges, h, 8.0);
             let bvh = Bvh::new(tris);
             let mesh = Tet10Mesh::from_linear(&lin, &|p| bvh.nearest(p).map_or(p, |(q, _)| q));
@@ -238,6 +260,7 @@ fn mesh(set: &Set, h: f64, given: bool) -> Result<Meshed, String> {
         held: Vec::new(),
         rough,
         h,
+        surface: (surface, tags, deflection),
     };
     for &(k, face, what) in &set.acts {
         if what.is_heat() {
@@ -429,13 +452,17 @@ pub fn work(
     let (mut skin, nodes) = m.skin(study.body);
     let pick = |v: &[f64]| -> Vec<f64> { nodes.iter().map(|n| v[*n as usize]).collect() };
     let move_of = |v: &[Vec3]| -> Vec<Vec3> { nodes.iter().map(|n| v[*n as usize]).collect() };
+    if study.kind == Kind::Shape {
+        shape::work(study, &first, &m, own, &mut out, told)?;
+        return Ok(out);
+    }
     out.figure("mesh", m.size());
     if m.rough {
         out.notes.push(ROUGH.into());
     }
     // the heat, for itself or for the stress it makes
-    let still = study.kind != Kind::Modes && !study.kind.shaken();
-    let flows = matches!(study.warm, Some(Warm::Flow(_))) && still;
+    let steady = study.kind != Kind::Modes && !study.kind.shaken();
+    let flows = matches!(study.warm, Some(Warm::Flow(_))) && steady;
     if study.kind == Kind::Heat || flows {
         let (t, which) = heat(study, &first, &m)?;
         out.figure(
@@ -452,7 +479,7 @@ pub fn work(
             load.warm = Some((warmer, study.stuff.grows * 1e-6));
         }
     }
-    if let (Some(Warm::Even(by)), true) = (study.warm, still) {
+    if let (Some(Warm::Even(by)), true) = (study.warm, steady) {
         load.warm = Some((vec![by; m.mesh.nodes.len()], study.stuff.grows * 1e-6));
     }
     match study.kind {
@@ -461,45 +488,7 @@ pub fn work(
             let problem = m.problem(material, nurbix_fea::Bulk::default());
             shaken::work(study, &problem, (skin, &nodes), &mut out, told)?;
         }
-        Kind::Static => {
-            let problem = m.problem(material, load);
-            let solution = if study.yields {
-                yielding(study, &problem, &mut out, &mut skin, &nodes, told)?
-            } else {
-                let s = nurbix_fea::solve(&problem, 1e-8)?;
-                skin.moves.push(move_of(&s.displacement));
-                s
-            };
-            skin.fields.push((
-                Measure::Moved,
-                move_of(&solution.displacement)
-                    .iter()
-                    .map(|v| v.length())
-                    .collect(),
-            ));
-            let s: Vec<[f64; 6]> = nodes.iter().map(|n| solution.stress[*n as usize]).collect();
-            stresses(&mut skin, &s, study);
-            largest(
-                &mut out,
-                study,
-                solution.max_von_mises,
-                solution.max_displacement,
-            );
-            if solution.floats > 0 {
-                out.notes.push(BALANCES.into());
-            }
-            supports(&mut out, &m, &solution);
-            out.skins.push(skin);
-            lives(&mut out, study, &[s])?;
-            let (fixed, loads) = (problem.fixed, problem.loads);
-            out.export = Some(Arc::new(Export {
-                mesh: m.mesh,
-                material,
-                fixed,
-                loads,
-                solution,
-            }));
-        }
+        Kind::Static | Kind::Shape => still(study, m, load, (skin, &nodes), &mut out, told)?,
         Kind::Modes => {
             let count = study.count.clamp(1, 40);
             let found = nurbix_fea::modes(&m.mesh, material, &m.fixed, &m.slides, count, 1e-3)?;
@@ -528,6 +517,57 @@ pub fn work(
         }
     }
     Ok(out)
+}
+
+/// A body under loads that stay as they are.
+pub(super) fn still(
+    study: &Study,
+    m: Meshed,
+    load: nurbix_fea::Bulk,
+    (mut skin, nodes): (Skin, &[u32]),
+    out: &mut Outcome,
+    told: &dyn Fn(f64) -> bool,
+) -> Result<(), String> {
+    let material = study.stuff.material();
+    let move_of = |v: &[Vec3]| -> Vec<Vec3> { nodes.iter().map(|n| v[*n as usize]).collect() };
+    let problem = m.problem(material, load);
+    let solution = if study.yields {
+        yielding(study, &problem, out, &mut skin, nodes, told)?
+    } else {
+        let s = nurbix_fea::solve(&problem, 1e-8)?;
+        skin.moves.push(move_of(&s.displacement));
+        s
+    };
+    skin.fields.push((
+        Measure::Moved,
+        move_of(&solution.displacement)
+            .iter()
+            .map(|v| v.length())
+            .collect(),
+    ));
+    let s: Vec<[f64; 6]> = nodes.iter().map(|n| solution.stress[*n as usize]).collect();
+    stresses(&mut skin, &s, study);
+    largest(
+        out,
+        study,
+        solution.max_von_mises,
+        solution.max_displacement,
+    );
+    if solution.floats > 0 {
+        out.notes.push(BALANCES.into());
+    }
+    supports(out, &m, &solution);
+    out.skins.push(skin);
+    lives(out, study, &[s])?;
+    let (fixed, loads) = (problem.fixed, problem.loads);
+    out.export = Some(Arc::new(Export {
+        mesh: m.mesh,
+        material,
+        fixed,
+        loads,
+        solution,
+    }));
+    Ok(())
 }
 
 const BALANCES: &str =
