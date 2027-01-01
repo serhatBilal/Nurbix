@@ -203,6 +203,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   time** to a load there at once, a pulse or a table, played or looked at moment by moment; and **random
   vibration** from a table of levels (g²/Hz), with root mean squares and three times those. Assistants ask for
   them through the `strength` tool.
+- **Bolts and friction in strength studies.** Pick the hole under a bolt's head and it is tightened: the hole at its
+  other end and whether it has a nut there are found, size and strength class are chosen from lists, the torque is
+  told. The outcome shows what every bolt bears before and after the loads, how near it is to yielding, and how much
+  of the friction that holds the joint is used. Bodies that press on each other may now rub.
+- **Strength studies tell how far they are** and stop when told to.
 
 ### Fixed
 - **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".

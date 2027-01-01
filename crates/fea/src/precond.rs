@@ -231,9 +231,69 @@ pub(crate) struct Levels {
     /// The last level's Cholesky factor (dense, lower, by rows).
     chol: Vec<f64>,
     size: usize,
+    /// What the finest matrix stretches most, to begin with when it has changed.
+    high: Vec<[f32; 3]>,
 }
 
 impl Levels {
+    /// Takes the finest level from `k`, whose pattern is that of the matrix this was made for:
+    /// enough where `k` changed at some nodes only, for a small part of what all levels take.
+    pub(crate) fn renew(&mut self, k: &Bsr, free: &[bool]) {
+        let Level { a, inv, top, .. } = &mut self.fine;
+        let mut rest: &mut [Small<3, 3>] = &mut a.val;
+        let mut own = Vec::with_capacity(inv.len());
+        for w in a.row.windows(2) {
+            let (now, after) = rest.split_at_mut(w[1] - w[0]);
+            own.push(now);
+            rest = after;
+        }
+        (own.into_par_iter().zip(inv.par_iter_mut()).enumerate())
+            .with_min_len(256)
+            .filter(|(i, _)| free[*i])
+            .for_each(|(i, (own, inv))| {
+                let all = (k.row[i]..k.row[i + 1]).filter(|at| free[k.col[*at] as usize]);
+                for (to, at) in own.iter_mut().zip(all) {
+                    *to = small(&k.val[at]);
+                    if k.col[at] as usize == i {
+                        *inv = small(&invert(&k.val[at]));
+                    }
+                }
+            });
+        let rounds = if self.high.is_empty() { 15 } else { 4 };
+        if self.high.is_empty() {
+            self.high = (0..inv.len())
+                .map(|i| std::array::from_fn(|c| ((i * 7919 + c * 104_729) % 1009) as f32 - 504.0))
+                .collect();
+        }
+        let long = |v: &[[f32; 3]]| -> f32 {
+            let of = |r: &[f32; 3]| r.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>();
+            v.par_iter().map(of).sum::<f64>().sqrt() as f32
+        };
+        let mut most = 0.0f32;
+        for _ in 0..rounds {
+            let size = long(&self.high).max(1e-30);
+            let (a, inv, high) = (&*a, &*inv, &self.high);
+            let next: Vec<[f32; 3]> = (0..inv.len())
+                .into_par_iter()
+                .with_min_len(256)
+                .map(|i| {
+                    let mut s = [0.0f32; 3];
+                    for k in a.row[i]..a.row[i + 1] {
+                        let (b, v) = (&a.val[k], &high[a.col[k] as usize]);
+                        for p in 0..3 {
+                            s[p] += (0..3).map(|q| b[p][q] * v[q]).sum::<f32>() / size;
+                        }
+                    }
+                    std::array::from_fn(|p| (0..3).map(|q| inv[i][p][q] * s[q]).sum())
+                })
+                .collect();
+            self.high = next;
+            most = long(&self.high);
+        }
+        // (never less than a little under what it was: so few rounds may miss some)
+        *top = most.max(0.9 * *top);
+    }
+
     /// For `K + shift · M` (`mass`: one number for every node pair in K's pattern), held nodes
     /// left out. `None` when the last level cannot be factored.
     pub(crate) fn new(
@@ -316,6 +376,7 @@ impl Levels {
             groups,
             chol,
             size,
+            high: Vec::new(),
         })
     }
 

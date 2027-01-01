@@ -456,6 +456,7 @@ impl<'a> Set<'a> {
             row: self.row.clone(),
             col: self.col.clone(),
             val: vec![[[0.0; 3]; 3]; self.col.len()],
+            ranks: Vec::new(),
         };
         let blocks: Vec<Vec<M3>> = (0..self.tris.len())
             .into_par_iter()
@@ -750,6 +751,7 @@ pub fn solve_shell(p: &ShellProblem) -> Result<ShellSolution, String> {
             row: k.row.clone(),
             col: k.col.clone(),
             val: k.val.clone(),
+            ranks: Vec::new(),
         };
         let low = set.factor(copy)?;
         let mut x = low.solve(&b);

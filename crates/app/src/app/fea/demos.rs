@@ -122,6 +122,56 @@ impl NurbixApp {
         self.study_demo(plate, acts, |s| (s.size, s.join) = (3.0, join));
     }
 
+    /// `--demo bolted`: an angle bracket screwed on a plate by two bolts and pulled at its top.
+    pub(in crate::app) fn demo_bolted(&mut self) {
+        use nurbix_brep::primitives::{box_part, cylinder_part};
+        use nurbix_brep::xform::Xform;
+        use nurbix_brep::Part;
+        use nurbix_mesh::csg::BoolOp;
+        let at = |x: f64, y: f64, z: f64| Xform::translation(Vec3::new(x, y, z));
+        let holed = |mut body: Part, d: f64, z: [f64; 2]| -> Option<Arc<Part>> {
+            for y in [18.0, 52.0] {
+                let hole = cylinder_part(0.5 * d, z[1] - z[0] + 2.0);
+                let hole = hole.transformed(&at(38.0, y, z[0] - 1.0));
+                body = nurbix_brep::boolean(&body, &hole, BoolOp::Subtract).ok()?;
+            }
+            Some(Arc::new(body))
+        };
+        let foot = box_part(60.0, 70.0, 10.0).transformed(&at(0.0, 0.0, 16.0));
+        let wall = box_part(10.0, 70.0, 50.0).transformed(&at(0.0, 0.0, 16.0));
+        let Ok(angle) = nurbix_brep::boolean(&foot, &wall, BoolOp::Union) else {
+            return;
+        };
+        let plate = box_part(90.0, 70.0, 16.0).transformed(&at(-15.0, 0.0, 0.0));
+        let both = [(angle, 11.0, [16.0, 26.0]), (plate, 8.5, [0.0, 16.0])];
+        let made: Option<Vec<_>> = both.into_iter().map(|(p, d, z)| holed(p, d, z)).collect();
+        let Some([angle, plate]) = made.and_then(|m| <[Arc<Part>; 2]>::try_from(m).ok()) else {
+            return;
+        };
+        let walls: Vec<usize> = (angle.faces.iter().enumerate())
+            .filter(|(_, f)| matches!(f.surface, nurbix_brep::Surface::Cylinder { .. }))
+            .map(|(k, _)| k)
+            .collect();
+        let bolts = walls.into_iter().map(|f| FacePick::of(1, &angle, f));
+        let bolts: Vec<FacePick> = bolts.flatten().collect();
+        let [angle, plate] = [angle, plate].map(|p| self.add(Geometry::Brep(p), [0.0; 3]));
+        let mut acts = vec![
+            (self.study_face(plate, 2, 0.0), What::Fixed),
+            (
+                self.study_face(angle, 2, 66.0),
+                What::Force([-4000.0, 0.0, 0.0]),
+            ),
+        ];
+        let bolt = What::Bolt(Screw::for_hole(11.0));
+        acts.extend((bolts.into_iter()).map(|mut f| {
+            f.body = angle;
+            (Some(On::Face(f)), bolt)
+        }));
+        self.study_demo(angle, acts, |s| {
+            (s.size, s.join, s.friction) = (5.0, Join::Touching, 0.15);
+        });
+    }
+
     /// `--demo yielding`: a thin bar bent beyond its strength.
     pub(in crate::app) fn demo_yielding(&mut self) {
         let id = self.study_box([100.0, 20.0, 5.0], [0.0; 3]);

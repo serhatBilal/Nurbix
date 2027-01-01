@@ -45,8 +45,8 @@ const ROUGH: &str =
     "the body's surface could not be meshed as it is: sharp edges may be bevelled, and stress beside them is rough";
 
 /// A body meshed, with its supports and loads.
-struct Meshed {
-    mesh: Tet10Mesh,
+pub(super) struct Meshed {
+    pub(super) mesh: Tet10Mesh,
     fixed: Vec<u32>,
     slides: Vec<(u32, Vec3)>,
     loads: Vec<(Vec<BoundaryFace>, Load)>,
@@ -62,7 +62,7 @@ struct Meshed {
 }
 
 impl Meshed {
-    fn faces(&self, face: usize) -> Result<Vec<BoundaryFace>, String> {
+    pub(super) fn faces(&self, face: usize) -> Result<Vec<BoundaryFace>, String> {
         let own = self.boundary.iter().zip(&self.face_of);
         let own: Vec<BoundaryFace> = own.filter(|(_, f)| **f == face).map(|(b, _)| *b).collect();
         match own.is_empty() {
@@ -408,7 +408,7 @@ pub fn work(
     let h = size_of(study, &first.part);
     let mut out = Outcome::default();
     if study.join != Join::Alone && study.kind == Kind::Static {
-        return several(study, bodies, cache, h);
+        return several(study, bodies, cache, h, told);
     }
     if study
         .acts
@@ -632,7 +632,13 @@ fn share(v: f64) -> String {
 }
 
 /// Bodies glued together or pressing on each other.
-fn several(study: &Study, bodies: &[Body], cache: &BuiltCache, h: f64) -> Result<Outcome, String> {
+fn several(
+    study: &Study,
+    bodies: &[Body],
+    cache: &BuiltCache,
+    h: f64,
+    told: &dyn Fn(f64) -> bool,
+) -> Result<Outcome, String> {
     let ids = touching(study, bodies, cache, 0.1 * h);
     let names = |id: &u64| bodies.iter().any(|b| b.id == *id);
     for a in &study.acts {
@@ -647,11 +653,11 @@ fn several(study: &Study, bodies: &[Body], cache: &BuiltCache, h: f64) -> Result
     if ids.len() < 2 {
         return Err("no visible body touches this one".into());
     }
-    let made: Vec<Meshed> = (ids.iter())
-        .map(|id| {
-            let own = set(study, bodies, cache, *id)?;
-            mesh(&own, size_of(study, &own.part), study.size > 0.0)
-        })
+    let sets: Vec<Set> = (ids.iter())
+        .map(|id| set(study, bodies, cache, *id))
+        .collect::<Result<_, String>>()?;
+    let made: Vec<Meshed> = (sets.iter())
+        .map(|own| mesh(own, size_of(study, &own.part), study.size > 0.0))
         .collect::<Result<_, String>>()?;
     let h = made.iter().map(|m| m.h).fold(h, f64::max);
     let material = study.stuff.material();
@@ -685,7 +691,39 @@ fn several(study: &Study, bodies: &[Body], cache: &BuiltCache, h: f64) -> Result
         out.notes.push(ROUGH.into());
     }
     let (parts, moved, most) = if study.join == Join::Touching {
-        let c = nurbix_fea::solve_contact(&all, h, 1e-8)?;
+        let placed = super::bolts::place(&sets, &made)?;
+        let joint = nurbix_fea::contact::Joint {
+            friction: study.friction.max(0.0),
+            bolts: placed.iter().map(|p| p.bolt.clone()).collect(),
+            told: Some(&|t| told(0.1 + 0.9 * t)),
+        };
+        let stiff = nurbix_fea::contact::PENALTY;
+        let c = nurbix_fea::contact::solve_joint(&all, &joint, h, 1e-8, stiff)?;
+        for (m, s) in made.iter().zip(&c.parts) {
+            supports(&mut out, m, s);
+        }
+        if study.friction > 0.0 {
+            let used = format!("{}%", short((1000.0 * c.friction_used).round() / 10.0));
+            out.figure("friction used", used);
+            out.figure("slid along each other", format!("{} mm", short(c.slid)));
+        }
+        for (p, f) in placed.iter().zip(&c.bolts) {
+            out.bolts.push(super::bolts::Told {
+                act: p.act,
+                tight: p.bolt.preload,
+                loaded: *f,
+                used: f / p.screw.bears(),
+                screwed: p.screwed,
+            });
+        }
+        if out.bolts.iter().any(|b| b.used > 1.0) {
+            out.notes
+                .push("a bolt is pulled beyond what it yields at".into());
+        }
+        if c.pressing == 0 {
+            out.notes
+                .push("nothing presses any more: the joint is open".into());
+        }
         out.figure("contact force", format!("{} N", short(c.force)));
         out.figure(
             "largest contact pressure",

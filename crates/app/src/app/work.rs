@@ -28,6 +28,18 @@ const OWN: usize = 6;
 pub(crate) struct Progress {
     pub done: AtomicUsize,
     pub total: AtomicUsize,
+    /// In hundredths, of work that is not counted; 0: not told.
+    pub share: AtomicUsize,
+}
+
+impl Progress {
+    /// Takes how far the work is (0 to 1); work that was given up ends here.
+    pub fn told(&self, t: f64) -> bool {
+        stops::checkpoint();
+        let share = (100.0 * t).clamp(1.0, 99.0) as usize;
+        self.share.store(share, Ordering::Relaxed);
+        true
+    }
 }
 
 /// A body's new geometry and what to say of it, or why there is none.
@@ -237,8 +249,18 @@ impl NurbixApp {
         reads: &[u64],
         work: impl FnOnce() -> Finish + Send + 'static,
     ) {
+        self.run_task_told(label, reads, |_| work());
+    }
+
+    /// [`Self::run_task`] for work that tells how far it is.
+    pub(super) fn run_task_told(
+        &mut self,
+        label: String,
+        reads: &[u64],
+        work: impl FnOnce(&Progress) -> Finish + Send + 'static,
+    ) {
         if self.work.inline {
-            work()(self);
+            work(&Progress::default())(self);
             return;
         }
         if self.work.task.is_some() || self.work.running(TASK) {
@@ -250,7 +272,7 @@ impl NurbixApp {
         self.status.clear();
         let rx = self
             .work
-            .spawn(TASK, label.clone(), move |_| Some(work()), || None);
+            .spawn(TASK, label.clone(), move |p| Some(work(p)), || None);
         self.work.task = Some(Task { rx, reads, label });
     }
 
@@ -443,6 +465,11 @@ impl NurbixApp {
             );
             if total > 1 {
                 text += &format!(" {done} / {total}");
+            }
+            let share = l.progress.share.load(Ordering::Relaxed);
+            if share > 0 {
+                text += " ";
+                text += &tf!("{}%", share);
             }
             if secs >= 2.0 {
                 text += &format!(" · {}", clock(secs));

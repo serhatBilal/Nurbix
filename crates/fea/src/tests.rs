@@ -1440,3 +1440,158 @@ fn a_bar_shaken_at_its_foot_follows_its_first_mode() {
     let free = crate::modes(&mesh, m, &[], &[], 2, 1e-5).unwrap();
     assert!(Reduced::new(&p, &free, shake, z, &[0]).is_err());
 }
+
+/// The shares of a force spread evenly over faces that look along x, node by node.
+fn spread(mesh: &Tet10Mesh, faces: &[crate::mesh::BoundaryFace]) -> Vec<(u32, f64)> {
+    let one = vec![(faces.to_vec(), Load::Force(Vec3::new(1.0, 0.0, 0.0)))];
+    let all = crate::solve::nodal_loads(mesh, &one);
+    let some = all.iter().enumerate().filter(|(_, f)| f.x != 0.0);
+    some.map(|(n, f)| (n as u32, f.x)).collect()
+}
+
+#[test]
+fn friction_holds_blocks_pushed_sideways_until_it_is_used_up() {
+    use crate::contact::{solve_joint, Joint, PENALTY};
+    // 4000 N on the joint, 800 N along it
+    let push = Load::Force(Vec3::new(-4000.0, 800.0, 0.0));
+    let (a, b, b1, load) = stacked(0.0, push);
+    let parts = stacked_bodies(&a, &b, &b1, load);
+    let with = |friction: f64| {
+        let joint = Joint {
+            friction,
+            ..Joint::default()
+        };
+        solve_joint(&parts, &joint, 1.0, 1e-9, PENALTY)
+    };
+    let c = with(0.4).unwrap();
+    // it all goes through to what holds the other block
+    let want = Vec3::new(4000.0, -800.0, 0.0);
+    assert!(
+        (c.parts[0].reaction - want).length() < 0.01 * want.length(),
+        "{:?}",
+        c.parts[0].reaction
+    );
+    assert!((c.force - 4000.0).abs() < 40.0, "{}", c.force);
+    assert!(
+        (c.friction_used - 0.5).abs() < 0.05 && c.sliding < c.pressing,
+        "{} used, {} of {} slide",
+        c.friction_used,
+        c.sliding,
+        c.pressing
+    );
+    let bonded = crate::assembly::solve_assembly(&parts, 1e-6, 1e-10).unwrap();
+    let end = |u: &[Vec3]| mean_at_x(&b, u, 20.0).y;
+    let (got, want) = (
+        end(&c.parts[1].displacement),
+        end(&bonded.parts[1].displacement),
+    );
+    assert!(got > want && got < 1.4 * want, "{got} vs {want} bonded");
+    // 400 N is all there is
+    let err = with(0.1).unwrap_err();
+    assert!(err.contains("part 2 is not held"), "{err}");
+}
+
+#[test]
+fn a_strip_pulled_out_slides_as_far_as_the_pull_reaches() {
+    use crate::contact::{solve_joint, Joint, PENALTY};
+    // a strip 100 × 10 × 2 pressed on a block by 10 MPa and pulled at one end: with a friction
+    // of 0.2 every millimetre holds 20 N, so 1000 N reach 50 mm in, and the end comes
+    // F a / 2 E A out
+    let stiff = Material {
+        poisson: 0.0,
+        ..Material::STEEL
+    };
+    let (mut strip, _, end) = box_bar([100.0, 10.0, 2.0], [40, 4, 1]);
+    let (base, _, _) = box_bar([100.0, 10.0, 5.0], [20, 2, 1]);
+    strip.nodes.iter_mut().for_each(|n| n.z += 5.0);
+    let top: Vec<crate::mesh::BoundaryFace> = boundary_of(&strip)
+        .into_iter()
+        .filter(|f| {
+            f.nodes
+                .iter()
+                .all(|n| (strip.nodes[*n as usize].z - 7.0).abs() < 1e-9)
+        })
+        .collect();
+    let parts = [
+        crate::assembly::Body {
+            mesh: &base,
+            material: stiff,
+            boundary: boundary_of(&base),
+            fixed: (0..base.nodes.len() as u32).collect(),
+            slides: Vec::new(),
+            bulk: Default::default(),
+            loads: Vec::new(),
+        },
+        crate::assembly::Body {
+            mesh: &strip,
+            material: stiff,
+            boundary: boundary_of(&strip),
+            fixed: Vec::new(),
+            slides: Vec::new(),
+            bulk: Default::default(),
+            loads: vec![
+                (top, Load::Pressure(10.0)),
+                (end, Load::Force(Vec3::new(1000.0, 0.0, 0.0))),
+            ],
+        },
+    ];
+    let joint = Joint {
+        friction: 0.2,
+        ..Joint::default()
+    };
+    let c = solve_joint(&parts, &joint, 0.5, 1e-9, PENALTY).unwrap();
+    let out = mean_at_x(&strip, &c.parts[1].displacement, 100.0).x;
+    let want = 1000.0 * 50.0 / (2.0 * 210e3 * 20.0);
+    eprintln!("out by {out} ({want}), {} rounds", c.rounds);
+    assert!((out / want - 1.0).abs() < 0.05, "{out} vs {want}");
+    // at the far end nothing moves
+    let far = mean_at_x(&strip, &c.parts[1].displacement, 0.0).x;
+    assert!(far.abs() < 0.01 * want, "{far}");
+    assert!((c.friction_used - 0.5).abs() < 0.03, "{}", c.friction_used);
+}
+
+#[test]
+fn a_tightened_bolt_takes_little_of_what_pulls_until_the_joint_opens() {
+    use crate::contact::{solve_joint, Bolt, Joint, PENALTY};
+    for (pull, opens) in [(0.0, false), (1000.0, false), (6000.0, true)] {
+        let load = Load::Force(Vec3::new(pull, 0.0, 0.0));
+        let (a, b, b1, load) = stacked(0.0, load);
+        let mut parts = stacked_bodies(&a, &b, &b1, load);
+        for p in &mut parts {
+            p.material.poisson = 0.0;
+        }
+        let foot: Vec<crate::mesh::BoundaryFace> = boundary_of(&a)
+            .into_iter()
+            .filter(|f| f.nodes.iter().all(|n| a.nodes[*n as usize].x.abs() < 1e-9))
+            .collect();
+        let (tight, stiffness) = (4000.0, 1e6);
+        let joint = Joint {
+            friction: 0.0,
+            bolts: vec![Bolt {
+                seats: [(0, spread(&a, &foot)), (1, spread(&b, &b1))],
+                axis: Vec3::new(1.0, 0.0, 0.0),
+                preload: tight,
+                stiffness,
+            }],
+            told: None,
+        };
+        let c = solve_joint(&parts, &joint, 1.0, 1e-9, PENALTY).unwrap();
+        // the two springs side by side: the blocks (E A / L) and the bolt
+        let blocks = 210e3 * 400.0 / 20.0;
+        let want = match opens {
+            true => pull,
+            false => tight + pull * stiffness / (stiffness + blocks),
+        };
+        eprintln!(
+            "pull {pull}: bolt {:.1} ({want:.1}), pressed {:.1}",
+            c.bolts[0], c.force
+        );
+        assert!(
+            (c.bolts[0] - want).abs() < 0.004 * want,
+            "{} vs {want}",
+            c.bolts[0]
+        );
+        assert!((c.force - (c.bolts[0] - pull)).abs() < 10.0, "{}", c.force);
+        assert_eq!(c.pressing == 0, opens);
+    }
+}

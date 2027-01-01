@@ -5,6 +5,7 @@
 //! newtons and MPa unless it says otherwise.
 
 pub mod beams;
+pub mod bolts;
 pub mod shaken;
 pub mod solid;
 pub mod thin;
@@ -403,6 +404,8 @@ pub enum What {
     Heat(f64),
     /// W/(m²·K) and the surroundings' °C.
     Convection(f64, f64),
+    /// A bolt whose head stands over this hole.
+    Bolt(bolts::Screw),
 }
 
 impl What {
@@ -500,6 +503,9 @@ pub struct Study {
     pub stuff: Stuff,
     #[serde(default, skip_serializing_if = "is_usual")]
     pub join: Join,
+    /// The friction between bodies that press on each other.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub friction: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acts: Vec<Act>,
     /// m/s².
@@ -537,6 +543,7 @@ impl Study {
             pinned: false,
             stuff: Stuff::default(),
             join: Join::Alone,
+            friction: 0.0,
             acts: Vec::new(),
             gravity: [0.0; 3],
             spin: None,
@@ -561,6 +568,10 @@ impl Study {
     fn check(&self) -> Result<(), String> {
         self.stuff.check()?;
         let heat = self.acts.iter().any(|a| a.what.is_heat());
+        let bolted = self.acts.iter().any(|a| matches!(a.what, What::Bolt(_)));
+        if bolted && (self.join != Join::Touching || self.kind != Kind::Static) {
+            return Err("bolts hold bodies that press on each other: look for stress, with the neighbours pressing".into());
+        }
         match self.kind {
             k if k.shaken() => self.shaking.check(self),
             Kind::Static | Kind::Buckling if !self.acts.iter().any(|a| a.what.holds()) => {
@@ -654,6 +665,7 @@ pub struct Outcome {
     pub skins: Vec<Skin>,
     pub figures: Vec<Figure>,
     pub reactions: Vec<Reaction>,
+    pub bolts: Vec<bolts::Told>,
     pub notes: Vec<String>,
     /// Hz or shares of the load, and the shares of the mass swinging along X, Y and Z.
     pub modes: Vec<(f64, [f64; 3])>,
@@ -775,6 +787,16 @@ impl Outcome {
                 short(f[2])
             ));
         }
+        for b in &self.bolts {
+            out.push(format!(
+                "the bolt on {}: tightened to {} N, {} N with the loads on, {:.0}% of what it yields at{}",
+                on(b.act),
+                short(b.tight),
+                short(b.loaded),
+                100.0 * b.used,
+                if b.screwed { ", screwed in" } else { "" }
+            ));
+        }
         out.extend(
             self.heat
                 .iter()
@@ -817,7 +839,8 @@ impl Outcome {
                 let whole = self.path.last().is_none_or(|p| p[0] > 1.0 - 1e-9);
                 let below = || of(Measure::Stress).is_none_or(|r| r[1].0 <= study.stuff.yields);
                 let strong = whole && (study.yields || below());
-                strong && life.is_none_or(|(w, r)| r[0].0 >= w.wanted.min(1e9))
+                let bolts = self.bolts.iter().all(|b| b.used <= 1.0);
+                strong && bolts && life.is_none_or(|(w, r)| r[0].0 >= w.wanted.min(1e9))
             }
             Kind::Buckling => self.modes.iter().all(|m| m.0 > 1.0),
             k if k.shaken() => of(Measure::Stress).is_none_or(|r| r[1].0 <= study.stuff.yields),

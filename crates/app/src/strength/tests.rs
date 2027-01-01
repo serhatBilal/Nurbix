@@ -652,3 +652,84 @@ fn a_tongue_shaken_answers_as_its_first_mode_does() {
     s.model = As::Thin;
     assert!(refused(&s).contains("solids only"));
 }
+
+/// Two plates on each other with a round hole through both, the lower one fixed at its sides:
+/// 60 × 40, 10 and 12 thick, the hole of the upper `wide[0]` across, of the lower `wide[1]`.
+fn plates(wide: [f64; 2]) -> (Vec<Body>, BuiltCache) {
+    use nurbix_brep::primitives::{box_part, cylinder_part};
+    let plate = |z: f64, t: f64, d: f64| {
+        let at = |x: f64, y: f64, z: f64| Xform::translation(Vec3::new(x, y, z));
+        let hole = cylinder_part(0.5 * d, t + 2.0).transformed(&at(30.0, 20.0, z - 1.0));
+        let whole = box_part(60.0, 40.0, t).transformed(&at(0.0, 0.0, z));
+        let made = nurbix_brep::boolean(&whole, &hole, nurbix_mesh::csg::BoolOp::Subtract);
+        Geometry::Brep(Arc::new(made.unwrap()))
+    };
+    world(vec![
+        (plate(12.0, 10.0, wide[0]), [0.0; 3]),
+        (plate(0.0, 12.0, wide[1]), [0.0; 3]),
+    ])
+}
+
+#[test]
+fn a_bolt_finds_its_other_end_and_holds_by_friction() {
+    use super::bolts::{Class, Screw};
+    let screw = Screw::for_hole(11.0);
+    assert_eq!((screw.size, screw.class), (10.0, Class::C88));
+    // M10: 58 mm², 37 kN at which it yields
+    close(screw.area(), 58.0, 0.01);
+    close(screw.preload(), 0.7 * 37.1e3, 0.01);
+    close(screw.torque(), 52.0, 0.02);
+    for (wide, screwed) in [([11.0, 11.0], false), ([11.0, 8.5], true)] {
+        let w = plates(wide);
+        let hole = face(&w.1, 1, |p| {
+            ((p.x - 30.0).hypot(p.y - 20.0) - 5.5).abs() < 0.2
+        });
+        let pushed = face(&w.1, 1, |p| p.x < 1e-9);
+        let held = face(&w.1, 2, |p| p.x > 60.0 - 1e-9);
+        let along = What::Force([3000.0, 0.0, 0.0]);
+        let mut s = study(
+            1,
+            &[
+                (held, What::Fixed),
+                (pushed, along),
+                (hole, What::Bolt(screw)),
+            ],
+        );
+        (s.size, s.join, s.friction) = (8.0, Join::Touching, 0.2);
+        let o = run(&s, &w);
+        let [b] = &o.bolts[..] else {
+            panic!("{:?}", o.bolts)
+        };
+        assert_eq!((b.act, b.screwed), (2, screwed));
+        // pushed sideways it stays as tight as it was, and what it presses with holds
+        close(b.tight, screw.preload(), 1e-9);
+        close(b.loaded, b.tight, 0.01);
+        close(b.used, 0.7, 0.02);
+        close(figure(&o, "contact force"), b.loaded, 0.01);
+        let used = figure(&o, "friction used");
+        close(used, 100.0 * 3000.0 / (0.2 * b.loaded), 0.05);
+        let (k, f) = o.reactions[0];
+        assert!(
+            k == 0 && (f - Vec3::new(-3000.0, 0.0, 0.0)).length() < 60.0,
+            "{f:?}"
+        );
+        // more than friction bears: it slides away
+        s.acts[1].what = What::Force([6000.0, 0.0, 0.0]);
+        let e = work(&s, &w.0, &w.1, &|_| true).unwrap_err();
+        assert!(e.contains("friction"), "{e}");
+        // taken by itself a body has nothing to be bolted to
+        s.join = Join::Alone;
+        let e = work(&s, &w.0, &w.1, &|_| true).unwrap_err();
+        assert!(e.contains("press on each other"), "{e}");
+    }
+    // nothing in line with it
+    let w = plates([11.0, 30.0]);
+    let hole = face(&w.1, 1, |p| {
+        ((p.x - 30.0).hypot(p.y - 20.0) - 5.5).abs() < 0.2
+    });
+    let held = face(&w.1, 2, |p| p.x > 60.0 - 1e-9);
+    let mut s = study(1, &[(held, What::Fixed), (hole, What::Bolt(screw))]);
+    (s.size, s.join) = (5.0, Join::Touching);
+    let e = work(&s, &w.0, &w.1, &|_| true).unwrap_err();
+    assert!(e.contains("in line"), "{e}");
+}

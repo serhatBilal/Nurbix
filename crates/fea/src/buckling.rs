@@ -67,6 +67,7 @@ fn geometric(
         row: k.row.clone(),
         col: k.col.clone(),
         val: vec![[[0.0; 3]; 3]; k.val.len()],
+        ranks: Vec::new(),
     };
     for e in &mesh.elems {
         let x = e.map(|i| mesh.nodes[i as usize]);

@@ -431,7 +431,9 @@ The body is **taken as** one of three:
 
 **Supports and loads.** Pick a face (F2) and add what holds it: **Fixed**, **Sliding** (held square to the face only; round faces turn, and may be held along their axis too) or **Held along** X, Y or Z; or what acts on it: **Force** (N in all), **Pressure** (MPa), **Torque** (N·m about a round face's axis or a flat face's middle) or **Bearing load** (a pin pressing on one side of a bore). A surface's border edges can be picked too. On the whole body: gravity, turning about an axis (centrifugal load) and warmth, the same everywhere or as the heat conditions make it. A study whose supports leave the part free to move says so instead of giving a number.
 
-**With others**: only the body, or the visible bodies touching it as well, **glued** to it or **pressing on** it without friction (they may slide and lift off; bodies that overlap are taken as a press fit). Their meshes need not match. A body held by contact alone that slides away is an error with the body's number.
+**With others**: only the body, or the visible bodies touching it as well, **glued** to it or **pressing on** it (they may slide and lift off; bodies that overlap are taken as a press fit), with the **friction** given: 0 is none. With friction the outcome tells how much of it is used up, which is how near the bodies are to sliding on each other as a whole. Their meshes need not match. A body held by contact alone that slides away is an error with the body's number.
+
+**Bolts** tighten bodies that press on each other. Pick the wall of the hole the head stands over and press **+ Bolt**: the hole in line with it in the farthest body is found, and with it whether the bolt is screwed in there (a hole no wider than the bolt) or has a nut behind. Given are its **size**, its **strength class** (4.6 to 12.9, A2-70, A4-80), the force it is **tightened to** (0: seven tenths of what it yields at; the torque that takes is told) and how wide its head and nut, or the washers under them, bear. The bolt itself is not meshed: it pulls its two seats together with its force and is as stiff as its thread and length make it. The outcome tells for every bolt its force when tight and with the loads on, the share of its yield strength that is, and whether the joint opens. Bending of the bolt and the strength of the threads are not looked at.
 
 **Material**: steels, stainless steels, cast iron, aluminium, titanium, brass, copper and plastics with usual least values, every figure of which can be changed. What is bought has its own certificate.
 
@@ -461,10 +463,13 @@ Checked against theory in the tests:
 | Beams, trusses, portals and Euler columns as frames | 0.1 % or better |
 | A box as a shell and as a solid | 6 % of each other |
 | Two glued halves of a bar and one piece | 0.05 % |
+| A tightened bolt under a pull, before and after the joint opens (the two springs side by side) | 0.1 % |
+| A pressed strip pulled out against friction: how far its end comes | 1 % |
+| Blocks pushed sideways: held up to what friction bears, and not beyond | 1 % |
 
-What it does not do: large movements (all is worked out on the shape before it bends), friction, impact, and welds. Stress at a sharp inner corner grows without end as elements get smaller; round the corner as it will be made to get a figure there. Results are estimates for design, not certified calculations.
+What it does not do: large movements (all is worked out on the shape before it bends), impact, and welds. Stress at a sharp inner corner grows without end as elements get smaller; round the corner as it will be made to get a figure there. Results are estimates for design, not certified calculations.
 
-Demo scenes: `--demo fea`, `modal`, `buckling`, `thermal`, `bonded`, `contact`, `yielding`, `thin`, `frame`.
+Demo scenes: `--demo fea`, `modal`, `buckling`, `thermal`, `bonded`, `contact`, `bolted`, `harmonic`, `transient`, `random`, `yielding`, `thin`, `frame`.
 
 **Analysis ▸ Tolerance chain…:** how much the distance between two faces of an assembly varies when every part keeps to its tolerances. Pick the first face (F2), **Take the picked face**, then the second; both flat, or round (their axes count), and parallel.
 

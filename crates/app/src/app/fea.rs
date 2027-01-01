@@ -7,6 +7,7 @@ use crate::i18n::{tf, tr, tr_said};
 use crate::job::FacePick;
 use crate::job_show::Solid;
 use crate::model::Body;
+use crate::strength::bolts::{Class, Screw};
 use crate::strength::{
     self, axis_of, short, thin, v3, Act, As, Join, Kind, Measure, On, Outcome, Spin, Study, Stuff,
     Warm, Wear, What,
@@ -80,6 +81,7 @@ enum Do {
     Copy,
     Drop,
     Add(What),
+    Bolt,
     Remove(usize),
     Spin,
     Export(bool),
@@ -231,9 +233,9 @@ impl NurbixApp {
                 _ => app.bodies.iter().map(|b| b.id).collect(),
             };
             let reads = ids.clone();
-            app.run_task(tr("Strength study").into(), &ids, move || {
+            app.run_task_told(tr("Strength study").into(), &ids, move |far| {
                 let t = std::time::Instant::now();
-                let made = strength::work(&study, &bodies, &cache, &|_| true);
+                let made = strength::work(&study, &bodies, &cache, &|t| far.told(t));
                 let secs = t.elapsed().as_secs_f64();
                 Box::new(move |app: &mut Self| app.fea_take(study, &reads, made, secs))
             });
@@ -451,6 +453,30 @@ impl NurbixApp {
                 }
             }
             Do::Add(w) => self.fea_add(w),
+            Do::Bolt => {
+                let wide = self.selected_face.and_then(|(b, f)| {
+                    let part = self.part_of(b)?;
+                    match &part.faces.get(f)?.surface {
+                        nurbix_brep::Surface::Cylinder { radius, .. } => Some(2.0 * radius),
+                        _ => None,
+                    }
+                });
+                let Some(d) = wide else {
+                    self.status =
+                        tr("Pick the wall of the hole under the bolt's head first (Select faces)")
+                            .into();
+                    return;
+                };
+                let at = self.fea.at;
+                if let Some(s) = self.settings.strength.get_mut(at) {
+                    let first = !s.acts.iter().any(|a| matches!(a.what, What::Bolt(_)));
+                    s.join = Join::Touching;
+                    if first && s.friction == 0.0 {
+                        s.friction = 0.15;
+                    }
+                }
+                self.fea_add(What::Bolt(Screw::for_hole(d)));
+            }
             Do::Remove(k) => {
                 let at = self.fea.at;
                 if let Some(s) = self.settings.strength.get_mut(at) {
@@ -982,6 +1008,7 @@ fn said(w: &What) -> String {
             short(*h),
             short(*t)
         ),
+        What::Bolt(b) => format!("{} M{} {}", tr("Bolt"), short(b.size), b.class.label()),
     }
 }
 
@@ -1192,6 +1219,30 @@ fn outcome_ui(
             }
         });
     }
+    if !o.bolts.is_empty() {
+        egui::Grid::new("study_bolts").striped(true).show(ui, |ui| {
+            for h in ["Bolts", "tight (N)", "loaded (N)", "of its yield"] {
+                ui.weak(tr(h));
+            }
+            ui.end_row();
+            for b in &o.bolts {
+                let name = study
+                    .acts
+                    .get(b.act)
+                    .map_or(String::new(), |a| a.on_said(bodies, study));
+                let text = RichText::new(format!("{:.0}%", 100.0 * b.used));
+                let hot = b.used > 0.9;
+                ui.label(name).on_hover_text(tr(match b.screwed {
+                    true => "screwed into the last body",
+                    false => "with a nut",
+                }));
+                ui.label(short(b.tight.round()));
+                ui.label(short(b.loaded.round()));
+                ui.label(if hot { text.color(pal.warn) } else { text });
+                ui.end_row();
+            }
+        });
+    }
     if o.export.is_some() {
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr("Export CalculiX .inp…")).clicked() {
@@ -1311,6 +1362,12 @@ fn what_ui(ui: &mut egui::Ui, study: &mut Study, bodies: &[Body]) {
                     k.label()
                 });
                 ui.end_row();
+                if study.join == Join::Touching {
+                    crate::ui::named(ui, tr("Friction"))
+                        .on_hover_text(tr("Dry steel on steel 0.15 to 0.2, oiled 0.1, steel on aluminium 0.2; 0: none"));
+                    number(ui, &mut study.friction, 0.01, [0.0, 2.0]);
+                    ui.end_row();
+                }
             }
             As::Thin => {
                 ui.label(tr("Wall (mm)")).on_hover_text(tr(
@@ -1465,6 +1522,7 @@ fn acts_ui(
             }
         });
     };
+    let mut bolt = false;
     ui.horizontal_wrapped(|ui| {
         if study.kind != Kind::Heat {
             add(
@@ -1508,7 +1566,14 @@ fn acts_ui(
                 ],
             );
         }
+        if study.kind == Kind::Static && study.model == As::Solid {
+            let tip = "Through the picked round hole, where its head stands, and the one in line with it in the next body";
+            bolt = ui.button(tr("+ Bolt")).on_hover_text(tr(tip)).clicked();
+        }
     });
+    if bolt {
+        ask.push(Do::Bolt);
+    }
 }
 
 fn act_ui(ui: &mut egui::Ui, a: &mut Act) {
@@ -1551,7 +1616,40 @@ fn act_ui(ui: &mut egui::Ui, a: &mut Act) {
             one(ui, "at (°C)", t, 1.0);
             *h = h.max(0.0);
         }
+        What::Bolt(b) => bolt_ui(ui, b),
     }
+}
+
+/// A bolt's size, class and tightness.
+fn bolt_ui(ui: &mut egui::Ui, b: &mut Screw) {
+    crate::ui::rows(ui, "study_bolt", |ui| {
+        crate::ui::named(ui, tr("Size (M)"));
+        number(ui, &mut b.size, 0.5, [0.5, 200.0]);
+        ui.end_row();
+        crate::ui::named(ui, tr("Strength class"));
+        choice(ui, "study_bolt_class", &mut b.class, &Class::ALL, &|c| {
+            c.label()
+        });
+        ui.end_row();
+        crate::ui::named(ui, tr("Tightened to (N)"))
+            .on_hover_text(tr("0: seven tenths of what it yields at"));
+        number(ui, &mut b.force, 100.0, [0.0, 1e9]);
+        ui.end_row();
+        crate::ui::named(ui, tr("Seat diameter (mm)")).on_hover_text(tr(
+            "Of its head and nut, or of the washers under them; 0: one and a half times its size",
+        ));
+        number(ui, &mut b.seat, 0.5, [0.0, 1e4]);
+        ui.end_row();
+    });
+    let about = tf!(
+        "{} N, by a torque of about {} N·m",
+        short(b.preload().round()),
+        short((10.0 * b.torque()).round() / 10.0)
+    );
+    ui.label(RichText::new(about).small().weak())
+        .on_hover_text(tr(
+            "For bolts as delivered, lightly oiled; greased ones need a quarter less",
+        ));
 }
 
 /// The gravities there are to choose from.

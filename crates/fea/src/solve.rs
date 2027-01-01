@@ -110,6 +110,8 @@ pub(crate) struct Bsr {
     pub(crate) row: Vec<usize>,
     pub(crate) col: Vec<u32>,
     pub(crate) val: Vec<[[f64; 3]; 3]>,
+    /// Springs between many nodes at once: how stiff, and how far every node stretches them.
+    pub(crate) ranks: Vec<(f64, Vec<(u32, Vec3)>)>,
 }
 
 impl Bsr {
@@ -137,6 +139,11 @@ impl Bsr {
             }
             *yi = s;
         });
+        for (k, way) in &self.ranks {
+            let far: f64 = way.iter().map(|(n, w)| x[*n as usize].dot(*w)).sum();
+            way.iter()
+                .for_each(|(n, w)| y[*n as usize] += *w * (k * far));
+        }
     }
 }
 
@@ -360,7 +367,7 @@ fn over_face(x: &[Vec3; 6], g: impl Fn(Vec3, Vec3) -> f64) -> f64 {
 }
 
 /// The point of a 6-node face at (ξ, η), its area vector there and the shape functions.
-fn face_point(x: &[Vec3; 6], xi: f64, eta: f64) -> (Vec3, Vec3, [f64; 6]) {
+pub(crate) fn face_point(x: &[Vec3; 6], xi: f64, eta: f64) -> (Vec3, Vec3, [f64; 6]) {
     let (n, d) = tri6(xi, eta);
     let (mut p, mut tx, mut ty) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
     for k in 0..6 {
@@ -642,6 +649,7 @@ pub(crate) fn stiffness_of(
     let col: Vec<u32> = adj.into_iter().flatten().collect();
     let mut k = Bsr {
         val: vec![[[0.0; 3]; 3]; col.len()],
+        ranks: Vec::new(),
         row,
         col,
     };
@@ -897,6 +905,38 @@ pub(crate) fn pcg_with(
     start: Option<&[Vec3]>,
     made: Option<&crate::precond::Levels>,
 ) -> Result<(Vec<Vec3>, usize, f64), String> {
+    let most = 20_000.max(10 * (nodes.len() as f64).sqrt() as usize);
+    let until = Until {
+        tol,
+        less: 0.0,
+        most,
+    };
+    let (x, steps, res) = pcg_until(k, f, fixed, nodes, until, start, made)?;
+    if res > tol * 100.0 {
+        return Err(format!("the solver did not converge (residual {res:.1e})"));
+    }
+    Ok((x, steps, res))
+}
+
+/// When a solution is taken as it is: at a residual `tol` times the load, at one `less` times
+/// the first, or after `most` steps.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Until {
+    pub tol: f64,
+    pub less: f64,
+    pub most: usize,
+}
+
+/// [`pcg_with`] that gives what it has when it is told to end.
+pub(crate) fn pcg_until(
+    k: &Bsr,
+    f: &[Vec3],
+    fixed: &[bool],
+    nodes: &[Vec3],
+    until: Until,
+    start: Option<&[Vec3]>,
+    made: Option<&crate::precond::Levels>,
+) -> Result<(Vec<Vec3>, usize, f64), String> {
     let nn = nodes.len();
     let mask = |v: &mut [Vec3]| {
         for (x, &fx) in v.iter_mut().zip(fixed) {
@@ -952,18 +992,19 @@ pub(crate) fn pcg_with(
         }
         None => vec![Vec3::ZERO; nn],
     };
-    if dot(&r, &r).sqrt() / bnorm < tol {
-        return Ok((x, 0, dot(&r, &r).sqrt() / bnorm));
+    let first = dot(&r, &r).sqrt() / bnorm;
+    if first < until.tol {
+        return Ok((x, 0, first));
     }
+    let tol = until.tol.max(until.less * first);
     let mut z: Vec<Vec3> = vec![Vec3::ZERO; nn];
     precondition(&r, &mut z);
     let mut dir = z.clone();
     let mut rz = dot(&r, &z);
     let mut q = vec![Vec3::ZERO; nn];
-    let max_iter = 20_000.max(10 * (nn as f64).sqrt() as usize);
     let mut iterations = 0;
     let mut res = 1.0;
-    for it in 0..max_iter {
+    for it in 0..until.most {
         k.mul(&dir, &mut q);
         mask(&mut q);
         let pq = dot(&dir, &q);
@@ -989,9 +1030,6 @@ pub(crate) fn pcg_with(
         dir.par_iter_mut()
             .zip(&z)
             .for_each(|(di, zi)| *di = *zi + *di * beta);
-    }
-    if res > tol * 100.0 {
-        return Err(format!("the solver did not converge (residual {res:.1e})"));
     }
     Ok((x, iterations, res))
 }

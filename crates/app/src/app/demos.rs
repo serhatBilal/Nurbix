@@ -77,6 +77,7 @@ impl NurbixApp {
             (_, Some("buckling")) => app.demo_buckling(),
             (_, Some("bonded")) => app.demo_joined(false),
             (_, Some("contact")) => app.demo_joined(true),
+            (_, Some("bolted")) => app.demo_bolted(),
             (_, Some("yielding")) => app.demo_yielding(),
             (_, Some("thin")) => app.demo_shell_study(),
             (_, Some("frame")) => app.demo_frame(),
