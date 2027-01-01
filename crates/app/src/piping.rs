@@ -441,6 +441,14 @@ impl Pipes {
         }
     }
 
+    /// How many stops a line has.
+    pub fn stops(&self, line: usize) -> usize {
+        match &self.lines[line].course {
+            Course::Through { stops, .. } => stops.len(),
+            Course::Lines(_) => 0,
+        }
+    }
+
     /// The sources it holds, to number them anew.
     pub fn sources_mut(&mut self) -> impl Iterator<Item = &mut usize> {
         self.lines.iter_mut().flat_map(|l| {
@@ -1194,14 +1202,14 @@ impl What {
     }
 }
 
-/// The parts list as CSV text.
-pub fn list_csv(rows: &[Row], sizes: &[PipeSize]) -> String {
+/// A parts list as CSV text: how many of each, and its texts.
+pub fn list_csv(rows: &[(usize, [String; 3])]) -> String {
     use crate::i18n::tr;
     let head = ["Count", "Part", "Size", "Standard"].map(tr);
     let mut out = format!("{}\n", head.join(","));
-    for r in rows {
-        let q = r.what.text(sizes).map(|t| t.replace('"', "\"\""));
-        out += &format!("{},\"{}\",\"{}\",\"{}\"\n", r.count, q[0], q[1], q[2]);
+    for (count, text) in rows {
+        let q = text.each_ref().map(|t| t.replace('"', "\"\""));
+        out += &format!("{count},\"{}\",\"{}\",\"{}\"\n", q[0], q[1], q[2]);
     }
     out
 }
@@ -1324,7 +1332,8 @@ mod tests {
             made.rows,
             moved.rows
         );
-        let list = list_csv(&made.rows, &run.sizes);
+        let texts = made.rows.iter().map(|r| (r.count, r.what.text(&run.sizes)));
+        let list = list_csv(&texts.collect::<Vec<_>>());
         assert_eq!(list.lines().count(), made.rows.len() + 1);
     }
 

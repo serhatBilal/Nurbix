@@ -48,23 +48,23 @@ pub(crate) fn tools() -> Vec<Value> {
     ]
 }
 
-fn number(args: &Value, key: &str) -> Result<Option<f64>, String> {
+pub(crate) fn number(args: &Value, key: &str) -> Result<Option<f64>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => (v.as_f64().map(Some)).ok_or_else(|| format!("'{key}' must be a number")),
     }
 }
 
-fn a3(p: Vec3) -> [f64; 3] {
+pub(crate) fn a3(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
-fn short(v: f64) -> f64 {
+pub(crate) fn short(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
 /// The round edge a stop means on a body.
-fn edge_of(part: &Part, name: &str, v: &Value) -> Result<usize, String> {
+pub(crate) fn edge_of(part: &Part, name: &str, v: &Value) -> Result<usize, String> {
     if let Some(e) = v.get("edge") {
         let e = e.as_u64().map(|e| e as usize);
         return e.and_then(|e| mouth(part, e)).ok_or(format!(

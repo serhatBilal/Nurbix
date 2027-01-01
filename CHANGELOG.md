@@ -223,6 +223,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   way round the bodies. Tubes bent from one piece come with a table for the bender. The run follows the bodies it
   joins; its parts list goes to CSV and onto drawings, with balloons. Also for the assistant (`pipes`,
   `pipe_sizes`).
+- **Hoses** (Create menu, Piping tab): click the two pipes or threads and the hose between them takes the shape
+  a real one would, that of an elastic rod at rest. It is the shortest that is nowhere bent tighter than it may
+  be, or one of a given length whose tightest bend is told and marked; it can hang by its weight, and go through
+  points and clips. Hydraulic hose by EN 853 with crimped fittings and union nuts, or any hose pushed on and
+  clamped; cut length and parts on the list and on drawings. For the assistant: `hose`.
 - **Freeform bodies.** Create ▸ Freeform… begins a smooth body, a grip, a housing or a mug, as a box, a ball, a
   cylinder, a ring, a sheet or from a body of flat faces, and shapes it by its cage: pick points, edges or faces in
   the view and move, turn or scale them; draw faces out, sink smaller ones into them, join two by a handle, put rings

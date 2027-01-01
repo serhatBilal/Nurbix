@@ -47,10 +47,12 @@ mod gview;
 mod halo;
 mod help;
 mod holes;
+mod hoses;
 mod infill;
 mod inspector;
 mod jobs;
 mod knit;
+mod knobs;
 mod lathes;
 mod leave;
 mod lessons;
@@ -562,6 +564,7 @@ pub struct NurbixApp {
     framing: Option<framing::FrameDialog>,
     fitting: Option<fitting::FittingDialog>,
     pipes: Option<pipes::PipesDialog>,
+    hose: Option<hoses::HoseDialog>,
     /// The window that fills a body with a lattice.
     infill: Option<infill::InfillDialog>,
     through: Option<through::CutDialog>,
@@ -948,6 +951,7 @@ impl NurbixApp {
             framing: None,
             fitting: None,
             pipes: None,
+            hose: None,
             infill: None,
             through: None,
             cutting: None,
@@ -1631,6 +1635,7 @@ impl eframe::App for NurbixApp {
         self.framing_ui(ctx);
         self.fitting_ui(ctx);
         self.pipes_ui(ctx);
+        self.hose_ui(ctx);
         self.infill_ui(ctx);
         self.through_ui(ctx);
         self.cutting_ui(ctx);

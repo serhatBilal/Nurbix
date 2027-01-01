@@ -122,6 +122,10 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
                     let mut own = p.values_mut().into_iter();
                     own.find(|(name, _)| *name == field).map(|(_, v)| v)
                 }
+                (M::Hose(h), _) => {
+                    let mut own = h.values_mut().into_iter();
+                    own.find(|(name, _)| *name == field).map(|(_, v)| v)
+                }
                 (M::Lattice(l), _) => {
                     let mut own = l.values_mut().into_iter();
                     own.find(|(name, _)| *name == field).map(|(_, v)| v)
@@ -347,6 +351,11 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Gap at the joints",
         "Free ends shorter by",
         "Straight from openings",
+        "Inside diameter",
+        "Outside diameter",
+        "Least radius",
+        "Straight at its ends",
+        "Droop of a metre",
         "Gap at the welds",
         "Gasket thickness",
         "Along side 1",

@@ -146,6 +146,7 @@ pub enum Icon {
     ToSheet,
     LoftedSheet,
     Pipes,
+    Hose,
     Skeleton,
     Frame,
     Gusset,
@@ -1116,6 +1117,34 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.46, 0.92), (0.50, 0.32)]);
             line(&[(0.92, 0.76), (0.68, 0.22)]);
         }
+        Icon::Hose => {
+            // a hose from nut to nut, hanging between them
+            let bow = |r: f32| -> Vec<(f32, f32)> {
+                (0..=14)
+                    .map(|i| {
+                        let a = PI * i as f32 / 14.0;
+                        (0.50 - r * a.cos(), 0.48 + 1.15 * r * a.sin())
+                    })
+                    .collect()
+            };
+            let (out, inner) = (bow(0.36), bow(0.20));
+            let mut body = vec![(0.14, 0.34)];
+            body.extend(&out);
+            body.extend([(0.86, 0.34), (0.70, 0.34)]);
+            body.extend(inner.iter().rev());
+            body.push((0.30, 0.34));
+            fill(&body, soft);
+            line(&out);
+            line(&inner);
+            for x in [0.14, 0.86] {
+                line(&[(x, 0.34), (x, 0.48)]);
+            }
+            for x in [0.30, 0.70] {
+                line(&[(x, 0.34), (x, 0.48)]);
+            }
+            closed(&[(0.10, 0.12), (0.34, 0.12), (0.34, 0.34), (0.10, 0.34)]);
+            closed(&[(0.66, 0.12), (0.90, 0.12), (0.90, 0.34), (0.66, 0.34)]);
+        }
         Icon::Pipes => {
             // a flange, a pipe and its elbow
             let bow = |r: f32| -> Vec<(f32, f32)> {
@@ -1552,7 +1581,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 163] = [
+pub const ALL: [Icon; 164] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1692,6 +1721,7 @@ pub const ALL: [Icon; 163] = [
     Icon::ToSheet,
     Icon::LoftedSheet,
     Icon::Pipes,
+    Icon::Hose,
     Icon::Skeleton,
     Icon::Frame,
     Icon::Gusset,

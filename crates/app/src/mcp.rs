@@ -294,6 +294,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_infill::tools());
     all.extend(crate::mcp_frames::tools());
     all.extend(crate::mcp_pipes::tools());
+    all.extend(crate::mcp_hoses::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -714,6 +715,7 @@ impl Session {
             "frame" => self.frame(args),
             "pipe_sizes" => self.pipe_sizes(args),
             "pipes" => self.pipes(args),
+            "hose" => self.hose(args),
             "gusset_plates" => self.gusset_plates(args),
             "end_plates" => self.end_plates(args),
             "weld_beads" => self.weld_beads(args),

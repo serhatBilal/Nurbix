@@ -500,40 +500,58 @@ fn item_box(sheet: &Sheet, it: &nurbix_mesh::drawing::Item) -> Option<[f64; 4]> 
     (b[2] >= b[0]).then_some(b)
 }
 
-/// The parts of a pipe run, each kind with a place on one of them that can be seen in the
-/// isometric view, `mesh` being the run as it stands.
+/// The parts of a pipe run or a hose, each kind with a place on one of them that can be seen in
+/// the isometric view, `mesh` being the body as it stands.
 fn pipes_of(b: &crate::model::Body, mesh: &TriMesh) -> Vec<nurbix_mesh::drawing::CutRow> {
-    let crate::model::Geometry::Linked {
-        from,
-        make: crate::derived::Make::Pipes(p),
-    } = &b.geom
-    else {
+    use crate::derived::Make;
+    let crate::model::Geometry::Linked { from, make } = &b.geom else {
         return Vec::new();
     };
-    let Ok(made) = p.made(from) else {
-        return Vec::new();
-    };
-    let xf = b.world_xform();
-    let back = Side::Isometric.spec().dir;
-    let back = back * (-1.0 / back.length());
     let density = match b.density == super::properties::UNSET {
         true => crate::frames::STEEL,
         false => b.density,
     };
+    // how many, its texts, what one weighs, and places on them with how far their outside is
+    type Of = (usize, [String; 3], f64, Vec<(Vec3, f64)>);
+    let rows: Vec<Of> = match make {
+        Make::Pipes(p) => {
+            let Ok(made) = p.made(from) else {
+                return Vec::new();
+            };
+            let of = |r: &crate::piping::Row| {
+                let places = r.pieces.iter().map(|k| (made.place(*k), made.reach(*k)));
+                let mass = 1e-3 * made.volume(r) * density;
+                (r.count, r.what.on_sheet(&p.sizes), mass, places.collect())
+            };
+            made.rows.iter().map(of).collect()
+        }
+        Make::Hose(h) => {
+            let Ok(made) = h.made(from) else {
+                return Vec::new();
+            };
+            let of = |r: &crate::hosing::Row| {
+                let mass = made.mass(r, density).unwrap_or(0.0);
+                (r.count, r.what.on_sheet(), mass, made.places(r))
+            };
+            made.rows.iter().map(of).collect()
+        }
+        _ => return Vec::new(),
+    };
+    let xf = b.world_xform();
+    let back = Side::Isometric.spec().dir;
+    let back = back * (-1.0 / back.length());
     let seen =
         |o: Vec3| !(0..mesh.triangles.len()).any(|t| ray_hits(o, back, mesh.triangle_vertices(t)));
-    (made.rows.iter())
-        .map(|r| {
-            let mut all = r.pieces.iter().flat_map(|k| {
-                let size = made.reach(*k) * xf.s;
-                let p = xf.point(made.place(*k));
-                [(p, p + back * size)]
+    (rows.into_iter())
+        .map(|(count, [section, length, cuts], mass, places)| {
+            let mut all = places.iter().map(|(at, reach)| {
+                let p = xf.point(*at);
+                (p, p + back * (reach * xf.s))
             });
             let first = all.clone().next().map(|p| p.0);
-            let [section, length, cuts] = r.what.on_sheet(&p.sizes);
-            let mass = 1e-3 * made.volume(r) * density * xf.s.powi(3);
+            let mass = mass * xf.s.powi(3);
             nurbix_mesh::drawing::CutRow {
-                count: r.count,
+                count,
                 section,
                 length,
                 cuts,

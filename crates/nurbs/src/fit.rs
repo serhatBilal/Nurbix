@@ -291,22 +291,36 @@ pub fn interpolate_curve_ends(
     start: &[Vec3],
     end: &[Vec3],
 ) -> Result<NurbsCurve, Error> {
+    if points.len() < 2 {
+        return Err(Error::Invalid("too few points"));
+    }
+    interpolate_curve_ends_at(points, &chord_params(points)?, p, start, end)
+}
+
+/// The same at the rising parameters `params` (in `[0, 1]`, first 0 and last 1): curves
+/// interpolated at the same parameters share their knot vector.
+pub fn interpolate_curve_ends_at(
+    points: &[Vec3],
+    params: &[f64],
+    p: usize,
+    start: &[Vec3],
+    end: &[Vec3],
+) -> Result<NurbsCurve, Error> {
     if start.len() > 2 || end.len() > 2 {
         return Err(Error::Invalid(
             "only first and second derivatives at the ends",
         ));
     }
-    if points.len() < 2 {
+    if points.len() < 2 || params.len() != points.len() {
         return Err(Error::Invalid("too few points"));
     }
-    let params = chord_params(points)?;
     let n = points.len() + start.len() + end.len();
     let p = p.min(n - 1);
     if p == 0 {
         return Err(Error::Invalid("too few points for degree"));
     }
     let mut aug = vec![0.0; start.len()];
-    aug.extend_from_slice(&params);
+    aug.extend_from_slice(params);
     aug.extend(std::iter::repeat_n(1.0, end.len()));
     let knots = averaged_knots(&aug, p);
     let mut a = vec![0.0; n * n];

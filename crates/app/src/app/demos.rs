@@ -488,6 +488,12 @@ impl NurbixApp {
                 app.drawing_open = true;
             }
             (_, Some(d)) if d.starts_with("pipes") => app.demo_pipes(d),
+            (_, Some("hose-sheet")) => {
+                app.demo_hose("hose");
+                app.settings.drawing.sheets[0].cut_table = true;
+                app.drawing_open = true;
+            }
+            (_, Some(d)) if d.starts_with("hose") => app.demo_hose(d),
             (_, Some("minkowski")) => {
                 // a plate rounded all over by a ball
                 let plate = app.add(
@@ -2924,8 +2930,6 @@ impl NurbixApp {
         self.fit_view();
     }
 
-    /// A square outline and a round one above it, the window open that makes the sheet between
-    /// them, the sheet made, or laid flat beside it.
     /// Two vessels and a pump joined by a flanged pipe with a branch ("pipes"), the window on
     /// it ("pipes-window"), or a hydraulic tube bent from one piece ("pipes-bent").
     fn demo_pipes(&mut self, what: &str) {
@@ -3069,6 +3073,106 @@ impl NurbixApp {
         self.selected = Some(id);
         if what.contains("window") {
             self.open_pipes_of(id);
+        }
+        self.fit_view();
+        self.work.inline = false;
+    }
+
+    /// A hydraulic hose from a pump to a valve higher up, hanging through a clip ("hose"), the
+    /// window on it ("hose-window"), too short for its bends ("hose-tight-window"), or the window
+    /// with nothing laid yet ("hose-bare").
+    fn demo_hose(&mut self, what: &str) {
+        use crate::hosing::{Grip, Hose, HoseEnd};
+        use crate::piping::{opening, Stop};
+        use nurbix_brep::{boolean, primitives::cylinder_part, Part, Xform};
+        use nurbix_mesh::csg::BoolOp;
+        use nurbix_nurbs::Vec3;
+        self.work.inline = true;
+        let at = |x: f64, y: f64, z: f64| Xform::translation(Vec3::new(x, y, z));
+        let block = |x: f64, y: f64, z: f64| nurbix_brep::primitives::box_part(x, y, z);
+        // a block with a threaded stub on its top
+        let with_stub = |size: [f64; 3]| -> Option<Part> {
+            let [x, y, z] = size;
+            let stub = cylinder_part(11.0, 30.0).transformed(&at(0.5 * x, 0.5 * y, z - 6.0));
+            let bore = cylinder_part(6.0, 60.0).transformed(&at(0.5 * x, 0.5 * y, z - 30.0));
+            let p = boolean(&block(x, y, z), &stub, BoolOp::Union).ok()?;
+            boolean(&p, &bore, BoolOp::Subtract).ok()
+        };
+        let clip = || -> Option<Part> {
+            let ring = cylinder_part(18.0, 14.0);
+            let foot = block(36.0, 40.0, 14.0).transformed(&at(-18.0, -40.0, 0.0));
+            let hole = cylinder_part(11.5, 30.0).transformed(&at(0.0, 0.0, -8.0));
+            let p = boolean(&ring, &foot, BoolOp::Union).ok()?;
+            boolean(&p, &hole, BoolOp::Subtract).ok()
+        };
+        let parts = [
+            (
+                "Pump",
+                with_stub([120.0, 90.0, 80.0]),
+                [0.0, 0.0, 0.0],
+                [0.0; 3],
+            ),
+            (
+                "Valve",
+                with_stub([80.0, 70.0, 60.0]),
+                [560.0, 10.0, 260.0],
+                [0.0; 3],
+            ),
+            ("Hose clip", clip(), [330.0, 45.0, 655.0], [90.0, 0.0, 90.0]),
+        ];
+        let mut from = Vec::new();
+        let mut stops = Vec::new();
+        for (name, part, pos, rot) in parts {
+            let Some(part) = part else { return };
+            let id = self.add(Geometry::Brep(Arc::new(part)), pos);
+            self.rename(id, tr(name).into());
+            if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+                b.rot = rot;
+            }
+            refresh_cache(&self.bodies, &mut self.cache);
+            let Some(part) = self.world_part(id) else {
+                return;
+            };
+            let all = (0..part.edges().len()).filter_map(|k| Some((k, opening(&part, k)?)));
+            let want = if name == "Hose clip" { 23.0 } else { 22.0 };
+            let Some((edge, _)) = all.into_iter().find(|o| (o.1.d - want).abs() < 1e-6) else {
+                return;
+            };
+            stops.push(Stop::Opening(
+                from.len(),
+                nurbix_brep::EdgeRef::of(&part, edge),
+            ));
+            let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
+                return;
+            };
+            from.push(crate::derived::Source::new(b, Xform::IDENTITY));
+        }
+        if what.contains("bare") {
+            self.open_hose();
+            self.fit_view();
+            self.work.inline = false;
+            return;
+        }
+        let Some(size) = nurbix_brep::hose::hose_size("2SN DN 12") else {
+            return;
+        };
+        let mut hose = Hose::of(size);
+        stops.swap(1, 2);
+        hose.stops = stops;
+        hose.ends = [HoseEnd::usual(Grip::Nut, hose.id); 2];
+        hose.droop = Some(120.0);
+        if what.contains("tight") {
+            hose.stops.remove(1);
+            hose.length = Some(1010.0);
+        }
+        let name = tr("Hose");
+        let make = crate::derived::Make::Hose(Box::new(hose));
+        let id = self.add(Geometry::Linked { from, make }, [0.0; 3]);
+        self.rename(id, format!("{name} {id}"));
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = Some(id);
+        if what.contains("window") {
+            self.open_hose_of(id);
         }
         self.fit_view();
         self.work.inline = false;

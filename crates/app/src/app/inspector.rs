@@ -93,6 +93,7 @@ impl NurbixApp {
         let mut open_frame = false;
         let mut open_skeleton = false;
         let (mut open_pipes, mut count_pipes) = (false, false);
+        let (mut open_hose, mut count_hose) = (false, false);
         let mut open_fitting = false;
         let mut count_welds = false;
         let mut open_cutting = false;
@@ -591,6 +592,18 @@ impl NurbixApp {
                             open_pipes |= ui.button(tr("Lines and openings…")).clicked();
                             ui.end_row();
                         }
+                        M::Hose(h) => {
+                            geom_changed |= super::hoses::size_rows(ui, "made", h);
+                            let own = ["Inside diameter", "Outside diameter", "Least radius"];
+                            for (name, v) in h.values_mut() {
+                                if !own.contains(&name) {
+                                    dv(ui, name, v, 0.0, &mut geom_changed);
+                                }
+                            }
+                            ui.label("");
+                            open_hose |= ui.button(tr("Ends and points…")).clicked();
+                            ui.end_row();
+                        }
                         M::Trim { ahead, other } => {
                             ui.label(tr("Keep the other side"));
                             let mut back = !*ahead;
@@ -971,6 +984,36 @@ impl NurbixApp {
                     }
                     Some(Err(_)) => {}
                     None => count_pipes = ui.button(tr("Work it out")).clicked(),
+                }
+            }
+        }
+        if let Geometry::Linked {
+            from,
+            make: crate::derived::Make::Hose(h),
+        } = &b.geom
+        {
+            if crate::ui::section(ui, tr("Parts list")) {
+                match h.known(from) {
+                    Some(Ok(made)) => {
+                        let said = super::hoses::parts_ui(ui, &made.rows, true);
+                        told = (!said.is_empty()).then_some(said).or(told);
+                        let round = made.laid.rod.tightest().0.round();
+                        let round = crate::units::length(round);
+                        match made.laid.good {
+                            true => ui.weak(tf!("Tightest bend: radius {}", round)),
+                            false => {
+                                let allowed = crate::units::length(h.radius);
+                                let text = tf!(
+                                    "Bent to a radius of {}, tighter than the {} it allows.",
+                                    round,
+                                    allowed
+                                );
+                                ui.colored_label(crate::ui::palette(ui.ctx()).warn, text)
+                            }
+                        };
+                    }
+                    Some(Err(_)) => {}
+                    None => count_hose = ui.button(tr("Work it out")).clicked(),
                 }
             }
         }
@@ -1476,6 +1519,10 @@ impl NurbixApp {
             self.open_pipes_of(id);
         } else if count_pipes {
             self.count_pipes(id);
+        } else if open_hose {
+            self.open_hose_of(id);
+        } else if count_hose {
+            self.count_hose(id);
         } else if open_skeleton {
             self.open_skeleton_of(id);
         } else if open_fitting {

@@ -414,6 +414,7 @@ enum MakeDto {
     Frame(Box<FrameDto>),
     Fit(Box<FitDto>),
     Pipes(Box<PipesDto>),
+    Hose(Box<HoseDto>),
     Sweep(Box<SweepDto>),
     Trim {
         ahead: bool,
@@ -550,8 +551,79 @@ enum PipeStopDto {
     On([f64; 3]),
 }
 
+/// A hose (see `crate::hosing::Hose`).
+#[derive(Serialize, Deserialize)]
+struct HoseDto {
+    /// In the tables; empty: measures of its own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    id: f64,
+    od: f64,
+    radius: f64,
+    stops: Vec<PipeStopDto>,
+    /// plain, pushed or nut, and how much of the hose that takes
+    ends: [(String, f64); 2],
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    straight: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    droop: Option<f64>,
+}
+
+fn stop_to(s: &crate::piping::Stop) -> PipeStopDto {
+    use crate::piping::Stop;
+    match s {
+        Stop::Opening(k, e) => PipeStopDto::Opening(*k, edge_to(e)),
+        Stop::At(p) => PipeStopDto::At(*p),
+        Stop::On(p) => PipeStopDto::On(*p),
+    }
+}
+
+fn stop_from(s: PipeStopDto) -> crate::piping::Stop {
+    use crate::piping::Stop;
+    match s {
+        PipeStopDto::Opening(k, e) => Stop::Opening(k, edge_from(e)),
+        PipeStopDto::At(p) => Stop::At(p),
+        PipeStopDto::On(p) => Stop::On(p),
+    }
+}
+
+fn hose_to(h: &crate::hosing::Hose) -> HoseDto {
+    HoseDto {
+        name: h.name.clone(),
+        id: h.id,
+        od: h.od,
+        radius: h.radius,
+        stops: h.stops.iter().map(stop_to).collect(),
+        ends: h.ends.map(|e| (e.grip.key().to_string(), e.take)),
+        straight: h.straight,
+        length: h.length,
+        droop: h.droop,
+    }
+}
+
+fn hose_from(h: HoseDto) -> Result<crate::hosing::Hose, String> {
+    use crate::hosing::{Grip, Hose, HoseEnd};
+    let end = |(key, take): &(String, f64)| {
+        let grip = Grip::of(key).ok_or(format!("unknown end of a hose '{key}'"))?;
+        Ok::<_, String>(HoseEnd { grip, take: *take })
+    };
+    Ok(Hose {
+        ends: [end(&h.ends[0])?, end(&h.ends[1])?],
+        name: h.name,
+        id: h.id,
+        od: h.od,
+        radius: h.radius,
+        stops: h.stops.into_iter().map(stop_from).collect(),
+        straight: h.straight,
+        length: h.length,
+        droop: h.droop,
+    })
+}
+
 fn pipes_to(p: &crate::piping::Pipes) -> PipesDto {
-    use crate::piping::{Course, Stop};
+    use crate::piping::Course;
     let size = |s: &crate::piping::PipeSize| PipeSizeDto {
         name: s.name.clone(),
         od: s.od,
@@ -560,14 +632,11 @@ fn pipes_to(p: &crate::piping::Pipes) -> PipesDto {
         radius: s.radius,
         class: s.class.clone(),
     };
-    let stop = |s: &Stop| match s {
-        Stop::Opening(k, e) => PipeStopDto::Opening(*k, edge_to(e)),
-        Stop::At(p) => PipeStopDto::At(*p),
-        Stop::On(p) => PipeStopDto::On(*p),
-    };
     let line = |l: &crate::piping::Line| {
         let (stops, straight, along) = match &l.course {
-            Course::Through { stops, square } => (stops.iter().map(stop).collect(), !square, None),
+            Course::Through { stops, square } => {
+                (stops.iter().map(stop_to).collect(), !square, None)
+            }
             Course::Lines(a) => (Vec::new(), false, Some(along_to(a))),
         };
         PipeLineDto {
@@ -589,7 +658,7 @@ fn pipes_to(p: &crate::piping::Pipes) -> PipesDto {
 }
 
 fn pipes_from(p: PipesDto) -> Result<crate::piping::Pipes, String> {
-    use crate::piping::{Corner, Course, End, Line, PipeSize, Pipes, Stop};
+    use crate::piping::{Corner, Course, End, Line, PipeSize, Pipes};
     let size = |s: PipeSizeDto| {
         let corner = Corner::of(&s.corner);
         Ok(PipeSize {
@@ -601,11 +670,6 @@ fn pipes_from(p: PipesDto) -> Result<crate::piping::Pipes, String> {
             class: s.class,
         })
     };
-    let stop = |s: PipeStopDto| match s {
-        PipeStopDto::Opening(k, e) => Stop::Opening(k, edge_from(e)),
-        PipeStopDto::At(p) => Stop::At(p),
-        PipeStopDto::On(p) => Stop::On(p),
-    };
     let end = |e: &String| End::of(e).ok_or(format!("unknown end of a pipe '{e}'"));
     let line = |l: PipeLineDto| {
         Ok(Line {
@@ -614,7 +678,7 @@ fn pipes_from(p: PipesDto) -> Result<crate::piping::Pipes, String> {
             course: match l.along {
                 Some(a) => Course::Lines(along_from(a)),
                 None => Course::Through {
-                    stops: l.stops.into_iter().map(stop).collect(),
+                    stops: l.stops.into_iter().map(stop_from).collect(),
                     square: !l.straight,
                 },
             },
@@ -1360,6 +1424,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
         M::Frame(f) => MakeDto::Frame(Box::new(frame_to(f))),
         M::Fit(f) => MakeDto::Fit(Box::new(fit_to(f))),
         M::Pipes(p) => MakeDto::Pipes(Box::new(pipes_to(p))),
+        M::Hose(h) => MakeDto::Hose(Box::new(hose_to(h))),
         M::LoftedSheet { ends, how } => MakeDto::LoftedSheet {
             ends: (ends.each_ref()).map(|(k, f)| (*k, f.as_ref().map(face_to))),
             thickness: how.thickness,
@@ -1549,6 +1614,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
         MakeDto::Frame(f) => M::Frame(Box::new(frame_from(*f)?)),
         MakeDto::Fit(f) => M::Fit(Box::new(fit_from(*f))),
         MakeDto::Pipes(p) => M::Pipes(Box::new(pipes_from(*p)?)),
+        MakeDto::Hose(h) => M::Hose(Box::new(hose_from(*h)?)),
         MakeDto::LoftedSheet {
             ends,
             thickness,
@@ -5819,6 +5885,49 @@ mod tests {
             panic!()
         };
         assert_eq!(make, made);
+    }
+
+    #[test]
+    fn hoses_round_trip() {
+        use crate::derived::Make;
+        use crate::hosing::{Grip, Hose, HoseEnd};
+        use crate::piping::Stop;
+        let edge = nurbix_brep::EdgeRef {
+            index: 4,
+            sig: Some(([1.0, 2.0, 3.0], [0.0, 0.0, 1.0])),
+            faces: Some(([7, 8], 1)),
+        };
+        let plain = Hose::of(nurbix_brep::hose::hose_size("1SN DN 10").unwrap());
+        let own = Hose {
+            name: String::new(),
+            id: 12.5,
+            od: 18.0,
+            radius: 75.0,
+            stops: vec![Stop::Opening(1, edge), Stop::At([1.0, 2.0, 3.0])],
+            ends: [
+                HoseEnd {
+                    grip: Grip::Pushed,
+                    take: 21.0,
+                },
+                HoseEnd {
+                    grip: Grip::Nut,
+                    take: 31.5,
+                },
+            ],
+            straight: 12.0,
+            length: Some(640.0),
+            droop: Some(210.0),
+        };
+        for h in [plain, own] {
+            let make = Make::Hose(Box::new(h));
+            let g = Geometry::Linked {
+                from: Vec::new(),
+                make: make.clone(),
+            };
+            let json = serde_json::to_string(&geom_to(&g)).unwrap();
+            let back = geom_from(serde_json::from_str(&json).unwrap()).unwrap();
+            assert!(matches!(back, Geometry::Linked { make: m, .. } if m == make));
+        }
     }
 
     #[test]

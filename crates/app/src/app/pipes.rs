@@ -4,17 +4,18 @@
 //! open, without a solid being made.
 
 use super::framing::Held;
-use super::mover::{along, on_plane, round_step, segment_distance};
+use super::knobs::{Clicked, Knob, Knobs, Moved};
+use super::mover::segment_distance;
 use super::NurbixApp;
 use crate::derived::{Make, Source};
 use crate::frames::Along;
 use crate::i18n::{tf, tr, tr_said};
-use crate::model::{pick_snap, refresh_cache, Geometry};
+use crate::model::{refresh_cache, Geometry};
 use crate::piping::{
-    bends_csv, flange_at, list_csv, mouth, nearest, opening, openings, size_for, Corner, Course,
-    End, Line, PipeSize, Pipes, Row, Stop,
+    bends_csv, flange_at, list_csv, nearest, opening, size_for, Corner, Course, End, Line,
+    PipeSize, Pipes, Row, Stop,
 };
-use eframe::egui::{self, Color32, PointerButton, Pos2, Rect, Shape, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke};
 use nurbix_brep::piping::route::{square, Stop as Place, Want};
 use nurbix_brep::piping::sizes::{self, Series};
 use nurbix_brep::piping::{lay, Bit, Kind, Laid, Leg, Wrong};
@@ -22,27 +23,6 @@ use nurbix_brep::{EdgeRef, Part};
 use nurbix_mesh::tree::Tree;
 use nurbix_nurbs::Vec3;
 use std::collections::HashMap;
-
-/// How long the arrows at a chosen point are, in points of the screen.
-const ARM: f64 = 64.0;
-const GOLD: Color32 = Color32::from_rgb(255, 176, 40);
-
-/// What lies under the pointer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Hot {
-    /// A stop of a line.
-    Stop(usize, usize),
-    /// The arrow along x, y or z at the chosen one.
-    Arrow(usize),
-}
-
-/// A point being dragged.
-struct Grab {
-    hot: Hot,
-    centre: Vec3,
-    way: Vec3,
-    from: Vec3,
-}
 
 /// What is drawn of a run that is not made yet, in the world.
 struct Shown {
@@ -75,8 +55,7 @@ pub(super) struct PipesDialog {
     hides: bool,
     /// The points that search put there: the next one begins without them.
     found: Vec<[f64; 3]>,
-    hot: Option<Hot>,
-    grab: Option<Grab>,
+    knobs: Knobs,
 }
 
 fn v3(p: [f64; 3]) -> Vec3 {
@@ -85,11 +64,6 @@ fn v3(p: [f64; 3]) -> Vec3 {
 
 fn a3(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
-}
-
-fn axis(k: usize) -> Vec3 {
-    let on = |i: usize| f64::from(u8::from(i == k));
-    Vec3::new(on(0), on(1), on(2))
 }
 
 impl PipesDialog {
@@ -110,8 +84,7 @@ impl PipesDialog {
             was: None,
             hides: false,
             found: Vec::new(),
-            hot: None,
-            grab: None,
+            knobs: Knobs::default(),
         }
     }
 
@@ -356,17 +329,15 @@ pub(super) fn size_rows(ui: &mut egui::Ui, salt: impl std::fmt::Debug, s: &mut P
     *s != was
 }
 
-/// The parts of a run in a list, with copies to take along; what was done is said.
-pub(super) fn parts_ui(ui: &mut egui::Ui, rows: &[Row], sizes: &[PipeSize], files: bool) -> String {
-    let mut said = String::new();
-    egui::Grid::new("pipe-parts")
+/// Parts in a list: how many of each, what they are, and the sheet they are made after.
+pub(super) fn list_ui(ui: &mut egui::Ui, id: &str, rows: &[(usize, [String; 3])]) {
+    egui::Grid::new(id)
         .num_columns(2)
         .min_col_width(0.0)
         .spacing([10.0, 4.0])
         .show(ui, |ui| {
-            for r in rows {
-                ui.label(format!("{} ×", r.count));
-                let [what, size, sheet] = r.what.text(sizes);
+            for (count, [what, size, sheet]) in rows {
+                ui.label(format!("{count} ×"));
                 let text = ui.add(egui::Label::new(format!("{what}  {size}")).wrap());
                 if !sheet.is_empty() {
                     text.on_hover_text(sheet);
@@ -374,34 +345,53 @@ pub(super) fn parts_ui(ui: &mut egui::Ui, rows: &[Row], sizes: &[PipeSize], file
                 ui.end_row();
             }
         });
+}
+
+/// Writes a table to a file that is asked for; what came of it.
+pub(super) fn save_csv(name: &str, text: String) -> Option<String> {
+    let ask = rfd::FileDialog::new()
+        .add_filter("CSV", &["csv"])
+        .set_file_name(name);
+    let path = ask.save_file()?;
+    Some(match std::fs::write(&path, text) {
+        Ok(()) => tf!("Saved {}", path.display()),
+        Err(e) => tf!("Could not save: {}", e),
+    })
+}
+
+/// The buttons that take such a list along.
+pub(super) fn list_files(
+    ui: &mut egui::Ui,
+    name: &str,
+    rows: &[(usize, [String; 3])],
+    said: &mut String,
+) {
+    if ui.button(tr("Copy")).clicked() {
+        ui.ctx().copy_text(list_csv(rows));
+    }
+    if ui.button(tr("Export CSV…")).clicked() {
+        *said = save_csv(name, list_csv(rows)).unwrap_or_default();
+    }
+}
+
+/// The parts of a run in a list, with copies to take along; what was done is said.
+pub(super) fn parts_ui(ui: &mut egui::Ui, rows: &[Row], sizes: &[PipeSize], files: bool) -> String {
+    let list: Vec<(usize, [String; 3])> =
+        (rows.iter().map(|r| (r.count, r.what.text(sizes)))).collect();
+    let mut said = String::new();
+    list_ui(ui, "pipe-parts", &list);
     if !files {
         return said;
     }
     let bent = rows
         .iter()
         .any(|r| matches!(&r.what, crate::piping::What::Pipe { bends, .. } if !bends.is_empty()));
-    let mut save = |name: &str, text: String| {
-        let ask = rfd::FileDialog::new()
-            .add_filter("CSV", &["csv"])
-            .set_file_name(name);
-        if let Some(path) = ask.save_file() {
-            said = match std::fs::write(&path, text) {
-                Ok(()) => tf!("Wrote {}", path.display()),
-                Err(e) => tf!("Could not write {}: {}", path.display(), e),
-            };
-        }
-    };
     ui.horizontal_wrapped(|ui| {
-        if ui.button(tr("Copy")).clicked() {
-            ui.ctx().copy_text(list_csv(rows, sizes));
-        }
-        if ui.button(tr("Export CSV…")).clicked() {
-            save("pipe-parts.csv", list_csv(rows, sizes));
-        }
+        list_files(ui, "pipe-parts.csv", &list, &mut said);
         let tip =
             tr("For a tube bender: how far the tube is pushed on, turned and bent for each bend");
         if bent && ui.button(tr("Bend table…")).on_hover_text(tip).clicked() {
-            save("bend-table.csv", bends_csv(rows, sizes));
+            said = save_csv("bend-table.csv", bends_csv(rows, sizes)).unwrap_or_default();
         }
     });
     said
@@ -476,6 +466,18 @@ impl NurbixApp {
         Ok((from, what))
     }
 
+    /// The bodies lines are put to, in the space of the body `edit`.
+    pub(super) fn held_parts(&self, from: &[Held], edit: Option<u64>) -> HashMap<usize, Part> {
+        let to = self.loft_space(edit);
+        let part = |h: &Held| match (h.body, &h.kept) {
+            (Some(id), _) => self.world_part(id).map(|p| p.transformed(&to)),
+            (None, Some(s)) => s.part().ok(),
+            _ => None,
+        };
+        let all = from.iter().enumerate();
+        all.filter_map(|(k, h)| Some((k, part(h)?))).collect()
+    }
+
     /// Works out what is drawn, where something changed.
     fn try_pipes(&self, d: &mut PipesDialog) {
         let rev = |h: &Held| {
@@ -487,17 +489,8 @@ impl NurbixApp {
         if d.tried.as_ref().is_some_and(same) {
             return;
         }
-        let to = self.loft_space(d.edit);
         if d.tried.as_ref().is_none_or(|t| t.1 != held) {
-            d.parts.clear();
-            for (k, h) in d.from.iter().enumerate() {
-                let part = match (h.body, &h.kept) {
-                    (Some(id), _) => self.world_part(id).map(|p| p.transformed(&to)),
-                    (None, Some(s)) => s.part().ok(),
-                    _ => None,
-                };
-                d.parts.extend(part.map(|p| (k, p)));
-            }
+            d.parts = self.held_parts(&d.from, d.edit);
         }
         d.shown = d.what.ready_of(&d.parts).and_then(|r| {
             if r.legs.is_empty() {
@@ -752,79 +745,26 @@ impl NurbixApp {
                 return Some(Stop::On(a3(p)));
             }
         }
-        let own = |id: u64| Some(id) != d.edit;
-        let rim = self
-            .edge_at(rect, at)
-            .filter(|e| own(e.0))
-            .and_then(|(id, e)| {
-                let part = self.world_part(id)?;
-                mouth(&part, e).map(|e| (id, e, part))
-            });
-        let (o, dir) = self.view_ray(rect, at);
-        let hit = crate::model::pick_face(&self.shown_bodies(), &self.cache, o, dir);
-        let hit = hit.filter(|h| own(h.0));
-        // (a click on the flat face beside a hole means the hole nearest to it)
-        let rim = rim.or_else(|| {
-            let (id, face, p) = hit?;
-            let part = self.world_part(id)?;
-            let round = openings(&part, face).into_iter().filter_map(|(k, o)| {
-                let off = ((p - o.at).length() - 0.5 * o.d).abs();
-                (off < 0.5 * o.d || flange_at(&part, k).is_some()).then_some((off, k))
-            });
-            let k = round.min_by(|a, b| a.0.total_cmp(&b.0))?.1;
-            Some((id, k, part))
-        });
-        if let Some((id, e, part)) = rim {
-            let found = flange_at(&part, e);
-            let wide = opening(&part, e)?.d;
-            self.fit_size(d, found, wide);
-            let k = Held::hold(&mut d.from, id);
-            let local = part.transformed(&to);
-            return Some(Stop::Opening(k, EdgeRef::of(&local, e)));
-        }
-        let (w, h) = (rect.width() as f64, rect.height() as f64);
-        let cam = self.camera.clone();
-        let project = move |v: Vec3| cam.project(v, w, h);
-        let cursor = [(at.x - rect.left()) as f64, (at.y - rect.top()) as f64];
-        let shown = self.shown_bodies();
-        if let Some(p) = pick_snap(&shown, &self.cache, &project, cursor, 10.0, 0.0) {
-            return Some(Stop::At(a3(to.point(p))));
-        }
         let size = &d.what.sizes[d.what.lines[line].size];
-        let Some((id, face, p)) = hit else {
-            return self.pipe_in_the_open(d, rect, (o, dir));
+        // (only a line that has no end yet goes on beside all bodies)
+        let last = match &d.what.lines[line].course {
+            Course::Through { stops, .. } => stops.last(),
+            Course::Lines(_) => None,
         };
-        let part = self.world_part(id)?;
-        let f = part.faces.get(face)?;
-        let (u, v) = f.surface.inverse(p, None);
-        let n = f.surface.normal(u, v) * if f.same_sense { 1.0 } else { -1.0 };
-        Some(Stop::At(a3(to.point(p + n * (0.5 * size.od)))))
-    }
-
-    /// A point of a line that has no end yet, clicked beside all bodies: in the plane through
-    /// its last stop that faces the viewer most.
-    fn pipe_in_the_open(&self, d: &PipesDialog, rect: Rect, ray: (Vec3, Vec3)) -> Option<Stop> {
-        let to = self.loft_space(d.edit);
-        let Course::Through { stops, .. } = &d.what.lines[d.at].course else {
-            return None;
-        };
-        let last = stops.last()?;
-        if stops.len() > 1 && !matches!(last, Stop::At(_)) {
-            return None;
+        let goes_on = |s: &&Stop| d.what.stops(line) == 1 || matches!(s, Stop::At(_));
+        let last = last.filter(goes_on).and_then(|s| d.place(line, s));
+        let last = last.map(|p| world.point(p));
+        match self.clicked_place(rect, at, d.edit, 0.5 * size.od, last)? {
+            Clicked::Rim(id, e, part) => {
+                let found = flange_at(&part, e);
+                let wide = opening(&part, e)?.d;
+                self.fit_size(d, found, wide);
+                let k = Held::hold(&mut d.from, id);
+                let local = part.transformed(&to);
+                Some(Stop::Opening(k, EdgeRef::of(&local, e)))
+            }
+            Clicked::Point(p) => Some(Stop::At(a3(to.point(p)))),
         }
-        let c = to.inverse().point(d.place(d.at, last)?);
-        let (toward, ..) = self.camera.basis();
-        let most = (0..3).max_by(|a, b| {
-            let off = |k: usize| axis(k).dot(toward).abs();
-            off(*a).total_cmp(&off(*b))
-        })?;
-        let by = on_plane(c, axis(most), ray)?;
-        let unit = if crate::units::inches() { 25.4 } else { 1.0 };
-        let step = round_step(self.per_point(rect, c)? * 3.0, unit);
-        let snap = |v: f64| (v / step).round() * step;
-        Some(Stop::At(a3(
-            to.point(c + Vec3::new(snap(by.x), snap(by.y), snap(by.z)))
-        )))
     }
 
     /// The size that goes with an opening: that of its flange, or as wide as it is. A line that
@@ -872,54 +812,25 @@ impl NurbixApp {
         }
     }
 
-    fn pipes_hot(&self, d: &PipesDialog, rect: Rect, at: Pos2) -> Option<Hot> {
+    /// The stops of all lines in the world, and which line and stop each of them is.
+    fn pipe_knobs(&self, d: &PipesDialog) -> (Vec<Knob>, Vec<(usize, usize)>) {
         let world = self.loft_space(d.edit).inverse();
-        if let Some((c, arrows)) = self.pipe_arrows(d, rect) {
-            let _ = c;
-            let near = (arrows.iter()).map(|(k, [a, b])| (segment_distance(at, *a, *b), *k));
-            let best = near.min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, k)) = best.filter(|b| b.0 <= 6.0) {
-                return Some(Hot::Arrow(k));
-            }
-        }
-        let mut best: Option<(f32, Hot)> = None;
+        let (mut knobs, mut of) = (Vec::new(), Vec::new());
         for (l, line) in d.what.lines.iter().enumerate() {
             let Course::Through { stops, .. } = &line.course else {
                 continue;
             };
             for (k, s) in stops.iter().enumerate() {
-                let p = d
-                    .place(l, s)
-                    .and_then(|p| self.on_screen(rect, world.point(p)));
-                let Some(off) = p.map(|p| p.distance(at)) else {
-                    continue;
-                };
-                if off <= 9.0 && best.is_none_or(|b| off < b.0) {
-                    best = Some((off, Hot::Stop(l, k)));
-                }
+                let Some(p) = d.place(l, s) else { continue };
+                knobs.push(Knob {
+                    at: world.point(p),
+                    free: matches!(s, Stop::At(_)),
+                    own: l == d.at,
+                });
+                of.push((l, k));
             }
         }
-        best.map(|b| b.1)
-    }
-
-    /// The chosen stop where it is a point, in the world, and its arrows on the screen.
-    #[allow(clippy::type_complexity)]
-    fn pipe_arrows(&self, d: &PipesDialog, rect: Rect) -> Option<(Vec3, Vec<(usize, [Pos2; 2])>)> {
-        let Course::Through { stops, .. } = &d.what.lines.get(d.at)?.course else {
-            return None;
-        };
-        let Stop::At(p) = stops.get(d.stop?)? else {
-            return None;
-        };
-        let c = self.loft_space(d.edit).inverse().point(v3(*p));
-        let per = self.per_point(rect, c)?;
-        let arrow = |k: usize| {
-            let a = self.on_screen(rect, c + axis(k) * (0.16 * ARM * per))?;
-            let b = self.on_screen(rect, c + axis(k) * (ARM * per))?;
-            // (seen along itself an arrow is a dot)
-            ((b - a).length() > 12.0).then_some((k, [a, b]))
-        };
-        Some((c, (0..3).filter_map(arrow).collect()))
+        (knobs, of)
     }
 
     /// The run the window is open on, whose new shape is drawn in its place.
@@ -930,8 +841,7 @@ impl NurbixApp {
 
     /// Whether a point is under the pointer or being dragged.
     pub(super) fn pipes_busy(&self) -> bool {
-        let d = self.pipes.as_ref();
-        d.is_some_and(|d| d.grab.is_some() || d.hot.is_some())
+        self.pipes.as_ref().is_some_and(|d| d.knobs.busy())
     }
 
     /// Drags the points; before the view takes the drag for itself.
@@ -939,76 +849,21 @@ impl NurbixApp {
         let Some(mut d) = self.pipes.take() else {
             return;
         };
-        self.drag_pipes(&mut d, ui, rect, resp);
-        self.pipes = Some(d);
-    }
-
-    fn drag_pipes(&self, d: &mut PipesDialog, ui: &egui::Ui, rect: Rect, resp: &egui::Response) {
-        let to = self.loft_space(d.edit);
-        d.hot = None;
-        if let Some(g) = d.grab.take() {
-            d.hot = Some(g.hot);
-            let held = resp.dragged_by(PointerButton::Primary);
-            let Some(p) = resp.interact_pointer_pos().filter(|_| held) else {
-                return;
-            };
-            let ray = self.view_ray(rect, p);
-            let free = ui.input(|i| i.modifiers.command);
-            let unit = if crate::units::inches() { 25.4 } else { 1.0 };
-            let step = round_step(self.per_point(rect, g.centre).unwrap_or(1e-3) * 3.0, unit);
-            let snap = |v: f64| if free { v } else { (v / step).round() * step };
-            let by = match g.hot {
-                Hot::Stop(..) => on_plane(g.centre, g.way, ray).map(|d| d - g.from),
-                Hot::Arrow(_) => along(g.centre, g.way, ray).map(|d| g.way * snap(d - g.from.x)),
-            };
-            if let (Some(by), Some(k)) = (by, d.stop) {
-                let p = to.point(g.centre + by);
-                if let Course::Through { stops, .. } = &mut d.line().course {
-                    if let Some(Stop::At(q)) = stops.get_mut(k) {
+        let (knobs, of) = self.pipe_knobs(&d);
+        let chosen = of.iter().position(|o| Some(o.1) == d.stop && o.0 == d.at);
+        match self.drag_knobs(&mut d.knobs, &knobs, chosen, ui, rect, resp) {
+            Moved::Nothing => {}
+            Moved::Chosen(k) => (d.at, d.stop, d.said) = (of[k].0, Some(of[k].1), None),
+            Moved::To(k, p) => {
+                let p = self.loft_space(d.edit).point(p);
+                if let Course::Through { stops, .. } = &mut d.what.lines[of[k].0].course {
+                    if let Some(Stop::At(q)) = stops.get_mut(of[k].1) {
                         *q = a3(p);
                     }
                 }
             }
-            d.grab = Some(g);
-            ui.ctx().request_repaint();
-            return;
         }
-        d.hot = resp.hover_pos().and_then(|p| self.pipes_hot(d, rect, p));
-        if resp.clicked_by(PointerButton::Primary) {
-            if let Some(Hot::Stop(l, k)) = d.hot {
-                (d.at, d.stop, d.said) = (l, Some(k), None);
-            }
-        }
-        if !resp.drag_started_by(PointerButton::Primary) {
-            return;
-        }
-        let Some(p) = ui.input(|i| i.pointer.press_origin()) else {
-            return;
-        };
-        let Some(hot) = self.pipes_hot(d, rect, p) else {
-            return;
-        };
-        if let Hot::Stop(l, s) = hot {
-            (d.at, d.stop) = (l, Some(s));
-        }
-        let Some((c, _)) = self.pipe_arrows(d, rect) else {
-            return;
-        };
-        let ray = self.view_ray(rect, p);
-        let (toward, ..) = self.camera.basis();
-        let taken = match hot {
-            Hot::Stop(..) => on_plane(c, toward, ray).map(|d| (toward, d)),
-            Hot::Arrow(k) => along(c, axis(k), ray).map(|d| (axis(k), Vec3::new(d, 0.0, 0.0))),
-        };
-        if let Some((way, from)) = taken {
-            d.hot = Some(hot);
-            d.grab = Some(Grab {
-                hot,
-                centre: c,
-                way,
-                from,
-            });
-        }
+        self.pipes = Some(d);
     }
 
     /// Draws the run as it will be, its stops and the arrows of the chosen one.
@@ -1018,16 +873,9 @@ impl NurbixApp {
         let painter = ui.painter_at(rect);
         let pal = crate::ui::palette(ui.ctx());
         let on = |p: Vec3| self.on_screen(rect, world.point(p));
-        // a stroke as wide as what it stands for
         let band = |line: &[Vec3], wide: f64, color: Color32| {
-            let pts: Option<Vec<Pos2>> = line.iter().map(|p| on(*p)).collect();
-            let per = line
-                .first()
-                .and_then(|p| self.per_point(rect, world.point(*p)));
-            if let (Some(pts), Some(per)) = (pts, per) {
-                let w = ((wide / per) as f32).clamp(2.0, 400.0);
-                painter.add(Shape::line(pts, Stroke::new(w, color)));
-            }
+            let line: Vec<Vec3> = line.iter().map(|p| world.point(*p)).collect();
+            self.draw_band(&painter, rect, &line, wide, color);
         };
         let bits = |path: &[Bit]| -> Vec<Vec3> {
             let mut out: Vec<Vec3> = path.first().map(Bit::start).into_iter().collect();
@@ -1109,59 +957,9 @@ impl NurbixApp {
                 painter.circle_stroke(p, 12.0, Stroke::new(2.0_f32, pal.danger));
             }
         }
-        for (l, line) in d.what.lines.iter().enumerate() {
-            let Course::Through { stops, .. } = &line.course else {
-                continue;
-            };
-            for (k, s) in stops.iter().enumerate() {
-                let Some(p) = d.place(l, s).and_then(on) else {
-                    continue;
-                };
-                let picked = l == d.at && d.stop == Some(k);
-                let hot = d.hot == Some(Hot::Stop(l, k));
-                let fill = match (picked, l == d.at) {
-                    (true, _) => GOLD,
-                    (_, true) => pal.accent,
-                    _ => pal.text_faint,
-                };
-                let r = if picked || hot { 6.0 } else { 4.5 };
-                let rim = Stroke::new(1.4_f32, pal.panel);
-                match s {
-                    Stop::At(_) => painter.circle(p, r, fill, rim),
-                    _ => painter.rect(
-                        Rect::from_center_size(p, Vec2::splat(1.8 * r)),
-                        2.0,
-                        fill,
-                        rim,
-                        egui::StrokeKind::Middle,
-                    ),
-                };
-            }
-        }
-        if let Some((_, arrows)) = self.pipe_arrows(d, rect) {
-            for (k, [a, b]) in arrows {
-                let (name, base) = super::netpoints::ARROWS[k];
-                let hot = d.hot == Some(Hot::Arrow(k));
-                let color = if hot { GOLD } else { base };
-                let way = (b - a).normalized();
-                let side = Vec2::new(-way.y, way.x) * 5.0;
-                painter.line_segment([a, b - way * 7.0], Stroke::new(2.4_f32, color));
-                painter.add(Shape::convex_polygon(
-                    vec![b + way * 5.0, b - way * 8.0 + side, b - way * 8.0 - side],
-                    color,
-                    Stroke::NONE,
-                ));
-                let font = egui::FontId::proportional(12.0);
-                let middle = egui::Align2::CENTER_CENTER;
-                painter.text(b + way * 14.0, middle, name, font, color);
-            }
-        }
-        if d.hot.is_some() {
-            ui.ctx().set_cursor_icon(match d.grab {
-                Some(_) => egui::CursorIcon::Grabbing,
-                None => egui::CursorIcon::Grab,
-            });
-        }
+        let (knobs, of) = self.pipe_knobs(d);
+        let chosen = of.iter().position(|o| Some(o.1) == d.stop && o.0 == d.at);
+        self.draw_knobs(&d.knobs, &knobs, chosen, ui, rect);
     }
 
     /// Takes the line shown round all bodies between its stops, by points of its own; what came
