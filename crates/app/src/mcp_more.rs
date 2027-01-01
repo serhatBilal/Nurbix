@@ -140,7 +140,11 @@ impl Session {
         let path = Path::new(string(args, "path")?).to_path_buf();
         let op = string(args, "operation")?.to_string();
         let chosen = args.get("controller").and_then(Value::as_str);
-        let post = crate::controls::Chosen::find(chosen.unwrap_or("plain"))?.post()?;
+        let post = crate::controls::Chosen::for_a(
+            nurbix_mesh::post::Machine::Mill,
+            chosen.unwrap_or("plain"),
+        )?
+        .post()?;
         let get = |k: &str| args.get(k).and_then(Value::as_f64);
         let positive = |k: &str| -> Result<Option<f64>, String> {
             match get(k) {

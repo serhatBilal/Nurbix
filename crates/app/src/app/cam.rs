@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use nurbix_mesh::cam::{finish_walls_floors, rest_rough, rough, CamParams, PreviousTool, Toolpath};
 use nurbix_mesh::drill::{groups, CycleKind, DrillParams, Hole};
 use nurbix_mesh::finish::{finish, rest_finish, Cutter, Finish, FinishParams, Strategy};
-use nurbix_mesh::post::{write, Post};
+use nurbix_mesh::post::{write, Machine, Post};
 use nurbix_mesh::stock::{Report, Shape, Sim, Stock, Tool};
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
@@ -1031,7 +1031,7 @@ pub(super) fn post_ui(ui: &mut egui::Ui, post: &mut Post) {
                 ui.label(tr("Controller"));
                 let now = name_of(post);
                 // (one that cannot be used cannot be picked)
-                let picked = controller_list(ui, "post_dialect", &now);
+                let picked = controller_list(ui, "post_dialect", &now, Machine::Mill);
                 if let Some(Ok(p)) = picked.map(|c| c.post()) {
                     (post.dialect, post.control) = (p.dialect, p.control);
                 }

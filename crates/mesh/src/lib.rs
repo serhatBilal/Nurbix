@@ -48,6 +48,8 @@ pub mod turn_post;
 pub mod u3d;
 pub mod vcarve;
 pub mod weld;
+pub mod wire;
+pub mod wire_post;
 pub mod xml;
 mod zip;
 pub use zip::read_zip;

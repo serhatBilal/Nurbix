@@ -34,6 +34,8 @@ usage:
                                    as G-code; fails when an operation runs into something
   nurbix turn <project.nbx> <output.nc>
                                    the same for its turning job
+  nurbix wire <project.nbx> <output.nc>
+                                   the same for its wire cutting job
   nurbix motion <project.nbx> <output.csv>
                                    its motion study worked out: places, speeds, forces, torques
                                    and power over time; fails when the mechanism locks
@@ -78,6 +80,7 @@ pub fn is_command(first: &str) -> bool {
             | "check"
             | "machine"
             | "turn"
+            | "wire"
             | "motion"
             | "strength"
             | "flat"
@@ -104,6 +107,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "check" => check(rest),
         "machine" => machine(rest),
         "turn" => turn(rest),
+        "wire" => wire(rest),
         "motion" => motion(rest),
         "strength" => strength(rest),
         "flat" => flat(rest),
@@ -595,7 +599,10 @@ fn machine(args: &[String]) -> Result<String, String> {
     let job = (loaded.settings.machining.as_mut())
         .ok_or_else(|| format!("{file}: there is no machining job in it"))?;
     if let Some(c) = controller {
-        job.output.take(&crate::controls::Chosen::find(c)?);
+        job.output.take(&crate::controls::Chosen::for_a(
+            nurbix_mesh::post::Machine::Mill,
+            c,
+        )?);
     }
     let job = &*job;
     let input = crate::job::Input::of(job, &loaded.bodies, &loaded.cache)?;
@@ -624,6 +631,25 @@ fn turn(args: &[String]) -> Result<String, String> {
         return Err(format!("{file}: not written\n{}", said.join("\n")));
     }
     said.extend(write_files(job, &planned, Path::new(output))?);
+    Ok(said.join("\n"))
+}
+
+/// The wire cutting job of a project as G-code.
+fn wire(args: &[String]) -> Result<String, String> {
+    use crate::wire_job::{plan, report, write_file, Input};
+    let [file, output] = args else {
+        return Err("usage: nurbix wire <project.nbx> <output.nc>".into());
+    };
+    let loaded = load(Path::new(file))?;
+    let job = (loaded.settings.wire_cutting.as_ref())
+        .ok_or_else(|| format!("{file}: there is no wire cutting job in it"))?;
+    let input = Input::of(job, &loaded.bodies, &loaded.cache)?;
+    let (job, planned) = plan(job, &input, None)?;
+    let mut said = report(&job, &planned);
+    if planned.program.is_err() {
+        return Err(format!("{file}: not written\n{}", said.join("\n")));
+    }
+    said.push(write_file(&planned, Path::new(output))?);
     Ok(said.join("\n"))
 }
 

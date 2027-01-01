@@ -472,7 +472,7 @@ pub fn drawing(parts: Vec<PyRef<'_, PyPart>>, path: &str, title: Option<String>)
 fn post_for(controller: &str) -> PyResult<nurbix_mesh::post::Post> {
     use nurbix_mesh::control::Control;
     use nurbix_mesh::post::{Dialect, Post};
-    if let Some(dialect) = Dialect::from_key(controller) {
+    if let Some(dialect) = Dialect::from_key(controller).filter(|d| Dialect::ALL.contains(d)) {
         return Ok(Post {
             dialect,
             ..Default::default()

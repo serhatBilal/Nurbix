@@ -63,6 +63,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::OpenGcode => "Read a program back (any CAM system's): preview, report, time, stock",
         Cmd::MachiningJob => "the whole way from the blank to the part: setups, tools and operations, worked out together, checked, played move by move and saved as G-code",
         Cmd::Turning => "a shaft or a bush made on a lathe from bar: facing, drilling, roughing, finishing, grooves, threads and parting off, turned end for end, checked, played and saved as G-code",
+        Cmd::WireCutting => "openings and outlines cut by the wire of a wire erosion machine, upright or leaning, in several passes: found by themselves, checked against the part, played and saved as G-code",
         Cmd::Moving => "how the mechanism moves under motors, gravity, loads, springs and friction: speeds, the forces in the joints, the torque and the power it takes, as curves over time",
         Cmd::ToolLibrary => "your tools and their cutting data, put into the CAM windows with one click",
         Cmd::Nesting => "the flat parts and bent sheets of the project laid out on the sheets they are cut from, close together, with a drawing and a program of every sheet and a cutting list",
@@ -521,6 +522,7 @@ impl NurbixApp {
                     &[
                         Cmd::MachiningJob,
                         Cmd::Turning,
+                        Cmd::WireCutting,
                         Cmd::ToolLibrary,
                         Cmd::CuttingData,
                         Cmd::Controllers,

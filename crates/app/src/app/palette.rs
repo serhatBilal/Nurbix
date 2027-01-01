@@ -134,6 +134,7 @@ pub(super) enum Cmd {
     Controllers,
     MachiningJob,
     Turning,
+    WireCutting,
     SaveJob,
     Settings,
     ToggleTheme,
@@ -657,6 +658,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Turning,
         "CAM > Turning…",
         "torna tornalama mil ayna çubuk diş kanal lathe",
+    ),
+    (
+        Cmd::WireCutting,
+        "CAM > Wire cutting…",
+        "tel erozyon kesme wire edm spark kalıp zımba açılı konik",
     ),
     (
         Cmd::ToolLibrary,
@@ -1652,6 +1658,7 @@ impl NurbixApp {
             Cmd::Controllers => self.open_controllers(),
             Cmd::MachiningJob => self.open_jobs(),
             Cmd::Turning => self.open_lathe(),
+            Cmd::WireCutting => self.open_erode(),
             Cmd::Moving => self.open_moving(),
             Cmd::SaveJob => self.save_job(),
             Cmd::Settings => self.settings_open = true,

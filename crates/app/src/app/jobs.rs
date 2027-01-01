@@ -129,6 +129,7 @@ impl NurbixApp {
     pub(super) fn open_jobs(&mut self) {
         self.jobs.open = true;
         self.lathe.open = false;
+        self.erode.open = false;
         if self.settings.machining.is_none() {
             // (the machine is most likely the same as last time, the material what the body is of)
             let kept = crate::prefs::get("machine");
@@ -1730,7 +1731,7 @@ fn output_ui(ui: &mut egui::Ui, job: &mut Job) {
             Chosen::Known(d) => tr(d.name()).to_string(),
             Chosen::Own(c) => c.name.clone(),
         };
-        if let Some(c) = super::controllers::controller_list(ui, "job_post", &name) {
+        if let Some(c) = super::controllers::controller_list(ui, "job_post", &name, nurbix_mesh::post::Machine::Mill) {
             job.output.take(&c);
         }
         ui.end_row();

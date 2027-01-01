@@ -2235,6 +2235,8 @@ struct FileDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turning: Option<crate::lathe::Job>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    wire_cutting: Option<crate::wire_job::Job>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     nesting: Option<crate::nesting::Nesting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     motion: Option<crate::mechanism::Study>,
@@ -3249,6 +3251,8 @@ pub struct Settings {
     pub machining: Option<crate::job::Job>,
     /// How its part is made on a lathe.
     pub turning: Option<crate::lathe::Job>,
+    /// What a wire cuts out of its bodies.
+    pub wire_cutting: Option<crate::wire_job::Job>,
     /// How its parts are cut from sheets.
     pub nesting: Option<crate::nesting::Nesting>,
     /// How it moves under motors and loads.
@@ -4761,6 +4765,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         feature: settings.feature.clone(),
         machining: settings.machining.clone(),
         turning: settings.turning.clone(),
+        wire_cutting: settings.wire_cutting.clone(),
         nesting: settings.nesting.clone(),
         motion: settings.motion.clone(),
         strength: settings.strength.clone(),
@@ -4833,6 +4838,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         feature: dto.feature,
         machining: dto.machining,
         turning: dto.turning,
+        wire_cutting: dto.wire_cutting,
         nesting: dto.nesting,
         motion: dto.motion,
         strength: dto.strength,

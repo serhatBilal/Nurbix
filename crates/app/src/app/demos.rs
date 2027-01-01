@@ -322,7 +322,7 @@ impl NurbixApp {
             }
             (_, Some("speeds")) => app.speeds.open = true,
             (_, Some(d @ ("nesting" | "nesting-cut" | "nesting-empty"))) => app.demo_nesting(d),
-            (_, Some(d @ ("controls" | "controls-wrong" | "controls-none"))) => {
+            (_, Some(d @ ("controls" | "controls-wrong" | "controls-none" | "controls-wire"))) => {
                 app.demo_controllers(d)
             }
             (_, Some(d)) if d == "job" || d.starts_with("job-") => {
@@ -357,6 +357,20 @@ impl NurbixApp {
                 app.work.inline = true;
                 app.open_jobs();
                 app.job_demo(d);
+            }
+            (_, Some(d)) if d == "wire" || d.starts_with("wire-") => {
+                // a die: a round hole, an opening whose walls lean under its land, the block
+                // itself; "wire-line" one outline picked, "wire-lean" the same for a control that
+                // is told both outlines, "wire-play" part of the way through
+                match crate::wire_job::demo_die() {
+                    Ok(die) => {
+                        app.add(Geometry::Brep(Arc::new(die)), [0.0; 3]);
+                        app.fit_view();
+                        app.work.inline = true;
+                        app.erode_demo(d);
+                    }
+                    Err(e) => app.status = e,
+                }
             }
             (_, Some(d)) if d == "lathe" || d.starts_with("lathe-") => {
                 // a shaft with a thread, a run-out groove, a collar and a bore in its end, turned

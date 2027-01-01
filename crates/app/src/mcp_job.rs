@@ -98,7 +98,10 @@ impl Session {
             job.blank = BlankShape::Body { id };
         }
         if let Some(c) = args.get("controller").and_then(Value::as_str) {
-            job.output.take(&crate::controls::Chosen::find(c)?);
+            job.output.take(&crate::controls::Chosen::for_a(
+                nurbix_mesh::post::Machine::Mill,
+                c,
+            )?);
         }
         crate::mcp_speeds::take(&mut job.cutting, args)?;
         self.refresh();

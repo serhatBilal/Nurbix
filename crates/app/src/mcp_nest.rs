@@ -208,7 +208,7 @@ fn write(
     let post = match args.get("controller").and_then(Value::as_str) {
         Some(c) => nurbix_mesh::post::Post {
             arc_tolerance: 0.01,
-            ..crate::controls::Chosen::find(c)?.post()?
+            ..crate::controls::Chosen::for_a(nurbix_mesh::post::Machine::Mill, c)?.post()?
         },
         None => Default::default(),
     };

@@ -74,6 +74,7 @@ mod mcp_speeds;
 mod mcp_steps;
 mod mcp_strength;
 mod mcp_tolerances;
+mod mcp_wire_cut;
 mod mcp_wires;
 mod mechanism;
 mod model;
@@ -113,6 +114,9 @@ mod ui;
 mod units;
 mod update;
 mod variant;
+mod wire_job;
+mod wire_rings;
+mod wire_show;
 
 use eframe::egui;
 

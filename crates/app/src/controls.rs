@@ -3,7 +3,7 @@
 //! job is written for.
 
 use nurbix_mesh::control::{Control, Trouble};
-use nurbix_mesh::post::{Dialect, Post};
+use nurbix_mesh::post::{Dialect, Machine, Post};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +38,23 @@ impl Chosen {
                 ..Post::default()
             },
         })
+    }
+
+    pub fn machine(&self) -> Machine {
+        match self {
+            Chosen::Known(d) => d.machine(),
+            Chosen::Own(c) => c.base.machine(),
+        }
+    }
+
+    /// [`Chosen::find`], for a machine of a kind.
+    pub fn for_a(machine: Machine, what: &str) -> Result<Chosen, String> {
+        let found = Chosen::find(what)?;
+        match (found.machine() == machine, machine) {
+            (true, _) => Ok(found),
+            (_, Machine::Mill) => Err(format!("'{what}' is a wire erosion machine")),
+            (_, Machine::Wire) => Err(format!("'{what}' is no wire erosion machine")),
+        }
     }
 
     /// One Nurbix knows by its key, one of the library by its name, or a file of one.
@@ -199,6 +216,11 @@ mod tests {
         let post = found.post().unwrap();
         assert_eq!(post.style().name, "Freze / 2");
         assert!(Chosen::find("no such thing").is_err());
+        let wire = Chosen::find("robocut").unwrap();
+        assert!(wire == Chosen::Known(Dialect::Robocut));
+        assert!(Chosen::for_a(Machine::Wire, "robocut").is_ok());
+        assert!(Chosen::for_a(Machine::Mill, "robocut").is_err());
+        assert!(Chosen::for_a(Machine::Wire, "haas").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

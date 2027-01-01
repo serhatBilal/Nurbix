@@ -307,9 +307,38 @@ pub enum Dialect {
     Haas,
     Sinumerik,
     Heidenhain,
+    /// Wire erosion machines: Fanuc's ROBOCUT, Sodick, and those programmed as AccuteX's are
+    /// (`E` and `H` numbers, `M20` and `M21`).
+    Robocut,
+    Sodick,
+    Accutex,
+}
+
+/// What a control moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Machine {
+    /// A spindle with a tool, or a torch or a beam.
+    Mill,
+    /// The wire of a wire erosion machine.
+    Wire,
 }
 
 impl Dialect {
+    /// Those of wire erosion machines.
+    pub const WIRE: [Dialect; 3] = [Dialect::Robocut, Dialect::Sodick, Dialect::Accutex];
+
+    /// All of them, whatever they move.
+    pub fn every() -> impl Iterator<Item = Dialect> {
+        Dialect::ALL.into_iter().chain(Dialect::WIRE)
+    }
+
+    pub fn machine(self) -> Machine {
+        match Dialect::WIRE.contains(&self) {
+            true => Machine::Wire,
+            false => Machine::Mill,
+        }
+    }
+
     pub const ALL: [Dialect; 8] = [
         Dialect::Plain,
         Dialect::Grbl,
@@ -331,6 +360,9 @@ impl Dialect {
             Dialect::Haas => "Haas",
             Dialect::Sinumerik => "Siemens Sinumerik",
             Dialect::Heidenhain => "Heidenhain TNC",
+            Dialect::Robocut => "Fanuc ROBOCUT",
+            Dialect::Sodick => "Sodick",
+            Dialect::Accutex => "AccuteX",
         }
     }
 
@@ -346,18 +378,19 @@ impl Dialect {
             Dialect::Haas => "haas",
             Dialect::Sinumerik => "sinumerik",
             Dialect::Heidenhain => "heidenhain",
+            Dialect::Robocut => "robocut",
+            Dialect::Sodick => "sodick",
+            Dialect::Accutex => "accutex",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Dialect> {
-        Dialect::ALL
-            .into_iter()
-            .find(|d| d.key().eq_ignore_ascii_case(key.trim()))
+        Dialect::every().find(|d| d.key().eq_ignore_ascii_case(key.trim()))
     }
 
     /// Fanuc-style controllers: `%` lines, `O` numbers, decimal points everywhere.
     pub fn fanuc_like(self) -> bool {
-        matches!(self, Dialect::Fanuc | Dialect::Haas)
+        matches!(self, Dialect::Fanuc | Dialect::Haas | Dialect::Robocut)
     }
 }
 
@@ -456,23 +489,28 @@ impl<'a> Out<'a> {
     }
 
     /// The lines of a part of the control; whether there were any.
-    fn put(&mut self, p: Part, value: &dyn Fn(W) -> Option<Value>) -> bool {
+    pub(crate) fn put(&mut self, p: Part, value: &dyn Fn(W) -> Option<Value>) -> bool {
         self.put_move(p, true, value)
     }
 
-    fn put_move(&mut self, p: Part, mode: bool, value: &dyn Fn(W) -> Option<Value>) -> bool {
+    pub(crate) fn put_move(
+        &mut self,
+        p: Part,
+        mode: bool,
+        value: &dyn Fn(W) -> Option<Value>,
+    ) -> bool {
         let lines = self.style.lines(p, mode, value);
         self.put_lines(&lines);
         !lines.is_empty()
     }
 
     /// The text of a part as the value of a word.
-    fn within(&self, p: Part, value: &dyn Fn(W) -> Option<Value>) -> Option<Value> {
+    pub(crate) fn within(&self, p: Part, value: &dyn Fn(W) -> Option<Value>) -> Option<Value> {
         let lines = self.style.lines(p, true, value);
         (!lines.is_empty()).then(|| Value::Text(lines.join("\n")))
     }
 
-    fn remark(&mut self, text: &str) {
+    pub(crate) fn remark(&mut self, text: &str) {
         let line = self.comment(text);
         if !line.is_empty() {
             self.line(&line);
@@ -898,7 +936,7 @@ impl Out<'_> {
         st.feed = self.style.leaves_feed(p).then_some(f);
     }
 
-    fn put_lines(&mut self, lines: &[String]) {
+    pub(crate) fn put_lines(&mut self, lines: &[String]) {
         for l in lines {
             let mut c = l.chars();
             let outside = match c.next() {
@@ -1147,6 +1185,47 @@ fn name_of(title: Option<&String>, number: u32) -> String {
     }
 }
 
+/// What stands in the frame of a program.
+pub(crate) struct Frame {
+    program: u32,
+    name: String,
+    notes: Vec<String>,
+    titled: usize,
+    offset: String,
+}
+
+impl Frame {
+    pub(crate) fn of(o: &Out, notes: &[String], post: &Post) -> Frame {
+        let said = notes.iter().map(|n| o.comment(n));
+        let titled = [Part::Begin, Part::WireBegin]
+            .iter()
+            .any(|p| o.style.has(*p, W::Title));
+        Frame {
+            program: post.program,
+            name: name_of(notes.first(), post.program),
+            notes: said.filter(|n| !n.is_empty()).collect(),
+            titled: usize::from(titled),
+            offset: o.style.offset(0),
+        }
+    }
+
+    pub(crate) fn word(&self, w: W) -> Option<Value> {
+        let notes = &self.notes;
+        match w {
+            // (as many digits as the control takes, the last ones of a longer number)
+            W::Program => Some(Value::Serial(self.program)),
+            W::Name => Some(Value::Text(self.name.clone())),
+            W::Title => notes.first().cloned().map(Value::Text),
+            W::Notes => {
+                let more = notes.len() > self.titled;
+                more.then(|| Value::Text(notes[self.titled..].join("\n")))
+            }
+            W::Wcs => Some(Value::Text(self.offset.clone())),
+            _ => None,
+        }
+    }
+}
+
 /// `prog` as G-code for `post`'s controller.
 pub fn write(prog: &Program, post: &Post) -> String {
     let style = post.style();
@@ -1168,19 +1247,8 @@ pub fn write(prog: &Program, post: &Post) -> String {
         prog = &made;
     }
     let mut o = Out::new(post, style.clone());
-    let notes: Vec<String> = prog.notes.iter().map(|n| o.comment(n)).collect();
-    let notes: Vec<String> = notes.into_iter().filter(|n| !n.is_empty()).collect();
-    let titled = usize::from(style.has(Part::Begin, W::Title));
-    let name = name_of(prog.notes.first(), post.program);
-    let frame = |w: W| match w {
-        // (as many digits as the control takes, the last ones of a longer number)
-        W::Program => Some(Value::Serial(post.program)),
-        W::Name => Some(Value::Text(name.clone())),
-        W::Title => notes.first().cloned().map(Value::Text),
-        W::Notes => (notes.len() > titled).then(|| Value::Text(notes[titled..].join("\n"))),
-        W::Wcs => Some(Value::Text(style.offset(0))),
-        _ => None,
-    };
+    let frame = Frame::of(&o, &prog.notes, post);
+    let frame = |w: W| frame.word(w);
     o.put(Part::Begin, &frame);
     let mut st = State {
         rpm: prog.spindle,

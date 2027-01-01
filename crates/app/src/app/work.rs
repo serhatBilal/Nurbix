@@ -152,6 +152,11 @@ impl Work {
         (0..OWN).any(|l| self.running(l))
     }
 
+    /// Whether a task could begin now.
+    pub fn idle(&self) -> bool {
+        self.task.is_none() && !self.running(TASK)
+    }
+
     /// Whether work (other than building the bodies) goes on or waits.
     pub fn busy(&self) -> bool {
         self.task.is_some() || !self.after.is_empty() || self.running(SHEET)

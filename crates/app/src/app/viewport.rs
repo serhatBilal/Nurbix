@@ -429,7 +429,8 @@ impl NurbixApp {
                     color,
                 );
             }
-            if let Some((material, lines, _)) = self.job_drawn().or_else(|| self.lathe_drawn()) {
+            let drawn = (self.job_drawn()).or_else(|| self.lathe_drawn());
+            if let Some((material, lines, _)) = drawn.or_else(|| self.erode_drawn()) {
                 if let Some(m) = material {
                     let k = scene.tris.len() as u32;
                     scene.tris.extend_from_slice(&m.tris);

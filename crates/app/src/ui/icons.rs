@@ -46,6 +46,7 @@ pub enum Icon {
     Deviation,
     Roughing,
     Turning,
+    WireCut,
     Finishing,
     Drilling,
     Cut2d,
@@ -601,6 +602,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             thin_line(&[(0.04, 0.44), (0.96, 0.44)]);
             closed(&[(0.60, 0.60), (0.80, 0.70), (0.68, 0.90)]);
+        }
+        Icon::WireCut => {
+            // a wire between its guides, the block it goes through and its way in it
+            line(&[(0.62, 0.04), (0.62, 0.96)]);
+            closed(&[(0.52, 0.04), (0.72, 0.04), (0.62, 0.16)]);
+            closed(&[(0.52, 0.96), (0.72, 0.96), (0.62, 0.84)]);
+            closed(&[(0.08, 0.32), (0.92, 0.32), (0.92, 0.68), (0.08, 0.68)]);
+            thin_line(&[(0.26, 0.32), (0.26, 0.56), (0.62, 0.56)]);
         }
         Icon::Finishing => {
             line(&[(0.40, 0.10), (0.40, 0.48)]);
@@ -1486,7 +1495,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 159] = [
+pub const ALL: [Icon; 160] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1527,6 +1536,7 @@ pub const ALL: [Icon; 159] = [
     Icon::Deviation,
     Icon::Roughing,
     Icon::Turning,
+    Icon::WireCut,
     Icon::Finishing,
     Icon::Drilling,
     Icon::Cut2d,

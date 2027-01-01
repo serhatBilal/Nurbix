@@ -17,7 +17,7 @@
 //! "SINUMERIK 840D sl, Job Planning", 03/2013, and LinuxCNC's G-code reference. No program has
 //! been run on a machine.
 
-use crate::post::{Cycle, Dialect, Move, Pace, Post, Program};
+use crate::post::{Cycle, Dialect, Machine, Move, Pace, Post, Program};
 use crate::probe::{Feature, Find};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -82,6 +82,26 @@ pub enum Part {
     Inverse,
     ByMinute,
     End,
+    WireBegin,
+    WireHeights,
+    WireStart,
+    Thread,
+    CutWire,
+    FirstPass,
+    NextPass,
+    WireLine,
+    WireCw,
+    WireCcw,
+    WireLean,
+    WireLeft,
+    WireRight,
+    WireOn,
+    LeanLeft,
+    LeanRight,
+    TaperLeft,
+    TaperRight,
+    TaperOff,
+    WireEnd,
 }
 
 /// What kind of text it is.
@@ -194,6 +214,20 @@ words! {
     Search "search" "how far past the surface it goes at most",
     Travel "travel" "the feed where nothing should be",
     Fast "fast" "the feed of the first touch",
+    SideW "side" "the text that puts the wire beside the outline or back on it, with the first move after it",
+    TaperW "taper" "the text that lets the wire lean by an angle or stand upright again, with the first move after it",
+    HeightsW "heights" "the text with the heights of both outlines (empty where the wire stands upright all the time)",
+    Uw "u" "U and how much farther the wire's upper end goes along X than its lower one",
+    Vw "v" "V and how much farther the wire's upper end goes along Y than its lower one",
+    U "U" "how far the wire's upper end lies from its lower one along X, the number alone",
+    V "V" "how far the wire's upper end lies from its lower one along Y, the number alone",
+    Data "data" "the number of the pass's cutting data in the control's table",
+    Register "register" "the number under which the control's table has the distance the wire keeps",
+    Distance "distance" "the distance the wire's middle keeps off the finished wall",
+    Angle "angle" "how much the wire leans, in degrees",
+    Plane "plane" "the height of the lower outline over the table",
+    TopW "top" "the height of the upper outline over the table",
+    Thick "thick" "how far the upper outline lies over the lower one",
 }
 
 const TOOL: &[W] = &[
@@ -317,6 +351,48 @@ const ROUND: &[W] = &[
     W::ToolNo,
 ];
 
+const PASS: &[W] = &[W::Data, W::Register, W::Distance, W::Feed];
+const PLANES: &[W] = &[W::Plane, W::TopW, W::Thick];
+const START: &[W] = &[W::X, W::Y, W::HeightsW, W::Plane, W::TopW, W::Thick];
+const WIRE: &[W] = &[
+    W::SideW,
+    W::TaperW,
+    W::Xw,
+    W::Yw,
+    W::X,
+    W::Y,
+    W::Feed,
+    W::Register,
+    W::Distance,
+];
+const WIRE_ARC: &[W] = &[
+    W::Xw,
+    W::Yw,
+    W::Iw,
+    W::Jw,
+    W::X,
+    W::Y,
+    W::Cx,
+    W::Cy,
+    W::Feed,
+    W::Register,
+    W::Distance,
+];
+const WIRE_LEAN: &[W] = &[
+    W::SideW,
+    W::Xw,
+    W::Yw,
+    W::Uw,
+    W::Vw,
+    W::X,
+    W::Y,
+    W::U,
+    W::V,
+    W::Feed,
+    W::Register,
+    W::Distance,
+];
+
 macro_rules! parts {
     ($($p:ident $key:literal $name:literal $kind:expr, $help:literal;)*) => {
         /// Every part, in the order they are listed.
@@ -388,9 +464,44 @@ parts! {
     Inverse "inverse time" "Feed by time" Kind::Lines(&[]), "feeds from here on say one over the minutes a move takes; empty for a control that cannot";
     ByMinute "feed by minute" "Feed by the minute" Kind::Lines(&[]), "feeds are mm a minute again";
     End "end" "End of the program" Kind::Lines(&[W::Program, W::Name, W::SpindleOffW, W::CoolantOffW, W::HomeW]), "what every program ends with";
+    WireBegin "wire begin" "Beginning of the program" Kind::Lines(&[W::Program, W::Name, W::Title, W::Notes, W::Wcs, W::HeightsW, W::Plane, W::TopW, W::Thick]), "what every program begins with";
+    WireHeights "outline heights" "Heights of both outlines" Kind::Lines(PLANES), "where the wire leans: how high its two outlines lie; written where {heights} stands";
+    WireStart "start hole" "Start hole" Kind::Lines(START), "the head taken to a start hole, the wire not threaded yet";
+    Thread "thread wire" "Wire threaded" Kind::Lines(&[]), "the wire threaded through the start hole";
+    CutWire "cut wire" "Wire cut off" Kind::Lines(&[]), "the wire cut off after an outline";
+    FirstPass "first pass" "First pass's data" Kind::Lines(PASS), "the cutting data of the pass through the full material, and what it needs switched on";
+    NextPass "later pass" "A later pass's data" Kind::Lines(PASS), "the cutting data of a pass along a wall already cut";
+    WireLine "wire line" "Straight cut" Kind::Move(WIRE), "the wire straight to a place";
+    WireCw "wire arc clockwise" "Arc cut, clockwise" Kind::Move(WIRE_ARC), "the wire along an arc, seen from above";
+    WireCcw "wire arc anticlockwise" "Arc cut, anticlockwise" Kind::Move(WIRE_ARC), "the wire along an arc, seen from above";
+    WireLean "both outlines" "Cut along both outlines" Kind::Move(WIRE_LEAN), "a straight move of the lower and the upper end; empty for a control that is not given both";
+    WireLeft "wire left" "Wire on the left" Kind::Lines(PASS), "the control keeps the wire on the left of the outline";
+    WireRight "wire right" "Wire on the right" Kind::Lines(PASS), "the control keeps the wire on the right of the outline; empty for one that cannot";
+    WireOn "wire on the outline" "Wire on the outline" Kind::Lines(PASS), "and no longer does so";
+    LeanLeft "both outlines left" "Wire on the left of both outlines" Kind::Lines(PASS), "the same where both outlines are given; empty: no other text";
+    LeanRight "both outlines right" "Wire on the right of both outlines" Kind::Lines(PASS), "the same where both outlines are given; empty: no other text";
+    TaperLeft "taper left" "Taper to the left" Kind::Lines(&[W::Angle]), "the wire's upper end leans to the left of its way by an angle; empty for a control that cannot";
+    TaperRight "taper right" "Taper to the right" Kind::Lines(&[W::Angle]), "the wire's upper end leans to the right of its way by an angle";
+    TaperOff "taper off" "Taper off" Kind::Lines(&[W::Angle]), "the wire upright again";
+    WireEnd "wire end" "End of the program" Kind::Lines(&[W::Program, W::Name]), "what every program ends with";
 }
 
 impl Part {
+    /// The machine it is for alone; none: it is for any.
+    pub fn machine(self) -> Option<Machine> {
+        use Part::*;
+        match self {
+            Extension | LineEnds | Decimals | Point | Sign | Spaces | Letters | Longest
+            | Comment | Repeat | Arcs | Numbers | Number | From | Step | Last | Offsets | Stop => {
+                None
+            }
+            WireBegin | WireHeights | WireStart | Thread | CutWire | FirstPass | NextPass
+            | WireLine | WireCw | WireCcw | WireLean | WireLeft | WireRight | WireOn | LeanLeft
+            | LeanRight | TaperLeft | TaperRight | TaperOff | WireEnd => Some(Machine::Wire),
+            _ => Some(Machine::Mill),
+        }
+    }
+
     pub fn about(self) -> &'static About {
         // (the list follows the enumeration but for tapping from above)
         PARTS.iter().find(|a| a.part == self).unwrap_or(&PARTS[0])
@@ -421,16 +532,73 @@ macro_rules! touched {
 /// touches, `$AA_MW` is where that was, `$P_UIFR` are the work offsets.
 const TOUCH_MPF: &str = concat!("G1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{from} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+R99-({ball})\nG{wcs}\nG1 Z{start} F{travel}");
 
+/// The texts of a wire erosion machine's control. Fanuc's are after programs its users show
+/// (M60 and M50 thread and cut the wire, M37 and M38 are for the first pass and the later ones,
+/// `S` and `D` the cutting data and the distance), Sodick's after its "NC Wire EDM Operation
+/// Manual", 01/2012, AccuteX's after the programs its dealer explains.
+fn wire_text(d: Dialect, p: Part) -> &'static str {
+    use Dialect::*;
+    match (p, d) {
+        (Part::WireBegin, Robocut) => "%\nO{program:4} {title}\n{notes}\nG21 G90",
+        (Part::WireBegin, Sodick) => "{notes}\n{heights}\nG{wcs} G90",
+        (Part::WireBegin, _) => "%\n{notes}\nG90\nG92 X0. Y0.",
+        (Part::WireHeights, Sodick) => "TP{plane}\nTN{top}",
+        (Part::WireHeights, Accutex) => "J{plane} I{thick}\nM15 P11",
+        (Part::WireHeights, _) => "J{plane} I{thick}",
+        (Part::WireStart, Sodick) => "G00 X{X} Y{Y}\nG92 X{X} Y{Y}\nG29",
+        (Part::WireStart, _) => "G00 X{X} Y{Y}\nG92 X{X} Y{Y} {heights}",
+        (Part::Thread, Robocut) => "M60",
+        (Part::Thread, Sodick) => "T91",
+        (Part::Thread, _) => "M20\nM78",
+        (Part::CutWire, Robocut) => "M50",
+        (Part::CutWire, Sodick) => "T90",
+        (Part::CutWire, _) => "M21",
+        (Part::FirstPass, Robocut) => "M37\nS{data} D{register}",
+        (Part::FirstPass, Sodick) => "T84\nT94\nC{data:3}",
+        (Part::FirstPass, _) => "E{data:3}\nM90\nM80\nM82\nM84",
+        (Part::NextPass, Robocut) => "M38\nS{data} D{register}",
+        (Part::NextPass, Sodick) => "T85\nC{data:3}",
+        (Part::NextPass, _) => "E{data:3}",
+        (Part::WireLine, _) => "{side} {taper} <G01> {x} {y}",
+        (Part::WireCw, _) => "<G02> {x} {y} {i} {j}",
+        (Part::WireCcw, _) => "<G03> {x} {y} {i} {j}",
+        (Part::WireLean, Accutex) => "{side} <G01> {x} {y} {u} {v}",
+        (Part::WireLeft, Robocut) => "G41",
+        (Part::WireLeft, Sodick) => "G41 H{register:3}",
+        (Part::WireLeft, _) => "G41 H{register:2}",
+        (Part::WireRight, Robocut) => "G42",
+        (Part::WireRight, Sodick) => "G42 H{register:3}",
+        (Part::WireRight, _) => "G42 H{register:2}",
+        (Part::WireOn, _) => "G40",
+        (Part::TaperLeft, Robocut) => "G51 T{angle}",
+        (Part::TaperLeft, Sodick) => "G51 A{angle}",
+        (Part::TaperRight, Robocut) => "G52 T{angle}",
+        (Part::TaperRight, Sodick) => "G52 A{angle}",
+        (Part::TaperOff, Robocut | Sodick) => "G50",
+        (Part::Stop, _) => "M00",
+        (Part::WireEnd, Sodick) => "T85\nM02",
+        (Part::WireEnd, Robocut) => "M30\n%",
+        (Part::WireEnd, _) => "M02\n%",
+        _ => "",
+    }
+}
+
 /// The text of a part for a control Nurbix knows.
 pub fn standard(d: Dialect, p: Part) -> &'static str {
     use Dialect::*;
     let fanuc = d.fanuc_like();
+    let text = matches!(p.about().kind, Kind::Lines(_) | Kind::Move(_));
+    match d.machine() {
+        Machine::Wire if text => return wire_text(d, p),
+        Machine::Mill if p.machine() == Some(Machine::Wire) => return "",
+        _ => {}
+    }
     match p {
         Part::Extension => match d {
             Grbl => "gcode",
             LinuxCnc => "ngc",
             Mach3 => "tap",
-            Plain | Fanuc | Haas => "nc",
+            Plain | Fanuc | Haas | Robocut | Sodick | Accutex => "nc",
             Sinumerik => "mpf",
             Heidenhain => "h",
         },
@@ -439,14 +607,14 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas | Sinumerik | Heidenhain => "3",
             _ => "4",
         },
-        Part::Point if fanuc => "always",
+        Part::Point if fanuc || d.machine() == Machine::Wire => "always",
         Part::Point => "bare",
         Part::Sign if d == Heidenhain => "yes",
         Part::Sign => "no",
         Part::Spaces => "yes",
         Part::Letters => match d {
             Plain => "any",
-            Fanuc | Haas => "capitals",
+            Fanuc | Haas | Robocut | Sodick | Accutex => "capitals",
             _ => "ascii",
         },
         Part::Longest if d == Grbl => "80",
@@ -482,6 +650,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "%\nO{program:5} {title}\n{notes}\nG00 G17 G21 G40 G49 G80 G90 G94 G{wcs}",
             Sinumerik => "{notes}\nG17 G40 G71 G90 G94 G{wcs}",
             Heidenhain => "BEGIN PGM {name} MM\n{notes}\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+            Robocut | Sodick | Accutex => "",
         },
         Part::FirstTool => match d {
             Plain | Grbl => "{note}\n{spindle_on}\n{coolant_on}",
@@ -490,6 +659,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "{note}\nT{tool} M06\n{spindle_on}\n{coolant_on}",
             Sinumerik => "{note}\n{home}\nT{tool}\nM6\n{spindle_on}\n{coolant_on}",
             Heidenhain => "{note}\n{home}\nTOOL CALL {tool} Z S{rpm:0}\nM3\n{coolant_on}",
+            Robocut | Sodick | Accutex => "",
         },
         Part::Tool => match d {
             Plain | Grbl => "{note}\n{coolant_off}\nM5\nM0\n{spindle_on}\n{coolant_on}",
@@ -498,6 +668,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "{note}\n{coolant_off}\nM05\nT{tool} M06\n{spindle_on}\n{coolant_on}",
             Sinumerik => "{note}\n{coolant_off}\nM5\n{home}\nT{tool}\nM6\n{spindle_on}\n{coolant_on}",
             Heidenhain => "{note}\n{coolant_off}\nM5\n{home}\nTOOL CALL {tool} Z S{rpm:0}\nM3\n{coolant_on}",
+            Robocut | Sodick | Accutex => "",
         },
         Part::SpindleOn => match d {
             Fanuc | Haas => "S{rpm:0} M03",
@@ -519,6 +690,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G91 G28 Z0.\nG90",
             Sinumerik => "SUPA G0 Z0 D0",
             Heidenhain => "L Z+0 R0 FMAX M91",
+            Robocut | Sodick | Accutex => "",
         },
         Part::Stop if fanuc => "M00",
         Part::Stop => "M0",
@@ -532,6 +704,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             LinuxCnc | Mach3 => "G43 H{tool}",
             Fanuc | Haas => "G43 H{tool:2}",
             Sinumerik => "D1",
+            Robocut | Sodick | Accutex => "",
         },
         Part::Rapid => match d {
             Grbl => "<G0> {x} {y} {z}",
@@ -620,6 +793,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Haas => "{note}\n{coolant_off}\n{spindle_off}\nT{tool} M06",
             Sinumerik => "{note}\n{coolant_off}\n{spindle_off}\n{home}\nT{tool}\nM6",
             Heidenhain => "{note}\n{coolant_off}\n{spindle_off}\n{home}\nTOOL CALL {tool} Z",
+            Robocut | Sodick | Accutex => "",
         },
         Part::ProbeOn => match d {
             Fanuc | Haas => "G65 P9832",
@@ -635,6 +809,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9811 Z{at} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
             Sinumerik => TOUCH_MPF,
             Heidenhain => "TCH PROBE 417 PRESET IN TS AXIS ~\n  Q263={X} ;1ST POINT 1ST AXIS ~\n  Q264={Y} ;1ST POINT 2ND AXIS ~\n  Q294={at} ;1ST POINT 3RD AXIS ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q333={at} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+            Robocut | Sodick | Accutex => "",
         },
         Part::FindSide => match d {
             Plain | Mach3 => "",
@@ -643,6 +818,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9811 {axis}{at} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
             Sinumerik => TOUCH_MPF,
             Heidenhain => "TCH PROBE 419 PRESET IN ONE AXIS ~\n  Q263={X} ;1ST POINT 1ST AXIS ~\n  Q264={Y} ;1ST POINT 2ND AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q267={way} ;TRAVERSE DIRECTION ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q333={at} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+            Robocut | Sodick | Accutex => "",
         },
         Part::FindWall => match d {
             Plain | Mach3 | Grbl => "",
@@ -650,6 +826,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9812 {axis}{size} Z{Z} R{clear} Q{search} S{offset}",
             Sinumerik => concat!("G1 {axis}{low_from} F{travel}\nG1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{low_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}-{off} F{travel}\nG90\nMEAS=1 G1 {axis}{low_reach} F{feed}\n", touched!(), "\nR98=$AA_MW[{axis}]\nG1 {axis}{low_from} F{travel}\nG1 Z{start} F{travel}\nG1 {axis}{high_from} F{travel}\nG1 Z{Z} F{travel}\nMEAS=1 G1 {axis}{high_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{high_reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{high_from} F{travel}\nG1 Z{start} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+(R98+R99)/2-({middle})\nG{wcs}\nG1 {axis}{middle} F{travel}"),
             Heidenhain => "TCH PROBE 409 RIDGE CENTER PRESET ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q311={size} ;RIDGE WIDTH ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320={clear} ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q405={middle} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+            Robocut | Sodick | Accutex => "",
         },
         Part::FindGroove => match d {
             Plain | Mach3 | Grbl => "",
@@ -657,6 +834,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Fanuc | Haas => "G65 P9810 Z{Z} F{travel}\nG65 P9812 {axis}{size} Q{search} S{offset}\nG65 P9810 Z{start} F{travel}",
             Sinumerik => concat!("G1 Z{Z} F{travel}\nG1 {axis}{low_from} F{travel}\nMEAS=1 G1 {axis}{low_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}{off} F{travel}\nG90\nMEAS=1 G1 {axis}{low_reach} F{feed}\n", touched!(), "\nR98=$AA_MW[{axis}]\nG1 {axis}{high_from} F{travel}\nMEAS=1 G1 {axis}{high_reach} F{fast}\n", touched!(), "\nG91 G1 {axis}-{off} F{travel}\nG90\nMEAS=1 G1 {axis}{high_reach} F{feed}\n", touched!(), "\nR99=$AA_MW[{axis}]\nG1 {axis}{middle} F{travel}\nSTOPRE\n$P_UIFR[{offset},{axis},TR]=$P_UIFR[{offset},{axis},TR]+(R98+R99)/2-({middle})\nG{wcs}\nG1 {axis}{middle} F{travel}\nG1 Z{start} F{travel}"),
             Heidenhain => "TCH PROBE 408 SLOT CENTER PRESET ~\n  Q321={X} ;CENTER IN 1ST AXIS ~\n  Q322={Y} ;CENTER IN 2ND AXIS ~\n  Q311={size} ;SLOT WIDTH ~\n  Q272={axis_no} ;MEASURING AXIS ~\n  Q261={height} ;MEASURING HEIGHT ~\n  Q320=+0 ;SET-UP CLEARANCE ~\n  Q260={start} ;CLEARANCE HEIGHT ~\n  Q301=+0 ;MOVE TO CLEARANCE ~\n  Q305={wcs} ;NUMBER IN TABLE ~\n  Q405={middle} ;PRESET ~\n  Q303=+1 ;MEAS. VALUE TRANSFER ~\n  Q381=+0 ;PROBE IN TS AXIS ~\n  Q382=+0 ;1ST CO. FOR TS AXIS ~\n  Q383=+0 ;2ND CO. FOR TS AXIS ~\n  Q384=+0 ;3RD CO. FOR TS AXIS ~\n  Q333=+0 ;PRESET\nCYCL DEF 247 PRESETTING ~\n  Q339={wcs} ;PRESET NUMBER",
+            Robocut | Sodick | Accutex => "",
         },
         Part::FindBoss => match d {
             Fanuc | Haas => "G65 P9814 D{size} Z{Z} R{clear} Q{search} S{offset}",
@@ -675,6 +853,7 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Sinumerik => "TRAORI\nG{wcs} D1",
             Heidenhain => "FUNCTION TCPM F TCP AXIS POS PATHCTRL AXIS",
             Plain | Grbl | Mach3 => "",
+            Robocut | Sodick | Accutex => "",
         },
         Part::TipOff => match d {
             Fanuc | Haas => "G49",
@@ -696,6 +875,8 @@ pub fn standard(d: Dialect, p: Part) -> &'static str {
             Sinumerik => "{coolant_off}\nM5\n{home}\nM30",
             _ => "{coolant_off}\nM5\nM30",
         },
+        // (said by [`wire_text`])
+        _ => "",
     }
 }
 
@@ -831,7 +1012,8 @@ impl Control {
     /// Ready to write programs, or what is wrong.
     pub fn style(&self) -> Result<Style, Vec<Trouble>> {
         let mut wrong = Vec::new();
-        let mut style = Style::of(&|p| self.text(p).to_string(), &mut wrong);
+        let text = |p: Part| self.text(p).to_string();
+        let mut style = Style::of(&text, self.base.machine(), &mut wrong);
         style.name = self.name.clone();
         match wrong.is_empty() {
             true => Ok(style),
@@ -1139,6 +1321,8 @@ pub struct Style {
     texts: BTreeMap<Part, Template>,
     /// The part whose lines end with a [`MARK`].
     mark: Option<Part>,
+    /// What it moves.
+    pub machine: Machine,
 }
 
 /// What ends a line written by the part looked for (see [`Style::marking`]).
@@ -1151,18 +1335,18 @@ impl Style {
         let all = ALL.get_or_init(|| {
             let of = |d: &Dialect| {
                 let mut wrong = Vec::new();
-                let mut s = Style::of(&|p| standard(*d, p).to_string(), &mut wrong);
+                let mut s = Style::of(&|p| standard(*d, p).to_string(), d.machine(), &mut wrong);
                 debug_assert!(wrong.is_empty(), "{d:?}: {wrong:?}");
                 s.name = d.name().into();
                 Arc::new(s)
             };
-            Dialect::ALL.iter().map(of).collect()
+            Dialect::every().map(|d| of(&d)).collect()
         });
-        let k = Dialect::ALL.iter().position(|x| *x == d).unwrap_or(0);
+        let k = Dialect::every().position(|x| x == d).unwrap_or(0);
         all[k].clone()
     }
 
-    fn of(text: &dyn Fn(Part) -> String, wrong: &mut Vec<Trouble>) -> Style {
+    fn of(text: &dyn Fn(Part) -> String, machine: Machine, wrong: &mut Vec<Trouble>) -> Style {
         let mut bad = |part: Part, what: String| wrong.push(Trouble { part, what });
         let mut texts = BTreeMap::new();
         for a in PARTS {
@@ -1267,6 +1451,7 @@ impl Style {
             offsets,
             texts,
             mark: None,
+            machine,
             name: String::new(),
         };
         style.judge(&mut bad);
@@ -1287,6 +1472,39 @@ impl Style {
                 }
             }
         };
+        if self.machine == Machine::Wire {
+            let to: &[&[W]] = &[&[W::Xw, W::X], &[W::Yw, W::Y]];
+            need(Part::WireStart, &[&[W::X], &[W::Y]]);
+            need(Part::WireLine, to);
+            if self.arcs != Arcs::None {
+                for p in [Part::WireCw, Part::WireCcw] {
+                    need(p, to);
+                    need(p, &[&[W::Iw, W::Cx], &[W::Jw, W::Cy]]);
+                }
+            }
+            need(Part::FirstPass, &[&[W::Data]]);
+            if !self.empty(Part::WireLean) {
+                need(Part::WireLean, to);
+                need(Part::WireLean, &[&[W::Uw, W::U], &[W::Vw, W::V]]);
+            }
+            for (a, b) in [
+                (Part::TaperLeft, Part::TaperRight),
+                (Part::TaperRight, Part::TaperLeft),
+            ] {
+                if !self.empty(a) || !self.empty(b) {
+                    need(a, &[&[W::Angle]]);
+                }
+            }
+            for (a, b) in [
+                (Part::WireLeft, Part::WireRight),
+                (Part::WireRight, Part::WireLeft),
+            ] {
+                if self.empty(a) && !self.empty(b) {
+                    bad(a, "a side needs the other one too".into());
+                }
+            }
+            return;
+        }
         need(Part::Rapid, &[&[W::Xw], &[W::Yw], &[W::Zw]]);
         need(
             Part::Line,
@@ -1355,7 +1573,7 @@ impl Style {
         })
     }
 
-    pub(crate) fn empty(&self, p: Part) -> bool {
+    pub fn empty(&self, p: Part) -> bool {
         self.texts.get(&p).is_none_or(|t| t.is_empty())
     }
 
@@ -1438,6 +1656,11 @@ impl Style {
                 })
             })
         })
+    }
+
+    /// How many places its numbers have after the point.
+    pub(crate) fn places(&self) -> usize {
+        self.decimals
     }
 
     /// A number as the control reads it.
@@ -1581,8 +1804,7 @@ impl Style {
 
     /// `prog` as `post` writes it, and which of its lines the text of `p` wrote.
     pub fn marking(self: &Arc<Self>, p: Part, prog: &Program, post: &Post) -> (String, Vec<bool>) {
-        let by = |style: Arc<Style>| {
-            let control = Some(style);
+        self.marked(p, &|control| {
             crate::post::write(
                 prog,
                 &Post {
@@ -1590,7 +1812,16 @@ impl Style {
                     ..post.clone()
                 },
             )
-        };
+        })
+    }
+
+    /// What `write` writes by this style, and which of its lines the text of `p` wrote.
+    pub(crate) fn marked(
+        self: &Arc<Self>,
+        p: Part,
+        write: &dyn Fn(Option<Arc<Style>>) -> String,
+    ) -> (String, Vec<bool>) {
+        let by = |style: Arc<Style>| write(Some(style));
         let plain = by(self.clone());
         let marked = by(Arc::new(Style {
             mark: Some(p),

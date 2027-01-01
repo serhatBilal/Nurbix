@@ -179,6 +179,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   faces you pick (holes, bosses, grooves, walls), are touched on the machine and the work offset is corrected. The
   program is written with the machine's own cycles for Fanuc and Haas (Renishaw) and Heidenhain, and with plain
   probing moves for LinuxCNC and Siemens. Where the probe would not reach a surface freely, it is refused.
+- **Wire cutting** (CAM menu): programs for wire erosion machines. The openings and outlines a wire can cut are found
+  by themselves, upright or leaning (drafted walls, cones, a square below and a circle above), each with its start
+  hole, its entry and, for the part itself, a tab that holds it until all passes are done. The wire's way is checked
+  against the part, shown pass by pass, and written for Fanuc ROBOCUT, Sodick and AccuteX, or for a controller of
+  your own. Also for the assistant (`wire_cutting`) and on the command line (`nurbix wire`).
 - **Nesting** (CAM menu). The project's plates and bent sheets, laid flat for it, are laid out on the sheets they are
   cut from: close together, turned as you allow, small parts in the holes of large ones, leftovers before whole sheets,
   each thickness and material by itself. Better layouts are looked for as long as you like. Every sheet goes out as DXF

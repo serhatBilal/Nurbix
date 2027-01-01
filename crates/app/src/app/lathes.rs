@@ -108,6 +108,7 @@ impl NurbixApp {
     /// The window opened; a project without a turning job gets an empty one.
     pub(super) fn open_lathe(&mut self) {
         self.jobs.open = false;
+        self.erode.open = false;
         self.lathe.open = true;
         if self.settings.turning.is_none() {
             let part = self.picked_bodies().first().copied();

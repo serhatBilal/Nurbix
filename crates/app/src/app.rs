@@ -113,6 +113,7 @@ mod viewcube;
 mod viewport;
 mod walls;
 mod welcome;
+mod wire_cuts;
 mod wires;
 mod work;
 use crate::files::PALETTE;
@@ -631,6 +632,8 @@ pub struct NurbixApp {
     jobs: jobs::JobState,
     /// The turning job's.
     lathe: lathes::LatheState,
+    /// The wire cutting job's.
+    erode: wire_cuts::WireState,
     /// The motion study's.
     moving: moving::MotionState,
     nesting: nesting::NestState,
@@ -985,6 +988,7 @@ impl NurbixApp {
             tools: tools::ToolLibrary::default(),
             jobs: Default::default(),
             lathe: Default::default(),
+            erode: Default::default(),
             moving: Default::default(),
             nesting: Default::default(),
             minkowski_dialog: None,
@@ -1090,6 +1094,7 @@ impl NurbixApp {
         params.drawing = self.drawing_rest.clone();
         params.machining = self.jobs.rest.clone();
         params.turning = self.lathe.rest.clone();
+        params.wire_cutting = self.erode.rest.clone();
         params.motion = self.moving.rest.clone();
         params.nesting = self.nesting.rest.clone();
         params.strength = self.fea.rest.clone();
@@ -1115,6 +1120,7 @@ impl NurbixApp {
         self.drawing_rest = self.settings.drawing.clone();
         self.jobs.rest = self.settings.machining.clone();
         self.lathe.rest = self.settings.turning.clone();
+        self.erode.rest = self.settings.wire_cutting.clone();
         self.moving.rest = self.settings.motion.clone();
         self.nesting.rest = self.settings.nesting.clone();
         self.fea.rest = self.settings.strength.clone();
@@ -1131,6 +1137,7 @@ impl NurbixApp {
         let same = self.settings.drawing == self.drawing_rest
             && self.settings.machining == self.jobs.rest
             && self.settings.turning == self.lathe.rest
+            && self.settings.wire_cutting == self.erode.rest
             && self.settings.motion == self.moving.rest
             && self.settings.nesting == self.nesting.rest
             && self.settings.strength == self.fea.rest
@@ -1557,7 +1564,9 @@ impl eframe::App for NurbixApp {
         self.job_tick(ctx);
         self.job_ui(ctx);
         self.lathe_tick(ctx);
+        self.erode_tick(ctx);
         self.lathe_ui(ctx);
+        self.erode_ui(ctx);
         self.moving_tick(ctx);
         self.moving_ui(ctx);
         self.motion_study_ui(ctx);

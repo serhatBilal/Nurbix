@@ -3,7 +3,8 @@
 use crate::controls::{all, keep, remove, Chosen};
 use crate::mcp::{text, Session};
 use nurbix_mesh::control::{checked, Control, Kind, Part, PARTS};
-use nurbix_mesh::post::{Dialect, Post};
+use nurbix_mesh::post::{Dialect, Machine, Post};
+use nurbix_mesh::wire_post;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -50,6 +51,14 @@ fn about(c: &Control, sample: bool) -> Vec<String> {
         arc_tolerance: 0.01,
         ..Post::default()
     };
+    if c.base.machine() == Machine::Wire {
+        match wire_post::sample(&style, Part::WireBegin, &post) {
+            Ok((text, _)) if sample => out.push(text),
+            Ok(_) => out.push("it writes the sample program of two openings".into()),
+            Err(e) => out.push(format!("WARNING: {e}")),
+        }
+        return out;
+    }
     let (prog, astray) = checked(&style, &post);
     out.push(match astray {
         Some(d) if d < 0.05 => "a sample program read back goes the same way".into(),
@@ -70,6 +79,8 @@ impl Session {
         let Some(name) = word("name") else {
             let mut said = vec!["known:".to_string()];
             said.extend(Dialect::ALL.map(|d| format!("  {} ({})", d.key(), d.name())));
+            said.push("wire erosion machines:".into());
+            said.extend(Dialect::WIRE.map(|d| format!("  {} ({})", d.key(), d.name())));
             said.push("the user's own:".into());
             said.extend((library.iter()).map(|o| {
                 let c = &o.control;

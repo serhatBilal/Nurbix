@@ -283,6 +283,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_elements::tools());
     all.extend(crate::mcp_compare::tools());
     all.extend(crate::mcp_wires::tools());
+    all.extend(crate::mcp_wire_cut::tools());
     all.push(crate::mcp_controls::tools());
     all.push(crate::mcp_speeds::tools());
     all.push(crate::mcp_nest::tools());
@@ -308,6 +309,7 @@ fn tools() -> Value {
                 | "cam"
                 | "machining"
                 | "turning"
+                | "wire_cutting"
                 | "motion"
                 | "strength"
                 | "take_apart"
@@ -320,7 +322,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "motion" | "strength" | "deviation" | "relief" | "compare"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "wire_cutting" | "motion" | "strength" | "deviation" | "relief" | "compare"
             ),
         });
     }
@@ -739,6 +741,7 @@ impl Session {
             "cutting_data" => self.cutting_data(args),
             "nest" => self.nest(args),
             "turning" => self.turning(args),
+            "wire_cutting" => self.wire_cutting(args),
             "couple" => self.couple(args),
             "motion" => self.motion(args),
             "strength" => self.strength(args),

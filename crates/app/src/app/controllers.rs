@@ -7,7 +7,7 @@ use crate::controls::{self, Chosen, Own};
 use crate::i18n::{tf, tr, tr_said};
 use eframe::egui::{self, vec2, Align, Color32, RichText, Sense};
 use nurbix_mesh::control::{checked, standard, Control, Kind, Part, Trouble};
-use nurbix_mesh::post::{Dialect, Post};
+use nurbix_mesh::post::{Dialect, Machine, Post};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -53,7 +53,95 @@ pub(super) struct Controllers {
 }
 
 /// The parts as they are listed.
-const GROUPS: [(&str, &[Part]); 9] = [
+type Group = (&'static str, &'static [Part]);
+
+/// Those of a machine with a wire.
+const WIRE: [Group; 5] = [
+    (
+        "Program",
+        &[
+            Part::WireBegin,
+            Part::WireHeights,
+            Part::WireEnd,
+            Part::Offsets,
+            Part::Stop,
+        ],
+    ),
+    (
+        "Threading the wire",
+        &[Part::WireStart, Part::Thread, Part::CutWire],
+    ),
+    (
+        "Passes",
+        &[
+            Part::FirstPass,
+            Part::NextPass,
+            Part::WireLeft,
+            Part::WireRight,
+            Part::WireOn,
+        ],
+    ),
+    (
+        "Moves and arcs",
+        &[
+            Part::WireLine,
+            Part::WireCw,
+            Part::WireCcw,
+            Part::Arcs,
+            Part::Repeat,
+        ],
+    ),
+    (
+        "Walls that lean",
+        &[
+            Part::TaperLeft,
+            Part::TaperRight,
+            Part::TaperOff,
+            Part::WireLean,
+            Part::LeanLeft,
+            Part::LeanRight,
+        ],
+    ),
+];
+
+/// How numbers, comments and files are written, whatever the machine.
+const WRITING: [Group; 3] = [
+    (
+        "Numbers and words",
+        &[Part::Decimals, Part::Point, Part::Sign, Part::Spaces],
+    ),
+    ("Comments", &[Part::Comment, Part::Letters, Part::Longest]),
+    (
+        "File and line numbers",
+        &[
+            Part::Extension,
+            Part::LineEnds,
+            Part::Numbers,
+            Part::Number,
+            Part::From,
+            Part::Step,
+            Part::Last,
+        ],
+    ),
+];
+
+/// The groups of a control's parts.
+fn groups(c: &Control) -> Vec<Group> {
+    match c.base.machine() {
+        Machine::Mill => GROUPS.iter().chain(&WRITING).copied().collect(),
+        Machine::Wire => WIRE.iter().chain(&WRITING).copied().collect(),
+    }
+}
+
+/// The part shown first.
+fn first(c: &Control) -> Part {
+    match c.base.machine() {
+        Machine::Mill => Part::Begin,
+        Machine::Wire => Part::WireBegin,
+    }
+}
+
+const GROUPS: [Group; 6] = [
     (
         "Program",
         &[
@@ -122,23 +210,6 @@ const GROUPS: [(&str, &[Part]); 9] = [
         "Rotary axes",
         &[Part::TipOn, Part::TipOff, Part::Inverse, Part::ByMinute],
     ),
-    (
-        "Numbers and words",
-        &[Part::Decimals, Part::Point, Part::Sign, Part::Spaces],
-    ),
-    ("Comments", &[Part::Comment, Part::Letters, Part::Longest]),
-    (
-        "File and line numbers",
-        &[
-            Part::Extension,
-            Part::LineEnds,
-            Part::Numbers,
-            Part::Number,
-            Part::From,
-            Part::Step,
-            Part::Last,
-        ],
-    ),
 ];
 
 /// So many moves of a job are shown.
@@ -149,19 +220,25 @@ fn asked_for() -> egui::Id {
 }
 
 /// The controls to choose from: those Nurbix knows, one's own, and the way to this window.
-pub(super) fn controller_list(ui: &mut egui::Ui, id: &str, now: &str) -> Option<Chosen> {
+pub(super) fn controller_list(
+    ui: &mut egui::Ui,
+    id: &str,
+    now: &str,
+    machine: Machine,
+) -> Option<Chosen> {
     let mut picked = None;
     crate::ui::list(ui, id, 170.0)
         .selected_text(now)
         .show_ui(ui, |ui| {
-            for d in Dialect::ALL {
+            for d in Dialect::every().filter(|d| d.machine() == machine) {
                 let name = tr(d.name());
                 if ui.selectable_label(name == now, name).clicked() {
                     picked = Some(Chosen::Known(d));
                 }
             }
             ui.separator();
-            for o in controls::all().iter() {
+            let all = controls::all();
+            for o in all.iter().filter(|o| o.control.base.machine() == machine) {
                 let c = &o.control;
                 let sound = c.style().is_ok();
                 let label = egui::Button::selectable(c.name == now, c.name.as_str());
@@ -239,7 +316,6 @@ impl NurbixApp {
             kept: None,
         });
         st.at = st.list.len() - 1;
-        st.part.get_or_insert(Part::Begin);
     }
 
     /// What is chosen becomes the control of the machining job and of the CAM windows.
@@ -247,6 +323,12 @@ impl NurbixApp {
         let chosen = Chosen::Own(c.clone());
         match chosen.post() {
             Ok(p) => {
+                if chosen.machine() == Machine::Wire {
+                    let job = self.settings.wire_cutting.get_or_insert_default();
+                    job.output.take(&chosen);
+                    self.status = tf!("Programs are now written for {}", c.name);
+                    return;
+                }
                 let post = &mut self.cam.post;
                 (post.dialect, post.control) = (p.dialect, p.control);
                 if let Some(job) = &mut self.settings.machining {
@@ -289,7 +371,20 @@ impl NurbixApp {
             wrong.iter().for_each(|w| sound.reset(w.part));
             shown.wrong = wrong;
         }
-        if let Ok(style) = sound.style() {
+        let wire = control.base.machine() == Machine::Wire;
+        if let (true, Ok(style)) = (wire, sound.style()) {
+            let post = Post {
+                dialect: control.base,
+                ..Post::default()
+            };
+            match nurbix_mesh::wire_post::sample(&Arc::new(style), part, &post) {
+                Ok((text, marks)) => {
+                    shown.lines = text.lines().map(str::to_string).collect();
+                    shown.marks = marks;
+                }
+                Err(e) => shown.why = Some(tr_said(&e)),
+            }
+        } else if let Ok(style) = sound.style() {
             let style = Arc::new(style);
             let plain = Post {
                 dialect: control.base,
@@ -326,7 +421,15 @@ impl NurbixApp {
         if !self.controllers.open {
             return;
         }
-        let part = self.controllers.part.unwrap_or(Part::Begin);
+        let st = &mut self.controllers;
+        if let Some(e) = st.list.get(st.at) {
+            // (another control may be of another machine)
+            let here = |p: Part| groups(&e.control).iter().any(|g| g.1.contains(&p));
+            if !st.part.is_some_and(here) {
+                st.part = Some(first(&e.control));
+            }
+        }
+        let part = st.part.unwrap_or(Part::Begin);
         let now = (self.controllers.list.get(self.controllers.at))
             .map(|e| (e.control.clone(), part, self.controllers.job));
         if let Some(of) = now {
@@ -353,11 +456,11 @@ impl NurbixApp {
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new(tr("No controllers of your own yet")).strong());
                         ui.label(RichText::new(tr(
-                            "Nurbix writes programs for eight controllers as they come from their makers. Where your machine wants something else (another tool change, its own home, line numbers, a macro), begin with the one most like it and change only that.",
+                            "Nurbix writes programs for eight controllers, and for wire erosion machines, as they come from their makers. Where your machine wants something else (another tool change, its own home, line numbers, a macro), begin with the one most like it and change only that.",
                         )).weak());
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            for d in Dialect::ALL {
+                            for d in Dialect::every() {
                                 if ui.button(tr(d.name())).clicked() {
                                     ask = Some(Ask::New(d));
                                 }
@@ -527,10 +630,16 @@ impl NurbixApp {
 
 impl NurbixApp {
     /// `--demo controls`: a Fanuc of one's own, its tool change being written; `controls-wrong`
-    /// with a word it does not know; `controls-none` with nothing in the library.
+    /// with a word it does not know; `controls-none` with nothing in the library;
+    /// `controls-wire` one of a machine with a wire.
     pub(super) fn demo_controllers(&mut self, d: &str) {
         self.controllers.open = true;
         if d == "controls-none" {
+            return;
+        }
+        if d == "controls-wire" {
+            self.new_controller(Dialect::Accutex);
+            self.controllers.part = Some(Part::WireLean);
             return;
         }
         self.new_controller(Dialect::Fanuc);
@@ -582,7 +691,11 @@ fn top(ui: &mut egui::Ui, st: &mut Controllers, ask: &mut Option<Ask>) {
         }
         ui.menu_button(tr("New"), |ui| {
             ui.weak(tr("like"));
-            for d in Dialect::ALL {
+            for d in Dialect::every() {
+                if d == Dialect::WIRE[0] {
+                    ui.separator();
+                    ui.weak(tr("Wire erosion machines"));
+                }
                 if ui.button(tr(d.name())).clicked() {
                     *ask = Some(Ask::New(d));
                     ui.close();
@@ -643,7 +756,7 @@ fn parts(ui: &mut egui::Ui, st: &mut Controllers) {
         .id_salt("control-parts")
         .auto_shrink(false)
         .show(ui, |ui| {
-            for (title, list) in GROUPS {
+            for (title, list) in groups(&e.control) {
                 ui.add_space(4.0);
                 ui.label(RichText::new(tr(title)).small().color(colours.text_faint));
                 for p in list {
@@ -904,22 +1017,26 @@ mod tests {
 
     #[test]
     fn every_part_of_a_control_is_listed_once() {
-        let listed: Vec<Part> = GROUPS.iter().flat_map(|g| g.1.iter().copied()).collect();
-        assert_eq!(listed.len(), PARTS.len());
-        for a in PARTS {
-            assert_eq!(
-                listed.iter().filter(|p| **p == a.part).count(),
-                1,
-                "{}",
-                a.key
-            );
+        for d in [Dialect::Fanuc, Dialect::Robocut] {
+            let groups = groups(&Control::new("any", d));
+            let listed: Vec<Part> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
+            for a in PARTS {
+                let here = a.part.machine().is_none_or(|m| m == d.machine());
+                assert_eq!(
+                    listed.iter().filter(|p| **p == a.part).count(),
+                    usize::from(here),
+                    "{}",
+                    a.key
+                );
+            }
         }
     }
 
     #[test]
     fn everything_told_of_a_control_has_its_turkish() {
         let known = crate::i18n::known();
-        let mut missing: Vec<&str> = GROUPS.iter().map(|g| g.0).collect();
+        let groups = GROUPS.iter().chain(&WIRE).chain(&WRITING);
+        let mut missing: Vec<&str> = groups.map(|g| g.0).collect();
         missing.extend(PARTS.iter().flat_map(|a| [a.name, a.help]));
         missing.extend(nurbix_mesh::control::W::ALL.iter().map(|w| w.help()));
         missing.retain(|t| !known.contains(t));

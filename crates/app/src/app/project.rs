@@ -60,6 +60,7 @@ impl NurbixApp {
                 self.settings = settings;
                 self.jobs = Default::default();
                 self.lathe = Default::default();
+                self.erode = Default::default();
                 self.moving = Default::default();
                 self.fea = Default::default();
                 self.chains = Default::default();
