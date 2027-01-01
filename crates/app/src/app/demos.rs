@@ -2221,6 +2221,7 @@ impl NurbixApp {
             ) => {
                 app.demo_members(d);
             }
+            (_, Some(d @ ("gussets" | "feet" | "welds" | "welded"))) => app.demo_fittings(d),
             (_, Some(d @ ("sheet-loft" | "sheet-loft-made" | "sheet-loft-flat"))) => {
                 app.demo_lofted(d);
             }
@@ -2772,6 +2773,88 @@ impl NurbixApp {
         }
         if let Some(d) = self.framing.take() {
             self.apply_frame(d);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.fit_view();
+    }
+
+    /// A stand of square tube with the window open that puts gussets in its corners, feet under
+    /// its posts or welds it, or with all three made.
+    fn demo_fittings(&mut self, what: &str) {
+        use crate::skeleton::{Cage, Skeleton};
+        use nurbix_nurbs::Vec3;
+        self.open_skeleton();
+        if let Some(mut d) = self.skeleton.take() {
+            d.what = Skeleton::Cage(Cage {
+                size: [900.0, 500.0, 700.0],
+                bays: [1.0, 1.0, 2.0],
+                floor: false,
+                ..Cage::default()
+            });
+            self.apply_skeleton(d);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.open_frame();
+        if let Some(mut d) = self.framing.take() {
+            if let Some(s) = nurbix_brep::profiles::find("SHS 50x50x3") {
+                let g = &mut d.what.groups[0];
+                (g.size, g.is.shape) = (s.name.clone(), s.shape.clone());
+            }
+            d.what.back = 6.0;
+            self.apply_frame(d);
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        let Some(id) = self.selected else { return };
+        let Some(part) = self.cache.get(id).and_then(|c| c.part.clone()) else {
+            return;
+        };
+        if matches!(what, "gussets" | "welded") {
+            self.open_gussets();
+            // under the rails at the top
+            let all = nurbix_brep::plates::corners(&part, None, 0.0);
+            let low = |c: &nurbix_brep::plates::Found| {
+                let up = c.is.ways[0].z + c.is.ways[1].z;
+                up < -0.5 && c.is.at.z > 600.0
+            };
+            if let Some(c) = all.iter().find(|c| low(c)) {
+                let at = c.is.nearest(Vec3::default());
+                self.fit_at(id, c.faces[0], at);
+            }
+            if let Some(mut d) = self.fitting.take() {
+                self.fit_alike(&mut d);
+                match what {
+                    "gussets" => self.fitting = Some(d),
+                    _ => self.apply_fitting(d),
+                }
+            }
+        }
+        if matches!(what, "feet" | "welded") {
+            self.open_end_plates();
+            let foot = (0..part.faces.len()).find(|f| {
+                let face = &part.faces[*f];
+                let low = (face.loops[0].coedges.iter()).all(|c| c.edge.start.z < 6.1);
+                low && matches!(face.surface, nurbix_brep::Surface::Plane(_))
+            });
+            if let Some(f) = foot {
+                self.fit_at(id, f, Vec3::default());
+            }
+            if let Some(mut d) = self.fitting.take() {
+                self.fit_alike(&mut d);
+                match what {
+                    "feet" => self.fitting = Some(d),
+                    _ => self.apply_fitting(d),
+                }
+            }
+        }
+        if matches!(what, "welds" | "welded") {
+            refresh_cache(&self.bodies, &mut self.cache);
+            (self.selected, self.selected_face) = (None, None);
+            self.open_weld();
+            if what == "welded" {
+                if let Some(d) = self.fitting.take() {
+                    self.apply_fitting(d);
+                }
+            }
         }
         refresh_cache(&self.bodies, &mut self.cache);
         self.fit_view();

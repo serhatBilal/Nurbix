@@ -211,6 +211,13 @@ impl NurbixApp {
         {
             // (a joint of the frame being made)
         } else if resp.clicked_by(PointerButton::Primary)
+            && self.fitting.is_some()
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.fitting_click(rect, p))
+        {
+            // (a corner or an end that gets a plate, a seam)
+        } else if resp.clicked_by(PointerButton::Primary)
             && self.feature_pattern.is_some()
             && resp
                 .interact_pointer_pos()
@@ -523,6 +530,7 @@ impl NurbixApp {
         self.draw_punch(ui, rect);
         self.draw_lofted(ui, rect);
         self.draw_framing(ui, rect);
+        self.draw_fitting(ui, rect);
         self.draw_pattern(ui, rect);
         self.fea_overlay(ui, rect);
 

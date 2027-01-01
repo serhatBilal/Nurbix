@@ -27,6 +27,7 @@ mod expr;
 mod family;
 mod fastener;
 mod files;
+mod fittings;
 mod flat;
 mod frames;
 mod gpu;

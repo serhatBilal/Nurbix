@@ -142,6 +142,9 @@ pub(super) enum Cmd {
     FlatPattern,
     ToSheet,
     LoftedSheet,
+    Gussets,
+    EndPlates,
+    WeldBeads,
     Skeleton,
     Frame,
     EdgeWall,
@@ -703,6 +706,21 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         "kaynaklı konstrüksiyon profil çelik boru kutu şase çerçeve weldment structural member beam tube",
     ),
     (
+        Cmd::Gussets,
+        "Create > Frames > Gusset plates…",
+        "köşe levhası bayrak takviye üçgen plaka kaynak gusset rib plate corner",
+    ),
+    (
+        Cmd::EndPlates,
+        "Create > Frames > End plates and feet…",
+        "uç kapağı taban plakası ayak ankraj kapak tapa end cap base plate foot plug",
+    ),
+    (
+        Cmd::WeldBeads,
+        "Create > Frames > Weld beads…",
+        "kaynak dikişi köşe kaynağı punta weld bead fillet seam",
+    ),
+    (
         Cmd::EdgeWall,
         "Create > Sheet metal > Wall on an edge…",
         "sac flanş kenar büküm hem katlama edge flange",
@@ -1097,6 +1115,9 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::SheetTabs
             | Cmd::PunchForm
             | Cmd::LoftedSheet
+            | Cmd::Gussets
+            | Cmd::EndPlates
+            | Cmd::WeldBeads
             | Cmd::Loft
             | Cmd::Sweep
             | Cmd::Mold
@@ -1548,6 +1569,9 @@ impl NurbixApp {
             Cmd::LoftedSheet => self.open_lofted(),
             Cmd::Skeleton => self.open_skeleton(),
             Cmd::Frame => self.when_built(Self::open_frame),
+            Cmd::Gussets => self.when_built(Self::open_gussets),
+            Cmd::EndPlates => self.when_built(Self::open_end_plates),
+            Cmd::WeldBeads => self.when_built(Self::open_weld),
             Cmd::EdgeWall => self.open_bends(super::bends::Kind::Wall),
             Cmd::BendLine => self.open_bends(super::bends::Kind::Bend),
             Cmd::SheetTabs => self.open_bends(super::bends::Kind::Tabs),

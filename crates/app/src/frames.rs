@@ -103,6 +103,8 @@ pub struct Frames {
     pub corner: Corner,
     pub fitted: bool,
     pub gap: f64,
+    /// How much shorter its free ends are than their lines.
+    pub back: f64,
     pub joints: Vec<Joint>,
 }
 
@@ -147,6 +149,7 @@ impl Frames {
             corner: Corner::Mitre,
             fitted: true,
             gap: 0.0,
+            back: 0.0,
             joints: Vec::new(),
         }
     }
@@ -225,6 +228,7 @@ impl Frames {
             corner: self.corner,
             fitted: self.fitted,
             gap: self.gap,
+            back: self.back,
             choices: self.joints.iter().filter_map(choice).collect(),
         };
         Ok(Ready {
@@ -497,6 +501,7 @@ mod tests {
             corner: Corner::Butt,
             fitted: false,
             gap: 1.5,
+            back: 4.0,
             joints: vec![Joint {
                 at: ((0, 2), 1),
                 corner: Corner::Mitre,

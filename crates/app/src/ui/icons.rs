@@ -143,6 +143,9 @@ pub enum Icon {
     LoftedSheet,
     Skeleton,
     Frame,
+    Gusset,
+    EndPlate,
+    Weld,
     EdgeWall,
     BendLine,
     SheetTabs,
@@ -1082,6 +1085,47 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 }
             }
         }
+        Icon::Gusset => {
+            // a plate between a post and a rail
+            line(&[(0.16, 0.08), (0.16, 0.92)]);
+            line(&[(0.36, 0.08), (0.36, 0.30)]);
+            line(&[(0.36, 0.50), (0.36, 0.92)]);
+            line(&[(0.92, 0.30), (0.36, 0.30)]);
+            line(&[(0.36, 0.50), (0.92, 0.50)]);
+            let plate = [
+                (0.36, 0.50),
+                (0.78, 0.50),
+                (0.78, 0.58),
+                (0.44, 0.90),
+                (0.36, 0.90),
+            ];
+            fill(&plate, soft);
+            closed(&plate);
+        }
+        Icon::EndPlate => {
+            // a post on its foot
+            line(&[(0.38, 0.08), (0.38, 0.62)]);
+            line(&[(0.62, 0.08), (0.62, 0.62)]);
+            let foot = [(0.30, 0.62), (0.94, 0.62), (0.70, 0.84), (0.06, 0.84)];
+            fill(&foot, soft);
+            closed(&foot);
+            closed(&[(0.22, 0.74), (0.28, 0.71), (0.32, 0.74), (0.26, 0.77)]);
+            closed(&[(0.68, 0.74), (0.74, 0.71), (0.78, 0.74), (0.72, 0.77)]);
+        }
+        Icon::Weld => {
+            // two plates, and the bead in their corner
+            closed(&[(0.06, 0.72), (0.94, 0.72), (0.94, 0.88), (0.06, 0.88)]);
+            closed(&[(0.24, 0.12), (0.42, 0.12), (0.42, 0.72), (0.24, 0.72)]);
+            let bead = [
+                (0.42, 0.42),
+                (0.58, 0.50),
+                (0.68, 0.60),
+                (0.72, 0.72),
+                (0.42, 0.72),
+            ];
+            fill(&bead, soft);
+            closed(&bead);
+        }
         Icon::EdgeWall => {
             closed(&[(0.06, 0.80), (0.28, 0.62), (0.68, 0.62), (0.46, 0.80)]);
             let wall = [(0.46, 0.80), (0.68, 0.62), (0.68, 0.24), (0.46, 0.42)];
@@ -1405,7 +1449,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 154] = [
+pub const ALL: [Icon; 157] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1542,6 +1586,9 @@ pub const ALL: [Icon; 154] = [
     Icon::LoftedSheet,
     Icon::Skeleton,
     Icon::Frame,
+    Icon::Gusset,
+    Icon::EndPlate,
+    Icon::Weld,
     Icon::EdgeWall,
     Icon::BendLine,
     Icon::SheetTabs,

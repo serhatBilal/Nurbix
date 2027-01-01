@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod along;
+pub mod beads;
 pub mod bend_rule;
 pub mod bending;
 pub mod boolean;
@@ -39,6 +40,7 @@ mod outline;
 pub mod pieces;
 pub mod pipe;
 pub mod plastic;
+pub mod plates;
 pub mod primitives;
 pub mod prism;
 pub mod profile;

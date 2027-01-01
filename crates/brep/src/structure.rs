@@ -76,6 +76,9 @@ pub struct How {
     pub fitted: bool,
     /// Left open between a member and what it is cut to.
     pub gap: f64,
+    /// How much shorter a member is where its end meets no other: room for the plate it stands
+    /// on.
+    pub back: f64,
     pub choices: Vec<Choice>,
 }
 
@@ -85,6 +88,7 @@ impl Default for How {
             corner: Corner::Mitre,
             fitted: true,
             gap: 0.0,
+            back: 0.0,
             choices: Vec::new(),
         }
     }
@@ -755,7 +759,10 @@ fn plan(bars: &[Bar], groups: &[Group], how: &How) -> R<Plan> {
     if bars.is_empty() {
         return Err(FrameError::Empty);
     }
-    if !(how.gap.is_finite() && how.gap >= 0.0) {
+    if [how.gap, how.back]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.0)
+    {
         return Err(FrameError::Values);
     }
     let sections: Option<Vec<Section>> = groups.iter().map(|g| Section::of(g, how.gap)).collect();
@@ -922,6 +929,9 @@ fn plan(bars: &[Bar], groups: &[Group], how: &How) -> R<Plan> {
             }
         }
         if ends.len() + through.len() < 2 {
+            for (i, k) in ends {
+                placed[*i].cuts[*k].past = -how.back;
+            }
             continue;
         }
         let asked = how.choices.iter().find(|c| {
@@ -1438,7 +1448,7 @@ fn least(e: &Edge, f: &dyn Fn(Vec3) -> f64) -> f64 {
 }
 
 /// Whether its faces close it when they are meshed.
-fn sound(part: &Part) -> bool {
+pub(crate) fn sound(part: &Part) -> bool {
     let size = part.bounds().map_or(1.0, |(a, b)| (b - a).length());
     let (mut m, rep) = crate::tessellate_part(part, &crate::TessParams::for_part(part));
     m.weld(1e-7 * size);
@@ -1664,6 +1674,28 @@ mod tests {
         let m = frame(&bars, &[of("SHS 40x40x3")], &how).unwrap();
         checked(&m);
         assert!(m.iter().filter(|m| (m.length - 840.0).abs() < 1e-6).count() == 4);
+    }
+
+    /// Room for plates is left only where an end meets no other member.
+    #[test]
+    fn free_ends_are_cut_back() {
+        let bars = [
+            line(v(0.0, 0.0, 0.0), v(0.0, 0.0, 500.0), 0),
+            line(v(0.0, 0.0, 500.0), v(400.0, 0.0, 500.0), 0),
+        ];
+        let long = |back: f64| {
+            let how = How {
+                back,
+                ..How::default()
+            };
+            let m = frame(&bars, &[of("SHS 40x40x3")], &how).unwrap();
+            checked(&m);
+            let ends = |k: usize| m[k].part.bounds().unwrap();
+            (ends(0).0.z, ends(0).1.z, ends(1).0.x, ends(1).1.x)
+        };
+        let (a, b) = (long(0.0), long(6.0));
+        assert!((b.0 - a.0 - 6.0).abs() < 1e-6 && (a.3 - b.3 - 6.0).abs() < 1e-6);
+        assert!((a.1 - b.1).abs() < 1e-6 && (a.2 - b.2).abs() < 1e-6);
     }
 
     /// Tubes notched for each other: thinner on thicker, and two alike.

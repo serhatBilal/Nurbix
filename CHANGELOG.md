@@ -115,6 +115,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   coped to the shape of what they meet, crossing braces cut; each joint can be set by itself.
 - **Lines to build on:** a frame with bays, levels and braces, a roof truss, or straight lines from point to point,
   their measures driven by parameters.
+- **Gusset plates** in the corners of members, flat or round: click one corner, take all like it. Each with its own
+  legs, a cut-off corner, in the middle or flush.
+- **Caps, plugs and feet with bolt holes** on the ends of members, which can be made shorter for them.
+- **Weld beads** along the seams between solids, found by themselves: in one run or in stretches, with their length and
+  mass; flush seams and places with no room for a bead are told apart.
 - **Cut list** of a frame: count, section, length, end cuts and mass, to copy or to save as CSV.
 - **Bend tables**: K-factors, allowances or deductions by thickness, radius and angle, typed in or read from a CSV
   file, in place of one K-factor.

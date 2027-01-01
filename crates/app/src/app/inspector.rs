@@ -90,6 +90,8 @@ impl NurbixApp {
         let mut open_lofted = false;
         let mut open_frame = false;
         let mut open_skeleton = false;
+        let mut open_fitting = false;
+        let mut count_welds = false;
         let mut count_members = false;
         let mut told: Option<String> = None;
         let mut look_changed = false;
@@ -541,8 +543,22 @@ impl NurbixApp {
                                 );
                             }
                             dv(ui, "Gap at the joints", &mut f.gap, 0.0, &mut geom_changed);
+                            let back = &mut f.back;
+                            dv(ui, "Free ends shorter by", back, 0.0, &mut geom_changed);
                             ui.label("");
                             open_frame |= ui.button(tr("Lines and joints…")).clicked();
+                            ui.end_row();
+                        }
+                        M::Fit(f) => {
+                            use crate::fittings::Fit;
+                            geom_changed |= super::fitting::fit_rows(ui, f);
+                            ui.label("");
+                            let text = match **f {
+                                Fit::Gussets { .. } => "Corners…",
+                                Fit::Ends { .. } => "Ends…",
+                                Fit::Weld { .. } => "Joints welded…",
+                            };
+                            open_fitting |= ui.button(tr(text)).clicked();
                             ui.end_row();
                         }
                         M::Trim { ahead, other } => {
@@ -905,6 +921,23 @@ impl NurbixApp {
                     }
                     Some(Err(_)) => {}
                     None => count_members = ui.button(tr("Work it out")).clicked(),
+                }
+            }
+        }
+        if let Geometry::Linked {
+            from,
+            make: crate::derived::Make::Fit(f),
+        } = &b.geom
+        {
+            let weld = matches!(**f, crate::fittings::Fit::Weld { .. });
+            if weld && crate::ui::section(ui, tr("Seams")) {
+                match f.known(from) {
+                    Some(Ok(made)) => {
+                        let density = (b.density != self::properties::UNSET).then_some(b.density);
+                        super::fitting::welded_ui(ui, &made, density);
+                    }
+                    Some(Err(_)) => {}
+                    None => count_welds = ui.button(tr("Work it out")).clicked(),
                 }
             }
         }
@@ -1386,6 +1419,10 @@ impl NurbixApp {
             self.open_frame_of(id);
         } else if open_skeleton {
             self.open_skeleton_of(id);
+        } else if open_fitting {
+            self.open_fitting_of(id);
+        } else if count_welds {
+            self.count_welds(id);
         } else if count_members {
             self.count_members(id);
         }

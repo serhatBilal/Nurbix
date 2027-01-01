@@ -39,6 +39,9 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SheetTabs => "tabs on the picked edge of a sheet, and slots for them in another body that follow them",
         Cmd::Skeleton => "the lines members of a frame stand on: a frame with bays, levels and braces, a truss, or straight lines from point to point; their measures can be parameters",
         Cmd::Frame => "beams, tubes, angles and slotted profiles of the catalogue along the lines and edges picked, mitred, butted or cut to the shape of what they meet, with a cut list",
+        Cmd::Gussets => "plates in the corners members meet in, flat or round ones: click the corners, or take all like one; they follow the members",
+        Cmd::EndPlates => "caps, plugs and feet with bolt holes on the ends of members",
+        Cmd::WeldBeads => "the beads along the seams between solids, found by themselves, with their length and mass; in one run or in stretches",
         Cmd::FlatPattern => "the selected body laid flat, with its holes and bend lines: sheet metal or any solid that is bent sheet, one read from a file too; seen from the face picked, or its largest",
         Cmd::SheetFromSketch => "sheet metal whose base is the selected sketch's outline (lines, arcs, holes), on its plane; flanges go on its straight edges",
         Cmd::Relief => "a grey picture or a table of numbers made a solid: a height map, or a lithophane",
@@ -398,6 +401,10 @@ impl NurbixApp {
                 ui.menu_button(sub("Frames"), |ui| {
                     self.item(ui, Cmd::Skeleton, Some(Icon::Skeleton));
                     self.item(ui, Cmd::Frame, Some(Icon::Frame));
+                    ui.separator();
+                    self.item(ui, Cmd::Gussets, Some(Icon::Gusset));
+                    self.item(ui, Cmd::EndPlates, Some(Icon::EndPlate));
+                    self.item(ui, Cmd::WeldBeads, Some(Icon::Weld));
                 });
                 ui.separator();
                 ui.menu_button(sub("Curves in space"), |ui| {

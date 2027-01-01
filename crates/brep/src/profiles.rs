@@ -2,7 +2,7 @@
 //! hollow sections, bars, slotted aluminium profiles, with their radii; and the catalogue of
 //! the sizes standards list. A section is drawn about the middle of its bounding box, `y` up.
 
-use crate::geom::Surface;
+use crate::geom::{Frame, Surface};
 use crate::profile::{circle_loop, Loop2, Profile, Seg2};
 use crate::recognize::form::EdgeForm;
 use crate::topo::Part;
@@ -502,6 +502,11 @@ fn sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
 /// The flat face `face` as a section, the middle of its box at the origin and Z up (Y where the
 /// face lies level): none where an edge of it is neither straight nor an arc.
 pub fn of_face(part: &Part, face: usize) -> Option<Profile> {
+    section_of(part, face).map(|s| s.0)
+}
+
+/// [`of_face`] and where it lies: its middle, across, up and out of the face.
+pub(crate) fn section_of(part: &Part, face: usize) -> Option<(Profile, Frame)> {
     let f = part.faces.get(face)?;
     let Surface::Plane(plane) = &f.surface else {
         return None;
@@ -570,7 +575,13 @@ pub fn of_face(part: &Part, face: usize) -> Option<Profile> {
             Seg2::Arc { center, .. } => *center = sub(*center, by),
         }
     }
-    Some(out)
+    let frame = Frame {
+        o: plane.o + x * by[0] + y * by[1],
+        x,
+        y,
+        z: n,
+    };
+    Some((out, frame))
 }
 
 /// One size a standard lists.

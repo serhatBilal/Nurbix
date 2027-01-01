@@ -102,6 +102,11 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
                     own.find(|(name, _)| *name == field).map(|(_, v)| v)
                 }
                 (M::Frame(f), "Gap at the joints") => Some(&mut f.gap),
+                (M::Frame(f), "Free ends shorter by") => Some(&mut f.back),
+                (M::Fit(f), _) => {
+                    let mut own = f.values_mut().into_iter();
+                    own.find(|(name, _)| *name == field).map(|(_, v)| v)
+                }
                 (M::Blend { ends, .. }, "Tension 1") => Some(&mut ends[0].1),
                 (M::Blend { ends, .. }, "Tension 2") => Some(&mut ends[1].1),
                 (M::LoftedSheet { how, .. }, "Thickness") => Some(&mut how.thickness),
@@ -303,6 +308,22 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Rise in the middle",
         "Panels",
         "Gap at the joints",
+        "Free ends shorter by",
+        "Along side 1",
+        "Along side 2",
+        "Height at its ends",
+        "Cut off at the corner",
+        "Moved by",
+        "Larger by",
+        "Plate width",
+        "Plate depth",
+        "Holes from the edge",
+        "Smaller by",
+        "Sunk by",
+        "Bead size",
+        "Bridges up to",
+        "Bead length",
+        "One every",
         "Weight at the first",
         "Weight at the last",
         "Size at the start",

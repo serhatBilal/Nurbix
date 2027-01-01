@@ -297,6 +297,8 @@ pub enum Make {
     Trim { ahead: bool, other: Option<bool> },
     /// Members along the lines of the sources.
     Frame(Box<crate::frames::Frames>),
+    /// Gussets, end plates or weld beads on the sources.
+    Fit(Box<crate::fittings::Fit>),
 }
 
 /// What a sweep carries: a flat face of a source (a solid), or curves (a surface).
@@ -364,6 +366,7 @@ impl Make {
             Make::Sweep(_) => "Sweep",
             Make::Trim { .. } => "Trim surface",
             Make::Frame(_) => "Member frame",
+            Make::Fit(f) => f.label(),
         }
     }
 
@@ -469,6 +472,7 @@ impl Make {
                 loft_sections(&sections, how, &guides).map_err(|e| e.to_string())
             }
             Make::Frame(f) => Ok(f.made(from)?.part()),
+            Make::Fit(f) => f.part(from),
             Make::LoftedSheet { ends, how } => {
                 let end = |(k, face): &(usize, Option<FaceRef>)| {
                     let part = from.get(*k).ok_or("an outline's body is missing")?.part()?;

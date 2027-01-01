@@ -274,6 +274,14 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     ],
                 ),
                 (
+                    "Put together",
+                    vec![
+                        (Run(Cmd::Gussets), Icon::Gusset, "Gussets"),
+                        (Run(Cmd::EndPlates), Icon::EndPlate, "End plates"),
+                        (Run(Cmd::WeldBeads), Icon::Weld, "Welds"),
+                    ],
+                ),
+                (
                     "Documents",
                     vec![
                         (Run(Cmd::ExportDrawing), Icon::Drawing, "Drawing"),

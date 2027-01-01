@@ -363,6 +363,7 @@ enum MakeDto {
         slit: Option<f64>,
     },
     Frame(Box<FrameDto>),
+    Fit(Box<FitDto>),
     Sweep(Box<SweepDto>),
     Trim {
         ahead: bool,
@@ -381,6 +382,72 @@ enum MakeDto {
     },
 }
 
+/// Plates and welds (see `crate::fittings::Fit`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FitDto {
+    Gussets {
+        corners: Vec<BetweenDto>,
+        legs: [f64; 2],
+        nose: f64,
+        thickness: f64,
+        notch: f64,
+        /// 0: in the middle, -1 and 1: flush with one end of the corner.
+        #[serde(default, skip_serializing_if = "is_none_i")]
+        side: i8,
+        #[serde(default, skip_serializing_if = "is_zero_f")]
+        shift: f64,
+        #[serde(default, skip_serializing_if = "is_zero_f")]
+        turned: f64,
+    },
+    Ends {
+        ends: Vec<(usize, FaceDto)>,
+        thickness: f64,
+        shape: EndPlateDto,
+    },
+    Weld {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<[(usize, usize); 2]>,
+        leg: f64,
+        reach: f64,
+        /// Stretches this long, one every so much.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<[f64; 2]>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct BetweenDto {
+    sides: [(usize, FaceDto); 2],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    flip: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EndPlateDto {
+    Follow {
+        over: f64,
+    },
+    Plate {
+        size: [f64; 2],
+        radius: f64,
+        #[serde(default, skip_serializing_if = "is_zero_f")]
+        turned: f64,
+        hole: f64,
+        holes: [usize; 2],
+        edge: f64,
+    },
+    Plug {
+        room: f64,
+        sunk: f64,
+    },
+}
+
+fn is_none_i(v: &i8) -> bool {
+    *v == 0
+}
+
 /// Members along lines (see `crate::frames::Frames`).
 #[derive(Serialize, Deserialize)]
 struct FrameDto {
@@ -393,6 +460,9 @@ struct FrameDto {
     flat: bool,
     #[serde(default, skip_serializing_if = "is_zero_f")]
     gap: f64,
+    /// Its free ends end this much before their lines do.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    back: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     joints: Vec<FrameJointDto>,
 }
@@ -680,7 +750,140 @@ fn frame_to(f: &crate::frames::Frames) -> FrameDto {
         butt: f.corner == Corner::Butt,
         flat: !f.fitted,
         gap: f.gap,
+        back: f.back,
         joints: f.joints.iter().map(joint).collect(),
+    }
+}
+
+fn fit_to(f: &crate::fittings::Fit) -> FitDto {
+    use crate::fittings::Fit;
+    use nurbix_brep::plates::{EndShape, Side};
+    let on = |(k, f): &crate::fittings::On| (*k, face_to(f));
+    match f {
+        Fit::Gussets { corners, how } => FitDto::Gussets {
+            corners: (corners.iter())
+                .map(|c| BetweenDto {
+                    sides: c.sides.each_ref().map(on),
+                    flip: c.flip,
+                })
+                .collect(),
+            legs: how.legs,
+            nose: how.nose,
+            thickness: how.thickness,
+            notch: how.notch,
+            side: match how.side {
+                Side::Middle => 0,
+                Side::First => -1,
+                Side::Last => 1,
+            },
+            shift: how.shift,
+            turned: how.turned,
+        },
+        Fit::Ends { ends, how } => FitDto::Ends {
+            ends: ends.iter().map(on).collect(),
+            thickness: how.thickness,
+            shape: match how.shape {
+                EndShape::Follow { over } => EndPlateDto::Follow { over },
+                EndShape::Plate {
+                    size,
+                    radius,
+                    turned,
+                    holes,
+                } => EndPlateDto::Plate {
+                    size,
+                    radius,
+                    turned,
+                    hole: holes.d,
+                    holes: holes.count,
+                    edge: holes.edge,
+                },
+                EndShape::Plug { room, sunk } => EndPlateDto::Plug { room, sunk },
+            },
+        },
+        Fit::Weld { skip, how } => FitDto::Weld {
+            skip: skip.clone(),
+            leg: how.leg,
+            reach: how.reach,
+            run: how.run,
+        },
+    }
+}
+
+fn fit_from(f: FitDto) -> crate::fittings::Fit {
+    use crate::fittings::{Between, Fit};
+    use nurbix_brep::plates::{EndPlate, EndShape, Gusset, Holes, Side};
+    let on = |(k, f): (usize, FaceDto)| (k, face_from(f));
+    match f {
+        FitDto::Gussets {
+            corners,
+            legs,
+            nose,
+            thickness,
+            notch,
+            side,
+            shift,
+            turned,
+        } => Fit::Gussets {
+            corners: (corners.into_iter())
+                .map(|c| Between {
+                    sides: c.sides.map(on),
+                    flip: c.flip,
+                })
+                .collect(),
+            how: Gusset {
+                legs,
+                nose,
+                thickness,
+                notch,
+                side: match side {
+                    0 => Side::Middle,
+                    s if s < 0 => Side::First,
+                    _ => Side::Last,
+                },
+                shift,
+                turned,
+            },
+        },
+        FitDto::Ends {
+            ends,
+            thickness,
+            shape,
+        } => Fit::Ends {
+            ends: ends.into_iter().map(on).collect(),
+            how: EndPlate {
+                thickness,
+                shape: match shape {
+                    EndPlateDto::Follow { over } => EndShape::Follow { over },
+                    EndPlateDto::Plate {
+                        size,
+                        radius,
+                        turned,
+                        hole,
+                        holes,
+                        edge,
+                    } => EndShape::Plate {
+                        size,
+                        radius,
+                        turned,
+                        holes: Holes {
+                            d: hole,
+                            count: holes,
+                            edge,
+                        },
+                    },
+                    EndPlateDto::Plug { room, sunk } => EndShape::Plug { room, sunk },
+                },
+            },
+        },
+        FitDto::Weld {
+            skip,
+            leg,
+            reach,
+            run,
+        } => Fit::Weld {
+            skip,
+            how: nurbix_brep::beads::Beads { leg, reach, run },
+        },
     }
 }
 
@@ -715,6 +918,7 @@ fn frame_from(f: FrameDto) -> Result<crate::frames::Frames, String> {
         corner: corner(f.butt),
         fitted: !f.flat,
         gap: f.gap,
+        back: f.back,
         joints: f.joints.into_iter().map(joint).collect(),
     })
 }
@@ -953,6 +1157,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             guides: curves(guides),
         },
         M::Frame(f) => MakeDto::Frame(Box::new(frame_to(f))),
+        M::Fit(f) => MakeDto::Fit(Box::new(fit_to(f))),
         M::LoftedSheet { ends, how } => MakeDto::LoftedSheet {
             ends: (ends.each_ref()).map(|(k, f)| (*k, f.as_ref().map(face_to))),
             thickness: how.thickness,
@@ -1138,6 +1343,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             guides: curves(guides)?,
         },
         MakeDto::Frame(f) => M::Frame(Box::new(frame_from(*f)?)),
+        MakeDto::Fit(f) => M::Fit(Box::new(fit_from(*f))),
         MakeDto::LoftedSheet {
             ends,
             thickness,

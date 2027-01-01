@@ -26,10 +26,32 @@ pub(super) struct SkeletonDialog {
 
 /// A body whose lines members run along.
 #[derive(Clone, Debug, PartialEq)]
-struct Held {
+pub(super) struct Held {
     /// The body; none once it is gone (the frame holds what it last was).
-    body: Option<u64>,
-    kept: Option<Source>,
+    pub(super) body: Option<u64>,
+    pub(super) kept: Option<Source>,
+}
+
+impl Held {
+    pub(super) fn of(s: &Source, bodies: &[crate::model::Body]) -> Held {
+        let body = s.body.filter(|id| bodies.iter().any(|b| b.id == *id));
+        Held {
+            body,
+            kept: body.is_none().then(|| s.clone()),
+        }
+    }
+
+    /// The number of the body `id` among those held, put to them if it is not one.
+    pub(super) fn hold(all: &mut Vec<Held>, id: u64) -> usize {
+        let of = Held {
+            body: Some(id),
+            kept: None,
+        };
+        all.iter().position(|h| *h == of).unwrap_or_else(|| {
+            all.push(of);
+            all.len() - 1
+        })
+    }
 }
 
 /// Where members meet.
@@ -206,16 +228,6 @@ impl NurbixApp {
     fn picked_lines(&self, d: &mut FrameDialog) -> Vec<Along> {
         let to = self.loft_space(d.edit);
         let mut out = Vec::new();
-        let hold = |from: &mut Vec<Held>, id: u64| {
-            let of = Held {
-                body: Some(id),
-                kept: None,
-            };
-            from.iter().position(|h| *h == of).unwrap_or_else(|| {
-                from.push(of);
-                from.len() - 1
-            })
-        };
         for c in &self.curves {
             let Some((id, edge)) = c.source.filter(|s| Some(s.0) != d.edit) else {
                 continue;
@@ -224,7 +236,7 @@ impl NurbixApp {
                 continue;
             };
             if edge < part.edges().len() {
-                let k = hold(&mut d.from, id);
+                let k = Held::hold(&mut d.from, id);
                 out.push(Along::Edge(k, EdgeRef::of(&part, edge)));
             }
         }
@@ -232,7 +244,7 @@ impl NurbixApp {
             for id in self.picked_bodies() {
                 let part = self.cache.get(id).and_then(|c| c.part.as_ref());
                 if Some(id) != d.edit && part.is_some() {
-                    let k = hold(&mut d.from, id);
+                    let k = Held::hold(&mut d.from, id);
                     out.push(Along::All(k));
                 }
             }
@@ -284,15 +296,8 @@ impl NurbixApp {
         else {
             return;
         };
-        let held = |s: &Source| {
-            let body = s.body.filter(|id| self.bodies.iter().any(|b| b.id == *id));
-            Held {
-                body,
-                kept: body.is_none().then(|| s.clone()),
-            }
-        };
         self.framing = Some(FrameDialog {
-            from: from.iter().map(held).collect(),
+            from: from.iter().map(|s| Held::of(s, &self.bodies)).collect(),
             what: (**f).clone(),
             at: 0,
             joints: false,
@@ -899,6 +904,7 @@ fn joint_rows(ui: &mut egui::Ui, f: &mut Frames) {
     ui.checkbox(&mut f.fitted, "").on_hover_text(tip);
     ui.end_row();
     len_row(ui, "Gap at the joints", &mut f.gap, 0.0);
+    len_row(ui, "Free ends shorter by", &mut f.back, 0.0);
 }
 
 /// The joint chosen and what is wanted there.

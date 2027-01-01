@@ -537,6 +537,11 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
                 }
             }
         }
+        Make::Fit(m) => {
+            for (k, face) in m.faces_mut() {
+                f(*k, Hold::Face(face));
+            }
+        }
         Make::Flat(how) => how.face.iter_mut().for_each(|x| f(0, Hold::Face(x))),
         Make::Sweep(s) => {
             match &mut s.section {
