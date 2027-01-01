@@ -150,8 +150,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Mechanisms move by hand.** With Move on, drag a body itself: it goes as its mates let it, and all that hangs on it
   follows, also round closed linkages and through gears. With *Stop at contact* it stops at what it runs into, or
   slides along it.
+- **Flexible components.** A cylinder, a hinge or any other sub-assembly can be made *flexible*: what is mated in it
+  moves by itself, there only, while its part and every other one of it stay as they are. Mate the rod of a cylinder
+  to an arm, drag the arm, and the cylinder follows. Assistants have it as `flexible`.
 
 ### Fixed
+- **Mates that contradict each other** no longer push two bodies on and on across the model: they stay where they are,
+  and the conflict is shown as before.
+- **Components in components:** a body deleted in one of two alike parts of an open component came back; mates were lost
+  in the other copies when bodies of an open component were made a component of their own, and when one was taken
+  apart. Mates to deleted parts are no longer kept.
 - **Mates go along with the faces they were made on** when a shape changes: a lid stays on a box that gets higher, in
   every component of the part. Before, they kept to the place where the face had been.
 - A second mate of one kind to the same body no longer takes the place of the first, so a part can stand with two

@@ -506,6 +506,7 @@ impl NurbixApp {
             (_, Some("cam-mate")) => app.demo_cam_mate(),
             (_, Some("trolley")) => app.demo_trolley(),
             (_, Some("centred")) => app.demo_centred(),
+            (_, Some("lift")) => app.demo_lift(),
             (_, Some("curvature")) => {
                 app.add(
                     Geometry::Torus {

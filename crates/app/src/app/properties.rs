@@ -5,6 +5,8 @@ use crate::units;
 
 /// Common materials as (name, density in g/mm³): with the model in millimetres the mass
 /// comes out in grams.
+const INNER_HELP: &str = "it holds within the component: edit that in place to change it, or make it flexible to move what is mated";
+
 const MATERIALS: [(&str, f64); 7] = [
     ("Steel", 7.85e-3),
     ("Stainless steel", 8.0e-3),
@@ -83,6 +85,12 @@ impl NurbixApp {
             };
             self.bodies[i].mates.iter().map(of).collect()
         });
+        // (what holds within a component that is closed and not flexible is its part's)
+        let inner: Vec<bool> = at.map_or_else(Vec::new, |i| {
+            let b = &self.bodies[i];
+            let within = |m| crate::model::within_one(&self.bodies, b, m);
+            b.mates.iter().map(within).collect()
+        });
         for mi in 0..count {
             let Some(m) = self
                 .bodies
@@ -92,6 +100,11 @@ impl NurbixApp {
             else {
                 break;
             };
+            if inner[mi] {
+                let what = tf!("Mated to {} ({})", others[mi].0, tr(m.kind.label()));
+                ui.weak(what).on_hover_text(tr(INNER_HELP));
+                continue;
+            }
             let before = (m.gap, m.twist, m.limits, m.along, m.follow.clone());
             let alone = count == 1;
             let face = m.kind == MateKind::Face;

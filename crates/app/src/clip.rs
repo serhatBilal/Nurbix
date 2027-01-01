@@ -3,7 +3,7 @@
 //! what parameters drive comes with the values it has. A component comes with its part, which
 //! goes on following its file if it is one.
 
-use crate::assembly::Model;
+use crate::assembly::{Index, Model, Poses};
 use crate::doc::Settings;
 use crate::model::Body;
 use crate::partfile::{Link, Read};
@@ -42,6 +42,9 @@ struct PlacedDto {
     r: [[f64; 3]; 3],
     t: [f64; 3],
     s: f64,
+    /// It is flexible, and stood so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flexible: Option<crate::doc::PosesDto>,
 }
 
 /// A part copied.
@@ -57,8 +60,8 @@ pub struct Clip {
     /// Numbered as they were there.
     pub bodies: Vec<Body>,
     pub parts: Vec<Part>,
-    /// The components: which part each is of, and where it stood.
-    pub placed: Vec<(usize, Xform)>,
+    /// The components: which part each is of, where it stood, and how, if it is flexible.
+    pub placed: Vec<(usize, Xform, Option<Poses>)>,
 }
 
 /// The bodies `loose`, which are in no component or in the open one, and the components
@@ -107,6 +110,10 @@ pub fn copy(m: &Model, settings: &Settings, loose: &[u64], units: &[u64], from: 
             r: c.at.r,
             t: [c.at.t.x, c.at.t.y, c.at.t.z],
             s: c.at.s,
+            flexible: (c.loose)
+                .then(|| crate::assembly::stance(m, &Index::of(m), c.id))
+                .flatten()
+                .map(|p| crate::doc::poses_to(&p)),
         });
     }
     let bodies = (!own.is_empty()).then(|| text(&own, &Settings::default()));
@@ -172,7 +179,7 @@ fn whole(text: &str) -> Result<Clip, String> {
             s: p.s,
         };
         (p.part < parts.len())
-            .then_some((p.part, at))
+            .then(|| (p.part, at, p.flexible.map(crate::doc::poses_from)))
             .ok_or("what was copied is damaged")
     });
     let placed = placed.collect::<Result<_, _>>()?;
@@ -304,7 +311,7 @@ mod tests {
         for p in clip.parts {
             let (m, b, n) = (&mut other.m, &mut other.bindings, &mut other.next);
             let def = crate::partfile::put(m, b, n, &mut rev, p.read, None);
-            for (_, x) in &clip.placed {
+            for (_, x, _) in &clip.placed {
                 let (m, b, n) = (&mut other.m, &mut other.bindings, &mut other.next);
                 crate::assembly::insert(m, b, n, def, *x).unwrap();
             }

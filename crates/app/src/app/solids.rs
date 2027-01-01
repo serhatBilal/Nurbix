@@ -960,7 +960,7 @@ impl NurbixApp {
         } else {
             d.angle / (n - 1) as f64
         };
-        if let Some(unit) = src.unit() {
+        if let Some(unit) = self.component_around(&src) {
             // of a component: more of it
             let params = self.param_state();
             let at = self.bodies.assembly.comp(unit).map(|c| c.at);

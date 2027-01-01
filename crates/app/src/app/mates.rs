@@ -190,6 +190,12 @@ impl NurbixApp {
         let (Some(i), Some(k)) = (at(own.0), at(to.0)) else {
             return;
         };
+        let unit = self.bodies[i].unit();
+        if unit.is_some() && unit == self.bodies[k].unit() {
+            self.status =
+                tr("Both move as one: edit in place the component they are in to mate them").into();
+            return;
+        }
         let Some(m) = make(kind, (&self.bodies[i], own.1), (&self.bodies[k], to.1)) else {
             return;
         };
@@ -203,8 +209,11 @@ impl NurbixApp {
     /// Takes the selected body's mates away.
     pub(super) fn release_mates(&mut self) {
         let before = self.bodies.clone();
+        // (those within a closed component stay)
         if let Some(b) = self.bodies.iter_mut().find(|b| Some(b.id) == self.selected) {
-            b.mates.clear();
+            let own = b.clone();
+            b.mates
+                .retain(|m| crate::model::within_one(&before, &own, m));
         }
         self.push_undo(before);
         self.upload_pending = true;
@@ -545,6 +554,67 @@ impl NurbixApp {
         }
         crate::model::solve_mates(&mut self.bodies);
         self.selected = Some(car);
+        self.fit_view();
+    }
+
+    /// An arm on a base, held by a ram that is a flexible component, and the same ram at rest.
+    pub(super) fn demo_lift(&mut self) {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let block = |sx, sy, sz| Geometry::Box { sx, sy, sz };
+        let base = self.add(block(260.0, 200.0, 6.0), [-130.0, -130.0, -6.0]);
+        let arm = self.add(block(14.0, 130.0, 12.0), [53.0, -57.0, 0.0]);
+        let lying = |r, h| Geometry::Cylinder { r, h };
+        let barrel = self.add(lying(11.0, 100.0), [-100.0, 10.0, 24.0]);
+        let rod = self.add(lying(5.0, 126.0), [-60.0, 10.0, 24.0]);
+        for (id, name) in [
+            (base, "Base"),
+            (arm, "Arm"),
+            (barrel, "Barrel"),
+            (rod, "Rod"),
+        ] {
+            self.rename(id, name.into());
+        }
+        for b in self
+            .bodies
+            .iter_mut()
+            .filter(|b| [barrel, rod].contains(&b.id))
+        {
+            b.rot[1] = 90.0;
+        }
+        let of = |app: &Self, id: u64| app.bodies.iter().find(|b| b.id == id).cloned();
+        let give = |app: &mut Self, id: u64, to: u64, p: Vec3, slides: bool| {
+            let (Some(own), Some(to)) = (of(app, id), of(app, to)) else {
+                return;
+            };
+            let bare = crate::model::Body {
+                mates: Vec::new(),
+                ..own
+            };
+            let made = match slides {
+                true => crate::model::slider_mated(&bare, (p, x), &to, (p, x)),
+                false => crate::model::hinge_mated(&bare, (p, z), &to, (p, z)),
+            };
+            if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                b.mates.extend(made.mates);
+            }
+        };
+        let at = |x, y| Vec3::new(x, y, 24.0);
+        give(self, rod, barrel, at(-60.0, 10.0), true);
+        self.pick_bodies(&[barrel, rod]);
+        self.make_component();
+        let ram = self.bodies.assembly.comps.last().map_or(0, |c| c.id);
+        self.rename_component(ram, tr("Ram"));
+        let here = self.bodies.assembly.comp(ram).map(|c| c.at);
+        let step = nurbix_brep::Xform::translation(Vec3::new(0.0, -100.0, 0.0));
+        self.insert_like(ram, here.unwrap_or(step).then(&step));
+        self.bend_component(ram, true);
+        give(self, barrel, base, at(-100.0, 10.0), false);
+        give(self, arm, base, at(60.0, -50.0), false);
+        give(self, arm, rod, at(60.0, 10.0), false);
+        self.settle_components();
+        crate::model::solve_mates(&mut self.bodies);
+        self.pick_component(ram);
+        self.camera.set_view(-80.0, 52.0);
         self.fit_view();
     }
 

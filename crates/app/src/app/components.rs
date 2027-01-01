@@ -63,13 +63,24 @@ impl NurbixApp {
         let picked = self.picked_bodies();
         let (mut units, mut single) = (Vec::new(), Vec::new());
         for id in picked {
-            match self.bodies.iter().find(|b| b.id == id).map(Body::unit) {
+            let b = self.bodies.iter().find(|b| b.id == id);
+            match b.map(|b| self.component_around(b)) {
                 Some(Some(u)) if !units.contains(&u) => units.push(u),
                 Some(None) => single.push(id),
                 _ => {}
             }
         }
         (units, single)
+    }
+
+    /// The component body `b` is taken with: also of what moves by itself in a flexible one.
+    pub(super) fn component_around(&self, b: &Body) -> Option<u64> {
+        self.bodies.assembly.unit(b.member?.comp)
+    }
+
+    fn component_around_id(&self, id: u64) -> Option<u64> {
+        let b = self.bodies.iter().find(|b| b.id == id)?;
+        self.component_around(b)
     }
 
     /// Body `id`, with the bodies that move as one with it after it.
@@ -153,7 +164,16 @@ impl NurbixApp {
             at,
         );
         match made {
-            Ok(id) => Some(id),
+            Ok(id) => {
+                assembly::bend_like(
+                    &mut self.bodies,
+                    &mut self.settings.bindings,
+                    &mut self.next_id,
+                    id,
+                    comp,
+                );
+                Some(id)
+            }
             Err(e) => {
                 self.status = crate::i18n::tr_said(e);
                 None
@@ -167,7 +187,7 @@ impl NurbixApp {
         let bodies: Vec<Body> = self
             .bodies
             .iter()
-            .filter(|b| b.unit().is_some_and(|u| units.contains(&u)))
+            .filter(|b| self.component_around(b).is_some_and(|u| units.contains(&u)))
             .cloned()
             .collect();
         let width = world_bounds(&bodies, &self.cache, false).map_or(1.0, |(l, h)| h.x - l.x);
@@ -219,6 +239,33 @@ impl NurbixApp {
                 self.open_component(out);
             }
         }
+    }
+
+    /// Makes component `comp` flexible, or rigid again.
+    pub(super) fn bend_component(&mut self, comp: u64, loose: bool) {
+        let Some(name) = self.bodies.assembly.comp(comp).map(|c| c.name.clone()) else {
+            return;
+        };
+        self.settle_components();
+        let (before, params) = (self.bodies.clone(), self.param_state());
+        let done = assembly::bend(
+            &mut self.bodies,
+            &mut self.settings.bindings,
+            &mut self.next_id,
+            comp,
+            loose,
+        );
+        self.status = match done {
+            Ok(()) => {
+                self.push_undo_with(before, params);
+                self.upload_pending = true;
+                match loose {
+                    true => tf!("{} is flexible: with Move, drag what is mated in it", name),
+                    false => tf!("{} is rigid again, as its part has it", name),
+                }
+            }
+            Err(e) => crate::i18n::tr_said(e),
+        };
     }
 
     pub(super) fn separate_component(&mut self, comp: u64) {
@@ -677,6 +724,12 @@ impl NurbixApp {
             return;
         };
         let (count, open) = (a.count(def), a.open == Some(shown));
+        // (of what moves in a flexible one that is told)
+        let around = self.component_around_id(id).unwrap_or(shown);
+        let bends = a.comp(around).is_some_and(|c| c.loose);
+        let may = (a.may_bend(around) && around != a.open.unwrap_or(0))
+            .then(|| a.comp(around).and_then(|c| a.stiff(c.def)));
+        let within = (around != shown).then(|| a.comp(around).map(|c| c.name.clone()));
         if !crate::ui::section(ui, tr("Component")) {
             return;
         }
@@ -701,6 +754,22 @@ impl NurbixApp {
                 self.separate_component(shown);
             }
         });
+        if let Some(name) = within.flatten() {
+            ui.weak(tf!("in {}", name));
+        }
+        let mut flexible = bends;
+        let why = match may {
+            Some(Some(why)) if !bends => crate::i18n::tr_said(why),
+            _ => tr(FLEXIBLE_HELP).to_string(),
+        };
+        let can = may.is_some_and(|why| bends || why.is_none());
+        let r = ui.add_enabled(can, egui::Checkbox::new(&mut flexible, tr("Flexible")));
+        if r.on_hover_text(&*why)
+            .on_disabled_hover_text(&*why)
+            .changed()
+        {
+            self.bend_component(around, flexible);
+        }
         if count > 1 {
             ui.weak(tf!("A change of its shape changes all {}.", count));
         }
@@ -802,5 +871,6 @@ impl NurbixApp {
 }
 
 pub(super) const OPEN_HELP: &str = "open it where it is: its bodies move by themselves, new bodies go into it, and every other one of it changes along";
+pub(super) const FLEXIBLE_HELP: &str = "what is mated in it moves by itself, as those mates let it: drag it with Move. That is so here only: its part, and every other one of it, stays as it is";
 pub(super) const SEPARATE_HELP: &str =
     "a part of its own from now on: what is changed in it changes no other";

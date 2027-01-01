@@ -683,6 +683,7 @@ impl Session {
             "component" => self.make_component(args),
             "insert" => self.insert_part(args),
             "tree" => Ok(self.tree()),
+            "flexible" => self.flexible(args),
             "separate" | "take_apart" => self.part_component(args, name == "separate"),
             "mate" => self.mate(args),
             "drive" => self.drive(args),

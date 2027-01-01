@@ -2307,21 +2307,44 @@ pub fn solve_mates(bodies: &mut [Body]) -> bool {
         mates.map(|m| (m.gap, m.along)).collect()
     };
     let had = gaps(bodies);
+    // (what is taken from where it stood may be back there)
+    let went = |bodies: &[Body]| {
+        gaps(bodies) != had
+            || bodies.iter().zip(&stood).any(|(b, (pos, rot))| {
+                let far = 1e-9 * (1.0 + b.offset().length());
+                (0..3).any(|k| (b.pos[k] - pos[k]).abs() > far || (b.rot[k] - rot[k]).abs() > 1e-9)
+            })
+    };
     // (in their order all but loops are in place after one go, and at rest in the next)
     let few = 3;
     let moved = place_in_turn(bodies, &units, few);
-    if !crate::linkage::close(bodies, &stood) {
-        // mates that pull against each other are left where a good many goes take them
-        let more = units.len().saturating_sub(few - 1);
-        return moved && (place_in_turn(bodies, &units, more) || moved);
+    if crate::linkage::close(bodies, &stood) {
+        place_in_turn(bodies, &units, units.len() + 1);
+        return went(bodies);
     }
-    place_in_turn(bodies, &units, units.len() + 1);
-    // (a loop is taken from where it stood: it may be back there)
-    gaps(bodies) != had
-        || bodies.iter().zip(&stood).any(|(b, (pos, rot))| {
-            let far = 1e-9 * (1.0 + b.offset().length());
-            (0..3).any(|k| (b.pos[k] - pos[k]).abs() > far || (b.rot[k] - rot[k]).abs() > 1e-9)
-        })
+    if !moved {
+        return false;
+    }
+    // mates that pull against each other are left where a good many goes take them
+    let more = units.len().saturating_sub(few - 1);
+    if more > 0 && !place_in_turn(bodies, &units, more) {
+        return went(bodies);
+    }
+    // (those that run after each other without end stay where they are)
+    let off = |bodies: &[Body]| units.iter().map(|u| mates_error(bodies, u[0])).sum::<f64>();
+    let now = off(bodies);
+    let there: Vec<_> = bodies.iter().map(|b| (b.pos, b.rot)).collect();
+    put_at(bodies, &stood);
+    if now <= 1e-7 || now < 0.95 * off(bodies) {
+        put_at(bodies, &there);
+    }
+    went(bodies)
+}
+
+fn put_at(bodies: &mut [Body], places: &[([f64; 3], [f64; 3])]) {
+    for (b, at) in bodies.iter_mut().zip(places) {
+        (b.pos, b.rot) = *at;
+    }
 }
 
 /// Units in the order they are placed in: each after those its mates lead to. Those on a loop
@@ -2415,6 +2438,13 @@ pub(crate) fn on_rail((track, at): &Rail, along: f64) -> (Vec3, Vec3, Vec3) {
 
 pub(crate) fn unit_or(v: Vec3) -> Vec3 {
     v * (1.0 / v.length().max(1e-300))
+}
+
+/// Is mate `m` of body `b` to one it moves as one with? Such a one holds nothing here: it is
+/// of the component both are in.
+pub(crate) fn within_one(bodies: &[Body], b: &Body, m: &Mate) -> bool {
+    let to = || bodies.iter().find(|o| o.id == m.to);
+    b.unit().is_some() && to().is_some_and(|o| o.unit() == b.unit())
 }
 
 /// The mates of the bodies `unit` (which move as one) to others, each by its body and its
@@ -7220,7 +7250,7 @@ mod tests {
         assert_eq!(mate_problem(&bodies, 1), None);
         let alone = vec![bodies[1].clone()];
         assert_eq!(mate_problem(&alone, 2), Some("anchor body is gone"));
-        // two bodies mated to each other with different gaps never settle
+        // two bodies mated to each other with different gaps
         let mut x = bodies[0].clone();
         let mut y = bodies[1].clone();
         let mut m = x.mate_to(MateKind::Face, face(&x, 0.0), &y, face(&y, 2.0));
@@ -7229,10 +7259,15 @@ mod tests {
         let mut m = y.mate_to(MateKind::Face, face(&y, 0.0), &x, face(&x, 2.0));
         m.gap = 2.0;
         y.mates = vec![m];
+        let mut two = [x, y];
         assert_eq!(
-            mate_problem(&[x, y], 1),
-            Some("mates conflict: they keep moving the bodies")
+            mate_problem(&two, 1),
+            Some("mates conflict: they cannot all hold")
         );
+        // (and do not run after each other for ever)
+        solve_mates(&mut two);
+        let was = two[0].pos;
+        assert!(!solve_mates(&mut two) && two[0].pos == was);
     }
 
     #[test]

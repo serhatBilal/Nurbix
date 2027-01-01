@@ -7,8 +7,8 @@
 //! that).
 
 use crate::assembly::{
-    canonical, dissolve, expanded, joints, place, placed, put_whole, realise, settle, wire, Comp,
-    Def, Index, Member, Model, Piece, Place, NEW,
+    bend_now, canonical, dissolve, expanded, joints, place, placed, put_whole, realise, settle,
+    spread, stance, wire, Comp, Def, Index, Member, Model, Piece, Place, Poses, NEW,
 };
 use crate::doc::{Binding, Settings};
 use crate::model::Body;
@@ -163,6 +163,8 @@ fn definition(mut m: Model, name: String) -> (Def, Vec<Def>) {
         parent: None,
         slot: NEW,
         at: Xform::IDENTITY,
+        loose: false,
+        held: None,
     };
     let a = Arc::make_mut(&mut m.assembly);
     a.open = None;
@@ -197,6 +199,7 @@ fn definition(mut m: Model, name: String) -> (Def, Vec<Def>) {
             def: c.def,
             name: c.name.clone(),
             at: c.at,
+            loose: stance(&m, &ix, c.id),
         }
     });
     let def = Def {
@@ -368,6 +371,12 @@ fn renew(
 ) {
     // where each is now, and those no longer there; the outer ones first
     let ix = Index::of(m);
+    // (how the flexible ones stand, for them to stand so again)
+    let bent = m.assembly.comps.iter().any(|c| c.loose);
+    let stood: HashMap<u64, Poses> = (m.assembly.comps.iter())
+        .filter(|c| ix.bends(c.id))
+        .filter_map(|c| Some((c.id, stance(m, &ix, c.id)?)))
+        .collect();
     let a = Arc::make_mut(&mut m.assembly);
     let order: Vec<u64> = ix.order.iter().map(|&i| a.comps[i].id).collect();
     let mut gone: HashSet<u64> = HashSet::new();
@@ -448,9 +457,26 @@ fn renew(
     bindings.retain(|b| b.is_place() || !changed.contains(&b.body));
     m.retain(|b| !outside(b));
     let mine: HashSet<u64> = mine.iter().map(|c| c.id).collect();
-    for id in order.into_iter().filter(|id| mine.contains(id)) {
-        realise(m, bindings, next_id, id);
-        wire(m, id);
+    for id in order.iter().filter(|id| mine.contains(id)) {
+        realise(m, bindings, next_id, *id);
+        wire(m, *id);
+    }
+    crate::assembly::prune(Arc::make_mut(&mut m.assembly));
+    let a = m.assembly.clone();
+    if !bent
+        && a.defs
+            .iter()
+            .flat_map(|d| &d.parts)
+            .all(|p| p.loose.is_none())
+    {
+        return;
+    }
+    for c in order.iter().filter_map(|id| a.comp(*id)) {
+        let within = c.parent.filter(|p| !ix.by_itself(*p, c.slot));
+        let as_made = within.and_then(|p| a.def_of(p)?.part(c.slot)?.loose.as_ref());
+        if let Some(stands) = stood.get(&c.id).or(as_made) {
+            bend_now(m, c.id, stands);
+        }
     }
 }
 
@@ -566,6 +592,8 @@ pub fn project_of(m: &Model, def: u64, settings: &Settings) -> Option<(Model, Se
         parent: None,
         slot: NEW,
         at: Xform::IDENTITY,
+        loose: false,
+        held: None,
     };
     next += 1;
     let b = Arc::make_mut(&mut out.assembly);
@@ -591,6 +619,8 @@ pub fn project_of(m: &Model, def: u64, settings: &Settings) -> Option<(Model, Se
         parent: Some(whole.id),
         slot: p.slot,
         at: p.at,
+        loose: p.loose.is_some(),
+        held: None,
     }));
     let ids: HashMap<u32, u64> = d.pieces.iter().map(|p| (p.slot, p.slot as u64)).collect();
     for p in &d.pieces {
@@ -608,6 +638,9 @@ pub fn project_of(m: &Model, def: u64, settings: &Settings) -> Option<(Model, Se
     for p in &d.parts {
         realise(&mut out, &mut bindings, &mut next, p.slot as u64);
         wire(&mut out, p.slot as u64);
+        if let Some(stands) = &p.loose {
+            spread(&mut out, p.slot as u64, stands);
+        }
     }
     wire(&mut out, whole.id);
     dissolve(&mut out, &mut bindings, &mut next, whole.id);

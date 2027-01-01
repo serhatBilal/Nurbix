@@ -25,6 +25,7 @@ pub(super) enum TreeAction {
     /// One more of a component.
     More(u64),
     Separate(u64),
+    Bend(u64, bool),
     Dissolve(u64),
     RenameComponent(u64),
     DeleteComponent(u64),
@@ -321,7 +322,11 @@ impl Rows<'_> {
         let is_open = app.bodies.assembly.open == Some(c.id);
         let picked = app.selected.is_some_and(|id| ids.contains(&id));
         let picked = picked && ids.iter().all(|id| app.is_picked(*id));
-        let signs: &[Icon] = if is_open { &[Icon::Pencil] } else { &[] };
+        let signs: &[Icon] = match (is_open, c.loose) {
+            (true, _) => &[Icon::Pencil],
+            (false, true) => &[Icon::Motion],
+            _ => &[],
+        };
         let hit = row(
             ui,
             &Row {
@@ -359,9 +364,14 @@ impl Rows<'_> {
             if count > 1 {
                 ui.weak(tf!("one of {}", count));
             }
+            if c.loose {
+                ui.weak(tr("flexible"));
+            }
         });
         resp.context_menu(|ui| {
-            use super::components::{OPEN_HELP, SEPARATE_HELP};
+            use super::components::{FLEXIBLE_HELP, OPEN_HELP, SEPARATE_HELP};
+            let a = &app.bodies.assembly;
+            let bends = c.loose || a.stiff(c.def).is_none();
             let open = if is_open {
                 (Icon::Check, "Finish editing", TreeAction::Open(None))
             } else {
@@ -382,6 +392,19 @@ impl Rows<'_> {
                     (Icon::Split, "Make independent", TreeAction::Separate(c.id)),
                     count > 1,
                     SEPARATE_HELP,
+                ),
+                (
+                    (
+                        Icon::Motion,
+                        if c.loose { "Rigid again" } else { "Flexible" },
+                        TreeAction::Bend(c.id, !c.loose),
+                    ),
+                    bends && a.may_bend(c.id),
+                    if c.loose {
+                        "it stands as its part has it again"
+                    } else {
+                        FLEXIBLE_HELP
+                    },
                 ),
                 (
                     (Icon::Explode, "Take apart", TreeAction::Dissolve(c.id)),
@@ -1009,6 +1032,7 @@ impl NurbixApp {
             TreeAction::Open(comp) => self.open_component(comp),
             TreeAction::More(comp) => self.duplicate_components(&[comp]),
             TreeAction::Separate(comp) => self.separate_component(comp),
+            TreeAction::Bend(comp, loose) => self.bend_component(comp, loose),
             TreeAction::Dissolve(comp) => self.dissolve_component(comp),
             TreeAction::RenameComponent(comp) => {
                 let name = self.bodies.assembly.def_of(comp).map(|d| d.name.clone());

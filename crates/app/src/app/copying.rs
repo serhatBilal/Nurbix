@@ -81,7 +81,7 @@ impl NurbixApp {
                     false => app.definition_of(p.read),
                 });
             }
-            for (part, at) in clip.placed {
+            for (part, at, stands) in clip.placed {
                 let made = assembly::insert(
                     &mut app.bodies,
                     &mut app.settings.bindings,
@@ -90,7 +90,18 @@ impl NurbixApp {
                     at,
                 );
                 match made {
-                    Ok(comp) => comps.push(comp),
+                    Ok(comp) => {
+                        if let Some(stands) = stands {
+                            assembly::bend_to(
+                                &mut app.bodies,
+                                &mut app.settings.bindings,
+                                &mut app.next_id,
+                                comp,
+                                &stands,
+                            );
+                        }
+                        comps.push(comp);
+                    }
                     Err(e) => app.status = crate::i18n::tr_said(e),
                 }
             }

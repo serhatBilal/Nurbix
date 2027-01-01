@@ -7,7 +7,7 @@ use crate::doc::Binding;
 use crate::files;
 use crate::mating::{give, grip_of_faces, kinds, make};
 use crate::mcp::{arr3, indices, num, round, string, text, vec3, Session};
-use crate::model::{euler_from_matrix, mate_problem, Body, MateKind};
+use crate::model::{euler_from_matrix, mate_problem, within_one, Body, MateKind};
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
 use serde_json::{json, Value};
@@ -70,6 +70,8 @@ pub(crate) fn tools() -> Vec<Value> {
          "inputSchema": schema(json!({"path": {"type": "string"}, "member": {"type": "string"}, "at": point, "axis": point, "angle": {"type": "number"}}), &["path"])}),
         json!({"name": "separate", "description": "Make a component a part of its own: what is changed in it changes in no other one.",
          "inputSchema": schema(json!({"component": name}), &["component"])}),
+        json!({"name": "flexible", "description": "Let what is mated within a component move by itself, as those mates let it (a cylinder's rod, a hinge's leaf): its place there is then this one component's own, set with `drive` or by mates to other bodies; its part and every other one of it stay as they are. `on`: false makes it rigid again, as its part has it.",
+         "inputSchema": schema(json!({"component": name, "on": {"type": "boolean", "description": "default yes"}}), &["component"])}),
         json!({"name": "take_apart", "description": "Take a component away and leave its bodies where they are.",
          "inputSchema": schema(json!({"component": name}), &["component"])}),
         json!({"name": "mate", "description": "Hold a body (with its component) by one of its faces to a face of another body, which stays; numbers from `faces`. Two planes: touch (default), flush, parallel, perpendicular, angle; two cylinders or cones: hinge (default; it turns), slider (it slides), coaxial; two spheres: ball; a plane, a cylinder or a sphere and another of them: tangent; a sphere and a cylinder: on_axis (its centre on the axis). Two face numbers instead of one stand for what lies midway between them, e.g. the two sides of a slot: centred (default). `to_edges` instead of `to_face`: path, a point of the face (its middle, axis or centre) runs along those edges. cam: a roller, ball or flat face keeps touching the outline of the cam whose end or round side `to_face` is. `value`: the gap of touch, flush and centred (mm), the angle, the turn of a hinge (degrees), the slide of a slider or the way along a path (mm). Mates may close a loop, as in a linkage. They go along with their faces when a shape is changed.",
@@ -391,7 +393,11 @@ impl Session {
         self.inside(c.parent, |s| -> Result<(), String> {
             for x in steps {
                 let at = c.at.then(x);
-                made.push(s.with_ids(|m, b, id| assembly::insert(m, b, id, c.def, at))?);
+                made.push(s.with_ids(|m, b, id| {
+                    let made = assembly::insert(m, b, id, c.def, at)?;
+                    assembly::bend_like(m, b, id, made, comp);
+                    Ok::<u64, &str>(made)
+                })?);
             }
             Ok(())
         })?;
@@ -404,6 +410,17 @@ impl Session {
         let c = self.bodies.assembly.comp(comp).cloned();
         let c = c.ok_or("the component is gone")?;
         self.inside(c.parent, |s| assembly::shift(&mut s.bodies, comp, x));
+        Ok(self.told(comp))
+    }
+
+    pub(crate) fn flexible(&mut self, args: &Value) -> Result<Value, String> {
+        let comp = self.component_of(args, "component")?;
+        let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
+        let inside = self.bodies.assembly.comp(comp).and_then(|c| c.parent);
+        self.inside(inside, |s| {
+            s.with_ids(|m, b, id| assembly::bend(m, b, id, comp, on))
+        })?;
+        self.refresh();
         Ok(self.told(comp))
     }
 
@@ -464,7 +481,10 @@ impl Session {
             if let Some(f) = &def.file {
                 s += &format!(", follows {}", f.path.display());
             }
-            if let Some(same) = first.get(&c.def) {
+            if c.loose {
+                s += ", flexible";
+            }
+            if let Some(same) = first.get(&c.def).filter(|_| !c.loose) {
                 out.push(format!("{s}, the same part as {}", names.comps[same]));
                 continue;
             }
@@ -708,7 +728,10 @@ impl Session {
             }
         };
         let (i, j) = (self.place_of(id)?, self.place_of(other)?);
-        let around = self.around(i, j);
+        // (what moves in a flexible component is driven there, and not in its part)
+        let unit = self.bodies[i].unit();
+        let apart = unit.is_none() || unit != self.bodies[j].unit();
+        let around = self.around(i, j).filter(|_| !apart);
         self.inside(around, |s| -> Result<(), String> {
             let i = s.place_of(id)?;
             s.bodies[i].mates[k].gap = value;
@@ -730,9 +753,25 @@ impl Session {
 
     pub(crate) fn release(&mut self, args: &Value) -> Result<Value, String> {
         let ids = self.meant(args)?;
-        // a component's own mates stay
         let mut gone = 0;
         let many = ids.len() > 1;
+        // what holds a body within a closed component is released in its part
+        if let &[id] = &ids[..] {
+            let i = self.place_of(id)?;
+            let b = &self.bodies[i];
+            let inner = b.mates.iter().filter(|m| within_one(&self.bodies, b, m));
+            let inner: Vec<u64> = inner.map(|m| m.to).collect();
+            for to in inner {
+                let around = self.around(i, self.place_of(to)?);
+                gone += self.inside(around, |s| -> Result<usize, String> {
+                    let i = s.place_of(id)?;
+                    let n = s.bodies[i].mates.len();
+                    s.bodies[i].mates.retain(|m| m.to != to);
+                    Ok(n - s.bodies[i].mates.len())
+                })?;
+            }
+        }
+        // (a component's own mates stay)
         for b in self.bodies.iter_mut().filter(|b| ids.contains(&b.id)) {
             let n = b.mates.len();
             b.mates.retain(|m| many && ids.contains(&m.to));
@@ -895,6 +934,9 @@ mod tests {
             json!({"body": "Screw:2/Shank", "to": "Thread"}),
         );
         assert!(volume(&mut s, "Screw:1/Thread") > 0.0);
+        // nothing in it moves
+        let e = tool(&mut s, "flexible", json!({"component": "Screw:1"})).unwrap_err();
+        assert!(e.contains("nothing to move"), "{e}");
         // of its own
         ok(&mut s, "separate", json!({"component": "Screw:1"}));
         let own = s
@@ -1003,6 +1045,68 @@ mod tests {
             json!({"body": body, "face": f, "to": to, "to_face": g, "kind": "hinge"}),
         );
         assert!(!t.contains("problem"), "{t}");
+    }
+
+    #[test]
+    fn a_flexible_component_is_driven_where_it_stands() {
+        let mut s = Session::default();
+        for (name, z, r, h) in [("Barrel", 0, 10, 40), ("Rod", 20, 4, 50)] {
+            let what = json!({"shape": "cylinder", "size": [r, h], "at": [0, 0, z], "name": name});
+            ok(&mut s, "create", what);
+        }
+        let side = |s: &mut Session, body: &str| face(s, body, |f| f["kind"] == "cylinder");
+        let (a, b) = (side(&mut s, "Rod"), side(&mut s, "Barrel"));
+        let mate =
+            json!({"body": "Rod", "face": a, "to": "Barrel", "to_face": b, "kind": "slider"});
+        ok(&mut s, "mate", mate);
+        let made = json!({"bodies": ["Barrel", "Rod"], "name": "Ram"});
+        ok(&mut s, "component", made);
+        ok(
+            &mut s,
+            "copy",
+            json!({"body": "Ram:1", "translate": [50, 0, 0]}),
+        );
+        let (one, two) = (centre(&mut s, "Ram:1/Rod"), centre(&mut s, "Ram:2/Rod"));
+        ok(&mut s, "flexible", json!({"component": "Ram:2"}));
+        let t = ok(&mut s, "tree", json!({}));
+        assert!(
+            t.contains("flexible") && t.matches("mate slider").count() == 2,
+            "{t}"
+        );
+        let gap = |s: &Session, k: usize| {
+            s.bodies
+                .iter()
+                .filter(|b| b.has_mates())
+                .nth(k)
+                .unwrap()
+                .mates[0]
+                .gap
+        };
+        let was = gap(&s, 0);
+        let drive = |s: &mut Session, body: &str, by: f64| {
+            ok(s, "drive", json!({"body": body, "value": was + by}));
+        };
+        drive(&mut s, "Ram:2/Rod", 12.0);
+        let off = |s: &mut Session| {
+            let (a, b) = (centre(s, "Ram:1/Rod") - one, centre(s, "Ram:2/Rod") - two);
+            [a.length(), b.length()].map(|v| (v * 1e6).round() / 1e6)
+        };
+        assert_eq!(off(&mut s), [0.0, 12.0]);
+        // a rigid one is driven in its part, and the flexible one stays
+        drive(&mut s, "Ram:1/Rod", 5.0);
+        assert_eq!(off(&mut s), [5.0, 12.0]);
+        ok(
+            &mut s,
+            "flexible",
+            json!({"component": "Ram:2", "on": false}),
+        );
+        assert_eq!(off(&mut s), [5.0, 5.0]);
+        assert_eq!(gap(&s, 1), was + 5.0);
+        // released in the part, in both
+        let t = ok(&mut s, "release", json!({"body": "Ram:1/Rod"}));
+        assert!(t.starts_with("1 mate"), "{t}");
+        assert!(s.bodies.iter().all(|b| !b.has_mates()));
+        assert_eq!(off(&mut s), [5.0, 5.0]);
     }
 
     #[test]

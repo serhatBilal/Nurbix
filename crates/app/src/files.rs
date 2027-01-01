@@ -958,7 +958,8 @@ fn nested(
     use crate::assembly::{place, placed, Comp};
     use nurbix_step::Use;
     use std::collections::HashMap;
-    type Key = (u64, Vec<u32>, Vec<(u32, usize)>);
+    // (a flexible one is another product where it stands otherwise)
+    type Key = (u64, Vec<u32>, Vec<(u32, usize)>, Vec<i64>);
     struct Walk<'a> {
         kids: HashMap<Option<u64>, Vec<&'a Comp>>,
         own: HashMap<Option<u64>, Vec<&'a Body>>,
@@ -993,7 +994,18 @@ fn nested(
             }
             let key = comp.map(|c| {
                 let bodies = own.iter().filter_map(|b| Some(b.member?.slot));
-                (c.def, bodies.collect::<Vec<u32>>(), slots)
+                let stands = own.iter().map(|b| placed(b).then(&back));
+                let stands = stands.chain(uses.iter().map(|u| u.xform));
+                let figures = |x: Xform| {
+                    let t = [x.t.x, x.t.y, x.t.z].map(|v| (v * 1e7).round() as i64);
+                    let r = x.r.into_iter().flatten().map(|v| (v * 1e9).round() as i64);
+                    r.chain(t).collect::<Vec<i64>>()
+                };
+                let stands = match c.loose {
+                    true => stands.flat_map(figures).collect(),
+                    false => Vec::new(),
+                };
+                (c.def, bodies.collect::<Vec<u32>>(), slots, stands)
             });
             if let Some(&known) = key.as_ref().and_then(|k| self.known.get(k)) {
                 return Some(known);

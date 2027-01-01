@@ -1,6 +1,6 @@
 //! Native project file (`.nbx`): JSON with parametric definitions; B-Rep solids are embedded as STEP.
 
-use crate::assembly::{Assembly, Comp, Def, Joint, Member, Model, Piece, Place};
+use crate::assembly::{Assembly, Comp, Def, Joint, Member, Model, Piece, Place, Poses, State};
 use crate::card::Card;
 use crate::derived::Carried;
 use crate::law::Law;
@@ -1928,6 +1928,70 @@ struct PlaceDto {
     definition: u64,
     name: String,
     at: XformDto,
+    /// It is flexible, and stands so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flexible: Option<PosesDto>,
+}
+
+/// How a flexible component stands: where what moves in it is, by its place in the
+/// definition, its mates' values, and the flexible components in it.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PosesDto {
+    at: Vec<(u32, XformDto)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    values: Vec<ValueDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inside: Vec<(u32, PosesDto)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ValueDto {
+    from: Vec<u32>,
+    to: Vec<u32>,
+    kind: String,
+    /// A turn or a place along something; of a screw both; or a point on a face.
+    value: Vec<f64>,
+}
+
+pub(crate) fn poses_to(p: &Poses) -> PosesDto {
+    let value = |v: &crate::assembly::Value| ValueDto {
+        from: v.from.clone(),
+        to: v.to.clone(),
+        kind: v.kind.code().into(),
+        value: match v.state {
+            State::Gap(g) => vec![g],
+            State::Screw(g, a) => vec![g, a],
+            State::On(p) => p.to_vec(),
+        },
+    };
+    PosesDto {
+        at: p.at.iter().map(|(k, x)| (*k, xf_to(x))).collect(),
+        values: p.values.iter().map(value).collect(),
+        inside: p.kids.iter().map(|(k, p)| (*k, poses_to(p))).collect(),
+    }
+}
+
+pub(crate) fn poses_from(p: PosesDto) -> Poses {
+    let value = |v: ValueDto| {
+        Some(crate::assembly::Value {
+            kind: MateKind::from_code(&v.kind),
+            state: match v.value[..] {
+                [g] => State::Gap(g),
+                [g, a] => State::Screw(g, a),
+                [x, y, z] => State::On([x, y, z]),
+                _ => return None,
+            },
+            from: v.from,
+            to: v.to,
+        })
+    };
+    Poses {
+        at: p.at.iter().map(|(k, x)| (*k, xf_from(x))).collect(),
+        values: p.values.into_iter().filter_map(value).collect(),
+        kids: (p.inside.into_iter())
+            .map(|(k, p)| (k, poses_from(p)))
+            .collect(),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1948,6 +2012,15 @@ struct CompDto {
     parent: Option<u64>,
     slot: u32,
     at: XformDto,
+    #[serde(default, skip_serializing_if = "is_false")]
+    flexible: bool,
+    /// How it stands when it is not open, of one written while it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<PosesDto>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -4356,6 +4429,7 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
         definition: p.def,
         name: p.name.clone(),
         at: xf_to(&p.at),
+        flexible: p.loose.as_ref().map(poses_to),
     };
     let joint = |j: &Joint| JointDto {
         from: j.from.clone(),
@@ -4408,6 +4482,8 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
                 parent: c.parent,
                 slot: c.slot,
                 at: xf_to(&c.at),
+                flexible: c.loose,
+                held: c.held.as_deref().map(poses_to),
             })
             .collect(),
     }
@@ -4449,6 +4525,7 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
                     def: p.definition,
                     name: p.name,
                     at: xf_from(&p.at),
+                    loose: p.flexible.map(poses_from),
                 })
                 .collect(),
             joints: d
@@ -4482,6 +4559,8 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
                 parent: c.parent,
                 slot: c.slot,
                 at: xf_from(&c.at),
+                loose: c.flexible,
+                held: c.held.map(|p| Arc::new(poses_from(p))),
             })
             .collect(),
         open: None,

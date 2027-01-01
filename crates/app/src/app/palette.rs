@@ -1242,7 +1242,10 @@ impl NurbixApp {
             Cmd::ReleaseMate => self
                 .selected
                 .and_then(|id| self.bodies.iter().find(|b| b.id == id))
-                .is_some_and(|b| b.has_mates()),
+                .is_some_and(|b| {
+                    let within = |m| crate::model::within_one(&self.bodies, b, m);
+                    !b.mates.iter().all(within)
+                }),
             Cmd::SheetFromSketch => self
                 .selected
                 .and_then(|id| self.bodies.iter().find(|b| b.id == id))
