@@ -37,6 +37,27 @@ pub struct Uniforms {
     pub clip: [f32; 4],
 }
 
+impl Uniforms {
+    /// As `camera` sees it, lit from over its left shoulder. The plane of a section is not set.
+    pub fn seen(
+        camera: &crate::camera::Camera,
+        aspect: f32,
+        zebra: bool,
+        section: bool,
+    ) -> Uniforms {
+        let (f, r, u) = camera.basis();
+        let key = (-f) * 0.7 + r * -0.5 + u * 0.8;
+        let eye = camera.eye();
+        let four = |v: nurbix_nurbs::Vec3, w: f32| [v.x as f32, v.y as f32, v.z as f32, w];
+        Uniforms {
+            view_proj: camera.view_proj(aspect),
+            eye: four(eye, if zebra { 2.0 } else { 1.0 }),
+            light: four(key, if section { 1.0 } else { 0.0 }),
+            clip: [0.0; 4],
+        }
+    }
+}
+
 /// One placement of a mesh drawn instanced: the rows of its world transform (rotation and
 /// scale, then the shift in the last column), the colour of the vertices that take the body's,
 /// and the colour of its edges.
@@ -1044,6 +1065,27 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(res) = resources.get_mut::<GpuResources>() {
+            self.ready(res, device, queue);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(res) = resources.get::<GpuResources>() {
+            self.draw(res, pass);
+        }
+    }
+}
+
+impl ViewCallback {
+    /// Brings what is drawn to the graphics card.
+    pub fn ready(&self, res: &mut GpuResources, device: &wgpu::Device, queue: &wgpu::Queue) {
+        {
             if let Some(scene) = &self.scene {
                 if res.uploaded_gen != self.scene_gen {
                     res.upload(device, queue, scene, self.scene_gen);
@@ -1139,18 +1181,10 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
                 }
             }
         }
-        Vec::new()
     }
 
-    fn paint(
-        &self,
-        _info: egui::PaintCallbackInfo,
-        pass: &mut wgpu::RenderPass<'static>,
-        resources: &egui_wgpu::CallbackResources,
-    ) {
-        let Some(res) = resources.get::<GpuResources>() else {
-            return;
-        };
+    /// Draws it into `pass`, whose targets are as [`GpuResources::new`] was told.
+    pub fn draw(&self, res: &GpuResources, pass: &mut wgpu::RenderPass<'static>) {
         pass.set_bind_group(0, &res.bind_group, &[]);
         if self.show_faces {
             res.faces(pass, &res.solid, &res.solid_inst);

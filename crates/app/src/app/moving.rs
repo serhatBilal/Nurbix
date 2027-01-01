@@ -127,6 +127,11 @@ impl NurbixApp {
         same.then_some(s)
     }
 
+    /// The motion worked out, for the film.
+    pub(super) fn motion_ready(&self) -> Option<Arc<Outcome>> {
+        self.moving_now().map(|s| s.outcome.clone())
+    }
+
     pub(super) fn moving_work(&mut self) {
         self.stop_mate_motion();
         self.close_motion_study();

@@ -19,6 +19,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   once, gets better while one looks, follows the view and the settings, and its grain is smoothed away, so that a
   clean picture takes seconds. PNG with a clear background, JPEG, or the clipboard; `nurbix convert part.nbx
   part.png` on the command line, a richer `render` and a `render_file` for the assistant.
+- **Films** (View menu): scenes in which the model goes round, comes apart, goes together again or moves as its
+  motion study says, while the camera stands, goes round or goes to another view. The view plays the film while it
+  is set up. Written as MP4 (AV1, free of royalties), AVI, GIF or a picture of each frame, drawn as in the view or
+  made of photos; from the command line (`nurbix convert part.nbx film.mp4`) and by the assistant (`film`) too.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.

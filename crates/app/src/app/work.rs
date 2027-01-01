@@ -20,6 +20,7 @@ pub(crate) const TASK: usize = 1;
 pub(crate) const SHELL: usize = 2;
 pub(crate) const SHEET: usize = 3;
 pub(crate) const RENDER: usize = 4;
+pub(crate) const FILM: usize = 5;
 /// How many lines a project has.
 const OWN: usize = 6;
 

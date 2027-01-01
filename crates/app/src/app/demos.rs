@@ -532,6 +532,7 @@ impl NurbixApp {
                 app.moving_demo();
             }
             (_, Some("chain")) => app.demo_chain(),
+            (_, Some(d)) if d.starts_with("film") => app.demo_film(d),
             (_, Some("keyway")) => app.demo_keyway(),
             (_, Some("slider")) => app.demo_slider(),
             (_, Some(d)) if d.starts_with("linkage") => {
@@ -5334,4 +5335,28 @@ fn demo_label() -> Result<crate::look::Pic, String> {
     out.write_to(&mut file, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
     crate::look::Pic::new(file.into_inner())
+}
+
+impl NurbixApp {
+    /// A film of a box taken apart, or ("film-motion") of a crank drive at work, in the middle.
+    fn demo_film(&mut self, what: &str) {
+        use crate::film::{Scene, Way, What};
+        let scene = |what, way, seconds| Scene { what, way, seconds };
+        if what == "film-motion" {
+            self.demo_linkage();
+            self.moving_demo();
+            self.moving.open = false;
+            let scenes = vec![scene(What::Moves, Way::Round(90.0), 6.0)];
+            return self.film_demo(scenes, 2.5);
+        }
+        self.demo_apart(false);
+        self.toggle_explode();
+        self.show_grid = false;
+        let scenes = vec![
+            scene(What::Apart, Way::Round(60.0), 4.0),
+            scene(What::Stands, Way::Round(180.0), 4.0),
+            scene(What::Together, Way::Round(120.0), 4.0),
+        ];
+        self.film_demo(scenes, 3.4);
+    }
 }

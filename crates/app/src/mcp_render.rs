@@ -2,7 +2,7 @@
 
 use crate::files;
 use crate::mcp::{base64, text, vec3, Session};
-use crate::studio::{Behind, Ground};
+use crate::studio::{Behind, Ground, Setup};
 use nurbix_mesh::light::Studio;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -30,18 +30,15 @@ pub(crate) fn tools() -> Vec<Value> {
     ]
 }
 
+fn wrong(key: &str) -> String {
+    format!("'{key}' is not one of its values")
+}
+
 impl Session {
-    /// The picture `args` asks for: shown, or written to `file`.
-    pub(crate) fn render(&self, args: &Value, file: Option<&str>) -> Result<Value, String> {
-        let mut bodies = self.chosen(args)?;
-        let done = match args.get("exploded") {
-            Some(Value::Bool(true)) => f64::INFINITY,
-            Some(n) => n.as_f64().unwrap_or(0.0),
-            None => 0.0,
-        };
-        crate::explode::apart(&mut bodies, &self.settings.drawing.exploded, done);
+    /// The project's way to make pictures with what `args` say of the light, the floor, the
+    /// background and the lens.
+    pub(crate) fn setup_told(&self, args: &Value) -> Result<Setup, String> {
         let mut setup = self.settings.render.clone().unwrap_or_default();
-        let wrong = |key: &str| format!("'{key}' is not one of its values");
         if let Some(l) = args.get("light").and_then(Value::as_str) {
             match Studio::named(l) {
                 Some(s) => setup.lit(s),
@@ -69,6 +66,19 @@ impl Session {
             Some(c) => setup.behind = Behind::Color(crate::mcp_looks::color(c)?),
             None => {}
         }
+        Ok(setup)
+    }
+
+    /// The picture `args` asks for: shown, or written to `file`.
+    pub(crate) fn render(&self, args: &Value, file: Option<&str>) -> Result<Value, String> {
+        let mut bodies = self.chosen(args)?;
+        let done = match args.get("exploded") {
+            Some(Value::Bool(true)) => f64::INFINITY,
+            Some(n) => n.as_f64().unwrap_or(0.0),
+            None => 0.0,
+        };
+        crate::explode::apart(&mut bodies, &self.settings.drawing.exploded, done);
+        let mut setup = self.setup_told(args)?;
         let most = if file.is_some() { 8192 } else { 1600 };
         let dim = |key: &str, default: usize| {
             let v = args.get(key).and_then(Value::as_u64);

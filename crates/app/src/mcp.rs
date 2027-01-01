@@ -294,6 +294,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_harness::tools());
     all.extend(crate::mcp_looks::tools());
     all.extend(crate::mcp_render::tools());
+    all.push(crate::mcp_film::tool());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -311,6 +312,7 @@ fn tools() -> Value {
                 | "export"
                 | "drawing"
                 | "render_file"
+                | "film"
                 | "cam"
                 | "machining"
                 | "turning"
@@ -327,7 +329,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "render" | "render_file" | "cam" | "machining" | "turning" | "wire_cutting" | "motion" | "strength" | "deviation" | "relief" | "compare"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "render" | "render_file" | "film" | "cam" | "machining" | "turning" | "wire_cutting" | "motion" | "strength" | "deviation" | "relief" | "compare"
             ),
         });
     }
@@ -354,7 +356,7 @@ const READ_ONLY: [&str; 15] = [
 ];
 
 /// The tools that write files and change nothing in the session (kept out of undo).
-const WRITES_ONLY: [&str; 4] = ["export", "drawing", "render_file", "cam"];
+const WRITES_ONLY: [&str; 5] = ["export", "drawing", "render_file", "film", "cam"];
 
 /// A tool's name as a title ("fillet" → "Fillet").
 fn title(name: &str) -> String {
@@ -682,6 +684,7 @@ impl Session {
             "solidify" => self.solidify(string(args, "body")?),
             "export" => self.export(args),
             "render" => self.render(args, None),
+            "film" => self.film(args),
             "render_file" => self.render(args, Some(string(args, "path")?)),
             "explode" => self.explode(args),
             "delete" => {

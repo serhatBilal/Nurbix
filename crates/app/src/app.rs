@@ -41,6 +41,7 @@ mod faces;
 mod family;
 mod fasteners;
 mod fea;
+mod films;
 mod fitting;
 mod framing;
 mod freeform;
@@ -487,6 +488,7 @@ pub struct NurbixApp {
     revision_diff: Option<(u32, Vec<String>)>,
     /// Plugins: the manager window, the last run's log, and a run going on.
     render: render::RenderState,
+    film: films::FilmState,
     mold: mold::MoldState,
     plugins_open: bool,
     plugin_log: String,
@@ -757,17 +759,16 @@ impl NurbixApp {
             .wgpu_render_state
             .as_ref()
             .expect("wgpu backend required");
+        // lists of draws when the device was given what they need (NURBIX_NO_INDIRECT draws one
+        // by one, as a device without it does)
+        let need = wgpu_need();
+        let multi = !need.is_empty()
+            && rs.device.features().contains(need)
+            && std::env::var("NURBIX_NO_INDIRECT").is_err();
         rs.renderer
             .write()
             .callback_resources
-            .insert(GpuResources::new(&rs.device, rs.target_format, {
-                // lists of draws when the device was given what they need (NURBIX_NO_INDIRECT
-                // draws one by one, as a device without it does)
-                let need = wgpu_need();
-                !need.is_empty()
-                    && rs.device.features().contains(need)
-                    && std::env::var("NURBIX_NO_INDIRECT").is_err()
-            }));
+            .insert(GpuResources::new(&rs.device, rs.target_format, multi));
 
         crate::ui::install_fonts(&cc.egui_ctx);
         crate::ui::set_theme(&cc.egui_ctx, crate::ui::theme::Theme::saved());
@@ -791,6 +792,11 @@ impl NurbixApp {
 
         let screenshot_free = screenshot.is_none();
         let mut app = Self::empty(&cc.egui_ctx, gpu_info, 0);
+        app.film.card = Some(crate::offscreen::Card {
+            device: rs.device.clone(),
+            queue: rs.queue.clone(),
+            multi,
+        });
         app.work.inline = demo.is_some();
         app.bench = crate::bench::Bench::from_env();
         app.shot = screenshot.map(|path| Shot {
@@ -905,6 +911,7 @@ impl NurbixApp {
             revision_note: String::new(),
             revision_diff: None,
             render: render::RenderState::default(),
+            film: films::FilmState::default(),
             mold: mold::MoldState::default(),
             plugins_open: false,
             plugin_log: String::new(),
@@ -1126,6 +1133,7 @@ impl NurbixApp {
         params.motion = self.moving.rest.clone();
         params.nesting = self.nesting.rest.clone();
         params.render = self.render.rest.clone();
+        params.film = self.film.rest.clone();
         params.strength = self.fea.rest.clone();
         params.chains = self.chains.rest.clone();
         self.drawing_stepped = true;
@@ -1153,6 +1161,7 @@ impl NurbixApp {
         self.moving.rest = self.settings.motion.clone();
         self.nesting.rest = self.settings.nesting.clone();
         self.render.rest = self.settings.render.clone();
+        self.film.rest = self.settings.film.clone();
         self.fea.rest = self.settings.strength.clone();
         self.chains.rest = self.settings.chains.clone();
     }
@@ -1171,6 +1180,7 @@ impl NurbixApp {
             && self.settings.motion == self.moving.rest
             && self.settings.nesting == self.nesting.rest
             && self.settings.render == self.render.rest
+            && self.settings.film == self.film.rest
             && self.settings.strength == self.fea.rest
             && self.settings.chains == self.chains.rest;
         if same || ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some()) {
@@ -1611,6 +1621,7 @@ impl eframe::App for NurbixApp {
         self.revisions_ui(ctx);
         self.plugins_ui(ctx);
         self.render_ui(ctx);
+        self.film_ui(ctx);
         self.mold_dialog_ui(ctx);
         self.poll_plugin(ctx);
         self.continuity_dialog_ui(ctx);

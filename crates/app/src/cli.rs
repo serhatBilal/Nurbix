@@ -8,6 +8,7 @@ use nurbix_mesh::threemf;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -54,15 +55,42 @@ usage:
 input:  .step .stp .igs .iges .x_t .x_b (Parasolid) .jt (JT 9/10) .FCStd (FreeCAD) .brep .brp .3dm (Rhino)
         (OCCT) .stl .obj .3mf .nbx
 output: .step .stp .igs .iges .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf .dwg,
-        a picture .png .jpg,
+        a picture .png .jpg, a film .mp4 .avi .gif,
         a 3D PDF (.pdf with --3d)
 window options: --open <file>  --screenshot <png>  --demo <name>  --lang <en|tr>";
 
 /// The formats `convert` writes.
-const OUTPUTS: [&str; 16] = [
+const OUTPUTS: [&str; 19] = [
     "step", "stp", "igs", "iges", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf", "dwg",
-    "png", "jpg", "jpeg",
+    "png", "jpg", "jpeg", "mp4", "avi", "gif",
 ];
+
+fn film(loaded: &Loaded, output: &Path) -> Result<String, String> {
+    let set = &loaded.settings;
+    let film = set.film.clone().unwrap_or_default();
+    let (reel, card) = crate::film::without_window(
+        &film,
+        &loaded.bodies,
+        &loaded.cache,
+        set,
+        &set.render.clone().unwrap_or_default(),
+        None,
+    )?;
+    let n = reel.film.frames();
+    // (how far it is, for whoever waits at the terminal)
+    let told = |k: usize| {
+        if std::io::stderr().is_terminal() {
+            eprint!("\r{k} / {n}");
+        }
+    };
+    let bytes = reel.make(output, card.as_ref(), &told)?;
+    Ok(format!(
+        "Film of {} s, {n} frames, {:.1} MB written to {}",
+        reel.film.seconds(),
+        bytes as f64 / 1e6,
+        output.display()
+    ))
+}
 
 /// The version with the commit it is built from, e.g. `0.1.0 (1a2b3c4d5)`.
 pub fn version() -> String {
@@ -525,6 +553,8 @@ fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String
                 format!("Exported {tris} triangles to {}", output.display()),
             )
         }
+        // the project's film, or the model going round once
+        "mp4" | "avi" | "gif" => return film(loaded, output),
         // a picture, as the project says how it is made
         "png" | "jpg" | "jpeg" => {
             let setup = loaded.settings.render.clone().unwrap_or_default().sound();
@@ -1084,7 +1114,7 @@ mod tests {
     fn a_step_part_converts_to_every_format_and_reads_back_whole() {
         let dir = scratch("convert");
         let step = block_step(&dir);
-        let pictures = ["png", "jpg", "jpeg"];
+        let pictures = ["png", "jpg", "jpeg", "mp4", "avi", "gif"];
         for ext in OUTPUTS.into_iter().filter(|e| !pictures.contains(e)) {
             let out = dir.join(format!("out.{ext}"));
             let done = convert(&args(&[step.to_str().unwrap(), out.to_str().unwrap()])).unwrap();

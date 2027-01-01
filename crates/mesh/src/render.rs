@@ -154,6 +154,8 @@ pub struct Settings {
     pub turn: f64,
     /// A floor under the scene (its lowest point); none when `None`.
     pub floor: Option<Floor>,
+    /// How high the floor lies; at the lowest point when `None`.
+    pub floor_at: Option<f64>,
     pub backdrop: Backdrop,
     /// The camera's lens: how wide it is (0: all is sharp), and how far ahead it is sharp.
     pub lens: f64,
@@ -180,6 +182,7 @@ impl Default for Settings {
             map: None,
             turn: 0.0,
             floor: Some(Floor::grey(0.6)),
+            floor_at: None,
             backdrop: Backdrop::Light,
             lens: 0.0,
             focus: 1.0,
@@ -1307,7 +1310,7 @@ fn build_scene<'a>(objects: &'a [Object], s: &'a Settings) -> Scene<'a> {
     }
     let floor = s.floor.map(|f| {
         (
-            if low < f64::MAX { low } else { 0.0 },
+            s.floor_at.unwrap_or(if low < f64::MAX { low } else { 0.0 }),
             Material {
                 color: f.color,
                 roughness: f.roughness,

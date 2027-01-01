@@ -67,6 +67,7 @@ pub enum Icon {
     Edges,
     Grid,
     Render,
+    Film,
     Brush,
     Settings,
     Search,
@@ -809,6 +810,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     (0.5 + 0.40 * a.cos(), 0.5 + 0.40 * a.sin()),
                 ]);
             }
+        }
+        Icon::Film => {
+            closed(&[(0.14, 0.40), (0.86, 0.40), (0.86, 0.84), (0.14, 0.84)]);
+            closed(&[(0.14, 0.34), (0.84, 0.16), (0.87, 0.28), (0.17, 0.46)]);
+            for x in [0.32, 0.54] {
+                thin_line(&[(x, 0.30), (x + 0.10, 0.38)]);
+            }
+            closed(&[(0.43, 0.52), (0.60, 0.62), (0.43, 0.72)]);
         }
         Icon::Settings => {
             circle(0.5, 0.5, 0.13);
@@ -1608,7 +1617,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 166] = [
+pub const ALL: [Icon; 167] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1670,6 +1679,7 @@ pub const ALL: [Icon; 166] = [
     Icon::Edges,
     Icon::Grid,
     Icon::Render,
+    Icon::Film,
     Icon::Brush,
     Icon::Settings,
     Icon::Search,

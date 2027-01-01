@@ -21,6 +21,7 @@ pub(super) enum Cmd {
     Templates,
     Plugins,
     Render,
+    Film,
     Looks,
     SeeThrough,
     Mold,
@@ -239,6 +240,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Render,
         "View > Render…",
         "render görsel fotoğraf ışın izleme png",
+    ),
+    (
+        Cmd::Film,
+        "View > Make a film…",
+        "film video animasyon canlandırma dönen patlatma hareket gif mp4 avi animation turntable",
     ),
     (
         Cmd::Mold,
@@ -1419,6 +1425,7 @@ impl NurbixApp {
             Cmd::Templates => self.templates.open = true,
             Cmd::Plugins => self.plugins_open = true,
             Cmd::Render => self.render.open = true,
+            Cmd::Film => self.open_film(),
             Cmd::Looks if self.look_tool.is_some() => self.close_looks(),
             Cmd::Looks => self.when_built(Self::open_looks),
             Cmd::SeeThrough => self.toggle_clear(&self.picked_bodies()),

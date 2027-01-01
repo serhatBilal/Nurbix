@@ -604,7 +604,7 @@ impl NurbixApp {
                     ],
                 );
                 ui.separator();
-                self.items(ui, &[Cmd::SeeThrough, Cmd::Explode, Cmd::Render]);
+                self.items(ui, &[Cmd::SeeThrough, Cmd::Explode, Cmd::Render, Cmd::Film]);
                 ui.separator();
                 self.items(ui, &[Cmd::ToggleTree, Cmd::ToggleProps, Cmd::ToggleTheme]);
                 self.items(ui, &[Cmd::NextProject, Cmd::PreviousProject]);

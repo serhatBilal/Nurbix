@@ -150,6 +150,11 @@ impl NurbixApp {
                 self.render_to(std::path::Path::new(&out));
                 self.render.open = true;
             }
+            // NURBIX_FILM=file.mp4 makes the project's film on the window's graphics card
+            if let Ok(out) = std::env::var("NURBIX_FILM") {
+                self.open_film();
+                self.film_make(out.into());
+            }
             // NURBIX_PDF3D=file.pdf writes the 3D PDF of the view
             if let Ok(out) = std::env::var("NURBIX_PDF3D") {
                 if let Some((bytes, _)) = self.pdf3d_of_view("view") {

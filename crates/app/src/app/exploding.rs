@@ -329,12 +329,17 @@ impl NurbixApp {
     /// The lines from where things were, over the view.
     pub(super) fn trails_ui(&self, ui: &egui::Ui, rect: Rect) {
         let all = &self.settings.drawing.exploded;
-        if !self.exploding() || !all.trails {
+        let at = match self.film_apart() {
+            Some(t) => t,
+            None if self.exploding() => self.exploding.at,
+            None => return,
+        };
+        if !all.trails {
             return;
         }
         let color = crate::ui::palette(ui.ctx()).text.gamma_multiply(0.7);
         let painter = ui.painter_at(rect);
-        for [a, b] in trails(&self.bodies, &self.cache, all, self.exploding.at) {
+        for [a, b] in trails(&self.bodies, &self.cache, all, at) {
             if let (Some(a), Some(b)) = (self.on_screen(rect, a), self.on_screen(rect, b)) {
                 let dashes = [7.0, 4.0, 1.5, 4.0];
                 let line = egui::Shape::dashed_line_with_offset(

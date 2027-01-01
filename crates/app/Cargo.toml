@@ -31,6 +31,10 @@ bytemuck = { version = "1", features = ["derive"] }
 rfd = "0.15"
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# films: AV1 (free of royalties) and GIF
+rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+gif = "0.14"
+color_quant = "1.1"
 
 # a 3D mouse, read from the device itself (on Linux the spacenavd service is asked instead)
 [target.'cfg(windows)'.dependencies]

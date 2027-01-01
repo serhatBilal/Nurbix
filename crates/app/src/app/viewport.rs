@@ -364,6 +364,8 @@ impl NurbixApp {
             }
         }
 
+        self.film_lead(f64::from(aspect));
+
         // --- scene upload & draw ---
         if self.upload_pending || self.scene.is_none() {
             if self.analysis == Analysis::Draft {
@@ -411,10 +413,10 @@ impl NurbixApp {
             let mut scene = assemble_scene(
                 &shown,
                 &self.cache,
-                // (while it is painted a body is not tinted for being picked)
-                &match self.look_tool {
-                    Some(_) => Vec::new(),
-                    None => self.picked_bodies(),
+                // (while it is painted or filmed a body is not tinted for being picked)
+                &match self.look_tool.is_some() || self.film_shown() {
+                    true => Vec::new(),
+                    false => self.picked_bodies(),
                 },
                 picked.as_ref().map(|(id, v)| (*id, v.as_slice())),
                 faces.as_ref().map(|(id, f)| (*id, f.as_slice())),
@@ -512,23 +514,7 @@ impl NurbixApp {
         }
         self.upload_pending = false;
 
-        let (f, r, u) = self.camera.basis();
-        let key = (-f) * 0.7 + r * -0.5 + u * 0.8;
-        let eye = self.camera.eye();
         let uniforms = Uniforms {
-            view_proj: self.camera.view_proj(aspect),
-            eye: [
-                eye.x as f32,
-                eye.y as f32,
-                eye.z as f32,
-                if self.zebra { 2.0 } else { 1.0 },
-            ],
-            light: [
-                key.x as f32,
-                key.y as f32,
-                key.z as f32,
-                if self.section.is_some() { 1.0 } else { 0.0 },
-            ],
             clip: match self.section {
                 Some((axis, offset, flip)) => {
                     let s = if flip { -1.0 } else { 1.0 };
@@ -539,6 +525,7 @@ impl NurbixApp {
                 }
                 None => [0.0; 4],
             },
+            ..Uniforms::seen(&self.camera, aspect, self.zebra, self.section.is_some())
         };
         {
             let pal = crate::ui::palette(ui.ctx());
@@ -554,7 +541,7 @@ impl NurbixApp {
                 scene_gen: self.scene_gen,
                 show_faces: self.show_faces,
                 show_edges: self.show_edges,
-                show_grid: self.show_grid,
+                show_grid: self.show_grid && !self.film_shown(),
                 show_pmi: self.show_pmi,
                 lod: self.lod,
                 height_px: rect.height() * ui.ctx().pixels_per_point(),
@@ -660,6 +647,7 @@ impl NurbixApp {
         // --- axis gizmo ---
         let painter = ui.painter_at(rect);
         let origin = Pos2::new(rect.left() + 56.0, rect.bottom() - 56.0);
+        let (_, r, u) = self.camera.basis();
         for (axis, color, label) in [
             (
                 Vec3::new(1.0, 0.0, 0.0),
@@ -704,6 +692,7 @@ impl NurbixApp {
         self.net_draw(ui, rect);
         self.free_draw(ui, rect);
         self.trails_ui(ui, rect);
+        self.draw_film(ui, rect);
         self.mover_ui(ui, rect);
         self.draw_select_box(ui, rect);
         self.hover_ui(ui, rect, &resp);
@@ -740,6 +729,9 @@ impl NurbixApp {
     /// The bodies as shown: moved apart while the exploded view is on (picking goes by them
     /// too, so what is clicked is what is seen).
     pub(super) fn shown_bodies(&self) -> std::borrow::Cow<'_, [Body]> {
+        if let Some(film) = self.film_bodies() {
+            return std::borrow::Cow::Owned(film);
+        }
         let open = self.bodies.assembly.open;
         let moves = self.moving_shown();
         let alone = self.fea_alone();

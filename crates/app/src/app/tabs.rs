@@ -109,6 +109,7 @@ impl Projects {
     fn add(&mut self, ctx: &egui::Context) {
         let front = &self.tabs[self.now];
         let mut new = NurbixApp::empty(ctx, front.gpu_info.clone(), self.made);
+        new.film.card = front.film.card.clone();
         new.work.inline = front.work.inline;
         if front.autosave.is_some() {
             let dir = crate::autosave::folder();
