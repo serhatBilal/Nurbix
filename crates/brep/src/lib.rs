@@ -40,6 +40,7 @@ pub mod occt;
 mod outline;
 pub mod pieces;
 pub mod pipe;
+pub mod piping;
 pub mod plastic;
 pub mod plates;
 pub mod primitives;

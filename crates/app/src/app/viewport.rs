@@ -137,12 +137,14 @@ impl NurbixApp {
         self.mover_input(ui, rect, &resp);
         self.net_input(ui, rect, &resp);
         self.free_input(ui, rect, &resp);
+        self.pipes_input(ui, rect, &resp);
         self.refresh_pmi();
         let tolerancing = self.tol_input(ui, rect, &resp);
         let taken = tolerancing
             || self.mover_busy()
             || self.net_busy()
             || self.free_busy()
+            || self.pipes_busy()
             || self.select_box(ui, rect, &resp);
         let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
@@ -221,6 +223,13 @@ impl NurbixApp {
                 .is_some_and(|p| self.fitting_click(rect, p))
         {
             // (a corner or an end that gets a plate, a seam)
+        } else if resp.clicked_by(PointerButton::Primary)
+            && self.pipes.is_some()
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.pipes_click(rect, p))
+        {
+            // (an opening or a point of a pipe)
         } else if resp.clicked_by(PointerButton::Primary)
             && self.infill.is_some()
             && resp
@@ -549,6 +558,7 @@ impl NurbixApp {
         self.draw_lofted(ui, rect);
         self.draw_framing(ui, rect);
         self.draw_fitting(ui, rect);
+        self.draw_pipes(ui, rect);
         self.draw_infill(ui, rect);
         self.draw_mate(ui, rect);
         self.draw_pattern(ui, rect);
@@ -708,8 +718,10 @@ impl NurbixApp {
         let open = self.bodies.assembly.open;
         let moves = self.moving_shown();
         let alone = self.fea_alone();
+        let anew = self.pipes_anew();
         let steps = self.exploding();
-        if !steps && self.explode == 0.0 && open.is_none() && !moves && alone.is_none() {
+        let plain = open.is_none() && alone.is_none() && anew.is_none();
+        if !steps && self.explode == 0.0 && !moves && plain {
             return std::borrow::Cow::Borrowed(&self.bodies);
         }
         let evenly = if steps { 0.0 } else { self.explode };
@@ -717,6 +729,11 @@ impl NurbixApp {
         self.show_apart(&mut out);
         if moves {
             self.moving_pose(&mut out);
+        }
+        if let Some(id) = anew {
+            out.iter_mut()
+                .filter(|b| b.id == id)
+                .for_each(|b| b.visible = false);
         }
         if let Some(open) = open {
             // what is not of the open component stands back

@@ -154,6 +154,7 @@ pub(super) enum Cmd {
     WeldBeads,
     CuttingPlan,
     Skeleton,
+    Pipes,
     Frame,
     EdgeWall,
     BendLine,
@@ -737,6 +738,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::LoftedSheet,
         "Create > Sheet metal > Sheet between outlines…",
         "sac profil arası huni kare yuvarlak geçiş lofted bend transition hopper",
+    ),
+    (
+        Cmd::Pipes,
+        "Create > Pipes…",
+        "boru tesisat hat dirsek te redüksiyon flanş büküm pipe piping tube elbow tee flange routing DN",
     ),
     (
         Cmd::Skeleton,
@@ -1622,6 +1628,7 @@ impl NurbixApp {
             Cmd::LoftedSheet => self.open_lofted(),
             Cmd::Lattice => self.open_infill(),
             Cmd::Skeleton => self.open_skeleton(),
+            Cmd::Pipes => self.open_pipes(),
             Cmd::Frame => self.when_built(Self::open_frame),
             Cmd::Gussets => self.when_built(Self::open_gussets),
             Cmd::CutParts => self.open_through(),

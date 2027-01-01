@@ -1,12 +1,12 @@
 //! Tubes swept along a tangent-continuous planar path of lines and circular arcs.
 
-use crate::geom::{Curve, Frame, Surface};
+use crate::geom::Frame;
+use crate::piping::{tube, Bit};
 use crate::profile::Seg2;
-use crate::topo::{CoEdge, Edge, Face, Loop, Part};
+use crate::topo::Part;
 use crate::xform::Xform;
 use nurbix_nurbs::Vec3;
 use std::f64::consts::FRAC_PI_2;
-use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
 pub enum PipeError {
@@ -105,117 +105,22 @@ pub(crate) fn pieces(path: &[Seg2]) -> Vec<Piece> {
     out
 }
 
-fn ring(o: Vec3, tangent: Vec3, r: f64) -> Arc<Edge> {
-    let frame = Frame::new(o, tangent, Vec3::new(0.0, 0.0, 1.0));
-    let p = o + frame.x * r;
-    Arc::new(Edge::new(Curve::Circle { frame, radius: r }, p, p, true))
-}
-
-fn co(e: &Arc<Edge>, forward: bool) -> CoEdge {
-    CoEdge {
-        edge: e.clone(),
-        forward,
-    }
-}
-
 /// Tube of outer radius `radius` (hollow with wall `wall` when positive) along `path`,
 /// drawn in the XY plane. Ends are closed with flat caps.
 pub fn pipe_local(path: &[Seg2], radius: f64, wall: f64) -> Result<Part, PipeError> {
-    if path.is_empty() {
-        return Err(PipeError::EmptyPath);
-    }
-    if radius <= 1e-9 || wall < 0.0 || wall >= radius {
-        return Err(PipeError::BadSize);
-    }
-    let ps = pieces(path);
-    for p in &ps {
-        match *p {
-            Piece::Line { a, b } if (b - a).length() < 1e-9 => return Err(PipeError::EmptyPath),
-            Piece::Arc { r, .. } if r <= radius + 1e-9 => return Err(PipeError::TooTight),
-            _ => {}
-        }
-    }
-    for w in ps.windows(2) {
-        let (t0, t1) = (w[0].tangent(true), w[1].tangent(false));
-        if (w[0].end() - w[1].start()).length() > 1e-6
-            || t0.cross(t1).length() > 1e-6
-            || t0.dot(t1) <= 0.0
-        {
-            return Err(PipeError::NotTangent);
-        }
-    }
-    let hollow = wall > 0.0;
-    let inner_r = radius - wall;
-    // stations 0..=n
-    let mut stations: Vec<(Vec3, Vec3)> =
-        ps.iter().map(|p| (p.start(), p.tangent(false))).collect();
-    let last = ps.last().expect("non-empty");
-    stations.push((last.end(), last.tangent(true)));
-    let outer: Vec<_> = stations.iter().map(|&(o, t)| ring(o, t, radius)).collect();
-    let inner: Vec<_> = stations.iter().map(|&(o, t)| ring(o, t, inner_r)).collect();
-
-    let mut faces = Vec::new();
-    let z = Vec3::new(0.0, 0.0, 1.0);
-    for (i, p) in ps.iter().enumerate() {
-        for (rr, edges, outward) in [(radius, &outer, true), (inner_r, &inner, false)] {
-            if !outward && !hollow {
-                continue;
-            }
-            let surface = match *p {
-                Piece::Line { a, b } => Surface::Cylinder {
-                    frame: Frame::new(a, b - a, z),
-                    radius: rr,
-                },
-                Piece::Arc { center, r, a0, a1 } => {
-                    let mid = 0.5 * (a0 + a1);
-                    Surface::Torus {
-                        frame: Frame::new(center, z, Vec3::new(mid.cos(), mid.sin(), 0.0)),
-                        major: r,
-                        minor: rr,
-                    }
-                }
-            };
-            // the rings turn about the path: seen from outside the solid the outer wall lies
-            // ahead of a ring run that way, the inner wall behind it
-            faces.push(Face {
-                surface,
-                same_sense: outward,
-                loops: vec![
-                    Loop {
-                        coedges: vec![co(&edges[i], outward)],
-                    },
-                    Loop {
-                        coedges: vec![co(&edges[i + 1], !outward)],
-                    },
-                ],
-            });
-        }
-    }
-    let n = stations.len() - 1;
-    for (k, sign) in [(0usize, -1.0), (n, 1.0)] {
-        let (o, t) = stations[k];
-        let normal = t * sign;
-        let frame = Frame::new(o, normal, z);
-        let fwd = sign > 0.0;
-        let mut loops = vec![Loop {
-            coedges: vec![co(&outer[k], fwd)],
-        }];
-        if hollow {
-            loops.push(Loop {
-                coedges: vec![co(&inner[k], !fwd)],
-            });
-        }
-        faces.push(Face {
-            surface: Surface::Plane(frame),
-            same_sense: true,
-            loops,
-        });
-    }
-    Ok(Part {
-        name: "pipe".into(),
-        faces,
-        ..Default::default()
-    })
+    let bits: Vec<Bit> = (pieces(path).into_iter())
+        .map(|p| match p {
+            Piece::Line { a, b } => Bit::Line { a, b },
+            Piece::Arc { center, r, a0, a1 } => Bit::Arc {
+                o: center,
+                x: Vec3::new(a0.cos(), a0.sin(), 0.0),
+                y: Vec3::new(-a0.sin(), a0.cos(), 0.0) * (a1 - a0).signum(),
+                r,
+                by: (a1 - a0).abs(),
+            },
+        })
+        .collect();
+    tube(&bits, radius, wall)
 }
 
 /// Like [`pipe_local`] with the path drawn on `plane` (its XY).

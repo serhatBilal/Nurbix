@@ -273,6 +273,7 @@ pub(crate) fn drawing_views_of(
     ann.bends = bends;
     for (k, i) in mesh_of.iter().enumerate() {
         ann.cuts.extend(cuts_of(&bodies[*i], &meshes[k].0));
+        ann.cuts.extend(pipes_of(&bodies[*i], &meshes[k].0));
     }
     // one part gets its features dimensioned and toleranced; several, as an assembly
     // drawing, only their overall sizes
@@ -499,6 +500,54 @@ fn item_box(sheet: &Sheet, it: &nurbix_mesh::drawing::Item) -> Option<[f64; 4]> 
     (b[2] >= b[0]).then_some(b)
 }
 
+/// The parts of a pipe run, each kind with a place on one of them that can be seen in the
+/// isometric view, `mesh` being the run as it stands.
+fn pipes_of(b: &crate::model::Body, mesh: &TriMesh) -> Vec<nurbix_mesh::drawing::CutRow> {
+    let crate::model::Geometry::Linked {
+        from,
+        make: crate::derived::Make::Pipes(p),
+    } = &b.geom
+    else {
+        return Vec::new();
+    };
+    let Ok(made) = p.made(from) else {
+        return Vec::new();
+    };
+    let xf = b.world_xform();
+    let back = Side::Isometric.spec().dir;
+    let back = back * (-1.0 / back.length());
+    let density = match b.density == super::properties::UNSET {
+        true => crate::frames::STEEL,
+        false => b.density,
+    };
+    let seen =
+        |o: Vec3| !(0..mesh.triangles.len()).any(|t| ray_hits(o, back, mesh.triangle_vertices(t)));
+    (made.rows.iter())
+        .map(|r| {
+            let mut all = r.pieces.iter().flat_map(|k| {
+                let size = made.reach(*k) * xf.s;
+                let p = xf.point(made.place(*k));
+                [(p, p + back * size)]
+            });
+            let first = all.clone().next().map(|p| p.0);
+            let [section, length, cuts] = r.what.on_sheet(&p.sizes);
+            let mass = 1e-3 * made.volume(r) * density * xf.s.powi(3);
+            nurbix_mesh::drawing::CutRow {
+                count: r.count,
+                section,
+                length,
+                cuts,
+                mass: match mass > 0.0 {
+                    true => format!("{mass:.2}"),
+                    false => String::new(),
+                },
+                anchor: all.find(|p| seen(p.1)).map(|p| p.0).or(first),
+                piping: true,
+            }
+        })
+        .collect()
+}
+
 /// What the members of a frame are cut from, each kind with a place on one of them that can be
 /// seen in the isometric view, `mesh` being the frame as it stands.
 fn cuts_of(b: &crate::model::Body, mesh: &TriMesh) -> Vec<nurbix_mesh::drawing::CutRow> {
@@ -542,6 +591,7 @@ fn cuts_of(b: &crate::model::Body, mesh: &TriMesh) -> Vec<nurbix_mesh::drawing::
                 cuts: r.cuts_as("FITTED", |t| format!(", {t}°")),
                 mass: format!("{:.2}", 1e-3 * r.mass(density) * xf.s.powi(3)),
                 anchor: all.find(|p| seen(p.1)).map(|p| p.0).or(first),
+                piping: false,
             }
         })
         .collect()

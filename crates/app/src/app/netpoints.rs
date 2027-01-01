@@ -67,7 +67,7 @@ pub(super) struct NetTool {
 }
 
 /// The arrows' names and colours.
-const ARROWS: [(&str, Color32); 4] = [
+pub(super) const ARROWS: [(&str, Color32); 4] = [
     ("X", Color32::from_rgb(230, 80, 80)),
     ("Y", Color32::from_rgb(96, 190, 80)),
     ("Z", Color32::from_rgb(84, 136, 240)),

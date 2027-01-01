@@ -84,7 +84,7 @@ pub(super) fn tables_ui(ui: &mut egui::Ui, setup: &mut Setup, p: &Preview) {
     {
         ui.checkbox(&mut setup.cut_table, tr("Cut list"))
             .on_hover_text(tr(
-                "What the members of a frame are cut from in a table: count, section, length, cuts and mass. Each piece has a balloon in the isometric view of a frame drawn alone.",
+                "What the members of a frame are cut from in a table, or the parts of a pipe run: count, section, length, cuts and mass. Each piece has a balloon in the isometric view of a frame or run drawn alone.",
             ));
     }
     // the revisions: a card of two lines each

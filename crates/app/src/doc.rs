@@ -413,6 +413,7 @@ enum MakeDto {
     },
     Frame(Box<FrameDto>),
     Fit(Box<FitDto>),
+    Pipes(Box<PipesDto>),
     Sweep(Box<SweepDto>),
     Trim {
         ahead: bool,
@@ -497,6 +498,146 @@ fn is_none_i(v: &i8) -> bool {
     *v == 0
 }
 
+/// A run of pipe (see `crate::piping::Pipes`).
+#[derive(Serialize, Deserialize)]
+struct PipesDto {
+    sizes: Vec<PipeSizeDto>,
+    lines: Vec<PipeLineDto>,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    lead: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    gap: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    gasket: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    welded: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PipeSizeDto {
+    /// In the tables; empty: measures of its own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    od: f64,
+    wall: f64,
+    /// elbows, short or bent
+    corner: String,
+    radius: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    class: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PipeLineDto {
+    size: usize,
+    /// plain, flange, blind or cap
+    ends: [String; 2],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stops: Vec<PipeStopDto>,
+    /// From stop to stop as the crow flies, not along the axes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    straight: bool,
+    /// The lines of a source in the place of stops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    along: Option<AlongDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PipeStopDto {
+    Opening(usize, EdgeDto),
+    At([f64; 3]),
+    On([f64; 3]),
+}
+
+fn pipes_to(p: &crate::piping::Pipes) -> PipesDto {
+    use crate::piping::{Course, Stop};
+    let size = |s: &crate::piping::PipeSize| PipeSizeDto {
+        name: s.name.clone(),
+        od: s.od,
+        wall: s.wall,
+        corner: s.corner.key().into(),
+        radius: s.radius,
+        class: s.class.clone(),
+    };
+    let stop = |s: &Stop| match s {
+        Stop::Opening(k, e) => PipeStopDto::Opening(*k, edge_to(e)),
+        Stop::At(p) => PipeStopDto::At(*p),
+        Stop::On(p) => PipeStopDto::On(*p),
+    };
+    let line = |l: &crate::piping::Line| {
+        let (stops, straight, along) = match &l.course {
+            Course::Through { stops, square } => (stops.iter().map(stop).collect(), !square, None),
+            Course::Lines(a) => (Vec::new(), false, Some(along_to(a))),
+        };
+        PipeLineDto {
+            size: l.size,
+            ends: l.ends.map(|e| e.key().to_string()),
+            stops,
+            straight,
+            along,
+        }
+    };
+    PipesDto {
+        sizes: p.sizes.iter().map(size).collect(),
+        lines: p.lines.iter().map(line).collect(),
+        lead: p.lead,
+        gap: p.gap,
+        gasket: p.gasket,
+        welded: p.welded,
+    }
+}
+
+fn pipes_from(p: PipesDto) -> Result<crate::piping::Pipes, String> {
+    use crate::piping::{Corner, Course, End, Line, PipeSize, Pipes, Stop};
+    let size = |s: PipeSizeDto| {
+        let corner = Corner::of(&s.corner);
+        Ok(PipeSize {
+            corner: corner.ok_or(format!("unknown corner of a pipe '{}'", s.corner))?,
+            name: s.name,
+            od: s.od,
+            wall: s.wall,
+            radius: s.radius,
+            class: s.class,
+        })
+    };
+    let stop = |s: PipeStopDto| match s {
+        PipeStopDto::Opening(k, e) => Stop::Opening(k, edge_from(e)),
+        PipeStopDto::At(p) => Stop::At(p),
+        PipeStopDto::On(p) => Stop::On(p),
+    };
+    let end = |e: &String| End::of(e).ok_or(format!("unknown end of a pipe '{e}'"));
+    let line = |l: PipeLineDto| {
+        Ok(Line {
+            size: l.size,
+            ends: [end(&l.ends[0])?, end(&l.ends[1])?],
+            course: match l.along {
+                Some(a) => Course::Lines(along_from(a)),
+                None => Course::Through {
+                    stops: l.stops.into_iter().map(stop).collect(),
+                    square: !l.straight,
+                },
+            },
+        })
+    };
+    Ok(Pipes {
+        sizes: p
+            .sizes
+            .into_iter()
+            .map(size)
+            .collect::<Result<_, String>>()?,
+        lines: p
+            .lines
+            .into_iter()
+            .map(line)
+            .collect::<Result<_, String>>()?,
+        lead: p.lead,
+        gap: p.gap,
+        gasket: p.gasket,
+        welded: p.welded,
+    })
+}
+
 /// Members along lines (see `crate::frames::Frames`).
 #[derive(Serialize, Deserialize)]
 struct FrameDto {
@@ -537,6 +678,25 @@ struct AlongDto {
     from: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     edge: Option<EdgeDto>,
+}
+
+fn along_to(a: &crate::frames::Along) -> AlongDto {
+    use crate::frames::Along;
+    AlongDto {
+        from: a.source(),
+        edge: match a {
+            Along::All(_) => None,
+            Along::Edge(_, e) => Some(edge_to(e)),
+        },
+    }
+}
+
+fn along_from(a: AlongDto) -> crate::frames::Along {
+    use crate::frames::Along;
+    match a.edge {
+        None => Along::All(a.from),
+        Some(e) => Along::Edge(a.from, edge_from(e)),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -771,22 +931,15 @@ fn shape_from(s: ShapeDto) -> Result<nurbix_brep::profiles::Shape, String> {
 }
 
 fn frame_to(f: &crate::frames::Frames) -> FrameDto {
-    use crate::frames::{Along, FrameGroup, Joint};
+    use crate::frames::{FrameGroup, Joint};
     use nurbix_brep::structure::Corner;
-    let along = |a: &Along| AlongDto {
-        from: a.source(),
-        edge: match a {
-            Along::All(_) => None,
-            Along::Edge(_, e) => Some(edge_to(e)),
-        },
-    };
     let group = |g: &FrameGroup| FrameGroupDto {
         size: g.size.clone(),
         shape: shape_to(&g.is.shape),
         turned: g.is.turned,
         anchor: g.is.anchor,
         mirrored: g.is.mirrored,
-        lines: g.lines.iter().map(along).collect(),
+        lines: g.lines.iter().map(along_to).collect(),
         which: g.which.key().into(),
     };
     let joint = |j: &Joint| FrameJointDto {
@@ -937,14 +1090,10 @@ fn fit_from(f: FitDto) -> crate::fittings::Fit {
 }
 
 fn frame_from(f: FrameDto) -> Result<crate::frames::Frames, String> {
-    use crate::frames::{Along, FrameGroup, Frames, Joint, Which};
+    use crate::frames::{FrameGroup, Frames, Joint, Which};
     use nurbix_brep::structure::{Corner, Group};
     let corner = |butt: bool| if butt { Corner::Butt } else { Corner::Mitre };
     let group = |g: FrameGroupDto| -> Result<FrameGroup, String> {
-        let along = |a: AlongDto| match a.edge {
-            Some(e) => Along::Edge(a.from, edge_from(e)),
-            None => Along::All(a.from),
-        };
         Ok(FrameGroup {
             size: g.size,
             is: Group {
@@ -953,7 +1102,7 @@ fn frame_from(f: FrameDto) -> Result<crate::frames::Frames, String> {
                 anchor: g.anchor,
                 mirrored: g.mirrored,
             },
-            lines: g.lines.into_iter().map(along).collect(),
+            lines: g.lines.into_iter().map(along_from).collect(),
             which: Which::of(&g.which).ok_or("a group of lines of an unknown kind")?,
         })
     };
@@ -1210,6 +1359,7 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
         },
         M::Frame(f) => MakeDto::Frame(Box::new(frame_to(f))),
         M::Fit(f) => MakeDto::Fit(Box::new(fit_to(f))),
+        M::Pipes(p) => MakeDto::Pipes(Box::new(pipes_to(p))),
         M::LoftedSheet { ends, how } => MakeDto::LoftedSheet {
             ends: (ends.each_ref()).map(|(k, f)| (*k, f.as_ref().map(face_to))),
             thickness: how.thickness,
@@ -1398,6 +1548,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
         },
         MakeDto::Frame(f) => M::Frame(Box::new(frame_from(*f)?)),
         MakeDto::Fit(f) => M::Fit(Box::new(fit_from(*f))),
+        MakeDto::Pipes(p) => M::Pipes(Box::new(pipes_from(*p)?)),
         MakeDto::LoftedSheet {
             ends,
             thickness,
@@ -5614,6 +5765,60 @@ mod tests {
             };
             assert_eq!(make, made);
         }
+    }
+
+    #[test]
+    fn pipe_runs_round_trip() {
+        use crate::derived::Make;
+        use crate::frames::Along;
+        use crate::piping::{Corner, Course, End, Line, PipeSize, Pipes, Stop};
+        use nurbix_brep::piping::sizes;
+        let edge = nurbix_brep::EdgeRef {
+            index: 4,
+            sig: Some(([1.0, 2.0, 3.0], [0.0, 0.0, 1.0])),
+            faces: Some(([7, 8], 1)),
+        };
+        let mut run = Pipes::new(PipeSize::of(&sizes::size("DN 50").unwrap()));
+        run.sizes.push(PipeSize {
+            name: String::new(),
+            od: 20.0,
+            wall: 1.25,
+            corner: Corner::Bent,
+            radius: 45.0,
+            class: String::new(),
+        });
+        let line = |course, ends| Line {
+            course,
+            size: 1,
+            ends,
+        };
+        let stops = vec![
+            Stop::Opening(1, edge),
+            Stop::At([1.0, 2.0, 3.0]),
+            Stop::On([4.0, 5.0, 6.0]),
+        ];
+        let square = false;
+        run.lines = vec![
+            line(Course::Through { stops, square }, [End::Flange, End::Cap]),
+            line(
+                Course::Lines(Along::Edge(0, edge)),
+                [End::Blind, End::Plain],
+            ),
+            line(Course::Lines(Along::All(2)), [End::Plain; 2]),
+        ];
+        (run.lead, run.gap, run.gasket, run.welded) = (80.0, 1.5, 3.0, true);
+        let made = Make::Pipes(Box::new(run));
+        let g = Geometry::Linked {
+            from: Vec::new(),
+            make: made.clone(),
+        };
+        let json = serde_json::to_string(&geom_to(&g)).unwrap();
+        let Geometry::Linked { make, .. } =
+            geom_from(serde_json::from_str(&json).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(make, made);
     }
 
     #[test]

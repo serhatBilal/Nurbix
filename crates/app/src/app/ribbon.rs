@@ -296,6 +296,32 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
             ],
         ),
         (
+            "Piping",
+            vec![
+                (
+                    "Lay",
+                    vec![
+                        (Run(Cmd::Pipes), Icon::Pipes, "Pipes"),
+                        (Run(Cmd::CurvePoints), Icon::SkSpline, "Spline"),
+                    ],
+                ),
+                (
+                    "Connections",
+                    vec![
+                        (Run(Cmd::Hole), Icon::Hole, "Hole"),
+                        (Run(Cmd::StandardPart), Icon::StandardPart, "Standard"),
+                    ],
+                ),
+                (
+                    "Documents",
+                    vec![
+                        (Run(Cmd::ExportDrawing), Icon::Drawing, "Drawing"),
+                        (Run(Cmd::Bom), Icon::Bom, "Parts list"),
+                    ],
+                ),
+            ],
+        ),
+        (
             "Mesh",
             vec![(
                 "Mesh",

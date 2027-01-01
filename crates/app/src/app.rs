@@ -73,6 +73,7 @@ mod palette;
 mod parameters;
 mod patterns;
 mod picking;
+mod pipes;
 mod plastic;
 mod pointing;
 mod positions;
@@ -560,6 +561,7 @@ pub struct NurbixApp {
     skeleton: Option<framing::SkeletonDialog>,
     framing: Option<framing::FrameDialog>,
     fitting: Option<fitting::FittingDialog>,
+    pipes: Option<pipes::PipesDialog>,
     /// The window that fills a body with a lattice.
     infill: Option<infill::InfillDialog>,
     through: Option<through::CutDialog>,
@@ -945,6 +947,7 @@ impl NurbixApp {
             skeleton: None,
             framing: None,
             fitting: None,
+            pipes: None,
             infill: None,
             through: None,
             cutting: None,
@@ -1627,6 +1630,7 @@ impl eframe::App for NurbixApp {
         self.skeleton_ui(ctx);
         self.framing_ui(ctx);
         self.fitting_ui(ctx);
+        self.pipes_ui(ctx);
         self.infill_ui(ctx);
         self.through_ui(ctx);
         self.cutting_ui(ctx);

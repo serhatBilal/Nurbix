@@ -118,6 +118,10 @@ pub fn value_mut<'a>(geom: &'a mut Geometry, field: &str) -> Option<&'a mut f64>
                 (M::Sweep(s), "Size at the end") => s.size.end_mut(1),
                 (M::Sweep(s), "Turn at the start (°)") => s.turn.end_mut(0),
                 (M::Sweep(s), "Turn at the end (°)") => s.turn.end_mut(1),
+                (M::Pipes(p), _) => {
+                    let mut own = p.values_mut().into_iter();
+                    own.find(|(name, _)| *name == field).map(|(_, v)| v)
+                }
                 (M::Lattice(l), _) => {
                     let mut own = l.values_mut().into_iter();
                     own.find(|(name, _)| *name == field).map(|(_, v)| v)
@@ -342,6 +346,9 @@ pub fn values_in(g: &Geometry) -> Vec<(Vec<u32>, String, f64)> {
         "Panels",
         "Gap at the joints",
         "Free ends shorter by",
+        "Straight from openings",
+        "Gap at the welds",
+        "Gasket thickness",
         "Along side 1",
         "Along side 2",
         "Height at its ends",

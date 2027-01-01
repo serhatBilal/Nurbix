@@ -216,6 +216,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   cells longer along an axis; faces clicked in the view stay open, so that powder and resin get out. The lattice
   follows the body it was made from, is measured and weighed like any other, and goes out as STL, 3MF or OBJ. Also
   for the assistant (`lattice`) and in Python (`nurbix.lattice`).
+- **Pipes** (Create menu, or the new Piping tab): click the openings of two bodies and the pipe between them is laid
+  along the axes, with its elbows, tees, reducers, flanges, gaskets and caps, each by its standard (EN 10220 and
+  EN 10253, ASME B36 and B16, flanges PN 10, 16, 40 and Class 150). A flange is known by its bolt holes and gives
+  the size. Points to go through are clicked and dragged, branches begin anywhere on the run, and a button finds a
+  way round the bodies. Tubes bent from one piece come with a table for the bender. The run follows the bodies it
+  joins; its parts list goes to CSV and onto drawings, with balloons. Also for the assistant (`pipes`,
+  `pipe_sizes`).
 - **Freeform bodies.** Create ▸ Freeform… begins a smooth body, a grip, a housing or a mug, as a box, a ball, a
   cylinder, a ring, a sheet or from a body of flat faces, and shapes it by its cage: pick points, edges or faces in
   the view and move, turn or scale them; draw faces out, sink smaller ones into them, join two by a handle, put rings
@@ -241,6 +248,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   no program could read.
 
 ### Fixed
+- **The interference check** skipped bodies made of several solids that touch: frames of members, plates and welds.
+  It takes each of their solids by itself now.
 - A bearing load in a strength study that also pulls along its hole no longer loses that part of it.
 - **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".
 - **Lathe programs** turned the coolant off at the first tool change and not on again for the next tools.

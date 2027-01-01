@@ -293,6 +293,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_free::tools());
     all.extend(crate::mcp_infill::tools());
     all.extend(crate::mcp_frames::tools());
+    all.extend(crate::mcp_pipes::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -333,7 +334,7 @@ fn tools() -> Value {
 }
 
 /// The tools that change nothing in the session.
-const READ_ONLY: [&str; 14] = [
+const READ_ONLY: [&str; 15] = [
     "cage",
     "check_drawing",
     "compare",
@@ -348,6 +349,7 @@ const READ_ONLY: [&str; 14] = [
     "section",
     "mass",
     "deviation",
+    "pipe_sizes",
 ];
 
 /// The tools that write files and change nothing in the session (kept out of undo).
@@ -710,6 +712,8 @@ impl Session {
             "frame_lines" => self.frame_lines(args),
             "profiles" => self.profiles(args),
             "frame" => self.frame(args),
+            "pipe_sizes" => self.pipe_sizes(args),
+            "pipes" => self.pipes(args),
             "gusset_plates" => self.gusset_plates(args),
             "end_plates" => self.end_plates(args),
             "weld_beads" => self.weld_beads(args),

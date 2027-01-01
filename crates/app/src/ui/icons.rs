@@ -145,6 +145,7 @@ pub enum Icon {
     Sheet,
     ToSheet,
     LoftedSheet,
+    Pipes,
     Skeleton,
     Frame,
     Gusset,
@@ -1115,6 +1116,33 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.46, 0.92), (0.50, 0.32)]);
             line(&[(0.92, 0.76), (0.68, 0.22)]);
         }
+        Icon::Pipes => {
+            // a flange, a pipe and its elbow
+            let bow = |r: f32| -> Vec<(f32, f32)> {
+                (0..=6)
+                    .map(|i| {
+                        let a = PI * 0.5 * i as f32 / 6.0;
+                        (0.34 + r * a.sin(), 0.66 - r * a.cos())
+                    })
+                    .collect()
+            };
+            let (out, inner) = (bow(0.44), bow(0.20));
+            let mut body = vec![(0.20, 0.22)];
+            body.extend(&out);
+            body.push((0.78, 0.80));
+            body.push((0.54, 0.80));
+            body.extend(inner.iter().rev());
+            body.push((0.20, 0.46));
+            fill(&body, soft);
+            line(&[(0.20, 0.22), (0.34, 0.22)]);
+            line(&[(0.20, 0.46), (0.34, 0.46)]);
+            line(&out);
+            line(&inner);
+            line(&[(0.78, 0.66), (0.78, 0.80)]);
+            line(&[(0.54, 0.66), (0.54, 0.80)]);
+            closed(&[(0.10, 0.12), (0.20, 0.12), (0.20, 0.56), (0.10, 0.56)]);
+            closed(&[(0.44, 0.80), (0.88, 0.80), (0.88, 0.90), (0.44, 0.90)]);
+        }
         Icon::Skeleton | Icon::Frame => {
             let low = [(0.10, 0.70), (0.42, 0.88), (0.90, 0.72), (0.58, 0.56)];
             let up = |p: (f32, f32)| (p.0, p.1 - 0.42);
@@ -1524,7 +1552,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 162] = [
+pub const ALL: [Icon; 163] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1663,6 +1691,7 @@ pub const ALL: [Icon; 162] = [
     Icon::Sheet,
     Icon::ToSheet,
     Icon::LoftedSheet,
+    Icon::Pipes,
     Icon::Skeleton,
     Icon::Frame,
     Icon::Gusset,

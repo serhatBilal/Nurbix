@@ -477,6 +477,17 @@ impl NurbixApp {
                 }
             }
             (_, Some(d)) if d.starts_with("lattice") => app.demo_lattice(d),
+            (_, Some("pipes-sheet")) => {
+                app.demo_pipes("pipes");
+                let run = app.bodies.len() - 1;
+                app.bodies
+                    .iter_mut()
+                    .take(run)
+                    .for_each(|b| b.visible = false);
+                app.settings.drawing.sheets[0].cut_table = true;
+                app.drawing_open = true;
+            }
+            (_, Some(d)) if d.starts_with("pipes") => app.demo_pipes(d),
             (_, Some("minkowski")) => {
                 // a plate rounded all over by a ball
                 let plate = app.add(
@@ -2915,6 +2926,154 @@ impl NurbixApp {
 
     /// A square outline and a round one above it, the window open that makes the sheet between
     /// them, the sheet made, or laid flat beside it.
+    /// Two vessels and a pump joined by a flanged pipe with a branch ("pipes"), the window on
+    /// it ("pipes-window"), or a hydraulic tube bent from one piece ("pipes-bent").
+    fn demo_pipes(&mut self, what: &str) {
+        use crate::piping::{opening, Course, End, Line, PipeSize, Pipes, Stop};
+        use nurbix_brep::piping::{self, sizes};
+        use nurbix_nurbs::Vec3;
+        self.work.inline = true;
+        let vessel = |app: &mut Self, r: f64, h: f64, at: [f64; 3], name: &str| {
+            let id = app.add(Geometry::Cylinder { r, h }, at);
+            app.rename(id, tr(name).into());
+        };
+        // a nozzle: a short pipe with its flange, standing on z = 0
+        let nozzle = |app: &mut Self, size: &str, at: [f64; 3], rot: [f64; 3], name: &str| {
+            let Some(s) = sizes::size(size) else { return 0 };
+            let spec = piping::Spec {
+                od: s.od,
+                wall: s.walls[0].1,
+                size: Some(s),
+                corner: piping::Corner::Elbow(s.elbow(false).unwrap_or(s.od)),
+                flange: s.flange("PN 16"),
+            };
+            let leg = piping::Leg {
+                path: vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 110.0)],
+                spec: 0,
+                ends: [piping::End::Plain, piping::End::Flange { gasket: false }],
+            };
+            let specs = [spec];
+            let Ok(laid) = piping::lay(&[leg], &specs, &Default::default()) else {
+                return 0;
+            };
+            let parts = laid
+                .pieces
+                .iter()
+                .filter_map(|p| piping::solid(p, &specs).ok());
+            let parts: Vec<nurbix_brep::Part> = parts.collect();
+            let all: Vec<&nurbix_brep::Part> = parts.iter().collect();
+            let id = app.add(Geometry::Brep(Arc::new(nurbix_brep::joined(&all))), at);
+            app.rename(id, tr(name).into());
+            if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                b.rot = rot;
+            }
+            id
+        };
+        let bent = what.contains("bent");
+        let mut ids = Vec::new();
+        if bent {
+            for (at, name) in [([0.0; 3], "Pump"), ([260.0, 180.0, 60.0], "Valve")] {
+                let id = self.add(
+                    Geometry::Box {
+                        sx: 80.0,
+                        sy: 60.0,
+                        sz: 50.0,
+                    },
+                    at,
+                );
+                self.rename(id, tr(name).into());
+                let hole = nurbix_brep::primitives::cylinder_part(5.0, 30.0);
+                let base = self
+                    .bodies
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| b.geom.clone());
+                let Some(base) = base.and_then(|g| crate::model::build(&g).part.clone()) else {
+                    return;
+                };
+                let hole = hole.transformed(&nurbix_brep::Xform::translation(Vec3::new(
+                    40.0, 30.0, 25.0,
+                )));
+                let cut = nurbix_brep::boolean(&base, &hole, nurbix_mesh::csg::BoolOp::Subtract);
+                if let (Ok(p), Some(b)) = (cut, self.bodies.iter_mut().find(|b| b.id == id)) {
+                    b.geom = Geometry::Brep(Arc::new(p));
+                }
+                ids.push(id);
+            }
+        } else {
+            vessel(self, 220.0, 700.0, [0.0, 0.0, 0.0], "Vessel");
+            vessel(self, 160.0, 420.0, [1250.0, 500.0, 0.0], "Filter");
+            ids.push(nozzle(self, "DN 80", [0.0, 0.0, 700.0], [0.0; 3], "Nozzle"));
+            ids.push(nozzle(
+                self,
+                "DN 80",
+                [1250.0, 500.0, 420.0],
+                [0.0; 3],
+                "Nozzle",
+            ));
+        }
+        refresh_cache(&self.bodies, &mut self.cache);
+        let size = sizes::size(if bent { "10 mm" } else { "DN 80" });
+        let Some(size) = size else { return };
+        let mut run = Pipes::new(PipeSize::of(&size));
+        let mut from = Vec::new();
+        let mut stops = Vec::new();
+        for id in ids {
+            let Some(part) = self.world_part(id) else {
+                return;
+            };
+            let open = |k: &usize| opening(&part, *k).is_some_and(|o| o.way.z > 0.5 && o.d < 90.0);
+            let Some(edge) = (0..part.edges().len()).find(open) else {
+                return;
+            };
+            let Some(b) = self.bodies.iter().find(|b| b.id == id) else {
+                return;
+            };
+            stops.push(Stop::Opening(
+                from.len(),
+                nurbix_brep::EdgeRef::of(&part, edge),
+            ));
+            from.push(crate::derived::Source::new(b, nurbix_brep::Xform::IDENTITY));
+        }
+        let through = |stops, size, ends| Line {
+            course: Course::Through {
+                stops,
+                square: true,
+            },
+            size,
+            ends,
+        };
+        let ends = if bent {
+            [End::Plain; 2]
+        } else {
+            [End::Flange; 2]
+        };
+        if bent {
+            stops.insert(1, Stop::At([40.0, 120.0, 140.0]));
+            run.sizes[0].radius = 25.0;
+        }
+        run.lines = vec![through(stops, 0, ends)];
+        if let Some(s) = sizes::size("DN 50").filter(|_| !bent) {
+            run.sizes.push(PipeSize::of(&s));
+            let branch = vec![
+                Stop::On([700.0, 0.0, 1100.0]),
+                Stop::At([700.0, -450.0, 500.0]),
+            ];
+            run.lines.push(through(branch, 1, [End::Plain, End::Blind]));
+        }
+        let name = tr("Pipe run");
+        let make = crate::derived::Make::Pipes(Box::new(run));
+        let id = self.add(Geometry::Linked { from, make }, [0.0; 3]);
+        self.rename(id, format!("{name} {id}"));
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.selected = Some(id);
+        if what.contains("window") {
+            self.open_pipes_of(id);
+        }
+        self.fit_view();
+        self.work.inline = false;
+    }
+
     /// A bracket filled with a gyroid, its top left open ("lattice"), the window on it
     /// ("lattice-window"), or a block of struts that grow thicker downward ("lattice-struts").
     fn demo_lattice(&mut self, what: &str) {

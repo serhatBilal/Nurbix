@@ -302,6 +302,8 @@ pub enum Make {
     Frame(Box<crate::frames::Frames>),
     /// Gussets, end plates or weld beads on the sources.
     Fit(Box<crate::fittings::Fit>),
+    /// Pipes from opening to opening of the sources, along their lines or through points.
+    Pipes(Box<crate::piping::Pipes>),
     /// The first source with a lattice in place of its inside: triangles, no exact faces.
     Lattice(Box<crate::infill::Infill>),
 }
@@ -373,6 +375,7 @@ impl Make {
             Make::Trim { .. } => "Trim surface",
             Make::Frame(_) => "Member frame",
             Make::Fit(f) => f.label(),
+            Make::Pipes(_) => "Pipe run",
             Make::Lattice(_) => "Lattice",
         }
     }
@@ -488,6 +491,7 @@ impl Make {
             }
             Make::Frame(f) => Ok(f.made(from)?.part()),
             Make::Fit(f) => f.part(from),
+            Make::Pipes(p) => Ok(p.made(from)?.part()),
             Make::Lattice(_) => Err(crate::infill::NO_FACES.into()),
             Make::LoftedSheet { ends, how } => {
                 let end = |(k, face): &(usize, Option<FaceRef>)| {

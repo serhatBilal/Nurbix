@@ -92,6 +92,7 @@ impl NurbixApp {
         let mut open_infill = false;
         let mut open_frame = false;
         let mut open_skeleton = false;
+        let (mut open_pipes, mut count_pipes) = (false, false);
         let mut open_fitting = false;
         let mut count_welds = false;
         let mut open_cutting = false;
@@ -579,6 +580,17 @@ impl NurbixApp {
                             open_fitting |= ui.button(tr(text)).clicked();
                             ui.end_row();
                         }
+                        M::Pipes(p) => {
+                            for (k, s) in p.sizes.iter_mut().enumerate() {
+                                geom_changed |= super::pipes::size_rows(ui, ("made", k), s);
+                            }
+                            for (name, v) in p.values_mut() {
+                                dv(ui, name, v, 0.0, &mut geom_changed);
+                            }
+                            ui.label("");
+                            open_pipes |= ui.button(tr("Lines and openings…")).clicked();
+                            ui.end_row();
+                        }
                         M::Trim { ahead, other } => {
                             ui.label(tr("Keep the other side"));
                             let mut back = !*ahead;
@@ -940,6 +952,25 @@ impl NurbixApp {
                     }
                     Some(Err(_)) => {}
                     None => count_members = ui.button(tr("Work it out")).clicked(),
+                }
+            }
+        }
+        if let Geometry::Linked {
+            from,
+            make: crate::derived::Make::Pipes(p),
+        } = &b.geom
+        {
+            if crate::ui::section(ui, tr("Parts list")) {
+                match p.known(from) {
+                    Some(Ok(made)) => {
+                        let said = super::pipes::parts_ui(ui, &made.rows, &p.sizes, true);
+                        told = (!said.is_empty()).then_some(said).or(told);
+                        for (od, n) in &made.laid.welds {
+                            ui.weak(tf!("Welds round {} mm: {}", crate::expr::show(*od), n));
+                        }
+                    }
+                    Some(Err(_)) => {}
+                    None => count_pipes = ui.button(tr("Work it out")).clicked(),
                 }
             }
         }
@@ -1441,6 +1472,10 @@ impl NurbixApp {
             self.open_lofted_of(id);
         } else if open_frame {
             self.open_frame_of(id);
+        } else if open_pipes {
+            self.open_pipes_of(id);
+        } else if count_pipes {
+            self.count_pipes(id);
         } else if open_skeleton {
             self.open_skeleton_of(id);
         } else if open_fitting {

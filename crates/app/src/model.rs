@@ -4866,83 +4866,47 @@ pub fn crossed_by(bodies: &[Body], cache: &BuiltCache, tool: u64) -> ClashReport
 /// Of body `only` alone, where that is given.
 fn clashes(bodies: &[Body], cache: &BuiltCache, only: Option<u64>) -> ClashReport {
     use rayon::prelude::*;
-    struct Solid {
-        id: u64,
-        mesh: TriMesh,
-        /// Its exact faces and where they stand.
-        exact: Option<(Arc<Part>, Xform)>,
-        lo: Vec3,
-        hi: Vec3,
-        volume: f64,
-        closed: bool,
-    }
-    let solids: Vec<Solid> = bodies
-        .iter()
-        .filter(|b| b.visible)
-        .filter_map(|b| {
-            let built = cache.get(b.id)?;
-            if built.mesh.triangles.is_empty() {
-                return None;
-            }
-            let wx = b.world_xform();
-            let r = wx.r;
-            let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
-                - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
-                + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
-            let mut mesh = TriMesh {
-                vertices: built.mesh.vertices.iter().map(|v| wx.point(*v)).collect(),
-                normals: Vec::new(),
-                triangles: built.mesh.triangles.clone(),
-            };
-            if det < 0.0 {
-                for t in &mut mesh.triangles {
-                    t.swap(1, 2);
-                }
-            }
-            let (lo, hi) = mesh.bounds()?;
-            mesh.weld((hi - lo).length().max(1e-9) * 1e-9);
-            let closed = mesh.is_watertight();
-            let volume = mesh.signed_volume();
-            Some(Solid {
-                id: b.id,
-                mesh,
-                exact: built.part.clone().map(|p| (p, wx)),
-                lo,
-                hi,
-                volume,
-                closed,
-            })
-        })
+    let solids: Vec<Solid> = (bodies.iter().filter(|b| b.visible))
+        .filter_map(|b| Solid::of(b, cache.get(b.id)?))
         .collect();
+    let apart = |a: &(Vec3, Vec3), b: &(Vec3, Vec3)| {
+        let pad = 1e-9 * (a.1 - a.0).length().max((b.1 - b.0).length());
+        (a.1.x < b.0.x - pad || b.1.x < a.0.x - pad)
+            || (a.1.y < b.0.y - pad || b.1.y < a.0.y - pad)
+            || (a.1.z < b.0.z - pad || b.1.z < a.0.z - pad)
+    };
+    let mut unjudged = 0;
+    // (the solids of one body against those of the other)
     let mut pairs = Vec::new();
     for i in 0..solids.len() {
         for j in i + 1..solids.len() {
             let (a, b) = (&solids[i], &solids[j]);
-            if only.is_some_and(|id| a.id != id && b.id != id) {
+            if only.is_some_and(|id| a.id != id && b.id != id) || apart(&a.within, &b.within) {
                 continue;
             }
-            let pad = 1e-9 * (a.hi - a.lo).length().max((b.hi - b.lo).length());
-            let apart = (a.hi.x < b.lo.x - pad || b.hi.x < a.lo.x - pad)
-                || (a.hi.y < b.lo.y - pad || b.hi.y < a.lo.y - pad)
-                || (a.hi.z < b.lo.z - pad || b.hi.z < a.lo.z - pad);
-            if !apart {
-                pairs.push((i, j));
+            if a.lumps.is_empty() || b.lumps.is_empty() {
+                unjudged += 1;
+                continue;
+            }
+            for (k, x) in a.lumps.iter().enumerate() {
+                let met = (0..b.lumps.len()).filter(|l| !apart(&x.within, &b.lumps[*l].within));
+                pairs.extend(met.map(|l| ([i, j], [k, l])));
             }
         }
     }
     let judged: Vec<Option<Option<Clash>>> = pairs
         .par_iter()
-        .map(|&(i, j)| {
-            let (a, b) = (&solids[i], &solids[j]);
-            if !a.closed || !b.closed {
-                return None;
-            }
+        .map(|&([i, j], [k, l])| {
+            let (ia, ib) = (solids[i].id, solids[j].id);
+            let (a, b) = (&solids[i].lumps[k], &solids[j].lumps[l]);
             // exactly along the crossings first; bodies that touch or share faces are left to
             // the slower way
             let both = nurbix_mesh::csg::BoolOp::Intersect;
             // (faces in one plane cannot be told that way: one body is moved a hair, which is
             // far quicker than the slow way and changes the volume by next to nothing)
-            let least = (a.hi - a.lo).length().min((b.hi - b.lo).length());
+            let least = (a.within.1 - a.within.0)
+                .length()
+                .min((b.within.1 - b.within.0).length());
             let hair = 1e-7 * least;
             let mut slack = 0.0;
             let quick = nurbix_mesh::corefine::boolean(&a.mesh, &b.mesh, both).or_else(|_| {
@@ -4977,27 +4941,136 @@ fn clashes(bodies: &[Body], cache: &BuiltCache, only: Option<u64>) -> ClashRepor
             }
             if volume > sliver {
                 let of = |id: u64| bodies.iter().find(|b| b.id == id);
-                if let (Some(x), Some(y)) = (of(a.id), of(b.id)) {
+                if let (Some(x), Some(y)) = (of(ia), of(ib)) {
                     if in_its_thread(x, y, &mesh) || in_its_thread(y, x, &mesh) {
                         return Some(None);
                     }
                 }
             }
             Some((volume > sliver).then_some(Clash {
-                a: a.id,
-                b: b.id,
+                a: ia,
+                b: ib,
                 volume,
                 mesh,
             }))
         })
         .collect();
-    let unjudged = judged.iter().filter(|j| j.is_none()).count();
-    let mut clashes: Vec<Clash> = judged.into_iter().flatten().flatten().collect();
+    let mut clashes: Vec<Clash> = Vec::new();
+    let mut open: Option<[usize; 2]> = None;
+    for ((of, _), j) in pairs.iter().zip(judged) {
+        match j {
+            // (a pair of bodies counts once)
+            None if open != Some(*of) => {
+                open = Some(*of);
+                unjudged += 1;
+            }
+            None | Some(None) => {}
+            Some(Some(c)) => match clashes.iter_mut().find(|o| o.a == c.a && o.b == c.b) {
+                Some(o) => {
+                    o.volume += c.volume;
+                    o.mesh.append(&c.mesh);
+                }
+                None => clashes.push(c),
+            },
+        }
+    }
     clashes.sort_by(|x, y| y.volume.total_cmp(&x.volume));
     ClashReport {
         clashes,
         bodies: solids.len(),
         unjudged,
+    }
+}
+
+/// A body as the clash check has it, where it stands.
+struct Solid {
+    id: u64,
+    within: (Vec3, Vec3),
+    /// The solids it is made of (the members of a frame, the pieces of a pipe run); none where
+    /// it is open.
+    lumps: Vec<Lump>,
+}
+
+struct Lump {
+    mesh: TriMesh,
+    /// Its exact faces and where they stand.
+    exact: Option<(Arc<Part>, Xform)>,
+    within: (Vec3, Vec3),
+    volume: f64,
+}
+
+impl Solid {
+    fn of(b: &Body, built: &Built) -> Option<Solid> {
+        if built.mesh.triangles.is_empty() {
+            return None;
+        }
+        let wx = b.world_xform();
+        let r = wx.r;
+        let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+            - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+            + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+        let mut mesh = TriMesh {
+            vertices: built.mesh.vertices.iter().map(|v| wx.point(*v)).collect(),
+            normals: Vec::new(),
+            triangles: built.mesh.triangles.clone(),
+        };
+        if det < 0.0 {
+            for t in &mut mesh.triangles {
+                t.swap(1, 2);
+            }
+        }
+        let within = mesh.bounds()?;
+        let weld = (within.1 - within.0).length().max(1e-9) * 1e-9;
+        let mut whole = mesh.clone();
+        whole.weld(weld);
+        if whole.is_watertight() {
+            let whole = Lump {
+                volume: whole.signed_volume(),
+                mesh: whole,
+                exact: built.part.clone().map(|p| (p, wx)),
+                within,
+            };
+            return Some(Solid {
+                id: b.id,
+                within,
+                lumps: vec![whole],
+            });
+        }
+        // solids that touch: each is taken by itself (the mesh shown leaves out where their
+        // faces lie on one another)
+        let lumps = built.part.as_ref().and_then(|part| {
+            let all = nurbix_brep::beads::lumps(part);
+            if all.len() < 2 {
+                return None;
+            }
+            let fine = TessParams::for_part(part);
+            let lump = |part: Part| {
+                let (mut own, _) = nurbix_brep::tessellate_part(&part, &fine);
+                own.normals.clear();
+                own.vertices.iter_mut().for_each(|v| *v = wx.point(*v));
+                if det < 0.0 {
+                    own.triangles.iter_mut().for_each(|t| t.swap(1, 2));
+                }
+                own.weld(weld);
+                let volume = own.signed_volume();
+                // (the walls of a cavity are no solid)
+                if !own.is_watertight() || volume <= 0.0 {
+                    return None;
+                }
+                Some(Lump {
+                    within: own.bounds()?,
+                    mesh: own,
+                    exact: Some((Arc::new(part), wx)),
+                    volume,
+                })
+            };
+            all.into_iter().map(lump).collect::<Option<Vec<Lump>>>()
+        });
+        Some(Solid {
+            id: b.id,
+            within,
+            lumps: lumps.unwrap_or_default(),
+        })
     }
 }
 
@@ -6133,6 +6206,32 @@ mod tests {
         let mut hidden = bodies.clone();
         hidden[1].visible = false;
         assert!(interferences(&hidden, &cache).clashes.is_empty());
+    }
+
+    #[test]
+    fn a_body_of_touching_solids_is_judged_by_each_of_them() {
+        let cube = |x: f64| {
+            let p = nurbix_brep::primitives::box_part(10.0, 10.0, 10.0);
+            p.transformed(&Xform::translation(Vec3::new(x, 0.0, 0.0)))
+        };
+        let two = nurbix_brep::joined(&[&cube(0.0), &cube(10.0)]);
+        let post = Geometry::Box {
+            sx: 4.0,
+            sy: 4.0,
+            sz: 30.0,
+        };
+        let bodies = vec![
+            body(1, Geometry::Brep(Arc::new(two)), [0.0; 3]),
+            // through both cubes, from the one into the other
+            body(2, post.clone(), [8.0, 3.0, -10.0]),
+            body(3, post, [20.0, 3.0, -10.0]),
+        ];
+        let mut cache = BuiltCache::default();
+        refresh_cache(&bodies, &mut cache);
+        let report = interferences(&bodies, &cache);
+        assert_eq!((report.unjudged, report.clashes.len()), (0, 1));
+        let v = report.clashes[0].volume;
+        assert!((v - 160.0).abs() < 1e-3, "{v}");
     }
 
     #[test]

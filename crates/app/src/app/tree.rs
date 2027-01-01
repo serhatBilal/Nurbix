@@ -73,6 +73,7 @@ fn body_icon(label: &str) -> Icon {
         "Torus" => Icon::Torus,
         "Freeform" => Icon::Freeform,
         "Lattice" => Icon::Lattice,
+        "Pipe run" => Icon::Pipes,
         "Boolean" => Icon::Boolean,
         "Chamfer" => Icon::Chamfer,
         "Fillet" | "Corner blend" => Icon::Fillet,
