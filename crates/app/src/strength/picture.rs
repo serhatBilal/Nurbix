@@ -337,6 +337,7 @@ pub fn draw(s: &Shot) -> Drawn {
         width: s.size[0],
         height: s.size[1],
         rgb,
+        alpha: Vec::new(),
     });
     out
 }

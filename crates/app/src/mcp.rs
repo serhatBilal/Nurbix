@@ -180,10 +180,6 @@ fn tools() -> Value {
         {"name": "export", "description": "Write bodies (default all) to `path`, the format by its extension: .step/.stp, .iges/.igs (exact), .stl, .obj, .3mf, .glb (triangles), .nbx (project).",
          "inputSchema": schema(json!({"path": {"type": "string"},
             "bodies": {"type": "array", "items": {"type": "string"}}}), &["path"])},
-        {"name": "render", "description": "A picture (PNG) of bodies (default all) from the front right, above.",
-         "inputSchema": schema(json!({"bodies": {"type": "array", "items": {"type": "string"}},
-            "width": {"type": "integer"}, "height": {"type": "integer"},
-            "exploded": {"type": ["boolean", "number"], "description": "taken apart as `explode` has it, or after so many of its steps"}}), &[])},
         {"name": "solidify", "description": "Make a closed mesh body (from STL, OBJ, 3MF or JT) a solid: its planes, cylinders, cones, spheres and tori exact faces with true edges, free-form ones a face of triangles each.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "delete", "description": "Remove a body from the session.",
@@ -297,6 +293,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_hoses::tools());
     all.extend(crate::mcp_harness::tools());
     all.extend(crate::mcp_looks::tools());
+    all.extend(crate::mcp_render::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -313,6 +310,7 @@ fn tools() -> Value {
                 | "boolean"
                 | "export"
                 | "drawing"
+                | "render_file"
                 | "cam"
                 | "machining"
                 | "turning"
@@ -329,7 +327,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "cam" | "machining" | "turning" | "wire_cutting" | "motion" | "strength" | "deviation" | "relief" | "compare"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "render" | "render_file" | "cam" | "machining" | "turning" | "wire_cutting" | "motion" | "strength" | "deviation" | "relief" | "compare"
             ),
         });
     }
@@ -356,7 +354,7 @@ const READ_ONLY: [&str; 15] = [
 ];
 
 /// The tools that write files and change nothing in the session (kept out of undo).
-const WRITES_ONLY: [&str; 3] = ["export", "drawing", "cam"];
+const WRITES_ONLY: [&str; 4] = ["export", "drawing", "render_file", "cam"];
 
 /// A tool's name as a title ("fillet" → "Fillet").
 fn title(name: &str) -> String {
@@ -683,7 +681,8 @@ impl Session {
             "measure" => self.measure(string(args, "body")?),
             "solidify" => self.solidify(string(args, "body")?),
             "export" => self.export(args),
-            "render" => self.render(args),
+            "render" => self.render(args, None),
+            "render_file" => self.render(args, Some(string(args, "path")?)),
             "explode" => self.explode(args),
             "delete" => {
                 let name = string(args, "body")?;
@@ -1499,44 +1498,6 @@ impl Session {
         };
         std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(text(done))
-    }
-
-    fn render(&self, args: &Value) -> Result<Value, String> {
-        use nurbix_mesh::render;
-        let mut bodies = self.chosen(args)?;
-        let done = match args.get("exploded") {
-            Some(Value::Bool(true)) => f64::INFINITY,
-            Some(n) => n.as_f64().unwrap_or(0.0),
-            None => 0.0,
-        };
-        crate::explode::apart(&mut bodies, &self.settings.drawing.exploded, done);
-        let dim = |key: &str, default: u64| {
-            args.get(key)
-                .and_then(Value::as_u64)
-                .unwrap_or(default)
-                .clamp(16, 1600) as usize
-        };
-        let (w, h) = (dim("width", 640), dim("height", 480));
-        let meshes = files::display_meshes(&bodies, &self.cache);
-        if meshes.is_empty() {
-            return Err("nothing to show".into());
-        }
-        let view = files::overview(&meshes, w, h);
-        let plain = crate::look::usual();
-        let objects: Vec<render::Object> = crate::look::objects(&bodies, &self.cache, &plain)
-            .into_iter()
-            .map(|(_, o)| o)
-            .collect();
-        let settings = render::Settings {
-            samples: 6,
-            ..Default::default()
-        };
-        let png = render::png(&render::render(&objects, &view, &settings));
-        let names: Vec<&str> = meshes.iter().map(|(n, _, _)| n.as_str()).collect();
-        Ok(json!({"content": [
-            {"type": "image", "data": base64(&png), "mimeType": "image/png"},
-            {"type": "text", "text": format!("{} from the front right, above: {}", if names.len() == 1 { "1 body" } else { "bodies" }, names.join(", "))}
-        ]}))
     }
 }
 

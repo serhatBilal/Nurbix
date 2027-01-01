@@ -1374,6 +1374,18 @@ pub fn glb_file(bodies: &[Body], cache: &BuiltCache) -> Option<(Vec<u8>, usize)>
 /// A camera on `meshes` from the front right, above, the whole of them in view: for a 3D PDF
 /// made without a window.
 pub fn overview(meshes: &[(String, TriMesh, [f32; 3])], width: usize, height: usize) -> View {
+    seen_from(meshes, FRONT_RIGHT, width, height)
+}
+
+const FRONT_RIGHT: Vec3 = Vec3::new(1.0, -1.0, 0.8);
+
+/// The same from the side `from` of the model.
+pub fn seen_from(
+    meshes: &[(String, TriMesh, [f32; 3])],
+    from: Vec3,
+    width: usize,
+    height: usize,
+) -> View {
     let mut lo = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
     let mut hi = Vec3::new(f64::MIN, f64::MIN, f64::MIN);
     for v in meshes.iter().flat_map(|(_, m, _)| &m.vertices) {
@@ -1383,15 +1395,46 @@ pub fn overview(meshes: &[(String, TriMesh, [f32; 3])], width: usize, height: us
     let centre = (lo + hi) * 0.5;
     let radius = ((hi - lo).length() * 0.5).max(1e-3);
     let fov_y = 30f64.to_radians();
-    let from = Vec3::new(1.0, -1.0, 0.8);
+    let from = from / from.length().max(1e-300);
+    // (the narrower side of the picture holds it too)
+    let narrow = (width as f64 / height.max(1) as f64).min(1.0);
+    let half = (narrow * (0.5 * fov_y).tan()).atan();
     View {
-        eye: centre + from / from.length() * (radius / (fov_y / 2.0).sin()),
+        eye: centre + from * (radius / half.sin()),
         target: centre,
-        up: Vec3::new(0.0, 0.0, 1.0),
+        // (straight from above or below, what is behind is at the top)
+        up: match from.z.abs() > 0.999 {
+            true => Vec3::new(0.0, 1.0, 0.0),
+            false => Vec3::new(0.0, 0.0, 1.0),
+        },
         fov_y,
         width,
         height,
     }
+}
+
+/// A picture of the visible bodies made by `setup`, as a file of the kind the name of `path`
+/// says, and how many bodies are on it; seen from `from` (the front right, above, when `None`).
+/// `cache` must be up to date.
+pub fn picture(
+    bodies: &[Body],
+    cache: &BuiltCache,
+    setup: &crate::studio::Setup,
+    from: Option<Vec3>,
+    path: &Path,
+) -> Result<(Vec<u8>, usize), String> {
+    let meshes = display_meshes(bodies, cache);
+    if meshes.is_empty() {
+        return Err("nothing to show".into());
+    }
+    let [w, h] = setup.size;
+    let view = seen_from(&meshes, from.unwrap_or(FRONT_RIGHT), w, h);
+    let objects: Vec<render::Object> = crate::look::objects(bodies, cache, &setup.plain())
+        .into_iter()
+        .map(|(_, o)| o)
+        .collect();
+    let img = render::render(&objects, &view, &setup.settings(&view)?);
+    Ok((crate::studio::picture_file(&img, path)?, meshes.len()))
 }
 
 /// The visible bodies as a 3D PDF (U3D in a 3D annotation) seen from `view`, with a picture of

@@ -3315,6 +3315,25 @@ impl NurbixApp {
         self.show_grid = false;
         self.fit_view();
         if what.contains("render") {
+            let mut setup = crate::studio::Setup {
+                size: [960, 640],
+                samples: 32,
+                ..Default::default()
+            };
+            use nurbix_mesh::light::Studio;
+            match what {
+                "looks-render-soft" => setup.lit(Studio::Softboxes),
+                "looks-render-dark" => {
+                    setup.lit(Studio::Dark);
+                    setup.blur = 0.5;
+                }
+                "looks-render-clear" => {
+                    setup.lit(Studio::White);
+                    setup.behind = crate::studio::Behind::Nothing;
+                }
+                _ => {}
+            }
+            self.settings.render = Some(setup);
             self.render.open = true;
             self.render_start();
         }

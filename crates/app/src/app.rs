@@ -1125,6 +1125,7 @@ impl NurbixApp {
         params.wire_cutting = self.erode.rest.clone();
         params.motion = self.moving.rest.clone();
         params.nesting = self.nesting.rest.clone();
+        params.render = self.render.rest.clone();
         params.strength = self.fea.rest.clone();
         params.chains = self.chains.rest.clone();
         self.drawing_stepped = true;
@@ -1151,6 +1152,7 @@ impl NurbixApp {
         self.erode.rest = self.settings.wire_cutting.clone();
         self.moving.rest = self.settings.motion.clone();
         self.nesting.rest = self.settings.nesting.clone();
+        self.render.rest = self.settings.render.clone();
         self.fea.rest = self.settings.strength.clone();
         self.chains.rest = self.settings.chains.clone();
     }
@@ -1168,6 +1170,7 @@ impl NurbixApp {
             && self.settings.wire_cutting == self.erode.rest
             && self.settings.motion == self.moving.rest
             && self.settings.nesting == self.nesting.rest
+            && self.settings.render == self.render.rest
             && self.settings.strength == self.fea.rest
             && self.settings.chains == self.chains.rest;
         if same || ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some()) {

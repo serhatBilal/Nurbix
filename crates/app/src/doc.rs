@@ -2700,6 +2700,8 @@ struct FileDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nesting: Option<crate::nesting::Nesting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    render: Option<crate::studio::Setup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     motion: Option<crate::mechanism::Study>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     strength: Vec<crate::strength::Study>,
@@ -3716,6 +3718,8 @@ pub struct Settings {
     pub wire_cutting: Option<crate::wire_job::Job>,
     /// How its parts are cut from sheets.
     pub nesting: Option<crate::nesting::Nesting>,
+    /// How pictures of it are made.
+    pub render: Option<crate::studio::Setup>,
     /// How it moves under motors and loads.
     pub motion: Option<crate::mechanism::Study>,
     /// The strength studies.
@@ -5258,6 +5262,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         turning: settings.turning.clone(),
         wire_cutting: settings.wire_cutting.clone(),
         nesting: settings.nesting.clone(),
+        render: settings.render.clone(),
         motion: settings.motion.clone(),
         strength: settings.strength.clone(),
         chains: settings.chains.clone(),
@@ -5331,6 +5336,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         turning: dto.turning,
         wire_cutting: dto.wire_cutting,
         nesting: dto.nesting,
+        render: dto.render,
         motion: dto.motion,
         strength: dto.strength,
         chains: dto.chains,

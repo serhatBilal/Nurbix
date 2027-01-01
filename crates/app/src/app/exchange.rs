@@ -487,16 +487,17 @@ impl NurbixApp {
         });
     }
 
-    /// The current view and the settings of a 3D PDF's poster (the render size, at most 16
-    /// samples).
+    /// The current view and the settings of a 3D PDF's poster (960 × 720, at most 16 samples).
     pub(super) fn pdf3d_view(&self) -> (nurbix_mesh::render::View, nurbix_mesh::render::Settings) {
-        let mut settings = self.render.settings();
-        settings.samples = settings.samples.min(16);
-        (self.render_view(), settings)
+        let mut setup = self.render_setup().sound();
+        setup.samples = setup.samples.min(16);
+        let view = self.render_view([960, 720]);
+        // (where its light cannot be read it is made in daylight)
+        let settings = setup.settings(&view).unwrap_or_default();
+        (view, settings)
     }
 
-    /// The 3D PDF of the visible bodies from the current view (its poster at the render
-    /// size, at most 16 samples).
+    /// The 3D PDF of the visible bodies from the current view.
     pub(super) fn pdf3d_of_view(&mut self, title: &str) -> Option<(Vec<u8>, usize)> {
         refresh_cache(&self.bodies, &mut self.cache);
         let (view, settings) = self.pdf3d_view();

@@ -13,6 +13,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   their faces while the model changes, are seen in the view and in renders, and go into STEP, IGES and glTF files
   as far as those can hold them. View ▸ See through turns bodies to glass. For the assistant: `paint`.
 - Renders have real glass, which bends and colours light, and lamps that light what is round them.
+- **Render, made anew** (View menu): six lights chosen by their picture (daylight, overcast, evening sun, three
+  studios) or any HDRI; a matte or polished floor; a colour or nothing behind the model; depth of field set by a
+  click on what is to be sharp; true colours for product pictures; sizes up to 4K and A4 in print. The picture appears at
+  once, gets better while one looks, follows the view and the settings, and its grain is smoothed away, so that a
+  clean picture takes seconds. PNG with a clear background, JPEG, or the clipboard; `nurbix convert part.nbx
+  part.png` on the command line, a richer `render` and a `render_file` for the assistant.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.

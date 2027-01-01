@@ -140,12 +140,13 @@ impl NurbixApp {
             }
             // NURBIX_RENDER=file.png renders the view (NURBIX_RENDER_SPP samples, 400 × 300)
             if let Ok(out) = std::env::var("NURBIX_RENDER") {
-                self.render.width = 400;
-                self.render.height = 300;
-                self.render.samples = std::env::var("NURBIX_RENDER_SPP")
+                let mut setup = self.render_setup();
+                setup.size = [400, 300];
+                setup.samples = std::env::var("NURBIX_RENDER_SPP")
                     .ok()
                     .and_then(|v| v.trim().parse().ok())
                     .unwrap_or(16);
+                self.settings.render = Some(setup);
                 self.render_to(std::path::Path::new(&out));
                 self.render.open = true;
             }

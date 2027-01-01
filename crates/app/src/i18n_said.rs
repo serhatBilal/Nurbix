@@ -957,4 +957,9 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("there is nothing in its way", "yolunda bir şey yok"),
     ("no way round the bodies was found: give it a point to go through", "gövdelerin çevresinden bir yol bulunamadı: geçeceği bir nokta verin"),
     ("the line goes round all bodies with {} corners", "hat bütün gövdelerin çevresinden {} köşeyle geçiyor"),
+    ("nothing to show", "gösterilecek bir şey yok"),
+    ("'{}' is no HDR, PNG or JPEG picture", "'{}' bir HDR, PNG ya da JPEG resmi değil"),
+    ("a JPEG picture has no clear background: save it as PNG", "JPEG resminde saydam arka plan olmaz: PNG olarak kaydedin"),
+    ("the picture is too large: take one of at most {} × {} points", "resim çok büyük: en çok {} × {} noktalı bir resim seçin"),
+    ("not a Radiance picture (.hdr), or not all of one", "bu bir Radiance resmi (.hdr) değil ya da eksik"),
 ];

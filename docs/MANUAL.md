@@ -12,7 +12,7 @@ Without a window (command line):
 cargo run --release -p nurbix -- convert model.step model.stl   # convert formats
 cargo run --release -p nurbix -- info model.step                # file summary
 ```
-`convert` reads STEP, IGES, Parasolid (`.x_t`), JT (`.jt`), STL, OBJ, 3MF and `.nbx`, and writes those, glTF (`.glb`) and a technical drawing (`.pdf`, `.svg`, `.dxf`, `.dwg`; with the project's tolerance values), by extension; with `--3d` a `.pdf` output is a 3D PDF (with a front-right-top view of the whole model); a STEP written from an AP242 file keeps its PMI and saved views. `info` prints the format, unit, PMI counts, the number of bodies/parts/faces, the size, the volume and the bodies that are not closed. Bodies that could not be built are reported; on an error the exit code is 1.
+`convert` reads STEP, IGES, Parasolid (`.x_t`), JT (`.jt`), STL, OBJ, 3MF and `.nbx`, and writes those, glTF (`.glb`), a picture (`.png`, `.jpg`) and a technical drawing (`.pdf`, `.svg`, `.dxf`, `.dwg`; with the project's tolerance values), by extension; with `--3d` a `.pdf` output is a 3D PDF (with a front-right-top view of the whole model); a STEP written from an AP242 file keeps its PMI and saved views. `info` prints the format, unit, PMI counts, the number of bodies/parts/faces, the size, the volume and the bodies that are not closed. Bodies that could not be built are reported; on an error the exit code is 1.
 
 Demo scenes (for screenshots): `--demo drawing|drawing-sheets|draft|interference|fillet|fillet_many|fillet_many_done|fillet_smooth|chain|corner|loft|pipe|sweep|sweep_edges|sweep-along|trim-both|helix|boolean|revolve|section|measure|pocket|cam|rest|fea|modal|buckling|thermal|bonded|contact|yielding|thin|frame`.
 
@@ -70,21 +70,28 @@ A plugin may use the `nurbix` Python module (`crates/py`, installed with maturin
 ## View
 Left mouse: orbit · middle/right mouse or Shift+left: pan · wheel: zoom · `F` fit · `0 1 3 7` view presets · `E` edge selection · `F2` face selection · `M` measure.
 
-**Render (View ▸ Render…):** the visible bodies are rendered from the current view by path tracing on the CPU. Perspective is used in the ortho view too.
+**Render (View ▸ Render…):** a photo of the visible bodies from the current view, by path tracing on the CPU. Perspective is used in the ortho view too. The picture appears at once, gets better pass by pass in the background, and starts again by itself when the view, the model or a setting changes. The settings are kept in the project.
 
-- **Material:** a GGX glossy layer over a diffuse base (Schlick Fresnel, Smith shadowing). Each body and face has the look **Paint and finish…** gives it; *Metallic* and *Roughness* are for the bodies without one. Glass bends light (index 1.5), mirrors it by Fresnel and colours the sunlight that goes through; lamps light what is round them.
-- **What is drawn:** the bodies as they are shown, apart when the view is exploded.
-- **Light:** a sky blue at the top and light and bright at the horizon, with a sun (azimuth, elevation, power). The sun is sampled directly at every bounce, its visibility tested with a shadow ray. An optional ground at the model's lowest point catches the shadows.
-- **Running:** as many paths per pixel as the sample count (at most 5 bounces, Russian roulette). The result is tone-mapped with ACES and converted to sRGB. Rendering runs in the background; the window previews it, **Save PNG…** writes it.
+- **What is drawn:** the bodies as they are shown, apart when the view is exploded. Each body and face has the look **Paint and finish…** gives it; *Metallic* and *Roughness* are for the bodies without one. The material is a GGX glossy layer over a diffuse base (Schlick Fresnel, Smith shadowing). Glass bends light (index 1.5), mirrors it by Fresnel and colours the light that goes through; lamps light what is round them.
+- **Lighting:** daylight, an overcast sky, an evening sun, and three studios (soft lamps, white, dark), each chosen by its picture; or **Light from a picture…**, a photo of the light from every direction (an HDRI: Radiance `.hdr`, or PNG or JPEG) as they are found on many sites. Such pictures are brought to the brightness of daylight, whatever they were taken with. Brightness and turn for all of them; strength, height and soft shadows for the sun.
+- **Floor and background:** no floor, a matte one or a polished one that mirrors, in any colour, at the model's lowest point. Behind it is where the light comes from, one colour, or nothing: then the PNG is clear and of the floor only the shadow stays, ready to be laid over a page.
+- **Camera:** *Out of focus* blurs what is before and behind the sharp place, which is set by a click in the picture. Exposure, and colours as on film (ACES) or as they are (Khronos PBR Neutral, for product pictures).
+- **Picture:** up to 8192 points a side and 9.5 million in all (4K, or an A4 sheet at 300 dpi), with the common sizes ready, and 1 to 16384 paths per pixel. *Smooth the grain away* removes the grain that is left (an edge-stopping wavelet filter that knows the noise of each pixel, the faces and their patterns), so that 32 paths do for most pictures.
+- **Save picture…** writes PNG or JPEG, **Copy picture** puts it on the clipboard. On the command line `nurbix convert part.nbx part.png` makes the picture as the project says, from the front right, above; for the assistant there are `render` and `render_file`.
+- **How:** light is drawn by its strength in the picture of light, from the sun and from the lamps at every bounce (at most 5; more through glass), weighed against the bounces of the material (multiple importance sampling); the numbers are Owen-scrambled Sobol points.
 
 Tests:
 
 - under a uniform sky, the ground alone gives its albedo (0.5 ± 0.03);
 - the shadow of a ball in the sun is darker than half of the lit ground, and its sunlit side is at least 1.5 times brighter than the other;
+- what is drawn from a picture of light adds up to the light in it within 1 %;
+- a smoothed picture is nearer to one of 1024 paths than the same picture as it was;
+- with the lens open, what is far from the sharp place loses its edges and what is at it keeps them;
+- a clear background is clear where nothing is, and the body covers fully;
 - the same seed gives the same picture;
 - the CRCs of the PNG chunks are right and the pixels come out unchanged when the data is decompressed.
 
-Hook: `NURBIX_RENDER=file.png` (400×300, `NURBIX_RENDER_SPP` samples).
+Hook: `NURBIX_RENDER=file.png` (400×300, `NURBIX_RENDER_SPP` samples). The pictures on the lighting buttons are redrawn by `cargo test --release -p nurbix lights -- --ignored`.
 
 **Paint and finish (Modify ▸ Paint and finish…, the Drawing tab, a body's menu):** what bodies and single faces look like. The looks are on the model, not in it: they change no shape, no mass and no toolpath.
 
@@ -96,7 +103,7 @@ Hook: `NURBIX_RENDER=file.png` (400×300, `NURBIX_RENDER_SPP` samples).
 - **Where they are seen:** in the view, in renders and in the 3D PDF's first picture. STEP and IGES files get the colours of the faces; glTF files the colours, metal, roughness, glass and light of each face, without patterns and pictures.
 - In the view glass is not bent light and metal mirrors a made-up room; the render does both properly.
 
-Demo scenes: `--demo looks`, `looks-window`, `looks-faces`, `looks-picture`, `looks-render`.
+Demo scenes: `--demo looks`, `looks-window`, `looks-faces`, `looks-picture`, `looks-render`, `looks-render-soft`, `looks-render-dark`, `looks-render-clear`.
 
 **Picking:** a click selects a body (a component whole). A click on the body selected already picks its face or edge under the pointer, which is outlined in orange beforehand; clicked again, or with Esc, it is let go and the body stays selected. With an edge picked, Ctrl+click adds edges of the same body or takes them away. *View ▸ Select faces* (F2) and *Select edges* (E) keep to one of the two on every body; the list beside them at the foot of the view then keeps to a kind: flat, round (cylinder, cone, sphere, torus) or free-form faces, straight, round (circles and arcs) or free-form edges, for a box drawn over edges as well. An edge that can be seen goes before one behind the part. **View ▸ All edges like it** (and the right-click menu) picks with an edge the others of the body that are the same: straight ones as long, arcs of the same radius and length, between faces of the same kinds, outer or inner as it is (the rims of blind holes without their bottoms).
 
@@ -851,7 +858,7 @@ The tools work in a session of named bodies (lengths in mm):
 - **lattice** (a solid's inside made of gyroid, honeycomb, octet struts and other cells, under a skin or without one, by thickness or by share, faces left open; or a lattice made before, changed);
 - **sheet_metal** (a base, a rectangle or any profile, with flanges), **sheet_from_solid** (a block made sheet along the edges to bend), **lofted_sheet** (from one outline to another), **sheet_step** (a wall on edges, a bend or a step along a line, tabs, slots for them, punched forms: dimple, bead, louver, bridge, collar), **flat_pattern** (a bent sheet laid flat as a body or written as DXF, its size and its bends told);
 - **blend** (a surface bridging two edges, G0 to G3 at each), **match_edge** (a surface's side moved onto another body's edge), **joins** (how faces meet: the continuity reached and by how much it misses);
-- **measure** (volume, area, centre of mass, bounds, closedness), **interference** (which bodies overlap by how much volume), **compare** (what changed between two bodies or since an earlier file, face by face), **tolerance_chain** (how much a distance across an assembly varies), **export** (STEP, IGES, STL, OBJ, 3MF, GLB, `.nbx` by extension), **render** (a front-right-top PNG picture);
+- **measure** (volume, area, centre of mass, bounds, closedness), **interference** (which bodies overlap by how much volume), **compare** (what changed between two bodies or since an earlier file, face by face), **tolerance_chain** (how much a distance across an assembly varies), **export** (STEP, IGES, STL, OBJ, 3MF, GLB, `.nbx` by extension), **render** (a picture from the front right, above, or from any side, in any light), **render_file** (the same, large, written as PNG or JPEG);
 - **mirror** (an exact mirror image in a plane, as a new body or in place), **scale** (a body larger or smaller by one factor or one along each axis, exact), **flex** (a body bent, twisted, tapered or stretched over a stretch of its length), **roof** (a hip roof on a profile), **minkowski** (the Minkowski sum of two bodies, a mesh body), **relief** (a relief from a picture or a height table);
 - **section** (the area, loop count and perimeter of a section with a plane), **mass** (mass with a material or density, centre of mass, principal moments of inertia), **part_data** (numbers, descriptions and other fields of parts), **bill_of_materials** (the parts counted, as CSV; numbers those without one), **deviation** (the distances of a scan's points from a body, measured to its faces themselves);
 - **sheets** (says what the drawing's sheets are: paper, scale, projection, bodies, views, title block) **check_drawing** (what the drawing lacks, gives twice or shows badly) and **drawing** (writes them as PDF, SVG, DXF or DWG), **turning** (its turning job, in the same way), **wire_cutting** (openings and outlines cut by the wire of a wire erosion machine, found, checked and written as a program), **machining** (the project's machining job: suggested, given or changed, worked out, checked, written as G-code with a setup sheet), **cam** (roughing, 3-axis finishing or drilling; a program for any of the controllers), **nest** (plates and bent sheets laid out on sheets; DXF, SVG, a program or a cutting list of it), **controller** (how programs are written for the user's machine: looked at, made and changed);
@@ -861,7 +868,7 @@ The tools work in a session of named bodies (lengths in mm):
 - **parameters** (named values, and the sizes of bodies they drive), **family** (a table of members: given as CSV, one of them shown, all of them written to files), **exchange** (a component made another member of its family), **rules** (conditions the model has to meet, and what became of them), **feature** (features of one's own listed, placed, changed and made);
 - **undo**: undoes the last change in the session (up to 50 steps; tools that only read or only write files do not count as steps).
 
-Assemblies stay assemblies: a STEP file or project with components opens with them and is written with them. A body in a component is named by the way to it (`Flange:1/Bolt:2/Head`); `transform`, `copy`, `pattern`, `rename`, `delete`, `export` and `render` take a component's name as well. A body changed in one component changes in all of the part, and the answer says how many. A tool that fails leaves the session as it was.
+Assemblies stay assemblies: a STEP file or project with components opens with them and is written with them. A body in a component is named by the way to it (`Flange:1/Bolt:2/Head`); `transform`, `copy`, `pattern`, `rename`, `delete`, `export`, `render` and `render_file` take a component's name as well. A body changed in one component changes in all of the part, and the answer says how many. A tool that fails leaves the session as it was.
 
 Every tool declares with `annotations` what it does (read-only, destructive, touching the file system), so the client can decide whether to ask for approval.
 

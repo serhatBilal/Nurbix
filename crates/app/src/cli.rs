@@ -54,12 +54,14 @@ usage:
 input:  .step .stp .igs .iges .x_t .x_b (Parasolid) .jt (JT 9/10) .FCStd (FreeCAD) .brep .brp .3dm (Rhino)
         (OCCT) .stl .obj .3mf .nbx
 output: .step .stp .igs .iges .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf .dwg,
+        a picture .png .jpg,
         a 3D PDF (.pdf with --3d)
 window options: --open <file>  --screenshot <png>  --demo <name>  --lang <en|tr>";
 
 /// The formats `convert` writes.
-const OUTPUTS: [&str; 13] = [
+const OUTPUTS: [&str; 16] = [
     "step", "stp", "igs", "iges", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf", "dwg",
+    "png", "jpg", "jpeg",
 ];
 
 /// The version with the commit it is built from, e.g. `0.1.0 (1a2b3c4d5)`.
@@ -487,6 +489,7 @@ fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String
         "pdf" if three_d => {
             let settings = nurbix_mesh::render::Settings {
                 samples: 16,
+                clean: true,
                 ..Default::default()
             };
             let (bytes, n) =
@@ -520,6 +523,15 @@ fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String
             (
                 bytes,
                 format!("Exported {tris} triangles to {}", output.display()),
+            )
+        }
+        // a picture, as the project says how it is made
+        "png" | "jpg" | "jpeg" => {
+            let setup = loaded.settings.render.clone().unwrap_or_default().sound();
+            let (bytes, n) = files::picture(&loaded.bodies, &loaded.cache, &setup, None, output)?;
+            (
+                bytes,
+                format!("Picture of {n} bodies written to {}", output.display()),
             )
         }
         "glb" => {
@@ -1043,10 +1055,37 @@ mod tests {
     }
 
     #[test]
+    fn a_project_becomes_a_picture_as_it_says() {
+        let dir = scratch("picture");
+        let loaded = load(&block_step(&dir)).unwrap();
+        let settings = crate::doc::Settings {
+            render: Some(crate::studio::Setup {
+                size: [48, 32],
+                samples: 2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let project = dir.join("block.nbx");
+        let text = crate::doc::save_project(&loaded.bodies, &settings);
+        std::fs::write(&project, text).unwrap();
+        for ext in ["png", "jpg"] {
+            let out = dir.join(format!("block.{ext}"));
+            let ask = args(&[project.to_str().unwrap(), out.to_str().unwrap()]);
+            let done = convert(&ask).unwrap();
+            assert!(done.starts_with("Picture of 1 bodies"), "{done}");
+            let img = image::open(&out).unwrap();
+            assert_eq!((img.width(), img.height()), (48, 32));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_step_part_converts_to_every_format_and_reads_back_whole() {
         let dir = scratch("convert");
         let step = block_step(&dir);
-        for ext in OUTPUTS {
+        let pictures = ["png", "jpg", "jpeg"];
+        for ext in OUTPUTS.into_iter().filter(|e| !pictures.contains(e)) {
             let out = dir.join(format!("out.{ext}"));
             let done = convert(&args(&[step.to_str().unwrap(), out.to_str().unwrap()])).unwrap();
             assert!(done.contains(out.to_str().unwrap()), "{done}");

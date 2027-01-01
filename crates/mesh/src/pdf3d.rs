@@ -294,6 +294,7 @@ mod tests {
             width: 64,
             height: 48,
             rgb: vec![200; 64 * 48 * 3],
+            alpha: Vec::new(),
         };
         let pdf = write(&parts, &view(), Some(&poster), "Küp (1)").unwrap();
         assert!(pdf.starts_with(b"%PDF-1.7\n") && pdf.ends_with(b"%%EOF\n"));
