@@ -74,6 +74,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Mate => "places a body on another by a face, an axis or a sphere of each: pick the two, then how they hold together",
         Cmd::Tolerances => "datums, sizes, tolerance frames and notes on the faces of a body: they follow the model and go into STEP files",
         Cmd::ReleaseMate => "the body stops following the face / axis it was mated to",
+        Cmd::CutParts => "the picked body cut out of all it goes through, where they stand: a hole drilled through parts put together, there only or in every one of them",
         Cmd::MoveFace => "the picked face moved along its direction or by a vector: the faces round it follow; a hole is resized or moved",
         Cmd::DraftFaces => "planar faces tilted about a neutral plane so the part releases along a pull direction",
         Cmd::FullRound => "the picked narrow face (a rib's top, a disc's rim, a groove's bottom) made the one round that touches it and the faces on both sides of it",
@@ -151,6 +152,7 @@ pub(super) fn needs(c: Cmd) -> &'static str {
         Cmd::CurveIso => "View > Select faces, then click a face",
         Cmd::SheetFromSketch => "Select a sketch's body first",
         Cmd::ReleaseMate => "Select a mated body first",
+        Cmd::CutParts => "Select the body to cut with first",
         Cmd::Undo | Cmd::Redo | Cmd::Again => "",
         Cmd::EdgesLike => "Pick an edge first",
         Cmd::PrintDrawing | Cmd::CheckDrawing => "Nothing to draw",
@@ -487,6 +489,9 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::Component, Cmd::InsertPart, Cmd::EditInPlace]);
                 ui.separator();
                 self.items(ui, &[Cmd::Mate, Cmd::ReleaseMate]);
+                ui.separator();
+                self.item(ui, Cmd::Mirror, Some(Icon::Mirror));
+                self.item(ui, Cmd::CutParts, Some(Icon::Boolean));
                 ui.separator();
                 self.items(ui, &[Cmd::StandardPart, Cmd::Gears, Cmd::MachineElement]);
                 ui.separator();

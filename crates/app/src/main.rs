@@ -19,7 +19,6 @@ mod clip;
 mod console;
 mod contact;
 mod crash;
-mod cutting;
 mod derived;
 mod doc;
 mod dxfin;
@@ -39,6 +38,7 @@ mod i18n;
 mod linkage;
 mod links;
 
+mod cutting;
 mod flexed;
 mod job;
 mod job_lean;
@@ -73,6 +73,7 @@ mod model;
 mod naming_measure;
 mod nav;
 mod own;
+mod own_image;
 mod params;
 mod partfile;
 mod pattern;
@@ -95,12 +96,14 @@ mod strength;
 mod svgin;
 mod text;
 mod thread;
+mod through;
 mod ties;
 mod tooling;
 mod track;
 mod ui;
 mod units;
 mod update;
+mod variant;
 
 use eframe::egui;
 

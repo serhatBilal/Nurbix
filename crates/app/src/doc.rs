@@ -292,6 +292,10 @@ enum CurveDto {
 /// What a body is made of others by (see `crate::derived::Make`); continuity as 0 to 3.
 #[derive(Serialize, Deserialize)]
 enum MakeDto {
+    Part {
+        #[serde(default, skip_serializing_if = "is_false")]
+        mirrored: bool,
+    },
     Mirror {
         point: [f64; 3],
         normal: [f64; 3],
@@ -1125,6 +1129,9 @@ fn make_to(m: &crate::derived::Make) -> MakeDto {
             .collect()
     };
     match m {
+        M::Part { mirrored } => MakeDto::Part {
+            mirrored: *mirrored,
+        },
         M::Mirror(p) => MakeDto::Mirror {
             point: p.point,
             normal: p.normal,
@@ -1307,6 +1314,7 @@ fn make_from(m: MakeDto) -> Result<crate::derived::Make, String> {
             normal,
             face,
         } => M::Mirror(mirror_from(point, normal, face)),
+        MakeDto::Part { mirrored } => M::Part { mirrored },
         MakeDto::Offset { d } => M::Offset { d },
         MakeDto::Trim { ahead, other } => M::Trim { ahead, other },
         MakeDto::Net { kind, curves: c } => M::Net {
@@ -1920,6 +1928,55 @@ struct DefDto {
     /// The definition whose file it came with, and its number there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     within: Option<(u64, u64)>,
+    /// The definition it follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    like: Option<LikeDto>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LikeDto {
+    definition: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    mirrored: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<StandDto>,
+}
+
+/// The definition `definition` stands at `slot` for `of`.
+#[derive(Serialize, Deserialize)]
+struct StandDto {
+    slot: u32,
+    of: u64,
+    definition: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    across: Option<([f64; 3], [f64; 3])>,
+}
+
+fn like_to(l: &crate::variant::Like) -> LikeDto {
+    let parts = l.parts.iter().map(|(slot, s)| StandDto {
+        slot: *slot,
+        of: s.of,
+        definition: s.def,
+        across: s.across,
+    });
+    LikeDto {
+        definition: l.of,
+        mirrored: l.mirrored,
+        parts: parts.collect(),
+    }
+}
+
+fn like_from(l: LikeDto) -> crate::variant::Like {
+    let stand = |s: StandDto| crate::variant::Stand {
+        of: s.of,
+        def: s.definition,
+        across: s.across,
+    };
+    crate::variant::Like {
+        of: l.definition,
+        mirrored: l.mirrored,
+        parts: l.parts.into_iter().map(|s| (s.slot, stand(s))).collect(),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2017,6 +2074,9 @@ struct CompDto {
     /// How it stands when it is not open, of one written while it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held: Option<PosesDto>,
+    /// The definition it is of when it is not open, while it stands as the one that follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    apart: Option<u64>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -4451,7 +4511,10 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
             bodies: d
                 .pieces
                 .iter()
-                .map(|p| body_to(&p.body, &live, false))
+                .map(|p| match crate::variant::spared(a, d, p) {
+                    Some(b) => body_to(&b, &live, false),
+                    None => body_to(&p.body, &live, false),
+                })
                 .collect(),
             bindings: d.pieces.iter().flat_map(bind).collect(),
             parts: d.parts.iter().map(place).collect(),
@@ -4468,6 +4531,7 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
             }),
             family_member: d.file.as_ref().and_then(|l| l.member.clone()),
             within: d.within,
+            like: d.like.as_ref().map(like_to),
         }
     };
     AssemblyDto {
@@ -4484,6 +4548,7 @@ fn assembly_to(a: &Assembly) -> AssemblyDto {
                 at: xf_to(&c.at),
                 flexible: c.loose,
                 held: c.held.as_deref().map(poses_to),
+                apart: c.apart,
             })
             .collect(),
     }
@@ -4544,11 +4609,14 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
                 member: d.family_member,
             }),
             within: d.within,
+            like: d.like.map(like_from),
         })
     };
     let defs: Result<Vec<Def>, String> = a.definitions.into_iter().map(def).collect();
+    let mut defs = defs?;
+    crate::variant::refill(&mut defs, false);
     Ok(Assembly {
-        defs: defs?,
+        defs,
         comps: a
             .components
             .into_iter()
@@ -4561,6 +4629,7 @@ fn assembly_from(a: AssemblyDto) -> Result<Assembly, String> {
                 at: xf_from(&c.at),
                 loose: c.flexible,
                 held: c.held.map(|p| Arc::new(poses_from(p))),
+                apart: c.apart,
             })
             .collect(),
         open: None,

@@ -105,6 +105,7 @@ pub(super) enum Cmd {
     Tolerances,
     Bom,
     Interference,
+    CutParts,
     Moving,
     Rules,
     Zebra,
@@ -550,6 +551,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Moving,
         "Assembly > Motion simulation…",
         "",
+    ),
+    (
+        Cmd::CutParts,
+        "Assembly > Cut through parts…",
+        "montajda kes delik del matkap boydan boya parçaları drill assembly cut",
     ),
     (
         Cmd::Interference,
@@ -1122,6 +1128,7 @@ fn needs_bodies(c: Cmd) -> bool {
             | Cmd::PunchForm
             | Cmd::LoftedSheet
             | Cmd::Gussets
+            | Cmd::CutParts
             | Cmd::EndPlates
             | Cmd::WeldBeads
             | Cmd::Loft
@@ -1217,6 +1224,7 @@ impl NurbixApp {
             | Cmd::SurfIntersect
             | Cmd::CurveCombine
             | Cmd::Component
+            | Cmd::CutParts
             | Cmd::SmoothMesh => self.selected.is_some(),
             Cmd::EditInPlace => {
                 self.bodies.assembly.open.is_some() || !self.picked_units().0.is_empty()
@@ -1288,6 +1296,7 @@ impl NurbixApp {
             Cmd::Measure => self.measure_mode,
             Cmd::Move => self.mover.on,
             Cmd::Interference => self.interference_open,
+            Cmd::CutParts => self.through.is_some(),
             Cmd::Moving => self.moving.open,
             Cmd::Rules => self.rules.open,
             Cmd::Gaussian => self.analysis == Analysis::Gaussian,
@@ -1579,6 +1588,7 @@ impl NurbixApp {
             Cmd::Skeleton => self.open_skeleton(),
             Cmd::Frame => self.when_built(Self::open_frame),
             Cmd::Gussets => self.when_built(Self::open_gussets),
+            Cmd::CutParts => self.open_through(),
             Cmd::EndPlates => self.when_built(Self::open_end_plates),
             Cmd::WeldBeads => self.when_built(Self::open_weld),
             Cmd::CuttingPlan => self.open_cutting(),

@@ -204,7 +204,7 @@ fn tools() -> Value {
         {"name": "pattern", "description": "Copies of a body as new bodies: linear (`step` [x, y, z] between copies) or circular (`axis` through `origin`, the copies spread over `angle` degrees, default 360). `count` includes the original.",
          "inputSchema": schema(json!({"body": body, "count": {"type": "integer", "minimum": 2},
             "step": point, "axis": point, "origin": point, "angle": {"type": "number"}}), &["body", "count"])},
-        {"name": "mirror", "description": "The exact mirror image of a body across the plane through `point` (default the origin) with `normal`: a new body (`name`, default the body's with -mirror), which follows it when it changes, or in place of the body when `copy` is false.",
+        {"name": "mirror", "description": "The exact mirror image of a body across the plane through `point` (default the origin) with `normal`: a new body (`name`, default the body's with -mirror), which follows it when it changes, or in place of the body when `copy` is false. Of a component: one more of the same part where that is its own mirror image, else a component of a part that is the image and follows it.",
          "inputSchema": schema(json!({"body": body, "normal": point, "point": point,
             "name": {"type": "string"}, "copy": {"type": "boolean"}}), &["body", "normal"])},
         {"name": "section", "description": "The cross-section of a body by the plane through `point` (default the body's centre) with `normal`: its area (mm2), number of loops and perimeter (mm).",
@@ -684,6 +684,8 @@ impl Session {
             "insert" => self.insert_part(args),
             "tree" => Ok(self.tree()),
             "flexible" => self.flexible(args),
+            "here_only" => self.here_only(args),
+            "cut_through" => self.cut_through(args),
             "separate" | "take_apart" => self.part_component(args, name == "separate"),
             "mate" => self.mate(args),
             "drive" => self.drive(args),
@@ -749,12 +751,15 @@ impl Session {
             "feature_pattern" => self.feature_pattern(args),
             "roof" => self.roof(args),
             "mirror" => {
-                let (body, part) = self.part_of(string(args, "body")?)?;
                 let normal = vec3(args.get("normal"), "normal")?.ok_or("'normal' is needed")?;
                 let point = vec3(args.get("point"), "point")?.unwrap_or(Vec3::ZERO);
                 if normal.length() <= 0.0 {
                     return Err("the normal needs a direction".into());
                 }
+                if let Some(comp) = self.component(string(args, "body")?) {
+                    return self.mirror_component(comp, (point, normal));
+                }
+                let (body, part) = self.part_of(string(args, "body")?)?;
                 if args.get("copy").and_then(Value::as_bool) == Some(false) {
                     let image = part.mirrored(point, normal);
                     return self.replace(&body, image.ok_or("the normal needs a direction")?);

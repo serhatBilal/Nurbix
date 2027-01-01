@@ -559,6 +559,7 @@ fn holds(make: &mut Make, f: &mut dyn FnMut(usize, Hold)) {
             | Wires::Combine,
         )
         | Make::Mirror(_)
+        | Make::Part { .. }
         | Make::Offset { .. }
         | Make::Knit { .. }
         | Make::Mold { .. }

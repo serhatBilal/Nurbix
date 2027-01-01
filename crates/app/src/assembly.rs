@@ -24,6 +24,7 @@ use crate::card::{next_number, Card, NUMBER};
 use crate::derived::{followed, near, taken, Taken};
 use crate::doc::Binding;
 use crate::model::{euler_from_matrix, whole_geometry, Body, BomLine, Geometry, Mate, MateKind};
+use crate::variant::Like;
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -42,6 +43,8 @@ pub struct Member {
     /// itself): kept up to date by [`settle`].
     pub def: u64,
     pub unit: Option<u64>,
+    /// The part that definition is of, but for what was changed in it here only.
+    pub part: u64,
 }
 
 impl Member {
@@ -52,6 +55,7 @@ impl Member {
             slot: NEW,
             def: 0,
             unit: None,
+            part: 0,
         }
     }
 }
@@ -187,7 +191,7 @@ impl State {
 }
 
 /// Where a flexible component in a definition stands.
-fn alike_poses(a: Option<&Poses>, b: Option<&Poses>) -> bool {
+pub(crate) fn alike_poses(a: Option<&Poses>, b: Option<&Poses>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => a.like(b),
         (a, b) => a.is_none() && b.is_none(),
@@ -219,6 +223,8 @@ pub struct Def {
     pub file: Option<crate::partfile::Link>,
     /// It came with the file of that definition, where it had that number.
     pub within: Option<(u64, u64)>,
+    /// The other definition it follows, if it does (see `crate::variant`).
+    pub like: Option<Like>,
 }
 
 impl Def {
@@ -251,6 +257,23 @@ pub struct Comp {
     pub loose: bool,
     /// How it stands when it is not open, while it is.
     pub held: Option<Arc<Poses>>,
+    /// The definition it is of when it is not open, while it stands as the one that follows
+    /// (see `crate::variant`).
+    pub apart: Option<u64>,
+}
+
+impl Comp {
+    /// The definition it is of when it is not open.
+    pub fn own(&self) -> u64 {
+        self.apart.unwrap_or(self.def)
+    }
+
+    pub(crate) fn be(&mut self, def: u64) {
+        match &mut self.apart {
+            Some(own) => *own = def,
+            None => self.def = def,
+        }
+    }
 }
 
 /// The components of a model.
@@ -511,9 +534,10 @@ impl Assembly {
             if at == other {
                 return true;
             }
-            if seen.insert(at) {
-                let parts = self.def(at).into_iter().flat_map(|d| &d.parts);
-                stack.extend(parts.map(|p| p.def));
+            if let Some(d) = self.def(at).filter(|_| seen.insert(at)) {
+                stack.extend(d.parts.iter().map(|p| p.def));
+                // (what follows another has all that is in that)
+                stack.extend(d.like.as_ref().map(|l| l.of));
             }
         }
         false
@@ -521,11 +545,16 @@ impl Assembly {
 
     /// A name for another component of `def`.
     pub(crate) fn next_name(&self, def: u64) -> String {
-        let base = self.def(def).map_or("", |d| d.name.as_str());
+        let part = self.part_of(def);
+        let base = self.def(part).map_or("", |d| d.name.as_str());
+        let of: HashSet<u64> = (self.defs.iter())
+            .map(|d| d.id)
+            .filter(|d| self.part_of(*d) == part)
+            .collect();
         let last = self
             .comps
             .iter()
-            .filter(|c| c.def == def)
+            .filter(|c| of.contains(&c.def))
             .filter_map(|c| c.name.rsplit_once(':')?.1.parse::<u32>().ok())
             .max();
         format!("{base}:{}", last.unwrap_or(0) + 1)
@@ -887,7 +916,7 @@ fn at_rest(a: &Assembly, def: &Def) -> Poses {
 
 /// `poses` for a flexible component of `def` as that is by now: of what moves in it still, and
 /// what has come to move as the definition has it.
-fn fitted(a: &Assembly, def: &Def, poses: &Poses) -> Poses {
+pub(crate) fn fitted(a: &Assembly, def: &Def, poses: &Poses) -> Poses {
     let mut out = at_rest(a, def);
     for (slot, at) in &mut out.at {
         *at = poses.at.get(slot).copied().unwrap_or(*at);
@@ -1254,6 +1283,7 @@ pub(crate) fn realise(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut 
         b.member = Some(Member {
             slot: p.slot,
             def: c.def,
+            part: c.def,
             ..Member::new(comp)
         });
         m.list.push(b);
@@ -1281,6 +1311,7 @@ pub(crate) fn realise(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut 
             at: p.at.then(&c.at),
             loose: p.loose.is_some(),
             held: None,
+            apart: None,
         });
         realise(m, bindings, next_id, id);
         wire(m, id);
@@ -1481,7 +1512,7 @@ fn structure(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> b
             a.comps[k].slot = slot;
             let part = Place {
                 slot,
-                def: a.comps[k].def,
+                def: a.comps[k].own(),
                 name: a.comps[k].name.clone(),
                 at: a.comps[k].at.then(&back),
                 loose,
@@ -1548,6 +1579,10 @@ fn structure(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> b
         if let Some(d) = asm.defs.iter_mut().find(|d| d.id == def) {
             drop_slots(d, &gone);
         }
+        let mut alone = Vec::new();
+        if !gone.is_empty() {
+            alone.push(def);
+        }
         // the rest are no longer of this definition
         for (id, slots) in list {
             let slots: Vec<u32> = slots.into_iter().filter(|s| !gone.contains(s)).collect();
@@ -1560,8 +1595,13 @@ fn structure(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> b
                 );
                 if let Some(d) = asm.defs.iter_mut().find(|d| Some(d.id) == new) {
                     drop_slots(d, &slots);
+                    alone.push(d.id);
                 }
             }
+        }
+        // (one that lacks something of what it followed is a part by itself)
+        for def in alone {
+            crate::variant::untie(m, def);
         }
     }
     if any {
@@ -1596,45 +1636,50 @@ fn drop_slots(d: &mut Def, gone: &[u32]) {
     d.parts.retain(|p| !gone.contains(&p.slot));
 }
 
-/// The mates of definitions to what is in them no more go, and those that followed one of
-/// these follow none.
+/// The mates of definitions to what is in them no more go (see [`standing`]).
 pub(crate) fn prune(a: &mut Assembly) {
-    let there = |a: &Assembly, d: &Def, way: &[u32]| {
+    let all = a.defs.iter().enumerate();
+    let new: Vec<(usize, Vec<Joint>)> = all
+        .filter_map(|(i, d)| Some((i, standing(a, d, &d.joints)?)))
+        .collect();
+    for (i, joints) in new {
+        a.defs[i].joints = joints;
+    }
+}
+
+/// Those of the mates `joints` both bodies of which are in `d`, the ones that followed one of
+/// the others following none; `None` where that is all of them.
+pub(crate) fn standing(a: &Assembly, d: &Def, joints: &[Joint]) -> Option<Vec<Joint>> {
+    let there = |way: &[u32]| {
         let Some((last, outer)) = way.split_last() else {
             return false;
         };
         let inner = outer.iter().try_fold(d, |d, s| a.def(d.part(*s)?.def));
         inner.is_some_and(|d| d.piece(*last).is_some())
     };
-    let mut new: Vec<(usize, Vec<Joint>)> = Vec::new();
-    for (i, d) in a.defs.iter().enumerate() {
-        let stays = |j: &Joint| there(a, d, &j.from) && there(a, d, &j.to);
-        let kept: Vec<bool> = d.joints.iter().map(stays).collect();
-        if !kept.contains(&false) {
-            continue;
-        }
-        // (the mate one follows is known by its number among those of its body)
-        let of = |lead: &[u32]| {
-            let all = d.joints.iter().enumerate();
-            let lead = lead.to_vec();
-            all.filter(move |(_, j)| j.from == lead).map(|(k, _)| k)
-        };
-        let mut joints = Vec::new();
-        for (j, _) in d.joints.iter().zip(&kept).filter(|(_, k)| **k) {
-            let mut j = j.clone();
-            let lead = j.lead.clone().unwrap_or_default();
-            let at = (j.mate.follow.as_ref()).and_then(|f| of(&lead).nth(f.mate));
-            match (at.filter(|k| kept[*k]), &mut j.mate.follow) {
-                (Some(k), Some(f)) => f.mate = of(&lead).filter(|n| *n < k && kept[*n]).count(),
-                _ => (j.lead, j.mate.follow) = (None, None),
-            }
-            joints.push(j);
-        }
-        new.push((i, joints));
+    let stays = |j: &Joint| there(&j.from) && there(&j.to);
+    let kept: Vec<bool> = joints.iter().map(stays).collect();
+    if !kept.contains(&false) {
+        return None;
     }
-    for (i, joints) in new {
-        a.defs[i].joints = joints;
+    // (the mate one follows is known by its number among those of its body)
+    let of = |lead: &[u32]| {
+        let all = joints.iter().enumerate();
+        let lead = lead.to_vec();
+        all.filter(move |(_, j)| j.from == lead).map(|(k, _)| k)
+    };
+    let mut out = Vec::new();
+    for (j, _) in joints.iter().zip(&kept).filter(|(_, k)| **k) {
+        let mut j = j.clone();
+        let lead = j.lead.clone().unwrap_or_default();
+        let at = (j.mate.follow.as_ref()).and_then(|f| of(&lead).nth(f.mate));
+        match (at.filter(|k| kept[*k]), &mut j.mate.follow) {
+            (Some(k), Some(f)) => f.mate = of(&lead).filter(|n| *n < k && kept[*n]).count(),
+            _ => (j.lead, j.mate.follow) = (None, None),
+        }
+        out.push(j);
     }
+    Some(out)
 }
 
 /// Component `comp`, and every closed one it is in, get definitions of their own, copies of
@@ -1673,8 +1718,20 @@ fn own_def(a: &mut Assembly, comp: u64, next_id: &mut u64) -> Option<u64> {
             .collect();
         // (named after what it was a copy of, if it was)
         let rename = c.name.starts_with(&format!("{old}:"));
+        let of = around.and_then(|d| a.def(d)?.like.as_ref()).map(|l| l.of);
+        let of = of.and_then(|d| Some(a.def(d)?.part(c.slot)?.def));
+        let like = a.defs.iter_mut().find(|d| Some(d.id) == around);
+        if let (Some(l), Some(of)) = (like.and_then(|d| d.like.as_mut()), of) {
+            let across = l.parts.get(&c.slot).and_then(|s| s.across);
+            let stand = crate::variant::Stand {
+                of,
+                def: new,
+                across,
+            };
+            l.parts.insert(c.slot, stand);
+        }
         for k in a.comps.iter_mut().filter(|k| places.contains(&k.id)) {
-            k.def = new;
+            k.be(new);
             if rename {
                 k.name = name.clone();
             }
@@ -1877,7 +1934,9 @@ fn mates(m: &mut Model) -> bool {
             let mut defs = a.way_out(id).into_iter().filter_map(|c| a.def_of(c));
             defs.any(|d| d.file.is_some() || d.within.is_some())
         };
-        let free = a.comps.iter().filter(|c| ix.bends(c.id) && !linked(c.id));
+        let like = |c: &Comp| a.def(c.def).is_some_and(|d| d.like.is_some());
+        let free = a.comps.iter().filter(|c| ix.bends(c.id) && !like(c));
+        let free = free.filter(|c| !linked(c.id));
         all.extend(free.map(|c| c.id));
     }
     for id in all {
@@ -1897,16 +1956,17 @@ fn tag(m: &mut Model) {
     let ix = Index::of(m);
     let a = &m.assembly;
     // (by component, and whether the body moves in it by itself)
-    let mut units: HashMap<(u64, bool), (u64, Option<u64>)> = HashMap::new();
+    let mut units: HashMap<(u64, bool), (u64, u64, Option<u64>)> = HashMap::new();
     for b in &mut m.list {
         if let Some(p) = &mut b.member {
-            let (def, unit) = *units
-                .entry((p.comp, ix.moves(p.comp, p.slot)))
-                .or_insert_with(|| (a.comps[ix.comp[&p.comp]].def, ix.unit(a, p.comp, p.slot)));
-            (p.def, p.unit) = (def, unit);
+            let key = (p.comp, ix.moves(p.comp, p.slot));
+            (p.def, p.part, p.unit) = *units.entry(key).or_insert_with(|| {
+                let def = a.comps[ix.comp[&p.comp]].def;
+                (def, a.part_of(def), ix.unit(a, p.comp, p.slot))
+            });
         }
     }
-    let used: HashSet<u64> = a.comps.iter().map(|c| c.def).collect();
+    let used = a.needed();
     if a.defs.iter().any(|d| !used.contains(&d.id)) {
         let a = Arc::make_mut(&mut m.assembly);
         a.defs.retain(|d| used.contains(&d.id));
@@ -1927,11 +1987,13 @@ pub fn settle(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> 
     }
     let mut was = HashMap::new();
     let before = m.assembly.clone();
-    let mut any = tidy(m);
+    let mut any = crate::variant::turn_open(m, bindings);
+    any |= tidy(m);
     any |= hold(m);
     any |= motions(m, &mut was);
     any |= shapes(m, bindings);
     any |= structure(m, bindings, next_id);
+    any |= crate::variant::follow(m, bindings, next_id);
     any |= places(m, &mut was);
     if !was.is_empty() {
         carry_sources(m, &was);
@@ -2159,6 +2221,7 @@ pub fn make(
         at,
         loose: false,
         held: None,
+        apart: None,
     });
     for c in a.comps.iter_mut().filter(|c| comps.contains(&c.id)) {
         (c.parent, c.slot) = (Some(comp), NEW);
@@ -2205,6 +2268,7 @@ pub fn insert(
         at,
         loose: false,
         held: None,
+        apart: None,
     });
     realise(m, bindings, next_id, id);
     wire(m, id);
@@ -2338,6 +2402,7 @@ pub fn bring_in(
             at,
             loose: false,
             held: None,
+            apart: None,
         });
     }
     Arc::make_mut(&mut m.assembly).comps.extend(comps);
@@ -2353,10 +2418,17 @@ pub fn dissolve(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, c
     if let Some(held) = comp_mut(m, comp).and_then(|c| c.held.take()) {
         spread(m, comp, &held);
     }
-    let a = Arc::make_mut(&mut m.assembly);
-    if a.open == Some(comp) {
-        a.open = parent;
+    if m.assembly.open == Some(comp) {
+        Arc::make_mut(&mut m.assembly).open = parent;
     }
+    crate::variant::turn_open(m, bindings);
+    // (what it had of a part is its bodies' own)
+    for b in &mut m.list {
+        if b.member.is_some_and(|p| p.comp == comp) {
+            crate::variant::own_shape(b);
+        }
+    }
+    let a = Arc::make_mut(&mut m.assembly);
     a.comps.retain(|c| c.id != comp);
     for c in a.comps.iter_mut().filter(|c| c.parent == Some(comp)) {
         (c.parent, c.slot) = (parent, NEW);
@@ -2499,6 +2571,10 @@ pub fn rename(m: &mut Model, comp: u64, name: &str) {
 /// Component `comp` is of its own from now on: what is changed in it is changed in no other.
 pub fn separate(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, comp: u64) {
     own_def(Arc::make_mut(&mut m.assembly), comp, next_id);
+    // (and it follows none)
+    if let Some(def) = m.assembly.comp(comp).map(|c| c.def) {
+        crate::variant::untie(m, def);
+    }
     settle(m, bindings, next_id);
 }
 
@@ -2520,6 +2596,10 @@ pub fn remove(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, com
 pub fn open(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, comp: Option<u64>) {
     // what was done until now is done as it stood
     settle(m, bindings, next_id);
+    // (a mirror image is changed where what it follows is)
+    if comp.is_some_and(|c| m.assembly.is_image(c)) {
+        return;
+    }
     if m.assembly.open != comp {
         Arc::make_mut(&mut m.assembly).open = comp;
         settle(m, bindings, next_id);
@@ -2550,6 +2630,12 @@ pub fn settle_inside(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u
         let ix = Index::of(m);
         let now = own_joints(m, &ix, comp);
         if now == def.joints {
+            continue;
+        }
+        if def.like.is_some() {
+            // (what is in it stands as the part it follows has it)
+            wire(m, comp);
+            any = true;
             continue;
         }
         let was = m.assembly.open;
@@ -2677,6 +2763,7 @@ pub(crate) mod tests {
             for _ in 0..8 {
                 let mut any = solve_mates(&mut self.m);
                 any |= settle(&mut self.m, &mut self.bindings, &mut self.next);
+                self.rev = self.rev.max(self.next);
                 let rev = &mut self.rev;
                 any |= relink(&mut self.m, |_| {
                     *rev += 1;
@@ -2691,10 +2778,12 @@ pub(crate) mod tests {
             panic!("never settles");
         }
 
-        /// Every component is as its definition has it.
+        /// Every component is as its definition has it, and every definition that follows
+        /// another as that has it.
         pub(crate) fn check(&self) {
             let a = &self.m.assembly;
             let ix = Index::of(&self.m);
+            crate::variant::tests::check(a);
             for c in &a.comps {
                 let d = a.def(c.def).expect("a definition");
                 assert_eq!(
@@ -2718,7 +2807,7 @@ pub(crate) mod tests {
                 for &k in ix.kids(c.id) {
                     let kid = &a.comps[k];
                     let p = d.part(kid.slot).expect("its place");
-                    assert_eq!(p.def, kid.def);
+                    assert_eq!(p.def, kid.own());
                     let there = near(&p.at.then(&c.at), &kid.at);
                     assert!(there || bound || ix.moves(c.id, kid.slot), "{}", kid.name);
                     assert_eq!(p.loose.is_some(), kid.loose, "{} in {}", kid.name, c.name);
@@ -2792,7 +2881,7 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn shape(&mut self, id: u64, geom: Geometry) {
-            self.rev += 1;
+            self.rev = self.rev.max(self.next) + 1;
             let rev = self.rev;
             let b = self.body(id);
             (b.geom, b.rev) = (geom, rev);
@@ -3738,7 +3827,11 @@ pub(crate) mod tests {
     /// Random edits: whatever is done, the components settle and are as their definitions.
     #[test]
     fn components_settle_after_anything() {
-        let bent: usize = (0..12u64).into_par_iter().map(anything).sum();
+        // (SEEDS=5000 FROM=100 tries so many others)
+        let asked = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+        let from = asked("FROM").unwrap_or(0);
+        let all = from..from + asked("SEEDS").unwrap_or(60);
+        let bent: usize = all.into_par_iter().map(anything).sum();
         assert!(bent > 500, "{bent} flexible ones");
     }
 
@@ -3776,7 +3869,20 @@ pub(crate) mod tests {
                 let id = s.m[k].id;
                 let comps: Vec<u64> = s.m.assembly.comps.iter().map(|c| c.id).collect();
                 let comp = (!comps.is_empty()).then(|| comps[roll(comps.len())]);
-                match (roll(13), comp) {
+                match (roll(17), comp) {
+                    (13, Some(c)) if n < 150 => {
+                        let plane = ([roll(9) as f64, 0.0, 0.0], [1.0, roll(3) as f64, 0.5]);
+                        let (m, b, next) = (&mut s.m, &mut s.bindings, &mut s.next);
+                        let _ = crate::variant::mirror(m, b, next, c, &plane, &|_| None);
+                    }
+                    (14 | 15, Some(c)) => {
+                        let (m, b, next) = (&mut s.m, &mut s.bindings, &mut s.next);
+                        let _ = crate::variant::part_ways(m, b, next, c);
+                    }
+                    (16, Some(c)) => {
+                        let (m, b, next) = (&mut s.m, &mut s.bindings, &mut s.next);
+                        let _ = crate::variant::rejoin(m, b, next, c);
+                    }
                     (10 | 11, Some(c)) => {
                         let on = roll(3) > 0;
                         let _ = bend(&mut s.m, &mut s.bindings, &mut s.next, c, on);
@@ -3848,6 +3954,7 @@ pub(crate) mod tests {
                 at: turned(k as f64, k as f64),
                 loose: false,
                 held: None,
+                apart: None,
             });
             let mut b = s.m.list[0].clone();
             b.id = 20_000 + k;

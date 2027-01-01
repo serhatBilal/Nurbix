@@ -60,6 +60,7 @@ pub mod stretch;
 pub mod structure;
 pub mod surfacing;
 pub mod sweep;
+pub mod symmetry;
 pub mod tabs;
 pub mod tess;
 pub mod thread;

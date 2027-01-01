@@ -77,6 +77,7 @@ mod properties;
 mod pulling;
 mod punch;
 mod quality;
+mod through;
 pub(crate) use deviation::measured as deviation_measured;
 pub(crate) use quality::between;
 mod references;
@@ -549,6 +550,7 @@ pub struct NurbixApp {
     skeleton: Option<framing::SkeletonDialog>,
     framing: Option<framing::FrameDialog>,
     fitting: Option<fitting::FittingDialog>,
+    through: Option<through::CutDialog>,
     cutting: Option<cutlist::CutDialog>,
     /// Modify ▸ Feature pattern…, while open.
     feature_pattern: Option<patterns::FeaturePatternDialog>,
@@ -923,6 +925,7 @@ impl NurbixApp {
             skeleton: None,
             framing: None,
             fitting: None,
+            through: None,
             cutting: None,
             feature_pattern: None,
             standard_part: None,
@@ -1585,6 +1588,7 @@ impl eframe::App for NurbixApp {
         self.skeleton_ui(ctx);
         self.framing_ui(ctx);
         self.fitting_ui(ctx);
+        self.through_ui(ctx);
         self.cutting_ui(ctx);
         self.feature_pattern_ui(ctx);
         self.standard_part_ui(ctx);

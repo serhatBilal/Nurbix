@@ -690,7 +690,7 @@ impl NurbixApp {
                                 dv(ui, "Close holes up to", holes, 0.0, &mut geom_changed);
                             }
                         }
-                        M::Mirror(_) | M::Net { .. } | M::Flat(_) => {}
+                        M::Mirror(_) | M::Part { .. } | M::Net { .. } | M::Flat(_) => {}
                     }
                 }
                 Geometry::Pattern { how, .. } => {

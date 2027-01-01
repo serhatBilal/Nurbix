@@ -6,6 +6,7 @@ use crate::assembly::{self, Assembly};
 use crate::i18n::{tf, tr};
 use crate::model::{refresh_cache, world_bounds, Body};
 use crate::ui::icons::{self, Icon};
+use crate::variant;
 use eframe::egui;
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
@@ -30,6 +31,9 @@ impl NurbixApp {
     }
 
     pub(super) fn settle_components(&mut self) {
+        // (shapes that follow others are numbered as bodies are: what is changed next has to
+        // be told from them)
+        self.next_rev = self.next_rev.max(self.next_id);
         if self.at_rest.holds(&self.bodies, &self.settings.bindings) {
             return;
         }
@@ -212,6 +216,10 @@ impl NurbixApp {
         if comp == self.bodies.assembly.open {
             return;
         }
+        if comp.is_some_and(|c| self.bodies.assembly.is_image(c)) {
+            self.status = tr(variant::MIRRORED).into();
+            return;
+        }
         assembly::open(
             &mut self.bodies,
             &mut self.settings.bindings,
@@ -280,6 +288,35 @@ impl NurbixApp {
         if let Some(c) = self.bodies.assembly.comp(comp) {
             self.status = tf!("{} is a part of its own now", c.name);
         }
+    }
+
+    /// What is changed on component `comp` from now on is so there only; or (`on` false) it is
+    /// as its part again.
+    pub(super) fn part_component(&mut self, comp: u64, on: bool) {
+        self.settle_components();
+        let (before, params) = (self.bodies.clone(), self.param_state());
+        let parted = if on {
+            variant::part_ways
+        } else {
+            variant::rejoin
+        };
+        let (b, ids) = (&mut self.settings.bindings, &mut self.next_id);
+        let done = parted(&mut self.bodies, b, ids, comp);
+        let name = self.bodies.assembly.comp(comp).map(|c| c.name.clone());
+        let name = name.unwrap_or_default();
+        self.status = match done {
+            Ok(()) => {
+                self.push_undo_with(before, params);
+                self.selected_face = None;
+                self.selected_edge = None;
+                self.upload_pending = true;
+                match on {
+                    true => tf!("What is changed on {} is so here only now", name),
+                    false => tf!("{} is as its part again", name),
+                }
+            }
+            Err(e) => crate::i18n::tr_said(e),
+        };
     }
 
     pub(super) fn dissolve_component(&mut self, comp: u64) {
@@ -724,6 +761,11 @@ impl NurbixApp {
             return;
         };
         let (count, open) = (a.count(def), a.open == Some(shown));
+        let own = a.comp(shown).map_or(def, |c| c.own());
+        let like = a.def(own).and_then(|d| d.like.as_ref());
+        let like = like.and_then(|l| Some((a.def(l.of)?.name.clone(), l.mirrored)));
+        let image = a.is_image(shown);
+        let several = count > 1 || a.followed(def);
         // (of what moves in a flexible one that is told)
         let around = self.component_around_id(id).unwrap_or(shown);
         let bends = a.comp(around).is_some_and(|c| c.loose);
@@ -745,15 +787,39 @@ impl NurbixApp {
             } else {
                 "Edit in place"
             };
-            if ui.button(tr(word)).on_hover_text(tr(OPEN_HELP)).clicked() {
+            let r = ui.add_enabled(!image, egui::Button::new(tr(word)));
+            let r = r.on_disabled_hover_text(tr(variant::MIRRORED));
+            if r.on_hover_text(tr(OPEN_HELP)).clicked() {
                 let to = if open { None } else { Some(shown) };
                 self.open_component(to);
             }
-            let r = ui.add_enabled(count > 1, egui::Button::new(tr("Make independent")));
+            let alone = several || like.is_some();
+            let r = ui.add_enabled(alone, egui::Button::new(tr("Make independent")));
             if r.on_hover_text(tr(SEPARATE_HELP)).clicked() {
                 self.separate_component(shown);
             }
+            if several && !open {
+                let r = ui.button(tr("Change here only"));
+                if r.on_hover_text(tr(HERE_HELP)).clicked() {
+                    self.part_component(shown, true);
+                }
+            }
         });
+        match like {
+            Some((name, true)) => {
+                ui.weak(tf!("Mirror image of {}, which it follows", name));
+            }
+            Some((name, false)) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(tf!("Changed here only; else it follows {}", name));
+                    let r = ui.add_enabled(!open, egui::Button::new(tr("As its part again")));
+                    if r.on_hover_text(tr(REJOIN_HELP)).clicked() {
+                        self.part_component(shown, false);
+                    }
+                });
+            }
+            None => {}
+        }
         if let Some(name) = within.flatten() {
             ui.weak(tf!("in {}", name));
         }
@@ -872,5 +938,7 @@ impl NurbixApp {
 
 pub(super) const OPEN_HELP: &str = "open it where it is: its bodies move by themselves, new bodies go into it, and every other one of it changes along";
 pub(super) const FLEXIBLE_HELP: &str = "what is mated in it moves by itself, as those mates let it: drag it with Move. That is so here only: its part, and every other one of it, stays as it is";
+pub(super) const HERE_HELP: &str = "what is done to it from now on is done to this one only: a hole drilled through it where it is built in. Its part still is the one it follows";
+pub(super) const REJOIN_HELP: &str = "without what was changed here only";
 pub(super) const SEPARATE_HELP: &str =
     "a part of its own from now on: what is changed in it changes no other";

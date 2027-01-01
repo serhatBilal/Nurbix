@@ -246,6 +246,9 @@ pub enum Make {
     },
     /// The mirror image of the first source.
     Mirror(MirrorPlane),
+    /// The body of another part as it is, or its mirror image across the plane x = 0 of its
+    /// own coordinates (see `crate::variant`).
+    Part { mirrored: bool },
     /// The parallel surface of the first source.
     Offset { d: f64 },
     /// A surface through curves.
@@ -348,7 +351,8 @@ impl Make {
             },
             Make::Sheet { solid: true, .. } => "Extruded curves",
             Make::Sheet { .. } => "Extruded surface",
-            Make::Mirror(_) => "Mirror image",
+            Make::Mirror(_) | Make::Part { mirrored: true } => "Mirror image",
+            Make::Part { .. } => "Part",
             Make::Offset { .. } => "Offset surface",
             Make::Net { kind, .. } => match kind {
                 Net::Skin => "Skin surface",
@@ -426,6 +430,14 @@ impl Make {
                 .map_err(|e| e.to_string())
             }
             Make::Mirror(plane) => plane.image(&first()?.part()?),
+            Make::Part { mirrored } => {
+                let part = first()?.part()?;
+                match mirrored {
+                    true => (part.mirrored(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)))
+                        .ok_or_else(|| "the mirror plane has no direction".into()),
+                    false => Ok(part),
+                }
+            }
             Make::Offset { d } => nurbix_brep::surfacing::offset_part(&first()?.part()?, *d)
                 .map_err(|e| e.to_string()),
             Make::Net { kind, curves } => {
@@ -1135,6 +1147,95 @@ fn changed(g: &Geometry, f: &impl Fn(&Source) -> Option<Source>) -> Option<Geome
         }
         out
     })
+}
+
+/// Body `b` of a part as one that follows that part has it (see `crate::variant`), or its
+/// mirror image.
+pub fn like_part(b: &Body, mirrored: bool) -> Geometry {
+    Geometry::Linked {
+        from: vec![of_part(b)],
+        make: Make::Part { mirrored },
+    }
+}
+
+/// (Bodies are told apart within a part only: what this one followed there it follows no more.)
+fn of_part(b: &Body) -> Source {
+    let alone = taken(&b.geom, &|_| Taken::Gone);
+    Source {
+        body: None,
+        of: Arc::new(Operand {
+            geom: alone.unwrap_or_else(|| b.geom.clone()),
+            xf: Xform::IDENTITY,
+        }),
+        to: Xform::IDENTITY,
+        seen: Some(b.rev),
+    }
+}
+
+/// The revision the body of another part had that the history `g` is made on, if it is.
+pub fn seen_part(g: &Geometry) -> Option<Option<u64>> {
+    let mut stack = vec![g];
+    while let Some(g) = stack.pop() {
+        if let Geometry::Linked {
+            from,
+            make: Make::Part { .. },
+        } = g
+        {
+            return Some(from.first().and_then(|s| s.seen));
+        }
+        stack.extend(operands(g).into_iter().map(|o| &o.geom));
+    }
+    None
+}
+
+/// The history `g`, made on a body of another part, on that body as it is now.
+pub fn anew(g: &Geometry, b: &Body) -> Option<Geometry> {
+    on_part(g, &of_part(b))
+}
+
+fn on_part(g: &Geometry, source: &Source) -> Option<Geometry> {
+    mapped(g, &|g| match g {
+        Geometry::Linked {
+            make: make @ Make::Part { .. },
+            ..
+        } => Some(Geometry::Linked {
+            from: vec![source.clone()],
+            make: make.clone(),
+        }),
+        _ => None,
+    })
+}
+
+/// The history `g`, made on a body of another part, without that: for a file that has it.
+pub fn without_part(g: &Geometry) -> Option<Geometry> {
+    on_part(g, &Source::saved(None, None, Xform::IDENTITY))
+}
+
+/// Whether `g` is such a history.
+pub fn lacks_part(g: &Geometry) -> bool {
+    let mut found = Vec::new();
+    sources(g, &mut found);
+    let none = |s: &&Source| matches!(&s.of.geom, Geometry::Mesh(m) if m.triangles.is_empty());
+    seen_part(g).is_some() && found.iter().any(none)
+}
+
+/// The history `g`, made on a body of another part as it is, with the history of that one as
+/// its own.
+pub fn itself(g: &Geometry) -> Option<Geometry> {
+    let once = |g: &Geometry| {
+        mapped(g, &|g| match g {
+            Geometry::Linked {
+                from,
+                make: Make::Part { mirrored: false },
+            } => from.first().map(|s| s.of.geom.clone()),
+            _ => None,
+        })
+    };
+    let mut out = once(g)?;
+    while let Some(more) = once(&out) {
+        out = more;
+    }
+    Some(out)
 }
 
 /// `g` with its sketches changed as `f` says; `None` when it changes none.

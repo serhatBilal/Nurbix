@@ -158,6 +158,8 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                         (Run(Cmd::Move), Icon::Move, "Move"),
                         (Run(Cmd::Duplicate), Icon::Copy, "Duplicate"),
                         (Run(Cmd::Pattern), Icon::Pattern, "Pattern"),
+                        (Run(Cmd::Mirror), Icon::Mirror, "Mirror"),
+                        (Run(Cmd::CutParts), Icon::Boolean, "Cut through"),
                     ],
                 ),
                 (

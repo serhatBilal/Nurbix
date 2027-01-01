@@ -153,6 +153,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Flexible components.** A cylinder, a hinge or any other sub-assembly can be made *flexible*: what is mated in it
   moves by itself, there only, while its part and every other one of it stay as they are. Mate the rod of a cylinder
   to an arm, drag the arm, and the cylinder follows. Assistants have it as `flexible`.
+- **Mirrored components.** Mirror now takes components: bolts, shafts and plates that are their own mirror image are
+  used again, a part with a left and a right gets an image that follows it. Nurbix finds out which is which from
+  the faces. Assistants use `mirror` for it.
+- **Cut through parts** (Assembly): a hole drilled through everything a body goes through, where the parts are put
+  together. It is there only, and the part stays whole, or in every one of the part. Any other step can be put on
+  one component alone as well (*Change here only*). Assistants have them as `cut_through` and `here_only`.
 
 ### Fixed
 - **Mates that contradict each other** no longer push two bodies on and on across the model: they stay where they are,

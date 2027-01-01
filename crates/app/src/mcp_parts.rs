@@ -7,7 +7,8 @@ use crate::doc::Binding;
 use crate::files;
 use crate::mating::{give, grip_of_faces, kinds, make};
 use crate::mcp::{arr3, indices, num, round, string, text, vec3, Session};
-use crate::model::{euler_from_matrix, mate_problem, within_one, Body, MateKind};
+use crate::model::{euler_from_matrix, mate_problem, within_one, Body, Geometry, MateKind};
+use crate::variant;
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
 use serde_json::{json, Value};
@@ -72,6 +73,10 @@ pub(crate) fn tools() -> Vec<Value> {
          "inputSchema": schema(json!({"component": name}), &["component"])}),
         json!({"name": "flexible", "description": "Let what is mated within a component move by itself, as those mates let it (a cylinder's rod, a hinge's leaf): its place there is then this one component's own, set with `drive` or by mates to other bodies; its part and every other one of it stay as they are. `on`: false makes it rigid again, as its part has it.",
          "inputSchema": schema(json!({"component": name, "on": {"type": "boolean", "description": "default yes"}}), &["component"])}),
+        json!({"name": "here_only", "description": "Let a component have steps of its own: what is done to its bodies from then on (a hole, a boolean) is so in this one only, while it still follows its part, and is counted with it in `bom`. `on`: false takes those steps away again.",
+         "inputSchema": schema(json!({"component": name, "on": {"type": "boolean", "description": "default yes"}}), &["component"])}),
+        json!({"name": "cut_through", "description": "Cut a body out of others where they stand, e.g. a cylinder out of two plates and the frame behind them: a hole drilled through parts put together. In components the cut is in those components only (they follow their part as before), or with `here_only`: false in the part, and so in every one of it.",
+         "inputSchema": schema(json!({"tool": body, "bodies": {"type": "array", "items": any, "description": "what to cut; default all solids it goes through, but for bolts and the like"}, "here_only": {"type": "boolean", "description": "default yes"}, "keep": {"type": "boolean", "description": "leave the tool in the model (default no)"}}), &["tool"])}),
         json!({"name": "take_apart", "description": "Take a component away and leave its bodies where they are.",
          "inputSchema": schema(json!({"component": name}), &["component"])}),
         json!({"name": "mate", "description": "Hold a body (with its component) by one of its faces to a face of another body, which stays; numbers from `faces`. Two planes: touch (default), flush, parallel, perpendicular, angle; two cylinders or cones: hinge (default; it turns), slider (it slides), coaxial; two spheres: ball; a plane, a cylinder or a sphere and another of them: tangent; a sphere and a cylinder: on_axis (its centre on the axis). Two face numbers instead of one stand for what lies midway between them, e.g. the two sides of a slot: centred (default). `to_edges` instead of `to_face`: path, a point of the face (its middle, axis or centre) runs along those edges. cam: a roller, ball or flat face keeps touching the outline of the cam whose end or round side `to_face` is. `value`: the gap of touch, flush and centred (mm), the angle, the turn of a hinge (degrees), the slide of a slider or the way along a path (mm). Mates may close a loop, as in a linkage. They go along with their faces when a shape is changed.",
@@ -424,6 +429,108 @@ impl Session {
         Ok(self.told(comp))
     }
 
+    pub(crate) fn here_only(&mut self, args: &Value) -> Result<Value, String> {
+        let comp = self.component_of(args, "component")?;
+        let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
+        self.with_ids(|m, b, id| match on {
+            true => variant::part_ways(m, b, id, comp),
+            false => variant::rejoin(m, b, id, comp),
+        })?;
+        self.refresh();
+        Ok(self.told(comp))
+    }
+
+    /// The mirror image of component `comp` as a component.
+    pub(crate) fn mirror_component(
+        &mut self,
+        comp: u64,
+        (point, normal): (Vec3, Vec3),
+    ) -> Result<Value, String> {
+        self.refresh();
+        let part = |b: &Body| {
+            let built = self.cache.current(b).and_then(|c| c.part.clone());
+            built.or_else(|| b.geom.part())
+        };
+        let shapes = crate::own_image::shapes(&self.bodies, &[comp], &part)?;
+        let same = crate::own_image::planes(&shapes);
+        let plane = ([point.x, point.y, point.z], [normal.x, normal.y, normal.z]);
+        let same = |d: u64| same.get(&d).copied();
+        let made = self.with_ids(|m, b, id| variant::mirror(m, b, id, comp, &plane, &same))?;
+        self.refresh();
+        let a = &self.bodies.assembly;
+        let def = |c: u64| a.comp(c).map(|c| c.def);
+        let said = match def(made) == def(comp) {
+            true => "its own mirror image: one more of the same part",
+            false => "a part that is the mirror image and follows it",
+        };
+        let mut told = self.told(made);
+        if let Some(t) = told.pointer_mut("/content/0/text") {
+            *t = json!(format!("{}\n{said}", t.as_str().unwrap_or("")));
+        }
+        Ok(told)
+    }
+
+    pub(crate) fn cut_through(&mut self, args: &Value) -> Result<Value, String> {
+        let here = args.get("here_only").and_then(Value::as_bool);
+        let keep = args.get("keep").and_then(Value::as_bool).unwrap_or(false);
+        let name = string(args, "tool")?;
+        let k = self.index(name)?;
+        let (tool, built_in) = (self.bodies[k].id, self.bodies[k].member.is_some());
+        if built_in && !keep {
+            return Err(format!("'{name}' is in a component: give keep: true"));
+        }
+        self.refresh();
+        let of: Vec<u64> = match args.get("bodies").and_then(Value::as_array) {
+            Some(list) => {
+                let mut ids = Vec::new();
+                for n in list {
+                    let n = n.as_str().ok_or("'bodies' must be names")?;
+                    match self.component(n) {
+                        Some(c) => ids.extend(self.bodies_under(c)),
+                        None => ids.push(self.bodies[self.index(n)?].id),
+                    }
+                }
+                ids
+            }
+            None => {
+                let found = crate::model::crossed_by(&self.bodies, &self.cache, tool);
+                let met = |id: u64| found.clashes.iter().any(|c| c.a == id || c.b == id);
+                let drilled = |b: &&Body| {
+                    let whole = crate::model::whole_geometry(b);
+                    b.id != tool && met(b.id) && !matches!(whole, Geometry::Fastener(_))
+                };
+                self.bodies.iter().filter(drilled).map(|b| b.id).collect()
+            }
+        };
+        if of.is_empty() {
+            return Err(format!("'{name}' goes through no other solid"));
+        }
+        let here = here.unwrap_or(true);
+        self.with_ids(|m, b, id| crate::through::cut(m, b, id, (tool, &of), here))?;
+        if !keep {
+            self.bodies.retain(|b| b.id != tool);
+            self.settings.bindings.retain(|x| x.body != tool);
+        }
+        self.refresh();
+        let names = self.names().bodies;
+        let mut out = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let id = self.bodies[i].id;
+            if !of.contains(&id) {
+                continue;
+            }
+            if let Some(e) = self.cache.get(id).and_then(|c| c.error.clone()) {
+                return Err(format!("{name}: {e}"));
+            }
+            out.push(self.summary_at(i, name));
+        }
+        Ok(text(format!(
+            "cut out of {}\n{}",
+            out.len(),
+            out.join("\n")
+        )))
+    }
+
     /// `separate` and `take_apart`.
     pub(crate) fn part_component(&mut self, args: &Value, own: bool) -> Result<Value, String> {
         let comp = self.component_of(args, "component")?;
@@ -483,6 +590,13 @@ impl Session {
             }
             if c.loose {
                 s += ", flexible";
+            }
+            if let Some((l, of)) = (def.like.as_ref()).and_then(|l| Some((l, a.def(l.of)?))) {
+                s += match l.mirrored {
+                    true => ", the mirror image",
+                    false => ", with steps of its own",
+                };
+                s += &format!(" of part \"{}\"", of.name);
             }
             if let Some(same) = first.get(&c.def).filter(|_| !c.loose) {
                 out.push(format!("{s}, the same part as {}", names.comps[same]));
@@ -1311,5 +1425,76 @@ mod tests {
         let mut bad = run;
         bad["kind"] = json!("cam");
         assert!(tool(&mut s, "mate", bad).is_err());
+    }
+
+    #[test]
+    fn components_are_mirrored_and_cut_where_they_stand() {
+        let mut s = Session::default();
+        for (name, size, at) in [
+            ("Foot", [40, 20, 5], [10, 0, 0]),
+            ("Rib", [5, 20, 30], [10, 0, 5]),
+            ("Base", [200, 60, 4], [-100, -20, -4]),
+        ] {
+            let what = json!({"shape": "box", "size": size, "at": at, "name": name});
+            ok(&mut s, "create", what);
+        }
+        let both = json!({"a": "Foot", "b": "Rib", "op": "union", "name": "Angle"});
+        ok(&mut s, "boolean", both);
+        let pin = json!({"shape": "cylinder", "size": [3, 30], "at": [30, 5, -10], "name": "Pin"});
+        ok(&mut s, "create", pin.clone());
+        ok(
+            &mut s,
+            "cut_through",
+            json!({"tool": "Pin", "bodies": ["Angle"]}),
+        );
+        ok(
+            &mut s,
+            "component",
+            json!({"bodies": ["Angle"], "name": "Angle"}),
+        );
+        let across = json!({"body": "Angle:1", "normal": [1, 0, 0]});
+        let t = ok(&mut s, "mirror", across);
+        assert!(t.contains("follows it"), "{t}");
+        let whole = volume(&mut s, "Angle:1/Angle");
+        let image = "Angle mirror:1/Angle";
+        assert!((volume(&mut s, image) - whole).abs() < 1e-6 * whole);
+        assert!((centre(&mut s, image).x + centre(&mut s, "Angle:1/Angle").x).abs() < 1e-6);
+        // the base is its own image
+        ok(
+            &mut s,
+            "component",
+            json!({"bodies": ["Base"], "name": "Base"}),
+        );
+        let up = json!({"body": "Base:1", "normal": [0, 0, 1], "point": [0, 0, 60]});
+        let t = ok(&mut s, "mirror", up);
+        assert!(t.contains("same part"), "{t}");
+        // drilled through two parts: there only
+        let mut pin = pin;
+        pin["at"] = json!([40, 15, -10]);
+        ok(&mut s, "create", pin);
+        let t = ok(&mut s, "cut_through", json!({"tool": "Pin"}));
+        assert!(t.starts_with("cut out of 2"), "{t}");
+        let hole = |h: f64| std::f64::consts::PI * 9.0 * h;
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 2e-3 * b, "{a} {b}");
+        near(volume(&mut s, "Angle:1/Angle"), whole - hole(5.0));
+        near(volume(&mut s, image), whole);
+        near(volume(&mut s, "Base:1/Base"), 48_000.0 - hole(4.0));
+        near(volume(&mut s, "Base:2/Base"), 48_000.0);
+        let t = ok(&mut s, "tree", json!({}));
+        assert!(t.contains("with steps of its own of part \"Base\""), "{t}");
+        assert!(t.contains("the mirror image of part \"Angle\""), "{t}");
+        ok(
+            &mut s,
+            "here_only",
+            json!({"component": "Base:1", "on": false}),
+        );
+        near(volume(&mut s, "Base:1/Base"), 48_000.0);
+        // (what is changed in a part reaches its image)
+        let e = tool(
+            &mut s,
+            "here_only",
+            json!({"component": "Base:1", "on": false}),
+        );
+        assert!(e.unwrap_err().contains("no steps of its own"));
     }
 }

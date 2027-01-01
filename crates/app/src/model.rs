@@ -3011,6 +3011,9 @@ pub fn bom_groups(
 ) -> (Vec<BomLine>, Vec<Option<usize>>) {
     let mut lines: Vec<BomLine> = Vec::new();
     let mut of = vec![None; bodies.len()];
+    // (the bodies of parts met, by their places there, whether as the part has them, and their
+    // lines)
+    let mut parts: Vec<(u64, u32, bool, usize)> = Vec::new();
     for (bi, b) in bodies.iter().enumerate() {
         if !b.visible {
             continue;
@@ -3043,7 +3046,21 @@ pub fn bom_groups(
                 }
                 && l.card.agrees(&b.card)
         };
-        match lines.iter().position(same) {
+        // (a body of a component changed here only is counted with its part, as that is made)
+        let of_part = b.member.map(|p| (p.part, p.slot, p.def == p.part));
+        let with = |x: &(u64, u32, bool, usize)| of_part.is_some_and(|p| (p.0, p.1) == (x.0, x.1));
+        let known = parts.iter().position(with);
+        let line = (known.map(|k| parts[k].3)).or_else(|| lines.iter().position(same));
+        if let (Some((_, _, true)), Some(k)) = (of_part, known) {
+            if !parts[k].2 {
+                lines[parts[k].3].unit_mass = mass;
+                parts[k].2 = true;
+            }
+        }
+        if let (Some(p), None) = (of_part, known) {
+            parts.push((p.0, p.1, p.2, line.unwrap_or(lines.len())));
+        }
+        match line {
             Some(i) => {
                 lines[i].qty += 1;
                 lines[i].bodies.push(b.id);
@@ -3098,19 +3115,27 @@ pub fn bom_tree(
         let mut out: Vec<(usize, BomLine)> = Vec::new();
         let mut seen: Vec<(u64, usize)> = Vec::new();
         for c in kids.get(&at).into_iter().flatten() {
-            if let Some((_, line)) = seen.iter().find(|(d, _)| *d == c.def) {
+            // (one with a hole of its own is of the same part, which is told as it is made)
+            let part = a.part_of(c.def);
+            if let Some((_, line)) = seen.iter().find(|(d, _)| *d == part) {
                 out[*line].1.qty += 1;
                 continue;
             }
-            let inside = level(Some(c.id), depth + 1, all, mass_of);
+            let mut inside = level(Some(c.id), depth + 1, all, mass_of);
+            if c.def != part {
+                let beside = kids.get(&at).into_iter().flatten();
+                let plain = beside.filter(|k| k.def == part);
+                let mut plain = plain.map(|k| level(Some(k.id), depth + 1, all, mass_of));
+                inside = plain.find(|l| !l.is_empty()).unwrap_or(inside);
+            }
             if inside.is_empty() {
                 // (hidden)
                 continue;
             }
             let direct = inside.iter().filter(|(d, _)| *d == depth + 1);
             let mass: Option<f64> = direct.map(|(_, l)| l.total_mass()).sum();
-            seen.push((c.def, out.len()));
-            let name = a.def(c.def).map_or(String::new(), |d| d.name.clone());
+            seen.push((part, out.len()));
+            let name = a.def(part).map_or(String::new(), |d| d.name.clone());
             let of_one = inside.first().map_or(1.0, |(_, l)| l.density);
             let one = inside.iter().all(|(_, l)| l.density == of_one);
             out.push((
@@ -4780,6 +4805,16 @@ pub(crate) fn nudged(m: &TriMesh, d: f64) -> TriMesh {
 /// smaller one: faces that only touch are no interference), largest overlap first. `cache`
 /// must be up to date.
 pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
+    clashes(bodies, cache, None)
+}
+
+/// The visible solids body `tool` goes through (see [`interferences`]).
+pub fn crossed_by(bodies: &[Body], cache: &BuiltCache, tool: u64) -> ClashReport {
+    clashes(bodies, cache, Some(tool))
+}
+
+/// Of body `only` alone, where that is given.
+fn clashes(bodies: &[Body], cache: &BuiltCache, only: Option<u64>) -> ClashReport {
     use rayon::prelude::*;
     struct Solid {
         id: u64,
@@ -4833,6 +4868,9 @@ pub fn interferences(bodies: &[Body], cache: &BuiltCache) -> ClashReport {
     for i in 0..solids.len() {
         for j in i + 1..solids.len() {
             let (a, b) = (&solids[i], &solids[j]);
+            if only.is_some_and(|id| a.id != id && b.id != id) {
+                continue;
+            }
             let pad = 1e-9 * (a.hi - a.lo).length().max((b.hi - b.lo).length());
             let apart = (a.hi.x < b.lo.x - pad || b.hi.x < a.lo.x - pad)
                 || (a.hi.y < b.lo.y - pad || b.hi.y < a.lo.y - pad)

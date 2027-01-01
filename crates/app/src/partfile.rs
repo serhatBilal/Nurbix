@@ -165,9 +165,11 @@ fn definition(mut m: Model, name: String) -> (Def, Vec<Def>) {
         at: Xform::IDENTITY,
         loose: false,
         held: None,
+        apart: None,
     };
+    Arc::make_mut(&mut m.assembly).open = None;
+    crate::variant::turn_open(&mut m, &mut Vec::new());
     let a = Arc::make_mut(&mut m.assembly);
-    a.open = None;
     for c in a.comps.iter_mut().filter(|c| c.parent.is_none()) {
         (c.parent, c.slot) = (Some(whole.id), c.id as u32);
     }
@@ -289,7 +291,9 @@ pub fn put(
             *next_rev += 1;
             p.body.rev = *next_rev;
         }
+        d.like = d.like.take().and_then(|l| l.renumbered(&here));
     }
+    crate::variant::refill(&mut new, true);
     let ids: HashSet<u64> = new.iter().map(|d| d.id).collect();
     let a = Arc::make_mut(&mut m.assembly);
     a.defs.retain(|d| !ids.contains(&d.id));
@@ -345,9 +349,11 @@ pub fn exchange(
         .map(|k| k.id)
         .collect();
     let before = m.assembly.clone();
+    // (it is so where the one around it follows another, too)
+    crate::variant::stand_in(m, comp, def);
     let a = Arc::make_mut(&mut m.assembly);
     for c in a.comps.iter_mut().filter(|c| places.contains(&c.id)) {
-        c.def = def;
+        (c.def, c.apart) = (def, None);
         c.name = name.clone().unwrap_or_else(|| c.name.clone());
     }
     let outer = a.defs.iter_mut().find(|d| Some(d.id) == around);
@@ -569,6 +575,12 @@ pub fn refresh(
 pub fn project_of(m: &Model, def: u64, settings: &Settings) -> Option<(Model, Settings)> {
     let a = &m.assembly;
     let d = a.def(def)?;
+    if d.like.is_some() {
+        // (alone it follows none)
+        let mut m = m.clone();
+        crate::variant::untie(&mut m, def);
+        return project_of(&m, def, settings);
+    }
     let mut out = Model::default();
     let mut bindings = Vec::new();
     // the definitions in it, with numbers clear of the places
@@ -594,6 +606,7 @@ pub fn project_of(m: &Model, def: u64, settings: &Settings) -> Option<(Model, Se
         at: Xform::IDENTITY,
         loose: false,
         held: None,
+        apart: None,
     };
     next += 1;
     let b = Arc::make_mut(&mut out.assembly);
@@ -606,6 +619,7 @@ pub fn project_of(m: &Model, def: u64, settings: &Settings) -> Option<(Model, Se
         // (one within another part's file that comes along keeps to that)
         x.within = x.within.and_then(|(t, n)| Some((*number.get(&t)?, n)));
         x.within = x.within.filter(|w| w.0 != number[&def]);
+        x.like = x.like.and_then(|l| l.renumbered(&number));
         if x.id == number[&def] {
             (x.file, x.within) = (None, None);
         }
@@ -621,6 +635,7 @@ pub fn project_of(m: &Model, def: u64, settings: &Settings) -> Option<(Model, Se
         at: p.at,
         loose: p.loose.is_some(),
         held: None,
+        apart: None,
     }));
     let ids: HashMap<u32, u64> = d.pieces.iter().map(|p| (p.slot, p.slot as u64)).collect();
     for p in &d.pieces {
@@ -666,6 +681,8 @@ pub fn tie(
     def: u64,
     read: Read,
 ) {
+    // (it follows the file from now on, and no other part)
+    crate::variant::untie(m, def);
     let a = Arc::make_mut(&mut m.assembly);
     // parts in it that are in others as well are its own from now on
     let inner: Vec<u64> = a
@@ -701,13 +718,17 @@ pub fn tie(
         .map(|x| own.get(x).copied().unwrap_or(*x))
         .chain([def])
         .collect();
+    let now = |id: u64| (id, own.get(&id).copied().unwrap_or(id));
+    let all: HashMap<u64, u64> = a.defs.iter().map(|d| now(d.id)).collect();
     for d in a.defs.iter_mut().filter(|d| inside.contains(&d.id)) {
         for p in &mut d.parts {
             p.def = own.get(&p.def).copied().unwrap_or(p.def);
         }
+        d.like = d.like.take().and_then(|l| l.renumbered(&all));
     }
     for c in a.comps.iter_mut().filter(|c| mine.contains(&c.id)) {
         c.def = own.get(&c.def).copied().unwrap_or(c.def);
+        c.apart = c.apart.map(|d| own.get(&d).copied().unwrap_or(d));
     }
     // the definitions in it have their numbers in the file ([`project_of`]'s)
     let used = |d: &Def| {

@@ -337,7 +337,10 @@ pub fn activate(m: &mut Model, s: &mut Settings, k: Option<usize>, rev: u64) -> 
         }
     }
     match crate::expr::eval_table(&s.effective_parameters()) {
-        Ok(vars) => crate::params::drive(m, &s.bindings, &vars, rev).1,
+        Ok(vars) => {
+            crate::variant::drive(m, &vars, &mut rev.clone());
+            crate::params::drive(m, &s.bindings, &vars, rev).1
+        }
         Err((row, why)) => vec![format!("{}: {why}", s.parameters[row].0)],
     }
 }
@@ -361,6 +364,7 @@ pub fn bring_up(
         any |= crate::model::solve_mates(m);
         any |= crate::params::drive_places(m, &s.bindings, &vars).0;
         any |= crate::assembly::settle(m, &mut s.bindings, next_id);
+        *next_rev = (*next_rev).max(*next_id);
         let mut rev = || {
             *next_rev += 1;
             *next_rev

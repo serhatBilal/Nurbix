@@ -26,6 +26,8 @@ pub(super) enum TreeAction {
     More(u64),
     Separate(u64),
     Bend(u64, bool),
+    /// What is changed on it is so there only, or it is as its part again.
+    HereOnly(u64, bool),
     Dissolve(u64),
     RenameComponent(u64),
     DeleteComponent(u64),
@@ -367,10 +369,25 @@ impl Rows<'_> {
             if c.loose {
                 ui.weak(tr("flexible"));
             }
+            let like = app
+                .bodies
+                .assembly
+                .def(c.own())
+                .and_then(|d| d.like.as_ref());
+            match like.map(|l| l.mirrored) {
+                Some(true) => ui.weak(tr("mirror image")),
+                Some(false) => ui.weak(tr("changed here only")),
+                None => ui.response(),
+            };
         });
         resp.context_menu(|ui| {
-            use super::components::{FLEXIBLE_HELP, OPEN_HELP, SEPARATE_HELP};
+            use super::components::{
+                FLEXIBLE_HELP, HERE_HELP, OPEN_HELP, REJOIN_HELP, SEPARATE_HELP,
+            };
             let a = &app.bodies.assembly;
+            let like = a.def(c.own()).and_then(|d| d.like.as_ref());
+            let here = like.is_some_and(|l| !l.mirrored);
+            let several = count > 1 || a.followed(c.def);
             let bends = c.loose || a.stiff(c.def).is_none();
             let open = if is_open {
                 (Icon::Check, "Finish editing", TreeAction::Open(None))
@@ -382,7 +399,7 @@ impl Rows<'_> {
                 )
             };
             let entries = [
-                (open, true, OPEN_HELP),
+                (open, !a.is_image(c.id), OPEN_HELP),
                 (
                     (Icon::Copy, "Put in another", TreeAction::More(c.id)),
                     true,
@@ -390,8 +407,26 @@ impl Rows<'_> {
                 ),
                 (
                     (Icon::Split, "Make independent", TreeAction::Separate(c.id)),
-                    count > 1,
+                    several || like.is_some(),
                     SEPARATE_HELP,
+                ),
+                (
+                    (
+                        Icon::Boolean,
+                        "Change here only",
+                        TreeAction::HereOnly(c.id, true),
+                    ),
+                    several && !is_open,
+                    HERE_HELP,
+                ),
+                (
+                    (
+                        Icon::Unify,
+                        "As its part again",
+                        TreeAction::HereOnly(c.id, false),
+                    ),
+                    here && !is_open,
+                    REJOIN_HELP,
                 ),
                 (
                     (
@@ -1033,6 +1068,7 @@ impl NurbixApp {
             TreeAction::More(comp) => self.duplicate_components(&[comp]),
             TreeAction::Separate(comp) => self.separate_component(comp),
             TreeAction::Bend(comp, loose) => self.bend_component(comp, loose),
+            TreeAction::HereOnly(comp, on) => self.part_component(comp, on),
             TreeAction::Dissolve(comp) => self.dissolve_component(comp),
             TreeAction::RenameComponent(comp) => {
                 let name = self.bodies.assembly.def_of(comp).map(|d| d.name.clone());

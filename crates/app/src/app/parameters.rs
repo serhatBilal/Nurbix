@@ -33,6 +33,7 @@ impl NurbixApp {
         if let Some(f) = failed.first() {
             self.status = tf!("Parameters: {}", f);
         }
+        let any = any | crate::variant::drive(&mut self.bodies, &vars, &mut self.next_id);
         self.upload_pending |= any;
         any
     }
