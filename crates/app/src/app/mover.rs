@@ -93,7 +93,7 @@ fn reading(handle: Handle, c: Vec3, ray: (Vec3, Vec3)) -> Option<[f64; 2]> {
 }
 
 /// The least of 1, 2, 5, 10, 20… (in `unit`s) not below `least`.
-pub(super) fn round_step(least: f64, unit: f64) -> f64 {
+pub(crate) fn round_step(least: f64, unit: f64) -> f64 {
     let x = (least / unit).max(1e-9);
     let ten = 10f64.powf(x.log10().floor());
     let k = [1.0, 2.0, 5.0, 10.0].into_iter().find(|k| k * ten >= x);

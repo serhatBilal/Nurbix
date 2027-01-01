@@ -735,6 +735,7 @@ fn same_shape(a: &Body, b: &Body) -> bool {
         && a.density == b.density
         && a.xf == b.xf
         && a.callouts == b.callouts
+        && (Arc::ptr_eq(&a.looks, &b.looks) || a.looks == b.looks)
         && a.card == b.card
 }
 
@@ -1231,6 +1232,7 @@ fn shapes(m: &mut Model, bindings: &mut Vec<Binding>) -> bool {
                 density: from.density,
                 mates: b.mates.clone(),
                 callouts: from.callouts.clone(),
+                looks: from.looks.clone(),
                 card: from.card.clone(),
                 visible: if used { from.visible } else { b.visible },
                 used: if used { from.used } else { b.used },
@@ -2119,6 +2121,9 @@ fn mark(m: &Model, bindings: &[Binding]) -> u64 {
         for x in b.color {
             add(h, x.to_bits() as u64);
         }
+        if !b.looks.is_empty() {
+            text(h, &format!("{:?}", b.looks));
+        }
         text(h, &b.name);
         add(h, b.used as u64);
         if let Some(p) = b.member {
@@ -2731,6 +2736,7 @@ pub(crate) mod tests {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            looks: Default::default(),
             card: Default::default(),
             member: None,
         }

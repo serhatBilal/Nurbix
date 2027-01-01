@@ -5,7 +5,7 @@ use super::NurbixApp;
 use crate::i18n::{tf, tr};
 use crate::model::refresh_cache;
 use eframe::egui;
-use nurbix_mesh::render::{png, render, Image, Material, Object, Settings, View};
+use nurbix_mesh::render::{png, render, Image, Object, Settings, View};
 use nurbix_nurbs::Vec3;
 use std::sync::mpsc::Receiver;
 
@@ -70,31 +70,14 @@ impl NurbixApp {
     /// The visible bodies as render objects (world space, smooth normals, linear colours).
     fn render_objects(&mut self) -> Vec<Object> {
         refresh_cache(&self.bodies, &mut self.cache);
-        let st = &self.render;
-        self.bodies
-            .iter()
-            .filter(|b| b.visible)
-            .filter_map(|b| {
-                let built = self.cache.get(b.id)?;
-                let wx = b.world_xform();
-                let m = &built.mesh;
-                let mut mesh = nurbix_mesh::TriMesh {
-                    vertices: m.vertices.iter().map(|v| wx.point(*v)).collect(),
-                    normals: m.normals.iter().map(|n| wx.dir(*n)).collect(),
-                    triangles: m.triangles.clone(),
-                };
-                if mesh.normals.len() != mesh.vertices.len() {
-                    mesh.normals.clear();
-                }
-                Some(Object {
-                    mesh,
-                    material: Material {
-                        color: b.color.map(|c| (c as f64).max(0.0).powf(2.2)),
-                        metallic: st.metallic,
-                        roughness: st.roughness,
-                    },
-                })
-            })
+        let plain = crate::look::Finish {
+            metallic: self.render.metallic as f32,
+            roughness: self.render.roughness as f32,
+            ..Default::default()
+        };
+        crate::look::objects(&self.shown_bodies(), &self.cache, &plain)
+            .into_iter()
+            .map(|(_, o)| o)
             .collect()
     }
 

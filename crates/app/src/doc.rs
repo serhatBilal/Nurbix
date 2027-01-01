@@ -46,7 +46,7 @@ enum PlaneDto {
 
 /// A face: its number, its middle and its name (hashed).
 #[derive(Serialize, Deserialize, Clone, Copy)]
-struct FaceDto {
+pub(crate) struct FaceDto {
     index: usize,
     at: [f64; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,7 +237,7 @@ impl EndDto {
     }
 }
 
-fn face_to(f: &crate::model::FaceRef) -> FaceDto {
+pub(crate) fn face_to(f: &crate::model::FaceRef) -> FaceDto {
     FaceDto {
         index: f.index,
         at: f.at,
@@ -245,7 +245,7 @@ fn face_to(f: &crate::model::FaceRef) -> FaceDto {
     }
 }
 
-fn face_from(f: FaceDto) -> crate::model::FaceRef {
+pub(crate) fn face_from(f: FaceDto) -> crate::model::FaceRef {
     crate::model::FaceRef {
         index: f.index,
         at: f.at,
@@ -2342,6 +2342,8 @@ struct BodyDto {
     mates: Vec<MateDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     callouts: Vec<CalloutDto>,
+    #[serde(default, skip_serializing_if = "crate::lookfile::LooksDto::is_empty")]
+    looks: crate::lookfile::LooksDto,
     #[serde(default, skip_serializing_if = "Card::is_empty")]
     card: Card,
     visible: bool,
@@ -4966,6 +4968,7 @@ fn body_to(b: &Body, live: &Live, thin: bool) -> BodyDto {
         mate: None,
         mates: b.mates.iter().map(mate_to).collect(),
         callouts: b.callouts.iter().map(callout_to).collect(),
+        looks: crate::lookfile::looks_to(&b.looks),
         card: b.card.clone(),
         visible: b.visible,
         used: b.used,
@@ -4995,6 +4998,7 @@ fn body_from(b: BodyDto) -> Result<(Body, usize), String> {
             .into_iter()
             .map(callout_from)
             .collect::<Result<_, _>>()?,
+        looks: crate::lookfile::looks_from(b.looks)?,
         card: b.card,
         visible: b.visible,
         // (a passing one: see `wake`)
@@ -5417,6 +5421,7 @@ mod tests {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            looks: Default::default(),
             card: Default::default(),
             member: None,
         }

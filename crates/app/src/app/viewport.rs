@@ -141,7 +141,7 @@ impl NurbixApp {
         self.hose_input(ui, rect, &resp);
         self.harness_input(ui, rect, &resp);
         self.refresh_pmi();
-        let tolerancing = self.tol_input(ui, rect, &resp);
+        let tolerancing = self.tol_input(ui, rect, &resp) || self.look_input(ui, rect, &resp);
         let taken = tolerancing
             || self.mover_busy()
             || self.net_busy()
@@ -411,7 +411,11 @@ impl NurbixApp {
             let mut scene = assemble_scene(
                 &shown,
                 &self.cache,
-                &self.picked_bodies(),
+                // (while it is painted a body is not tinted for being picked)
+                &match self.look_tool {
+                    Some(_) => Vec::new(),
+                    None => self.picked_bodies(),
+                },
                 picked.as_ref().map(|(id, v)| (*id, v.as_slice())),
                 faces.as_ref().map(|(id, f)| (*id, f.as_slice())),
                 self.analysis,
@@ -704,6 +708,7 @@ impl NurbixApp {
         self.draw_select_box(ui, rect);
         self.hover_ui(ui, rect, &resp);
         self.tol_paint(ui, rect);
+        self.look_paint(ui, rect);
         self.view_cube(ui, rect);
         self.view_bar(ui, rect);
         self.open_component_bar(ui, rect);

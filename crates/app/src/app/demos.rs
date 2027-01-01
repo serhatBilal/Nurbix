@@ -494,6 +494,7 @@ impl NurbixApp {
                 app.drawing_open = true;
             }
             (_, Some(d)) if d.starts_with("hose") => app.demo_hose(d),
+            (_, Some(d)) if d.starts_with("looks") => app.demo_looks(d),
             (_, Some("harness-sheet")) => {
                 app.demo_harness("harness");
                 app.settings.drawing.sheets[0].cut_table = true;
@@ -3184,6 +3185,176 @@ impl NurbixApp {
         self.work.inline = false;
     }
 
+    /// Things of different looks on a floor plate: knurled and brushed metal, glass, wood, cloth,
+    /// a lamp and a picture stuck on ("looks"); rendered ("looks-render"), or the window on them
+    /// ("looks-window", "looks-faces", "looks-picture").
+    fn demo_looks(&mut self, what: &str) {
+        use crate::look::{Looks, Paint, Ready, Sticker};
+        use crate::model::FaceRef;
+        use nurbix_brep::primitives::{box_part, cylinder_part};
+        use nurbix_brep::{boolean, Xform};
+        use nurbix_mesh::csg::BoolOp;
+        use nurbix_nurbs::Vec3;
+        self.work.inline = true;
+        let at = |x: f64, y: f64, z: f64| Xform::translation(Vec3::new(x, y, z));
+        let cup = |r: f64, h: f64, wall: f64| {
+            let inner = cylinder_part(r - wall, h).transformed(&at(0.0, 0.0, wall));
+            boolean(&cylinder_part(r, h), &inner, BoolOp::Subtract).ok()
+        };
+        // a knob on a shaft: three steps
+        let knob = || {
+            let mid = cylinder_part(22.0, 30.0).transformed(&at(0.0, 0.0, 10.0));
+            let top = cylinder_part(12.0, 20.0).transformed(&at(0.0, 0.0, 35.0));
+            let two = boolean(&cylinder_part(30.0, 12.0), &mid, BoolOp::Union).ok()?;
+            boolean(&two, &top, BoolOp::Union).ok()
+        };
+        let things = [
+            (
+                "Floor plate",
+                Some(box_part(420.0, 260.0, 6.0)),
+                [0.0, 0.0, -6.0],
+                "Tread plate",
+            ),
+            (
+                "Glass",
+                cup(32.0, 80.0, 4.0),
+                [70.0, 190.0, 0.0],
+                "Clear glass",
+            ),
+            (
+                "Knob",
+                knob(),
+                [175.0, 70.0, 0.0],
+                "Brushed stainless steel",
+            ),
+            (
+                "Wooden block",
+                Some(box_part(90.0, 60.0, 50.0)),
+                [20.0, 30.0, 0.0],
+                "Oak",
+            ),
+            (
+                "Box",
+                Some(box_part(110.0, 50.0, 80.0)),
+                [140.0, 165.0, 0.0],
+                "Satin plastic",
+            ),
+            (
+                "Lamp",
+                Some(cylinder_part(14.0, 24.0)),
+                [330.0, 60.0, 0.0],
+                "Amber light",
+            ),
+            (
+                "Cover",
+                Some(box_part(80.0, 80.0, 24.0)),
+                [300.0, 150.0, 0.0],
+                "Carbon fibre",
+            ),
+            (
+                "Pin",
+                Some(cylinder_part(10.0, 60.0)),
+                [265.0, 50.0, 0.0],
+                "Copper",
+            ),
+        ];
+        for (name, part, pos, look) in things {
+            let (Some(part), Some(look)) = (part, Ready::named(look)) else {
+                return;
+            };
+            let paint = |on: Vec<FaceRef>, r: &Ready| Paint {
+                on,
+                name: r.name.into(),
+                finish: r.finish(),
+            };
+            let mut looks = Looks::default();
+            looks.paints.push(paint(Vec::new(), look));
+            let id = self.add(Geometry::Brep(Arc::new(part)), pos);
+            refresh_cache(&self.bodies, &mut self.cache);
+            let Some(part) = self.cache.get(id).and_then(|b| b.part.clone()) else {
+                return;
+            };
+            let face_at = |p: Vec3| {
+                let near =
+                    |i: &usize| (nurbix_brep::naming::face_middle(&part.faces[*i]) - p).length();
+                let i = (0..part.faces.len()).min_by(|a, b| near(a).total_cmp(&near(b)))?;
+                FaceRef::of(&part, i)
+            };
+            if name == "Knob" {
+                let knurl = Ready::named("Knurled steel").zip(face_at(Vec3::new(0.0, 0.0, 26.0)));
+                let brass = Ready::named("Brass").zip(face_at(Vec3::new(0.0, 0.0, 55.0)));
+                for (r, f) in knurl.into_iter().chain(brass) {
+                    looks.paints.push(paint(vec![f], r));
+                }
+            }
+            if name == "Box" {
+                let front = Vec3::new(55.0, 0.0, 40.0);
+                if let (Ok(picture), Some(on)) = (demo_label(), face_at(front)) {
+                    looks.stickers.push(Sticker {
+                        picture,
+                        on,
+                        at: [front.x, front.y, front.z],
+                        facing: [0.0, -1.0, 0.0],
+                        width: 84.0,
+                        turn: 0.0,
+                        strength: 1.0,
+                        beyond: false,
+                    });
+                }
+            }
+            if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+                b.name = tr(name).into();
+                b.color = match name {
+                    "Box" => [0.82, 0.84, 0.86],
+                    _ => b.color,
+                };
+                b.looks = Arc::new(looks);
+            }
+        }
+        self.selected = None;
+        self.show_grid = false;
+        self.fit_view();
+        if what.contains("render") {
+            self.render.open = true;
+            self.render_start();
+        }
+        let named = |s: &Self, name: &str| {
+            let b = s.bodies.iter().find(|b| b.name == tr(name))?;
+            Some(b.id)
+        };
+        let show = |s: &mut Self, body: Option<u64>, group: usize| {
+            s.selected = body;
+            s.open_looks();
+            if let Some(t) = &mut s.look_tool {
+                t.group = group;
+            }
+        };
+        if what.contains("window") {
+            let knob = named(self, "Knob");
+            show(self, knob, 0);
+        }
+        if what.contains("faces") {
+            let knob = named(self, "Knob");
+            show(self, knob, 0);
+            let Some(part) = knob.and_then(|id| self.cache.get(id)?.part.clone()) else {
+                return;
+            };
+            let top = |i: &usize| nurbix_brep::naming::face_middle(&part.faces[*i]).z;
+            let most = (0..part.faces.len()).max_by(|a, b| top(a).total_cmp(&top(b)));
+            if let (Some(id), Some(f)) = (knob, most) {
+                self.look_click(Some((id, f, Vec3::new(1e6, 0.0, 0.0))), false);
+            }
+        }
+        if what.contains("picture") {
+            let of = named(self, "Box");
+            show(self, of, 1);
+            if let Some(t) = &mut self.look_tool {
+                t.picked = Some(super::looks::Layer::Sticker(0));
+            }
+        }
+        self.work.inline = false;
+    }
+
     /// The wiring of a small machine: a control box, two motors, a switch and a lamp on a base
     /// plate ("harness"), the window on it at the connectors, the bundles or the wires
     /// ("harness-window", "harness-lines", "harness-wires"), its board drawing
@@ -5121,4 +5292,27 @@ fn milled(shaft: nurbix_brep::Part) -> Result<nurbix_brep::Part, String> {
     cuts.iter().try_fold(shaft, |p, c| {
         nurbix_brep::boolean(&p, c, nurbix_mesh::csg::BoolOp::Subtract).map_err(|e| e.to_string())
     })
+}
+
+/// A label with the program's own sign, a frame and a warning stripe.
+fn demo_label() -> Result<crate::look::Pic, String> {
+    let sign = image::load_from_memory(include_bytes!("../../../../assets/icons/nurbix-256.png"))
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    let mut out = image::RgbaImage::from_fn(900, 480, |x, y| {
+        let rim = x.min(899 - x).min(y.min(479 - y));
+        let stripe = y > 360 && rim > 24 && (x + y) % 80 < 40;
+        image::Rgba(match rim {
+            0..=5 => [0, 0, 0, 0],
+            6..=16 => [30, 34, 40, 255],
+            _ if stripe => [30, 34, 40, 255],
+            _ if y > 360 && rim > 24 => [250, 196, 20, 255],
+            _ => [248, 248, 244, 255],
+        })
+    });
+    image::imageops::overlay(&mut out, &sign, 322, 60);
+    let mut file = std::io::Cursor::new(Vec::new());
+    out.write_to(&mut file, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    crate::look::Pic::new(file.into_inner())
 }

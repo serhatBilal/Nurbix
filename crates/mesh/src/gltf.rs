@@ -2,6 +2,7 @@
 //! presentation tools. Positions in millimetres with Z up become glTF's metres with Y up.
 
 use crate::mesh::TriMesh;
+use crate::render::Material;
 use nurbix_nurbs::Vec3;
 
 /// One object of a glTF file.
@@ -11,6 +12,61 @@ pub struct Object<'a> {
     pub mesh: &'a TriMesh,
     /// sRGB colour (written linear, as glTF wants).
     pub color: [f32; 3],
+    /// What its triangles are of in place of the colour: the finishes, and which of them each
+    /// triangle has. None for a body of one colour.
+    pub skins: &'a [Material],
+    pub of: &'a [u32],
+}
+
+/// A material's description: glass as something partly see-through, a lamp as its own light.
+fn material(name: &str, m: &Material) -> String {
+    let three = |c: [f64; 3]| c.map(|x| json_f32(x as f32)).join(",");
+    let mut out = format!(
+        "{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{}],\"metallicFactor\":{},\"roughnessFactor\":{}}}",
+        json_str(name),
+        three(m.color.map(|x| x.clamp(0.0, 1.0))),
+        json_f32((1.0 - 0.85 * m.clear.clamp(0.0, 1.0)) as f32),
+        json_f32(m.metallic.clamp(0.0, 1.0) as f32),
+        json_f32(m.roughness.clamp(0.0, 1.0) as f32),
+    );
+    if m.glow > 0.0 {
+        let own = m.color.map(|x| (x * m.glow).clamp(0.0, 1.0));
+        out.push_str(&format!(",\"emissiveFactor\":[{}]", three(own)));
+    }
+    if m.clear > 0.0 {
+        out.push_str(",\"alphaMode\":\"BLEND\",\"doubleSided\":true");
+    }
+    out.push('}');
+    out
+}
+
+/// The triangles of each finish of an object, and the finish.
+fn groups(o: &Object) -> Vec<(Material, Vec<[u32; 3]>)> {
+    let all = &o.mesh.triangles;
+    if o.skins.is_empty() || o.of.len() != all.len() {
+        let [r, g, b] = o.color.map(|c| srgb_to_linear(c) as f64);
+        let plain = Material {
+            color: [r, g, b],
+            roughness: 0.5,
+            ..Material::default()
+        };
+        return vec![(plain, all.clone())];
+    }
+    let mut out: Vec<(Material, Vec<[u32; 3]>)> = Vec::new();
+    // (the group of each skin: faces of one finish go together)
+    let mut at = vec![usize::MAX; o.skins.len()];
+    for (t, k) in all.iter().zip(o.of) {
+        let k = (*k as usize).min(o.skins.len() - 1);
+        if at[k] == usize::MAX {
+            let same = out.iter().position(|(m, _)| *m == o.skins[k]);
+            at[k] = same.unwrap_or_else(|| {
+                out.push((o.skins[k], Vec::new()));
+                out.len() - 1
+            });
+        }
+        out[at[k]].1.push(*t);
+    }
+    out
 }
 
 /// A model point (mm, Z up) as glTF has it (m, Y up).
@@ -94,8 +150,8 @@ const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 const FLOAT: u32 = 5126;
 const UNSIGNED_INT: u32 = 5125;
 
-/// The objects as one glTF 2.0 binary file: a node, mesh and material per object with
-/// triangles. Objects without triangles are left out.
+/// The objects as one glTF 2.0 binary file: a node and a mesh per object with triangles, and a
+/// material per finish it has. Objects without triangles are left out.
 pub fn write_glb(objects: &[Object]) -> Vec<u8> {
     let mut buf = Buffer::default();
     let (mut accessors, mut meshes, mut materials, mut nodes) =
@@ -128,14 +184,8 @@ pub fn write_glb(objects: &[Object]) -> Vec<u8> {
                 .collect()
         };
         let nrm: Vec<[f32; 3]> = normals.iter().map(|n| dir_to_gltf(*n)).collect();
-        let idx: Vec<u8> = m
-            .triangles
-            .iter()
-            .flat_map(|t| t.iter().flat_map(|i| i.to_le_bytes()))
-            .collect();
         let vp = buf.view(&floats(&pos), ARRAY_BUFFER);
         let vn = buf.view(&floats(&nrm), ARRAY_BUFFER);
-        let vi = buf.view(&idx, ELEMENT_ARRAY_BUFFER);
         let a = accessors.len();
         let triple = |v: [f32; 3]| v.map(json_f32).join(",");
         accessors.push(format!(
@@ -148,24 +198,30 @@ pub fn write_glb(objects: &[Object]) -> Vec<u8> {
             "{{\"bufferView\":{vn},\"componentType\":{FLOAT},\"count\":{},\"type\":\"VEC3\"}}",
             nrm.len()
         ));
-        accessors.push(format!(
-            "{{\"bufferView\":{vi},\"componentType\":{UNSIGNED_INT},\"count\":{},\"type\":\"SCALAR\"}}",
-            m.triangles.len() * 3
-        ));
         let k = meshes.len();
-        let [r, g, b] = o.color.map(srgb_to_linear);
-        materials.push(format!(
-            "{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},1.0],\"metallicFactor\":0.0,\"roughnessFactor\":0.5}}}}",
-            json_str(o.name),
-            json_f32(r),
-            json_f32(g),
-            json_f32(b)
-        ));
+        let mut primitives = Vec::new();
+        for (of, triangles) in groups(o) {
+            let idx: Vec<u8> = triangles
+                .iter()
+                .flat_map(|t| t.iter().flat_map(|i| i.to_le_bytes()))
+                .collect();
+            let vi = buf.view(&idx, ELEMENT_ARRAY_BUFFER);
+            primitives.push(format!(
+                "{{\"attributes\":{{\"POSITION\":{a},\"NORMAL\":{}}},\"indices\":{},\"material\":{}}}",
+                a + 1,
+                accessors.len(),
+                materials.len()
+            ));
+            accessors.push(format!(
+                "{{\"bufferView\":{vi},\"componentType\":{UNSIGNED_INT},\"count\":{},\"type\":\"SCALAR\"}}",
+                triangles.len() * 3
+            ));
+            materials.push(material(o.name, &of));
+        }
         meshes.push(format!(
-            "{{\"name\":{},\"primitives\":[{{\"attributes\":{{\"POSITION\":{a},\"NORMAL\":{}}},\"indices\":{},\"material\":{k}}}]}}",
+            "{{\"name\":{},\"primitives\":[{}]}}",
             json_str(o.name),
-            a + 1,
-            a + 2
+            primitives.join(",")
         ));
         nodes.push(format!("{{\"name\":{},\"mesh\":{k}}}", json_str(o.name)));
     }
@@ -233,6 +289,8 @@ mod tests {
             name: "Part \"A\"",
             mesh: &mesh,
             color: [1.0, 0.5, 0.0],
+            skins: &[],
+            of: &[],
         }]);
         assert_eq!(&glb[0..4], b"glTF");
         assert_eq!(u32_at(&glb, 4), 2);
@@ -264,6 +322,8 @@ mod tests {
             name: "t",
             mesh: &mesh,
             color: [0.5; 3],
+            skins: &[],
+            of: &[],
         }]);
         let json_len = u32_at(&glb, 12);
         let bin = 20 + json_len + 8;
@@ -292,16 +352,53 @@ mod tests {
                 name: "empty",
                 mesh: &empty,
                 color: [0.5; 3],
+                skins: &[],
+                of: &[],
             },
             Object {
                 name: "t",
                 mesh: &mesh,
                 color: [0.5; 3],
+                skins: &[],
+                of: &[],
             },
         ]);
         let json_len = u32_at(&glb, 12);
         let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
         assert!(json.contains("\"scenes\":[{\"nodes\":[0]}]"), "{json}");
         assert!(!json.contains("empty"), "{json}");
+    }
+
+    #[test]
+    fn faces_of_other_finishes_are_primitives_of_their_own() {
+        let m = tetra();
+        let glass = Material {
+            clear: 1.0,
+            ..Material::default()
+        };
+        let lamp = Material {
+            color: [1.0, 0.5, 0.0],
+            glow: 2.0,
+            ..Material::default()
+        };
+        let n = m.triangles.len() as u32;
+        let of: Vec<u32> = (0..n).map(|t| t % 3).collect();
+        let glb = write_glb(&[Object {
+            name: "lamp",
+            mesh: &m,
+            color: [1.0; 3],
+            skins: &[glass, lamp, glass],
+            of: &of,
+        }]);
+        let json = &glb[20..20 + u32_at(&glb, 12)];
+        let json = std::str::from_utf8(json).unwrap();
+        // two finishes, each with its own triangles, on the same points
+        assert_eq!(json.matches("\"indices\"").count(), 2);
+        assert_eq!(json.matches("\"alphaMode\":\"BLEND\"").count(), 1);
+        assert!(json.contains("\"emissiveFactor\":[1.0,1.0,0.0]"), "{json}");
+        let lit = (0..n).filter(|t| t % 3 == 1).count() * 3;
+        for count in [lit, 3 * n as usize - lit] {
+            assert!(json.contains(&format!("\"count\":{count},\"type\":\"SCALAR\"")));
+        }
     }
 }

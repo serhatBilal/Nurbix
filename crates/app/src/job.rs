@@ -2808,6 +2808,7 @@ pub mod tests {
                 tail: Default::default(),
                 used: false,
                 callouts: Vec::new(),
+                looks: Default::default(),
                 card: Default::default(),
                 member: None,
             });

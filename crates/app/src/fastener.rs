@@ -1691,6 +1691,7 @@ mod tests {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            looks: Default::default(),
             member: None,
         };
         let up = Vec3::new(0.0, 0.0, 1.0);

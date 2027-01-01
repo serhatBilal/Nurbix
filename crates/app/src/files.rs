@@ -671,6 +671,7 @@ pub fn export_parts(bodies: &[Body], cache: &BuiltCache) -> (Vec<Part>, Vec<u64>
                 let mut moved = p.transformed(&b.world_xform());
                 moved.name = b.name.clone();
                 moved.color = Some(b.color);
+                give_colors(&mut moved, b);
                 parts.push(moved);
                 ids.push(b.id);
             }
@@ -695,6 +696,7 @@ pub fn export_parts(bodies: &[Body], cache: &BuiltCache) -> (Vec<Part>, Vec<u64>
                 let mut p =
                     nurbix_brep::primitives::faceted_part(&m.vertices, &m.triangles, &b.name);
                 p.color = Some(b.color);
+                give_colors(&mut p, b);
                 parts.push(p);
                 ids.push(b.id);
                 faceted += 1;
@@ -702,6 +704,25 @@ pub fn export_parts(bodies: &[Body], cache: &BuiltCache) -> (Vec<Part>, Vec<u64>
         }
     }
     (parts, ids, faceted)
+}
+
+/// Gives a body's part the colours its looks have: the whole body's, and those of faces.
+fn give_colors(part: &mut Part, b: &Body) {
+    if b.looks.paints.is_empty() {
+        return;
+    }
+    for (i, c) in b.looks.colors(part).into_iter().enumerate() {
+        if c.is_some() {
+            part.face_colors.resize(part.faces.len(), None);
+            part.face_colors[i] = c;
+        }
+    }
+    // (one colour all over is the body's)
+    let first = part.face_colors.first().copied().flatten();
+    if first.is_some() && part.face_colors.iter().all(|c| *c == first) {
+        part.color = first;
+        part.face_colors.clear();
+    }
 }
 
 /// The semantic PMI of one file read, to write again: its entities, for each of its parts the
@@ -928,6 +949,7 @@ pub fn components(
                 tail: Default::default(),
                 used: false,
                 callouts: Vec::new(),
+                looks: Default::default(),
                 card: nb.card.clone(),
                 member: None,
             });
@@ -1325,13 +1347,26 @@ pub fn glb_file(bodies: &[Body], cache: &BuiltCache) -> Option<(Vec<u8>, usize)>
     if meshes.is_empty() {
         return None;
     }
-    let objects: Vec<nurbix_mesh::gltf::Object> = meshes
-        .iter()
-        .map(|(name, mesh, color)| nurbix_mesh::gltf::Object {
-            name,
-            mesh,
-            color: *color,
-        })
+    let plain = crate::look::Finish {
+        roughness: 0.5,
+        ..Default::default()
+    };
+    // (the same bodies in the same order)
+    let dressed = crate::look::objects(bodies, cache, &plain);
+    let skins: Vec<Vec<_>> = (dressed.iter())
+        .map(|(_, o)| o.skins.iter().map(|s| s.material).collect())
+        .collect();
+    let objects: Vec<nurbix_mesh::gltf::Object> = (meshes.iter())
+        .zip(dressed.iter().zip(&skins))
+        .map(
+            |((name, mesh, color), ((_, o), skins))| nurbix_mesh::gltf::Object {
+                name,
+                mesh,
+                color: *color,
+                skins,
+                of: &o.of,
+            },
+        )
         .collect();
     Some((nurbix_mesh::gltf::write_glb(&objects), meshes.len()))
 }
@@ -1374,22 +1409,9 @@ pub fn pdf3d_file(
         return None;
     }
     let view = view.unwrap_or_else(|| overview(&meshes, 960, 720));
-    let objects: Vec<render::Object> = meshes
-        .iter()
-        .map(|(_, m, c)| {
-            let mut mesh = m.clone();
-            if mesh.normals.len() != mesh.vertices.len() {
-                mesh.normals.clear();
-            }
-            render::Object {
-                mesh,
-                material: render::Material {
-                    color: c.map(|c| (c as f64).max(0.0).powf(2.2)),
-                    metallic: 0.0,
-                    roughness: 0.5,
-                },
-            }
-        })
+    let objects: Vec<render::Object> = crate::look::objects(bodies, cache, &crate::look::usual())
+        .into_iter()
+        .map(|(_, o)| o)
         .collect();
     let poster = render::render(&objects, &view, settings);
     let parts: Vec<u3d::Part> = meshes

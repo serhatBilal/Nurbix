@@ -72,7 +72,8 @@ Left mouse: orbit · middle/right mouse or Shift+left: pan · wheel: zoom · `F`
 
 **Render (View ▸ Render…):** the visible bodies are rendered from the current view by path tracing on the CPU. Perspective is used in the ortho view too.
 
-- **Material:** a GGX glossy layer over a diffuse base (Schlick Fresnel, Smith shadowing). The colour is the body's colour; *Metallic* and *Roughness* apply to all bodies at once.
+- **Material:** a GGX glossy layer over a diffuse base (Schlick Fresnel, Smith shadowing). Each body and face has the look **Paint and finish…** gives it; *Metallic* and *Roughness* are for the bodies without one. Glass bends light (index 1.5), mirrors it by Fresnel and colours the sunlight that goes through; lamps light what is round them.
+- **What is drawn:** the bodies as they are shown, apart when the view is exploded.
 - **Light:** a sky blue at the top and light and bright at the horizon, with a sun (azimuth, elevation, power). The sun is sampled directly at every bounce, its visibility tested with a shadow ray. An optional ground at the model's lowest point catches the shadows.
 - **Running:** as many paths per pixel as the sample count (at most 5 bounces, Russian roulette). The result is tone-mapped with ACES and converted to sRGB. Rendering runs in the background; the window previews it, **Save PNG…** writes it.
 
@@ -84,6 +85,18 @@ Tests:
 - the CRCs of the PNG chunks are right and the pixels come out unchanged when the data is decompressed.
 
 Hook: `NURBIX_RENDER=file.png` (400×300, `NURBIX_RENDER_SPP` samples).
+
+**Paint and finish (Modify ▸ Paint and finish…, the Drawing tab, a body's menu):** what bodies and single faces look like. The looks are on the model, not in it: they change no shape, no mass and no toolpath.
+
+- **On what:** the body picked as a whole, or the faces clicked in the view (Ctrl+click for more). A face's look goes over its body's. Looks are kept by the persistent names of faces: they stay on them through later features, and when a feature cuts a painted face in two, both parts stay painted.
+- **Ready-made looks:** 43 in six groups (metal, plastic, paint, glass, wood and stone, lights). Those of plastic and paint take the body's own colour.
+- **Values:** colour (or the body's), metallic, roughness, see-through, the light it gives, and a pattern or a picture all over it with its spacing, its turn and how high it stands. Patterns (brushed, grained, knurled, tread plate, fibre cloth, wood, concrete, slabs) are in their true size in millimetres; round a cylinder they close without a seam, on free-form faces they are laid from three sides. Their height is only shaded: the shape stays smooth.
+- **Pictures stuck on:** a PNG or JPEG file on one place (**Stick a picture on…**, then click): dragged in the view, with its width, its turn and how far it covers what is under it, and over the edge onto the faces beside it if wanted. Clear parts of a PNG stay clear. Pictures are kept in the project, each once per body.
+- **Take from a body** gives the picked body the look of the one clicked next. **View ▸ See through** makes the picked bodies like glass and solid again.
+- **Where they are seen:** in the view, in renders and in the 3D PDF's first picture. STEP and IGES files get the colours of the faces; glTF files the colours, metal, roughness, glass and light of each face, without patterns and pictures.
+- In the view glass is not bent light and metal mirrors a made-up room; the render does both properly.
+
+Demo scenes: `--demo looks`, `looks-window`, `looks-faces`, `looks-picture`, `looks-render`.
 
 **Picking:** a click selects a body (a component whole). A click on the body selected already picks its face or edge under the pointer, which is outlined in orange beforehand; clicked again, or with Esc, it is let go and the body stays selected. With an edge picked, Ctrl+click adds edges of the same body or takes them away. *View ▸ Select faces* (F2) and *Select edges* (E) keep to one of the two on every body; the list beside them at the foot of the view then keeps to a kind: flat, round (cylinder, cone, sphere, torus) or free-form faces, straight, round (circles and arcs) or free-form edges, for a box drawn over edges as well. An edge that can be seen goes before one behind the part. **View ▸ All edges like it** (and the right-click menu) picks with an edge the others of the body that are the same: straight ones as long, arcs of the same radius and length, between faces of the same kinds, outer or inner as it is (the rims of blind holes without their bottoms).
 
@@ -833,6 +846,7 @@ The tools work in a session of named bodies (lengths in mm):
 - **curve** (a body of curves in space: by formulas, a spline through points, curves projected onto a body, where two bodies meet, two views combined, an outline), **surface** (skin, Coons, Gordon, fill or extruded, from bodies of curves), **loft** (through sections of any shapes, led by guide curves, or closed to a ring), **sweep** (a section along a curve in space, its size and turn by laws), **trim** (a surface cut by a surface, a solid or curves, or two cut by each other and joined), **knit** (surfaces sewn into bodies, their gaps healed, holes closed), **shape** (a face pulled by its control points);
 - **frame_lines**, **profiles** (the sections there are), **frame** (members along lines, with the cut list), **gusset_plates**, **end_plates**, **weld_beads**, **cut_list** (with the cutting plan).
 - **pipes** (runs of pipe between openings, points and places on the run, with elbows, tees, reducers, flanges and caps, or bent from one tube; tells the parts, welds and bends), **pipe_sizes** (the sizes there are), **hose** (a hose in the shape it takes by itself, the shortest for its bend radius or of a length given, with its fittings; tells its cut length, tightest bend and parts), **harness** (connectors, bundles and wires: tells each wire's cut length, each bundle's thickness and what looks wrong, and writes the board drawing and the lists);
+- **paint** (what bodies or single faces look like: a ready-made look, colour, metal, roughness, glass, light, a pattern or picture in its true size, a picture stuck on a place);
 - **freeform** (a smooth body begun from a shape or a cage of its own and shaped edit by edit: points, edges and faces moved, turned, scaled, drawn out, inset, joined, sharpened, one side like the other), **cage** (its points, faces and edges by number);
 - **lattice** (a solid's inside made of gyroid, honeycomb, octet struts and other cells, under a skin or without one, by thickness or by share, faces left open; or a lattice made before, changed);
 - **sheet_metal** (a base, a rectangle or any profile, with flanges), **sheet_from_solid** (a block made sheet along the edges to bend), **lofted_sheet** (from one outline to another), **sheet_step** (a wall on edges, a bend or a step along a line, tabs, slots for them, punched forms: dimple, bead, louver, bridge, collar), **flat_pattern** (a bent sheet laid flat as a body or written as DXF, its size and its bends told);

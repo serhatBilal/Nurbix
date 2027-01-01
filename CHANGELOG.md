@@ -6,6 +6,13 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 ## Unreleased
 
 ### Added
+- **Paint and finish** (Modify menu, Drawing tab, a body's menu): bodies and single faces look like what they are
+  of. 43 ready-made looks (metals, plastics, paints, glass, wood, concrete, lamps), or colour, metal, roughness,
+  glass and light by hand; patterns in their true size such as brushed steel, knurls, tread plate, carbon cloth
+  and oak; pictures stuck on a place as labels, signs or screens and dragged where they belong. Looks stay on
+  their faces while the model changes, are seen in the view and in renders, and go into STEP, IGES and glTF files
+  as far as those can hold them. View ▸ See through turns bodies to glass. For the assistant: `paint`.
+- Renders have real glass, which bends and colours light, and lamps that light what is round them.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.
@@ -258,6 +265,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   no program could read.
 
 ### Fixed
+- Dimensions, notes and tolerances on the faces of an imported solid hold through its first feature too.
+- The render shows an exploded view exploded.
 - **The interference check** skipped bodies made of several solids that touch: frames of members, plates and welds.
   It takes each of their solids by itself now.
 - A bearing load in a strength study that also pulls along its hole no longer loses that part of it.

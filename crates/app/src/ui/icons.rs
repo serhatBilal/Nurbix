@@ -67,6 +67,7 @@ pub enum Icon {
     Edges,
     Grid,
     Render,
+    Brush,
     Settings,
     Search,
     Plugins,
@@ -784,6 +785,20 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 thin_line(&[(t, 0.16), (t, 0.84)]);
                 thin_line(&[(0.16, t), (0.84, t)]);
             }
+        }
+        Icon::Brush => {
+            // a brush: its handle, its bristles, and the stroke it has drawn
+            closed(&[(0.56, 0.44), (0.82, 0.10), (0.92, 0.18), (0.66, 0.53)]);
+            closed(&[
+                (0.53, 0.46),
+                (0.67, 0.57),
+                (0.60, 0.72),
+                (0.44, 0.78),
+                (0.28, 0.76),
+                (0.40, 0.66),
+                (0.43, 0.54),
+            ]);
+            line(&[(0.10, 0.90), (0.40, 0.92), (0.66, 0.90), (0.88, 0.92)]);
         }
         Icon::Render => {
             circle(0.5, 0.5, 0.20);
@@ -1593,7 +1608,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 165] = [
+pub const ALL: [Icon; 166] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1655,6 +1670,7 @@ pub const ALL: [Icon; 165] = [
     Icon::Edges,
     Icon::Grid,
     Icon::Render,
+    Icon::Brush,
     Icon::Settings,
     Icon::Search,
     Icon::Plugins,

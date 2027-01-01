@@ -42,6 +42,8 @@ mod i18n;
 mod infill;
 mod linkage;
 mod links;
+mod look;
+mod lookfile;
 
 mod cutting;
 mod flexed;
@@ -71,6 +73,7 @@ mod mcp_hoses;
 mod mcp_infill;
 mod mcp_job;
 mod mcp_lathe;
+mod mcp_looks;
 mod mcp_metal;
 mod mcp_more;
 mod mcp_motion;

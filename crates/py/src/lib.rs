@@ -1190,6 +1190,8 @@ fn mesh_bytes(path: &str, meshes: Vec<(String, TriMesh)>) -> Result<Vec<u8>, Str
                     name,
                     mesh,
                     color: [0.7, 0.72, 0.75],
+                    skins: &[],
+                    of: &[],
                 })
                 .collect::<Vec<_>>(),
         ),

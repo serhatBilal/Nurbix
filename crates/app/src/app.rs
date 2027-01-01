@@ -60,6 +60,7 @@ mod leave;
 mod lessons;
 mod loft;
 mod lofted;
+mod looks;
 mod mates;
 mod menus;
 mod metal;
@@ -67,7 +68,7 @@ mod minkowski;
 mod mirror;
 mod mold;
 mod motion;
-mod mover;
+pub(crate) mod mover;
 mod moving;
 mod nesting;
 mod netpoints;
@@ -568,6 +569,8 @@ pub struct NurbixApp {
     pipes: Option<pipes::PipesDialog>,
     hose: Option<hoses::HoseDialog>,
     harness: Option<harnesses::HarnessDialog>,
+    look_tool: Option<looks::LookTool>,
+    swatches: looks::Swatches,
     board: Option<boards::BoardWindow>,
     /// The window that fills a body with a lattice.
     infill: Option<infill::InfillDialog>,
@@ -957,6 +960,8 @@ impl NurbixApp {
             pipes: None,
             hose: None,
             harness: None,
+            look_tool: None,
+            swatches: Default::default(),
             board: None,
             infill: None,
             through: None,
@@ -1092,6 +1097,7 @@ impl NurbixApp {
             density: 1.0,
             mates: Vec::new(),
             callouts: Vec::new(),
+            looks: Default::default(),
             card: Default::default(),
             visible: true,
             rev,
@@ -1360,9 +1366,11 @@ impl NurbixApp {
             let shaping = self.escape_freeform();
             let idle =
                 !self.mover.on && !shaping && self.net_tool.is_none() && self.tol_tool.is_none();
+            let idle = idle && self.look_tool.is_none();
             self.mover.on = false;
             self.net_tool = None;
             self.close_tolerances();
+            self.close_looks();
             if idle && self.round.is_none() && self.picked_sub().is_some() {
                 self.drop_sub();
             }
@@ -1397,6 +1405,9 @@ impl NurbixApp {
         } else if self.tol_tool.is_some() {
             // the callout being set, never the body it is on
             self.remove_callout();
+        } else if self.look_tool.is_some() {
+            // what is being painted, never the body
+            self.remove_look();
         } else if !self.delete_in_freeform() {
             self.delete_selected();
         }
@@ -1643,6 +1654,7 @@ impl eframe::App for NurbixApp {
         self.pipes_ui(ctx);
         self.hose_ui(ctx);
         self.harness_ui(ctx);
+        self.looks_ui(ctx);
         self.board_ui(ctx);
         self.infill_ui(ctx);
         self.through_ui(ctx);

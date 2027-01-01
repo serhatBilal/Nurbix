@@ -738,6 +738,8 @@ impl NurbixApp {
             let before = self.tol_tool.as_mut().and_then(|t| t.before.take());
             if let Some(before) = before {
                 self.push_undo(before);
+                // (so that the undo button is seen to take it)
+                ctx.request_repaint();
             }
         }
         if self.tol_tool.as_ref().map(|t| self.tol_faces_of(t)) != Some(was) {

@@ -192,13 +192,14 @@ impl FaceRef {
 
     pub fn of(part: &Part, index: usize) -> Option<FaceRef> {
         let m = Self::middle(part.faces.get(index)?);
+        let hash = nurbix_brep::naming::name_hash;
+        // (a solid as it was read has no names yet: the first feature on it names its faces by
+        // their order, and this is that name)
+        let first = || part.names.is_empty().then(|| hash(&format!("0.f{index}")));
         Some(FaceRef {
             index,
             at: [m.x, m.y, m.z],
-            name: part
-                .names
-                .get(index)
-                .map(|n| nurbix_brep::naming::name_hash(n)),
+            name: part.names.get(index).map(|n| hash(n)).or_else(first),
         })
     }
 
@@ -3334,6 +3335,8 @@ pub struct Body {
     pub mates: Vec<Mate>,
     /// PMI given to its faces.
     pub callouts: Vec<crate::callout::Callout>,
+    /// What it and its faces look like beyond its colour.
+    pub looks: Arc<crate::look::Looks>,
     /// Its number, description and other fields.
     pub card: Card,
     pub visible: bool,
@@ -4768,6 +4771,7 @@ pub fn push_flat(tris: &mut Vec<Vertex>, indices: &mut Vec<u32>, mesh: &TriMesh,
                 pos: [p.x as f32, p.y as f32, p.z as f32],
                 normal: [n.x as f32, n.y as f32, n.z as f32],
                 color,
+                skin: 0,
             });
         }
     }
@@ -5200,6 +5204,29 @@ pub fn assemble_scene(
             && selected_edges.is_none_or(|(id, _)| id != b.id)
             && picked.is_none()
             && !shaded;
+        // what it looks like beyond its colour, where no analysis colours it
+        let dressed = (b.looks.stickers.len() + b.looks.paints.len() > 0 && !shaded)
+            .then(|| crate::look::dressed(b, built, &Default::default()))
+            .flatten()
+            .map(|d| d.placed(&wx));
+        let mut skin = [0u32; 2];
+        if let Some(d) = &dressed {
+            skin = [
+                (s.looks.len() / crate::look::TEXELS) as u32 + 1,
+                !d.single() as u32,
+            ];
+            s.clear |= d.clear();
+            crate::look::texels(d, &mut s.shelf, &mut s.looks);
+        }
+        // (a picked body shows that by the colour it is tinted with)
+        if let (true, Some(d)) = (sel, &dressed) {
+            let first = (skin[0] as usize - 1) * crate::look::TEXELS;
+            for k in 0..d.skins.len() {
+                let t = &mut s.looks[first + k * crate::look::TEXELS];
+                let c = tinted([t[0], t[1], t[2]]);
+                t[..3].copy_from_slice(&c);
+            }
+        }
         if plain {
             let rows = |i: usize| {
                 [
@@ -5213,6 +5240,7 @@ pub fn assemble_scene(
                 rows: [rows(0), rows(1), rows(2)],
                 color: [color[0], color[1], color[2], 1.0],
                 edge: [0.06, 0.06, 0.07, 1.0],
+                skin,
             };
             let key = Arc::as_ptr(built) as usize;
             match draws.get(&key) {
@@ -5234,6 +5262,7 @@ pub fn assemble_scene(
                         pos: f3(wx.point(v)),
                         normal: f3(n),
                         color,
+                        skin: skin[0],
                     });
                 }
             }
@@ -5242,6 +5271,15 @@ pub fn assemble_scene(
             let curv = curv
                 .get(&(b.id, b.rev, analysis))
                 .filter(|c| c.len() == m.vertices.len());
+            // the look of each vertex: its face's
+            let mut of = vec![skin[0]; m.vertices.len()];
+            if skin[1] > 0 {
+                for (f, r) in built.face_ranges.iter().enumerate() {
+                    if let Some(of) = of.get_mut(r.start as usize..r.end as usize) {
+                        of.fill(skin[0] + f as u32);
+                    }
+                }
+            }
             for (k, (v, n)) in m.vertices.iter().zip(&m.normals).enumerate() {
                 let mut vc = match (&curv, &built.vertex_colors, sel) {
                     (Some(c), _, _) => c[k],
@@ -5262,15 +5300,18 @@ pub fn assemble_scene(
                         })
                     {
                         vc = [0.16, 0.52, 1.0];
+                        of[k] = 0;
                     }
                 }
                 if lit.get(k).copied().unwrap_or(false) {
                     vc = PMI_PICK;
+                    of[k] = 0;
                 }
                 s.tris.push(Vertex {
                     pos: f3(wx.point(*v)),
                     normal: f3(wx.dir(*n)),
                     color: vc,
+                    skin: of[k],
                 });
             }
             s.indices
@@ -5332,6 +5373,7 @@ pub fn assemble_scene(
                         // (unlit, like the lines)
                         normal: [0.0; 3],
                         color: c,
+                        skin: 0,
                     });
                 }
                 s.pmi_indices.extend([base, base + 1, base + 2]);
@@ -6002,6 +6044,7 @@ mod tests {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            looks: Default::default(),
             card: Default::default(),
             member: None,
         }

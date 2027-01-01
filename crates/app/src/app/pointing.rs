@@ -385,6 +385,8 @@ impl NurbixApp {
         cmd(ui, self, Icon::Copy, Cmd::Copy);
         cmd(ui, self, Icon::Pattern, Cmd::Duplicate);
         cmd(ui, self, Icon::Shell, Cmd::Shell);
+        cmd(ui, self, Icon::Brush, Cmd::Looks);
+        cmd(ui, self, Icon::Eye, Cmd::SeeThrough);
         ui.separator();
         for (icon, name, a) in [
             (Icon::Fit, "Zoom to the selection", Asked::Fit(ids.clone())),

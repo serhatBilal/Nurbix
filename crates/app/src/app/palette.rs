@@ -21,6 +21,8 @@ pub(super) enum Cmd {
     Templates,
     Plugins,
     Render,
+    Looks,
+    SeeThrough,
     Mold,
     New,
     Import,
@@ -222,6 +224,16 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Plugins,
         "Plugins > Plugin manager…",
         "eklenti python betik",
+    ),
+    (
+        Cmd::Looks,
+        "Modify > Paint and finish…",
+        "renk boya kaplama görünüş malzeme doku resim çıkartma etiket cam metal ahşap color appearance decal texture material",
+    ),
+    (
+        Cmd::SeeThrough,
+        "View > See through",
+        "saydam şeffaf transparent cam",
     ),
     (
         Cmd::Render,
@@ -1280,6 +1292,7 @@ impl NurbixApp {
             | Cmd::CurveCombine
             | Cmd::Component
             | Cmd::CutParts
+            | Cmd::SeeThrough
             | Cmd::SmoothMesh => self.selected.is_some(),
             Cmd::EditInPlace => {
                 self.bodies.assembly.open.is_some() || !self.picked_units().0.is_empty()
@@ -1314,6 +1327,7 @@ impl NurbixApp {
                 .and_then(|id| self.bodies.iter().find(|b| b.id == id))
                 .is_some_and(|b| matches!(b.geom, Geometry::Sketch { .. })),
             Cmd::Lattice => self.can_infill(),
+            Cmd::Looks => !self.bodies.is_empty(),
             Cmd::LoftedSheet => self.outlines(None).len() >= 2 || self.selected_face.is_some(),
             Cmd::SurfSkin => self.curves.len() >= 2,
             Cmd::SurfCoons => self.curves.len() == 4,
@@ -1364,6 +1378,8 @@ impl NurbixApp {
             Cmd::LevelOfDetail => self.lod,
             Cmd::PmiList => self.pmi_open,
             Cmd::Tolerances => self.tol_tool.is_some(),
+            Cmd::Looks => self.look_tool.is_some(),
+            Cmd::SeeThrough => self.seen_through(&self.picked_bodies()),
             Cmd::Bom => self.bom_open,
             Cmd::Family => self.family.open,
             Cmd::OwnFeature => self.own.open,
@@ -1403,6 +1419,9 @@ impl NurbixApp {
             Cmd::Templates => self.templates.open = true,
             Cmd::Plugins => self.plugins_open = true,
             Cmd::Render => self.render.open = true,
+            Cmd::Looks if self.look_tool.is_some() => self.close_looks(),
+            Cmd::Looks => self.when_built(Self::open_looks),
+            Cmd::SeeThrough => self.toggle_clear(&self.picked_bodies()),
             Cmd::Mold => self.open_mold(),
             Cmd::New => self.leave(Go::New),
             Cmd::CloseProject => self.close_project(),

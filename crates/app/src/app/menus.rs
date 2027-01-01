@@ -81,6 +81,8 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::Deviation => "a point cloud or mesh (XYZ, PCD, PLY, STL, OBJ) coloured by its distance to the selected body",
         Cmd::LevelOfDetail => "Bodies under 48 pixels on screen drawn coarse, out of view or under a pixel not drawn (bodies shown as they are)",
         Cmd::Mate => "places a body on another by a face, an axis or a sphere of each: pick the two, then how they hold together",
+        Cmd::Looks => "what a body or a single face looks like: metal, plastic, glass, wood, a lamp, a color of its own, a pattern in its true size, a picture stuck on",
+        Cmd::SeeThrough => "the picked bodies like glass, to see what is behind and in them; again for solid",
         Cmd::Tolerances => "datums, sizes, tolerance frames and notes on the faces of a body: they follow the model and go into STEP files",
         Cmd::ReleaseMate => "the body stops following the face / axis it was mated to",
         Cmd::CutParts => "the picked body cut out of all it goes through, where they stand: a hole drilled through parts put together, there only or in every one of them",
@@ -476,6 +478,8 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::MoveFace, Cmd::DraftFaces, Cmd::DeleteFace]);
                 self.items(ui, &[Cmd::Boss, Cmd::Lip, Cmd::OwnFeature]);
                 ui.separator();
+                self.item(ui, Cmd::Looks, Some(Icon::Brush));
+                ui.separator();
                 self.item(ui, Cmd::Move, Some(Icon::Move));
                 self.item(ui, Cmd::Scale, Some(Icon::Scale));
                 self.item(ui, Cmd::Flex, Some(Icon::Flex));
@@ -600,7 +604,7 @@ impl NurbixApp {
                     ],
                 );
                 ui.separator();
-                self.items(ui, &[Cmd::Explode, Cmd::Render]);
+                self.items(ui, &[Cmd::SeeThrough, Cmd::Explode, Cmd::Render]);
                 ui.separator();
                 self.items(ui, &[Cmd::ToggleTree, Cmd::ToggleProps, Cmd::ToggleTheme]);
                 self.items(ui, &[Cmd::NextProject, Cmd::PreviousProject]);

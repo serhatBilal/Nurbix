@@ -61,6 +61,7 @@ pub fn grid(n: usize, parts: &[Arc<Part>], first_id: u64) -> Vec<Body> {
                 tail: Default::default(),
                 used: false,
                 callouts: Vec::new(),
+                looks: Default::default(),
                 member: None,
             }
         })

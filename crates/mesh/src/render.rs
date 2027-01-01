@@ -5,26 +5,46 @@
 //! directly at every bounce with a shadow ray. An optional floor under the scene catches the
 //! shadows. The result is tone mapped (ACES fit) to sRGB, and can be written as PNG.
 
+use crate::look::Skin;
 use crate::TriMesh;
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
 use std::f64::consts::PI;
 
 /// A surface's look: linear base colour, metallic (0 dielectric, 1 metal), roughness (0 mirror,
-/// 1 matte).
+/// 1 matte), how much goes through it as through glass (0 to 1), and the light it gives of its
+/// own colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
     pub color: [f64; 3],
     pub metallic: f64,
     pub roughness: f64,
+    pub clear: f64,
+    pub glow: f64,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Material {
+            color: [0.5; 3],
+            metallic: 0.0,
+            roughness: 0.45,
+            clear: 0.0,
+            glow: 0.0,
+        }
+    }
 }
 
 /// A mesh in world space (with vertex normals for smooth shading, or none for flat) and its
 /// material.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Object {
     pub mesh: TriMesh,
     pub material: Material,
+    /// The looks of its faces, and which of them each triangle has; the material where that is
+    /// none of them.
+    pub skins: Vec<Skin>,
+    pub of: Vec<u32>,
 }
 
 /// The camera: where it is, what it looks at, which way is up, the vertical field of view
@@ -424,19 +444,57 @@ fn brdf_cos(m: &Material, n: Vec3, v: Vec3, l: Vec3) -> [f64; 3] {
     scale(add(mul(diffuse, kd), scale(f, spec)), nl)
 }
 
+/// What the triangles of a scene are of.
+enum Of<'a> {
+    Plain(Material),
+    Skin(&'a Skin),
+}
+
 struct Scene<'a> {
     bvh: Bvh,
-    objects: &'a [Object],
+    looks: Vec<Of<'a>>,
     floor: Option<(f64, Material)>,
 }
 
-/// What a ray meets: distance, point, shading normal (facing the ray), material.
+/// How much glass bends light.
+const GLASS: f64 = 1.5;
+
+/// What a ray meets: distance, point, shading normal (facing the ray), material, and whether
+/// the ray came from within.
 struct Hit {
     t: f64,
     p: Vec3,
     n: Vec3,
     geo: Vec3,
     m: Material,
+    within: bool,
+}
+
+/// What glass mirrors of light that falls on it at `cos` to its normal, going on at `eta`
+/// times the speed; `None` for the way on where all of it is mirrored.
+fn glass(cos: f64, eta: f64) -> (f64, Option<f64>) {
+    let k = 1.0 - eta * eta * (1.0 - cos * cos);
+    if k <= 0.0 {
+        return (1.0, None);
+    }
+    let on = k.sqrt();
+    let a = (eta * cos - on) / (eta * cos + on);
+    let b = (cos - eta * on) / (cos + eta * on);
+    (0.5 * (a * a + b * b), Some(on))
+}
+
+/// A half vector about `n` from the GGX distribution.
+fn half_way(n: Vec3, a: f64, u1: f64, u2: f64) -> Vec3 {
+    let (t, b) = basis(n);
+    let phi = 2.0 * PI * u1;
+    let cos_t = ((1.0 - u2) / (1.0 + (a * a - 1.0) * u2)).sqrt();
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + n * cos_t
+}
+
+fn half_vector(n: Vec3, a: f64, rng: &mut Rng) -> Vec3 {
+    let (u1, u2) = (rng.next(), rng.next());
+    half_way(n, a, u1, u2)
 }
 
 impl Scene<'_> {
@@ -446,6 +504,7 @@ impl Scene<'_> {
             let [a, b, c] = tri.v;
             let geo = (b - a).cross(c - a);
             let geo = geo / geo.length().max(1e-300);
+            let p = o + d * t;
             let n = match tri.n {
                 Some([na, nb, nc]) => {
                     let s = na * (1.0 - u - v) + nb * u + nc * v;
@@ -453,14 +512,25 @@ impl Scene<'_> {
                 }
                 None => geo,
             };
-            let geo = if geo.dot(d) > 0.0 { geo * -1.0 } else { geo };
-            let n = if n.dot(geo) < 0.0 { n * -1.0 } else { n };
+            let (m, bumped) = match &self.looks[tri.obj as usize] {
+                Of::Plain(m) => (*m, n),
+                Of::Skin(s) => s.at(p, if n.dot(geo) < 0.0 { n * -1.0 } else { n }),
+            };
+            let within = geo.dot(d) > 0.0;
+            let geo = if within { geo * -1.0 } else { geo };
+            let facing = |n: Vec3| if n.dot(geo) < 0.0 { n * -1.0 } else { n };
+            // (a bump that would be seen from behind is not seen)
+            let n = match facing(bumped) {
+                n if n.dot(d) < 0.0 => n,
+                _ => facing(n),
+            };
             Hit {
                 t,
-                p: o + d * t,
+                p,
                 n,
                 geo,
-                m: self.objects[tri.obj as usize].material,
+                m,
+                within,
             }
         });
         if let Some((z, m)) = self.floor {
@@ -474,6 +544,7 @@ impl Scene<'_> {
                         n: g,
                         geo: g,
                         m,
+                        within: false,
                     });
                 }
             }
@@ -481,28 +552,86 @@ impl Scene<'_> {
         best
     }
 
+    /// What of the light from `d` comes to `p`: none behind a solid thing, some of it, in its
+    /// colour, through glass (as if that did not bend it).
+    fn open(&self, mut p: Vec3, d: Vec3) -> [f64; 3] {
+        let mut left = [1.0; 3];
+        for _ in 0..24 {
+            let Some(h) = self.hit(p, d, f64::MAX) else {
+                return left;
+            };
+            if h.m.clear <= 0.0 {
+                return [0.0; 3];
+            }
+            let eta = if h.within { GLASS } else { 1.0 / GLASS };
+            let (back, _) = glass(h.n.dot(d).abs(), eta);
+            let k = h.m.clear * (1.0 - back);
+            left = mul(left, h.m.color.map(|c| c.max(0.0).sqrt() * k));
+            if left.iter().all(|c| *c < 1e-3) {
+                return [0.0; 3];
+            }
+            p = h.p - h.geo * 1e-6 * (1.0 + h.p.length());
+        }
+        [0.0; 3]
+    }
+
     /// The light along one camera path.
     fn trace(&self, mut o: Vec3, mut d: Vec3, s: &Settings, rng: &mut Rng) -> [f64; 3] {
         let sun = s.sun / s.sun.length();
         let mut light = [0.0; 3];
         let mut through = [1.0; 3];
-        for bounce in 0..s.bounces.max(1) {
+        let mut bounce = 0;
+        // (glass passed does not count as a bounce, but not for ever)
+        let mut panes = 0;
+        while bounce < s.bounces.max(1) {
             let Some(h) = self.hit(o, d, f64::MAX) else {
                 light = add(light, mul(through, sky(s, d)));
                 break;
             };
             let v = d * -1.0;
-            let p = h.p + h.geo * 1e-6 * (1.0 + h.p.length());
+            let off = h.geo * 1e-6 * (1.0 + h.p.length());
+            let p = h.p + off;
+            if h.m.glow > 0.0 {
+                light = add(light, mul(through, scale(h.m.color, h.m.glow)));
+            }
+            if h.m.clear > 0.0 && rng.next() < h.m.clear {
+                panes += 1;
+                if panes > 24 {
+                    break;
+                }
+                let a = (h.m.roughness * h.m.roughness).max(1e-4);
+                let n = half_vector(h.n, a, rng);
+                let n = if n.dot(v) > 0.0 { n } else { h.n };
+                let cos = n.dot(v).clamp(0.0, 1.0);
+                let eta = if h.within { GLASS } else { 1.0 / GLASS };
+                let (back, on) = glass(cos, eta);
+                match on.filter(|_| rng.next() >= back) {
+                    Some(on) => {
+                        d = d * eta + n * (eta * cos - on);
+                        d = d / d.length();
+                        if d.dot(h.geo) >= 0.0 {
+                            break;
+                        }
+                        through = mul(through, h.m.color.map(|c| c.max(0.0).sqrt()));
+                        o = h.p - off;
+                    }
+                    None => {
+                        d += n * (2.0 * cos);
+                        d = d / d.length();
+                        if d.dot(h.geo) <= 0.0 {
+                            break;
+                        }
+                        o = p;
+                    }
+                }
+                continue;
+            }
             // the sun, straight: in view of it, its light by the material
-            if s.sun_power > 0.0
-                && h.n.dot(sun) > 0.0
-                && h.geo.dot(sun) > 0.0
-                && self.hit(p, sun, f64::MAX).is_none()
-            {
-                light = add(
-                    light,
-                    mul(through, scale(brdf_cos(&h.m, h.n, v, sun), s.sun_power)),
-                );
+            if s.sun_power > 0.0 && h.n.dot(sun) > 0.0 && h.geo.dot(sun) > 0.0 {
+                let comes = scale(self.open(p, sun), s.sun_power);
+                if comes != [0.0; 3] {
+                    light = add(light, mul(through, mul(brdf_cos(&h.m, h.n, v, sun), comes)));
+                }
             }
             // the next direction: the specular lobe or the diffuse one
             let m = &h.m;
@@ -518,11 +647,7 @@ impl Scene<'_> {
             let weight;
             if rng.next() < ps {
                 let a = (m.roughness * m.roughness).max(1e-3);
-                // a half vector from the GGX distribution
-                let phi = 2.0 * PI * u1;
-                let cos_t = ((1.0 - u2) / (1.0 + (a * a - 1.0) * u2)).sqrt();
-                let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
-                let hv = t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + h.n * cos_t;
+                let hv = half_way(h.n, a, u1, u2);
                 let l = hv * (2.0 * v.dot(hv)) - v;
                 let (nl, nv, nh, vh) = (h.n.dot(l), h.n.dot(v), h.n.dot(hv), v.dot(hv));
                 if nl <= 0.0 || nv <= 0.0 || nh <= 0.0 || h.geo.dot(l) <= 0.0 {
@@ -556,6 +681,7 @@ impl Scene<'_> {
                 }
                 through = scale(through, 1.0 / q);
             }
+            bounce += 1;
         }
         light
     }
@@ -564,10 +690,15 @@ impl Scene<'_> {
 fn build_scene(objects: &[Object], floor: Option<f64>) -> Scene<'_> {
     let mut tris = Vec::new();
     let mut low = f64::MAX;
-    for (k, o) in objects.iter().enumerate() {
+    let mut looks = Vec::new();
+    for o in objects {
         let m = &o.mesh;
+        let plain = looks.len() as u32;
+        looks.push(Of::Plain(o.material));
+        looks.extend(o.skins.iter().map(Of::Skin));
         let smooth = m.normals.len() == m.vertices.len();
-        for t in &m.triangles {
+        for (i, t) in m.triangles.iter().enumerate() {
+            let skin = o.of.get(i).filter(|s| (**s as usize) < o.skins.len());
             let v = t.map(|i| m.vertices[i as usize]);
             for p in v {
                 low = low.min(p.z);
@@ -575,7 +706,7 @@ fn build_scene(objects: &[Object], floor: Option<f64>) -> Scene<'_> {
             tris.push(Tri {
                 v,
                 n: smooth.then(|| t.map(|i| m.normals[i as usize])),
-                obj: k as u32,
+                obj: plain + skin.map_or(0, |s| s + 1),
             });
         }
     }
@@ -584,14 +715,14 @@ fn build_scene(objects: &[Object], floor: Option<f64>) -> Scene<'_> {
             if low.is_finite() { low } else { 0.0 },
             Material {
                 color: [albedo; 3],
-                metallic: 0.0,
                 roughness: 1.0,
+                ..Material::default()
             },
         )
     });
     Scene {
         bvh: Bvh::new(tris),
-        objects,
+        looks,
         floor,
     }
 }
@@ -697,9 +828,10 @@ mod tests {
             mesh: m,
             material: Material {
                 color: [0.8, 0.3, 0.2],
-                metallic: 0.0,
                 roughness: 0.5,
+                ..Material::default()
             },
+            ..Object::default()
         }
     }
 
@@ -738,10 +870,92 @@ mod tests {
                 triangles: vec![[0, 1, 2]],
             },
             material: ball().material,
+            ..Object::default()
         };
         let m = mean(&render_linear(&[speck], &view, &s));
         // a matte floor: its albedo less the dielectric layer's reflection at most angles
         assert!((m - 0.5).abs() < 0.03, "{m}");
+    }
+
+    /// The middle of the picture of `o` alone, close, under an even sky of radiance 1.
+    fn close(o: Object, samples: usize) -> f64 {
+        let view = View {
+            eye: Vec3::new(0.0, -3.0, 1.0),
+            target: Vec3::new(0.0, 0.0, 1.0),
+            up: Vec3::new(0.0, 0.0, 1.0),
+            fov_y: 0.5,
+            width: 16,
+            height: 16,
+        };
+        let s = Settings {
+            samples,
+            sun_power: 0.0,
+            sky: 1.0,
+            uniform: true,
+            floor: None,
+            ..Settings::default()
+        };
+        mean(&render_linear(&[o], &view, &s))
+    }
+
+    #[test]
+    fn clear_glass_under_an_even_sky_is_not_seen() {
+        let mut o = ball();
+        o.material = Material {
+            color: [1.0; 3],
+            roughness: 0.0,
+            clear: 1.0,
+            ..Material::default()
+        };
+        let m = close(o.clone(), 64);
+        assert!((m - 1.0).abs() < 0.01, "{m}");
+        // tinted glass takes its colour from what goes through it: twice the root of it, and
+        // what is mirrored at the front stays
+        o.material.color = [0.25; 3];
+        let m = close(o, 256);
+        assert!((0.25..0.35).contains(&m), "{m}");
+        // how much a pane mirrors straight on, and that it mirrors all at a low angle from within
+        assert!((glass(1.0, 1.0 / GLASS).0 - 0.04).abs() < 1e-12);
+        assert_eq!(glass(0.3, GLASS), (1.0, None));
+    }
+
+    #[test]
+    fn what_glows_is_as_bright_as_it_is_told() {
+        let mut o = ball();
+        o.material = Material {
+            color: [0.5; 3],
+            glow: 4.0,
+            ..Material::default()
+        };
+        let lit = close(o.clone(), 64);
+        o.material.glow = 0.0;
+        assert!((lit - close(o, 64) - 2.0).abs() < 0.05, "{lit}");
+    }
+
+    #[test]
+    fn a_sun_behind_a_pane_still_lights_what_is_under_it() {
+        let pane = |clear: f64| {
+            let v = [(-9.0, -9.0), (9.0, -9.0), (9.0, 9.0), (-9.0, 9.0)];
+            Object {
+                mesh: TriMesh {
+                    vertices: v.iter().map(|(x, y)| Vec3::new(*x, *y, 5.0)).collect(),
+                    normals: Vec::new(),
+                    triangles: vec![[0, 1, 2], [0, 2, 3]],
+                },
+                material: Material {
+                    color: [1.0; 3],
+                    clear,
+                    ..Material::default()
+                },
+                ..Object::default()
+            }
+        };
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for (clear, want) in [(1.0, 0.96), (0.5, 0.48), (0.0, 0.0)] {
+            let o = [pane(clear)];
+            let got = build_scene(&o, None).open(Vec3::ZERO, up);
+            assert!((got[0] - want).abs() < 1e-9, "{got:?}");
+        }
     }
 
     #[test]

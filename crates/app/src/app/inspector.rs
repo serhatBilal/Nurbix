@@ -101,6 +101,7 @@ impl NurbixApp {
         let mut count_members = false;
         let mut told: Option<String> = None;
         let mut look_changed = false;
+        let mut paint = false;
 
         let mut track = |r: &egui::Response, flag: &mut bool| {
             if r.drag_started() || (r.changed() && !r.dragged()) {
@@ -128,6 +129,8 @@ impl NurbixApp {
                 b.color = color;
             }
             track(&r, &mut look_changed);
+            let r = ui.small_button(tr("Paint and finish…"));
+            paint |= r.clicked();
         });
 
         let params_open = crate::ui::section(ui, tr("Parameters"));
@@ -1547,6 +1550,8 @@ impl NurbixApp {
             self.count_pipes(id);
         } else if open_harness {
             self.open_harness_of(id);
+        } else if paint {
+            self.run_cmd(super::palette::Cmd::Looks);
         } else if open_board {
             self.open_board_of(id);
         } else if count_harness {

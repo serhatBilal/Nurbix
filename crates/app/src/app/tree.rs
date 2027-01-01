@@ -674,6 +674,11 @@ impl Rows<'_> {
                 if b.visible { "Hide" } else { "Show" },
                 TreeAction::Show(ids, !b.visible),
             ),
+            (
+                Icon::Brush,
+                "Paint and finish…",
+                TreeAction::Run(b.id, Cmd::Looks),
+            ),
             (Icon::Trash, "Delete", TreeAction::Run(b.id, Cmd::Delete)),
         ];
         for (icon, name, a) in entries {

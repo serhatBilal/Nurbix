@@ -304,6 +304,7 @@ impl NurbixApp {
                     density: 1.0,
                     mates: Vec::new(),
                     callouts: Vec::new(),
+                    looks: Default::default(),
                     card: nb.card,
                     visible: true,
                     rev,

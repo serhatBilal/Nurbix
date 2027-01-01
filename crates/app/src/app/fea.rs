@@ -317,6 +317,7 @@ impl NurbixApp {
                             pos: f(at[*n as usize]),
                             normal,
                             color: col(*n as usize),
+                            skin: 0,
                         });
                     }
                     out.solid.indices.push(id);

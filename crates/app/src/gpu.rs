@@ -14,6 +14,9 @@ pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 3],
+    /// The number of its look in [`SceneCpu::looks`] from 1, 0 for none; in a mesh drawn
+    /// instanced the number of its face.
+    pub skin: u32,
 }
 
 #[repr(C)]
@@ -43,6 +46,8 @@ pub struct Instance {
     pub rows: [[f32; 4]; 3],
     pub color: [f32; 4],
     pub edge: [f32; 4],
+    /// The number of its first look from 1 (0 for none), and 1 where every face has its own.
+    pub skin: [u32; 2],
 }
 
 /// A mesh and its placements. Its buffers go to the GPU once and stay while it is drawn.
@@ -187,6 +192,12 @@ pub struct SceneCpu {
     /// Drawn over everything, seen through the bodies (interference volumes).
     pub overlay_tris: Vec<Vertex>,
     pub overlay_indices: Vec<u32>,
+    /// The looks the vertices and instances name, and the pictures of those (see
+    /// `crate::look::texels`).
+    pub looks: Vec<[f32; 4]>,
+    pub shelf: crate::look::Shelf,
+    /// Some of it is seen through.
+    pub clear: bool,
 }
 
 struct Buf {
@@ -283,6 +294,15 @@ pub struct GpuResources {
     line: wgpu::RenderPipeline,
     solid_inst: wgpu::RenderPipeline,
     line_inst: wgpu::RenderPipeline,
+    /// What is seen through, its far side and its near one: in place and instanced.
+    clear: [[wgpu::RenderPipeline; 2]; 2],
+    show_clear: bool,
+    bgl: wgpu::BindGroupLayout,
+    over: wgpu::Sampler,
+    looks: wgpu::TextureView,
+    tiles: wgpu::TextureView,
+    /// The pictures in `tiles`.
+    shelf: Vec<Arc<nurbix_mesh::look::Picture>>,
     meshes: std::collections::HashMap<usize, MeshBufs>,
     pages: std::collections::HashMap<u64, Page>,
     next_page: u64,
@@ -317,18 +337,38 @@ impl GpuResources {
             label: Some("nurbix shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
+        let picture = |binding: u32, filterable: bool, view_dimension| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension,
+                multisampled: false,
+            },
+            count: None,
+        };
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                picture(1, false, wgpu::TextureViewDimension::D2),
+                picture(2, true, wgpu::TextureViewDimension::D2Array),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
@@ -341,14 +381,19 @@ impl GpuResources {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buf.as_entire_binding(),
-            }],
+        let over = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pictures"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
         });
+        let looks = looks_texture(device, None, &[]);
+        let tiles = tiles_texture(device, None, &[]);
+        let bind_group = bound(device, &bgl, &uniform_buf, &looks, &tiles, &over);
 
         let make = |vs: &str,
                     fs: &str,
@@ -357,6 +402,11 @@ impl GpuResources {
                     depth_write: bool,
                     compare: wgpu::CompareFunction,
                     bias: wgpu::DepthBiasState| {
+            // (what covers only in part has its colour times that)
+            let blend = match fs.starts_with("fs_clear") {
+                true => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                false => wgpu::BlendState::REPLACE,
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&layout),
@@ -372,7 +422,7 @@ impl GpuResources {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::REPLACE),
+                        blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -397,7 +447,9 @@ impl GpuResources {
             })
         };
 
-        let solid_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
+        let solid_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 8 => Uint32
+        ];
         let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
         let solid = make(
             "vs_solid",
@@ -431,7 +483,8 @@ impl GpuResources {
             wgpu::DepthBiasState::default(),
         );
         let inst_attrs = wgpu::vertex_attr_array![
-            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
+            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
+            9 => Uint32x2
         ];
         let per_instance = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Instance>() as u64,
@@ -458,6 +511,30 @@ impl GpuResources {
                 clamp: 0.0,
             },
         );
+        let behind = wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 1.5,
+            clamp: 0.0,
+        };
+        let clear = ["fs_clear_back", "fs_clear_front"].map(|fs| {
+            let own = wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &solid_attrs,
+            };
+            ["vs_solid", "vs_solid_inst"].map(|vs| {
+                let both = [own.clone(), per_instance.clone()];
+                make(
+                    vs,
+                    fs,
+                    &both[..if vs == "vs_solid" { 1 } else { 2 }],
+                    wgpu::PrimitiveTopology::TriangleList,
+                    false,
+                    wgpu::CompareFunction::LessEqual,
+                    behind,
+                )
+            })
+        });
         let line_inst = make(
             "vs_line_inst",
             "fs_line",
@@ -493,6 +570,13 @@ impl GpuResources {
             line,
             solid_inst,
             line_inst,
+            clear,
+            show_clear: false,
+            bgl,
+            over,
+            looks,
+            tiles,
+            shelf: Vec::new(),
             meshes: std::collections::HashMap::new(),
             pages: std::collections::HashMap::new(),
             next_page: 0,
@@ -516,8 +600,37 @@ impl GpuResources {
         }
     }
 
-    fn upload(&mut self, device: &wgpu::Device, s: &SceneCpu, generation: u64) {
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        s: &SceneCpu,
+        generation: u64,
+    ) {
         self.uploaded_gen = generation;
+        self.show_clear = s.clear;
+        if !s.looks.is_empty() {
+            self.looks = looks_texture(device, Some(queue), &s.looks);
+            let now = &s.shelf.pictures;
+            let same = now
+                .iter()
+                .all(|p| self.shelf.iter().any(|q| Arc::ptr_eq(p, q)));
+            let in_place = now.len() <= self.shelf.len()
+                && now.iter().zip(&self.shelf).all(|(p, q)| Arc::ptr_eq(p, q));
+            if !(same && in_place) {
+                self.tiles = tiles_texture(device, Some(queue), now);
+                self.shelf = now.clone();
+            }
+            let (looks, tiles) = (&self.looks, &self.tiles);
+            self.bind_group = bound(
+                device,
+                &self.bgl,
+                &self.uniform_buf,
+                looks,
+                tiles,
+                &self.over,
+            );
+        }
         // meshes new to the GPU go up once; those no longer drawn are let go, and a page with
         // under half of its meshes still drawn is filled again with those
         let live: std::collections::HashSet<usize> = s
@@ -604,6 +717,70 @@ impl GpuResources {
         self.overlay_indices = make_buf(device, &s.overlay_indices, wgpu::BufferUsages::INDEX);
     }
 
+    /// Draws the faces of all bodies with these pipelines, in place and instanced.
+    fn faces(
+        &self,
+        pass: &mut wgpu::RenderPass<'static>,
+        own: &wgpu::RenderPipeline,
+        inst: &wgpu::RenderPipeline,
+    ) {
+        pass.set_pipeline(inst);
+        if let (Some(list), Some(ind)) = (&self.inst_buf, &self.indirect) {
+            pass.set_vertex_buffer(1, list.slice(..));
+            for &(page, first, n) in &ind.solid_runs {
+                let (
+                    Some(buf),
+                    Some(Page {
+                        verts: Some(v),
+                        indices: Some(i),
+                        ..
+                    }),
+                ) = (&ind.solid, self.pages.get(&page))
+                else {
+                    continue;
+                };
+                pass.set_vertex_buffer(0, v.buf.slice(..));
+                pass.set_index_buffer(i.buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.multi_draw_indexed_indirect(buf, first as u64 * 20, n);
+            }
+        } else if let Some(list) = &self.inst_buf {
+            pass.set_vertex_buffer(1, list.slice(..));
+            let mut bound = None;
+            for p in &self.instances {
+                let Some(m) = self.meshes.get(&p.key) else {
+                    continue;
+                };
+                let Some(Page {
+                    verts: Some(v),
+                    indices: Some(i),
+                    ..
+                }) = self.pages.get(&m.page)
+                else {
+                    continue;
+                };
+                if bound != Some(m.page) {
+                    pass.set_vertex_buffer(0, v.buf.slice(..));
+                    pass.set_index_buffer(i.buf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound = Some(m.page);
+                }
+                // the coarse placements take the coarse copy when there is one
+                for ((at, n), (first, count)) in
+                    [(p.full, m.tris), (p.coarse, m.coarse.unwrap_or(m.tris))]
+                {
+                    if n > 0 && count > 0 {
+                        pass.draw_indexed(first..first + count, 0, at..at + n);
+                    }
+                }
+            }
+        }
+        if let (Some(v), Some(i)) = (&self.verts, &self.indices) {
+            pass.set_pipeline(own);
+            pass.set_vertex_buffer(0, v.buf.slice(..));
+            pass.set_index_buffer(i.buf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..i.count, 0, 0..1);
+        }
+    }
+
     /// Put `meshes` on the GPU, in pages filled up to [`PAGE_BYTES`].
     fn add_meshes(
         &mut self,
@@ -674,12 +851,118 @@ impl GpuResources {
     }
 }
 
+/// Texels across the texture the looks of faces are in.
+const LOOKS_WIDE: usize = 1024;
+
+fn looks_texture(
+    device: &wgpu::Device,
+    queue: Option<&wgpu::Queue>,
+    texels: &[[f32; 4]],
+) -> wgpu::TextureView {
+    let most = device.limits().max_texture_dimension_2d as usize;
+    let rows = texels.len().div_ceil(LOOKS_WIDE).clamp(1, most);
+    let desc = wgpu::TextureDescriptor {
+        label: Some("looks"),
+        size: wgpu::Extent3d {
+            width: LOOKS_WIDE as u32,
+            height: rows as u32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    };
+    let made = match queue {
+        Some(queue) => {
+            let mut all = texels.to_vec();
+            all.resize(rows * LOOKS_WIDE, [0.0; 4]);
+            let order = wgpu::util::TextureDataOrder::LayerMajor;
+            device.create_texture_with_data(queue, &desc, order, bytemuck::cast_slice(&all))
+        }
+        None => device.create_texture(&desc),
+    };
+    made.create_view(&Default::default())
+}
+
+fn tiles_texture(
+    device: &wgpu::Device,
+    queue: Option<&wgpu::Queue>,
+    pictures: &[Arc<nurbix_mesh::look::Picture>],
+) -> wgpu::TextureView {
+    // (as fine as the finest of them needs)
+    let fine = pictures.iter().any(|p| p.size[0].max(p.size[1]) > 512);
+    let side: u32 = match (pictures.is_empty(), fine) {
+        (true, _) => 1,
+        (_, false) => 512,
+        (_, true) => 1024,
+    };
+    let desc = wgpu::TextureDescriptor {
+        label: Some("pictures"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: pictures.len().max(1) as u32,
+        },
+        mip_level_count: side.ilog2() + 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    };
+    let made = match queue.filter(|_| !pictures.is_empty()) {
+        Some(queue) => {
+            use rayon::prelude::*;
+            let layers: Vec<Vec<u8>> = pictures
+                .par_iter()
+                .map(|p| {
+                    let mut all = crate::look::layer(p, side).concat();
+                    let whole: usize = (0..=side.ilog2()).map(|k| 4 << (2 * k)).sum();
+                    all.resize(whole, 128);
+                    all
+                })
+                .collect();
+            let order = wgpu::util::TextureDataOrder::LayerMajor;
+            device.create_texture_with_data(queue, &desc, order, &layers.concat())
+        }
+        None => device.create_texture(&desc),
+    };
+    made.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+fn bound(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    looks: &wgpu::TextureView,
+    tiles: &wgpu::TextureView,
+    over: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            entry(0, uniforms.as_entire_binding()),
+            entry(1, wgpu::BindingResource::TextureView(looks)),
+            entry(2, wgpu::BindingResource::TextureView(tiles)),
+            entry(3, wgpu::BindingResource::Sampler(over)),
+        ],
+    })
+}
+
 /// A mesh's data for the GPU: its vertices with their colours, its triangles, the coarse copy
 /// (vertex clusters on a grid 40 cells across, kept when it halves the triangles at least) and
 /// its edges as line vertices.
 fn mesh_data(built: &crate::model::Built) -> MeshData {
     let m = &built.mesh;
-    let verts: Vec<Vertex> = (0..m.vertices.len())
+    let mut verts: Vec<Vertex> = (0..m.vertices.len())
         .map(|k| {
             let color = built
                 .vertex_colors
@@ -692,9 +975,15 @@ fn mesh_data(built: &crate::model::Built) -> MeshData {
                 pos: [v.x as f32, v.y as f32, v.z as f32],
                 normal: [n.x as f32, n.y as f32, n.z as f32],
                 color,
+                skin: 0,
             }
         })
         .collect();
+    for (f, r) in built.face_ranges.iter().enumerate() {
+        if let Some(of) = verts.get_mut(r.start as usize..r.end as usize) {
+            of.iter_mut().for_each(|v| v.skin = f as u32);
+        }
+    }
     let indices: Vec<u32> = m.triangles.iter().flatten().copied().collect();
     let edges: Vec<LineVertex> = built
         .edges
@@ -757,7 +1046,7 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
         if let Some(res) = resources.get_mut::<GpuResources>() {
             if let Some(scene) = &self.scene {
                 if res.uploaded_gen != self.scene_gen {
-                    res.upload(device, scene, self.scene_gen);
+                    res.upload(device, queue, scene, self.scene_gen);
                 }
             }
             queue.write_buffer(&res.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
@@ -864,60 +1153,11 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
         };
         pass.set_bind_group(0, &res.bind_group, &[]);
         if self.show_faces {
-            pass.set_pipeline(&res.solid_inst);
-            if let (Some(list), Some(ind)) = (&res.inst_buf, &res.indirect) {
-                pass.set_vertex_buffer(1, list.slice(..));
-                for &(page, first, n) in &ind.solid_runs {
-                    let (
-                        Some(buf),
-                        Some(Page {
-                            verts: Some(v),
-                            indices: Some(i),
-                            ..
-                        }),
-                    ) = (&ind.solid, res.pages.get(&page))
-                    else {
-                        continue;
-                    };
-                    pass.set_vertex_buffer(0, v.buf.slice(..));
-                    pass.set_index_buffer(i.buf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.multi_draw_indexed_indirect(buf, first as u64 * 20, n);
+            res.faces(pass, &res.solid, &res.solid_inst);
+            if res.show_clear {
+                for [own, inst] in &res.clear {
+                    res.faces(pass, own, inst);
                 }
-            } else if let Some(list) = &res.inst_buf {
-                pass.set_vertex_buffer(1, list.slice(..));
-                let mut bound = None;
-                for p in &res.instances {
-                    let Some(m) = res.meshes.get(&p.key) else {
-                        continue;
-                    };
-                    let Some(Page {
-                        verts: Some(v),
-                        indices: Some(i),
-                        ..
-                    }) = res.pages.get(&m.page)
-                    else {
-                        continue;
-                    };
-                    if bound != Some(m.page) {
-                        pass.set_vertex_buffer(0, v.buf.slice(..));
-                        pass.set_index_buffer(i.buf.slice(..), wgpu::IndexFormat::Uint32);
-                        bound = Some(m.page);
-                    }
-                    // the coarse placements take the coarse copy when there is one
-                    for ((at, n), (first, count)) in
-                        [(p.full, m.tris), (p.coarse, m.coarse.unwrap_or(m.tris))]
-                    {
-                        if n > 0 && count > 0 {
-                            pass.draw_indexed(first..first + count, 0, at..at + n);
-                        }
-                    }
-                }
-            }
-            if let (Some(v), Some(i)) = (&res.verts, &res.indices) {
-                pass.set_pipeline(&res.solid);
-                pass.set_vertex_buffer(0, v.buf.slice(..));
-                pass.set_index_buffer(i.buf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..i.count, 0, 0..1);
             }
         }
         pass.set_pipeline(&res.line);
@@ -1066,6 +1306,7 @@ mod tests {
             ],
             color: [1.0; 4],
             edge: [0.0; 4],
+            skin: [0; 2],
         };
         let (c, r) = placed_sphere(([1.0, 0.0, 0.0], 3.0), &inst);
         assert_eq!(c, [10.0, 2.0, 5.0]);

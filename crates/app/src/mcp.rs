@@ -296,6 +296,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_pipes::tools());
     all.extend(crate::mcp_hoses::tools());
     all.extend(crate::mcp_harness::tools());
+    all.extend(crate::mcp_looks::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -718,6 +719,7 @@ impl Session {
             "pipes" => self.pipes(args),
             "hose" => self.hose(args),
             "harness" => self.harness(args),
+            "paint" => self.paint(args),
             "gusset_plates" => self.gusset_plates(args),
             "end_plates" => self.end_plates(args),
             "weld_beads" => self.weld_beads(args),
@@ -1030,6 +1032,7 @@ impl Session {
             tail: Default::default(),
             used: false,
             callouts: Vec::new(),
+            looks: Default::default(),
             member: None,
         });
         name
@@ -1519,22 +1522,10 @@ impl Session {
             return Err("nothing to show".into());
         }
         let view = files::overview(&meshes, w, h);
-        let objects: Vec<render::Object> = meshes
-            .iter()
-            .map(|(_, m, c)| {
-                let mut mesh = m.clone();
-                if mesh.normals.len() != mesh.vertices.len() {
-                    mesh.normals.clear();
-                }
-                render::Object {
-                    mesh,
-                    material: render::Material {
-                        color: c.map(|c| (c as f64).max(0.0).powf(2.2)),
-                        metallic: 0.0,
-                        roughness: 0.5,
-                    },
-                }
-            })
+        let plain = crate::look::usual();
+        let objects: Vec<render::Object> = crate::look::objects(&bodies, &self.cache, &plain)
+            .into_iter()
+            .map(|(_, o)| o)
             .collect();
         let settings = render::Settings {
             samples: 6,

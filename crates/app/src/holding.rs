@@ -261,6 +261,7 @@ pub fn body(id: u64, geom: crate::model::Geometry) -> Body {
         tail: Default::default(),
         used: false,
         callouts: Vec::new(),
+        looks: Default::default(),
         card: Default::default(),
         member: None,
     }

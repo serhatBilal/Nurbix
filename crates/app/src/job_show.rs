@@ -46,6 +46,7 @@ impl Solid {
             pos: [p.x as f32, p.y as f32, p.z as f32],
             normal: [n.x as f32, n.y as f32, n.z as f32],
             color,
+            skin: 0,
         }));
         self.indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
     }
@@ -264,6 +265,7 @@ pub fn shape(now: &Carve, side: &Side, part: Option<&TriMesh>) -> Solid {
             pos: [w.x as f32, w.y as f32, w.z as f32],
             normal: [m.x as f32, m.y as f32, m.z as f32],
             color,
+            skin: 0,
         }
     };
     Solid {
