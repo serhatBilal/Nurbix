@@ -432,6 +432,8 @@ pub struct NurbixApp {
     edge_mode: bool,
     /// The Mate tool, while open.
     mate_tool: Option<mates::MateTool>,
+    /// What the mates were last brought to.
+    ties: crate::ties::Ties,
     bom_open: bool,
     /// The bill of materials by components, not by parts.
     bom_tree: bool,
@@ -847,6 +849,7 @@ impl NurbixApp {
             was_empty: false,
             edge_mode: false,
             mate_tool: None,
+            ties: Default::default(),
             bom_open: false,
             bom_tree: true,
             cards: Default::default(),
@@ -1477,6 +1480,10 @@ impl eframe::App for NurbixApp {
         }
         if let Some((id, pos, rot)) = self.group_moved.take() {
             crate::model::move_group(&mut self.bodies, id, pos, rot);
+            self.upload_pending = true;
+        }
+        if self.ties.follow(&mut self.bodies, &self.cache) {
+            self.settle_inside();
             self.upload_pending = true;
         }
         if solve_mates(&mut self.bodies) {

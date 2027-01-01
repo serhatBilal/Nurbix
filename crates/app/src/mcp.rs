@@ -32,6 +32,8 @@ pub struct Session {
     pub(crate) next_id: u64,
     /// Those of the project it was opened as.
     pub(crate) settings: Settings,
+    /// What the mates were last brought to.
+    pub(crate) ties: crate::ties::Ties,
     /// The bodies before each change, the latest last (for `undo`).
     pub(crate) undo: Vec<(Model, Settings)>,
 }
@@ -1005,7 +1007,11 @@ impl Session {
         let vars = crate::expr::eval_table(&rows).unwrap_or_default();
         // mates, components, and sketches lying on faces of other bodies, body after body
         for _ in 0..16 {
-            let mut any = crate::model::solve_mates(&mut self.bodies);
+            let mut any = self.ties.follow(&mut self.bodies, &self.cache);
+            if any {
+                self.with_ids(assembly::settle_inside);
+            }
+            any |= crate::model::solve_mates(&mut self.bodies);
             let bound = &self.settings.bindings;
             any |= crate::params::drive_places(&mut self.bodies, bound, &vars).0;
             any |= self.with_ids(assembly::settle);

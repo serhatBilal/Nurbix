@@ -62,10 +62,27 @@ impl NurbixApp {
                 b.mates
                     .iter()
                     .enumerate()
-                    .filter(|(_, m)| matches!(m.kind, MateKind::Slider | MateKind::Revolute))
+                    .filter(|(_, m)| {
+                        let k = m.kind;
+                        matches!(k, MateKind::Slider | MateKind::Revolute | MateKind::Path)
+                    })
                     .map(move |(k, m)| (b.id, k, m.kind, m.held_gap()))
             })
             .collect();
+        let at = self.bodies.iter().position(|b| b.id == id);
+        let lost: Vec<bool> = (0..count)
+            .map(|k| at.is_some_and(|i| crate::ties::lost(&self.bodies, &self.cache, i, k)))
+            .collect();
+        // (what the bodies mated to are called, and how much larger than drawn they are)
+        let others: Vec<(String, f64)> = at.map_or_else(Vec::new, |i| {
+            let of = |m: &crate::model::Mate| {
+                let to = self.bodies.iter().find(|b| b.id == m.to);
+                to.map_or((m.to.to_string(), 1.0), |b| {
+                    (b.name.clone(), b.world_xform().s)
+                })
+            };
+            self.bodies[i].mates.iter().map(of).collect()
+        });
         for mi in 0..count {
             let Some(m) = self
                 .bodies
@@ -80,11 +97,14 @@ impl NurbixApp {
             let face = m.kind == MateKind::Face;
             let angle = m.kind == MateKind::Angle;
             let slider = m.kind == MateKind::Slider;
+            let path = m.kind == MateKind::Path;
+            // (midway between two faces there is no radius to tell)
+            let middle = m.on.iter().any(|t| t.faces.len() == 2);
             let hinge = m.kind == MateKind::Revolute;
             // a coupled mate's value is set by the mate it follows
             let coupled = m.follow.as_ref().is_some_and(|f| !f.sets_along(m.kind));
             ui.horizontal_wrapped(|ui| {
-                ui.label(tf!("Mated to body {} ({})", m.to, tr(m.kind.label())));
+                ui.label(tf!("Mated to {} ({})", others[mi].0, tr(m.kind.label())));
                 if ui
                     .small_button("×")
                     .on_hover_text(tr("release this mate"))
@@ -93,6 +113,12 @@ impl NurbixApp {
                     released = Some(mi);
                 }
             });
+            if lost[mi] {
+                ui.colored_label(
+                    crate::ui::palette(ui.ctx()).warn,
+                    tr("What it was made on is not there any more: it holds by where that was. Make the mate anew."),
+                );
+            }
             // what the mate holds as a number, if any
             let value = match m.kind {
                 MateKind::Face => Some("Mate gap"),
@@ -100,9 +126,20 @@ impl NurbixApp {
                 MateKind::Angle => Some("Face angle"),
                 MateKind::Slider => Some("Slide"),
                 MateKind::Flush => Some("Offset"),
-                MateKind::Tangent | MateKind::TangentPlane => Some("Radius"),
+                MateKind::Tangent
+                | MateKind::TangentPlane
+                | MateKind::PointPlane
+                | MateKind::PlanePoint => Some(if middle { "Offset" } else { "Radius" }),
+                MateKind::TangentAxis => Some("Axis offset"),
                 MateKind::Revolute => Some("Turn"),
-                MateKind::Parallel | MateKind::Perpendicular | MateKind::Ball => None,
+                MateKind::Path => Some("Along path"),
+                MateKind::Parallel
+                | MateKind::Perpendicular
+                | MateKind::Ball
+                | MateKind::PointLine
+                | MateKind::LinePoint
+                | MateKind::Cam
+                | MateKind::CamFlat => None,
             };
             let Some(value) = value else {
                 continue;
@@ -132,8 +169,12 @@ impl NurbixApp {
                         tr("distance left between the mated faces (negative sinks into the anchor)")
                     } else if slider {
                         tr("position along the anchor axis, from the anchor's axis point")
-                    } else if m.kind == MateKind::Axis {
+                    } else if path {
+                        tr("how far along the path the body is, from where that begins")
+                    } else if matches!(m.kind, MateKind::Axis | MateKind::TangentAxis) {
                         tr("distance between the two parallel axes")
+                    } else if middle {
+                        tr("how far off the middle it stands")
                     } else if m.kind == MateKind::Flush {
                         tr("how far the face stands above the anchor face's plane")
                     } else {
@@ -169,6 +210,29 @@ impl NurbixApp {
                 });
                 m.twist = Some(t);
             }
+            if let Some(t) = m.track.clone().filter(|_| path) {
+                let long = t.long * others[mi].1;
+                ui.horizontal_wrapped(|ui| {
+                    let mut turns = m.twist.is_some();
+                    if ui
+                        .checkbox(&mut turns, tr("Turns with the path"))
+                        .on_hover_text(tr("the body looks along the path wherever it is; otherwise it only shifts"))
+                        .changed()
+                    {
+                        m.twist = turns.then_some(0.0);
+                    }
+                    if let Some(t) = m.twist.as_mut().filter(|_| alone) {
+                        ui.add(egui::DragValue::new(t).speed(0.5).suffix("°"))
+                            .on_hover_text(tr("turn about the path"));
+                    }
+                });
+                ui.weak(tf!("the path is {} long", units::length(long)));
+                // (past the ends there is no path)
+                m.gap = match t.closed {
+                    true => m.gap,
+                    false => m.gap.clamp(0.0, long),
+                };
+            }
             if hinge && alone {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Along axis"));
@@ -181,7 +245,7 @@ impl NurbixApp {
                     ));
                 });
             }
-            if slider || angle || hinge {
+            if slider || angle || hinge || path {
                 let mut on = m.limits.is_some();
                 let unit = if angle || hinge { "°" } else { "" };
                 let speed = if angle || hinge { 0.5 } else { 0.05 };
@@ -278,7 +342,7 @@ impl NurbixApp {
                     });
                 }
             }
-            if slider || hinge {
+            if slider || hinge || path {
                 coupling_ui(ui, mi, (id, m), &leaders);
             }
             if (m.gap, m.twist, m.limits, m.along, m.follow.clone()) != before

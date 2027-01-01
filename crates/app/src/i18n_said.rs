@@ -696,4 +696,13 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("a mesh has no faces to split: make it a solid first (Mesh to solid)", "bir üçgen ağının bölünecek yüzü yoktur: önce katıya çevirin (Ağdan katıya)"),
     ("a full round needs a narrow face with a face on either side of it", "tam yuvarlatma için iki yanında birer yüz olan dar bir yüz gerekir"),
     ("the face cannot be made one full round: it is not equally wide all along, or its sides lean differently along it", "yüz tek bir tam yuvarlatma olamıyor: genişliği boydan boya aynı değil ya da yanlarının eğimi yol boyunca değişiyor"),
+    ("nothing lies midway between these two", "bu ikisinin ortasında bir şey yok"),
+    ("this face cannot be mated", "bu yüz eşlenemez"),
+    ("a path has some length", "bir yolun uzunluğu olmalı"),
+    ("an edge of the path is gone", "yolun bir kenarı artık yok"),
+    ("the edges of a path run on from one to the next", "bir yolun kenarları birbirinin ucundan devam etmeli"),
+    ("{}: what runs along a path or on a cam cannot be simulated", "{}: yol boyunca giden ya da kama değen parçalar benzetime alınamaz"),
+    ("only on a path does a body turn along", "bir gövde yalnızca yolda yolla birlikte döner"),
+    ("give an end of the cam, or a round side, as 'to_face'", "'to_face' olarak kamın bir ucunu ya da yuvarlak bir yanını verin"),
+    ("it is not built", "kurulamadı"),
 ];

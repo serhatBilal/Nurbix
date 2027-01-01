@@ -352,8 +352,13 @@ pub fn bring_up(
     next_rev: &mut u64,
 ) {
     let vars = crate::expr::eval_table(&s.effective_parameters()).unwrap_or_default();
+    let mut ties = crate::ties::Ties::default();
     for _ in 0..16 {
-        let mut any = crate::model::solve_mates(m);
+        let mut any = ties.follow(m, cache);
+        if any {
+            crate::assembly::settle_inside(m, &mut s.bindings, next_id);
+        }
+        any |= crate::model::solve_mates(m);
         any |= crate::params::drive_places(m, &s.bindings, &vars).0;
         any |= crate::assembly::settle(m, &mut s.bindings, next_id);
         let mut rev = || {

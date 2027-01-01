@@ -466,6 +466,16 @@ pub fn build(
                 MateKind::Perpendicular => vec![Tie::Lean(0.0)],
                 MateKind::Tangent => vec![Tie::Lean(0.0), Tie::OnPlane(gap)],
                 MateKind::TangentPlane => vec![Tie::Lean(0.0), Tie::PlaneOn(gap)],
+                MateKind::PointPlane => vec![Tie::OnPlane(gap)],
+                MateKind::PlanePoint => vec![Tie::PlaneOn(gap)],
+                MateKind::PointLine | MateKind::LinePoint => vec![Tie::OnLine],
+                MateKind::TangentAxis => vec![Tie::Around(gap.abs()), Tie::Parallel],
+                MateKind::Path | MateKind::Cam | MateKind::CamFlat => {
+                    return Err(tf!(
+                        "{}: what runs along a path or on a cam cannot be simulated",
+                        b.name
+                    ));
+                }
             };
             own_at.insert((b.id, k), joints.len());
             joints.push(Named {
@@ -481,11 +491,16 @@ pub fn build(
                 freedom: None,
                 dir: ad,
             });
-            mech.joints.push(Joint {
-                own: mark(on.get(&b.id).copied(), own.0, own.1),
-                to: mark(on.get(&anchor.id).copied(), to_at, ad),
-                ties,
-            });
+            let (own, to) = (
+                mark(on.get(&b.id).copied(), own.0, own.1),
+                mark(on.get(&anchor.id).copied(), to_at, ad),
+            );
+            // (a line through a point: the other way round it is a point on a line)
+            let (own, to) = match m.kind {
+                MateKind::LinePoint => (to, own),
+                _ => (own, to),
+            };
+            mech.joints.push(Joint { own, to, ties });
         }
     }
     // the freedoms

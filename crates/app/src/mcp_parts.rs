@@ -5,7 +5,7 @@
 use crate::assembly::{self, Index, Model};
 use crate::doc::Binding;
 use crate::files;
-use crate::mating::{give, hold_of, kinds, make};
+use crate::mating::{give, grip_of_faces, kinds, make};
 use crate::mcp::{arr3, indices, num, round, string, text, vec3, Session};
 use crate::model::{euler_from_matrix, mate_problem, Body, MateKind};
 use nurbix_brep::Xform;
@@ -23,7 +23,7 @@ pub(crate) struct Names {
 }
 
 /// The mates by the names the tools have for them.
-const KINDS: [(&str, MateKind); 10] = [
+const KINDS: [(&str, MateKind); 13] = [
     ("touch", MateKind::Face),
     ("flush", MateKind::Flush),
     ("parallel", MateKind::Parallel),
@@ -34,11 +34,19 @@ const KINDS: [(&str, MateKind); 10] = [
     ("coaxial", MateKind::Axis),
     ("ball", MateKind::Ball),
     ("tangent", MateKind::Tangent),
+    ("on_axis", MateKind::PointLine),
+    ("path", MateKind::Path),
+    ("cam", MateKind::Cam),
 ];
 
 fn kind_name(k: MateKind) -> &'static str {
     let k = match k {
-        MateKind::TangentPlane => MateKind::Tangent,
+        MateKind::TangentPlane
+        | MateKind::PointPlane
+        | MateKind::PlanePoint
+        | MateKind::TangentAxis => MateKind::Tangent,
+        MateKind::LinePoint => MateKind::PointLine,
+        MateKind::CamFlat => MateKind::Cam,
         k => k,
     };
     KINDS.iter().find(|x| x.1 == k).map_or("mate", |x| x.0)
@@ -50,6 +58,8 @@ pub(crate) fn tools() -> Vec<Value> {
     let any = json!({"type": "string", "description": "a body's or a component's name"});
     let body = json!({"type": "string", "description": "a body's name (as `list` gives it)"});
     let point = json!({"type": "array", "items": {"type": "number"}, "description": "[x, y, z]"});
+    let face = json!({"type": ["integer", "array"], "items": {"type": "integer"}, "description": "a face's number, or those of two faces"});
+    let kinds: Vec<&str> = KINDS.iter().map(|k| k.0).chain(["centred"]).collect();
     let schema = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     vec![
         json!({"name": "tree", "description": "The assembly: components as they are nested, with the part each is of, its place and how many there are, and the mates with their values. What a part holds is listed once.",
@@ -62,11 +72,13 @@ pub(crate) fn tools() -> Vec<Value> {
          "inputSchema": schema(json!({"component": name}), &["component"])}),
         json!({"name": "take_apart", "description": "Take a component away and leave its bodies where they are.",
          "inputSchema": schema(json!({"component": name}), &["component"])}),
-        json!({"name": "mate", "description": "Hold a body (with its component) by one of its faces to a face of another body, which stays; numbers from `faces`. Two planes: touch (default), flush, parallel, perpendicular, angle; two cylinders or cones: hinge (default; it turns), slider (it slides), coaxial; two spheres: ball; a plane and a cylinder: tangent. `value`: the gap of touch and flush (mm), the angle, the turn of a hinge (degrees), the slide of a slider (mm). Mates may close a loop, as in a linkage.",
-         "inputSchema": schema(json!({"body": body, "face": {"type": "integer"}, "to": body, "to_face": {"type": "integer"},
-            "kind": {"type": "string", "enum": KINDS.map(|k| k.0)}, "value": {"type": "number"},
-            "limits": {"type": "array", "items": {"type": "number"}, "description": "[smallest, largest] value of an angle, hinge or slider"}}), &["body", "face", "to", "to_face"])}),
-        json!({"name": "drive", "description": "Turn a hinge (degrees), slide a slider (mm) or set an angle mate of a body or component to `value`: what hangs on it follows, a closed linkage as a whole. Tells how far it got.",
+        json!({"name": "mate", "description": "Hold a body (with its component) by one of its faces to a face of another body, which stays; numbers from `faces`. Two planes: touch (default), flush, parallel, perpendicular, angle; two cylinders or cones: hinge (default; it turns), slider (it slides), coaxial; two spheres: ball; a plane, a cylinder or a sphere and another of them: tangent; a sphere and a cylinder: on_axis (its centre on the axis). Two face numbers instead of one stand for what lies midway between them, e.g. the two sides of a slot: centred (default). `to_edges` instead of `to_face`: path, a point of the face (its middle, axis or centre) runs along those edges. cam: a roller, ball or flat face keeps touching the outline of the cam whose end or round side `to_face` is. `value`: the gap of touch, flush and centred (mm), the angle, the turn of a hinge (degrees), the slide of a slider or the way along a path (mm). Mates may close a loop, as in a linkage. They go along with their faces when a shape is changed.",
+         "inputSchema": schema(json!({"body": body, "face": face, "to": body, "to_face": face,
+            "to_edges": {"type": "array", "items": {"type": "integer"}, "description": "the edges of a path, numbers from `edges`"},
+            "kind": {"type": "string", "enum": kinds}, "value": {"type": "number"},
+            "turns": {"type": "boolean", "description": "on a path: the body turns with it (default no)"},
+            "limits": {"type": "array", "items": {"type": "number"}, "description": "[smallest, largest] value of an angle, hinge, slider or path"}}), &["body", "face", "to"])}),
+        json!({"name": "drive", "description": "Turn a hinge (degrees), slide a slider or go along a path (mm) or set an angle mate of a body or component to `value`: what hangs on it follows, a closed linkage as a whole. Tells how far it got.",
          "inputSchema": schema(json!({"body": any, "value": {"type": "number"},
             "to": {"type": "string", "description": "the body it is mated to, if it has several such mates"}}), &["body", "value"])}),
         json!({"name": "release", "description": "Take the mates of a body or component away.",
@@ -513,19 +525,33 @@ impl Session {
 
     pub(crate) fn mate(&mut self, args: &Value) -> Result<Value, String> {
         self.refresh();
+        // one face, or two: what lies midway between them
         let face = |key: &str| {
-            let one = json!({ key: [args.get(key).cloned().unwrap_or_default()] });
-            indices(&one, key)
-                .map(|f| f[0])
-                .map_err(|_| format!("'{key}' must be a face's number"))
+            let given = args.get(key).cloned().unwrap_or_default();
+            let all = json!({ key: if given.is_array() { given } else { json!([given]) } });
+            indices(&all, key)
+                .ok()
+                .filter(|f| matches!(f.len(), 1 | 2))
+                .ok_or_else(|| format!("'{key}' must be a face's number, or those of two"))
         };
         let (i, f) = (self.index(string(args, "body")?)?, face("face")?);
-        let (k, to_f) = (self.index(string(args, "to")?)?, face("to_face")?);
+        let k = self.index(string(args, "to")?)?;
+        let cam = args.get("kind").and_then(Value::as_str) == Some("cam");
+        let edges = match args.get("to_edges") {
+            Some(_) => Some(indices(args, "to_edges")?),
+            None => None,
+        };
+        let to_f = match edges {
+            None => face("to_face")?,
+            Some(_) => Vec::new(),
+        };
         if i == k {
             return Err("a body cannot be mated to itself".into());
         }
         let (own, to) = (self.bodies[i].id, self.bodies[k].id);
         let wanted = match args.get("kind").and_then(Value::as_str) {
+            // (midway between two faces: what is offered first)
+            Some("centred") => None,
             Some(n) => {
                 let k = KINDS.iter().find(|x| x.0 == n);
                 Some(k.ok_or_else(|| format!("no mate '{n}'"))?.0)
@@ -546,23 +572,39 @@ impl Session {
         let around = self.around(i, k);
         self.inside(around, |s| -> Result<(), String> {
             let (i, k) = (s.place_of(own)?, s.place_of(to)?);
-            let hold = |i: usize, f: usize| {
+            let hold = |i: usize, f: &[usize]| {
                 let b = &s.bodies[i];
                 let c = s.cache.get(b.id);
-                c.and_then(|c| hold_of(b, c, f)).ok_or_else(|| {
+                c.and_then(|c| grip_of_faces(b, c, f)).ok_or_else(|| {
                     format!(
-                        "face {f} of '{}' cannot be mated (planes, cylinders, cones, spheres can)",
+                        "face {f:?} of '{}' cannot be mated (planes, cylinders, cones, spheres can; two that run alike have a middle)",
                         b.name
                     )
                 })
             };
-            let (from, on) = (hold(i, f)?, hold(k, to_f)?);
-            let offered = kinds(on, from);
+            let way = |edges: &[usize]| {
+                let b = &s.bodies[k];
+                let c = s.cache.get(b.id).ok_or("it is not built")?;
+                crate::mating::grip_of_edges(b, c, edges).map_err(str::to_string)
+            };
+            let own = hold(i, &f)?;
+            let on = match &edges {
+                Some(e) => way(e)?,
+                // (the cam a face is of: its outline)
+                None if cam => {
+                    let c = s.cache.get(s.bodies[k].id);
+                    let all = c.and_then(|c| crate::mating::outline_at(c, to_f[0]));
+                    way(&all.ok_or("give an end of the cam, or a round side, as 'to_face'")?)?
+                }
+                None => hold(k, &to_f)?,
+            };
+            let (from, to) = (own.hold, on.hold);
+            let offered = kinds(to, from);
             if offered.is_empty() {
                 return Err(format!(
                     "no mate joins a {} to a {}",
                     from.name(),
-                    on.name()
+                    to.name()
                 ));
             }
             let kind = match wanted {
@@ -579,13 +621,19 @@ impl Session {
                     .0
                 }
             };
-            let mut m = make(kind, (&s.bodies[i], from), (&s.bodies[k], on))
+            let mut m = make(kind, (&s.bodies[i], &own), (&s.bodies[k], &on))
                 .ok_or("the two faces cannot be mated so")?;
             if let Some(v) = value {
                 if !matches!(kind, MateKind::Face | MateKind::Flush) && !kind.drivable() {
                     return Err(format!("a {} mate has no value", kind_name(kind)));
                 }
                 m.mate.gap = v;
+            }
+            if let Some(t) = args.get("turns").and_then(Value::as_bool) {
+                if kind != MateKind::Path {
+                    return Err("only on a path does a body turn along".into());
+                }
+                m.mate.twist = t.then_some(0.0);
             }
             if let Some(l) = limits {
                 if !kind.drivable() {
@@ -1077,5 +1125,87 @@ mod tests {
         );
         assert!(near(centre(&mut s, "Pair:1/B"), [5.0, 5.0, 15.0]));
         assert!(near(centre(&mut s, "Pair:2/B"), [5.0, 205.0, 15.0]));
+        // and holds by the same face when that is somewhere else, in each of them too
+        ok(
+            &mut s,
+            "parameters",
+            json!({"bind": [{"body": "Pair:1/A", "field": "Length Z", "value": "h"}], "set": {"h": "24"}}),
+        );
+        let high = |s: &mut Session, n: &str| {
+            let top = face(s, n, |f| f["normal"][2].as_f64().is_some_and(|z| z > 0.9));
+            s.refresh();
+            let i = s.index(n).unwrap();
+            let b = &s.bodies[i];
+            let part = s.cache.get(b.id).unwrap().part.clone().unwrap();
+            let at = nurbix_brep::naming::face_middle(&part.faces[top]);
+            b.world_xform().point(at).z
+        };
+        for k in ["1", "2"] {
+            let a = high(&mut s, &format!("Pair:{k}/A"));
+            let b = high(&mut s, &format!("Pair:{k}/B"));
+            assert!(
+                (a - 10.0).abs() > 1.0 && (b - a - 10.0).abs() < 1e-6,
+                "{a} {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_is_centred_in_a_slot_and_a_slide_runs_along_an_edge() {
+        let mut s = Session::default();
+        for (n, size, at) in [
+            ("Rail", [200, 40, 10], [0, 0, 0]),
+            ("Car", [20, 10, 8], [60, 90, 40]),
+        ] {
+            let box_of = json!({"shape": "box", "size": size, "at": at, "name": n});
+            ok(&mut s, "create", box_of);
+        }
+        let side = |s: &mut Session, n: &str, k: usize, v: f64| {
+            face(s, n, |f| {
+                f["normal"][k]
+                    .as_f64()
+                    .is_some_and(|z| (z - v).abs() < 1e-6)
+            })
+        };
+        let car = [side(&mut s, "Car", 1, 1.0), side(&mut s, "Car", 1, -1.0)];
+        let rail = [side(&mut s, "Rail", 1, 1.0), side(&mut s, "Rail", 1, -1.0)];
+        let t = ok(
+            &mut s,
+            "mate",
+            json!({"body": "Car", "face": car, "to": "Rail", "to_face": rail}),
+        );
+        assert!(t.contains("flush to Rail"), "{t}");
+        assert!(near(centre(&mut s, "Car"), [70.0, 20.0, 44.0]));
+        ok(&mut s, "release", json!({"body": "Car"}));
+        // along the long edge at the front of its top
+        let edge = {
+            s.refresh();
+            let i = s.index("Rail").unwrap();
+            let part = s.cache.get(s.bodies[i].id).unwrap().part.clone().unwrap();
+            let w = s.bodies[i].world_xform();
+            let at = |p| w.point(p);
+            (part.edges().iter())
+                .position(|e| {
+                    let (a, b) = (at(e.start), at(e.end));
+                    (a.x - b.x).abs() > 100.0 && a.y.abs() < 1e-6 && (a.z - 10.0).abs() < 1e-6
+                })
+                .unwrap()
+        };
+        let foot = side(&mut s, "Car", 2, -1.0);
+        let run =
+            json!({"body": "Car", "face": foot, "to": "Rail", "to_edges": [edge], "value": 50});
+        let t = ok(&mut s, "mate", run.clone());
+        assert!(t.contains("path to Rail, value 50"), "{t}");
+        let x = centre(&mut s, "Car").x;
+        assert!((x - 50.0).abs() < 1e-6 || (x - 150.0).abs() < 1e-6, "{x}");
+        ok(&mut s, "drive", json!({"body": "Car", "value": 120}));
+        let now = centre(&mut s, "Car");
+        assert!(
+            ((now.x - x).abs() - 70.0).abs() < 1e-6 && now.y.abs() < 1e-6,
+            "{now:?}"
+        );
+        let mut bad = run;
+        bad["kind"] = json!("cam");
+        assert!(tool(&mut s, "mate", bad).is_err());
     }
 }

@@ -358,7 +358,7 @@ impl NurbixApp {
     }
 
     /// The lines drawn round a face, or along an edge.
-    fn outline_of(&self, s: Sub) -> Vec<Vec<Vec3>> {
+    pub(super) fn outline_of(&self, s: Sub) -> Vec<Vec<Vec3>> {
         let (Sub::Face(id, _) | Sub::Edge(id, _)) = s;
         let (Some(b), Some(built)) = (self.bodies.iter().find(|b| b.id == id), self.cache.get(id))
         else {

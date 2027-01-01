@@ -20,6 +20,15 @@ pub(super) struct MemberPick {
 
 impl NurbixApp {
     /// Bodies and components brought into one after what was done to either.
+    /// What is mated inside components goes along with faces that have moved.
+    pub(super) fn settle_inside(&mut self) {
+        assembly::settle_inside(
+            &mut self.bodies,
+            &mut self.settings.bindings,
+            &mut self.next_id,
+        );
+    }
+
     pub(super) fn settle_components(&mut self) {
         if self.at_rest.holds(&self.bodies, &self.settings.bindings) {
             return;

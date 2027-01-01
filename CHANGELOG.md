@@ -143,8 +143,16 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   metric fine, UNC and UNF too.
 - **The model behind the sketch.** A sketch opens on the face it is drawn on, with the edges of the bodies seen
   through it; corners and edges in its plane catch what is drawn near them.
+- **More mates.** A part sits in the middle between two faces (of a slot, a plate, two holes) and stays there when
+  either gets wider. A part runs along a path of edges or along a curve, turning with it if you like. A roller, a
+  ball or a flat face follows a cam. Two cylinders touch, beside each other or one in the other; a ball lies on a
+  face or keeps to an axis. Also for the assistant (`mate`).
 
 ### Fixed
+- **Mates go along with the faces they were made on** when a shape changes: a lid stays on a box that gets higher, in
+  every component of the part. Before, they kept to the place where the face had been.
+- A second mate of one kind to the same body no longer takes the place of the first, so a part can stand with two
+  faces against two walls of a corner.
 - **Strength analysis:** a count could run over while the inside of a body was told from its outside.
 - **Sketches in a narrow window:** the sizes of Fillet, Chamfer, Offset and Pattern could not be typed once the
   ribbon had folded them into a menu: the first click closed it. The folded menus also show their icons now.

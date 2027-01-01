@@ -1752,6 +1752,27 @@ pub enum MateKind {
     Revolute,
     /// A ball joint: a point (a sphere's centre) on another point; the body turns freely.
     Ball,
+    /// The body's ball (its centre, `gap` its radius) lying on the anchor's planar face.
+    PointPlane,
+    /// The body's planar face lying on the anchor's ball (`gap` its radius).
+    PlanePoint,
+    /// The centre of the body's ball on the anchor's axis.
+    PointLine,
+    /// The body's axis through the centre of the anchor's ball.
+    LinePoint,
+    /// Two cylinders that touch along a line: their axes parallel, `gap` apart (the sum of
+    /// the radii, or for one in the other their difference), in any direction.
+    TangentAxis,
+    /// A point of the body on a path of the anchor (its [`Mate::track`]), `gap` along it from
+    /// its start; where `twist` is given the body turns with the path, its direction along it
+    /// and that much about it.
+    Path,
+    /// The body's roller or ball (its axis or centre, `gap` its radius, less than nothing
+    /// inside) touching the outline of the anchor's cam (its [`Mate::track`]); where `twist`
+    /// is given the axis stays along that of the cam.
+    Cam,
+    /// The body's planar face touching the outline of the anchor's cam.
+    CamFlat,
 }
 
 impl MateKind {
@@ -1768,6 +1789,7 @@ impl MateKind {
                 | MateKind::Slider
                 | MateKind::Revolute
                 | MateKind::Ball
+                | MateKind::Path
         )
     }
 
@@ -1785,6 +1807,14 @@ impl MateKind {
             MateKind::TangentPlane => "tangent-plane",
             MateKind::Revolute => "revolute",
             MateKind::Ball => "ball",
+            MateKind::PointPlane => "point-plane",
+            MateKind::PlanePoint => "plane-point",
+            MateKind::PointLine => "point-line",
+            MateKind::LinePoint => "line-point",
+            MateKind::TangentAxis => "tangent-axis",
+            MateKind::Path => "path",
+            MateKind::Cam => "cam",
+            MateKind::CamFlat => "cam-flat",
         }
     }
 
@@ -1800,6 +1830,14 @@ impl MateKind {
             "tangent-plane" => MateKind::TangentPlane,
             "revolute" => MateKind::Revolute,
             "ball" => MateKind::Ball,
+            "point-plane" => MateKind::PointPlane,
+            "plane-point" => MateKind::PlanePoint,
+            "point-line" => MateKind::PointLine,
+            "line-point" => MateKind::LinePoint,
+            "tangent-axis" => MateKind::TangentAxis,
+            "path" => MateKind::Path,
+            "cam" => MateKind::Cam,
+            "cam-flat" => MateKind::CamFlat,
             _ => MateKind::Face,
         }
     }
@@ -1814,9 +1852,16 @@ impl MateKind {
             MateKind::Flush => "Flush",
             MateKind::Parallel => "Parallel",
             MateKind::Perpendicular => "Perpendicular",
-            MateKind::Tangent | MateKind::TangentPlane => "Tangent",
+            MateKind::Tangent
+            | MateKind::TangentPlane
+            | MateKind::PointPlane
+            | MateKind::PlanePoint
+            | MateKind::TangentAxis => "Tangent",
             MateKind::Revolute => "Hinge",
             MateKind::Ball => "Ball joint",
+            MateKind::PointLine | MateKind::LinePoint => "Centre on axis",
+            MateKind::Path => "Path",
+            MateKind::Cam | MateKind::CamFlat => "Cam",
         }
     }
 
@@ -1824,7 +1869,7 @@ impl MateKind {
     pub fn drivable(self) -> bool {
         matches!(
             self,
-            MateKind::Slider | MateKind::Angle | MateKind::Revolute
+            MateKind::Slider | MateKind::Angle | MateKind::Revolute | MateKind::Path
         )
     }
 }
@@ -1895,7 +1940,10 @@ impl Follow {
     /// and the follower of kind `follower` (hinge values in degrees, slides in mm); `None`
     /// when the coupling does not join those kinds.
     pub fn ratio(&self, leader: MateKind, follower: MateKind) -> Option<f64> {
-        use MateKind::{Revolute, Slider};
+        use MateKind::{Path, Revolute, Slider};
+        // (a way along a path is one like any other)
+        let slide = |k: MateKind| if k == Path { Slider } else { k };
+        let (leader, follower) = (slide(leader), slide(follower));
         let deg = std::f64::consts::PI / 180.0;
         let pos = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
         match (self.kind, leader, follower) {
@@ -1924,6 +1972,16 @@ impl Follow {
     }
 }
 
+/// What of a body a side of a mate was made on: faces (two for what lies midway between them)
+/// or the edges of a path. The mate goes along with them (see [`crate::ties`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tie {
+    pub faces: Vec<FaceRef>,
+    pub edges: Vec<nurbix_brep::fillet::EdgeRef>,
+    /// How much of the mate's value is the radius of the face (0: none).
+    pub radius: f64,
+}
+
 /// A standing mate of a body to a feature of another body; positions and directions are in
 /// the local frames of the two bodies, so the mate follows either body when it moves.
 #[derive(Clone, Debug, PartialEq)]
@@ -1948,6 +2006,11 @@ pub struct Mate {
     pub along: f64,
     /// A drivable mate whose value follows another mate's (a gear, belt, rack or screw).
     pub follow: Option<Follow>,
+    /// What it was made on, of this body and of the anchor.
+    pub on: [Tie; 2],
+    /// The path or the outline of a cam, in the anchor's frame (made of `on` once that is
+    /// built).
+    pub track: Option<Arc<crate::track::Track>>,
 }
 
 /// A unit direction perpendicular to `d` (the same one for the same `d`).
@@ -1966,6 +2029,34 @@ pub(crate) fn perp(d: Vec3) -> Vec3 {
 }
 
 impl Mate {
+    /// Whether it says anew what `old` says: the same way for a plane, the same axis or point
+    /// of one of the two bodies. (A body has one hinge or slider on another.)
+    pub(crate) fn instead_of(&self, old: &Mate) -> bool {
+        use crate::ties::{sides, By};
+        if self.kind != old.kind || self.to != old.to {
+            return false;
+        }
+        let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+        let alike = |by: By, a: (Vec3, Vec3), b: (Vec3, Vec3)| {
+            let (d, e) = (unit_or(a.1), unit_or(b.1));
+            let rel = b.0 - a.0;
+            let near = 1e-6 * (1.0 + a.0.length());
+            let along = d.cross(e).length() < 1e-6;
+            match by {
+                By::Plane => along,
+                By::Axis => along && (rel - d * rel.dot(d)).length() < near,
+                By::Centre | By::Point => rel.length() < near,
+                By::Track => false,
+            }
+        };
+        let [own, to] = sides(self.kind);
+        let here = |m: &Mate| (v(m.origin), v(m.dir));
+        let there = |m: &Mate| (v(m.to_origin), v(m.to_dir));
+        matches!(self.kind, MateKind::Slider | MateKind::Revolute)
+            || alike(own, here(self), here(old))
+            || (own != By::Plane && alike(to, there(self), there(old)))
+    }
+
     /// The slide or angle the mate holds: `gap`, within its limits.
     pub fn held_gap(&self) -> f64 {
         match self.limits {
@@ -2069,6 +2160,8 @@ impl Body {
             limits: None,
             along: 0.0,
             follow: None,
+            on: Default::default(),
+            track: None,
         }
     }
 }
@@ -2304,6 +2397,20 @@ pub(crate) struct Held {
     pub(crate) ao: Vec3,
     pub(crate) ad: Vec3,
     pub(crate) value: f64,
+    /// The path or cam, and where it stands.
+    pub(crate) rail: Option<Rail>,
+    /// A body on a path turns with it; a cam's roller stays along the cam's axis.
+    pub(crate) turns: bool,
+}
+
+/// A path or the outline of a cam, and what takes it into the world.
+pub(crate) type Rail = (Arc<crate::track::Track>, Xform);
+
+/// Where the body of a path mate is to be: the point `along` the path, the direction the path
+/// runs there and the one its turn is measured from.
+pub(crate) fn on_rail((track, at): &Rail, along: f64) -> (Vec3, Vec3, Vec3) {
+    let (p, way, up) = track.place(along / at.s);
+    (at.point(p), at.dir(way), at.dir(up))
 }
 
 pub(crate) fn unit_or(v: Vec3) -> Vec3 {
@@ -2334,6 +2441,12 @@ fn held(bodies: &[Body], unit: &[usize]) -> Vec<Held> {
                 .iter()
                 .find(|b| b.id == m.to && b.id != bodies[i].id)?;
             let aw = anchor.world_xform();
+            let rail = m.track.clone().map(|t| (t, aw));
+            if rail.is_none()
+                && matches!(m.kind, MateKind::Path | MateKind::Cam | MateKind::CamFlat)
+            {
+                return None;
+            }
             let own = if i == unit[0] {
                 (v(m.origin), v(m.dir))
             } else {
@@ -2353,6 +2466,8 @@ fn held(bodies: &[Body], unit: &[usize]) -> Vec<Held> {
                 } else {
                     m.held_gap()
                 },
+                rail,
+                turns: m.twist.is_some(),
             })
         })
         .collect()
@@ -2399,6 +2514,38 @@ pub(crate) fn mate_errors(rows: &[Held], feats: &[(Vec3, Vec3)], scale: f64) -> 
             MateKind::TangentPlane => {
                 out.push(d.dot(h.ad));
                 out.push(((h.ao - o).dot(d) - h.value) / scale);
+            }
+            MateKind::PointPlane => out.push((along - h.value) / scale),
+            MateKind::PlanePoint => out.push(((h.ao - o).dot(d) - h.value) / scale),
+            MateKind::PointLine => vec3(&mut out, (rel - h.ad * along) * (1.0 / scale)),
+            MateKind::LinePoint => vec3(&mut out, (rel - d * rel.dot(d)) * (1.0 / scale)),
+            MateKind::TangentAxis => {
+                vec3(&mut out, d.cross(h.ad));
+                out.push(((rel - h.ad * along).length() - h.value.abs()) / scale);
+            }
+            MateKind::Path => {
+                let Some(rail) = &h.rail else { continue };
+                let (p, way, _) = on_rail(rail, h.value);
+                vec3(&mut out, (o - p) * (1.0 / scale));
+                if h.turns {
+                    vec3(&mut out, d - way);
+                }
+            }
+            MateKind::Cam => {
+                let Some((track, at)) = &h.rail else { continue };
+                let far = track.outside(at.inverse().point(o));
+                out.push(far.map_or(0.0, |f| (f * at.s - h.value) / scale));
+                if let (true, Some(n)) = (h.turns, track.round) {
+                    vec3(&mut out, d.cross(at.dir(n)));
+                }
+            }
+            MateKind::CamFlat => {
+                let Some((track, at)) = &h.rail else { continue };
+                let back = at.inverse();
+                let n = back.dir(d);
+                out.push((track.least(n) - back.point(o).dot(n)) * at.s / scale);
+                // (the face stands square to the cam)
+                out.push(track.round.map_or(0.0, |r| n.dot(r)));
             }
         }
     }
@@ -2644,6 +2791,17 @@ fn snapped(bodies: &[Body], i: usize, mate: Mate) -> Option<Body> {
                         && twist_off(&bodies[i]).abs() <= 1e-7
                 }
                 MateKind::Ball => (o - target).length() <= size,
+                MateKind::Path => {
+                    let rail = (mate.track.clone()?, aw);
+                    let (p, way, up) = on_rail(&rail, mate.held_gap());
+                    let p0 = unit_or(bw.dir(perp(v(mate.dir))));
+                    (o - p).length() <= size
+                        && mate.twist.is_none_or(|t| {
+                            let off = way.dot(up.cross(p0)).atan2(up.dot(p0)).to_degrees() - t;
+                            (d_unit - way).length() <= 1e-9
+                                && (off - 360.0 * (off / 360.0).round()).abs() <= 1e-7
+                        })
+                }
                 // (only the kinds that snap come here)
                 _ => true,
             };
@@ -2671,6 +2829,23 @@ fn snapped(bodies: &[Body], i: usize, mate: Mate) -> Option<Body> {
                         ],
                         ..bodies[i].clone()
                     }
+                }
+                MateKind::Path => {
+                    let rail = (mate.track.clone()?, aw);
+                    let (p, way, up) = on_rail(&rail, mate.held_gap());
+                    let mut b = bodies[i].clone();
+                    if let Some(t) = mate.twist {
+                        let c = d_unit.cross(way);
+                        let axis = if c.length() > 1e-9 { c } else { perp(d_unit) };
+                        let turn = c.length().atan2(d_unit.dot(way));
+                        b = b.turned_about(o, axis, turn);
+                        let p0 = unit_or(b.world_xform().dir(perp(v(mate.dir))));
+                        let now = way.dot(up.cross(p0)).atan2(up.dot(p0));
+                        b = b.turned_about(o, way, t.to_radians() - now);
+                    }
+                    let shift = p - b.world_xform().point(v(mate.origin));
+                    b.pos = [b.pos[0] + shift.x, b.pos[1] + shift.y, b.pos[2] + shift.z];
+                    b
                 }
                 MateKind::Slider | MateKind::Revolute => {
                     // onto the axis, along it to its place, then turned as held
@@ -3227,10 +3402,9 @@ impl Body {
         !self.mates.is_empty()
     }
 
-    /// Add a mate: it takes the place of one of the same kind to the same body.
+    /// Add a mate: it takes the place of one that holds the same to the same body.
     pub fn add_mate(&mut self, mate: Mate) {
-        self.mates
-            .retain(|m| !(m.kind == mate.kind && m.to == mate.to));
+        self.mates.retain(|m| !mate.instead_of(m));
         self.mates.push(mate);
     }
 
@@ -5368,33 +5542,6 @@ pub fn pick_face(
     Some((id, face, origin + dir * t))
 }
 
-/// World-space axis (point on it, unit direction) of a face turned about one.
-pub fn face_axis(body: &Body, built: &Built, face: usize) -> Option<(Vec3, Vec3)> {
-    let part = built.part.as_ref()?;
-    let frame = part.faces.get(face)?.surface.axis()?;
-    let wx = body.world_xform();
-    let d = wx.dir(frame.z);
-    Some((wx.point(frame.o), d * (1.0 / d.length().max(1e-300))))
-}
-
-/// The world centre of a spherical face.
-pub fn face_centre(body: &Body, built: &Built, face: usize) -> Option<Vec3> {
-    let part = built.part.as_ref()?;
-    match &*part.faces.get(face)?.surface.plain()?.0 {
-        nurbix_brep::Surface::Sphere { frame, .. } => Some(body.world_xform().point(frame.o)),
-        _ => None,
-    }
-}
-
-/// The world radius of a cylindrical face.
-pub fn face_radius(body: &Body, built: &Built, face: usize) -> Option<f64> {
-    let part = built.part.as_ref()?;
-    match &*part.faces.get(face)?.surface.plain()?.0 {
-        nurbix_brep::Surface::Cylinder { radius, .. } => Some(radius * body.world_xform().s),
-        _ => None,
-    }
-}
-
 /// The bodies joined to body `id` through mates, itself among them (indices).
 pub fn mate_group(bodies: &[Body], id: u64) -> Vec<usize> {
     let Some(start) = bodies.iter().position(|b| b.id == id) else {
@@ -6112,6 +6259,8 @@ mod tests {
             limits: None,
             along: 0.0,
             follow: None,
+            on: Default::default(),
+            track: None,
         }
     }
 

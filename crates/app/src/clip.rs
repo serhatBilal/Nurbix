@@ -250,6 +250,8 @@ mod tests {
             origin: [0.0; 3],
             dir: [0.0, 0.0, 1.0],
             to,
+            on: Default::default(),
+            track: None,
             to_origin: [0.0; 3],
             to_dir: [0.0, 0.0, 1.0],
             gap: 0.0,

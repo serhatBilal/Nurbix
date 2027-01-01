@@ -1881,6 +1881,48 @@ pub fn open(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64, comp:
     }
 }
 
+/// The parts of a component whose mates have gone along with a changed shape are put where
+/// those hold them now, in every component of the part. (What follows a file is as that has
+/// it.)
+pub fn settle_inside(m: &mut Model, bindings: &mut Vec<Binding>, next_id: &mut u64) -> bool {
+    let mut any = false;
+    // (from the inside out: what holds another moves with it)
+    let ix = Index::of(m);
+    let order: Vec<u64> = ix.order.iter().map(|&i| m.assembly.comps[i].id).collect();
+    let mut seen: HashSet<u64> = HashSet::new();
+    for comp in order.into_iter().rev() {
+        let Some(def) = m.assembly.def_of(comp) else {
+            continue;
+        };
+        if def.joints.is_empty() || !seen.insert(def.id) {
+            continue;
+        }
+        let out = m.assembly.way_out(comp);
+        let linked = |c: &u64| m.assembly.def_of(*c).is_some_and(|d| d.file.is_some());
+        if out.iter().any(linked) {
+            continue;
+        }
+        let ix = Index::of(m);
+        if joints(m, &ix, comp)
+            .into_iter()
+            .map(|j| j.0)
+            .eq(def.joints.iter().cloned())
+        {
+            continue;
+        }
+        let was = m.assembly.open;
+        open(m, bindings, next_id, Some(comp));
+        for _ in 0..8 {
+            if !crate::model::solve_mates(m) {
+                break;
+            }
+        }
+        open(m, bindings, next_id, was);
+        any = true;
+    }
+    any
+}
+
 /// The bodies that are body `id` in the components of one definition, itself among them, in
 /// the order of the list.
 pub fn alike(bodies: &[Body], id: u64) -> Vec<u64> {

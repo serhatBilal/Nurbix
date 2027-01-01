@@ -9,7 +9,8 @@
 //! limit is met.
 
 use crate::model::{
-    mate_errors, mated_units, outward, perp, solve_dense, unit_or, Body, Held, Mate, MateKind,
+    mate_errors, mated_units, on_rail, outward, perp, solve_dense, unit_or, Body, Held, Mate,
+    MateKind, Rail,
 };
 use nurbix_brep::Xform;
 use nurbix_nurbs::Vec3;
@@ -72,6 +73,33 @@ struct Joint {
     /// A screw: the place along the axis, `offset + ratio × value` of joint `of`.
     along: Option<(usize, f64, f64)>,
     limits: Option<[f64; 2]>,
+    /// The path or cam it keeps to, and where that stood at first.
+    rail: Option<Rail>,
+}
+
+impl Joint {
+    /// The length after which its value is back where it was: a turn, or a closed path.
+    fn round(&self) -> Option<f64> {
+        match (self.mate.kind, &self.rail) {
+            (MateKind::Slider, _) => None,
+            (MateKind::Path, Some((t, at))) => t.closed.then_some(t.long * at.s),
+            (MateKind::Path, None) => None,
+            _ => Some(360.0),
+        }
+    }
+
+    /// Whether its value is a length, not a turn.
+    fn slides(&self) -> bool {
+        matches!(self.mate.kind, MateKind::Slider | MateKind::Path)
+    }
+
+    /// `off`, the difference of two values, gone the short way round.
+    fn short(&self, off: f64) -> f64 {
+        match self.round() {
+            Some(r) => off - r * (off / r).round(),
+            None => off,
+        }
+    }
 }
 
 /// The slopes of what is off, and the units each row depends on.
@@ -102,22 +130,32 @@ impl Loop {
         }
     }
 
+    /// The path or cam of `j` where it stands now.
+    fn rail(&self, j: &Joint, poses: &[Pose]) -> Option<Rail> {
+        let (t, at) = j.rail.as_ref()?;
+        let at = match j.to.unit {
+            Some(u) => at.then(&poses[u]),
+            None => *at,
+        };
+        Some((t.clone(), at))
+    }
+
     /// The value joint `j` stands at (a turn within ±180°).
     fn read(&self, j: &Joint, poses: &[Pose]) -> f64 {
         let ((o, _, p), (ao, ad, ap)) = (self.side(&j.own, poses), self.side(&j.to, poses));
         match j.mate.kind {
             MateKind::Slider => (o - ao).dot(ad),
+            MateKind::Path => match self.rail(j, poses) {
+                Some((t, at)) => t.nearest(at.inverse().point(o)) * at.s,
+                None => j.mate.gap,
+            },
             _ => turn(ad, ap, p).to_degrees(),
         }
     }
 
     /// The value of `j`, the turn of it that is nearest to `near`.
     fn read_near(&self, j: &Joint, poses: &[Pose], near: f64) -> f64 {
-        let v = self.read(j, poses);
-        match j.mate.kind {
-            MateKind::Slider => v,
-            _ => near + wrap(v - near),
-        }
+        near + j.short(self.read(j, poses) - near)
     }
 
     /// What joint `j` is off by, its value apart; `values` as they stand.
@@ -133,14 +171,22 @@ impl Loop {
             },
             // (the slide is no matter of this)
             MateKind::Slider => (o - ao).dot(ad),
+            MateKind::Path => self.read(j, poses),
             _ => m.held_gap(),
         };
+        let rail = self.rail(j, poses);
+        if let (true, MateKind::Path, Some(t), Some(r)) = (j.alone, m.kind, m.twist, &rail) {
+            let (_, way, up) = on_rail(r, value);
+            out.push(wrap(turn(way, up, p).to_degrees() - t).to_radians());
+        }
         let row = Held {
             kind: m.kind,
             own: (o, d),
             ao,
             ad,
             value,
+            rail,
+            turns: m.twist.is_some(),
         };
         out.extend(mate_errors(&[row], &[(o, d)], self.size));
         if !j.alone {
@@ -162,9 +208,10 @@ impl Loop {
 
     /// What the value of joint `j` is off `want` by.
     fn soft(&self, j: &Joint, poses: &[Pose], want: f64) -> f64 {
-        match j.mate.kind {
-            MateKind::Slider => (self.read(j, poses) - want) / self.size,
-            _ => wrap(self.read(j, poses) - want).to_radians(),
+        let off = j.short(self.read(j, poses) - want);
+        match j.slides() {
+            true => off / self.size,
+            false => off.to_radians(),
         }
     }
 
@@ -176,9 +223,9 @@ impl Loop {
             let lead = self.read_near(&self.joints[of], poses, values[of]);
             let own = self.read_near(j, poses, values[k]);
             let off = own - (offset + ratio * lead);
-            out.push(match j.mate.kind {
-                MateKind::Slider => off / self.size,
-                _ => off.to_radians(),
+            out.push(match j.slides() {
+                true => off / self.size,
+                false => off.to_radians(),
             });
         }
     }
@@ -381,7 +428,7 @@ impl Loop {
     fn values(&self, poses: &[Pose], near: &[f64]) -> Vec<f64> {
         let near = self.joints.iter().zip(near);
         near.map(|(j, &n)| match j.mate.kind {
-            MateKind::Slider | MateKind::Revolute => self.read_near(j, poses, n),
+            MateKind::Slider | MateKind::Revolute | MateKind::Path => self.read_near(j, poses, n),
             _ => n,
         })
         .collect()
@@ -427,19 +474,17 @@ impl Loop {
         let off = |k: usize, now: f64| {
             let j = &self.joints[k];
             let to = j.mate.held_gap();
-            match j.mate.kind {
-                MateKind::Slider => to - now,
-                _ => match j.limits {
-                    // the way between the limits, not across them
-                    Some([a, b]) => {
-                        let (a, b) = (a.min(b) - SAME, a.max(b) + SAME);
-                        let turns = (-2..=2).map(|t| now + 360.0 * t as f64);
-                        let inside = turns.filter(|x| (a..=b).contains(x));
-                        let near = |x: &f64, y: &f64| (to - x).abs().total_cmp(&(to - y).abs());
-                        inside.min_by(near).map_or(wrap(to - now), |x| to - x)
-                    }
-                    None => wrap(to - now),
-                },
+            match (j.round(), j.limits) {
+                (None, _) => to - now,
+                // the way between the limits, not across them
+                (Some(round), Some([a, b])) => {
+                    let (a, b) = (a.min(b) - SAME, a.max(b) + SAME);
+                    let turns = (-2..=2).map(|t| now + round * t as f64);
+                    let inside = turns.filter(|x| (a..=b).contains(x));
+                    let near = |x: &f64, y: &f64| (to - x).abs().total_cmp(&(to - y).abs());
+                    inside.min_by(near).map_or(j.short(to - now), |x| to - x)
+                }
+                (Some(_), None) => j.short(to - now),
             }
         };
         let own_error = |k: usize| {
@@ -476,9 +521,9 @@ impl Loop {
             .collect();
         let steps = way
             .iter()
-            .map(|&(k, _, way)| match self.joints[k].mate.kind {
-                MateKind::Slider => way.abs() / (STEP.1 * self.size),
-                _ => way.abs() / STEP.0,
+            .map(|&(k, _, way)| match self.joints[k].slides() {
+                true => way.abs() / (STEP.1 * self.size),
+                false => way.abs() / STEP.0,
             });
         let steps = steps.fold(0.0, f64::max);
         if steps == 0.0 {
@@ -713,7 +758,11 @@ fn attempt(
                     p: unit_or(w.dir(perp(v3(d)))),
                 }
             };
-            let drives = matches!(mate.kind, MateKind::Slider | MateKind::Revolute);
+            let drives = matches!(
+                mate.kind,
+                MateKind::Slider | MateKind::Revolute | MateKind::Path
+            );
+            let rail = mate.track.clone().map(|t| (t, bodies[to].world_xform()));
             joints.push(Joint {
                 at: (i, k),
                 own: side(i, mate.origin, mate.dir),
@@ -722,6 +771,7 @@ fn attempt(
                 value: if drives { Value::Free } else { Value::None },
                 along: None,
                 limits: mate.limits,
+                rail,
                 mate,
             });
         }

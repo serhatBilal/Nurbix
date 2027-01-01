@@ -231,7 +231,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             Step {
                 text: "Press Mate and click the top face of the box. The body picked first stays where it is.",
                 at: At::Do(Cmd::Mate),
-                done: Some(|a, _| a.mate_tool.is_some_and(|t| t.anchor.is_some())),
+                done: Some(|a, _| a.mate_tool.as_ref().is_some_and(|t| t.anchored())),
             },
             Step {
                 text: "Click a flat end of the cylinder (turn the view to see the one below), then choose Face to face in the panel.",

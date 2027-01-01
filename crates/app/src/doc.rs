@@ -4,7 +4,7 @@ use crate::assembly::{Assembly, Comp, Def, Joint, Member, Model, Piece, Place};
 use crate::card::Card;
 use crate::derived::Carried;
 use crate::law::Law;
-use crate::model::{Body, Coupling, Follow, Geometry, Mate, MateKind, Operand};
+use crate::model::{Body, Coupling, Follow, Geometry, Mate, MateKind, Operand, Tie};
 use crate::sketch::{SketchData, SketchOp, SketchPlane};
 use nurbix_brep::continuity::Continuity;
 use nurbix_brep::ProfileAxis;
@@ -2025,6 +2025,28 @@ struct MateDto {
     along: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow: Option<FollowDto>,
+    /// What it was made on, of the body and of its anchor.
+    #[serde(default, skip_serializing_if = "TieDto::is_none")]
+    on: TieDto,
+    #[serde(default, skip_serializing_if = "TieDto::is_none")]
+    to_on: TieDto,
+}
+
+/// See [`crate::model::Tie`].
+#[derive(Serialize, Deserialize, Default)]
+struct TieDto {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    faces: Vec<FaceDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    edges: Vec<EdgeDto>,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    radius: f64,
+}
+
+impl TieDto {
+    fn is_none(&self) -> bool {
+        self.faces.is_empty() && self.edges.is_empty()
+    }
 }
 
 /// A coupled mate's leader and ratio (see [`crate::model::Follow`]).
@@ -4184,8 +4206,26 @@ impl Bodies for Model {
     }
 }
 
+fn tie_to(t: &Tie) -> TieDto {
+    TieDto {
+        faces: t.faces.iter().map(face_to).collect(),
+        edges: t.edges.iter().map(edge_to).collect(),
+        radius: t.radius,
+    }
+}
+
+fn tie_from(t: TieDto) -> Tie {
+    Tie {
+        faces: t.faces.into_iter().map(face_from).collect(),
+        edges: t.edges.into_iter().map(edge_from).collect(),
+        radius: t.radius,
+    }
+}
+
 fn mate_to(m: &Mate) -> MateDto {
     MateDto {
+        on: tie_to(&m.on[0]),
+        to_on: tie_to(&m.on[1]),
         kind: m.kind.code().into(),
         origin: m.origin,
         dir: m.dir,
@@ -4209,6 +4249,9 @@ fn mate_to(m: &Mate) -> MateDto {
 
 fn mate_from(m: MateDto) -> Mate {
     Mate {
+        // (the path itself is made of its edges once they are there)
+        on: [tie_from(m.on), tie_from(m.to_on)],
+        track: None,
         kind: MateKind::from_code(&m.kind),
         origin: m.origin,
         dir: m.dir,
@@ -4661,6 +4704,8 @@ mod tests {
                     limits: (id == 4).then_some([-1.0, 4.0]),
                     along: 0.0,
                     follow: None,
+                    on: Default::default(),
+                    track: None,
                 })
                 .into_iter()
                 .collect(),
