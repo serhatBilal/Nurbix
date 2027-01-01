@@ -12,12 +12,14 @@
 #![allow(clippy::needless_range_loop)]
 
 mod linear;
+mod rail;
 mod rows;
 mod run;
 
 use nurbix_nurbs::Vec3;
 use std::sync::Arc;
 
+pub use rail::{Foot, Rail};
 pub use run::{run, Moment, Moved, Run};
 
 /// A rigid solid as it stands at the start.
@@ -59,6 +61,19 @@ pub enum Tie {
     Lean(f64),
     /// The turn about the other's direction, as it is at the start.
     Turn,
+    /// The point on the joint's [`Rail`].
+    Along,
+    /// The direction the way the rail runs at the point.
+    Facing,
+    /// The turn about the rail as it is at the start, going with the rail where it bends.
+    Bank,
+    /// The point this far outside the rail, seen along what that runs round: a cam's round or
+    /// pointed follower. It is held to the cam as by a groove; what presses it there is told
+    /// ([`Moment::press`]).
+    Beside(f64),
+    /// The rail touching the plane of the joint's own mark, on the side its direction points
+    /// to: a cam's flat follower. Held as well.
+    Under,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +81,8 @@ pub struct Joint {
     pub own: Mark,
     pub to: Mark,
     pub ties: Vec<Tie>,
+    /// A line on the other's solid that it keeps to.
+    pub rail: Option<Arc<dyn Rail>>,
 }
 
 /// Which freedom of a joint moves.
@@ -75,6 +92,8 @@ pub enum Way {
     Turn,
     /// Along it.
     Slide,
+    /// Along the joint's rail.
+    Along,
 }
 
 /// A value over time.

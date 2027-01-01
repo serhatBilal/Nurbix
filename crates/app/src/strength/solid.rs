@@ -341,7 +341,11 @@ pub(super) fn mesh_of(
                 if !round || axis.is_none() {
                     return Err("a bearing load needs a round face".into());
                 }
-                out.loads.push((faces, Load::Bearing(v3(v))));
+                let (across, along) = leaned(&f.surface, v3(v))?;
+                if along != Vec3::ZERO {
+                    out.loads.push((faces.clone(), Load::Force(along)));
+                }
+                out.loads.push((faces, Load::Bearing(across)));
             }
             _ => {}
         }
@@ -798,4 +802,21 @@ fn several(
     largest(&mut out, study, most, moved);
     lives(&mut out, study, &kept)?;
     Ok(out)
+}
+
+/// The force of a pin parted into what presses across the axis of a cylinder and what pulls
+/// along it, which no pressure on the wall can bear: that is spread over it.
+pub(super) fn leaned(on: &Surface, v: Vec3) -> Result<(Vec3, Vec3), String> {
+    let Surface::Cylinder { frame, .. } = on else {
+        return Ok((v, Vec3::ZERO));
+    };
+    let along = frame.z * v.dot(frame.z);
+    let across = v - along;
+    if across.length() <= 1e-6 * v.length() {
+        return Err("a bearing load goes across the axis of its face".into());
+    }
+    match along.length() > 1e-6 * v.length() {
+        true => Ok((across, along)),
+        false => Ok((v, Vec3::ZERO)),
+    }
 }

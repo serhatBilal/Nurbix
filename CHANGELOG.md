@@ -203,6 +203,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   time** to a load there at once, a pulse or a table, played or looked at moment by moment; and **random
   vibration** from a table of levels (g²/Hz), with root mean squares and three times those. Assistants ask for
   them through the `strength` tool.
+- **Cams and paths in the motion simulation.** What is mated to a path of edges runs along it under motors, weight
+  and friction; cams drive their round, pointed and flat followers. The force between cam and follower is drawn over
+  time, and a note tells when the follower would lift off and what force it takes to keep it on.
+- **Reports of strength studies.** **Report…** writes a study on a page to print or to keep as PDF: the verdict, the
+  material, every support and load, all figures and pictures painted by stress, displacement and safety factor. Also
+  on the command line (`nurbix strength project.nbx study report.html`) and for the assistant.
 - **The lightest stiff shape (topology optimisation).** A strength study can look for the shape a part should have: give
   the room there is, what holds and loads it and how much may stay, and it finds where the material belongs. It can
   be the same on both sides, or all along an axis to be cut out of a plate, with a thinnest wall. The shape is then
@@ -214,6 +220,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **Strength studies tell how far they are** and stop when told to.
 
 ### Fixed
+- A bearing load in a strength study that also pulls along its hole no longer loses that part of it.
 - **The tool libraries were not kept on Windows:** saving them failed with "no configuration folder".
 - **Lathe programs** turned the coolant off at the first tool change and not on again for the next tools.
 - **The stop sign of the players** (motion, milling, turning) was an empty box.

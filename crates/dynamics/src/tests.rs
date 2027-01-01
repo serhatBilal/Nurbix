@@ -34,6 +34,7 @@ fn hinge(own: usize, to: Option<usize>, p: Vec3, d: Vec3) -> Joint {
         own: mark(Some(own), p, d),
         to: mark(to, p, d),
         ties: vec![Tie::Point, Tie::Parallel],
+        rail: None,
     }
 }
 
@@ -492,16 +493,19 @@ fn a_top_goes_round_as_it_spins() {
         own: mark(Some(0), Vec3::ZERO, X),
         to: mark(None, Vec3::ZERO, X),
         ties: vec![],
+        rail: None,
     });
     m.joints.push(Joint {
         own: mark(Some(0), Vec3::ZERO, Z),
         to: mark(None, Vec3::ZERO, Z),
         ties: vec![],
+        rail: None,
     });
     m.joints.push(Joint {
         own: mark(Some(0), Vec3::ZERO, Y),
         to: mark(None, Vec3::ZERO, Y),
         ties: vec![],
+        rail: None,
     });
     m.freedoms = [(1, w), (2, round), (3, 0.0)]
         .map(|(j, v)| Freedom {
@@ -627,4 +631,240 @@ fn laws_run_through_their_points() {
     let v = f.at(0.3, (0.0, 1.0));
     close(v[1], 5.0 * 1.5f64.cos(), 1e-9);
     close(v[2], -25.0 * 1.5f64.sin(), 1e-6);
+}
+
+/// A circle about the axis Y, or a helix about Z climbing by `climb` for every unit of arc of
+/// its circle.
+#[derive(Clone, Debug)]
+struct Line {
+    middle: Vec3,
+    radius: f64,
+    climb: Option<f64>,
+}
+
+impl Line {
+    fn on(&self, s: f64) -> Foot {
+        let r = self.radius;
+        let Some(climb) = self.climb else {
+            // (from the top, counter-clockwise seen against Y)
+            let (sin, cos) = (s / r).sin_cos();
+            let out = at(sin, 0.0, cos);
+            let way = at(cos, 0.0, -sin);
+            return Foot {
+                s,
+                at: self.middle + out * r,
+                way,
+                bend: out * (-1.0 / r),
+                more: way * (-1.0 / (r * r)),
+                up: Y,
+                corner: false,
+            };
+        };
+        let l = (1.0 + climb * climb).sqrt();
+        let w = 1.0 / (r * l);
+        let (sin, cos) = (w * s).sin_cos();
+        let way = at(-sin / l, cos / l, climb / l);
+        // its bend k and its twist t: up goes back by the twist against the middle
+        let (k, t) = (r * w * w, climb / l * w);
+        let inwards = at(-cos, -sin, 0.0);
+        let up = inwards * (t * s).cos() - way.cross(inwards) * (t * s).sin();
+        Foot {
+            s,
+            at: self.middle + at(r * cos, r * sin, climb / l * s),
+            way,
+            bend: inwards * k,
+            more: at(sin, -cos, 0.0) * (k * w),
+            up,
+            corner: false,
+        }
+    }
+}
+
+impl Rail for Line {
+    fn foot(&self, p: Vec3, near: Option<f64>) -> Foot {
+        let p = p - self.middle;
+        if self.climb.is_none() {
+            return self.on((p.x.atan2(p.z) * self.radius).rem_euclid(TAU * self.radius));
+        }
+        let mut s = near.unwrap_or(0.0);
+        for _ in 0..50 {
+            let f = self.on(s);
+            let off = p + self.middle - f.at;
+            s += off.dot(f.way) / (1.0 - off.dot(f.bend));
+        }
+        self.on(s)
+    }
+    fn least(&self, n: Vec3) -> Foot {
+        let way = n - Y * n.dot(Y);
+        self.foot(self.middle - way, None)
+    }
+    fn round(&self) -> Option<f64> {
+        self.climb.is_none().then_some(TAU * self.radius)
+    }
+    fn axis(&self) -> Vec3 {
+        Y
+    }
+}
+
+fn rail(own: usize, to: Option<usize>, p: Vec3, line: Line, ties: &[Tie]) -> Joint {
+    Joint {
+        ties: ties.to_vec(),
+        rail: Some(Arc::new(line)),
+        ..hinge(own, to, p, Y)
+    }
+}
+
+#[test]
+fn a_bead_on_a_ring_swings_as_a_pendulum_does() {
+    // let go level with the middle: pressed by three times its weight at the bottom, and there
+    // after a quarter of the period K(sin 45°) √(r/g) 4; it keeps the way the ring runs, or not
+    let (r, mass, i) = (0.25, 0.4, 2e-3);
+    for turns in [false, true] {
+        let line = Line {
+            middle: Vec3::ZERO,
+            radius: r,
+            climb: None,
+        };
+        let mut ties = vec![Tie::Along];
+        if turns {
+            ties.extend([Tie::Facing, Tie::Bank]);
+        }
+        let mut j = rail(0, None, at(r, 0.0, 0.0), line, &ties);
+        j.own.dir = at(0.0, 0.0, -1.0);
+        let m = Mechanism {
+            solids: vec![solid(mass, [i; 3], at(r, 0.0, 0.0))],
+            joints: vec![j],
+            freedoms: vec![Freedom::new(0, Way::Along)],
+            gravity: at(0.0, 0.0, -G),
+            ..Mechanism::default()
+        };
+        let more = if turns { 1.0 + i / (mass * r * r) } else { 1.0 };
+        let whole = 4.0 * 1.854_074_677_301_372 * (more * r / G).sqrt();
+        let run = go(&m, whole, 4);
+        assert_eq!((run.free, run.twice), (if turns { 1 } else { 4 }, 0));
+        let [low, over, end] = [1, 2, 4].map(|k| &run.moments[k]);
+        close(low.freedoms[0].value, 0.5 * PI * r, 1e-7);
+        close(low.freedoms[0].speed, (2.0 * G * r / more).sqrt(), 1e-7);
+        let press = mass * G * (1.0 + 2.0 / more);
+        close(low.joints[0].0.z, press, 1e-5);
+        close(over.poses[0].at.x, -r, 1e-7);
+        close(end.freedoms[0].value, 0.0, 1e-6);
+        close(end.poses[0].at.x, r, 1e-7);
+        if turns {
+            // (at the bottom it has turned by a quarter)
+            close(low.poses[0].spin.y, low.freedoms[0].speed / r, 1e-6);
+            close(low.poses[0].turn[0][0], 0.0, 1e-7);
+        }
+    }
+}
+
+#[test]
+fn a_sledge_goes_down_a_spiral_slide() {
+    let (r, climb, mass, i) = (0.3, 0.5, 2.0, 0.02);
+    let line = Line {
+        middle: at(0.1, 0.2, 0.3),
+        radius: r,
+        climb: Some(climb),
+    };
+    let start = line.on(0.0);
+    let steep = climb / (1.0 + climb * climb).sqrt();
+    let bend = 1.0 / (r * (1.0 + climb * climb));
+    for (ties, free) in [
+        (vec![Tie::Along], 4),
+        (vec![Tie::Along, Tie::Facing], 2),
+        (vec![Tie::Along, Tie::Facing, Tie::Bank], 1),
+    ] {
+        let mut j = rail(0, None, start.at, line.clone(), &ties);
+        j.own.dir = start.way;
+        let m = Mechanism {
+            solids: vec![solid(mass, [i; 3], start.at)],
+            joints: vec![j],
+            freedoms: vec![Freedom::new(0, Way::Along)],
+            gravity: at(0.0, 0.0, -G),
+            ..Mechanism::default()
+        };
+        let run = go(&m, 1.0, 10);
+        assert_eq!((run.free, run.twice), (free, 0));
+        // it turns with the way it goes, which takes its share of the weight's work
+        let more = if free < 4 {
+            1.0 + i * bend * bend / mass
+        } else {
+            1.0
+        };
+        for k in [3, 10] {
+            let m = &run.moments[k];
+            let gone = 0.5 * G * steep / more * m.time * m.time;
+            close(m.freedoms[0].value, -gone, 1e-6);
+            let f = line.on(-gone);
+            close((m.poses[0].at - f.at).length(), 0.0, 1e-6);
+            if free < 4 {
+                let d = m.poses[0].dir(start.way);
+                close((d - f.way).length(), 0.0, 1e-6);
+                let want = f.way.cross(f.bend) * m.freedoms[0].speed;
+                close((m.poses[0].spin - want).length(), 0.0, 1e-5);
+            }
+            if free == 1 {
+                close((m.poses[0].dir(start.up) - f.up).length(), 0.0, 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cam_lifts_its_follower_as_its_outline_says() {
+    // a round disc turning about a point off its middle
+    let (big, off, roll, w, mass) = (0.04, 0.015, 0.01, 20.0, 0.5);
+    for flat in [false, true] {
+        let line = Line {
+            middle: at(0.0, 0.0, off),
+            radius: big,
+            climb: None,
+        };
+        let top = off + big + if flat { 0.0 } else { roll };
+        let tie = if flat { Tie::Under } else { Tie::Beside(roll) };
+        // (the flat one looks down on the cam, which is on the side its direction points to)
+        let mut j = rail(1, Some(0), at(0.0, 0.0, top), line, &[tie]);
+        j.own.dir = at(0.0, 0.0, -1.0);
+        let m = Mechanism {
+            solids: vec![
+                solid(3.0, [0.01; 3], at(0.0, 0.0, off)),
+                solid(mass, [0.001; 3], at(0.0, 0.0, top + 0.05)),
+            ],
+            joints: vec![
+                hinge(0, None, Vec3::ZERO, Y),
+                slide(1, None, at(0.0, 0.0, top + 0.05), Z),
+                j,
+            ],
+            freedoms: vec![
+                Freedom {
+                    drive: Drive::Speed(Law::Constant(w)),
+                    ..Freedom::new(0, Way::Turn)
+                },
+                Freedom::new(1, Way::Slide),
+            ],
+            gravity: at(0.0, 0.0, -G),
+            ..Mechanism::default()
+        };
+        let run = go(&m, TAU / w, 24);
+        assert_eq!((run.free, run.twice), (1, 0));
+        for x in &run.moments {
+            let (s, c) = (w * x.time).sin_cos();
+            let l = ((big + roll).powi(2) - (off * s).powi(2)).sqrt();
+            let (lift, gain, lean) = match flat {
+                true => (off * c + big, -off * c * w * w, 1.0),
+                false => {
+                    let bend =
+                        off * off * (c * c - s * s) / l + (off * off * s * c).powi(2) / l.powi(3);
+                    let lean = l / (big + roll);
+                    (off * c + l, -w * w * (off * c + bend), lean)
+                }
+            };
+            close(x.freedoms[1].value, lift - top, 1e-8);
+            close(x.freedoms[1].gain, gain, 1e-5);
+            close(x.press[2] * lean, mass * (G + gain), 1e-5);
+        }
+        // at the top it would lift off: it slows down faster than it falls
+        let press = run.moments.iter().map(|m| m.press[2]);
+        assert_eq!(press.fold(f64::MAX, f64::min) < 0.0, w * w * off > G);
+    }
 }

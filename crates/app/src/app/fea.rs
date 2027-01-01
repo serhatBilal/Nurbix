@@ -8,6 +8,8 @@ use crate::job::FacePick;
 use crate::job_show::Solid;
 use crate::model::Body;
 use crate::strength::bolts::{Class, Screw};
+use crate::strength::picture::{self, colour, Scale};
+use crate::strength::report::{self, said};
 use crate::strength::{
     self, axis_of, short, thin, v3, Act, As, Join, Kind, Measure, On, Outcome, Spin, Study, Stuff,
     Warm, Wear, What,
@@ -87,72 +89,8 @@ enum Do {
     Remove(usize),
     Spin,
     Export(bool),
+    Report,
     Redraw,
-}
-
-/// Blue – cyan – green – yellow – red for `t` in 0..1.
-fn colour(t: f64) -> [f32; 3] {
-    let t = if t.is_finite() {
-        t.clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    let stops: [[f32; 3]; 5] = [
-        [0.15, 0.25, 0.9],
-        [0.1, 0.75, 0.9],
-        [0.2, 0.8, 0.25],
-        [0.95, 0.85, 0.15],
-        [0.9, 0.15, 0.1],
-    ];
-    let x = t * 4.0;
-    let i = (x.floor() as usize).min(3);
-    let f = x - i as f32;
-    std::array::from_fn(|k| stops[i][k] + (stops[i + 1][k] - stops[i][k]) * f)
-}
-
-/// The ends of a measure's scale, and where a value is on it (red: what to look at).
-struct Scale {
-    low: f64,
-    high: f64,
-    measure: Measure,
-}
-
-impl Scale {
-    fn of(o: &Outcome, m: Measure) -> Option<Scale> {
-        let [lo, hi] = o.range(m)?;
-        let (low, high) = match m {
-            Measure::Stress | Measure::Moved | Measure::Yielded | Measure::Left => (0.0, hi.0),
-            // (what is safe ten times over is all one)
-            Measure::Safety => (lo.0, hi.0.min(10f64.max(2.0 * lo.0))),
-            _ => (lo.0, hi.0),
-        };
-        Some(Scale {
-            low,
-            high: if high > low {
-                high
-            } else {
-                low + 1e-9_f64.max(1e-9 * low.abs())
-            },
-            measure: m,
-        })
-    }
-
-    fn at(&self, v: f64) -> f64 {
-        match self.measure {
-            Measure::Life => 1.0 - (v / self.low).ln() / (self.high / self.low).ln(),
-            Measure::Safety => 1.0 - (v - self.low) / (self.high - self.low),
-            _ => (v - self.low) / (self.high - self.low),
-        }
-    }
-
-    /// The value at `t` of the scale's height.
-    fn value(&self, t: f64) -> f64 {
-        match self.measure {
-            Measure::Life => self.low * (self.high / self.low).powf(1.0 - t),
-            Measure::Safety => self.low + (self.high - self.low) * (1.0 - t),
-            _ => self.low + (self.high - self.low) * t,
-        }
-    }
 }
 
 /// Whether an outcome is one of movement that goes on.
@@ -296,34 +234,7 @@ impl NurbixApp {
 
     /// How many times larger than it is the movement is drawn.
     fn fea_scale(&self, o: &Outcome) -> f64 {
-        let far = match o.range(Measure::Moved) {
-            Some([_, most]) => most.0,
-            None => o.farthest(0),
-        };
-        let all = o.skins.iter().flat_map(|s| &s.at);
-        let (lo, hi) = all.fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
-            let p = [p.x, p.y, p.z];
-            (
-                std::array::from_fn(|k| lo[k].min(p[k])),
-                std::array::from_fn(|k| hi[k].max(p[k])),
-            )
-        });
-        let size = (v3(hi) - v3(lo)).length();
-        match (o.kind, far > 0.0) {
-            (_, false) => 0.0,
-            (Kind::Static | Kind::Shape | Kind::Harmonic | Kind::Transient, _) => {
-                // a round figure
-                let v = 0.08 * size / far;
-                let by = 10f64.powf(v.log10().floor());
-                let round = [5.0, 2.0, 1.0]
-                    .into_iter()
-                    .find(|r| v >= r * by)
-                    .unwrap_or(1.0)
-                    * by;
-                self.fea.bend * round.max(1.0)
-            }
-            _ => self.fea.bend * 0.08 * size,
-        }
+        self.fea.bend * picture::larger(o)
     }
 
     /// The triangles as they are looked at: at rest, or so much of a round of their movement on.
@@ -510,6 +421,7 @@ impl NurbixApp {
                 }
             }
             Do::Export(inp) => self.fea_export(inp),
+            Do::Report => self.fea_report(),
         }
         self.dirty = true;
         self.upload_pending = true;
@@ -556,6 +468,31 @@ impl NurbixApp {
             s.acts.push(Act { on, what });
             self.fea.act = Some(s.acts.len() - 1);
         }
+    }
+
+    /// The study and what came of it on a page, opened in the browser.
+    fn fea_report(&mut self) {
+        let Some(shown) = self.fea_now() else { return };
+        let page = report::page(&report::Asked {
+            project: &self.project_name(),
+            study: &shown.study,
+            outcome: &shown.outcome,
+            bodies: &self.bodies,
+            cache: &self.cache,
+        });
+        let name = format!("{}.html", shown.study.name);
+        let file = rfd::FileDialog::new()
+            .add_filter(tr("Web page"), &["html"])
+            .set_file_name(name);
+        let Some(path) = file.save_file() else { return };
+        self.status = match std::fs::write(&path, page) {
+            Ok(()) if crate::printing::show(&path).is_ok() => tf!(
+                "The report is opened in the browser: print it or keep it as PDF from there ({})",
+                path.display()
+            ),
+            Ok(()) => tf!("Wrote {}", path.display()),
+            Err(e) => tf!("Could not write {}: {}", path.display(), e),
+        };
     }
 
     fn fea_export(&mut self, inp: bool) {
@@ -771,32 +708,9 @@ impl NurbixApp {
         }
     }
 
-    /// Where a condition is in the world, and the way out of the body there (for a round face
-    /// its axis).
+    /// Where a condition is in the world, and the way out of the body there.
     fn fea_spot(&self, study: &Study, a: &Act) -> Option<(Vec3, Vec3)> {
-        let of = |id: u64| {
-            self.bodies
-                .iter()
-                .find(|b| b.id == id)
-                .map(|b| b.world_xform())
-        };
-        match a.on {
-            On::Joint(p) | On::Edge(p) => Some((of(study.body)?.point(v3(p)), Vec3::ZERO)),
-            On::Face(f) => {
-                let part = self.part_of(f.body)?;
-                let xf = of(f.body)?;
-                let k = f.resolve(&part)?;
-                let (at, out) = axis_of(&part, k).unwrap_or((v3(f.at), Vec3::ZERO));
-                let round = !matches!(part.faces[k].surface, nurbix_brep::Surface::Plane(_));
-                // (at the height of the face, on its axis)
-                let at = if round {
-                    at + out * (v3(f.at) - at).dot(out)
-                } else {
-                    v3(f.at)
-                };
-                Some((xf.point(at), xf.dir(out)))
-            }
-        }
+        report::spot(&self.bodies, study, a, &|id| self.part_of(id))
     }
 
     /// Where the most and the least are.
@@ -986,37 +900,6 @@ fn value_said(m: Measure, v: f64) -> String {
 }
 
 /// A condition in a few words.
-fn said(w: &What) -> String {
-    let len = |f: &[f64; 3]| short(v3(*f).length());
-    match w {
-        What::Fixed => tr("Fixed").into(),
-        What::Slides { .. } => tr("Sliding").into(),
-        What::Held(k) => {
-            let on: Vec<&str> = ["X", "Y", "Z"]
-                .into_iter()
-                .zip(k)
-                .filter(|k| *k.1)
-                .map(|k| k.0)
-                .collect();
-            tf!("Held along {}", on.join(" "))
-        }
-        What::Force(f) => format!("{} {} N", tr("Force"), len(f)),
-        What::Pressure(p) => format!("{} {} MPa", tr("Pressure"), short(*p)),
-        What::Torque(t) => format!("{} {} N·m", tr("Torque"), short(*t)),
-        What::Bearing(f) => format!("{} {} N", tr("Bearing load"), len(f)),
-        What::Temperature(t) => format!("{} °C", short(*t)),
-        What::Heat(q) => tf!("{} W in", short(*q)),
-        What::Convection(h, t) => format!(
-            "{} {} W/(m²·K), {} °C",
-            tr("Convection"),
-            short(*h),
-            short(*t)
-        ),
-        What::Bolt(b) => format!("{} M{} {}", tr("Bolt"), short(b.size), b.class.label()),
-        What::Kept => tr("Stays as it is").into(),
-    }
-}
-
 fn number(ui: &mut egui::Ui, v: &mut f64, speed: f64, range: [f64; 2]) -> egui::Response {
     ui.add(
         egui::DragValue::new(v)
@@ -1251,16 +1134,20 @@ fn outcome_ui(
             }
         });
     }
-    if o.export.is_some() {
-        ui.horizontal_wrapped(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        let tip = "What was asked, what acts and what came of it, with pictures, on a page to print or to keep as PDF";
+        if ui.button(tr("Report…")).on_hover_text(tr(tip)).clicked() {
+            ask.push(Do::Report);
+        }
+        if o.export.is_some() {
             if ui.button(tr("Export CalculiX .inp…")).clicked() {
                 ask.push(Do::Export(true));
             }
             if ui.button(tr("Export VTK…")).clicked() {
                 ask.push(Do::Export(false));
             }
-        });
-    }
+        }
+    });
     if redraw {
         ask.push(Do::Redraw);
     }

@@ -39,7 +39,7 @@ usage:
   nurbix motion <project.nbx> <output.csv>
                                    its motion study worked out: places, speeds, forces, torques
                                    and power over time; fails when the mechanism locks
-  nurbix strength <project.nbx> [study] [output.vtk|.inp]
+  nurbix strength <project.nbx> [study] [output.html|.vtk|.inp]
                                    its strength studies worked out, or the one named; fails when
                                    a part does not bear its loads
   nurbix flat <input> <output.dxf> [--k 0.44 | --table bends.csv] [--strokes 8]
@@ -798,11 +798,11 @@ fn flat(args: &[String]) -> Result<String, String> {
 
 /// The strength studies of a project, worked out and told.
 fn strength(args: &[String]) -> Result<String, String> {
-    let usage = "usage: nurbix strength <project.nbx> [study] [output.vtk|output.inp]";
+    let usage = "usage: nurbix strength <project.nbx> [study] [output.html|output.vtk|output.inp]";
     let Some((file, rest)) = args.split_first() else {
         return Err(usage.into());
     };
-    let is_file = |a: &String| a.ends_with(".vtk") || a.ends_with(".inp");
+    let is_file = |a: &String| [".vtk", ".inp", ".html"].iter().any(|e| a.ends_with(e));
     let (name, output) = match rest {
         [] => (None, None),
         [a] if is_file(a) => (None, Some(a)),
@@ -823,7 +823,7 @@ fn strength(args: &[String]) -> Result<String, String> {
         });
     }
     if output.is_some() && studies.len() > 1 {
-        return Err("say which study's mesh is to be written".into());
+        return Err("say which study is to be written".into());
     }
     let (mut said, mut borne) = (Vec::new(), true);
     for s in studies {
@@ -841,7 +841,14 @@ fn strength(args: &[String]) -> Result<String, String> {
                 .map(|l| format!("  {l}")),
         );
         if let Some(p) = output {
-            out.write(Path::new(p))?;
+            let project = Path::new(file).file_stem().unwrap_or_default();
+            out.keep(
+                Path::new(p),
+                &project.to_string_lossy(),
+                s,
+                &loaded.bodies,
+                &loaded.cache,
+            )?;
             said.push(format!("{p}: written"));
         }
         borne &= own;

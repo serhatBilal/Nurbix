@@ -523,7 +523,12 @@ fn put(
             if flat || axis.is_none() {
                 return Err("a bearing load needs a round face".into());
             }
-            Load::Bearing(v3(v))
+            let (across, along) = super::solid::leaned(surface, v3(v))?;
+            if along != Vec3::ZERO {
+                let pull = What::Force([along.x, along.y, along.z]);
+                put(p, m, part, (k, face, pull), held)?;
+            }
+            Load::Bearing(across)
         }
         _ => return Ok(()),
     };

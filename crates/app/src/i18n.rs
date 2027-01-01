@@ -517,6 +517,7 @@ mod tests {
             "strength/solid.rs",
             "strength/thin.rs",
             "strength/beams.rs",
+            "strength/report.rs",
             "strength/shape.rs",
             "strength/bolts.rs",
             "strength/shaken.rs",

@@ -497,10 +497,12 @@ impl NurbixApp {
                 app.tools.tools = Some(crate::tooling::default_library());
             }
             (_, Some(d)) if d.starts_with("mechanism") => {
-                // a train of gears driven, or "mechanism-crank" a crank with its piston
-                match d == "mechanism-crank" {
-                    true => drop(app.demo_linkage()),
-                    false => app.demo_joints(),
+                // a train of gears driven, "mechanism-crank" a crank with its piston, or
+                // "mechanism-cam" a cam with its followers
+                match d {
+                    "mechanism-crank" => drop(app.demo_linkage()),
+                    "mechanism-cam" => app.demo_cam_mate(),
+                    _ => app.demo_joints(),
                 }
                 app.moving_demo();
             }

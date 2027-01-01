@@ -6,6 +6,8 @@
 
 pub mod beams;
 pub mod bolts;
+pub mod picture;
+pub mod report;
 pub mod shaken;
 pub mod shape;
 pub mod solid;
@@ -825,6 +827,28 @@ impl Outcome {
         );
         out.extend(self.notes.iter().map(|n| format!("note: {n}")));
         out
+    }
+
+    /// Written to a file by its ending: a report (`.html`), or the mesh.
+    pub fn keep(
+        &self,
+        path: &std::path::Path,
+        project: &str,
+        study: &Study,
+        bodies: &[Body],
+        cache: &BuiltCache,
+    ) -> Result<(), String> {
+        if path.extension().is_none_or(|e| e != "html") {
+            return self.write(path);
+        }
+        let page = report::page(&report::Asked {
+            project,
+            study,
+            outcome: self,
+            bodies,
+            cache,
+        });
+        std::fs::write(path, page).map_err(|e| format!("could not write {}: {e}", path.display()))
     }
 
     /// The tops of the curve, the highest stress first, as many as `most`.

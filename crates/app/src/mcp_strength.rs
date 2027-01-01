@@ -21,7 +21,7 @@ pub(crate) fn tools() -> Vec<Value> {
             "study": {"type": "object"},
             "name": {"type": "string", "description": "which of the project's studies"},
             "at": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "points on the body to tell the values at"},
-            "path": {"type": "string", "description": "a .vtk (ParaView) or .inp (CalculiX) file for a solid's mesh"},
+            "path": {"type": "string", "description": "a file to write: .html (a report with pictures), or a solid's mesh as .vtk (ParaView) or .inp (CalculiX)"},
             "list": {"type": "boolean", "description": "only tell the studies there are"},
             "remove": {"type": "boolean", "description": "take the study named out of the project"}}}})]
 }
@@ -80,8 +80,14 @@ impl Session {
             said.push(values_at(&out, p));
         }
         if let Some(p) = args.get("path").and_then(Value::as_str) {
-            out.write(std::path::Path::new(p))?;
-            said.push(format!("the mesh written to {p}"));
+            out.keep(
+                std::path::Path::new(p),
+                "",
+                &study,
+                &self.bodies,
+                &self.cache,
+            )?;
+            said.push(format!("written to {p}"));
         }
         said.push(format!("study: {}", self.strength_told(&study)?));
         match self

@@ -154,18 +154,21 @@ pub fn hand_over(name: &str, pdf: &[u8]) -> Result<String, String> {
     if cfg!(windows) && asked_to_print(&path) {
         return Ok(tr("Given to the program for PDF files to be printed").into());
     }
+    show(&path).map_err(|e| tf!("{} is written, but nothing shows it: {}", path.display(), e))?;
+    Ok(tf!(
+        "The drawing is shown by the program for PDF files: print it from there ({})",
+        path.display()
+    ))
+}
+
+/// Have a file shown by the program its kind belongs to.
+pub fn show(path: &Path) -> std::io::Result<()> {
     let program = match std::env::consts::OS {
         "windows" => "explorer",
         "macos" => "open",
         _ => "xdg-open",
     };
-    quiet(Command::new(program).arg(&path))
-        .spawn()
-        .map_err(|e| tf!("{} is written, but nothing shows it: {}", path.display(), e))?;
-    Ok(tf!(
-        "The drawing is shown by the program for PDF files: print it from there ({})",
-        path.display()
-    ))
+    quiet(Command::new(program).arg(path)).spawn().map(drop)
 }
 
 /// Ask Windows to print the file with the program its kind belongs to.

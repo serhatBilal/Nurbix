@@ -146,12 +146,12 @@ fn a_shaft_twists_turns_and_bears() {
         },
         Act {
             on: round,
-            what: What::Bearing([500.0, 0.0, 0.0]),
+            what: What::Bearing([500.0, 0.0, -80.0]),
         },
     ];
     let o = run(&s, &w);
     assert!(
-        (o.reactions[0].1 + Vec3::new(500.0, 0.0, 0.0)).length() < 1.0,
+        (o.reactions[0].1 + Vec3::new(500.0, 0.0, -80.0)).length() < 0.1,
         "{:?}",
         o.reactions
     );
@@ -780,4 +780,66 @@ fn the_shape_found_bears_what_the_body_did() {
     assert!(refused(&s).contains("between 2 and 95"));
     s.acts.truncate(1);
     assert!(refused(&s).contains("nothing acts"));
+}
+
+/// The page tells what the study is, and its pictures show the part where it is worst.
+#[test]
+fn a_report_tells_the_study_and_shows_it() {
+    use super::picture::{draw, larger, Shot};
+    let w = world(vec![(block(80.0, 20.0, 10.0), [0.0; 3])]);
+    let (root, tip) = (
+        face(&w.1, 1, |p| p.x < 1e-9),
+        face(&w.1, 1, |p| p.x > 80.0 - 1e-9),
+    );
+    let mut s = study(
+        1,
+        &[(root, What::Fixed), (tip, What::Force([0.0, 0.0, -200.0]))],
+    );
+    s.name = "Arm <1>".into();
+    let o = run(&s, &w);
+    let asked = |s: &Study| {
+        report::page(&report::Asked {
+            project: "a & b",
+            study: s,
+            outcome: &o,
+            bodies: &w.0,
+            cache: &w.1,
+        })
+    };
+    let page = asked(&s);
+    for part in [
+        "<h1>Arm &lt;1&gt;</h1>",
+        "a &amp; b",
+        "class=\"good\"",
+        "Force 200 N",
+        "0; 0; -200",
+    ] {
+        assert!(page.contains(part), "{part}");
+    }
+    // where the loads act, the stress, the displacement and the safety factor
+    assert_eq!(page.matches("data:image/png;base64,").count(), 4);
+    // all that is opened is closed
+    for tag in ["table", "figure", "svg", "tr", "td", "p", "h2", "text"] {
+        let (a, b) = (format!("<{tag}"), format!("</{tag}>"));
+        let opened =
+            page.matches(&format!("{a}>")).count() + page.matches(&format!("{a} ")).count();
+        assert_eq!(opened, page.matches(&b).count(), "{tag}");
+    }
+    // a part from the front: as wide as it is long, its near side seen and its far one not
+    let d = draw(&Shot {
+        outcome: &o,
+        measure: Some(Measure::Stress),
+        moved: None,
+        from: Vec3::new(0.0, -1.0, 0.0),
+        size: [400, 300],
+    });
+    let (a, b) = (
+        d.at(Vec3::new(0.0, 0.0, 0.0)),
+        d.at(Vec3::new(80.0, 0.0, 10.0)),
+    );
+    close((b[0] - a[0]) / (a[1] - b[1]), 8.0, 1e-9);
+    close(b[0] - a[0], 0.84 * 400.0, 1e-9);
+    assert!(d.sees(Vec3::new(40.0, 0.0, 5.0)) && !d.sees(Vec3::new(40.0, 20.0, 5.0)));
+    assert!(d.png.starts_with(&[0x89, b'P', b'N', b'G']));
+    assert!(larger(&o) >= 1.0);
 }

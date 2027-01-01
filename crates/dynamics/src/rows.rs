@@ -2,6 +2,7 @@
 //! solids' speeds, and how that changes as they move.
 
 use crate::linear::Terms;
+use crate::rail;
 use crate::{Couple, Hands, Joint, Mark, Mechanism, Tie, Way};
 use nurbix_nurbs::Vec3;
 
@@ -182,7 +183,7 @@ fn seen(s: &Stand, m: &Mark) -> Seen {
 }
 
 /// A force pair along `n` at `at`, on the joint's own solid and against the other.
-fn pair(s: &Stand, j: &Joint, at: V, n: V, off: f64) -> Row {
+pub fn pair(s: &Stand, j: &Joint, at: V, n: V, off: f64) -> Row {
     let mut r = Row {
         off,
         ..Row::default()
@@ -193,7 +194,7 @@ fn pair(s: &Stand, j: &Joint, at: V, n: V, off: f64) -> Row {
 }
 
 /// A torque pair about `a`.
-fn twist(j: &Joint, a: V, off: f64) -> Row {
+pub fn twist(j: &Joint, a: V, off: f64) -> Row {
     let mut r = Row {
         off,
         ..Row::default()
@@ -203,8 +204,9 @@ fn twist(j: &Joint, a: V, off: f64) -> Row {
     r
 }
 
-/// The rows of one tie; `long` is the arm that makes a length of an angle.
-pub fn tie(s: &Stand, j: &Joint, t: Tie, long: f64, out: &mut Vec<Row>) {
+/// The rows of one tie; `near` is about how far along its rail it is, `long` the arm that makes
+/// a length of an angle.
+pub fn tie(s: &Stand, j: &Joint, t: Tie, near: Option<f64>, long: f64, out: &mut Vec<Row>) {
     let (a, b) = (seen(s, &j.own), seen(s, &j.to));
     let rel = a.o.less(b.o);
     let side = b.d.cross(b.p);
@@ -237,6 +239,11 @@ pub fn tie(s: &Stand, j: &Joint, t: Tie, long: f64, out: &mut Vec<Row>) {
         }
         Tie::Lean(c) => out.push(twist(j, a.d.cross(b.d), a.d.dot(b.d).0 - c).scaled(long)),
         Tie::Turn => out.push(twist(j, b.d, angle(&b, &a)).scaled(long)),
+        Tie::Along => rail::along(s, j, near, out),
+        Tie::Facing => rail::facing(s, j, near, long, out),
+        Tie::Bank => rail::bank(s, j, near, long, out),
+        Tie::Beside(far) => rail::beside(s, j, far, out),
+        Tie::Under => rail::under(s, j, out),
     }
 }
 
@@ -246,9 +253,14 @@ fn angle(to: &Seen, own: &Seen) -> f64 {
     sin.atan2(to.p.0.dot(own.p.0))
 }
 
+/// A joint without the line it should have.
+pub fn freed() -> (Row, f64) {
+    (Row::default(), 0.0)
+}
+
 /// The row of a freedom's value (in its own measure), and the value itself, a turn within half
 /// a turn.
-pub fn freedom(s: &Stand, j: &Joint, way: Way) -> (Row, f64) {
+pub fn freedom(s: &Stand, j: &Joint, way: Way, near: Option<f64>) -> (Row, f64) {
     let (a, b) = (seen(s, &j.own), seen(s, &j.to));
     match way {
         Way::Turn => (twist(j, b.d, 0.0), angle(&b, &a)),
@@ -256,6 +268,7 @@ pub fn freedom(s: &Stand, j: &Joint, way: Way) -> (Row, f64) {
             let v = a.o.less(b.o).dot(b.d).0;
             (pair(s, j, a.o, b.d, 0.0), v)
         }
+        Way::Along => rail::place(s, j, near),
     }
 }
 
@@ -289,8 +302,8 @@ pub fn handed(s: &Stand, c: &Couple, pull: Pull, long: f64) -> Handed {
     let (fa, fb) = (&m.freedoms[c.leader], &m.freedoms[c.follower]);
     let (ja, jb) = (&m.joints[fa.joint], &m.joints[fb.joint]);
     let plain = || {
-        let a = freedom(s, ja, fa.way).0;
-        let b = freedom(s, jb, fb.way).0;
+        let a = freedom(s, ja, fa.way, None).0;
+        let b = freedom(s, jb, fb.way, None).0;
         let k = if fb.way == Way::Turn { long } else { 1.0 };
         Handed {
             row: b.with(&a, -c.ratio).scaled(k),

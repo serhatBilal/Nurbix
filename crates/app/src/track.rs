@@ -3,7 +3,9 @@
 
 use crate::model::perp;
 use nurbix_brep::{Curve, Edge, Part, Xform};
+use nurbix_dynamics::Foot;
 use nurbix_nurbs::Vec3;
+use std::sync::Arc;
 
 fn unit(v: Vec3) -> Vec3 {
     v * (1.0 / v.length().max(1e-300))
@@ -15,6 +17,8 @@ fn unit(v: Vec3) -> Vec3 {
 struct Piece {
     p: [Vec3; 2],
     t: [Vec3; 2],
+    /// How it bends at its ends: what the direction gains with the length.
+    bend: [Vec3; 2],
     up: [Vec3; 2],
     from: f64,
     long: f64,
@@ -37,9 +41,16 @@ impl Piece {
             true => chord * half / half.sin(),
             false => chord,
         };
+        // (as an arc does)
+        let c = t[0].dot(t[1]);
+        let bend = [t[1] - t[0] * c, t[1] * c - t[0]].map(|v| match half > 1e-9 {
+            true => unit(v) * (2.0 * half / long),
+            false => Vec3::ZERO,
+        });
         Piece {
             p,
             t,
+            bend,
             up: [Vec3::ZERO; 2],
             from: 0.0,
             long,
@@ -85,6 +96,73 @@ impl Piece {
             u = next;
         }
         u
+    }
+}
+
+impl Track {
+    /// Whether some of it runs straight on.
+    pub fn is_straight_somewhere(&self) -> bool {
+        let straight = |p: &&Piece| p.bend.iter().all(|b| b.length() * self.long < 1e-6);
+        let long: f64 = self.pieces.iter().filter(straight).map(|p| p.long).sum();
+        long > 1e-3 * self.long
+    }
+}
+
+/// A track on a body where it stands at the start of a motion, in metres.
+#[derive(Clone, Debug)]
+pub struct Rail {
+    pub track: Arc<Track>,
+    /// To the world.
+    pub at: Xform,
+}
+
+const MM: f64 = 1e-3;
+
+impl Rail {
+    fn seen(&self, f: Foot) -> Foot {
+        let k = self.at.s * MM;
+        Foot {
+            s: f.s * k,
+            at: self.at.point(f.at) * MM,
+            way: self.at.dir(f.way),
+            bend: self.at.dir(f.bend) / k,
+            more: self.at.dir(f.more) / (k * k),
+            up: self.at.dir(f.up),
+            corner: f.corner,
+        }
+    }
+}
+
+impl nurbix_dynamics::Rail for Rail {
+    fn foot(&self, p: Vec3, near: Option<f64>) -> Foot {
+        let t = &self.track;
+        let p = self.at.inverse().point(p / MM);
+        let (k, u, _) = t.foot_about(p, near.map(|s| s / (self.at.s * MM)));
+        let mut f = t.run(k, u);
+        // (past its ends it goes straight on)
+        let past = match (t.closed, u) {
+            (false, u) if k == 0 && u <= 0.0 => (p - f.at).dot(f.way).min(0.0),
+            (false, u) if k + 1 == t.pieces.len() && u >= 1.0 => (p - f.at).dot(f.way).max(0.0),
+            _ => 0.0,
+        };
+        if past != 0.0 {
+            (f.s, f.at) = (f.s + past, f.at + f.way * past);
+            (f.bend, f.more) = (Vec3::ZERO, Vec3::ZERO);
+        }
+        self.seen(f)
+    }
+
+    fn least(&self, n: Vec3) -> Foot {
+        let (k, u, _) = self.track.least_foot(self.at.inverse().dir(n));
+        self.seen(self.track.run(k, u))
+    }
+
+    fn round(&self) -> Option<f64> {
+        (self.track.closed).then_some(self.track.long * self.at.s * MM)
+    }
+
+    fn axis(&self) -> Vec3 {
+        (self.track.round).map_or(Vec3::new(0.0, 0.0, 1.0), |n| self.at.dir(n))
     }
 }
 
@@ -159,7 +237,10 @@ impl Track {
             if !on {
                 own.reverse();
                 for p in &mut own {
-                    *p = Piece::new([p.p[1], p.p[0]], [-p.t[1], -p.t[0]]);
+                    *p = Piece {
+                        bend: [p.bend[1], p.bend[0]],
+                        ..Piece::new([p.p[1], p.p[0]], [-p.t[1], -p.t[0]])
+                    };
                 }
             }
             pieces.extend(own);
@@ -243,8 +324,24 @@ impl Track {
 
     /// Its point nearest to `p`: which piece, and where on that.
     fn foot(&self, p: Vec3) -> (usize, f64, f64) {
+        self.foot_about(p, None)
+    }
+
+    /// The same, only among the pieces about `near` along it.
+    fn foot_about(&self, p: Vec3, near: Option<f64>) -> (usize, f64, f64) {
         let mut best = (0, 0.0, f64::INFINITY);
+        let far_off = |q: &Piece| {
+            let Some(s) = near else { return false };
+            let mut off = s - (q.from + 0.5 * q.long);
+            if self.closed {
+                off -= self.long * (off / self.long).round();
+            }
+            off.abs() > 0.5 * q.long + 0.02 * self.long
+        };
         for (k, q) in self.pieces.iter().enumerate() {
+            if far_off(q) && !(k + 1 == self.pieces.len() && best.2.is_infinite()) {
+                continue;
+            }
             let way = q.p[1] - q.p[0];
             let u = ((p - q.p[0]).dot(way) / way.dot(way).max(1e-300)).clamp(0.0, 1.0);
             let least = (q.p[0] + way * u - p).length() - q.sag();
@@ -287,16 +384,53 @@ impl Track {
 
     /// How far it reaches against the direction `n`: the least of its points' places along it.
     pub fn least(&self, n: Vec3) -> f64 {
-        let mut best = f64::INFINITY;
-        for q in &self.pieces {
+        self.least_foot(n).2
+    }
+
+    /// Where that is: which piece, where on it, and how far along `n`.
+    fn least_foot(&self, n: Vec3) -> (usize, f64, f64) {
+        let mut best = (0, 0.0, f64::INFINITY);
+        for (k, q) in self.pieces.iter().enumerate() {
             let ends = q.p.map(|p| p.dot(n));
-            best = best.min(ends[0]).min(ends[1]);
-            if ends[0].min(ends[1]) - q.sag() < best {
+            for (u, far) in [0.0, 1.0].into_iter().zip(ends) {
+                if far < best.2 {
+                    best = (k, u, far);
+                }
+            }
+            if ends[0].min(ends[1]) - q.sag() < best.2 {
                 let u = q.nil(0.5, |[_, d, dd]| (d.dot(n), dd.dot(n)));
-                best = best.min(q.at(u)[0].dot(n));
+                let far = q.at(u)[0].dot(n);
+                if far < best.2 {
+                    best = (k, u, far);
+                }
             }
         }
         best
+    }
+
+    /// How it runs at `u` of piece `k`.
+    fn run(&self, k: usize, u: f64) -> Foot {
+        let (q, m) = (&self.pieces[k], self.pieces.len());
+        let [at, d, _] = q.at(u);
+        let way = unit(d);
+        let beside = match u {
+            u if u <= 1e-9 && (k > 0 || self.closed) => Some(self.pieces[(k + m - 1) % m].t[1]),
+            u if u >= 1.0 - 1e-9 && (k + 1 < m || self.closed) => {
+                Some(self.pieces[(k + 1) % m].t[0])
+            }
+            _ => None,
+        };
+        let bend = q.bend[0] + (q.bend[1] - q.bend[0]) * u;
+        let up = q.up[0] + (q.up[1] - q.up[0]) * u;
+        Foot {
+            s: q.from + u * q.long,
+            at,
+            way,
+            bend: bend - way * bend.dot(way),
+            more: (q.bend[1] - q.bend[0]) / q.long,
+            up: unit(up - way * up.dot(way)),
+            corner: beside.is_some_and(|t| (t - way).length() > 1e-4),
+        }
     }
 
     /// Points along it to draw it by.
@@ -336,6 +470,15 @@ fn cut(e: &Edge, size: f64, out: &mut Vec<Piece>) {
         let at = |k: usize| ta + (tb - ta) * k as f64 / n as f64;
         todo.push((at(k), at(k + 1), 0));
     }
+    // how it bends at `x`
+    let bent = |x: f64| {
+        let h = 1e-4 * (tb - ta);
+        let inside = |x: f64| x.clamp(ta.min(tb), ta.max(tb));
+        let (a, b) = (inside(x - h), inside(x + h));
+        let long = (e.curve.point(b) - e.curve.point(a)).length();
+        let by = (t(b) - t(a)) / long.max(1e-300);
+        by - t(x) * by.dot(t(x))
+    };
     while let Some((a, b, deep)) = todo.pop() {
         let mid = 0.5 * (a + b);
         let p = |x: f64| match x {
@@ -354,7 +497,10 @@ fn cut(e: &Edge, size: f64, out: &mut Vec<Piece>) {
         if deep < 16 && piece.long > 1e-7 * size && !(off < 1e-8 * size && even && smooth) {
             todo.extend([(mid, b, deep + 1), (a, mid, deep + 1)]);
         } else {
-            out.push(piece);
+            out.push(Piece {
+                bend: [a, b].map(bent),
+                ..piece
+            });
         }
     }
 }

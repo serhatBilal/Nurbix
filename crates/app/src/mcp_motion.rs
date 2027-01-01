@@ -206,6 +206,7 @@ impl Session {
                 let what = match way_of(b, k) {
                     Some(Way::Turn) => "turns (°, 1/min, N·m)",
                     Some(Way::Slide) => "slides (mm, mm/s, N)",
+                    Some(Way::Along) => "goes along its path (mm, mm/s, N)",
                     None => "holds",
                 };
                 let mut s = format!(

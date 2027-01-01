@@ -2,7 +2,7 @@
 
 use crate::linear::{inverse, times, Held, Light, Terms};
 use crate::rows::{freedom, handed, tie, Handed, Pose, Pull, Row, Stand};
-use crate::{Drive, Law, Mechanism, Way};
+use crate::{rail, Drive, Law, Mechanism, Tie, Way};
 use nurbix_nurbs::Vec3;
 
 /// What each row is of, the rows, what the couplings hand on, and each freedom's own row with
@@ -42,6 +42,9 @@ pub struct Moment {
     /// The force each coupling hands on: along its pitch line, or for a plain one on the
     /// follower's value.
     pub couples: Vec<f64>,
+    /// What the cam of each joint presses its follower with; less than nothing where it would
+    /// have to pull it, and a follower that nothing holds would lift off.
+    pub press: Vec<f64>,
     /// Of motion, and stored by weight and springs.
     pub energy: (f64, f64),
 }
@@ -82,6 +85,8 @@ struct Modes {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Of {
     Tie(usize),
+    /// What a cam presses on its follower with.
+    Press(usize),
     Couple(usize),
     Drive(usize),
     Stuck(usize),
@@ -231,10 +236,9 @@ fn carried(r: &[[f64; 3]; 3], m: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
-/// `v` or a whole number of turns from it, as near to `to` as may be.
-fn nearest(v: f64, to: f64) -> f64 {
-    use std::f64::consts::TAU;
-    v + TAU * ((to - v) / TAU).round()
+/// `v` or a whole number of rounds from it, as near to `to` as may be.
+fn nearest(v: f64, to: f64, round: f64) -> f64 {
+    v + round * ((to - v) / round).round()
 }
 
 impl Sim {
@@ -262,6 +266,10 @@ impl Sim {
             // (turns are measured from where it stands)
             j.to.up = up / l;
             j.own.up = j.to.up;
+            // (or as the line lies there)
+            if let (Some(r), true) = (&j.rail, j.ties.contains(&Tie::Bank)) {
+                j.own.up = r.foot(j.own.at, None).up;
+            }
         }
         let sound = |v: Vec3| (v.x + v.y + v.z).is_finite();
         let marks = m.joints.iter().flat_map(|j| [j.own, j.to]);
@@ -303,7 +311,7 @@ impl Sim {
             poses: &poses,
         };
         let zero: Vec<f64> = (sim.m.freedoms.iter())
-            .map(|f| freedom(&stand, &sim.m.joints[f.joint], f.way).1)
+            .map(|f| freedom(&stand, &sim.m.joints[f.joint], f.way, None).1)
             .collect();
         sim.zero = zero;
         Ok(sim)
@@ -345,22 +353,32 @@ impl Sim {
     fn arm(&self, k: usize) -> f64 {
         match self.m.freedoms[k].way {
             Way::Turn => self.long,
-            Way::Slide => 1.0,
+            Way::Slide | Way::Along => 1.0,
         }
+    }
+
+    /// About how far along its rail joint `j` is.
+    fn along(&self, j: usize, near: &[f64]) -> Option<f64> {
+        let k = (self.m.freedoms.iter()).position(|f| f.joint == j && f.way == Way::Along)?;
+        let s = near.get(k)? - self.m.freedoms[k].start + self.zero.get(k)?;
+        let round = self.m.joints[j].rail.as_ref().and_then(|r| r.round());
+        Some(round.map_or(s, |l| s.rem_euclid(l)))
     }
 
     /// The value of freedom `k` nearest to `near`, and its row.
     fn value(&self, k: usize, s: &Stand, near: f64) -> (Row, f64) {
         let f = &self.m.freedoms[k];
-        let (row, v) = freedom(s, &self.m.joints[f.joint], f.way);
+        let j = &self.m.joints[f.joint];
+        let at = (f.way == Way::Along).then(|| near - f.start + self.zero[k]);
+        let round = match f.way {
+            Way::Turn => Some(std::f64::consts::TAU),
+            Way::Slide => None,
+            Way::Along => j.rail.as_ref().and_then(|r| r.round()),
+        };
+        let at = at.map(|s| round.map_or(s, |l| s.rem_euclid(l)));
+        let (row, v) = freedom(s, j, f.way, at);
         let v = v - self.zero[k] + f.start;
-        (
-            row,
-            match f.way {
-                Way::Turn => nearest(v, near),
-                Way::Slide => v,
-            },
-        )
+        (row, round.map_or(v, |l| nearest(v, near, l)))
     }
 
     /// All rows that hold at time `t`, and what the couplings bring with them.
@@ -377,10 +395,15 @@ impl Sim {
         let s = Stand { mech: m, poses };
         let (mut of, mut rows) = (Vec::new(), Vec::new());
         for (k, j) in m.joints.iter().enumerate() {
+            let at = j.rail.as_ref().and_then(|_| self.along(k, near));
             for h in &j.ties {
-                tie(&s, j, *h, self.long, &mut rows);
+                tie(&s, j, *h, at, self.long, &mut rows);
+                let of_it = match h {
+                    Tie::Beside(_) | Tie::Under => Of::Press(k),
+                    _ => Of::Tie(k),
+                };
+                of.resize(rows.len(), of_it);
             }
-            of.resize(rows.len(), Of::Tie(k));
         }
         let own: Vec<(Row, f64)> = (0..m.freedoms.len())
             .map(|k| self.value(k, &s, near[k]))
@@ -569,9 +592,11 @@ impl Sim {
                 let mut grip = f.grip;
                 if let Some((mu, arm)) = f.rub {
                     let load = self.on_joint(f.joint, &of, &rows, &force);
-                    let axis = stand
-                        .dir(m.joints[f.joint].to.on, m.joints[f.joint].to.dir)
-                        .0;
+                    let j = &m.joints[f.joint];
+                    let axis = match f.way {
+                        Way::Along => rail::way(&stand, j, self.along(f.joint, near)),
+                        _ => stand.dir(j.to.on, j.to.dir).0,
+                    };
                     let across = load - axis * load.dot(axis);
                     grip += mu * arm * across.length();
                 }
@@ -650,7 +675,7 @@ impl Sim {
         let mut out = (Vec3::ZERO, Vec3::ZERO);
         for ((o, r), f) in of.iter().zip(rows).zip(force) {
             let mine = match *o {
-                Of::Tie(k) => k == j,
+                Of::Tie(k) | Of::Press(k) => k == j,
                 // a motor turns the one against the other as well
                 Of::Drive(k) | Of::Stuck(k) | Of::Stop(k) => {
                     about.is_some() && self.m.freedoms[k].joint == j
@@ -1344,7 +1369,7 @@ impl Sim {
         let poses = self.poses(y);
         let (of, rows, _, _) = self.rows(0.0, (0.0, 1.0), &poses, near, modes, &lag.pull);
         let terms: Vec<Terms> = (of.iter().zip(&rows))
-            .filter(|(o, _)| matches!(o, Of::Tie(_) | Of::Couple(_)))
+            .filter(|(o, _)| matches!(o, Of::Tie(_) | Of::Press(_) | Of::Couple(_)))
             .map(|(_, r)| r.terms.clone())
             .collect();
         let twice = Held::new(&terms, &self.lights(&poses)).twice();
@@ -1364,10 +1389,12 @@ impl Sim {
             })
             .collect();
         let mut couples = vec![0.0; m.couples.len()];
+        let mut press = vec![0.0; m.joints.len()];
         for (r, o) in now.of.iter().enumerate() {
             let f = now.force[r];
             match *o {
                 Of::Tie(_) => {}
+                Of::Press(k) => press[k] = f,
                 Of::Couple(k) => {
                     let plain = m.couples[k].hands == crate::Hands::Plain;
                     couples[k] = if plain { f / now.levers[k] } else { f };
@@ -1393,6 +1420,7 @@ impl Sim {
             freedoms,
             joints,
             couples,
+            press,
             energy: self.energy(y),
             poses,
         }

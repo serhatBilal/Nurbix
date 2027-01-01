@@ -13,6 +13,7 @@ use crate::expr;
 use crate::i18n::{tf, tr};
 use crate::model::{mated_units, outward, perp, unit_or};
 use crate::model::{Body, BuiltCache, Coupling, MateKind, NO_MATERIAL};
+use crate::track::Rail;
 use nurbix_brep::Xform;
 use nurbix_dynamics as dynamics;
 use nurbix_dynamics::{Drive, Freedom, Hands, Joint, Law, Mark, Mechanism, Run, Solid, Tie, Way};
@@ -246,6 +247,8 @@ pub struct Named {
     pub freedom: Option<usize>,
     /// The direction loads are split by: along it and across.
     dir: Vec3,
+    /// For a cam's follower: which way the cam presses it (-1: from outside inwards).
+    cam: Option<f64>,
 }
 
 /// The mechanism made of an assembly.
@@ -261,8 +264,10 @@ pub struct Made {
 /// Whether a hinge or a slider has no way to go: its limits are one and the same, as what is
 /// put on a shaft (a key, a bearing) is held.
 fn stands(m: &crate::model::Mate) -> bool {
-    matches!(m.kind, MateKind::Revolute | MateKind::Slider)
-        && m.follow.is_none()
+    matches!(
+        m.kind,
+        MateKind::Revolute | MateKind::Slider | MateKind::Path
+    ) && m.follow.is_none()
         && m.limits.is_some_and(|[a, b]| (a - b).abs() < 1e-9)
 }
 
@@ -276,6 +281,7 @@ fn kind_way(kind: MateKind) -> Option<Way> {
     match kind {
         MateKind::Revolute | MateKind::Axis => Some(Way::Turn),
         MateKind::Slider => Some(Way::Slide),
+        MateKind::Path => Some(Way::Along),
         _ => None,
     }
 }
@@ -424,11 +430,14 @@ pub fn build(
             let own = (w.point(v3(m.origin)) * MM, unit_or(w.dir(v3(m.dir))));
             let ad = unit_or(aw.dir(v3(m.to_dir)));
             let up = unit_or(aw.dir(perp(v3(m.to_dir))));
-            let mark = |on: Option<usize>, at: Vec3, dir: Vec3| Mark { on, at, dir, up };
             let mut to_at = aw.point(v3(m.to_origin)) * MM;
             let gap = m.held_gap() * MM;
             let alone = all.len() == 1;
             let coupled = m.follow.as_ref().filter(|f| f.sets_along(m.kind));
+            let track =
+                || (m.track.clone()).ok_or_else(|| tf!("{}: what it runs on is gone", b.name));
+            let (mut own, mut ad, mut up) = (own, ad, up);
+            let (mut rail, mut cam) = (None, None);
             let ties = match m.kind {
                 MateKind::Face | MateKind::Flush if alone => {
                     to_at = own.0;
@@ -470,13 +479,54 @@ pub fn build(
                 MateKind::PlanePoint => vec![Tie::PlaneOn(gap)],
                 MateKind::PointLine | MateKind::LinePoint => vec![Tie::OnLine],
                 MateKind::TangentAxis => vec![Tie::Around(gap.abs()), Tie::Parallel],
-                MateKind::Path | MateKind::Cam | MateKind::CamFlat => {
-                    return Err(tf!(
-                        "{}: what runs along a path or on a cam cannot be simulated",
-                        b.name
-                    ));
+                MateKind::Path => {
+                    let line = Rail {
+                        track: track()?,
+                        at: aw,
+                    };
+                    let f = dynamics::Rail::foot(&line, own.0, None);
+                    let (turns, fixed) = (m.twist.is_some(), stands(m));
+                    (own.1, ad, up) = (f.way, f.way, f.up);
+                    if fixed {
+                        to_at = own.0;
+                    } else {
+                        rail = Some(Arc::new(line) as Arc<dyn dynamics::Rail>);
+                    }
+                    let mut ties = vec![if fixed { Tie::Point } else { Tie::Along }];
+                    if turns {
+                        ties.push(if fixed { Tie::Parallel } else { Tie::Facing });
+                    }
+                    if turns && alone {
+                        ties.push(if fixed { Tie::Turn } else { Tie::Bank });
+                    }
+                    ties
+                }
+                MateKind::Cam | MateKind::CamFlat => {
+                    let line = Rail {
+                        track: track()?,
+                        at: aw,
+                    };
+                    if line.track.round.is_none() {
+                        return Err(tf!(
+                            "{}: a cam's outline has to run round in a plane",
+                            b.name
+                        ));
+                    }
+                    if m.kind == MateKind::CamFlat && line.track.is_straight_somewhere() {
+                        notes.push(tf!("{}: the outline of the cam is straight in places. A flat follower tips over there from one end to the other: its speed jumps, and the blow of that is not counted.", b.name));
+                    }
+                    ad = dynamics::Rail::axis(&line);
+                    up = perp(ad);
+                    rail = Some(Arc::new(line) as Arc<dyn dynamics::Rail>);
+                    cam = Some(if gap < 0.0 { -1.0 } else { 1.0 });
+                    match (m.kind, m.twist) {
+                        (MateKind::CamFlat, _) => vec![Tie::Under, Tie::Lean(0.0)],
+                        (_, Some(_)) => vec![Tie::Beside(gap), Tie::Parallel],
+                        _ => vec![Tie::Beside(gap)],
+                    }
                 }
             };
+            let mark = |on: Option<usize>, at: Vec3, dir: Vec3| Mark { on, at, dir, up };
             own_at.insert((b.id, k), joints.len());
             joints.push(Named {
                 body: b.id,
@@ -490,6 +540,7 @@ pub fn build(
                 },
                 freedom: None,
                 dir: ad,
+                cam,
             });
             let (own, to) = (
                 mark(on.get(&b.id).copied(), own.0, own.1),
@@ -500,7 +551,12 @@ pub fn build(
                 MateKind::LinePoint => (to, own),
                 _ => (own, to),
             };
-            mech.joints.push(Joint { own, to, ties });
+            mech.joints.push(Joint {
+                own,
+                to,
+                ties,
+                rail,
+            });
         }
     }
     // the freedoms
@@ -509,19 +565,38 @@ pub fn build(
         n.freedom = Some(mech.freedoms.len());
         let b = bodies.iter().find(|b| b.id == n.body);
         let m = b.and_then(|b| b.mates.get(n.mate)).ok_or("no such mate")?;
-        let has = matches!(m.kind, MateKind::Revolute | MateKind::Slider);
+        let has = matches!(
+            m.kind,
+            MateKind::Revolute | MateKind::Slider | MateKind::Path
+        );
         // what makes the kernel's measure of the joint's value and of its speed
         let (unit, pace) = match way {
             Way::Turn => (1f64.to_radians(), RPM),
-            Way::Slide => (MM, MM),
+            Way::Slide | Way::Along => (MM, MM),
         };
-        let start = if has { m.gap * unit } else { 0.0 };
+        let mut start = if has { m.gap * unit } else { 0.0 };
+        let joint = &mech.joints[j];
+        let line = joint.rail.as_ref().filter(|_| way == Way::Along);
+        let mut ends = (m.limits)
+            .filter(|_| has)
+            .map(|[a, b]| [a.min(b) * unit, a.max(b) * unit]);
+        if let Some(line) = line {
+            // (where it is by now, as many times round as the mate says)
+            let s = line.foot(joint.own.at, None).s;
+            start = line
+                .round()
+                .map_or(s, |l| s + l * ((start - s) / l).round());
+            // (an open path ends at its ends)
+            let long = m.track.as_ref().map_or(0.0, |t| t.long);
+            let to = bodies.iter().find(|a| a.id == m.to);
+            let all = [0.0, long * to.map_or(1.0, |a| a.world_xform().s) * MM];
+            if line.round().is_none() {
+                ends = Some(ends.map_or(all, |[a, b]| [a.max(all[0]), b.min(all[1])]));
+            }
+        }
         let mut f = Freedom {
             start,
-            ends: m
-                .limits
-                .filter(|_| has)
-                .map(|[a, b]| [a.min(b) * unit, a.max(b) * unit]),
+            ends,
             ..Freedom::new(j, way)
         };
         if let Some(u) = study.of(n.body, n.mate) {
@@ -568,7 +643,7 @@ pub fn build(
             f.grip = u.brake.max(0.0);
             f.rub = (u.friction > 0.0).then(|| match way {
                 Way::Turn => (u.friction, 0.5 * u.across.max(0.0) * MM),
-                Way::Slide => (u.friction, 1.0),
+                Way::Slide | Way::Along => (u.friction, 1.0),
             });
             f.drag = u.damping.max(0.0) / pace;
             // (an effort for each degree or mm)
@@ -613,7 +688,7 @@ pub fn build(
         let deg = 1f64.to_radians();
         let of = |k: usize| match mech.freedoms[k].way {
             Way::Turn => deg,
-            Way::Slide => MM,
+            Way::Slide | Way::Along => MM,
         };
         let ratio = ratio * of(follower) / of(leader);
         let u = study.of(n.body, n.mate);
@@ -847,6 +922,17 @@ pub fn work(
         solids: made.solids,
         run,
     };
+    // where a cam would have to pull
+    for (j, n) in made.joints.iter().enumerate() {
+        let Some(k) = n.cam else { continue };
+        let all = out.run.moments.iter().map(|m| (k * m.press[j], m.time));
+        let Some((most, when)) = all.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+            continue;
+        };
+        if most < -1e-6 {
+            out.notes.push(tf!("{}: the cam would have to pull with up to {} N (at {} s). Without a spring or a load that presses it on by more than that, it lifts off there.", n.name, figure(-most), figure(when)));
+        }
+    }
     out.told = out.tell(&made.joints, &made.couples);
     Ok(out)
 }
@@ -908,7 +994,10 @@ impl Outcome {
             let to = mech.joints[j].to;
             let dir = |m: &dynamics::Moment| to.on.map_or(to.dir, |u| m.poses[u].dir(to.dir));
             put("force", "N", over(&|m| m.joints[j].0.length()));
-            if n.way.is_some() {
+            if let Some(k) = n.cam {
+                put("force of the cam", "N", over(&|m| k * m.press[j]));
+            }
+            if matches!(n.way, Some(Way::Turn | Way::Slide)) {
                 let across = |m: &dynamics::Moment| {
                     let (f, d) = (m.joints[j].0, dir(m));
                     (f - d * f.dot(d)).length()
@@ -1387,5 +1476,167 @@ mod tests {
         o.pose(&mut b, o.seconds());
         let c = b[3].world_xform().point(Vec3::new(2.0, 2.0, 5.0));
         assert!((c - Vec3::new(35.0, 50.0, 5.0)).length() < 1e-6, "{c:?}");
+    }
+
+    /// A round disc on a hinge off its middle, with a roller above it and a flat foot below.
+    #[test]
+    fn cams_lift_their_followers_and_say_where_they_would_lift_off() {
+        use crate::mating::outline_at;
+        let (big, off, roll, rpm) = (40.0, 15.0, 10.0, 200.0);
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        let disc = |r: f64| Geometry::Cylinder { r, h: 10.0 };
+        let mut b = vec![
+            body(1, "frame", block(200.0, 300.0, 5.0), [-100.0, -150.0, -5.0]),
+            body(2, "cam", disc(big), [0.0, off, 0.0]),
+            body(3, "roller", disc(roll), [0.0, off + big + roll, 0.0]),
+            body(
+                4,
+                "foot",
+                block(150.0, 10.0, 10.0),
+                [-75.0, off - big - 10.0, 0.0],
+            ),
+        ];
+        let mut cache = BuiltCache::default();
+        refresh_cache(&b, &mut cache);
+        b[1] = hinge_mated(&b[1], (Vec3::ZERO, Z), &b[0], (Vec3::ZERO, Z));
+        for (i, y) in [(2, off + big + roll), (3, off - big)] {
+            let p = Vec3::new(0.0, y, 0.0);
+            b[i] = slider_mated(&b[i], (p, up), &b[0], (p, up));
+        }
+        let part = cache.get(2).unwrap().part.clone().unwrap();
+        let end = (0..part.faces.len())
+            .find(|f| crate::seat::plane_of(&part, *f).is_some())
+            .unwrap();
+        let edges = outline_at(cache.get(2).unwrap(), end).unwrap();
+        let track = Arc::new(crate::track::Track::of(&part, &edges).unwrap());
+        let held = |kind, own: Vec3, dir: Vec3, gap: f64| crate::model::Mate {
+            kind,
+            to: 2,
+            origin: [own.x, own.y, own.z],
+            dir: [dir.x, dir.y, dir.z],
+            to_dir: [0.0, 0.0, 1.0],
+            gap,
+            track: Some(track.clone()),
+            ..b[1].mates[0].clone()
+        };
+        let (round, flat) = (
+            held(MateKind::Cam, Vec3::ZERO, Z, roll),
+            held(MateKind::CamFlat, Vec3::new(75.0, 10.0, 5.0), up, 0.0),
+        );
+        b[2].mates.push(round);
+        b[3].mates.push(flat);
+        for i in [2, 3] {
+            let off = crate::model::mates_error(&b, i);
+            assert!(off < 1e-6, "{off}");
+        }
+        let mut study = Study {
+            seconds: 60.0 / rpm,
+            gravity: [0.0, -9.81, 0.0],
+            ..Study::default()
+        };
+        study.of_mut(2, 0).motor = Motor::Speed {
+            speed: rpm,
+            within: 0.0,
+        };
+        let o = work(&study, &b, &cache, &Vars::new(), &|_| {}).unwrap();
+        assert!(o.stopped.is_none(), "{:?}", o.stopped);
+        let w = rpm * std::f64::consts::TAU / 60.0;
+        let y = |u: usize, m: &dynamics::Moment| m.poses[u].at.y / MM;
+        let (first, mass) = (&o.run.moments[0], |u: usize| o.mechanism.solids[u].mass);
+        let least = o
+            .run
+            .moments
+            .iter()
+            .map(|m| m.press[2])
+            .fold(f64::MAX, f64::min);
+        for m in &o.run.moments {
+            let (s, c) = (w * m.time).sin_cos();
+            let l = ((big + roll).powi(2) - (off * s).powi(2)).sqrt();
+            let lift = y(1, m) - y(1, first);
+            assert!(
+                (lift - (off * c + l - off - big - roll)).abs() < 1e-4,
+                "{lift}"
+            );
+            let foot = y(2, m) - y(2, first);
+            assert!((foot - off * (c - 1.0)).abs() < 1e-4, "{foot}");
+            // (its weight hangs on the cam, below it)
+            let gain = -off * MM * c * w * w;
+            let press = -mass(2) * (9.81 + gain);
+            let j = o
+                .mechanism
+                .joints
+                .iter()
+                .position(|j| j.ties[0] == Tie::Under);
+            let has = m.press[j.unwrap()];
+            assert!((has - press).abs() < 2e-3 * press.abs(), "{has} {press}");
+        }
+        assert!(least.is_finite());
+        assert!(
+            o.notes.iter().any(|n| n.contains("lifts off")),
+            "{:?}",
+            o.notes
+        );
+        assert!(o
+            .told
+            .iter()
+            .any(|t| t.channels.iter().any(|c| c.name == "force of the cam")));
+    }
+
+    /// A car on an arch let go beside its top: it runs down and stops at the end.
+    #[test]
+    fn a_car_runs_along_its_path_and_stops_at_its_end() {
+        use nurbix_brep::wire::wire_part;
+        use nurbix_brep::{Curve, Edge, Frame};
+        let r = 500.0;
+        let frame = Frame::new(Vec3::ZERO, Vec3::new(0.0, -1.0, 0.0), X);
+        let on = |a: f64| Vec3::new(r * a.to_radians().cos(), 0.0, r * a.to_radians().sin());
+        // from the top to level with the middle
+        let arch = Edge::new(Curve::Circle { frame, radius: r }, on(90.0), on(0.0), false);
+        let arch = wire_part(vec![arch], "arch");
+        let mut b = vec![
+            body(1, "arch", Geometry::Brep(Arc::new(arch)), [0.0; 3]),
+            body(2, "car", block(20.0, 20.0, 20.0), [0.0; 3]),
+        ];
+        let mut cache = BuiltCache::default();
+        refresh_cache(&b, &mut cache);
+        let part = cache.get(1).unwrap().part.clone().unwrap();
+        let track = Arc::new(crate::track::Track::of(&part, &[0]).unwrap());
+        let long = track.long;
+        let from = match track.place(0.0).0.z > 1.0 {
+            true => 0.2 * long,
+            false => 0.8 * long,
+        };
+        let middle = Vec3::new(10.0, 10.0, 10.0);
+        let like = hinge_mated(&b[1], (middle, Z), &b[0], (Vec3::ZERO, Z));
+        b[1].mates.push(crate::model::Mate {
+            kind: MateKind::Path,
+            to: 1,
+            origin: [10.0; 3],
+            dir: [1.0, 0.0, 0.0],
+            to_dir: [0.0, 0.0, 1.0],
+            gap: from,
+            twist: Some(0.0),
+            track: Some(track.clone()),
+            ..like.mates[0].clone()
+        });
+        solve_mates(&mut b);
+        let off = b[1].world_xform().point(middle) - track.place(from).0;
+        assert!(off.length() < 1e-9);
+        let study = Study {
+            seconds: 0.8,
+            ..Study::default()
+        };
+        let o = work(&study, &b, &cache, &Vars::new(), &|_| {}).unwrap();
+        assert!(o.stopped.is_none(), "{:?}", o.stopped);
+        let (first, mass) = (&o.run.moments[0], o.mechanism.solids[0].mass);
+        let turned = mass * (0.02f64.powi(2)) / 6.0 / (0.5 * 0.5);
+        let high = |m: &dynamics::Moment| m.poses[0].at.z;
+        for m in o.run.moments.iter().filter(|m| m.poses[0].at.z > 0.01) {
+            let fast = (2.0 * 9.81 * (high(first) - high(m)) * mass / (mass + turned)).sqrt();
+            let has = m.freedoms[0].speed.abs();
+            assert!((has - fast).abs() < 1e-5, "{has} {fast}");
+        }
+        let last = o.run.moments.last().unwrap();
+        assert!(high(last).abs() < 1e-6, "{}", high(last));
     }
 }
