@@ -534,6 +534,7 @@ impl NurbixApp {
             (_, Some("chain")) => app.demo_chain(),
             (_, Some(d)) if d.starts_with("film") => app.demo_film(d),
             (_, Some(d)) if d.starts_with("scans") => app.demo_scans(d),
+            (_, Some(d)) if d.starts_with("scan-faces") => app.demo_regions(d),
             (_, Some("keyway")) => app.demo_keyway(),
             (_, Some("slider")) => app.demo_slider(),
             (_, Some(d)) if d.starts_with("linkage") => {
@@ -5385,6 +5386,26 @@ impl NurbixApp {
         if what == "scans-mesh" {
             self.scans_mesh();
         }
+        self.fit_view();
+    }
+
+    /// The mesh of a scanned bearing block, askew as the scanner had it, and the faces found of
+    /// it ("scan-faces"); made a solid ("scan-faces-solid").
+    fn demo_regions(&mut self, what: &str) {
+        let mesh = crate::regions::tests::scanned(0.5);
+        let id = self.add(Geometry::Mesh(std::sync::Arc::new(mesh)), [0.0; 3]);
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+            b.name = crate::i18n::tr("Scan").into();
+        }
+        self.selected = Some(id);
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.open_regions();
+        let was = std::mem::replace(&mut self.work.inline, true);
+        self.regions_find();
+        if what == "scan-faces-solid" {
+            self.regions_solid();
+        }
+        self.work.inline = was;
         self.fit_view();
     }
 }

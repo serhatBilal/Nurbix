@@ -102,6 +102,7 @@ mod rules;
 #[cfg(test)]
 pub(crate) use rules::READY as READY_RULES;
 mod flexes;
+mod regions;
 mod samples;
 mod scales;
 mod scans;
@@ -493,6 +494,7 @@ pub struct NurbixApp {
     film: films::FilmState,
     pages: pages::PageState,
     scans: Box<scans::ScansState>,
+    regions: Box<regions::RegionsState>,
     mold: mold::MoldState,
     plugins_open: bool,
     plugin_log: String,
@@ -918,6 +920,7 @@ impl NurbixApp {
             film: films::FilmState::default(),
             pages: pages::PageState::default(),
             scans: Box::default(),
+            regions: Box::default(),
             mold: mold::MoldState::default(),
             plugins_open: false,
             plugin_log: String::new(),
@@ -1607,6 +1610,7 @@ impl eframe::App for NurbixApp {
         self.cut2d_dialog_ui(ctx);
         self.deviation_dialog_ui(ctx);
         self.scans_ui(ctx);
+        self.regions_ui(ctx);
         self.relief_dialog_ui(ctx);
         self.tool_library_ui(ctx);
         self.controllers_ui(ctx);

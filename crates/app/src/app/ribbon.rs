@@ -329,6 +329,7 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                 "Mesh",
                 vec![
                     (Run(Cmd::Scans), Icon::Scan, "Scans"),
+                    (Run(Cmd::ScanFaces), Icon::ScanFaces, "Scan faces"),
                     (Run(Cmd::MeshToSolid), Icon::MeshSolid, "To solid"),
                     (Run(Cmd::RepairMesh), Icon::MeshRepair, "Repair"),
                     (Run(Cmd::SmoothMesh), Icon::Shaded, "Smooth"),

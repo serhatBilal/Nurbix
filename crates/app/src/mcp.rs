@@ -294,6 +294,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_hoses::tools());
     all.extend(crate::mcp_harness::tools());
     all.extend(crate::mcp_scans::tools());
+    all.extend(crate::mcp_regions::tools());
     all.extend(crate::mcp_looks::tools());
     all.extend(crate::mcp_render::tools());
     all.push(crate::mcp_film::tool());
@@ -724,6 +725,7 @@ impl Session {
             "hose" => self.hose(args),
             "harness" => self.harness(args),
             "scan" => self.scan(args),
+            "scan_faces" => self.scan_faces(args),
             "paint" => self.paint(args),
             "gusset_plates" => self.gusset_plates(args),
             "end_plates" => self.end_plates(args),

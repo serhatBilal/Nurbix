@@ -31,6 +31,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   another and onto a body without a first guess, compared with it in colors, and made one closed mesh of. A scan
   that could lie in more than one way is marked instead of guessed; three clicks lay it by hand. On the command
   line (`nurbix convert scan.e57 part.stl`) and for the assistant (`scan`), too.
+- **From a scan to a model** (Modify ▸ Faces of a scan): the planes, cylinders, cones, spheres and tori a scanned mesh
+  shows are found with their sizes, each in its color. What is nearly parallel, square or on one axis is made so and
+  sizes are rounded, as far as the points allow. By its faces the scan is put on the axes, a section becomes a sketch of
+  lines and arcs, and the whole a solid of exact faces, with word of how far the scan lies from it. The assistant's tool
+  is `scan_faces`.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.

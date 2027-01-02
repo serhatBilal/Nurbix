@@ -48,13 +48,14 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         // what is shown: the exploded view's places too
         let bounds = world_bounds(&self.shown_bodies(), &self.cache, true);
-        let bounds = match (bounds, self.scans_shown()) {
+        let with = |a: Option<(Vec3, Vec3)>, b: Option<(Vec3, Vec3)>| match (a, b) {
             (Some((a, b)), Some((c, d))) => Some((
                 Vec3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
                 Vec3::new(b.x.max(d.x), b.y.max(d.y), b.z.max(d.z)),
             )),
             (a, b) => a.or(b),
         };
+        let bounds = with(with(bounds, self.scans_shown()), self.regions_shown());
         if let Some((mut lo, mut hi)) = bounds {
             // with the callouts given to them, as they stand beside
             self.refresh_pmi();
@@ -261,6 +262,12 @@ impl NurbixApp {
                 .is_some_and(|p| self.scans_click(rect, p))
         {
             // (a place on a scan, or the same one on what it is laid onto)
+        } else if resp.clicked_by(PointerButton::Primary)
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.regions_click(rect, p))
+        {
+            // (a face found of a scan)
         } else if resp.clicked_by(PointerButton::Primary)
             && self.infill.is_some()
             && resp
@@ -523,6 +530,7 @@ impl NurbixApp {
                 }
             }
             scene.instanced.extend(self.scans_drawn());
+            scene.instanced.extend(self.regions_drawn());
             self.scene = Some(Arc::new(scene));
             self.scene_gen += 1;
         }
@@ -568,6 +576,7 @@ impl NurbixApp {
         self.draw_cut2d(ui, rect);
         self.draw_deviation(ui, rect);
         self.draw_scan_pairs(ui, rect);
+        self.draw_regions(ui, rect);
         self.draw_gcode(ui, rect);
         self.draw_motion_paths(ui, rect);
         self.draw_forces(ui, rect);
@@ -752,7 +761,8 @@ impl NurbixApp {
         let alone = self.fea_alone();
         let anew = (self.pipes_anew())
             .or(self.hose_anew())
-            .or(self.harness_anew());
+            .or(self.harness_anew())
+            .or(self.regions_anew());
         let steps = self.exploding();
         let plain = open.is_none() && alone.is_none() && anew.is_none();
         if !steps && self.explode == 0.0 && !moves && plain {

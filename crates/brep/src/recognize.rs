@@ -13,6 +13,7 @@
 mod border;
 mod fit;
 pub(crate) mod form;
+pub mod scan;
 mod segment;
 
 use crate::boolean::{rebuild_tagged, weld_tagged, Refine};
@@ -21,7 +22,8 @@ use crate::primitives::faceted_part;
 use crate::tess::{tessellate_part_tagged, TessParams};
 use crate::topo::{CoEdge, Edge, Part};
 use border::{border, bulge, corner, whole, Side};
-use fit::{across, Kind};
+use fit::across;
+pub use fit::Kind;
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
 use segment::{borders, segments, Mesh, Segments};
@@ -72,7 +74,8 @@ pub fn mesh_to_brep(
     // way
     let mut rough: BTreeSet<(u32, u32)> = BTreeSet::new();
     for _ in 0..12 {
-        let trouble = match build(&mesh, &segments, &rough, name, tol, fine, size) {
+        let sorted = with_regions(&mesh, &segments);
+        let trouble = match build(&mesh, &sorted, &rough, name, tol, fine, size, None) {
             Ok(done) => return done,
             Err(trouble) => trouble,
         };
@@ -258,6 +261,8 @@ fn with_regions(mesh: &Mesh, segments: &Segments) -> Segments {
 }
 
 /// The solid of the mesh sorted into `segments`; else the tags whose surfaces are in the way.
+/// The sides of a mesh of a scan are `loose` long and go to and fro along the borders.
+#[allow(clippy::too_many_arguments)]
 fn build(
     mesh: &Mesh,
     segments: &Segments,
@@ -266,9 +271,10 @@ fn build(
     tol: f64,
     fine: f64,
     size: f64,
+    loose: Option<f64>,
 ) -> Result<(Part, Recognized), Trouble> {
     let began = std::time::Instant::now();
-    let Segments { tags, kinds, facet } = &with_regions(mesh, segments);
+    let Segments { tags, kinds, facet } = segments;
     // the corners where surfaces meet put on them all
     let mut at: Vec<Vec<u32>> = vec![Vec::new(); mesh.v.len()];
     for (t, g) in mesh.t.iter().zip(tags) {
@@ -332,6 +338,14 @@ fn build(
         .collect();
     let draw = |points: &[Vec3], g: u32, h: u32, alone: bool| {
         let (g, h) = (g as usize, h as usize);
+        let even;
+        let points = match loose {
+            Some(side) => {
+                even = scan::solid::in_order(points, side);
+                &even[..]
+            }
+            None => points,
+        };
         let side = |g: usize| Side {
             kind: &kinds[g],
             surface: &surfaces[g],
@@ -498,7 +512,25 @@ fn build(
         if traced() {
             eprintln!("recognize: volume {got} for {want}, slack {slack}");
         }
-        return Err(Trouble::of("volume", []));
+        if loose.is_none() {
+            return Err(Trouble::of("volume", []));
+        }
+        // (what each face holds over one point, in the mesh and in the solid)
+        let o = mesh.v.first().copied().unwrap_or(Vec3::ZERO);
+        let six = |v: &[Vec3], t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| v[i as usize] - o);
+            a.dot(b.cross(c)) / 6.0
+        };
+        let mut by = vec![0.0; kinds.len()];
+        for (t, g) in mesh.t.iter().zip(tags) {
+            by[*g as usize] -= six(mesh.v, t);
+        }
+        for (t, f) in m.triangles.iter().zip(&marks) {
+            by[from[*f as usize] as usize] += six(&m.vertices, t);
+        }
+        let most = by.iter().map(|d: &f64| d.abs()).fold(0.0, f64::max);
+        let off = (0..kinds.len() as u32).filter(|g| by[*g as usize].abs() > 0.3 * most);
+        return Err(Trouble::of("volume", off));
     }
     let mut count = Recognized::default();
     for g in from.iter().collect::<BTreeSet<_>>() {

@@ -686,6 +686,14 @@ impl NurbixApp {
                 count.tori,
                 count.facets
             );
+            let exact = count.planes + count.cylinders + count.cones + count.spheres + count.tori;
+            let said = match count.facets > exact && mesh.triangles.len() > 2000 {
+                true => format!(
+                    "{said}. {}",
+                    tr("The mesh looks like a scan: Modify ▸ Faces of a scan makes more of it.")
+                ),
+                false => said,
+            };
             Ok((Geometry::Brep(Arc::new(part)), said))
         });
     }

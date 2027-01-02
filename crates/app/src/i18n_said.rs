@@ -986,4 +986,10 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("no surface was found in the points", "noktalarda yüzey bulunamadı"),
     ("no place was found where the scan fits the body", "taramanın gövdeye oturduğu bir yer bulunamadı"),
     ("the scan has no points", "taramada nokta yok"),
+    ("too few triangles to find faces in", "yüz aranacak kadar üçgen yok"),
+    ("the mesh is open: close its holes first", "ağ açık: önce deliklerini kapatın"),
+    ("no solid can be made of these faces", "bu yüzlerden katı yapılamıyor"),
+    ("{} is no mesh: a scan's mesh shows its faces", "{} bir ağ değil: yüzler taramanın ağında görünür"),
+    ("no flat or round face to put it on", "oturtulacak düz ya da yuvarlak yüz yok"),
+    ("it cannot be put on these faces", "bu yüzlere oturtulamıyor"),
 ];

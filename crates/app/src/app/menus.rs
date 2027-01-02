@@ -54,6 +54,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SplitFaces => "the faces of the selected body parted where a plane crosses them, the body still one: for draft from a parting line, loads and rounds on part of a face",
         Cmd::Unify => "neighbouring faces of one plane, cylinder or cone made one face, and edges of one line or circle one edge",
         Cmd::Scans => "points measured by a scanner (E57, PLY, PCD, PTX, XYZ) cleaned, laid over one another and onto a body, and made a mesh of",
+        Cmd::ScanFaces => "the planes, cylinders and other surfaces a scanned mesh shows, with their sizes; by them it is put on the axes, cut into sketches of lines and arcs, and made a solid",
         Cmd::MeshToSolid => "a closed mesh (STL, OBJ, 3MF, JT) made a solid: its planes, cylinders, cones, spheres and tori exact faces, free-form ones faces of triangles",
         Cmd::Lattice => "a body's inside made of a cell repeated over and over (gyroid, honeycomb, octet struts and others), under a skin or without one: light and stiff, for 3D printing",
         Cmd::Minkowski => "a body swept over a convex one: rounded by a ball, grown by a box",
@@ -497,6 +498,7 @@ impl NurbixApp {
                 self.items(ui, &[Cmd::Unify, Cmd::Mold]);
                 ui.separator();
                 self.item(ui, Cmd::Scans, Some(Icon::Scan));
+                self.item(ui, Cmd::ScanFaces, Some(Icon::ScanFaces));
                 self.items(
                     ui,
                     &[

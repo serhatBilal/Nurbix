@@ -34,6 +34,7 @@ pub enum Icon {
     Thread,
     MeshSolid,
     Scan,
+    ScanFaces,
     MeshRepair,
     Mold,
     Measure,
@@ -509,6 +510,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 let t = k as f32 / 6.0;
                 let x = 0.12 + 0.76 * t;
                 circle(x, 0.84 - 0.26 * (PI * t).sin(), 0.022);
+            }
+        }
+        // measured points, and the plane and the round face found in them
+        Icon::ScanFaces => {
+            closed(&[(0.10, 0.62), (0.44, 0.46), (0.44, 0.84), (0.10, 0.90)]);
+            line(&[(0.56, 0.42), (0.56, 0.82)]);
+            line(&[(0.90, 0.42), (0.90, 0.82)]);
+            arc(0.73, 0.42, 0.17, 0.0, TAU);
+            arc(0.73, 0.82, 0.17, 0.0, PI);
+            for k in 0..5 {
+                let t = k as f32 / 4.0;
+                circle(0.12 + 0.32 * t, 0.30 - 0.14 * t, 0.022);
             }
         }
         Icon::MeshSolid => {
@@ -1629,7 +1642,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 168] = [
+pub const ALL: [Icon; 169] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1658,6 +1671,7 @@ pub const ALL: [Icon; 168] = [
     Icon::Thread,
     Icon::MeshSolid,
     Icon::Scan,
+    Icon::ScanFaces,
     Icon::MeshRepair,
     Icon::Mold,
     Icon::Measure,

@@ -89,6 +89,7 @@ pub(super) enum Cmd {
     SplitFaces,
     Unify,
     MeshToSolid,
+    ScanFaces,
     Scans,
     Lattice,
     Roughing,
@@ -491,6 +492,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::MeshToSolid,
         "Modify > Mesh to solid",
         "ağ stl katı dönüştür düzlem silindir tanı",
+    ),
+    (
+        Cmd::ScanFaces,
+        "Modify > Faces of a scan…",
+        "tarama yüzey tanı düzlem silindir delik çap ağ katı eksen hizala kesit taslak reverse engineering tersine mühendislik regions segmentation mesh align section sketch",
     ),
     (
         Cmd::Scans,
@@ -1298,6 +1304,7 @@ impl NurbixApp {
             | Cmd::SplitFaces
             | Cmd::Unify
             | Cmd::MeshToSolid
+            | Cmd::ScanFaces
             | Cmd::RepairMesh
             | Cmd::Mold
             | Cmd::FlatPattern
@@ -1578,6 +1585,7 @@ impl NurbixApp {
             Cmd::Flex => self.when_built(Self::open_flex),
             Cmd::Unify => self.unify_selected(),
             Cmd::MeshToSolid => self.mesh_to_solid(),
+            Cmd::ScanFaces => self.open_regions(),
             Cmd::Scans => {
                 self.scans.open = true;
                 self.upload_pending = true;

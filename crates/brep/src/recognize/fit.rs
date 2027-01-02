@@ -7,7 +7,7 @@ use nurbix_nurbs::Vec3;
 
 /// A surface a group of triangles lies on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Kind {
+pub enum Kind {
     Plane {
         n: Vec3,
         o: Vec3,
@@ -68,7 +68,7 @@ fn turned(o: Vec3, axis: Vec3, p: Vec3) -> (f64, f64, Vec3) {
 
 impl Kind {
     /// How far `p` is from the surface, more outside it (on the side its normal points to).
-    pub(super) fn off(&self, p: Vec3) -> f64 {
+    pub fn off(&self, p: Vec3) -> f64 {
         match *self {
             Kind::Plane { n, o } => (p - o).dot(n),
             Kind::Cylinder { o, axis, r } => turned(o, axis, p).1 - r,
@@ -90,7 +90,7 @@ impl Kind {
     }
 
     /// The surface's outward normal at the foot of `p`.
-    pub(super) fn normal(&self, p: Vec3) -> Vec3 {
+    pub fn normal(&self, p: Vec3) -> Vec3 {
         match *self {
             Kind::Plane { n, .. } => n,
             Kind::Cylinder { o, axis, .. } => turned(o, axis, p).2,
@@ -114,7 +114,7 @@ impl Kind {
     }
 
     /// The axis it turns about: a point of it and its direction.
-    pub(super) fn axis(&self) -> Option<(Vec3, Vec3)> {
+    pub fn axis(&self) -> Option<(Vec3, Vec3)> {
         match *self {
             Kind::Cylinder { o, axis, .. } | Kind::Cone { o, axis, .. } => Some((o, axis)),
             Kind::Torus { c, axis, .. } => Some((c, axis)),
@@ -122,7 +122,7 @@ impl Kind {
         }
     }
 
-    pub(super) fn is_plane(&self) -> bool {
+    pub fn is_plane(&self) -> bool {
         matches!(self, Kind::Plane { .. })
     }
 
@@ -339,7 +339,7 @@ pub(super) fn with_axis(
 }
 
 /// `a x = b` for the first `n` numbers, by elimination with pivoting.
-fn solved(mut a: [[f64; 7]; 7], mut b: [f64; 7], n: usize) -> Option<[f64; 7]> {
+pub(super) fn solved(mut a: [[f64; 7]; 7], mut b: [f64; 7], n: usize) -> Option<[f64; 7]> {
     for c in 0..n {
         let p = (c..n).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
         if a[p][c].abs() < 1e-300 {
@@ -372,7 +372,7 @@ pub(super) fn refined(start: Kind, points: &[Vec3], tol: f64) -> Option<Kind> {
 }
 
 /// As [`refined`], the numbers `held` (see [`Kind::moved`]) left as they are.
-fn refined_but(start: Kind, points: &[Vec3], tol: f64, held: &[usize]) -> Option<Kind> {
+pub(super) fn refined_but(start: Kind, points: &[Vec3], tol: f64, held: &[usize]) -> Option<Kind> {
     let m = mean(points);
     let size = points.iter().map(|p| (*p - m).length()).fold(0.0, f64::max);
     if size <= 0.0 || points.len() + held.len() < start.freedom() {
