@@ -536,6 +536,7 @@ impl NurbixApp {
             (_, Some(d)) if d.starts_with("scans") => app.demo_scans(d),
             (_, Some(d)) if d.starts_with("scan-f") => app.demo_regions(d),
             (_, Some(d)) if d.starts_with("team") => app.demo_team(d),
+            (_, Some(d)) if d.starts_with("macro") => app.demo_macros(d),
             (_, Some("keyway")) => app.demo_keyway(),
             (_, Some("slider")) => app.demo_slider(),
             (_, Some(d)) if d.starts_with("linkage") => {
@@ -5433,6 +5434,79 @@ impl NurbixApp {
         }
         self.work.inline = was;
         self.fit_view();
+    }
+
+    /// What was done to a plate being recorded ("macro-rec"), the macro it gave ("macro"), and
+    /// many files at once ("macro-files").
+    fn demo_macros(&mut self, which: &str) {
+        let plate = |x: f64, y: f64| Geometry::Box {
+            sx: x,
+            sy: y,
+            sz: 12.0,
+        };
+        let first = self.add(plate(80.0, 60.0), [-60.0, 0.0, 0.0]);
+        self.bodies[0].name = tr("Plate").into();
+        self.macros.demo_record(&self.bodies);
+        refresh_cache(&self.bodies, &mut self.cache);
+        for size in [8.0, 1.5] {
+            // (its upright corners, then the edge round its top)
+            let part = self.cache.get(first).and_then(|c| c.part.clone());
+            let Some(part) = part else { return };
+            let wanted = |e: &nurbix_brep::Edge| match size > 2.0 {
+                true => (e.start.z - e.end.z).abs() > 1.0,
+                false => e.start.z > 5.9 && e.end.z > 5.9,
+            };
+            let edges = part.edges();
+            let all: Vec<usize> = (0..edges.len()).filter(|i| wanted(&edges[*i])).collect();
+            self.selected = Some(first);
+            self.edge_mode = true;
+            self.selected_edge = all.first().map(|e| (first, *e));
+            let rev = self.bodies[0].rev;
+            self.edge_set = Some((first, rev, all));
+            self.apply_round(crate::model::Rounding::of(size, size < 2.0));
+            refresh_cache(&self.bodies, &mut self.cache);
+        }
+        let before = self.bodies.clone();
+        let drill = self.add(Geometry::Cylinder { r: 9.0, h: 40.0 }, [-20.0, 30.0, -20.0]);
+        self.push_undo(before);
+        self.apply_boolean(first, drill, BoolOp::Subtract);
+        self.edge_mode = false;
+        self.edge_set = None;
+        self.selected_edge = None;
+        self.pick_bodies(&[]);
+        if which == "macro-rec" {
+            self.fit_view();
+            return;
+        }
+        let mut m = self.macros.demo_stop(&self.bodies, tr("Plate").into());
+        let spot = |m: &crate::macros::Macro, step: usize| {
+            let (at, field, _) = m.steps[step].acts[0].values().into_iter().next()?;
+            Some(crate::macros::Spot {
+                step,
+                act: 0,
+                at,
+                field,
+            })
+        };
+        for step in [0, 2] {
+            if let Some(s) = spot(&m, step) {
+                m.ask(s, true);
+            }
+        }
+        let other = self.add(plate(110.0, 80.0), [60.0, 0.0, 0.0]);
+        self.selected = Some(other);
+        refresh_cache(&self.bodies, &mut self.cache);
+        self.fit_view();
+        let files = match which {
+            "macro-files" => ["flange.step", "cover.step", "base plate.nbx"]
+                .map(std::path::PathBuf::from)
+                .to_vec(),
+            _ => Vec::new(),
+        };
+        self.macros.demo_macro(m, files);
+        if which == "macro-played" {
+            self.play_macro(std::path::Path::new("demo.nbmacro"));
+        }
     }
 
     /// A project in a folder several people share, with their comments ("team"), open at

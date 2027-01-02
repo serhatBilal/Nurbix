@@ -174,6 +174,7 @@ impl NurbixApp {
                 self.next_rev += bodies.len() as u64 + 2;
                 self.next_id = self.next_id.max(bodies.last_id() + 1);
                 self.bodies = bodies;
+                self.macros.restarted(&self.bodies);
                 self.settings = settings;
             }
             self.status = tf!("New model from the template: {}", name_of(&t));

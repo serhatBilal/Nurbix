@@ -9,6 +9,7 @@ mod assembly;
 #[cfg(test)]
 mod assembly_measure;
 mod autosave;
+mod batch;
 mod bench;
 mod callout;
 mod camera;
@@ -47,6 +48,7 @@ mod linkage;
 mod links;
 mod look;
 mod lookfile;
+mod macros;
 
 mod cutting;
 mod flexed;
@@ -78,6 +80,7 @@ mod mcp_infill;
 mod mcp_job;
 mod mcp_lathe;
 mod mcp_looks;
+mod mcp_macro;
 mod mcp_metal;
 mod mcp_more;
 mod mcp_motion;

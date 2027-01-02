@@ -115,10 +115,11 @@ pub fn tr_lead(text: &str) -> String {
 /// A step of a body's history ([`tr_lead`]); one that is made of another ("Mirror of Hole
 /// 6.6") with both in the chosen language.
 pub fn tr_step(text: &str) -> String {
-    match text.split_once(" of ") {
+    let said = match text.split_once(" of ") {
         Some((step, of)) if turkish() => format!("{}: {}", tr_lead(step), tr_lead(of)),
         _ => tr_lead(text),
-    }
+    };
+    said.replace(" edges)", &format!(" {})", tr("edges")))
 }
 
 /// `said` with a place for each number (and, with `names`, for each name in quotes) and what

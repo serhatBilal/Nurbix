@@ -316,7 +316,7 @@ fn source_from(s: SourceDto) -> Result<crate::derived::Source, String> {
 }
 
 /// The bodies written beside a geometry: what follows them need not carry a copy.
-type Live = std::collections::HashSet<u64>;
+pub(crate) type Live = std::collections::HashSet<u64>;
 
 /// A curve a surface goes through: an edge of a source, or a B-spline (degree, knots,
 /// homogeneous control points).
@@ -5027,6 +5027,34 @@ fn body_from(b: BodyDto) -> Result<(Body, usize), String> {
         }),
     };
     Ok((body, b.rolled_back))
+}
+
+/// `g` as files write it, among the bodies `live`.
+pub(crate) fn geometry_value(g: &Geometry, live: &Live) -> serde_json::Value {
+    serde_json::to_value(geom_dto(g, live)).unwrap_or_default()
+}
+
+pub(crate) fn geometry_read(v: serde_json::Value) -> Result<Geometry, String> {
+    geom_from(serde_json::from_value(v).map_err(|e| e.to_string())?)
+}
+
+/// Body `b` as files write it, among the bodies `live`, without its shape.
+pub(crate) fn body_value(b: &Body, live: &Live) -> serde_json::Value {
+    serde_json::to_value(body_to(b, live, true)).unwrap_or_default()
+}
+
+pub(crate) fn face_read(v: serde_json::Value) -> Option<crate::model::FaceRef> {
+    serde_json::from_value(v).ok().map(face_from)
+}
+
+pub(crate) fn edge_read(v: serde_json::Value) -> Option<nurbix_brep::EdgeRef> {
+    serde_json::from_value(v).ok().map(edge_from)
+}
+
+/// What [`body_value`] wrote; its shape is an empty mesh.
+pub(crate) fn body_read(v: serde_json::Value) -> Result<Body, String> {
+    let b: BodyDto = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    body_from(b).map(|(b, _)| b)
 }
 
 /// Bodies just read get what they are made from, first whole, so that steps rolled back hold

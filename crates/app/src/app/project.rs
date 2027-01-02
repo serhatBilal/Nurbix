@@ -88,6 +88,7 @@ impl NurbixApp {
                 self.next_id = bodies.last_id() + 1;
                 self.next_rev = rev + bodies.len() as u64 + 1;
                 self.bodies = bodies;
+                self.macros.restarted(&self.bodies);
                 self.selected = None;
                 self.undo.clear();
                 self.redo.clear();
@@ -305,6 +306,7 @@ impl NurbixApp {
                 self.next_id = self.next_id.max(bodies.last_id() + 1);
                 self.next_rev = rev + bodies.len() as u64 + 1;
                 self.bodies = bodies;
+                self.macros.restarted(&self.bodies);
                 self.selected = None;
                 self.push_undo_with(before, was);
                 self.upload_pending = true;

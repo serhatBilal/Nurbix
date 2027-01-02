@@ -739,8 +739,7 @@ impl Rows<'_> {
                 text: &match name.strip_suffix(" (left out)") {
                     Some(step) => format!("{} ({})", tr_step(step), tr("left out")),
                     None => tr_step(name),
-                }
-                .replace(" edges)", &format!(" {})", tr("edges"))),
+                },
                 selected: false,
                 faint: k >= active || name.ends_with("(left out)"),
                 bad: false,

@@ -39,6 +39,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   its smooth surface laid on the points, sharp edges kept, as near as is asked. Edges rounded by too little to show as
   faces are measured on the scan and given back to the solid as fillets and chamfers, to be changed like any other. The
   assistant's tool is `scan_faces`.
+- **Macros** (Plugins menu): record what you do to a body and play it on others, one after the other or with other
+  values. Each step is listed and can be taken out, its values ticked to be asked for. Edges and faces are found by
+  what made them; where a body is made another way and one is not where it was, the macro stops and says so rather than
+  take another. The assistant's tool is `macro`.
+- **Many files at once** (File menu, `nurbix batch`): a list of files opened one after the other, a macro played in each
+  if you like, and all of them written in another format into a folder.
 - **Working together** (File menu): projects in a folder several people share. Who opens one that is open at somebody
   else is told who and where, and a file somebody else saved meanwhile is never written over unasked; that version
   stays as a revision. Comments stand on places of the model, with arrows, boxes and words drawn over the view, answers

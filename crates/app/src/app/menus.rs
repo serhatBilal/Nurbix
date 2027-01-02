@@ -37,6 +37,10 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::BendLine => "a wall of a sheet bent along a line beside the picked edge, or stepped by two bends there and back",
         Cmd::PunchForm => "dimples, beads, louvers, bridges or collars round a hole punched in the picked wall of a sheet, one or a grid of them; marked in the flat pattern",
         Cmd::SheetTabs => "tabs on the picked edge of a sheet, and slots for them in another body that follow them",
+        Cmd::Record => "what you do to the bodies from now on is taken down as steps, to be done again on other bodies, with other values or in many files",
+        Cmd::Macros => "the macros there are: their steps, the values they ask for; play them on the bodies picked",
+        Cmd::PlayAgain => "the macro played last, on the bodies picked now",
+        Cmd::ManyFiles => "opens one file after the other, plays a macro in it if you like, and writes it in another format into a folder",
         Cmd::Team => "who has the project open, comments on it with what is drawn over the view, and its approval; beside the project's file, for everybody who can open it",
         Cmd::Comment => "a comment on a place of the model or on the view, with arrows, boxes and words drawn over it; others see it, and answer",
         Cmd::Pipes => "pipes from opening to opening with their elbows, tees, reducers and flanges, or bent from one tube; they follow the bodies they join, and there is a parts list",
@@ -196,7 +200,7 @@ pub(super) fn name_and_keys(c: Cmd) -> (String, String) {
 }
 
 /// A submenu's name, in line with the entries that have an icon.
-fn sub(name: &str) -> String {
+pub(super) fn sub(name: &str) -> String {
     format!("        {}", tr(name))
 }
 
@@ -333,7 +337,7 @@ impl NurbixApp {
                     ],
                 );
                 ui.separator();
-                self.items(ui, &[Cmd::Import]);
+                self.items(ui, &[Cmd::Import, Cmd::ManyFiles]);
                 ui.menu_button(sub("Export"), |ui| {
                     self.items(
                         ui,
@@ -667,6 +671,9 @@ impl NurbixApp {
     }
 
     fn plugins_menu(&mut self, ui: &mut egui::Ui) {
+        self.items(ui, &[Cmd::Record, Cmd::Macros, Cmd::PlayAgain]);
+        self.macros_menu(ui);
+        ui.separator();
         self.items(ui, &[Cmd::Plugins]);
         let found = crate::plugins::folder()
             .map(|d| crate::plugins::discover(&d).0)

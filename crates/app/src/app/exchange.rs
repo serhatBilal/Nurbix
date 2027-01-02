@@ -198,6 +198,9 @@ impl NurbixApp {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
+        let paths: Vec<PathBuf> = (paths.into_iter())
+            .filter(|p| !self.take_dropped(p))
+            .collect();
         let (clouds, paths): (Vec<PathBuf>, Vec<PathBuf>) =
             (paths.into_iter()).partition(|p| crate::files::is_cloud(p));
         if !clouds.is_empty() {

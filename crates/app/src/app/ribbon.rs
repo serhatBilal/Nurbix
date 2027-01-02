@@ -454,6 +454,14 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     ],
                 ),
                 (
+                    "Repeat",
+                    vec![
+                        (Run(Cmd::Record), Icon::Record, "Record"),
+                        (Run(Cmd::Macros), Icon::Macro, "Macros"),
+                        (Run(Cmd::ManyFiles), Icon::ManyFiles, "Many files"),
+                    ],
+                ),
+                (
                     "Program",
                     vec![
                         (Run(Cmd::Plugins), Icon::Plugins, "Plugins"),

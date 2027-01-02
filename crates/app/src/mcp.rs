@@ -38,6 +38,8 @@ pub struct Session {
     pub(crate) opened: crate::mcp_team::Opened,
     /// The bodies before each change, the latest last (for `undo`).
     pub(crate) undo: Vec<(Model, Settings)>,
+    /// What is done is taken down for a macro.
+    pub(crate) recorder: Option<crate::macros::Recorder>,
 }
 
 /// Serves `input` until it ends, writing a reply to `output` for every request.
@@ -301,6 +303,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_render::tools());
     all.push(crate::mcp_film::tool());
     all.extend(crate::mcp_team::tools());
+    all.extend(crate::mcp_macro::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -658,11 +661,15 @@ impl Session {
             };
             (self.bodies, self.settings) = before;
             self.refresh();
+            if let Some(r) = &mut self.recorder {
+                r.undone(&self.bodies);
+            }
             return Ok(text(format!("undone; {} bodies", self.bodies.len())));
         }
         let asks = READ_ONLY.contains(&name)
             || WRITES_ONLY.contains(&name)
-            || crate::mcp_family::only_asks(name, args);
+            || crate::mcp_family::only_asks(name, args)
+            || crate::mcp_macro::only_asks(name, args);
         let before = (!asks).then(|| (self.bodies.clone(), self.settings.clone()));
         let out = self.run(name, args);
         match (&out, before) {
@@ -670,6 +677,9 @@ impl Session {
                 self.undo.push(b);
                 if self.undo.len() > 50 {
                     self.undo.remove(0);
+                }
+                if let Some(r) = &mut self.recorder {
+                    r.close(&self.bodies);
                 }
             }
             // (nothing half done is left)
@@ -700,6 +710,7 @@ impl Session {
             "film" => self.film(args),
             "comments" => self.comments(args),
             "approval" => self.approval(args),
+            "macro" => self.macros(args),
             "render_file" => self.render(args, Some(string(args, "path")?)),
             "explode" => self.explode(args),
             "delete" => {

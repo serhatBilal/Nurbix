@@ -97,6 +97,7 @@ pub(crate) use quality::between;
 mod references;
 mod relief;
 mod render;
+mod repeating;
 mod ribbon;
 mod rules;
 #[cfg(test)]
@@ -490,6 +491,7 @@ pub struct NurbixApp {
     revisions_open: bool,
     /// Others at the project: who has it open, comments, its approval.
     team: Box<team::TeamState>,
+    macros: Box<repeating::MacroState>,
     /// A step of the approval is being saved, not a change of the model.
     stepping: bool,
     window: egui::Context,
@@ -922,6 +924,7 @@ impl NurbixApp {
             motion_steps: 24,
             revisions_open: false,
             team: Box::default(),
+            macros: Box::default(),
             stepping: false,
             window: ctx.clone(),
             revision_note: String::new(),
@@ -1144,6 +1147,7 @@ impl NurbixApp {
     }
 
     fn push_undo_with(&mut self, before: Model, mut params: ParamState) {
+        self.macros.closed(&before);
         // (what the step itself does to the drawing is part of it)
         params.drawing = self.drawing_rest.clone();
         params.machining = self.jobs.rest.clone();
@@ -1231,6 +1235,7 @@ impl NurbixApp {
         if let Some(prev) = self.undo.pop() {
             let now = self.swap_step(prev);
             self.redo.push(now);
+            self.macros.undone(&self.bodies);
             self.status = tr("Undo").into();
         }
     }
@@ -1239,6 +1244,7 @@ impl NurbixApp {
         self.dirty = true;
         self.edits += 1;
         if let Some(next) = self.redo.pop() {
+            self.macros.closed(&self.bodies);
             let now = self.swap_step(next);
             self.undo.push(now);
             self.status = tr("Redo").into();
@@ -1521,6 +1527,7 @@ impl eframe::App for NurbixApp {
             });
         });
         self.team_strip(ui);
+        self.macro_strip(ui);
         // the side panels fold away on a narrow window: the properties first, then the tree
         let fit = panels_fit(ui.max_rect().width());
         if self.panels_fit != Some(fit) {
@@ -1643,6 +1650,7 @@ impl eframe::App for NurbixApp {
         self.motion_study_ui(ctx);
         self.revisions_ui(ctx);
         self.team_ui(ctx);
+        self.macros_ui(ctx);
         self.plugins_ui(ctx);
         self.render_ui(ctx);
         self.film_ui(ctx);

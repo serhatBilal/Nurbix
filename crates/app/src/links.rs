@@ -37,6 +37,11 @@ pub fn open_page(path: &std::path::Path) -> bool {
     whole.is_some_and(|p| start(p.as_os_str()))
 }
 
+/// Shows a folder in the system's file manager.
+pub fn open_folder(path: &std::path::Path) -> bool {
+    path.is_dir() && start(path.as_os_str())
+}
+
 fn start(url: &std::ffi::OsStr) -> bool {
     let mut cmd = if cfg!(windows) {
         // (explorer opens https: and mailto: links with their programs)

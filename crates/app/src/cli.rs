@@ -47,6 +47,9 @@ usage:
                                    the bent sheets of a file laid flat, with their bend lines; of
                                    several each in a file of its own (out.dxf: out-Bracket.dxf, ...);
                                    wide bends in so many strokes
+  nurbix batch <file>... --as <format> --into <folder> [--macro <file or name>]
+                                   many files written in another format, a macro played in each
+                                   (--with <value>=<number> for what it asks)
   nurbix info <file>               format, units, bodies, faces, size, volume and PMI of a file
   nurbix mcp                       a Model Context Protocol server on stdin/stdout, for AI
                                    assistants (claude mcp add nurbix -- nurbix mcp)
@@ -115,6 +118,7 @@ pub fn is_command(first: &str) -> bool {
             | "strength"
             | "flat"
             | "info"
+            | "batch"
             | "mcp"
     )
 }
@@ -142,6 +146,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "strength" => strength(rest),
         "flat" => flat(rest),
         "info" => info(rest),
+        "batch" => crate::batch::run(rest),
         "mcp" => {
             let stdin = std::io::stdin();
             return Some(match crate::mcp::serve(stdin.lock(), std::io::stdout()) {
@@ -178,7 +183,7 @@ pub(crate) struct Loaded {
     pub(crate) cache: BuiltCache,
     pmi: Pmi,
     /// A project's settings (the defaults for other files).
-    settings: crate::doc::Settings,
+    pub(crate) settings: crate::doc::Settings,
     facts: Vec<(&'static str, String)>,
 }
 
@@ -506,7 +511,7 @@ fn check_drawing(file: &str) -> Result<String, String> {
 }
 
 /// Writes what was loaded to `output`, in the format its name says; what was done.
-fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String> {
+pub(crate) fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<String, String> {
     let ext = extension(output);
     const NOTHING: &str = "nothing to write: no body of the input could be built";
     let stem = output

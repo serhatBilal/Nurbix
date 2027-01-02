@@ -19,6 +19,10 @@ pub(super) enum Cmd {
     SaveAs,
     Revisions,
     Team,
+    Record,
+    Macros,
+    PlayAgain,
+    ManyFiles,
     Comment,
     Templates,
     Plugins,
@@ -235,6 +239,26 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::Comment,
         "View > Comment on the model…",
         "note markup redline yorum işaretle not düş",
+    ),
+    (
+        Cmd::Record,
+        "Plugins > Record a macro",
+        "macro makro kaydet tekrar otomasyon repeat",
+    ),
+    (
+        Cmd::Macros,
+        "Plugins > Macros…",
+        "macro makro oynat tekrar otomasyon play repeat automate",
+    ),
+    (
+        Cmd::PlayAgain,
+        "Plugins > Play the last macro again",
+        "macro makro yinele oynat repeat",
+    ),
+    (
+        Cmd::ManyFiles,
+        "File > Many files at once…",
+        "batch convert toplu dönüştür çevir klasör folder dosyalar otomasyon",
     ),
     (
         Cmd::Plugins,
@@ -1299,6 +1323,7 @@ impl NurbixApp {
             Cmd::Undo => !self.undo.is_empty(),
             Cmd::Redo => !self.redo.is_empty(),
             Cmd::Again => self.last_cmd.is_some_and(|c| self.cmd_enabled(c)),
+            Cmd::PlayAgain => self.macros.has_last() && !self.work.busy(),
             Cmd::CloseProject => self.has_others() || !self.untouched(),
             Cmd::NextProject | Cmd::PreviousProject => self.has_others(),
             Cmd::Duplicate
@@ -1396,6 +1421,7 @@ impl NurbixApp {
             Cmd::Grid => self.show_grid,
             Cmd::Pmi => self.show_pmi,
             Cmd::Zebra => self.zebra,
+            Cmd::Record => self.macros.recording(),
             Cmd::Comb => self.combs.open,
             Cmd::Joins => self.joins.open,
             Cmd::Section => self.section.is_some(),
@@ -1455,6 +1481,10 @@ impl NurbixApp {
             Cmd::SaveAs => self.save_as(),
             Cmd::Revisions => self.revisions_open = true,
             Cmd::Team => self.team.open = true,
+            Cmd::Record => self.record_or_stop(),
+            Cmd::Macros => self.macros.open = true,
+            Cmd::PlayAgain => self.when_built(Self::play_last),
+            Cmd::ManyFiles => self.macros.files.open = true,
             Cmd::Comment => self.begin_comment(),
             Cmd::Templates => self.templates.open = true,
             Cmd::Plugins => self.plugins_open = true,
@@ -1804,9 +1834,12 @@ impl NurbixApp {
             )
         });
         let found = search(&p.query);
+        // (macros by their names, after the commands)
+        let macros = self.macros.like(&p.query);
+        let all = found.len() + macros.len();
         // the pick moves over the commands that can run now
-        let ok: Vec<usize> = (0..found.len())
-            .filter(|&i| self.cmd_enabled(found[i]))
+        let ok: Vec<usize> = (0..all)
+            .filter(|&i| found.get(i).is_none_or(|c| self.cmd_enabled(*c)))
             .collect();
         if !ok.contains(&p.pick) {
             p.pick = ok
@@ -1828,6 +1861,8 @@ impl NurbixApp {
                 .unwrap_or(p.pick);
         }
         let mut run = enter.then(|| found.get(p.pick).copied()).flatten();
+        let named = p.pick.checked_sub(found.len()).and_then(|k| macros.get(k));
+        let mut play = enter.then(|| named.map(|m| m.0.clone())).flatten();
         let mut keep = !esc;
         egui::Window::new(tr("Commands"))
             .title_bar(false)
@@ -1849,7 +1884,7 @@ impl NurbixApp {
                     p.pick = 0;
                 }
                 ui.separator();
-                if found.is_empty() {
+                if all == 0 {
                     ui.weak(tr("No command matches."));
                 }
                 egui::ScrollArea::vertical()
@@ -1875,11 +1910,27 @@ impl NurbixApp {
                                 run = Some(*c);
                             }
                         }
+                        for (k, (path, name)) in macros.iter().enumerate() {
+                            let on = found.len() + k == p.pick;
+                            let text = format!("{}: {name}", tr("Macro"));
+                            let b = egui::Button::selectable(on, text).frame_when_inactive(false);
+                            let resp = ui.add(b);
+                            if on {
+                                resp.scroll_to_me(None);
+                            }
+                            if resp.clicked() {
+                                play = Some(path.clone());
+                            }
+                        }
                     });
             });
         if let Some(c) = run {
             keep = false;
             self.run_cmd(c);
+        }
+        if let Some(m) = play {
+            keep = false;
+            self.when_built(move |app| app.play_macro(&m));
         }
         if keep {
             self.palette = Some(p);

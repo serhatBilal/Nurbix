@@ -78,6 +78,9 @@ pub enum Icon {
     Settings,
     Search,
     Plugins,
+    Record,
+    Macro,
+    ManyFiles,
     Help,
     Eye,
     EyeOff,
@@ -529,6 +532,42 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             line(&[(0.28, 0.36), (0.72, 0.36)]);
             line(&[(0.28, 0.50), (0.58, 0.50)]);
+        }
+        Icon::Record => {
+            circle(0.5, 0.5, 0.38);
+            closed(&[
+                (0.50, 0.32),
+                (0.63, 0.37),
+                (0.68, 0.50),
+                (0.63, 0.63),
+                (0.50, 0.68),
+                (0.37, 0.63),
+                (0.32, 0.50),
+                (0.37, 0.37),
+            ]);
+        }
+        Icon::Macro => {
+            line(&[(0.10, 0.20), (0.90, 0.20)]);
+            line(&[(0.10, 0.44), (0.44, 0.44)]);
+            line(&[(0.10, 0.68), (0.44, 0.68)]);
+            closed(&[(0.56, 0.40), (0.90, 0.63), (0.56, 0.86)]);
+        }
+        Icon::ManyFiles => {
+            closed(&[(0.12, 0.30), (0.56, 0.30), (0.56, 0.88), (0.12, 0.88)]);
+            line(&[
+                (0.26, 0.30),
+                (0.26, 0.19),
+                (0.70, 0.19),
+                (0.70, 0.76),
+                (0.56, 0.76),
+            ]);
+            line(&[
+                (0.40, 0.19),
+                (0.40, 0.08),
+                (0.86, 0.08),
+                (0.86, 0.65),
+                (0.70, 0.65),
+            ]);
         }
         Icon::People => {
             circle(0.36, 0.32, 0.15);
@@ -1680,7 +1719,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 173] = [
+pub const ALL: [Icon; 176] = [
     Icon::Comment,
     Icon::People,
     Icon::Pen,
@@ -1753,6 +1792,9 @@ pub const ALL: [Icon; 173] = [
     Icon::Settings,
     Icon::Search,
     Icon::Plugins,
+    Icon::Record,
+    Icon::Macro,
+    Icon::ManyFiles,
     Icon::Help,
     Icon::Eye,
     Icon::EyeOff,
