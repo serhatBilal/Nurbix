@@ -34,8 +34,11 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
 - **From a scan to a model** (Modify ▸ Faces of a scan): the planes, cylinders, cones, spheres and tori a scanned mesh
   shows are found with their sizes, each in its color. What is nearly parallel, square or on one axis is made so and
   sizes are rounded, as far as the points allow. By its faces the scan is put on the axes, a section becomes a sketch of
-  lines and arcs, and the whole a solid of exact faces, with word of how far the scan lies from it. The assistant's tool
-  is `scan_faces`.
+  lines and arcs, and the whole a solid of exact faces, with word of how far the scan lies from it. Shapes that are no
+  row of planes and cylinders get a freeform body: a net of quads that runs along the shape is woven over the scan and
+  its smooth surface laid on the points, sharp edges kept, as near as is asked. Edges rounded by too little to show as
+  faces are measured on the scan and given back to the solid as fillets and chamfers, to be changed like any other. The
+  assistant's tool is `scan_faces`.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.
@@ -320,6 +323,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   where they took minutes. Patterns in existing projects stay as they are.
 - **A ring cut through the wall of a tube** left its core on the wrong side of the hole and the cut failed.
 - **Small cuts into a barrel-shaped side** could be missed.
+- **Solids with two nearly flat faces side by side** were at times refused as not closed by Cut, Add and other steps.
 - **Points that crowd a spline** no longer hide it or take its clicks.
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point
   under the pointer; it was taken further along the edge.

@@ -9,7 +9,8 @@
 
 mod cut;
 mod even;
-pub(super) mod solid;
+pub mod round;
+pub(crate) mod solid;
 #[cfg(test)]
 mod tests;
 
@@ -81,7 +82,7 @@ fn rank(k: &Kind) -> usize {
 }
 
 /// The mesh with no side longer than `long`, each longer one split in its middle.
-fn split_long(mesh: &TriMesh, long: f64) -> TriMesh {
+pub(crate) fn split_long(mesh: &TriMesh, long: f64) -> TriMesh {
     let mut v = mesh.vertices.clone();
     let mut t = mesh.triangles.clone();
     for _ in 0..12 {

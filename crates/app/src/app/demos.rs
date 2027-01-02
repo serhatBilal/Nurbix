@@ -534,7 +534,7 @@ impl NurbixApp {
             (_, Some("chain")) => app.demo_chain(),
             (_, Some(d)) if d.starts_with("film") => app.demo_film(d),
             (_, Some(d)) if d.starts_with("scans") => app.demo_scans(d),
-            (_, Some(d)) if d.starts_with("scan-faces") => app.demo_regions(d),
+            (_, Some(d)) if d.starts_with("scan-f") => app.demo_regions(d),
             (_, Some("keyway")) => app.demo_keyway(),
             (_, Some("slider")) => app.demo_slider(),
             (_, Some(d)) if d.starts_with("linkage") => {
@@ -5390,9 +5390,28 @@ impl NurbixApp {
     }
 
     /// The mesh of a scanned bearing block, askew as the scanner had it, and the faces found of
-    /// it ("scan-faces"); made a solid ("scan-faces-solid").
+    /// it ("scan-faces"); made a solid ("scan-faces-solid"), and its small
+    /// roundings with it ("scan-faces-round"); a freeform body over that of a mug ("scan-freeform").
     fn demo_regions(&mut self, what: &str) {
-        let mesh = crate::regions::tests::scanned(0.5);
+        let mesh = match what {
+            "scan-freeform" => {
+                let Ok(mut mug) = super::freeform::mug().and_then(|c| c.quick(200_000)) else {
+                    return;
+                };
+                mug.weld(1e-6);
+                mug.compute_normals();
+                crate::regions::tests::scan_of(&mug, 0.6)
+            }
+            // (a cover with small rounds along its upright edges and round its bosses)
+            "scan-faces-round" => {
+                let Some(mut cover) = rounded_cover() else {
+                    return;
+                };
+                cover.weld(1e-6);
+                crate::regions::tests::scan_of(&cover, 0.6)
+            }
+            _ => crate::regions::tests::scanned(0.5),
+        };
         let id = self.add(Geometry::Mesh(std::sync::Arc::new(mesh)), [0.0; 3]);
         if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
             b.name = crate::i18n::tr("Scan").into();
@@ -5401,11 +5420,56 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         self.open_regions();
         let was = std::mem::replace(&mut self.work.inline, true);
-        self.regions_find();
-        if what == "scan-faces-solid" {
+        match what {
+            "scan-freeform" => self.regions_drape(),
+            _ => self.regions_find(),
+        }
+        if what != "scan-faces" && what != "scan-freeform" {
             self.regions_solid();
+        }
+        if what == "scan-faces-round" {
+            self.regions_round();
         }
         self.work.inline = was;
         self.fit_view();
     }
+}
+
+/// The mesh of a low cover with two bosses, its edges rounded by 1.5 and 1.
+fn rounded_cover() -> Option<nurbix_mesh::TriMesh> {
+    use nurbix_brep::primitives::{box_part, cylinder_part};
+    use nurbix_brep::{boolean, fillet, Xform};
+    use nurbix_mesh::csg::BoolOp;
+    use nurbix_nurbs::Vec3;
+    let at = |x: f64, y: f64, z: f64| Xform::translation(Vec3::new(x, y, z));
+    let mut part = box_part(70.0, 46.0, 14.0);
+    for x in [20.0, 50.0] {
+        let boss = cylinder_part(9.0, 24.0).transformed(&at(x, 23.0, 0.0));
+        part = boolean(&part, &boss, BoolOp::Union).ok()?;
+        let bore = cylinder_part(4.5, 40.0).transformed(&at(x, 23.0, -5.0));
+        part = boolean(&part, &bore, BoolOp::Subtract).ok()?;
+    }
+    let edges = part.edges();
+    let upright = |i: &usize| {
+        let d = edges[*i].end - edges[*i].start;
+        d.z.abs() > 5.0 && d.x.abs() + d.y.abs() < 1e-9 && {
+            let p = edges[*i].start;
+            (p.x - 35.0).abs() > 34.0 && (p.y - 23.0).abs() > 22.0
+        }
+    };
+    let corners: Vec<usize> = (0..edges.len()).filter(upright).collect();
+    let part = fillet::fillet_edges(&part, &corners, 1.5).ok()?;
+    let feet: Vec<usize> = (part.edges().iter().enumerate())
+        .filter(|(_, e)| {
+            let round = matches!(e.curve, nurbix_brep::geom::Curve::Circle { radius, .. } if (radius - 9.0).abs() < 1e-6);
+            round && (e.start.z - 14.0).abs() < 1e-6
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let part = fillet::fillet_edges(&part, &feet, 1.0).ok()?;
+    let fine = nurbix_brep::TessParams {
+        deflection: 0.01,
+        ..nurbix_brep::TessParams::for_part(&part)
+    };
+    Some(nurbix_brep::tessellate_part(&part, &fine).0)
 }

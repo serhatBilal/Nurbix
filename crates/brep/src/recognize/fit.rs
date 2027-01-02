@@ -545,10 +545,10 @@ pub(super) fn eigen<const N: usize>(mut a: [[f64; N]; N]) -> ([[f64; N]; N], [f6
 
 /// A triangle as the fits see it: its middle, its normal, its area.
 #[derive(Clone, Copy)]
-pub(super) struct Facet {
-    pub(super) mid: Vec3,
-    pub(super) n: Vec3,
-    pub(super) area: f64,
+pub(crate) struct Facet {
+    pub(crate) mid: Vec3,
+    pub(crate) n: Vec3,
+    pub(crate) area: f64,
 }
 
 /// The surface of revolution about `axis` through `q` whose outline is a line or a circle

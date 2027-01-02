@@ -20,10 +20,10 @@ const SHARP: f64 = 0.654;
 pub(super) const NONE: u32 = u32::MAX;
 
 /// A mesh with its triangles' neighbours.
-pub(super) struct Mesh<'a> {
-    pub(super) v: &'a [Vec3],
-    pub(super) t: Vec<[u32; 3]>,
-    pub(super) facets: Vec<Facet>,
+pub(crate) struct Mesh<'a> {
+    pub(crate) v: &'a [Vec3],
+    pub(crate) t: Vec<[u32; 3]>,
+    pub(crate) facets: Vec<Facet>,
     /// The least height of each triangle.
     low: Vec<f64>,
     /// The triangle across the edge from corner k to the next, and how far it is turned.
@@ -35,7 +35,7 @@ pub(super) struct Mesh<'a> {
 }
 
 impl<'a> Mesh<'a> {
-    pub(super) fn new(v: &'a [Vec3], triangles: &[[u32; 3]]) -> Mesh<'a> {
+    pub(crate) fn new(v: &'a [Vec3], triangles: &[[u32; 3]]) -> Mesh<'a> {
         let turned = |t: &[u32; 3]| {
             let [a, b, c] = t.map(|i| v[i as usize]);
             (a, b, c, (b - a).cross(c - a))
@@ -106,7 +106,7 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    fn star(&self, v: u32) -> &[u32] {
+    pub(crate) fn star(&self, v: u32) -> &[u32] {
         &self.star[self.start[v as usize] as usize..self.start[v as usize + 1] as usize]
     }
 
@@ -204,7 +204,7 @@ impl<'a> Mesh<'a> {
     }
 
     /// The triangles beside `t`, and whether it goes on into them smoothly.
-    pub(super) fn beside(&self, t: u32) -> impl Iterator<Item = (u32, bool)> + '_ {
+    pub(crate) fn beside(&self, t: u32) -> impl Iterator<Item = (u32, bool)> + '_ {
         self.across(t)
             .map(move |(s, bend)| (s, bend < SHARP || self.thin(s) || self.thin(t)))
     }

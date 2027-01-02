@@ -396,6 +396,9 @@ fn boolean_with(
     if op == BoolOp::Imprint {
         return crate::exact::imprint(a, b).map_err(BoolError::Unparted);
     }
+    if FACES_ONLY.get() == Some(0) {
+        return Err(BoolError::BrokenBoundary);
+    }
     if std::env::var_os("NURBIX_NO_EXACT").is_none() {
         let traced = std::env::var_os("NURBIX_EXACT_DEBUG").is_some();
         match crate::exact::boolean_told(a, b, op, effort) {
@@ -507,6 +510,29 @@ pub fn touching_only(a: &Part, b: &Part, op: BoolOp) -> Option<Result<Part, Bool
     })
 }
 
+thread_local! {
+    /// How many booleans asked for on this thread may still fail to be made on the faces, where
+    /// they are made so or not at all.
+    static FACES_ONLY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Does `work` without booleans through triangles: where the faces do not give one it is
+/// refused at once, and after `tries` such all of them. For trying many things of which some
+/// will do. (Of what runs on this thread; call it from one that is no worker of a pool, which
+/// might take on others' work.) With what it gives, how many were refused: where none was, it
+/// is what `work` does anyhow.
+pub(crate) fn on_faces_only<T>(tries: u32, work: impl FnOnce() -> T) -> (T, u32) {
+    struct Back(Option<u32>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            FACES_ONLY.set(self.0);
+        }
+    }
+    let _back = Back(FACES_ONLY.replace(Some(tries)));
+    let made = work();
+    (made, tries - FACES_ONLY.get().unwrap_or(0))
+}
+
 /// Boolean of two B-Reps through their triangles (see the module). Source models (STEP) are
 /// often only closed to a tolerance larger than ours, so on a closedness / boundary failure
 /// the vertex merge tolerance is widened and the operation retried.
@@ -526,6 +552,10 @@ fn mesh_boolean(
     effort: &mut f64,
 ) -> Result<Part, BoolError> {
     let mut last = BoolError::BrokenBoundary;
+    if let Some(left) = FACES_ONLY.get() {
+        FACES_ONLY.set(Some(left.saturating_sub(1)));
+        return Err(last);
+    }
     let mut open: Option<Part> = None;
     let mut spent = 0.0;
     for tol in [5e-7, 4e-6, 3e-5] {
@@ -982,6 +1012,61 @@ fn ear_clip(pts: &[Vec3]) -> Option<Vec<[usize; 3]>> {
     Some(out)
 }
 
+/// Two faces that share two corners may each have a side of triangles straight across from the one
+/// to the other, inside the face: one side for four triangles, as where a solid touches itself,
+/// though the faces part between the corners. Each gets a point of its own there.
+fn chords_apart(mesh: &mut nurbix_mesh::TriMesh, tags: &mut Vec<u32>, part: &Part) {
+    for _ in 0..3 {
+        let along = Along::new(mesh.vertices.len(), &mesh.triangles);
+        let mut split: BTreeMap<u32, (usize, u32)> = BTreeMap::new();
+        let mut points = Vec::new();
+        for (t, tri) in mesh.triangles.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                if a > b || along.from(a, b).count() < 2 || split.contains_key(&(t as u32)) {
+                    continue;
+                }
+                let mut back = along.from(b, a).filter(|o| tags[*o as usize] == tags[t]);
+                let (Some(o), None) = (back.next(), back.next()) else {
+                    continue;
+                };
+                if split.contains_key(&o) {
+                    continue;
+                }
+                let middle = (mesh.vertices[a as usize] + mesh.vertices[b as usize]) * 0.5;
+                let Some(face) = part.faces.get(tags[t] as usize) else {
+                    continue;
+                };
+                let (u, v) = face.surface.inverse(middle, None);
+                let on = face.surface.point(u, v);
+                // (only a little off the straight side, or it is not the face's point there)
+                let long = (mesh.vertices[a as usize] - mesh.vertices[b as usize]).length();
+                let off = (on - middle).length();
+                if off.is_nan() || off >= 0.2 * long {
+                    continue;
+                }
+                let new = (mesh.vertices.len() + points.len()) as u32;
+                points.push(on);
+                let other = mesh.triangles[o as usize];
+                let j = (0..3).find(|j| other[*j] == b && other[(j + 1) % 3] == a);
+                split.insert(t as u32, (k, new));
+                split.insert(o, (j.unwrap_or(0), new));
+            }
+        }
+        if split.is_empty() {
+            return;
+        }
+        mesh.vertices.extend(points);
+        for (t, (k, new)) in split {
+            let tri = mesh.triangles[t as usize];
+            let (a, b, c) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
+            mesh.triangles[t as usize] = [a, new, c];
+            mesh.triangles.push([new, b, c]);
+            tags.push(tags[t as usize]);
+        }
+    }
+}
+
 /// Merge vertices closer than `tol` and drop the triangles that collapse, keeping the per-triangle
 /// `tags` aligned. Source models carry micro edges (tens of micrometres) that would otherwise
 /// become sliver triangles inside the BSP and leave cracks in the result.
@@ -1148,8 +1233,10 @@ fn boolean_tol(
         return Err(BoolError::TessellationFailed("B"));
     }
     let tol = diag * tol_factor;
-    let (ma, ta) = weld_tagged(&ma, &ta, tol);
-    let (mb, tb) = weld_tagged(&mb, &tb, tol);
+    let (mut ma, mut ta) = weld_tagged(&ma, &ta, tol);
+    let (mut mb, mut tb) = weld_tagged(&mb, &tb, tol);
+    chords_apart(&mut ma, &mut ta, a);
+    chords_apart(&mut mb, &mut tb, b);
     for (name, m) in [("A", &ma), ("B", &mb)] {
         if !m.is_watertight() {
             return Err(BoolError::NotClosed(name));
@@ -1976,6 +2063,70 @@ fn drop_slits(faces: &mut Vec<Face>, tags: &mut Vec<u32>, tol: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_faces_across_the_same_corners_do_not_meet_between_them() {
+        // a flat face and a bent one below it round four corners, both cut in triangles from
+        // the first corner to the second
+        let p = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+        let mut mesh = nurbix_mesh::TriMesh {
+            vertices: vec![p(-10.0, 0.0), p(10.0, 0.0), p(0.0, 8.0), p(0.0, -8.0)],
+            triangles: vec![[0, 1, 2], [1, 0, 3], [1, 0, 2], [0, 1, 3]],
+            ..Default::default()
+        };
+        let mut tags = vec![0, 0, 1, 1];
+        let face = |surface| Face {
+            surface,
+            same_sense: true,
+            loops: Vec::new(),
+        };
+        let down = (50.0f64 * 50.0 - 100.0).sqrt();
+        let part = Part {
+            faces: vec![
+                face(Surface::Plane(Frame::world())),
+                face(Surface::Cylinder {
+                    frame: Frame::new(
+                        Vec3::new(0.0, 0.0, down),
+                        Vec3::new(0.0, 1.0, 0.0),
+                        Vec3::new(1.0, 0.0, 0.0),
+                    ),
+                    radius: 50.0,
+                }),
+            ],
+            ..Default::default()
+        };
+        assert!(!mesh.is_watertight() && mesh.is_closed());
+        chords_apart(&mut mesh, &mut tags, &part);
+        assert!(mesh.is_watertight());
+        assert_eq!((mesh.triangles.len(), mesh.vertices.len()), (8, 6));
+        let low = mesh.vertices[5].z.min(mesh.vertices[4].z);
+        assert!((low - (down - 50.0)).abs() < 1e-9, "{low}");
+        for (t, g) in mesh.triangles.iter().zip(&tags) {
+            let bent = t.iter().any(|v| mesh.vertices[*v as usize].z < -0.5);
+            assert_eq!(bent, *g == 1);
+        }
+    }
+
+    #[test]
+    fn booleans_on_the_faces_only_are_refused_at_once_and_told() {
+        // (a mesh's faces give none)
+        let ball = crate::primitives::sphere_part(10.0);
+        let (mesh, _) = tessellate_part(&ball, &TessParams::for_part(&ball));
+        let rough = crate::primitives::faceted_part(&mesh.vertices, &mesh.triangles, "rough");
+        let tool = crate::primitives::box_part(30.0, 30.0, 30.0);
+        let cut = || boolean(&rough, &tool, BoolOp::Subtract);
+        let (plain, refused) = on_faces_only(2, || {
+            boolean(&ball, &tool, BoolOp::Subtract).map(|p| p.faces.len())
+        });
+        assert_eq!((plain.ok(), refused), (Some(4), 0));
+        let (none, refused) = on_faces_only(2, || [cut().is_ok(), cut().is_ok(), cut().is_ok()]);
+        assert!(refused <= 2);
+        if refused > 0 {
+            assert!(!none[0]);
+        }
+        // and afterwards as ever
+        assert!(FACES_ONLY.get().is_none() && cut().is_ok());
+    }
 
     #[test]
     fn a_slit_face_is_dropped_and_its_neighbours_share_one_edge() {

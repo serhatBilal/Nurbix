@@ -348,6 +348,8 @@ pub(super) fn adaptive_in(
             loop {
                 nurbix_nurbs::work::checkpoint();
                 guard += 1;
+                #[cfg(test)]
+                tests::STEPS.with(|s| s.set(s.get() + 1));
                 if guard > limit {
                     return Err("adaptive clearing did not finish".into());
                 }
@@ -574,6 +576,11 @@ fn next_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The steps taken on this thread.
+        pub(super) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
     use crate::shapes::cuboid;
     use nurbix_nurbs::Vec3;
 
@@ -731,19 +738,23 @@ mod tests {
             &at(11.0, 25.0, 10.0, [114.0, 24.0, 60.0]),
             BoolOp::Subtract,
         );
-        for (d, down) in [(12.0, 3.0), (10.0, 4.0), (6.0, 6.0)] {
+        // (the widest tool is the one that gets stuck: it stands in few places, and all ways on
+        // from them cut too much)
+        for (d, stepover, allowance) in [(20.0, 0.1, 0.5), (20.0, 0.2, 0.5), (12.0, 0.4, 0.3)] {
             let prm = CamParams {
                 tool_diameter: d,
-                stepover: 0.4,
-                stepdown: down,
+                stepover,
+                stepdown: 17.0,
                 stock_margin: 2.0,
-                allowance: 0.3,
+                allowance,
                 ..CamParams::default()
             };
-            let t = std::time::Instant::now();
+            STEPS.with(|s| s.set(0));
             let tp = adaptive(&part, &prm).unwrap();
-            assert!(tp.passes.len() > 8, "{}", tp.passes.len());
-            assert!(t.elapsed().as_secs() < 60, "{d}: {:?}", t.elapsed());
+            assert_eq!(tp.passes.len(), 4);
+            // (counted, not timed: how busy the computer is makes no difference)
+            let steps = STEPS.with(|s| s.get());
+            assert!(steps < 15_000, "{d} {stepover}: {steps} steps");
         }
     }
 }

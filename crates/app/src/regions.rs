@@ -2,12 +2,16 @@
 //! making a solid of them is the kernel's ([`nurbix_brep::recognize::scan`]).
 
 use crate::i18n::tr;
+use crate::model::{Geometry, Operand};
 use crate::sketch::{SketchData, SketchPlane};
+use nurbix_brep::recognize::scan::round::{self, Rounding};
 use nurbix_brep::recognize::scan::{scan_faces, Outline, Piece, Region, Regions, Seek};
 use nurbix_brep::recognize::Kind;
+use nurbix_brep::topo::Part;
 use nurbix_brep::Xform;
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
+use std::sync::Arc;
 
 /// The faces a mesh shows, its corners welded first.
 pub fn find(mesh: &TriMesh, how: Seek) -> Result<Regions, String> {
@@ -46,6 +50,102 @@ pub fn size(f: &Region, scale: f64) -> String {
             format!("R {} / {}", short(major * scale), short(minor * scale))
         }
         _ => String::new(),
+    }
+}
+
+/// Roundings of one size and kind, as the window and the tool tell them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rounds {
+    /// Whether they are made.
+    pub on: bool,
+    pub size: f64,
+    pub chamfer: bool,
+    pub edges: usize,
+    pub long: f64,
+    /// Which of the roundings they are.
+    pub of: Vec<usize>,
+}
+
+/// The roundings by their sizes.
+pub fn by_size(all: &[Rounding]) -> Vec<Rounds> {
+    let mut out: Vec<Rounds> = Vec::new();
+    for (i, r) in all.iter().enumerate() {
+        let like = |g: &&mut Rounds| g.chamfer == r.chamfer && (g.size - r.size).abs() < 1e-9;
+        match out.iter_mut().find(like) {
+            Some(g) => {
+                g.edges += r.edges.len();
+                g.long += r.long;
+                g.of.push(i);
+            }
+            None => out.push(Rounds {
+                on: true,
+                size: r.size,
+                chamfer: r.chamfer,
+                edges: r.edges.len(),
+                long: r.long,
+                of: vec![i],
+            }),
+        }
+    }
+    out
+}
+
+/// What became of a solid whose edges were rounded.
+pub struct Rounded {
+    /// The solid with a fillet or chamfer for each step, to be changed as any other.
+    pub geom: Geometry,
+    pub steps: usize,
+    /// How many edges were rounded, and how many could not be.
+    pub edges: usize,
+    pub left: usize,
+}
+
+/// The solid with the roundings as the groups have them.
+pub fn rounded(
+    part: &Arc<Part>,
+    all: &[Rounding],
+    groups: &[Rounds],
+    told: &dyn Fn(f64),
+) -> Rounded {
+    let mut wanted: Vec<Rounding> = Vec::new();
+    for g in groups.iter().filter(|g| g.on && g.size > 0.0) {
+        wanted.extend(g.of.iter().filter_map(|i| all.get(*i)).map(|r| Rounding {
+            size: g.size,
+            chamfer: g.chamfer,
+            ..r.clone()
+        }));
+    }
+    wanted.sort_by(|a, b| b.size.total_cmp(&a.size).then(a.chamfer.cmp(&b.chamfer)));
+    let size = part.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
+    let (steps, _, left) = round::rounded(part, &wanted, 1e-4 * size, told);
+    let count = |of: &[Rounding]| of.iter().map(|r| r.edges.len()).sum::<usize>();
+    let (edges, left) = (count(&wanted), count(&left));
+    let mut geom = Geometry::Brep(part.clone());
+    let many = steps.len();
+    for s in steps {
+        let Some((first, more)) = s.edges.split_first() else {
+            continue;
+        };
+        geom = Geometry::Fillet {
+            base: Arc::new(Operand {
+                geom,
+                xf: Xform::IDENTITY,
+            }),
+            edge: *first,
+            size: s.size,
+            size_end: None,
+            chamfer: s.chamfer,
+            bevel: None,
+            smooth: false,
+            chain: s.chain,
+            more: more.to_vec(),
+        };
+    }
+    Rounded {
+        geom,
+        steps: many,
+        edges: edges - left,
+        left,
     }
 }
 
@@ -216,8 +316,13 @@ pub mod tests {
         let at = turn.then(&Xform::translation(Vec3::new(20.0, -30.0, 12.0)));
         mesh.vertices.iter_mut().for_each(|v| *v = at.point(*v));
         mesh.normals.clear();
+        scan_of(&mesh, gap)
+    }
+
+    /// The mesh of a scan of `mesh` with points `gap` apart and a noise of a tenth of that.
+    pub fn scan_of(mesh: &TriMesh, gap: f64) -> TriMesh {
         let count = (mesh.surface_area() / (gap * gap)) as usize;
-        let mut scan = crate::scans::sampled(&mesh, count);
+        let mut scan = crate::scans::sampled(mesh, count);
         let ways = scan.normals.clone().unwrap_or_default();
         let mut dice = Dice(9);
         for (p, n) in scan.points.iter_mut().zip(&ways) {

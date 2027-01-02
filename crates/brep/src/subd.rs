@@ -75,12 +75,16 @@ impl Cage {
             }
         }
         // (the faces round a point are one fan)
-        let mut of = vec![0u32; n as usize];
-        for c in &self.faces {
-            c.iter().for_each(|&p| of[p as usize] += 1);
+        let mut of = vec![(0u32, 0u32); n as usize];
+        for (f, c) in self.faces.iter().enumerate() {
+            for &p in c {
+                let (many, any) = &mut of[p as usize];
+                *many += 1;
+                *any = f as u32;
+            }
         }
-        for (p, &many) in of.iter().enumerate() {
-            if many > 0 && fan(self, &out, p as u32).len() < many as usize {
+        for (p, &(many, any)) in of.iter().enumerate() {
+            if many > 0 && fan_from(self, &out, p as u32, any).len() < many as usize {
                 return Err("faces of the cage touch at a point only".into());
             }
         }
@@ -109,15 +113,8 @@ fn beside(cage: &Cage, f: u32, p: u32) -> (u32, u32) {
     (c[(k + c.len() - 1) % c.len()], c[(k + 1) % c.len()])
 }
 
-/// The faces round the point `p` in turn (anticlockwise), from a border where there is one.
-fn fan(cage: &Cage, sides: &Sides, p: u32) -> Vec<u32> {
-    // (any face with the point: the net is small where this is asked for one point only)
-    let Some(start) = cage.faces.iter().position(|c| c.contains(&p)) else {
-        return Vec::new();
-    };
-    fan_from(cage, sides, p, start as u32)
-}
-
+/// The faces round the point `p` in turn (anticlockwise), from a border where there is one;
+/// `start` is any of them.
 fn fan_from(cage: &Cage, sides: &Sides, p: u32, start: u32) -> Vec<u32> {
     // the face after `f` round `p` is across the side that comes into `p`
     let after = |f: u32| sides.get(&[p, beside(cage, f, p).0]).map(|s| s.0);
@@ -280,19 +277,23 @@ impl Net {
 
     /// The point of the surface that goes with the point `p` of the net.
     fn limit(&self, p: u32) -> Vec3 {
-        let at = self.at(p);
+        self.limit_of(p, |p| self.at(p))
+    }
+
+    fn limit_of<T: Mixed>(&self, p: u32, of: impl Fn(u32) -> T) -> T {
+        let at = of(p);
         if self.fan(p).is_empty() {
             return at;
         }
         match self.kind(p) {
             Kind::Corner => at,
-            Kind::Crease(a, b) => (self.at(a) + at * 4.0 + self.at(b)) * (1.0 / 6.0),
+            Kind::Crease(a, b) => (of(a) + at * 4.0 + of(b)) * (1.0 / 6.0),
             Kind::Smooth => {
                 let n = self.fan(p).len() as f64;
                 let mut sum = at * (n * n);
                 for &f in self.fan(p) {
                     let (_, next) = beside(&self.cage, f, p);
-                    sum = sum + self.at(next) * 4.0 + self.at(self.across(f, p));
+                    sum = sum + of(next) * 4.0 + of(self.across(f, p));
                 }
                 sum * (1.0 / (n * (n + 5.0)))
             }
@@ -415,7 +416,47 @@ impl Net {
     }
 }
 
+/// The surface of a cage at the points of it parted `times` over: their shares of the cage's
+/// points, the faces between them, and whether the surface goes smoothly by each.
+pub(crate) struct Spread<T> {
+    pub points: Vec<T>,
+    pub faces: Vec<Vec<u32>>,
+    pub smooth: Vec<bool>,
+    /// The edges the surface breaks along: sharp ones and borders.
+    pub sharp: Vec<[u32; 2]>,
+}
+
 impl Cage {
+    /// What is at the points of the surface when `each` is at those of the cage.
+    pub(crate) fn spread<T: Mixed + Send + Sync>(
+        &self,
+        each: &[T],
+        times: usize,
+    ) -> Result<Spread<T>, String> {
+        let sides = self.sides()?;
+        // (the places go along, for the nets' own sake)
+        let net = Net::new(self.clone())?;
+        let (_, mut now) = refined_of(self, each, &sides, |p| net.kind(p), |p| net.fan(p).to_vec());
+        let mut net = Net::new(self.refined()?)?;
+        for _ in 1..times.max(1) {
+            let sides = &net.sides;
+            let fan = |p: u32| net.fan(p).to_vec();
+            now = refined_of(&net.cage, &now, sides, |p| net.kind(p), fan).1;
+            net = net.refined()?;
+        }
+        let n = net.cage.points.len() as u32;
+        let points = (0..n).into_par_iter();
+        let points = points.map(|p| net.limit_of(p, |q| now[q as usize].clone()));
+        Ok(Spread {
+            points: points.collect(),
+            smooth: (0..n).map(|p| net.kind(p) == Kind::Smooth).collect(),
+            sharp: (net.cage.edges().into_iter())
+                .filter(|[a, b]| net.is_sharp(*a, *b))
+                .collect(),
+            faces: net.cage.faces,
+        })
+    }
+
     /// Where the surface goes by the points of the cage.
     pub fn limits(&self) -> Result<Vec<Vec3>, String> {
         self.sides()?;
@@ -496,25 +537,50 @@ impl Cage {
     }
 }
 
+/// What is mixed of the points of a net: places, or the shares of points in them.
+pub(crate) trait Mixed:
+    Clone + std::ops::Add<Output = Self> + std::ops::Mul<f64, Output = Self>
+{
+    const NONE: Self;
+}
+
+impl Mixed for Vec3 {
+    const NONE: Vec3 = Vec3::ZERO;
+}
+
 fn refined(
     cage: &Cage,
     sides: &Sides,
     kind: impl Fn(u32) -> Kind,
     fan: impl Fn(u32) -> Vec<u32>,
 ) -> Cage {
-    let n = cage.points.len();
-    let at = |p: u32| cage.points[p as usize];
-    let middles: Vec<Vec3> = cage
+    let (mut out, points) = refined_of(cage, &cage.points, sides, kind, fan);
+    out.points = points;
+    out
+}
+
+/// [`refined`] of whatever the points stand for; the net comes without its points.
+fn refined_of<T: Mixed>(
+    cage: &Cage,
+    points: &[T],
+    sides: &Sides,
+    kind: impl Fn(u32) -> Kind,
+    fan: impl Fn(u32) -> Vec<u32>,
+) -> (Cage, Vec<T>) {
+    let n = points.len();
+    let at = |p: u32| points[p as usize].clone();
+    let middles: Vec<T> = cage
         .faces
         .iter()
-        .map(|c| c.iter().fold(Vec3::ZERO, |s, &p| s + at(p)) * (1.0 / c.len() as f64))
+        .map(|c| c.iter().fold(T::NONE, |s, &p| s + at(p)) * (1.0 / c.len() as f64))
         .collect();
     let mut out = Cage::default();
+    let mut new: Vec<T> = Vec::new();
     // the points themselves
     for p in 0..n as u32 {
         let round = fan(p);
         let was = at(p);
-        out.points.push(if round.is_empty() {
+        new.push(if round.is_empty() {
             was
         } else {
             match kind(p) {
@@ -522,10 +588,10 @@ fn refined(
                 Kind::Crease(a, b) => (at(a) + was * 6.0 + at(b)) * 0.125,
                 Kind::Smooth => {
                     let k = round.len() as f64;
-                    let (mut f, mut e) = (Vec3::ZERO, Vec3::ZERO);
+                    let (mut f, mut e) = (T::NONE, T::NONE);
                     for &g in &round {
-                        f += middles[g as usize];
-                        e += (was + at(beside(cage, g, p).1)) * 0.5;
+                        f = f + middles[g as usize].clone();
+                        e = e + (was.clone() + at(beside(cage, g, p).1)) * 0.5;
                     }
                     (f * (1.0 / k) + e * (2.0 / k) + was * (k - 3.0)) * (1.0 / k)
                 }
@@ -533,7 +599,7 @@ fn refined(
         });
     }
     // those of the faces, then of the edges
-    out.points.extend(&middles);
+    new.extend(middles.iter().cloned());
     let mut edge: HashMap<[u32; 2], u32> = HashMap::new();
     let mut quads = Vec::with_capacity(4 * cage.faces.len());
     for (f, c) in cage.faces.iter().enumerate() {
@@ -543,18 +609,18 @@ fn refined(
                 let (a, b) = (c[k], c[(k + 1) % m]);
                 let e = pair(a, b);
                 *edge.entry(e).or_insert_with(|| {
-                    let other = sides.get(&[b, a]).map(|s| middles[s.0 as usize]);
+                    let other = sides.get(&[b, a]).map(|s| middles[s.0 as usize].clone());
                     let half = (at(a) + at(b)) * 0.5;
                     let is_sharp = cage.sharp.contains(&e);
-                    out.points.push(match other {
-                        Some(g) if !is_sharp => half * 0.5 + (middles[f] + g) * 0.25,
+                    new.push(match other {
+                        Some(g) if !is_sharp => half * 0.5 + (middles[f].clone() + g) * 0.25,
                         _ => half,
                     });
-                    let new = out.points.len() as u32 - 1;
+                    let made = new.len() as u32 - 1;
                     if is_sharp {
-                        out.sharp.extend([pair(a, new), pair(b, new)]);
+                        out.sharp.extend([pair(a, made), pair(b, made)]);
                     }
-                    new
+                    made
                 })
             })
             .collect();
@@ -564,7 +630,7 @@ fn refined(
     }
     out.faces = quads;
     out.corners = cage.corners.clone();
-    out
+    (out, new)
 }
 
 /// A cubic's value as a symmetric function of three places, from its four uniform spline

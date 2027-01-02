@@ -15,6 +15,7 @@ pub mod cutaway;
 pub(crate) mod developable;
 pub mod deviation;
 pub mod direct;
+pub mod drape;
 mod drawn;
 pub mod erode;
 pub mod exact;

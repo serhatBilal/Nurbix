@@ -12,7 +12,7 @@ use nurbix_mesh::tree::Tree;
 use nurbix_nurbs::work::checkpoint;
 use nurbix_nurbs::Vec3;
 use rayon::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What became of a scan.
 #[derive(Clone, Debug, Default)]
@@ -32,7 +32,7 @@ pub struct Made {
 
 /// The faces of the triangles, those triangles that stick out into another face given to it, so that borders
 /// run without teeth, and each face is one sheet at every corner.
-fn tidied(m: &Mesh, of: &[u32]) -> Vec<u32> {
+pub(crate) fn tidied(m: &Mesh, of: &[u32]) -> Vec<u32> {
     let mut of = of.to_vec();
     for _ in 0..30 {
         let mut changed = 0;
@@ -298,6 +298,97 @@ impl Regions {
         many
     }
 
+    /// Faces that are left no width once their corners are put where the faces meet, given to the
+    /// face beside them; and faces beside each other that are on one surface after all made one.
+    fn slivers(&self, m: &Mesh, tags: &mut Vec<u32>) {
+        let shape = |g: u32| self.faces.get(g as usize).and_then(|f| f.shape);
+        for _ in 0..4 {
+            let at = met(m, tags);
+            let v: Vec<Vec3> = (m.v.iter().zip(&at))
+                .map(|(p, here)| {
+                    let known: Vec<Kind> = here.iter().filter_map(|g| shape(*g)).collect();
+                    self.placed(*p, &known.iter().collect::<Vec<_>>())
+                })
+                .collect();
+            let mut new = tags.clone();
+            let mut done = vec![false; m.t.len()];
+            for t in 0..m.t.len() as u32 {
+                if done[t as usize] {
+                    continue;
+                }
+                done[t as usize] = true;
+                let g = tags[t as usize];
+                let (mut all, mut k) = (vec![t], 0);
+                let (mut area, mut round) = (0.0, 0.0);
+                let mut by: BTreeMap<u32, f64> = BTreeMap::new();
+                while k < all.len() {
+                    let tri = m.t[all[k] as usize];
+                    let [a, b, c] = tri.map(|i| v[i as usize]);
+                    area += 0.5 * (b - a).cross(c - a).length();
+                    for (s, _) in m.beside(all[k]) {
+                        if tags[s as usize] == g {
+                            if !done[s as usize] {
+                                done[s as usize] = true;
+                                all.push(s);
+                            }
+                            continue;
+                        }
+                        let both = tri.iter().filter(|i| m.t[s as usize].contains(i));
+                        let ends: Vec<Vec3> = both.map(|i| v[*i as usize]).collect();
+                        if let [a, b] = ends[..] {
+                            round += (a - b).length();
+                            *by.entry(tags[s as usize]).or_default() += (a - b).length();
+                        }
+                    }
+                    k += 1;
+                }
+                if crate::recognize::traced() && 2.0 * area < 2.0 * self.side * round {
+                    eprintln!("thin face {g}: {} triangles, {:.2} wide, {round:.1} round, beside {by:?}, side {:.2} at {:?}", all.len(), 2.0 * area / round, self.side, m.v[m.t[all[0] as usize][0] as usize]);
+                }
+                let most = by.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|x| *x.0);
+                if let Some(to) = most.filter(|_| 2.0 * area < 0.7 * self.side * round) {
+                    all.iter().for_each(|t| new[*t as usize] = to);
+                }
+            }
+            // (a face's corners are on the other's surface)
+            let mut pairs: BTreeSet<(u32, u32)> = BTreeSet::new();
+            for t in 0..m.t.len() as u32 {
+                let g = new[t as usize];
+                let beside = m.beside(t).map(|(s, _)| new[s as usize]);
+                pairs.extend(beside.filter(|h| *h != g).map(|h| (g, h)));
+            }
+            let mut count: BTreeMap<u32, usize> = BTreeMap::new();
+            new.iter().for_each(|g| *count.entry(*g).or_default() += 1);
+            for (small, big) in pairs {
+                let (Some(a), Some(b)) = (shape(small), shape(big)) else {
+                    continue;
+                };
+                let (few, many) = (count[&small], count[&big]);
+                if std::mem::discriminant(&a) != std::mem::discriminant(&b)
+                    || (few, small) > (many, big)
+                {
+                    continue;
+                }
+                let of = (0..m.t.len()).filter(|t| new[*t] == small);
+                let corners = of.flat_map(|t| m.t[t]).map(|c| v[c as usize]);
+                let mut any = false;
+                let same = { corners }.all(|p| {
+                    any = true;
+                    b.off(p).abs() < 0.3 * self.tol
+                });
+                if any && same {
+                    new.iter_mut()
+                        .filter(|g| **g == small)
+                        .for_each(|g| *g = big);
+                }
+            }
+            if new == *tags {
+                break;
+            }
+            *tags = tidied(m, &new);
+        }
+    }
+
     /// How far the mesh's corners lie from `part`, and which of them lie farther than a corner
     /// may be moved.
     fn off(&self, part: &Part) -> ([f64; 3], Vec<u32>) {
@@ -353,6 +444,7 @@ impl Regions {
         let mut tags = tidied(&first, &self.of);
         let known = self.faces.len() as u32;
         let strips = self.strips(&first, &mut tags);
+        self.slivers(&first, &mut tags);
         checkpoint();
         let mut loose: BTreeSet<u32> = (self.faces.iter().enumerate())
             .filter(|(_, f)| f.shape.is_none())

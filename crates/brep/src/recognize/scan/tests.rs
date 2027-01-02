@@ -371,3 +371,83 @@ fn what_is_no_part_is_refused() {
     };
     assert!(scan_faces(&flat, Seek::default()).is_err());
 }
+
+/// Every edge of `part` that runs along z.
+fn upright(part: &Part) -> Vec<usize> {
+    let edges = part.edges();
+    let along = |i: &usize| {
+        let d = edges[*i].end - edges[*i].start;
+        d.z.abs() > 1.0 && d.x.abs() + d.y.abs() < 1e-9
+    };
+    (0..edges.len()).filter(along).collect()
+}
+
+#[test]
+fn small_roundings_are_measured_and_given_back() {
+    let block = box_part(60.0, 40.0, 20.0);
+    let gap = 0.5;
+    for (size, hollow) in [(0.8, false), (1.0, false), (0.9, true)] {
+        // (hollow: the inner edges of a pocket)
+        let mut part = block.clone();
+        if hollow {
+            let tool = at(box_part(30.0, 20.0, 20.0), 15.0, 10.0, 8.0);
+            part = boolean(&block, &tool, BoolOp::Subtract).unwrap();
+        }
+        let sharp = part.clone();
+        let mut edges = upright(&part);
+        if hollow {
+            let all = part.edges();
+            edges.retain(|i| all[*i].start.x > 1.0 && all[*i].start.x < 59.0);
+        }
+        assert_eq!(edges.len(), 4);
+        part = crate::fillet::fillet_edges(&part, &edges, size).unwrap();
+        let mesh = measured(&part, gap, 0.1 * gap);
+        let found = scan_faces(&mesh, Seek::default()).unwrap();
+        let (even, _) = found.evened(Some(0.5));
+        let made = even.solid("block").unwrap().part;
+        assert_eq!(
+            made.faces.len(),
+            sharp.faces.len(),
+            "no round is a face yet"
+        );
+        // only those four, alike, near what they are
+        let all = even.roundings(&made, None);
+        let count: usize = all.iter().map(|r| r.edges.len()).sum();
+        assert_eq!(count, 4, "{all:?}");
+        assert!(all.iter().all(|r| r.size == all[0].size), "{all:?}");
+        let off = all[0].size / size - 1.0;
+        assert!(
+            !all[0].chamfer && off.abs() < 0.13,
+            "{size} as {}",
+            all[0].size
+        );
+        // to whole steps they are what they were, in one step
+        let all = even.roundings(&made, Some(size));
+        let said = std::cell::Cell::new(0);
+        let told = |x: f64| {
+            assert!((0.0..1.0).contains(&x));
+            said.set(said.get() + 1);
+        };
+        let (steps, done, left) = round::rounded(&made, &all, 1e-3, &told);
+        assert!(left.is_empty() && said.get() > 0);
+        assert_eq!((steps.len(), steps[0].size), (1, size));
+        assert_eq!(steps[0].edges.len(), 4);
+        let volume = |p: &Part| {
+            let mut fine = TessParams::for_part(p);
+            fine.deflection = 1e-3;
+            tessellate_part(p, &fine).0.signed_volume()
+        };
+        // what is missing is what the real part misses: (1 − π/4) r² an edge
+        let took = volume(&made) - volume(&done);
+        let real = volume(&sharp) - volume(&part);
+        assert!((took / real - 1.0).abs() < 0.02, "{took} for {real}");
+    }
+    // and a part with sharp edges has none
+    for gap in [0.5, 0.9] {
+        let mesh = measured(&bracket(), gap, 0.15 * gap);
+        let found = scan_faces(&mesh, Seek::default()).unwrap();
+        let made = found.evened(Some(0.5)).0;
+        let part = made.solid("bracket").unwrap().part;
+        assert_eq!(made.roundings(&part, None), []);
+    }
+}

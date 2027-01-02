@@ -26,7 +26,8 @@ use fit::across;
 pub use fit::Kind;
 use nurbix_mesh::TriMesh;
 use nurbix_nurbs::Vec3;
-use segment::{borders, segments, Mesh, Segments};
+pub(crate) use segment::Mesh;
+use segment::{borders, segments, Segments};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 

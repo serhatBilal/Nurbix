@@ -29,7 +29,7 @@
 ## Why Nurbix
 - **Exact solids.** Booleans, fillets, chamfers and shells keep exact B-Rep faces (planes, cylinders, cones, spheres, tori and NURBS), so what you export to STEP is the real geometry, not triangles.
 - **Everything in one program.** Constrained sketches, parametric features with an editable history, assemblies with mates, technical drawings, CAM toolpaths with G-code, and FEA.
-- **Opens what others send you.** STEP with PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, SVG, STL, OBJ and 3MF. 3D scans too (E57, PLY, PCD, XYZ), laid together, compared with the model, and made a solid of exact faces.
+- **Opens what others send you.** STEP with PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, SVG, STL, OBJ and 3MF. 3D scans too (E57, PLY, PCD, XYZ), laid together, compared with the model, and made a solid of exact faces or a smooth freeform body.
 - **Small and private.** One download of a few tens of MB, no account, no licence server, no telemetry. Works offline.
 - **Scriptable.** A command line, a Python module and an MCP server so AI assistants can model with it.
 

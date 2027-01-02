@@ -2694,10 +2694,21 @@ fn classify_faces(
     state.into_iter().map(|s| s.unwrap_or(false)).collect()
 }
 
+/// Whether the surface is a spline, or lies beside one.
+fn is_spline(s: &Surface) -> bool {
+    match s {
+        Surface::Nurbs(_) => true,
+        Surface::Offset { base, .. } => matches!(**base, Surface::Nurbs(_)),
+        _ => false,
+    }
+}
+
 /// Parameter steps (du, dv) so that normal turning ≤ `max_angle` and sag ≤ `defl`.
 fn grid_steps(s: &Surface, lo: Uv, hi: Uv, p: &TessParams) -> (f64, f64) {
     let (mut du, mut dv) = (f64::INFINITY, f64::INFINITY);
-    steps_at(s, lo, hi, p, 6, |_, by| {
+    // (what a spline does within half of what can be seen is no reason to make it all so fine)
+    let least = if is_spline(s) { 0.4 } else { 0.05 };
+    steps_at(s, lo, hi, p, 6, least, |_, by| {
         du = du.min(by[0]);
         dv = dv.min(by[1]);
     });
@@ -2709,7 +2720,7 @@ fn grid_steps(s: &Surface, lo: Uv, hi: Uv, p: &TessParams) -> (f64, f64) {
 fn local_rows(s: &Surface, lo: Uv, hi: Uv, p: &TessParams) -> [Vec<f64>; 2] {
     const N: usize = 16;
     let mut steps = [[f64::INFINITY; N + 1]; 2];
-    steps_at(s, lo, hi, p, N, |at, by| {
+    steps_at(s, lo, hi, p, N, 0.4, |at, by| {
         for k in 0..2 {
             steps[k][at[k]] = steps[k][at[k]].min(by[k]);
         }
@@ -2730,13 +2741,15 @@ fn local_rows(s: &Surface, lo: Uv, hi: Uv, p: &TessParams) -> [Vec<f64>; 2] {
     })
 }
 
-/// How far a step may go along u and along v at `n + 1` by `n + 1` points of a face.
+/// How far a step may go along u and along v at `n + 1` by `n + 1` points of a face; `least`
+/// is the part of the deflection below which turning counts for nothing.
 fn steps_at(
     s: &Surface,
     lo: Uv,
     hi: Uv,
     p: &TessParams,
     n: usize,
+    least: f64,
     mut found: impl FnMut([usize; 2], [f64; 2]),
 ) {
     let (eu, ev) = ((hi.0 - lo.0) / 64.0, (hi.1 - lo.1) / 64.0);
@@ -2754,7 +2767,7 @@ fn steps_at(
                     let by_sag = (8.0 * p.deflection / (rate * speed.max(1e-12))).sqrt();
                     // (a surface pinched at a point turns there within less than can be seen:
                     // no reason to make all of it that fine)
-                    let least = 0.05 * p.deflection / speed.max(1e-12);
+                    let least = least * p.deflection / speed.max(1e-12);
                     *out = out.min((p.max_angle / rate).min(by_sag).max(least));
                 }
             };
@@ -3063,13 +3076,9 @@ fn tessellate_face_metric(
         );
         const CELLS: f64 = 250_000.0;
         // (a spline face, or one beside it, with a tight spot: fine there only)
-        let free = match surface {
-            Surface::Nurbs(_) => true,
-            Surface::Offset { base, .. } => matches!(**base, Surface::Nurbs(_)),
-            _ => false,
-        };
+        let free = is_spline(surface);
         let mut own: Option<[Vec<f64>; 2]> = None;
-        if free && fu * fv > 20_000.0 && straight.is_none() && creases.iter().all(Option::is_none) {
+        if free && fu * fv > 2_000.0 && straight.is_none() && creases.iter().all(Option::is_none) {
             let rows = local_rows(surface, lo, hi, p);
             let many = [0, 1].map(|k| rows[k].len() as f64 + 1.0);
             if many[0] * many[1] < 0.7 * fu * fv {

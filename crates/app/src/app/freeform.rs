@@ -1030,7 +1030,7 @@ impl NurbixApp {
 }
 
 /// A mug: a cylinder sunk from above, with a handle.
-fn mug() -> Result<Cage, String> {
+pub(super) fn mug() -> Result<Cage, String> {
     let (r, h) = (36.0, 92.0);
     let mut c = Cage::tube(r, h, [8, 4], true);
     let top = BTreeSet::from([c.faces.len() as u32 - 1]);

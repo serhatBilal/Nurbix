@@ -7,11 +7,13 @@ use crate::files::PALETTE;
 use crate::gpu::{Instance, Instanced};
 use crate::i18n::{tf, tr, tr_said};
 use crate::model::{euler_from_matrix, Built, Geometry};
-use crate::regions::{self, short};
+use crate::regions::{self, short, Rounds};
 use crate::sketch::SketchOp;
 use crate::ui::{self, icons, icons::Icon};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
+use nurbix_brep::recognize::scan::round::Rounding;
 use nurbix_brep::recognize::scan::{Outline, Piece, Regions, Seek, Ties};
+use nurbix_brep::topo::Part;
 use nurbix_brep::Xform;
 use nurbix_mesh::tree::Tree;
 use nurbix_mesh::TriMesh;
@@ -29,6 +31,15 @@ struct Found {
     /// The triangles of each face.
     shown: Vec<Arc<Built>>,
     tree: Arc<Tree>,
+}
+
+/// The solid made of the scan, and the edges the scan shows rounded.
+struct Solid {
+    body: u64,
+    rev: u64,
+    part: Arc<Part>,
+    all: Vec<Rounding>,
+    groups: Vec<Rounds>,
 }
 
 /// What a frame on the part is put on.
@@ -56,6 +67,16 @@ pub struct RegionsState {
     /// The section, with the axis and the offset it is at.
     cut: Option<(usize, f64, Xform, Vec<Outline>)>,
     said: String,
+    /// The scan a body was made of last, and the solid that was.
+    last: Option<u64>,
+    solid: Option<Solid>,
+    /// How a freeform body is laid over the scan: about how many faces, or as many as it takes
+    /// to lie so near, and from what angle on its edges stay sharp.
+    faces: usize,
+    near: bool,
+    within: f64,
+    sharp: bool,
+    angle: f64,
 }
 
 impl Default for RegionsState {
@@ -74,6 +95,13 @@ impl Default for RegionsState {
             cuts: false,
             cut: None,
             said: String::new(),
+            last: None,
+            solid: None,
+            faces: 600,
+            near: false,
+            within: 0.1,
+            sharp: true,
+            angle: 35.0,
         }
     }
 }
@@ -86,6 +114,8 @@ enum Ask {
     Middle,
     Sketch,
     Solid,
+    Round,
+    Drape,
 }
 
 fn color(i: usize) -> [f32; 3] {
@@ -211,14 +241,14 @@ impl NurbixApp {
             let b = self.bodies.iter().find(|b| b.id == id)?;
             matches!(b.geom, Geometry::Mesh(_)).then_some(id)
         };
-        self.selected.and_then(mesh).or_else(|| {
-            let mut all = self
-                .bodies
-                .iter()
-                .filter(|b| b.visible)
-                .filter_map(|b| mesh(b.id));
+        let only = || {
+            let all = self.bodies.iter().filter(|b| b.visible);
+            let mut all = all.filter_map(|b| mesh(b.id));
             all.next().filter(|_| all.next().is_none())
-        })
+        };
+        // (what was made of a scan is selected then: the scan is still meant)
+        let last = || self.regions.last.and_then(mesh);
+        self.selected.and_then(mesh).or_else(last).or_else(only)
     }
 
     pub(super) fn regions_find(&mut self) {
@@ -411,14 +441,19 @@ impl NurbixApp {
         };
         let (id, mut body) = (b.id, b.clone());
         let scale = b.world_xform().s.abs();
+        let step = (self.regions.tied && self.regions.round).then(|| self.regions.step / scale);
         self.run_task(tr("Solid of the scan").into(), &[id], move || {
             let t = std::time::Instant::now();
-            let got = even.solid(&body.name);
+            let got = even.solid(&body.name).map(|m| {
+                let all = even.roundings(&m.part, step);
+                (m, all)
+            });
             let took = t.elapsed();
             Box::new(move |app| match got {
-                Ok(m) => {
+                Ok((m, all)) => {
                     let before = app.bodies.clone();
-                    let new = app.add(Geometry::Brep(Arc::new(m.part)), [0.0; 3]);
+                    let part = Arc::new(m.part);
+                    let new = app.add(Geometry::Brep(part.clone()), [0.0; 3]);
                     if let Some(b) = app.bodies.iter_mut().find(|b| b.id == new) {
                         (b.pos, b.rot, b.xf) = (body.pos, body.rot, body.xf);
                         b.name = std::mem::take(&mut body.name) + " " + tr("solid");
@@ -429,6 +464,15 @@ impl NurbixApp {
                     }
                     app.push_undo(before);
                     app.selected = Some(new);
+                    app.regions.last = Some(id);
+                    let rev = app.bodies.iter().find(|b| b.id == new).map(|b| b.rev);
+                    app.regions.solid = Some(Solid {
+                        body: new,
+                        rev: rev.unwrap_or(0),
+                        part,
+                        groups: regions::by_size(&all),
+                        all,
+                    });
                     let n = &m.count;
                     let exact = n.planes + n.cylinders + n.cones + n.spheres + n.tori;
                     let mut said = tf!(
@@ -444,6 +488,109 @@ impl NurbixApp {
                         said += " ";
                         said += &tf!("The borders of these faces could not be drawn, and they stay triangles: {}", all.join(", "));
                     }
+                    app.status.clone_from(&said);
+                    app.regions.said = said;
+                    app.upload_pending = true;
+                }
+                Err(e) => {
+                    app.regions.said = tr_said(&e);
+                    app.status = tr_said(&e);
+                }
+            })
+        });
+    }
+
+    /// The solid's edges rounded as the scan shows them.
+    pub(super) fn regions_round(&mut self) {
+        let Some(s) = self.regions.solid.as_ref() else {
+            return;
+        };
+        let (id, rev) = (s.body, s.rev);
+        let (part, all, groups) = (s.part.clone(), s.all.clone(), s.groups.clone());
+        self.run_task_told(tr("Edges rounded as measured").into(), &[id], move |p| {
+            let t = std::time::Instant::now();
+            let told = |x: f64| {
+                p.told(x);
+            };
+            let r = regions::rounded(&part, &all, &groups, &told);
+            let took = t.elapsed();
+            Box::new(move |app| {
+                let mut said = tf!(
+                    "{} edges rounded in {} steps, in {}.",
+                    r.edges,
+                    r.steps,
+                    format!("{took:.1?}")
+                );
+                if r.left > 0 {
+                    said += " ";
+                    said += &tf!("{} edges could not be and stay sharp.", r.left);
+                }
+                let (before, new) = (app.bodies.clone(), app.rev());
+                let body = app.bodies.iter_mut().find(|b| b.id == id && b.rev == rev);
+                if let Some(b) = body.filter(|_| r.steps > 0) {
+                    (b.geom, b.rev) = (r.geom, new);
+                    app.push_undo(before);
+                    app.upload_pending = true;
+                    if let Some(s) = &mut app.regions.solid {
+                        s.rev = new;
+                    }
+                }
+                app.status.clone_from(&said);
+                app.regions.said = said;
+            })
+        });
+    }
+
+    /// A freeform body laid over the scan.
+    pub(super) fn regions_drape(&mut self) {
+        let of = self.regions_of();
+        let Some(b) = self.bodies.iter().find(|b| Some(b.id) == of) else {
+            self.regions.said = tr("Select the mesh of a scan first").into();
+            return;
+        };
+        let Geometry::Mesh(mesh) = &b.geom else {
+            return;
+        };
+        let (id, mesh, mut body) = (b.id, mesh.clone(), b.clone());
+        let scale = b.world_xform().s.abs();
+        let s = &self.regions;
+        let how = nurbix_brep::drape::Drape {
+            faces: s.faces,
+            even: 0.001,
+            within: s.near.then_some(s.within / scale),
+            sharp: s.sharp.then(|| s.angle.to_radians()),
+        };
+        let name = tr("Freeform body over the scan");
+        self.run_task(name.into(), &[id], move || {
+            let t = std::time::Instant::now();
+            let got = nurbix_brep::drape::draped(&mesh, &how);
+            let took = t.elapsed();
+            Box::new(move |app| match got {
+                Ok(d) => {
+                    let before = app.bodies.clone();
+                    let faces = d.cage.faces.len();
+                    let geom = Geometry::Freeform {
+                        cage: Arc::new(d.cage),
+                        rough: false,
+                    };
+                    let new = app.add(geom, [0.0; 3]);
+                    if let Some(b) = app.bodies.iter_mut().find(|b| b.id == new) {
+                        (b.pos, b.rot, b.xf) = (body.pos, body.rot, body.xf);
+                        b.name = std::mem::take(&mut body.name) + " " + tr("freeform");
+                    }
+                    if let Some(b) = app.bodies.iter_mut().find(|b| b.id == id) {
+                        b.visible = false;
+                    }
+                    app.push_undo(before);
+                    app.selected = Some(new);
+                    app.regions.last = Some(id);
+                    let said = tf!(
+                        "A freeform body of {} faces, in {}. The scan lies within {} mm of it at 95 of 100 places, {} mm at most.",
+                        faces,
+                        format!("{took:.1?}"),
+                        short(d.off[1] * scale),
+                        short(d.off[2] * scale)
+                    );
                     app.status.clone_from(&said);
                     app.regions.said = said;
                     app.upload_pending = true;
@@ -529,6 +676,18 @@ impl NurbixApp {
             self.regions.cut = None;
             self.upload_pending = true;
         }
+        // (a solid changed otherwise is not rounded from here; taken back to what it was, it is)
+        let solid = self.regions.solid.as_ref().and_then(|s| {
+            let b = self.bodies.iter().find(|b| b.id == s.body)?;
+            let own = match &b.geom {
+                Geometry::Brep(p) => Arc::ptr_eq(p, &s.part),
+                _ => b.rev == s.rev,
+            };
+            own.then(|| (b.rev, b.world_xform().s.abs()))
+        });
+        if let (Some(s), Some((rev, _))) = (&mut self.regions.solid, solid) {
+            s.rev = rev;
+        }
         let s = &mut self.regions;
         ui::task_window(tr("Faces of a scan"))
             .open(&mut open)
@@ -538,6 +697,12 @@ impl NurbixApp {
                     if let Some((_, scale)) = &body {
                         faces_ui(ui, s, *scale, &mut ask);
                         steps_ui(ui, s, &mut ask);
+                    }
+                    if let (Some(own), Some((_, scale))) = (&mut s.solid, solid) {
+                        rounds_ui(ui, own, scale, &mut ask);
+                    }
+                    if of.is_some() {
+                        drape_ui(ui, s, &mut ask);
                     }
                 });
                 if !s.said.is_empty() {
@@ -562,10 +727,104 @@ impl NurbixApp {
             Some(Ask::Middle) => self.regions_middle(),
             Some(Ask::Sketch) => self.regions_sketch(),
             Some(Ask::Solid) => self.regions_solid(),
+            Some(Ask::Round) => self.regions_round(),
+            Some(Ask::Drape) => self.regions_drape(),
         }
         if self.regions.open && self.regions.cuts && !self.work.busy() {
             self.regions_cut();
         }
+    }
+}
+
+/// The edges the scan shows rounded, by their sizes.
+fn rounds_ui(ui: &mut egui::Ui, s: &mut Solid, scale: f64, ask: &mut Option<Ask>) {
+    if !ui::section(ui, tr("Rounded edges")) {
+        return;
+    }
+    if s.groups.is_empty() {
+        ui.weak(tr(
+            "The scan shows no edges of the solid rounded by enough to measure.",
+        ));
+        return;
+    }
+    ui.weak(tr("Edges the scan shows rounded by too little to be faces, measured on it. They become fillets and chamfers that can be changed."));
+    egui::Grid::new("regions_rounds")
+        .num_columns(3)
+        .show(ui, |ui| {
+            for (i, g) in s.groups.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut g.on, "");
+                    let mut v = g.size * scale;
+                    let field = egui::DragValue::new(&mut v)
+                        .speed(0.01)
+                        .range(0.001..=1e3)
+                        .max_decimals(3)
+                        .suffix(" mm");
+                    if ui.add_enabled(g.on, field).changed() {
+                        g.size = v / scale;
+                    }
+                });
+                let name = |chamfer: bool| tr(if chamfer { "Chamfer" } else { "Fillet" });
+                ui.add_enabled_ui(g.on, |ui| {
+                    egui::ComboBox::from_id_salt(("regions_round", i))
+                        .selected_text(name(g.chamfer))
+                        .width(90.0)
+                        .show_ui(ui, |ui| {
+                            for c in [false, true] {
+                                ui.selectable_value(&mut g.chamfer, c, name(c));
+                            }
+                        });
+                });
+                ui.weak(tf!("{} edges", g.edges))
+                    .on_hover_text(tf!("{} mm in all", short(g.long * scale)));
+                ui.end_row();
+            }
+        });
+    let any = s.groups.iter().any(|g| g.on);
+    let button = egui::Button::new(tr("Round these edges"));
+    if ui.add_enabled(any, button).clicked() {
+        *ask = Some(Ask::Round);
+    }
+}
+
+/// A freeform body laid over the scan: how many faces, how near, which edges sharp.
+fn drape_ui(ui: &mut egui::Ui, s: &mut RegionsState, ask: &mut Option<Ask>) {
+    if !ui::section(ui, tr("Freeform body")) {
+        return;
+    }
+    ui.weak(tr("For what is no row of planes and cylinders: a net of quads whose smooth surface lies on the scan. It is pulled and pushed on as any freeform body."));
+    ui::rows(ui, "regions_drape", |ui| {
+        ui::named(ui, tr("Cage faces"));
+        let most = nurbix_brep::drape::MOST;
+        ui.add(
+            egui::DragValue::new(&mut s.faces)
+                .range(20..=most)
+                .speed(5.0),
+        )
+        .on_hover_text(tr(
+            "about how many; fewer make a calmer surface that is easier to edit",
+        ));
+        ui.end_row();
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut s.near, tr("More, until it lies within"))
+            .on_hover_text(tr(
+                "twice as many faces at a time until ninety-five of a hundred points are as near",
+            ));
+        let v = egui::DragValue::new(&mut s.within).speed(0.005);
+        ui.add_enabled(
+            s.near,
+            v.range(0.0001..=100.0).max_decimals(4).suffix(" mm"),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut s.sharp, tr("Keep edges sharp from"))
+            .on_hover_text(tr("edges of the part that turn by this much or more; a scan rounds them a little, here they meet again"));
+        let v = egui::DragValue::new(&mut s.angle).speed(0.5);
+        ui.add_enabled(s.sharp, v.range(15.0..=90.0).max_decimals(0).suffix("°"));
+    });
+    if ui.button(tr("Make the freeform body")).clicked() {
+        *ask = Some(Ask::Drape);
     }
 }
 

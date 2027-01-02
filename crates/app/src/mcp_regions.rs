@@ -15,7 +15,7 @@ pub(crate) fn tools() -> Vec<Value> {
     let number = json!({"type": "number"});
     let whole = json!({"type": "integer"});
     vec![
-        json!({"name": "scan_faces", "description": "The faces of a scanned part: the planes, cylinders, cones, spheres and tori a mesh body made of a scan (`scan`) shows, found from its noisy triangles with their sizes, places and how far its points lie from them (`rms`); what is none of these is told as `freeform`. By them the scan can be put on the axes (`place`), cut into a sketch of lines, arcs and circles (`section`), and made a solid of exact faces (`solid`). Lengths are mm in the model's coordinates. For a mesh a CAD system wrote `mesh_to_solid` is the better tool.",
+        json!({"name": "scan_faces", "description": "The faces of a scanned part: the planes, cylinders, cones, spheres and tori a mesh body made of a scan (`scan`) shows, found from its noisy triangles with their sizes, places and how far its points lie from them (`rms`); what is none of these is told as `freeform`. By them the scan can be put on the axes (`place`), cut into a sketch of lines, arcs and circles (`section`), and made a solid of exact faces (`solid`). `freeform` lays a freeform body over it instead, for shapes that are no row of planes and cylinders: a cage of quads whose smooth surface lies on the scan, which the tool `freeform` edits. Lengths are mm in the model's coordinates. For a mesh a CAD system wrote `mesh_to_solid` is the better tool.",
         "inputSchema": {"type": "object", "required": ["body"], "properties": {
             "body": {"type": "string", "description": "the mesh of the scan"},
             "tolerance": {"type": "number", "description": "how far a point may lie from the surface it was measured on; by the mesh's noise without it"},
@@ -28,6 +28,12 @@ pub(crate) fn tools() -> Vec<Value> {
                 "axis": {"type": "string", "enum": ["x", "y", "z"]}, "at": number,
                 "name": {"type": "string", "description": "makes a sketch of its outlines by this name"}}},
             "solid": {"type": "string", "description": "makes a solid by this name; its freeform faces stay triangles. The scan must be closed"},
+            "roundings": {"description": "edges of the solid that the scan shows rounded by too little to be faces, measured on it: true makes them fillets as measured (sizes by `round`); a list of `size` and `chamfer` in the order they are told changes them, a size of 0 leaves them sharp; without it they are only told", "anyOf": [{"type": "boolean"}, {"type": "array", "items": {"type": "object", "properties": {"size": number, "chamfer": {"type": "boolean"}}}}]},
+            "freeform": {"type": "object", "description": "a freeform body laid over the scan", "required": ["name"], "properties": {
+                "name": {"type": "string"},
+                "faces": {"type": "integer", "description": "about how many faces its cage has (default 600, at most 8000)"},
+                "within": {"type": "number", "description": "how near 95 of 100 points are to lie: the faces are doubled until they do"},
+                "sharp": {"type": "number", "description": "edges that turn by this many degrees or more stay sharp (default 35); 0 for none"}}},
             "most": {"type": "integer", "description": "how many faces to tell of, the largest first (default 100)"}}}}),
     ]
 }
@@ -222,8 +228,65 @@ impl Session {
                 "spheres": n.spheres, "tori": n.tori, "of_triangles": n.facets,
                 "given_up": m.given_up, "scan_off": {"rms": round(m.off[0] * scale),
                 "at_95_percent": round(m.off[1] * scale), "most": round(m.off[2] * scale)}});
-            let body = self.push(name, Geometry::Brep(Arc::new(m.part)), at, None);
+            let part = Arc::new(m.part);
+            let all = r.roundings(&part, step);
+            let mut groups = regions::by_size(&all);
+            let told: Vec<Value> = (groups.iter())
+                .map(|g| {
+                    json!({"size": round(g.size * scale), "edges": g.edges,
+                        "length": round(g.long * scale), "chamfer": g.chamfer})
+                })
+                .collect();
+            out["solid"]["roundings"] = json!(told);
+            let wanted = match args.get("roundings") {
+                Some(Value::Array(list)) => {
+                    for (i, g) in groups.iter_mut().enumerate() {
+                        let Some(w) = list.get(i) else {
+                            continue;
+                        };
+                        if let Some(size) = w.get("size").and_then(Value::as_f64) {
+                            g.size = size / scale;
+                        }
+                        g.chamfer = flag(w, "chamfer", g.chamfer);
+                    }
+                    true
+                }
+                _ => flag(args, "roundings", false),
+            };
+            let mut geom = Geometry::Brep(part.clone());
+            if wanted && !groups.is_empty() {
+                let r = regions::rounded(&part, &all, &groups, &|_| {});
+                out["solid"]["rounded"] =
+                    json!({"edges": r.edges, "features": r.steps, "left_sharp": r.left});
+                geom = r.geom;
+            }
+            let body = self.push(name, geom, at, None);
             out["solid"]["body"] = json!(body);
+        }
+        if let Some(f) = args.get("freeform").filter(|f| !f.is_null()) {
+            let name = string(f, "name")?;
+            let number = |k: &str, usual: f64| match f.get(k) {
+                None | Some(Value::Null) => Ok(usual),
+                Some(v) => (v.as_f64().filter(|v| v.is_finite() && *v >= 0.0))
+                    .ok_or(format!("'{k}' is a number, not below 0")),
+            };
+            let (within, sharp) = (number("within", 0.0)?, number("sharp", 35.0)?);
+            let how = nurbix_brep::drape::Drape {
+                faces: number("faces", 600.0)? as usize,
+                even: 0.001,
+                within: (within > 0.0).then_some(within / scale),
+                sharp: (sharp > 0.0).then(|| sharp.to_radians()),
+            };
+            let d = nurbix_brep::drape::draped(&mesh, &how)?;
+            out["freeform"] = json!({"faces": d.cage.faces.len(), "sharp_edges": d.cage.sharp.len(),
+                "scan_off": {"rms": round(d.off[0] * scale),
+                "at_95_percent": round(d.off[1] * scale), "most": round(d.off[2] * scale)}});
+            let geom = Geometry::Freeform {
+                cage: Arc::new(d.cage),
+                rough: false,
+            };
+            let body = self.push(name, geom, at, None);
+            out["freeform"]["body"] = json!(body);
         }
         self.refresh();
         Ok(text(out.to_string()))
@@ -291,6 +354,65 @@ mod tests {
         let want = nurbix_brep::tessellate_part(&part, &nurbix_brep::TessParams::for_part(&part));
         let off = made.signed_volume() / want.0.signed_volume() - 1.0;
         assert!(off.abs() < 3e-3, "{off}");
+
+        // edges rounded by less than shows as a face come back as a fillet
+        let cube = nurbix_brep::primitives::box_part(30.0, 24.0, 15.0);
+        let up = |i: &usize| {
+            let e = &cube.edges()[*i];
+            (e.start - e.end).z.abs() > 1.0
+        };
+        let up: Vec<usize> = (0..cube.edges().len()).filter(up).collect();
+        let part = nurbix_brep::fillet::fillet_edges(&cube, &up, 1.0).unwrap();
+        let fine = nurbix_brep::TessParams {
+            deflection: 0.01,
+            ..nurbix_brep::TessParams::for_part(&part)
+        };
+        let mut mesh = nurbix_brep::tessellate_part(&part, &fine).0;
+        mesh.weld(1e-6);
+        let mesh = crate::regions::tests::scan_of(&mesh, 0.5);
+        s.push(
+            "other",
+            Geometry::Mesh(Arc::new(mesh)),
+            Xform::IDENTITY,
+            None,
+        );
+        let (t, e) = tool(
+            &mut s,
+            "scan_faces",
+            json!({"body": "other", "round": 0.5, "solid": "cube", "roundings": true}),
+        );
+        assert!(!e, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(
+            (&v["solid"]["roundings"][0]["size"], &v["solid"]["rounded"]),
+            (
+                &json!(1.0),
+                &json!({"edges": 4, "features": 1, "left_sharp": 0})
+            ),
+            "{t}"
+        );
+        let i = s.index("cube").unwrap();
+        assert!(
+            matches!(&s.bodies[i].geom, Geometry::Fillet { size, more, .. } if *size == 1.0 && more.len() == 3)
+        );
+        let volume = s.world_mesh("cube").unwrap().signed_volume();
+        let full = (30.0 * 24.0 - (4.0 - std::f64::consts::PI)) * 15.0;
+        assert!((volume / full - 1.0).abs() < 3e-3, "{volume} for {full}");
+
+        // a freeform body over it, its edges sharp
+        let (t, e) = tool(
+            &mut s,
+            "scan_faces",
+            json!({"body": "scan", "freeform": {"name": "draped", "faces": 900, "sharp": 40}}),
+        );
+        assert!(!e, "{t}");
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert!(v["freeform"]["sharp_edges"].as_u64() > Some(60), "{t}");
+        let near = v["freeform"]["scan_off"]["at_95_percent"].as_f64().unwrap();
+        assert!(near < 0.25, "{t}");
+        let over = s.world_mesh("draped").unwrap();
+        let off = over.signed_volume() / want.0.signed_volume() - 1.0;
+        assert!(off.abs() < 0.01, "{off}");
 
         let (t, e) = tool(&mut s, "scan_faces", json!({"body": "block"}));
         assert!(e && t.contains("no mesh"), "{t}");
