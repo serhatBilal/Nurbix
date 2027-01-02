@@ -242,7 +242,7 @@ fn tools() -> Value {
          "inputSchema": schema(json!({"body": body}), &["body"])},
         {"name": "smooth", "description": "Smooth a mesh body (10 Taubin steps, which keep its size).",
          "inputSchema": schema(json!({"body": body}), &["body"])},
-        {"name": "deviation", "description": "How far the points of a scan (.xyz, .ply, .pcd, .stl, .obj) lie from a body: the smallest, largest, mean and RMS distance and how many are within `tolerance` (default 0.1 mm).",
+        {"name": "deviation", "description": "How far the points of a scan (.e57, .ply, .pcd, .ptx, .xyz, .stl, .obj) lie from a body, as they are (`scan` lays them on it first): the smallest, largest, mean and RMS distance and how many are within `tolerance` (default 0.1 mm).",
          "inputSchema": schema(json!({"body": body, "points": {"type": "string"}, "tolerance": {"type": "number"}}), &["body", "points"])},
         {"name": "relief", "description": "A relief (lithophane) from a picture (.png, .jpg) or a table of heights (.csv, .txt): a mesh body `width` wide on a base `base` thick, rising `height` where the picture is light (dark with `invert`).",
          "inputSchema": schema(json!({"path": {"type": "string"}, "width": {"type": "number"}, "height": {"type": "number"},
@@ -293,6 +293,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_pipes::tools());
     all.extend(crate::mcp_hoses::tools());
     all.extend(crate::mcp_harness::tools());
+    all.extend(crate::mcp_scans::tools());
     all.extend(crate::mcp_looks::tools());
     all.extend(crate::mcp_render::tools());
     all.push(crate::mcp_film::tool());
@@ -330,7 +331,7 @@ fn tools() -> Value {
             "idempotentHint": read_only,
             "openWorldHint": matches!(
                 name.as_str(),
-                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "render" | "render_file" | "film" | "cam" | "machining" | "turning" | "wire_cutting" | "motion" | "strength" | "deviation" | "relief" | "compare"
+                "open" | "insert" | "exchange" | "family" | "export" | "drawing" | "render" | "render_file" | "film" | "cam" | "machining" | "turning" | "wire_cutting" | "motion" | "strength" | "deviation" | "scan" | "relief" | "compare"
             ),
         });
     }
@@ -722,6 +723,7 @@ impl Session {
             "pipes" => self.pipes(args),
             "hose" => self.hose(args),
             "harness" => self.harness(args),
+            "scan" => self.scan(args),
             "paint" => self.paint(args),
             "gusset_plates" => self.gusset_plates(args),
             "end_plates" => self.end_plates(args),

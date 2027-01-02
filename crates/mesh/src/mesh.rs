@@ -487,6 +487,27 @@ impl TriMesh {
         }
     }
 
+    /// Lets go of the corners no triangle has.
+    pub fn used_only(&mut self) {
+        let mut names = vec![u32::MAX; self.vertices.len()];
+        for v in self.triangles.iter().flatten() {
+            names[*v as usize] = 0;
+        }
+        let keep: Vec<bool> = names.iter().map(|n| *n == 0).collect();
+        let kept = names.iter_mut().zip(&keep).filter(|(_, k)| **k);
+        kept.zip(0..).for_each(|((name, _), n)| *name = n);
+        let whole = self.normals.len() == self.vertices.len();
+        let mut at = 0..;
+        self.vertices.retain(|_| keep[at.next().unwrap_or(0)]);
+        if whole {
+            let mut at = 0..;
+            self.normals.retain(|_| keep[at.next().unwrap_or(0)]);
+        }
+        for v in self.triangles.iter_mut().flatten() {
+            *v = names[*v as usize];
+        }
+    }
+
     /// Edge-manifold, closed check: every undirected edge used by exactly two
     /// triangles with opposite orientation. Meshes must be welded first.
     pub fn is_watertight(&self) -> bool {

@@ -48,6 +48,13 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         // what is shown: the exploded view's places too
         let bounds = world_bounds(&self.shown_bodies(), &self.cache, true);
+        let bounds = match (bounds, self.scans_shown()) {
+            (Some((a, b)), Some((c, d))) => Some((
+                Vec3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
+                Vec3::new(b.x.max(d.x), b.y.max(d.y), b.z.max(d.z)),
+            )),
+            (a, b) => a.or(b),
+        };
         if let Some((mut lo, mut hi)) = bounds {
             // with the callouts given to them, as they stand beside
             self.refresh_pmi();
@@ -248,6 +255,12 @@ impl NurbixApp {
                 .is_some_and(|p| self.harness_click(rect, p))
         {
             // (a connector or a bundle of a cable harness)
+        } else if resp.clicked_by(PointerButton::Primary)
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|p| self.scans_click(rect, p))
+        {
+            // (a place on a scan, or the same one on what it is laid onto)
         } else if resp.clicked_by(PointerButton::Primary)
             && self.infill.is_some()
             && resp
@@ -509,6 +522,7 @@ impl NurbixApp {
                     scene.ref_lines.extend(thread_ring(&h));
                 }
             }
+            scene.instanced.extend(self.scans_drawn());
             self.scene = Some(Arc::new(scene));
             self.scene_gen += 1;
         }
@@ -553,6 +567,7 @@ impl NurbixApp {
         self.draw_toolpaths(ui, rect);
         self.draw_cut2d(ui, rect);
         self.draw_deviation(ui, rect);
+        self.draw_scan_pairs(ui, rect);
         self.draw_gcode(ui, rect);
         self.draw_motion_paths(ui, rect);
         self.draw_forces(ui, rect);

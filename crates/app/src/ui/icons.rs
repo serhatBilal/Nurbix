@@ -33,6 +33,7 @@ pub enum Icon {
     FullRound,
     Thread,
     MeshSolid,
+    Scan,
     MeshRepair,
     Mold,
     Measure,
@@ -498,6 +499,17 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
             line(&[(0.28, 0.16), (0.28, 0.84)]);
             line(&[(0.72, 0.16), (0.72, 0.84)]);
+        }
+        // a part under a scanner's light: dots along a curve, the beam
+        Icon::Scan => {
+            line(&[(0.50, 0.10), (0.20, 0.52)]);
+            line(&[(0.50, 0.10), (0.80, 0.52)]);
+            closed(&[(0.38, 0.06), (0.62, 0.06), (0.62, 0.16), (0.38, 0.16)]);
+            for k in 0..7 {
+                let t = k as f32 / 6.0;
+                let x = 0.12 + 0.76 * t;
+                circle(x, 0.84 - 0.26 * (PI * t).sin(), 0.022);
+            }
         }
         Icon::MeshSolid => {
             closed(&[(0.12, 0.80), (0.30, 0.30), (0.56, 0.62)]);
@@ -1617,7 +1629,7 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 167] = [
+pub const ALL: [Icon; 168] = [
     Icon::New,
     Icon::Open,
     Icon::Save,
@@ -1645,6 +1657,7 @@ pub const ALL: [Icon; 167] = [
     Icon::FullRound,
     Icon::Thread,
     Icon::MeshSolid,
+    Icon::Scan,
     Icon::MeshRepair,
     Icon::Mold,
     Icon::Measure,

@@ -109,20 +109,64 @@ pub fn import_file(path: &Path) -> Result<Imported, String> {
         "jt" => import_jt(path, &stem),
         "fcstd" | "brep" | "brp" => import_occt(path, &ext, &stem),
         "3dm" => import_3dm(path, &stem),
+        "ply" if !is_cloud(path) => import_mesh(path, &ext, &stem),
+        "ply" | "e57" | "pcd" | "ptx" | "pts" | "xyz" | "asc" => import_cloud(path, &ext, &stem),
         _ => Err(format!("unsupported file type '.{ext}'")),
     }
 }
 
+/// Whether a file holds points alone: a scanner's file, which is opened among the scans.
+pub fn is_cloud(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("e57" | "pcd" | "ptx" | "pts" | "xyz" | "asc") => true,
+        // (a PLY file may be a mesh: its head says so)
+        Some("ply") => {
+            use std::io::Read;
+            let mut head = Vec::new();
+            let read = std::fs::File::open(path).map(|f| f.take(4096).read_to_end(&mut head));
+            let head = String::from_utf8_lossy(&head);
+            let mut lines = head
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("element face"));
+            read.is_ok() && lines.next().is_none_or(|n| n.trim() == "0")
+        }
+        _ => false,
+    }
+}
+
+/// The scans of a file made a mesh of, as their points bear.
+fn import_cloud(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
+    let scans = crate::scans::read(path, None)?;
+    let points: usize = scans.iter().map(|s| s.scan.points.len()).sum();
+    let mesh = crate::scans::surface(&scans, crate::scans::Make::default())?;
+    let tris = mesh.triangles.len();
+    let geom = Geometry::Mesh(Arc::new(mesh));
+    Ok(Imported {
+        tree: None,
+        bodies: vec![new_body(geom, stem.to_string(), None)],
+        summary: format!(
+            "Imported {} ({points} points made {tris} triangles)",
+            path.display()
+        ),
+        facts: vec![("format", ext.to_ascii_uppercase())],
+    })
+}
+
 fn import_mesh(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mesh = if ext == "obj" {
+    let mesh = if ext == "ply" {
+        nurbix_mesh::points::read_ply(&bytes)?.mesh()
+    } else if ext == "obj" {
         let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
         io::read_obj(&text).map_err(|e| e.to_string())?
     } else {
         io::read_stl(&bytes).map_err(|e| e.to_string())?
     };
     let tris = mesh.triangles.len();
-    let format = if ext == "obj" { "OBJ" } else { "STL" };
+    let format = ext.to_ascii_uppercase();
     Ok(Imported {
         tree: None,
         bodies: vec![new_body(
@@ -131,7 +175,7 @@ fn import_mesh(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
             None,
         )],
         summary: format!("Imported {} ({tris} triangles)", path.display()),
-        facts: vec![("format", format.into())],
+        facts: vec![("format", format)],
     })
 }
 

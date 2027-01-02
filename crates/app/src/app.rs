@@ -104,6 +104,7 @@ pub(crate) use rules::READY as READY_RULES;
 mod flexes;
 mod samples;
 mod scales;
+mod scans;
 mod script;
 pub(crate) mod sheet_pmi;
 mod sheet_tables;
@@ -491,6 +492,7 @@ pub struct NurbixApp {
     render: render::RenderState,
     film: films::FilmState,
     pages: pages::PageState,
+    scans: Box<scans::ScansState>,
     mold: mold::MoldState,
     plugins_open: bool,
     plugin_log: String,
@@ -915,6 +917,7 @@ impl NurbixApp {
             render: render::RenderState::default(),
             film: films::FilmState::default(),
             pages: pages::PageState::default(),
+            scans: Box::default(),
             mold: mold::MoldState::default(),
             plugins_open: false,
             plugin_log: String::new(),
@@ -1603,6 +1606,7 @@ impl eframe::App for NurbixApp {
         self.drill_dialog_ui(ctx);
         self.cut2d_dialog_ui(ctx);
         self.deviation_dialog_ui(ctx);
+        self.scans_ui(ctx);
         self.relief_dialog_ui(ctx);
         self.tool_library_ui(ctx);
         self.controllers_ui(ctx);

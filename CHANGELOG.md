@@ -27,6 +27,10 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   without a network or anything to install. Whoever gets it turns it, looks through its tree, reads masses and part
   numbers, cuts it open, measures it by its true faces and edges, takes it apart and plays its motion. It is chosen
   what goes with it; the exact surfaces and the features never do. `nurbix convert part.step part.html`, too.
+- **3D scans** (Modify ▸ Scans): points from a scanner (E57, PLY, PCD, PTX, PTS, XYZ) are cleaned, laid over one
+  another and onto a body without a first guess, compared with it in colors, and made one closed mesh of. A scan
+  that could lie in more than one way is marked instead of guessed; three clicks lay it by hand. On the command
+  line (`nurbix convert scan.e57 part.stl`) and for the assistant (`scan`), too.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.

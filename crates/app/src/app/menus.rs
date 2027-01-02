@@ -53,6 +53,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SketchSplit => "lines drawn on the face part it: its pieces take a load, a draft or a round each by itself, the body stays as it is",
         Cmd::SplitFaces => "the faces of the selected body parted where a plane crosses them, the body still one: for draft from a parting line, loads and rounds on part of a face",
         Cmd::Unify => "neighbouring faces of one plane, cylinder or cone made one face, and edges of one line or circle one edge",
+        Cmd::Scans => "points measured by a scanner (E57, PLY, PCD, PTX, XYZ) cleaned, laid over one another and onto a body, and made a mesh of",
         Cmd::MeshToSolid => "a closed mesh (STL, OBJ, 3MF, JT) made a solid: its planes, cylinders, cones, spheres and tori exact faces, free-form ones faces of triangles",
         Cmd::Lattice => "a body's inside made of a cell repeated over and over (gyroid, honeycomb, octet struts and others), under a skin or without one: light and stiff, for 3D printing",
         Cmd::Minkowski => "a body swept over a convex one: rounded by a ball, grown by a box",
@@ -78,7 +79,7 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::SimulateStock => "the paths made so far cut a block of stock: material left, gouges, rapids through stock, cuts above the flutes",
         Cmd::Comb => "how the picked curves, or the lines of the picked face, bend: teeth as high as the curvature",
         Cmd::Joins => "whether the faces of a body, or at two picked edges, meet with a gap, at an angle, tangent (G1), with one curvature (G2) or smoother (G3), with the numbers",
-        Cmd::Deviation => "a point cloud or mesh (XYZ, PCD, PLY, STL, OBJ) coloured by its distance to the selected body",
+        Cmd::Deviation => "a point cloud or mesh (E57, PLY, PCD, XYZ, STL, OBJ) coloured by its distance to the selected body",
         Cmd::LevelOfDetail => "Bodies under 48 pixels on screen drawn coarse, out of view or under a pixel not drawn (bodies shown as they are)",
         Cmd::Mate => "places a body on another by a face, an axis or a sphere of each: pick the two, then how they hold together",
         Cmd::Looks => "what a body or a single face looks like: metal, plastic, glass, wood, a lamp, a color of its own, a pattern in its true size, a picture stuck on",
@@ -495,6 +496,7 @@ impl NurbixApp {
                 self.item(ui, Cmd::SplitFaces, Some(Icon::SplitFace));
                 self.items(ui, &[Cmd::Unify, Cmd::Mold]);
                 ui.separator();
+                self.item(ui, Cmd::Scans, Some(Icon::Scan));
                 self.items(
                     ui,
                     &[

@@ -176,6 +176,7 @@ impl NurbixApp {
                 &[
                     "step", "stp", "igs", "iges", "x_t", "xmt_txt", "x_b", "xmt_bin", "jt", "stl",
                     "obj", "3mf", "dxf", "dwg", "svg", "FCStd", "fcstd", "brep", "brp", "3dm",
+                    "ply", "e57", "pcd", "ptx", "pts", "xyz", "asc",
                 ],
             )
             .set_title(tr("Import"))
@@ -197,6 +198,11 @@ impl NurbixApp {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
+        let (clouds, paths): (Vec<PathBuf>, Vec<PathBuf>) =
+            (paths.into_iter()).partition(|p| crate::files::is_cloud(p));
+        if !clouds.is_empty() {
+            self.scans_open(clouds);
+        }
         for p in paths {
             let is = |e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
             if is("png") || is("jpg") || is("jpeg") {
@@ -226,6 +232,10 @@ impl NurbixApp {
     /// Read `path` in the background, the interface going on meanwhile, its bodies added when
     /// it is read (a sketch from a drawing is read at once).
     pub fn import_later(&mut self, path: &std::path::Path) {
+        if crate::files::is_cloud(path) {
+            self.scans_open(vec![path.to_path_buf()]);
+            return;
+        }
         if is_drawing(path) {
             self.import_drawing(path);
             return;

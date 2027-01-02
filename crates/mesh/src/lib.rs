@@ -38,6 +38,7 @@ pub mod probe;
 pub mod relief;
 pub mod render;
 pub mod repair;
+pub mod scan;
 pub mod setup;
 pub mod shading;
 pub mod shapes;

@@ -533,6 +533,7 @@ impl NurbixApp {
             }
             (_, Some("chain")) => app.demo_chain(),
             (_, Some(d)) if d.starts_with("film") => app.demo_film(d),
+            (_, Some(d)) if d.starts_with("scans") => app.demo_scans(d),
             (_, Some("keyway")) => app.demo_keyway(),
             (_, Some("slider")) => app.demo_slider(),
             (_, Some(d)) if d.starts_with("linkage") => {
@@ -5358,5 +5359,32 @@ impl NurbixApp {
             scene(What::Together, Way::Round(120.0), 4.0),
         ];
         self.film_demo(scenes, 3.4);
+    }
+
+    /// Three scans of a bearing block, each from one side and as the scanner had it, beside the
+    /// block ("scans"); laid together and onto it ("scans-laid"); made a mesh of ("scans-mesh").
+    fn demo_scans(&mut self, what: &str) {
+        let part = crate::scans::tests::block();
+        let id = self.add(Geometry::Brep(std::sync::Arc::new(part.clone())), [0.0; 3]);
+        self.selected = Some(id);
+        refresh_cache(&self.bodies, &mut self.cache);
+        let views = crate::scans::tests::views(&part, 60_000, 0.02);
+        if what == "scans" {
+            self.scans_put(views);
+            self.fit_view();
+            return;
+        }
+        let laid = crate::scans::gather(&views);
+        let (mesh, _) =
+            nurbix_brep::tessellate_part(&part, &nurbix_brep::TessParams::for_part(&part));
+        let body = crate::scans::sampled(&mesh, 100_000);
+        self.scans_put(crate::scans::onto(&laid, &body, false).unwrap_or(laid));
+        if let Some(b) = self.bodies.iter_mut().find(|b| b.id == id) {
+            b.visible = false;
+        }
+        if what == "scans-mesh" {
+            self.scans_mesh();
+        }
+        self.fit_view();
     }
 }

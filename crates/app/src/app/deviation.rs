@@ -105,10 +105,7 @@ impl NurbixApp {
             return;
         }
         let Some(path) = rfd::FileDialog::new()
-            .add_filter(
-                tr("Scan"),
-                &["xyz", "asc", "txt", "pts", "pcd", "ply", "stl", "obj"],
-            )
+            .add_filter(tr("Scan"), &crate::scans::FILES)
             .pick_file()
         else {
             return;
@@ -117,27 +114,10 @@ impl NurbixApp {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let points = match ext.as_str() {
-            "stl" | "obj" => std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| {
-                    if ext == "obj" {
-                        let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-                        nurbix_mesh::io::read_obj(&text).map_err(|e| e.to_string())
-                    } else {
-                        nurbix_mesh::io::read_stl(&bytes).map_err(|e| e.to_string())
-                    }
-                })
-                .map(|mut m| {
-                    let size = m.bounds().map_or(1.0, |(lo, hi)| (hi - lo).length());
-                    m.weld(1e-7 * size);
-                    m.vertices
-                }),
-            _ => std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|d| nurbix_mesh::points::read(&d, &ext))
-                .map(|c| c.points),
-        };
+        let points = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|d| nurbix_mesh::points::read(&d, &ext))
+            .map(|c| c.points);
         match points {
             Ok(points) => {
                 self.deviation.name = path
@@ -183,7 +163,7 @@ impl NurbixApp {
         let st = &mut self.deviation;
         crate::ui::task_window(tr("Deviation")).show(ctx, |ui| {
             ui.weak(tr(
-                "A scan (XYZ, PCD, PLY, or a mesh's points) compared with the selected body: \
+                "A scan (E57, PLY, PCD, XYZ, or a mesh's points) compared with the selected body: \
                      each point's distance to it, outside positive.",
             ));
             ui.horizontal_wrapped(|ui| {
