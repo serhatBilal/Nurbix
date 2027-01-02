@@ -148,6 +148,9 @@ impl NurbixApp {
         self.pipes_input(ui, rect, &resp);
         self.hose_input(ui, rect, &resp);
         self.harness_input(ui, rect, &resp);
+        // (the click that gives a comment its place picks nothing)
+        let commenting = self.team_busy();
+        self.team_input(ui, rect, &resp);
         self.refresh_pmi();
         let tolerancing = self.tol_input(ui, rect, &resp) || self.look_input(ui, rect, &resp);
         let taken = tolerancing
@@ -157,6 +160,7 @@ impl NurbixApp {
             || self.pipes_busy()
             || self.hose_busy()
             || self.harness_busy()
+            || commenting
             || self.select_box(ui, rect, &resp);
         let mods = ui.input(|i| i.modifiers);
         let d = resp.drag_delta();
@@ -722,6 +726,7 @@ impl NurbixApp {
         self.hover_ui(ui, rect, &resp);
         self.tol_paint(ui, rect);
         self.look_paint(ui, rect);
+        self.team_paint(ui, rect);
         self.view_cube(ui, rect);
         self.view_bar(ui, rect);
         self.open_component_bar(ui, rect);

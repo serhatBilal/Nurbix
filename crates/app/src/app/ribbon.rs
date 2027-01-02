@@ -447,6 +447,13 @@ fn tabs() -> Vec<(&'static str, Vec<Section>)> {
                     ],
                 ),
                 (
+                    "Review",
+                    vec![
+                        (Run(Cmd::Comment), Icon::Comment, "Add comment"),
+                        (Run(Cmd::Team), Icon::People, "Team"),
+                    ],
+                ),
+                (
                     "Program",
                     vec![
                         (Run(Cmd::Plugins), Icon::Plugins, "Plugins"),

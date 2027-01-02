@@ -39,6 +39,12 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   its smooth surface laid on the points, sharp edges kept, as near as is asked. Edges rounded by too little to show as
   faces are measured on the scan and given back to the solid as fillets and chamfers, to be changed like any other. The
   assistant's tool is `scan_faces`.
+- **Working together** (File menu): projects in a folder several people share. Who opens one that is open at somebody
+  else is told who and where, and a file somebody else saved meanwhile is never written over unasked; that version
+  stays as a revision. Comments stand on places of the model, with arrows, boxes and words drawn over the view, answers
+  and a mark when they are done. A project is in work, for review, approved or obsolete: approving keeps a revision and
+  is written in the title blocks, and a change afterwards puts it in work again. All of it lies beside the project's
+  file; there is no server. The assistant's tools are `comments` and `approval`.
 - **Keyboard shortcuts of your own.** Help ▸ Keyboard shortcuts now changes them: click a command's keys and press
   the new ones. Every command of the menus and every tool of the sketcher can have keys; keys another command
   had are taken from it and the window says so.
@@ -323,6 +329,7 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   where they took minutes. Patterns in existing projects stay as they are.
 - **A ring cut through the wall of a tube** left its core on the wrong side of the hole and the cut failed.
 - **Small cuts into a barrel-shaped side** could be missed.
+- **A project opened by a double click**, or named on the command line, did not get into the list of recent files.
 - **Solids with two nearly flat faces side by side** were at times refused as not closed by Cut, Add and other steps.
 - **Points that crowd a spline** no longer hide it or take its clicks.
 - **Long edges seen in perspective are picked where they are clicked,** and a point measured on one is the point

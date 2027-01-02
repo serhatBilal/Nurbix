@@ -1398,6 +1398,8 @@ pub struct TitleBlock {
     pub material: String,
     pub number: String,
     pub revision: String,
+    /// Who approved it, and when.
+    pub approved: String,
 }
 
 /// "1:2", "5:1" and the like.

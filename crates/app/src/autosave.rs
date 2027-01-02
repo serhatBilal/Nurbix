@@ -176,6 +176,15 @@ impl Session {
         let _ = fs::remove_file(lock_path);
     }
 
+    /// The file it keeps locked as long as this Nurbix runs: its name alone in the usual
+    /// folder, as it is told to others.
+    pub fn lock_name(&self) -> String {
+        let usual = self.lock_path.parent() == folder().as_deref();
+        let name = self.lock_path.file_name().filter(|_| usual);
+        let name = name.unwrap_or(self.lock_path.as_os_str());
+        name.to_string_lossy().into_owned()
+    }
+
     /// A job that writes `text` off the interface thread.
     pub fn writer(&self) -> Writer {
         Writer {

@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod approval;
 mod assembly;
 #[cfg(test)]
 mod assembly_measure;
@@ -36,6 +37,7 @@ mod flat;
 mod frames;
 mod gpu;
 mod harness;
+mod hold;
 mod holding;
 mod hole;
 mod hosing;
@@ -91,6 +93,7 @@ mod mcp_sheets;
 mod mcp_speeds;
 mod mcp_steps;
 mod mcp_strength;
+mod mcp_team;
 mod mcp_tolerances;
 mod mcp_wire_cut;
 mod mcp_wires;
@@ -115,6 +118,7 @@ mod prefs;
 mod printing;
 mod puck;
 mod regions;
+mod remarks;
 mod revisions;
 mod rules;
 mod scans;

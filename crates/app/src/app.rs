@@ -117,6 +117,7 @@ mod solids;
 mod surfaces;
 mod sweeps;
 mod tabs;
+mod team;
 mod templates;
 mod tolerances;
 mod tools;
@@ -487,6 +488,11 @@ pub struct NurbixApp {
     motion_steps: usize,
     /// File ▸ Revisions: open, the note for the next one, the last comparison (revision, lines).
     revisions_open: bool,
+    /// Others at the project: who has it open, comments, its approval.
+    team: Box<team::TeamState>,
+    /// A step of the approval is being saved, not a change of the model.
+    stepping: bool,
+    window: egui::Context,
     revision_note: String,
     revision_diff: Option<(u32, Vec<String>)>,
     /// Plugins: the manager window, the last run's log, and a run going on.
@@ -813,6 +819,11 @@ impl NurbixApp {
         });
         let autosave = (screenshot_free && demo.is_none() && crate::autosave::enabled())
             || crate::autosave::forced();
+        // (before the file named at the start is opened: others are told by it who has it open)
+        if let Some(dir) = crate::autosave::folder().filter(|_| autosave) {
+            app.recover = crate::autosave::leftovers(&dir);
+            app.autosave = crate::autosave::Session::start(&dir).ok();
+        }
         app.set_scene(open, demo.as_deref());
         // NURBIX_BENCH_GRID: a large made-up assembly to measure on
         if let Some(grid) = crate::bench::grid_from_env(app.next_id) {
@@ -821,10 +832,6 @@ impl NurbixApp {
             app.upload_pending = true;
             // built in the background as an opened file is, the view fitted once it is
             app.fit_pending = true;
-        }
-        if let Some(dir) = crate::autosave::folder().filter(|_| autosave) {
-            app.recover = crate::autosave::leftovers(&dir);
-            app.autosave = crate::autosave::Session::start(&dir).ok();
         }
         // a real session is told of an earlier crash's report
         if screenshot_free && demo.is_none() {
@@ -914,6 +921,9 @@ impl NurbixApp {
             motion: None,
             motion_steps: 24,
             revisions_open: false,
+            team: Box::default(),
+            stepping: false,
+            window: ctx.clone(),
             revision_note: String::new(),
             revision_diff: None,
             render: render::RenderState::default(),
@@ -1506,9 +1516,11 @@ impl eframe::App for NurbixApp {
                         .sum();
                     ui.weak(tf!("{} bodies · {} triangles", self.bodies.len(), tris));
                     self.rules_status(ui);
+                    self.team_status(ui);
                 });
             });
         });
+        self.team_strip(ui);
         // the side panels fold away on a narrow window: the properties first, then the tree
         let fit = panels_fit(ui.max_rect().width());
         if self.panels_fit != Some(fit) {
@@ -1630,6 +1642,7 @@ impl eframe::App for NurbixApp {
         self.moving_ui(ctx);
         self.motion_study_ui(ctx);
         self.revisions_ui(ctx);
+        self.team_ui(ctx);
         self.plugins_ui(ctx);
         self.render_ui(ctx);
         self.film_ui(ctx);
@@ -1785,6 +1798,7 @@ impl eframe::App for NurbixApp {
         }
         self.recover_ui(ctx);
         self.autosave_tick(ctx);
+        self.team_tick();
         self.part_files_tick(ctx);
         self.handle_screenshot(ctx);
         self.bench_tick(ctx, started);

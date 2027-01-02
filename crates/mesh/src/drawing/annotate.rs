@@ -3363,7 +3363,7 @@ pub(super) fn layout_on(views: &[View], ann: &Annotations, title: &str, paper: [
     let cells = [
         [("Drawn by", &t.drawn_by), ("Date", &t.date)],
         [("Material", &t.material), ("Drawing no.", &t.number)],
-        [("Revision", revision), ("", revision)],
+        [("Revision", revision), ("Approved by", &t.approved)],
     ];
     if arrange::has_fields(ann) {
         let (x0, x1, y0) = if above > 0.0 {
@@ -3386,7 +3386,8 @@ pub(super) fn layout_on(views: &[View], ann: &Annotations, title: &str, paper: [
                 line(&mut sheet, [x0, top], [x1, top], Kind::Thin);
             }
             for (c, (label, value)) in pair.iter().enumerate() {
-                if label.is_empty() {
+                // (who approved it is told once somebody has)
+                if *label == "Approved by" && value.trim().is_empty() {
                     continue;
                 }
                 let x = x0 + 42.0 * c as f64 + 2.0;

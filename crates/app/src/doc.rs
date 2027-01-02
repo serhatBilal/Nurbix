@@ -2709,6 +2709,8 @@ struct FileDto {
     strength: Vec<crate::strength::Study>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chains: Vec<crate::chain::Chain>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    approval: Vec<crate::approval::Step>,
     #[serde(default, skip_serializing_if = "crate::cutting::Stock::usual")]
     stock: crate::cutting::Stock,
 }
@@ -3345,6 +3347,7 @@ fn sheet_dto(d: &nurbix_mesh::drawing::Setup) -> DrawingDto {
             material: d.title.material.clone(),
             number: d.title.number.clone(),
             revision: d.title.revision.clone(),
+            approved: d.title.approved.clone(),
         }),
         offsets: d.offsets.clone(),
         edits: d
@@ -3458,6 +3461,7 @@ fn setup_of(d: DrawingDto) -> nurbix_mesh::drawing::Setup {
             material: t.material,
             number: t.number,
             revision: t.revision,
+            approved: t.approved,
         }),
         offsets: d.offsets.into_iter().filter(|(_, o)| finite(o)).collect(),
         edits: d
@@ -3625,6 +3629,8 @@ struct TitleDto {
     material: String,
     number: String,
     revision: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    approved: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -3730,6 +3736,8 @@ pub struct Settings {
     pub strength: Vec<crate::strength::Study>,
     /// The tolerance chains.
     pub chains: Vec<crate::chain::Chain>,
+    /// The steps on its way to the workshop: sent for review, approved and so on.
+    pub approval: Vec<crate::approval::Step>,
     /// The bars members are cut from.
     pub stock: crate::cutting::Stock,
 }
@@ -5271,6 +5279,7 @@ pub fn save_project(bodies: &(impl Bodies + ?Sized), settings: &Settings) -> Str
         motion: settings.motion.clone(),
         strength: settings.strength.clone(),
         chains: settings.chains.clone(),
+        approval: settings.approval.clone(),
         stock: settings.stock.clone(),
     };
     serde_json::to_string(&dto).expect("document serialises")
@@ -5346,6 +5355,7 @@ pub fn load_project(text: &str, rev_start: u64) -> Result<(Model, Settings), Str
         motion: dto.motion,
         strength: dto.strength,
         chains: dto.chains,
+        approval: dto.approval,
         stock: dto.stock,
     };
     let thin: Vec<bool> = dto.bodies.iter().map(|b| b.geom.is_none()).collect();

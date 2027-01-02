@@ -236,6 +236,7 @@ impl Session {
                     }
                 }
                 self.bodies = m;
+                self.project_is(path, &data);
             } else if mated || !m.assembly.comps.is_empty() {
                 let read = crate::partfile::read(path, None, &[])?;
                 let def = self.put_part(read, None);

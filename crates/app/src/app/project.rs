@@ -3,23 +3,41 @@
 use super::*;
 
 impl NurbixApp {
-    pub(super) fn save_to(&mut self, path: PathBuf) {
+    /// Writes the project to `path`. Whether that was done: where somebody else would lose
+    /// something by it, it is asked first.
+    pub(super) fn save_to(&mut self, path: PathBuf) -> bool {
+        if !self.may_save(&path) {
+            return false;
+        }
+        // (what was approved and is another model now is in work again)
+        if self.dirty && !self.stepping {
+            let (who, when) = (crate::hold::name(), crate::hold::now());
+            crate::approval::changed(&mut self.settings, &who, when);
+        }
         let text = crate::partfile::text_at(&self.bodies, &self.settings, &path);
+        self.keep_theirs(&path);
         match crate::autosave::write_whole(&path, &text) {
             Ok(()) => {
                 self.status = tf!("Saved {}", path.display());
                 self.remember_file(&path);
+                self.wrote_file(&path, &text);
                 self.path = Some(path);
                 self.dirty = false;
                 self.work_saved();
+                true
             }
-            Err(e) => self.status = tf!("Save failed: {}", e),
+            Err(e) => {
+                self.status = tf!("Save failed: {}", e);
+                false
+            }
         }
     }
 
     pub(super) fn save(&mut self) {
         match self.path.clone() {
-            Some(p) => self.save_to(p),
+            Some(p) => {
+                self.save_to(p);
+            }
             None => self.save_as(),
         }
     }
@@ -38,6 +56,7 @@ impl NurbixApp {
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 if self.load_project_text(&text, Some(path)) {
+                    self.watch_file(path, crate::hold::Base::Text(&text));
                     self.work_saved();
                     self.remember_file(path);
                     self.status = tf!("Opened {}", path.display());
@@ -74,6 +93,7 @@ impl NurbixApp {
                 self.redo.clear();
                 self.upload_pending = true;
                 self.fit_pending = true;
+                *self.team = Default::default();
                 self.path = path.map(|p| p.to_path_buf());
                 self.dirty = false;
                 self.apply_parameters();
@@ -151,6 +171,7 @@ impl NurbixApp {
     /// The project is closed, or Nurbix ends: its autosave goes, or stays for the next start
     /// where it has unsaved work and `keep` says so.
     pub(super) fn end(&mut self, keep: bool) {
+        self.unwatch();
         let Some(session) = self.autosave.take() else {
             return;
         };
@@ -229,6 +250,9 @@ impl NurbixApp {
             Ok(text) => {
                 if self.load_project_text(&text, l.meta.original.as_deref()) {
                     // the work is this session's now: unsaved, and autosaved as its own
+                    if let Some(p) = &l.meta.original {
+                        self.watch_file(p, crate::hold::Base::At(l.meta.time));
+                    }
                     self.dirty = true;
                     self.edits += 1;
                     self.autosaved.1 = std::time::Instant::now() - crate::autosave::interval();
@@ -246,8 +270,10 @@ impl NurbixApp {
             self.status = tr("Save the project first").into();
             return;
         };
+        if !self.save_to(path.clone()) {
+            return;
+        }
         let text = crate::partfile::text_at(&self.bodies, &self.settings, &path);
-        self.save_to(path.clone());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -285,6 +311,7 @@ impl NurbixApp {
                 self.fit_pending = true;
                 // not the project file any more: saving asks where
                 self.path = None;
+                self.unwatch();
                 self.dirty = true;
                 self.revision_diff = None;
                 self.status = tf!("Opened revision {} (not saved: Save as keeps it)", n);

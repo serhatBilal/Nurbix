@@ -58,7 +58,7 @@ pub(crate) fn tools() -> Vec<Value> {
             "tolerances": {"type": "object", "properties": {"position": {"type": "number"}, "flatness": {"type": "number"},
                 "perpendicularity": {"type": "number"}, "general": {"type": "string"}}},
             "title": {"type": "object", "properties": {"title": {"type": "string"}, "drawn_by": {"type": "string"},
-                "date": {"type": "string"}, "material": {"type": "string"}, "number": {"type": "string"}, "revision": {"type": "string"}}},
+                "date": {"type": "string"}, "material": {"type": "string"}, "number": {"type": "string"}, "revision": {"type": "string"}, "approved": {"type": "string", "description": "who approved it and when (`approval` writes it)"}}},
             "hole_table": {"description": "the round holes of a view in a table (tag, X and Y from its corner, size, depth) in place of their callouts: a side's name, or true for the one with the most (a sheet of a single part)"},
             "cut_table": {"type": "boolean", "description": "what the members of the frames drawn are cut from in a table, each piece with a balloon in the isometric view"},
             "exploded": {"type": "boolean", "description": "the bodies taken apart, as `explode` has them"},
@@ -342,6 +342,7 @@ impl Session {
                 ("material", &mut s.title.material),
                 ("number", &mut s.title.number),
                 ("revision", &mut s.title.revision),
+                ("approved", &mut s.title.approved),
             ] {
                 *to = word(t, key).unwrap_or_default();
             }

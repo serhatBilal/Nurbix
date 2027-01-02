@@ -161,6 +161,7 @@ Analysis results are estimates for design, not certified calculations: check imp
 - **File ▸ Export ▸ Web page…** makes one file that shows the model in any browser, on a phone too: to turn, cut open, measure, take apart and move. Send it to someone who has no CAD program. It holds triangles only, not how the model is made; choose whether masses and measuring go with it.
 - Projects are `.nbx` files. **File ▸ Open recent** lists the latest ones.
 - Unsaved work is saved in the background every two minutes; after a crash or power cut the next start offers it back.
+- **Several people, one folder:** who opens a project that is open at somebody else is told so, and a file saved by somebody else is never written over unasked. **File ▸ Working together…** has the comments on the model, with arrows and words drawn over the view, and the approval, which the drawings' title blocks show.
 - **File ▸ Revisions…** keeps numbered copies of a project with notes and compares them. **Analysis ▸ Compare shapes…** shows in colour which faces changed, also between two bodies.
 
 ## AI assistants and the command line

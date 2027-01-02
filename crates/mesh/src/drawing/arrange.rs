@@ -27,9 +27,15 @@ pub(super) const FIELDS: f64 = 32.0;
 /// Whether any field of the title block is filled in.
 pub(super) fn has_fields(ann: &Annotations) -> bool {
     let t = &ann.title;
-    [&t.drawn_by, &t.date, &t.material, &t.number, revision(ann)]
-        .iter()
-        .any(|v| !v.trim().is_empty())
+    let all = [
+        &t.drawn_by,
+        &t.date,
+        &t.material,
+        &t.number,
+        &t.approved,
+        revision(ann),
+    ];
+    all.iter().any(|v| !v.trim().is_empty())
 }
 
 /// The revision written in the title block: the last of the table where none is given.

@@ -37,6 +37,8 @@ pub(super) fn help(c: Cmd) -> &'static str {
         Cmd::BendLine => "a wall of a sheet bent along a line beside the picked edge, or stepped by two bends there and back",
         Cmd::PunchForm => "dimples, beads, louvers, bridges or collars round a hole punched in the picked wall of a sheet, one or a grid of them; marked in the flat pattern",
         Cmd::SheetTabs => "tabs on the picked edge of a sheet, and slots for them in another body that follow them",
+        Cmd::Team => "who has the project open, comments on it with what is drawn over the view, and its approval; beside the project's file, for everybody who can open it",
+        Cmd::Comment => "a comment on a place of the model or on the view, with arrows, boxes and words drawn over it; others see it, and answer",
         Cmd::Pipes => "pipes from opening to opening with their elbows, tees, reducers and flanges, or bent from one tube; they follow the bodies they join, and there is a parts list",
         Cmd::Harness => "connectors, the bundles of wires between them and a wire list: cut lengths, how thick each bundle is, and a flat drawing of the board to make it on",
         Cmd::Hose => "a hose from opening to opening in the shape it takes by itself, as short as its bend radius allows or as long as it is cut, with its fittings or clamps",
@@ -327,6 +329,7 @@ impl NurbixApp {
                         Cmd::CloseProject,
                         Cmd::Templates,
                         Cmd::Revisions,
+                        Cmd::Team,
                     ],
                 );
                 ui.separator();
@@ -610,6 +613,8 @@ impl NurbixApp {
                 );
                 ui.separator();
                 self.items(ui, &[Cmd::SeeThrough, Cmd::Explode, Cmd::Render, Cmd::Film]);
+                ui.separator();
+                self.item(ui, Cmd::Comment, Some(Icon::Comment));
                 ui.separator();
                 self.items(ui, &[Cmd::ToggleTree, Cmd::ToggleProps, Cmd::ToggleTheme]);
                 self.items(ui, &[Cmd::NextProject, Cmd::PreviousProject]);

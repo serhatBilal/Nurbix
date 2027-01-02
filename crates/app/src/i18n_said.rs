@@ -995,4 +995,9 @@ pub(crate) const SAID: &[(&str, &str)] = &[
     ("the mesh has no triangles", "ağda üçgen yok"),
     ("the mesh is not sound: repair it first", "ağ sağlam değil: önce onarın"),
     ("the surface could not be laid over the scan", "yüzey taramanın üzerine oturtulamadı"),
+    ("save the project first", "önce projeyi kaydedin"),
+    (
+        "the project is '{}': '{}' does not come after that",
+        "projenin durumu '{}': '{}' bunun ardından gelemez",
+    ),
 ];

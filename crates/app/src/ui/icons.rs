@@ -6,6 +6,10 @@ use eframe::egui::{self, pos2, Color32, Painter, Pos2, Rect, Response, Sense, St
 /// An icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
+    Comment,
+    People,
+    Pen,
+    ArrowMark,
     New,
     Open,
     Save,
@@ -513,6 +517,40 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         // measured points, and the plane and the round face found in them
+        Icon::Comment => {
+            closed(&[
+                (0.12, 0.18),
+                (0.88, 0.18),
+                (0.88, 0.66),
+                (0.46, 0.66),
+                (0.28, 0.86),
+                (0.28, 0.66),
+                (0.12, 0.66),
+            ]);
+            line(&[(0.28, 0.36), (0.72, 0.36)]);
+            line(&[(0.28, 0.50), (0.58, 0.50)]);
+        }
+        Icon::People => {
+            circle(0.36, 0.32, 0.15);
+            arc(0.36, 0.86, 0.28, PI, TAU);
+            line(&[(0.08, 0.86), (0.64, 0.86)]);
+            arc(0.66, 0.34, 0.12, -0.5 * PI, 0.5 * PI);
+            arc(0.68, 0.86, 0.24, -0.5 * PI, 0.0);
+        }
+        Icon::Pen => {
+            closed(&[
+                (0.16, 0.84),
+                (0.22, 0.62),
+                (0.70, 0.14),
+                (0.86, 0.30),
+                (0.38, 0.78),
+            ]);
+            line(&[(0.60, 0.24), (0.76, 0.40)]);
+        }
+        Icon::ArrowMark => {
+            line(&[(0.16, 0.84), (0.84, 0.16)]);
+            line(&[(0.50, 0.16), (0.84, 0.16), (0.84, 0.50)]);
+        }
         Icon::ScanFaces => {
             closed(&[(0.10, 0.62), (0.44, 0.46), (0.44, 0.84), (0.10, 0.90)]);
             line(&[(0.56, 0.42), (0.56, 0.82)]);
@@ -1642,7 +1680,11 @@ pub fn row(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 /// Every icon, for the tests.
 #[cfg(test)]
-pub const ALL: [Icon; 169] = [
+pub const ALL: [Icon; 173] = [
+    Icon::Comment,
+    Icon::People,
+    Icon::Pen,
+    Icon::ArrowMark,
     Icon::New,
     Icon::Open,
     Icon::Save,

@@ -535,6 +535,7 @@ impl NurbixApp {
             (_, Some(d)) if d.starts_with("film") => app.demo_film(d),
             (_, Some(d)) if d.starts_with("scans") => app.demo_scans(d),
             (_, Some(d)) if d.starts_with("scan-f") => app.demo_regions(d),
+            (_, Some(d)) if d.starts_with("team") => app.demo_team(d),
             (_, Some("keyway")) => app.demo_keyway(),
             (_, Some("slider")) => app.demo_slider(),
             (_, Some(d)) if d.starts_with("linkage") => {
@@ -5432,6 +5433,18 @@ impl NurbixApp {
         }
         self.work.inline = was;
         self.fit_view();
+    }
+
+    /// A project in a folder several people share, with their comments ("team"), open at
+    /// somebody else ("team-held") or saved by them meanwhile ("team-newer"), sent for review
+    /// ("team-review"), a comment being written ("team-draft"), the question before saving ("team-ask").
+    fn demo_team(&mut self, what: &str) {
+        let dir = std::env::temp_dir().join(format!("nurbix-team-demo-{}", std::process::id()));
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        self.open_sample(super::samples::sample("rounded-box").unwrap_or(0));
+        self.demo_comments(&dir.join("housing.nbx"), what);
     }
 }
 

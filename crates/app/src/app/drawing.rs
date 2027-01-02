@@ -1372,6 +1372,7 @@ impl NurbixApp {
                         ("Material", &mut title.material),
                         ("Drawing no.", &mut title.number),
                         ("Revision", &mut title.revision),
+                        ("Approved by", &mut title.approved),
                     ] {
                         // (the number of the part drawn stands where none is written)
                         let part = preview.views.as_ref().map(|(_, a)| a.title.number.as_str());

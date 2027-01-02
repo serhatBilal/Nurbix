@@ -161,6 +161,7 @@ Analiz sonuçları tasarım için tahminlerdir, onaylı hesaplar değildir: öne
 - **Dosya ▸ Dışa aktar ▸ Web sayfası…** modeli her tarayıcıda, telefonda da gösteren tek bir dosya yapar: döndürülür, kesiti alınır, ölçülür, parçalara ayrılır, hareket eder. CAD programı olmayan birine gönderin. İçinde yalnızca üçgenler vardır, modelin nasıl yapıldığı yoktur; kütlelerin ve ölçmenin gidip gitmeyeceğini siz seçersiniz.
 - Projeler `.nbx` dosyalarıdır. **Dosya ▸ Son açılanlar** en son açılanları listeler.
 - Kaydedilmemiş iş arka planda iki dakikada bir saklanır; bir çökme ya da elektrik kesintisinden sonraki açılışta geri getirilmek üzere sunulur.
+- **Birkaç kişi, tek klasör:** başkasında açık olan bir projeyi açan uyarılır; başkasının kaydettiği dosyanın üzerine sorulmadan yazılmaz. **Dosya ▸ Birlikte çalışma…** modele yazılan yorumları (görünümün üstüne çizilen oklar ve yazılarla) ve çizimlerin antetinde de görünen onayı gösterir.
 - **Dosya ▸ Revizyonlar…** bir projenin notlu, numaralı kopyalarını tutar ve karşılaştırır. **Analiz ▸ Biçimleri karşılaştır…** hangi yüzlerin değiştiğini renkle gösterir; iki gövdeyi de karşılaştırır.
 
 ## Yapay zekâ asistanları ve komut satırı

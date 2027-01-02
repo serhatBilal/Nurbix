@@ -34,6 +34,8 @@ pub struct Session {
     pub(crate) settings: Settings,
     /// What the mates were last brought to.
     pub(crate) ties: crate::ties::Ties,
+    /// The project file it has to do with.
+    pub(crate) opened: crate::mcp_team::Opened,
     /// The bodies before each change, the latest last (for `undo`).
     pub(crate) undo: Vec<(Model, Settings)>,
 }
@@ -298,6 +300,7 @@ fn tools() -> Value {
     all.extend(crate::mcp_looks::tools());
     all.extend(crate::mcp_render::tools());
     all.push(crate::mcp_film::tool());
+    all.extend(crate::mcp_team::tools());
     all.extend(crate::mcp_sheets::tools());
     all.extend(crate::mcp_tolerances::tools());
     all.extend(crate::mcp_family::tools());
@@ -359,7 +362,14 @@ const READ_ONLY: [&str; 15] = [
 ];
 
 /// The tools that write files and change nothing in the session (kept out of undo).
-const WRITES_ONLY: [&str; 5] = ["export", "drawing", "render_file", "film", "cam"];
+const WRITES_ONLY: [&str; 6] = [
+    "comments",
+    "export",
+    "drawing",
+    "render_file",
+    "film",
+    "cam",
+];
 
 /// A tool's name as a title ("fillet" → "Fillet").
 fn title(name: &str) -> String {
@@ -688,6 +698,8 @@ impl Session {
             "export" => self.export(args),
             "render" => self.render(args, None),
             "film" => self.film(args),
+            "comments" => self.comments(args),
+            "approval" => self.approval(args),
             "render_file" => self.render(args, Some(string(args, "path")?)),
             "explode" => self.explode(args),
             "delete" => {
@@ -1510,14 +1522,22 @@ impl Session {
             }
             "nbx" => {
                 // some of the bodies go by themselves, all of them with what the session has
-                let text = if args.get("bodies").is_some() {
+                let whole = args.get("bodies").is_none();
+                let notes = match whole {
+                    true => self.before_writing(path),
+                    false => String::new(),
+                };
+                let text = if !whole {
                     let mut some = bodies.clone();
                     some.iter_mut().for_each(|b| b.member = None);
                     crate::doc::save_project(&some, &Settings::default())
                 } else {
                     crate::partfile::text_at(&self.bodies, &self.settings, path)
                 };
-                let done = format!("Saved {} bodies to {}", bodies.len(), path.display());
+                if whole {
+                    self.project_is(path, &text);
+                }
+                let done = format!("Saved {} bodies to {}{notes}", bodies.len(), path.display());
                 (text.into_bytes(), done)
             }
             _ => {
