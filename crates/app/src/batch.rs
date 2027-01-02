@@ -17,10 +17,11 @@ pub struct Lot {
 }
 
 /// The formats offered: their names and extensions.
-pub const FORMATS: [(&str, &str); 12] = [
+pub const FORMATS: [(&str, &str); 13] = [
     ("STEP", "step"),
     ("Nurbix project", "nbx"),
     ("IGES", "igs"),
+    ("SAT", "sat"),
     ("STL", "stl"),
     ("OBJ", "obj"),
     ("3MF", "3mf"),

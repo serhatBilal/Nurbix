@@ -179,7 +179,7 @@ pub fn run(plugin: &Plugin, work: &Path, input: &str, python: &str) -> Result<Ru
         .filter(|p| {
             p.extension().is_some_and(|e| {
                 let e = e.to_string_lossy().to_ascii_lowercase();
-                ["step", "stp", "igs", "iges", "stl", "obj", "3mf"].contains(&e.as_str())
+                ["step", "stp", "igs", "iges", "sat", "stl", "obj", "3mf"].contains(&e.as_str())
             })
         })
         .collect();

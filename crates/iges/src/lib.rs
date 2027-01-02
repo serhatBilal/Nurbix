@@ -9,7 +9,7 @@ pub mod reader;
 pub use nurbix_brep::sew;
 pub mod writer;
 
-pub use writer::{write_iges, WriteReport};
+pub use writer::{face_spline, write_iges, WriteReport};
 
 use nurbix_brep::Part;
 

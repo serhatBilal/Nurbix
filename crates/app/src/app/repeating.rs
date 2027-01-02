@@ -32,8 +32,8 @@ pub(super) struct MacroState {
 
 /// What many files may be of.
 const OPENED: &[&str] = &[
-    "nbx", "step", "stp", "igs", "iges", "x_t", "xmt_txt", "x_b", "xmt_bin", "jt", "stl", "obj",
-    "3mf", "FCStd", "fcstd", "brep", "brp", "3dm", "e57", "ply", "pcd", "ptx", "xyz",
+    "nbx", "step", "stp", "igs", "iges", "sat", "x_t", "xmt_txt", "x_b", "xmt_bin", "jt", "stl",
+    "obj", "3mf", "FCStd", "fcstd", "brep", "brp", "3dm", "e57", "ply", "pcd", "ptx", "xyz",
 ];
 
 /// The window of many files at once.
@@ -895,7 +895,7 @@ fn file_row(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::assembly::Model;
     use crate::model::refresh_cache;
@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     /// The names of all demos.
-    fn demos() -> Vec<&'static str> {
+    pub(crate) fn demos() -> Vec<&'static str> {
         let text = include_str!("demos.rs");
         let begin = text.find("fn set_scene").unwrap();
         let mut all: Vec<&str> = (text[begin..].split('"').skip(1).step_by(2))

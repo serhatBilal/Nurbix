@@ -3,6 +3,7 @@
 
 use super::leave::Go;
 use super::NurbixApp;
+use crate::files::Cad;
 use crate::i18n::tr;
 use crate::keys::Keys;
 use crate::model::{world_bounds, Analysis, Geometry};
@@ -35,6 +36,7 @@ pub(super) enum Cmd {
     Import,
     ExportStep,
     ExportIges,
+    ExportSat,
     ExportStl,
     ExportObj,
     Export3mf,
@@ -308,7 +310,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     ),
     (
         Cmd::Import,
-        "File > Import STEP / IGES / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG / SVG…",
+        "File > Import STEP / IGES / SAT / Parasolid / JT / STL / OBJ / 3MF / DXF / DWG / SVG…",
         "içe aktar dosya",
     ),
     (
@@ -320,6 +322,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
         Cmd::ExportIges,
         "File > Export > Export IGES…",
         "dışa aktar",
+    ),
+    (
+        Cmd::ExportSat,
+        "File > Export > Export SAT…",
+        "dışa aktar acis",
     ),
     (
         Cmd::ExportStl,
@@ -1228,6 +1235,7 @@ fn needs_bodies(c: Cmd) -> bool {
         c,
         Cmd::ExportStep
             | Cmd::ExportIges
+            | Cmd::ExportSat
             | Cmd::ExportStl
             | Cmd::ExportObj
             | Cmd::Export3mf
@@ -1499,8 +1507,9 @@ impl NurbixApp {
             Cmd::NextProject => self.turn_tabs(true),
             Cmd::PreviousProject => self.turn_tabs(false),
             Cmd::Import => self.import(),
-            Cmd::ExportStep => self.export_cad(false),
-            Cmd::ExportIges => self.export_cad(true),
+            Cmd::ExportStep => self.export_cad(Cad::Step),
+            Cmd::ExportIges => self.export_cad(Cad::Iges),
+            Cmd::ExportSat => self.export_cad(Cad::Sat),
             Cmd::ExportStl => self.export(false),
             Cmd::ExportObj => self.export(true),
             Cmd::Export3mf => self.export_3mf(),

@@ -35,9 +35,10 @@ const CELL_WIDTH: f32 = 96.0;
 const ROW_HEIGHT: f32 = 24.0;
 
 /// The formats every member can be written in: (extension, name).
-const FORMATS: [(&str, &str); 10] = [
+const FORMATS: [(&str, &str); 11] = [
     ("step", "STEP"),
     ("iges", "IGES"),
+    ("sat", "SAT"),
     ("stl", "STL"),
     ("3mf", "3MF"),
     ("obj", "OBJ"),

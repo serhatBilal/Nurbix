@@ -55,17 +55,17 @@ usage:
                                    assistants (claude mcp add nurbix -- nurbix mcp)
   nurbix --version | --help
 
-input:  .step .stp .igs .iges .x_t .x_b (Parasolid) .jt (JT 9/10) .FCStd (FreeCAD) .brep .brp .3dm (Rhino)
+input:  .step .stp .igs .iges .sat (ACIS, up to 7.0) .x_t .x_b (Parasolid) .jt (JT 9/10) .FCStd (FreeCAD) .brep .brp .3dm (Rhino)
         (OCCT) .stl .obj .3mf .nbx
-output: .step .stp .igs .iges .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf .dwg,
+output: .step .stp .igs .iges .sat .stl .obj .3mf .glb .nbx, a technical drawing .pdf .svg .dxf .dwg,
         a picture .png .jpg, a film .mp4 .avi .gif,
         a web page that shows the model (.html), a 3D PDF (.pdf with --3d)
 window options: --open <file>  --screenshot <png>  --demo <name>  --lang <en|tr>";
 
 /// The formats `convert` writes.
-const OUTPUTS: [&str; 21] = [
-    "step", "stp", "igs", "iges", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf", "dwg",
-    "png", "jpg", "jpeg", "mp4", "avi", "gif", "html", "htm",
+const OUTPUTS: [&str; 22] = [
+    "step", "stp", "igs", "iges", "sat", "stl", "obj", "3mf", "glb", "nbx", "pdf", "svg", "dxf",
+    "dwg", "png", "jpg", "jpeg", "mp4", "avi", "gif", "html", "htm",
 ];
 
 fn film(loaded: &Loaded, output: &Path) -> Result<String, String> {
@@ -533,15 +533,15 @@ pub(crate) fn write(loaded: &Loaded, output: &Path, three_d: bool) -> Result<Str
                 format!("3D PDF of {n} bodies written to {}", output.display()),
             )
         }
-        "step" | "stp" | "igs" | "iges" => {
-            let iges = ext.starts_with('i');
+        "step" | "stp" | "igs" | "iges" | "sat" => {
+            let cad = files::Cad::of(&ext).ok_or(NOTHING)?;
             let file = files::cad_file(
                 &loaded.bodies,
                 &loaded.bodies.assembly,
                 &loaded.cache,
                 &loaded.pmi,
                 &stem,
-                iges,
+                cad,
             )
             .ok_or(match files::too_fine(&loaded.bodies, &loaded.cache) {
                 0 => NOTHING,
@@ -1180,7 +1180,7 @@ mod tests {
             );
             // the B-Rep formats keep the six faces, the mesh formats a closed mesh
             match ext {
-                "step" | "stp" | "igs" | "iges" | "nbx" => {
+                "step" | "stp" | "igs" | "iges" | "sat" | "nbx" => {
                     assert_eq!(built.part.as_ref().map(|p| p.faces.len()), Some(6), "{ext}")
                 }
                 _ => assert!(built.part.is_none(), "{ext}"),

@@ -58,8 +58,6 @@ pub struct Imported {
     /// How the bodies are nested (an assembly): the bodies come in the order met on the way
     /// through it, their placements those of the assembly.
     pub tree: Option<nurbix_step::Tree>,
-    /// One line on it, for the status bar.
-    pub summary: String,
     /// Facts about the file (format, units, PMI, warnings), label and value, for `nurbix info`.
     pub facts: Vec<(&'static str, String)>,
 }
@@ -90,7 +88,7 @@ fn warnings_fact(facts: &mut Vec<(&'static str, String)>, warnings: &[String]) {
     }
 }
 
-/// The bodies of a STEP, IGES, Parasolid (text), JT, STL, OBJ or 3MF file, by its extension.
+/// The bodies of a STEP, IGES, Parasolid, SAT, JT, STL, OBJ or 3MF file, by its extension.
 pub fn import_file(path: &Path) -> Result<Imported, String> {
     let ext = path
         .extension()
@@ -106,6 +104,7 @@ pub fn import_file(path: &Path) -> Result<Imported, String> {
         "3mf" => import_3mf(path, &stem),
         "igs" | "iges" => import_iges(path, &stem),
         "x_t" | "xmt_txt" | "x_b" | "xmt_bin" => import_xt(path, &stem),
+        "sat" => import_sat(path, &stem),
         "jt" => import_jt(path, &stem),
         "fcstd" | "brep" | "brp" => import_occt(path, &ext, &stem),
         "3dm" => import_3dm(path, &stem),
@@ -140,17 +139,11 @@ pub fn is_cloud(path: &Path) -> bool {
 /// The scans of a file made a mesh of, as their points bear.
 fn import_cloud(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     let scans = crate::scans::read(path, None)?;
-    let points: usize = scans.iter().map(|s| s.scan.points.len()).sum();
     let mesh = crate::scans::surface(&scans, crate::scans::Make::default())?;
-    let tris = mesh.triangles.len();
     let geom = Geometry::Mesh(Arc::new(mesh));
     Ok(Imported {
         tree: None,
         bodies: vec![new_body(geom, stem.to_string(), None)],
-        summary: format!(
-            "Imported {} ({points} points made {tris} triangles)",
-            path.display()
-        ),
         facts: vec![("format", ext.to_ascii_uppercase())],
     })
 }
@@ -165,7 +158,6 @@ fn import_mesh(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     } else {
         io::read_stl(&bytes).map_err(|e| e.to_string())?
     };
-    let tris = mesh.triangles.len();
     let format = ext.to_ascii_uppercase();
     Ok(Imported {
         tree: None,
@@ -174,7 +166,6 @@ fn import_mesh(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
             stem.to_string(),
             None,
         )],
-        summary: format!("Imported {} ({tris} triangles)", path.display()),
         facts: vec![("format", format)],
     })
 }
@@ -183,10 +174,8 @@ fn import_3mf(path: &Path, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let objects = threemf::read_3mf(&bytes).map_err(|e| e.to_string())?;
     let n = objects.len();
-    let mut tris = 0;
     let mut bodies = Vec::with_capacity(n);
     for (i, o) in objects.into_iter().enumerate() {
-        tris += o.mesh.triangles.len();
         let name = if o.name.is_empty() {
             format!("{stem} {}", i + 1)
         } else {
@@ -202,10 +191,6 @@ fn import_3mf(path: &Path, stem: &str) -> Result<Imported, String> {
     Ok(Imported {
         tree: None,
         bodies,
-        summary: format!(
-            "Imported {} — {n} bodies ({tris} triangles)",
-            path.display()
-        ),
         facts: vec![("format", "3MF".into())],
     })
 }
@@ -218,7 +203,6 @@ fn import_iges(path: &Path, stem: &str) -> Result<Imported, String> {
     let (fixed, repaired_parts, turned) = repaired(std::mem::take(&mut model.parts));
     model.parts = fixed;
     let n = model.parts.len();
-    let faces: usize = model.parts.iter().map(|p| p.faces.len()).sum();
     let mut bodies = Vec::with_capacity(n);
     for (i, part) in model.parts.into_iter().enumerate() {
         let color = part.color.unwrap_or(PALETTE[i % PALETTE.len()]);
@@ -229,20 +213,12 @@ fn import_iges(path: &Path, stem: &str) -> Result<Imported, String> {
         };
         bodies.push(new_body(Geometry::Brep(Arc::new(part)), name, Some(color)));
     }
-    let warn = match model.warnings.first() {
-        Some(w) => format!(", {} warnings (first: {w})", model.warnings.len()),
-        None => String::new(),
-    };
     let mut facts = vec![("format", "IGES".to_string())];
     warnings_fact(&mut facts, &model.warnings);
     repair_fact(&mut facts, repaired_parts, turned);
     Ok(Imported {
         tree: None,
         bodies,
-        summary: format!(
-            "Imported {} — {n} bodies, {faces} faces{warn}",
-            path.display()
-        ),
         facts,
     })
 }
@@ -251,8 +227,6 @@ fn import_xt(path: &Path, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let model = nurbix_xt::read_xt(&bytes)?;
     let n = model.placed.len();
-    let faces = model.placed.iter();
-    let faces: usize = faces.map(|p| model.parts[p.0].part.faces.len()).sum();
     let parts = model.parts.into_iter().enumerate().map(|(i, p)| {
         let color = p.part.color.unwrap_or(PALETTE[i % PALETTE.len()]);
         let name = if n == 1 && (p.name == "Body" || p.name.is_empty()) {
@@ -279,19 +253,44 @@ fn import_xt(path: &Path, stem: &str) -> Result<Imported, String> {
         "format",
         format!("Parasolid XT ({})", if binary { "binary" } else { "text" }),
     )];
-    let mut summary = format!("Imported {} — {n} bodies, {faces} faces", path.display());
     if let Some(first) = model.notes.first() {
         facts.push(("schema", first.clone()));
     }
     if model.notes.len() > 1 {
         let rest = model.notes[1..].join("; ");
-        summary.push_str(&format!(" ({rest})"));
         facts.push(("not read", rest));
     }
     Ok(Imported {
         tree: model.tree,
         bodies,
-        summary,
+        facts,
+    })
+}
+
+fn import_sat(path: &Path, stem: &str) -> Result<Imported, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let model = nurbix_sat::read_sat(&bytes)?;
+    let parts = model.parts.into_iter().enumerate().map(|(i, p)| {
+        let color = p.color.unwrap_or(PALETTE[i % PALETTE.len()]);
+        // (a body without a name of its own goes by the file's)
+        let name = match p.name.strip_prefix("Body") {
+            Some("") => stem.to_string(),
+            Some(k) if k.trim().parse::<u32>().is_ok() => format!("{stem} {}", k.trim()),
+            _ => p.name.clone(),
+        };
+        new_body(Geometry::Brep(Arc::new(p)), name, Some(color))
+    });
+    let mut facts = Vec::new();
+    if let Some((format, rest)) = model.notes.split_first() {
+        facts.push(("format", format.clone()));
+        if !rest.is_empty() {
+            let rest = rest.join("; ");
+            facts.push(("noticed", rest));
+        }
+    }
+    Ok(Imported {
+        tree: None,
+        bodies: parts.collect(),
         facts,
     })
 }
@@ -321,15 +320,6 @@ fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
         });
     }
     let n = model.parts.len();
-    let breps = model.placed.iter().filter(|p| p.0 < n);
-    let faces: usize = breps
-        .clone()
-        .map(|p| model.parts[p.0].part.faces.len())
-        .sum();
-    let (breps, meshes) = (
-        breps.count(),
-        model.placed.iter().filter(|p| p.0 >= n).count(),
-    );
     let (parts, repaired_parts, turned) =
         repaired(model.parts.iter().map(|o| o.part.clone()).collect());
     let mut bodies = Vec::with_capacity(n);
@@ -385,10 +375,6 @@ fn import_3dm(path: &Path, stem: &str) -> Result<Imported, String> {
     Ok(Imported {
         tree: model.tree,
         bodies,
-        summary: format!(
-            "Imported {} — {breps} B-Reps, {faces} faces, {meshes} meshes (Rhino 3dm)",
-            path.display(),
-        ),
         facts,
     })
 }
@@ -424,7 +410,6 @@ fn import_occt(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     if named.is_empty() {
         return Err(format!("no solids in '{}'", path.display()));
     }
-    let n = named.len();
     let bodies = named
         .into_iter()
         .enumerate()
@@ -442,7 +427,6 @@ fn import_occt(path: &Path, ext: &str, stem: &str) -> Result<Imported, String> {
     Ok(Imported {
         tree: None,
         bodies,
-        summary: format!("Imported {} — {n} bodies ({format})", path.display()),
         facts,
     })
 }
@@ -453,8 +437,6 @@ fn import_jt(path: &Path, stem: &str) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let model = nurbix_jt::read_jt(&bytes)?;
     let n = model.placed.len();
-    let tris = model.placed.iter();
-    let tris: usize = tris.map(|p| model.parts[p.0].mesh.triangles.len()).sum();
     let mut parts = Vec::with_capacity(model.parts.len());
     for (i, p) in model.parts.into_iter().enumerate() {
         let color = p.color.unwrap_or(PALETTE[i % PALETTE.len()]);
@@ -473,18 +455,12 @@ fn import_jt(path: &Path, stem: &str) -> Result<Imported, String> {
     let mut notes = model.notes.into_iter();
     let mut facts = vec![("format", notes.next().unwrap_or_else(|| "JT".into()))];
     let rest: Vec<String> = notes.collect();
-    let mut summary = format!(
-        "Imported {} — {n} bodies ({tris} triangles)",
-        path.display()
-    );
     if !rest.is_empty() {
-        summary.push_str(&format!(" ({})", rest.join("; ")));
         facts.push(("notes", rest.join("; ")));
     }
     Ok(Imported {
         tree: model.tree,
         bodies,
-        summary,
         facts,
     })
 }
@@ -543,7 +519,6 @@ fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
     let mut model = nurbix_step::read_step(&text).map_err(|e| e.to_string())?;
     let (fixed, repaired_parts, turned) = repaired(std::mem::take(&mut model.parts));
     let parts: Vec<Arc<nurbix_brep::Part>> = fixed.into_iter().map(Arc::new).collect();
-    let n = model.instances.len();
     // the PMI of each part, shared by its instances: callouts move to their part's list,
     // the items' callout indices with them
     let unit = unit_name(model.mm_per_unit);
@@ -638,24 +613,6 @@ fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
             pmi: has_pmi.then(|| p.clone()),
         });
     }
-    let warn = if model.warnings.is_empty() {
-        String::new()
-    } else {
-        format!(
-            ", {} warnings (first: {})",
-            model.warnings.len(),
-            model.warnings[0]
-        )
-    };
-    let views = match view_count {
-        0 => String::new(),
-        n => format!(", {n} saved views (View > Saved views)"),
-    };
-    let pmi_note = match (callout_count, item_count) {
-        (0, 0) => String::new(),
-        (c, 0) => format!(", {c} PMI callouts{views}"),
-        (c, i) => format!(", PMI: {c} callouts, {i} items (View > PMI list){views}"),
-    };
     let mut facts = vec![("format", format!("STEP ({})", model.schema))];
     repair_fact(&mut facts, repaired_parts, turned);
     if let Some(u) = unit {
@@ -671,20 +628,15 @@ fn import_step(path: &Path, stem: &str) -> Result<Imported, String> {
     Ok(Imported {
         tree: model.tree,
         bodies,
-        summary: format!(
-            "Imported {} — {n} bodies from {} parts{pmi_note}{warn}",
-            path.display(),
-            parts.len()
-        ),
         facts,
     })
 }
 
-/// The most triangles a body of them is written to STEP or IGES with: each is a face of its own
+/// The most triangles a body of them is written to a file of exact solids with: each is a face of its own
 /// there, a kilobyte of text, and no program reads millions of them back.
 const MOST_FACETS: usize = 100_000;
 
-/// How many of the visible bodies are of too many triangles for STEP and IGES.
+/// How many of the visible bodies are of too many triangles for those.
 pub fn too_fine(bodies: &[Body], cache: &BuiltCache) -> usize {
     let fine = |b: &&Body| {
         let built = cache.get(b.id);
@@ -695,7 +647,7 @@ pub fn too_fine(bodies: &[Body], cache: &BuiltCache) -> usize {
 
 /// What to say where nothing but such bodies is there.
 pub const TOO_FINE: &str =
-    "these bodies have too many triangles for STEP and IGES: write them as STL or 3MF";
+    "these bodies have too many triangles for STEP, IGES and SAT: write them as STL or 3MF";
 
 /// The visible bodies as B-Rep parts in world placement (mesh bodies as faceted parts, those of
 /// too many triangles left out), the bodies they come from, and how many of them are faceted.
@@ -854,7 +806,39 @@ pub fn export_pmi(bodies: &[Body], cache: &BuiltCache, pmi: &Pmi, ids: &[u64]) -
     (callouts, views, semantic, given)
 }
 
-/// A STEP or IGES file of the visible bodies.
+/// A format that holds exact solids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cad {
+    /// AP214; with PMI, AP242.
+    Step,
+    /// 5.3.
+    Iges,
+    /// 7.0.
+    Sat,
+}
+
+impl Cad {
+    /// By a file's extension, in small letters.
+    pub fn of(ext: &str) -> Option<Cad> {
+        Some(match ext {
+            "step" | "stp" => Cad::Step,
+            "igs" | "iges" => Cad::Iges,
+            "sat" => Cad::Sat,
+            _ => return None,
+        })
+    }
+
+    /// What it is called, and the extensions of its files.
+    pub fn named(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Cad::Step => ("STEP", &["step", "stp"]),
+            Cad::Iges => ("IGES", &["igs", "iges"]),
+            Cad::Sat => ("SAT", &["sat"]),
+        }
+    }
+}
+
+/// A file of the visible bodies as exact solids.
 pub struct CadFile {
     pub text: String,
     /// Bodies written.
@@ -872,7 +856,7 @@ impl CadFile {
     pub fn written(&self, path: &Path) -> String {
         if self.left > 0 {
             format!(
-                "Exported {} bodies to {}; {} left out: too many triangles for STEP and IGES, write them as STL or 3MF",
+                "Exported {} bodies to {}; {} left out: too many triangles for STEP, IGES and SAT, write them as STL or 3MF",
                 self.bodies,
                 path.display(),
                 self.left
@@ -1239,22 +1223,23 @@ fn numbered(
     })
 }
 
-/// STEP (AP214; AP242 with the bodies' PMI) or, with `iges`, IGES 5.3 of the visible bodies,
-/// `None` when no body is visible. `cache` must be up to date. In STEP the components of
-/// `assembly` are products placed in one another.
+/// The visible bodies in the format `cad`, `None` when no body is visible. `cache` must be up to
+/// date. In STEP the bodies bring their PMI, and the components of `assembly` are products
+/// placed in one another.
 pub fn cad_file(
     bodies: &[Body],
     assembly: &crate::assembly::Assembly,
     cache: &BuiltCache,
     pmi: &Pmi,
     stem: &str,
-    iges: bool,
+    cad: Cad,
 ) -> Option<CadFile> {
     let left = too_fine(bodies, cache);
     let count = bodies.iter().filter(|b| b.visible).count() - left;
     // what was read with the bodies and what was given to them here
     let pmi = &crate::callout::with_given(bodies, cache, pmi);
-    let tree = (!iges && bodies.iter().any(|b| b.visible && b.member.is_some())).then(|| {
+    let in_step = cad == Cad::Step;
+    let tree = (in_step && bodies.iter().any(|b| b.visible && b.member.is_some())).then(|| {
         let alone = |id: u64| pmi.get(&id).is_some_and(|p| !p.callouts.is_empty());
         nested(bodies, assembly, stem, &alone)
     });
@@ -1267,8 +1252,11 @@ pub fn cad_file(
     if parts.is_empty() {
         return None;
     }
-    let (text, skipped) = if iges {
+    let (text, skipped) = if cad == Cad::Iges {
         let (text, report) = nurbix_iges::write_iges(&parts, stem);
+        (text, report.skipped_faces)
+    } else if cad == Cad::Sat {
+        let (text, report) = nurbix_sat::write_sat(&parts, stem);
         (text, report.skipped_faces)
     } else {
         // with PMI (the callouts, saved views and semantic PMI read with the bodies): AP242

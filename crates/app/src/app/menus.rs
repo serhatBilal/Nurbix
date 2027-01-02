@@ -344,6 +344,7 @@ impl NurbixApp {
                         &[
                             Cmd::ExportStep,
                             Cmd::ExportIges,
+                            Cmd::ExportSat,
                             Cmd::ExportStl,
                             Cmd::Export3mf,
                             Cmd::ExportObj,

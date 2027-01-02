@@ -145,7 +145,7 @@ fn tools() -> Value {
         "x": {"type": "array", "items": {"type": "number"}, "description": "the profile's x axis, default X"}},
         "required": ["body", "face", "op"]});
     let mut list = json!([
-        {"name": "open", "description": "Read a file into the session: STEP, IGES, Parasolid XT and JT solids, STL, OBJ and 3MF meshes, or a Nurbix project (.nbx). Lengths in millimetres.",
+        {"name": "open", "description": "Read a file into the session: STEP, IGES, SAT, Parasolid XT and JT solids, STL, OBJ and 3MF meshes, or a Nurbix project (.nbx). Lengths in millimetres.",
          "inputSchema": schema(json!({"path": {"type": "string"}}), &["path"])},
         {"name": "list", "description": "The bodies of the session: name, faces, edges, volume and bounds (mm).",
          "inputSchema": schema(json!({}), &[])},
@@ -181,7 +181,7 @@ fn tools() -> Value {
             "open": {"type": "array", "items": {"type": "integer"}}}), &["body", "thickness"])},
         {"name": "measure", "description": "A body's volume, area, centre of mass, bounds and whether it is closed.",
          "inputSchema": schema(json!({"body": body}), &["body"])},
-        {"name": "export", "description": "Write bodies (default all) to `path`, the format by its extension: .step/.stp, .iges/.igs (exact), .stl, .obj, .3mf, .glb (triangles), .nbx (project), .html (a web page that shows them in any browser: to turn, cut open, measure, take apart and move; `title` and `note` head it).",
+        {"name": "export", "description": "Write bodies (default all) to `path`, the format by its extension: .step/.stp, .iges/.igs, .sat (exact), .stl, .obj, .3mf, .glb (triangles), .nbx (project), .html (a web page that shows them in any browser: to turn, cut open, measure, take apart and move; `title` and `note` head it).",
          "inputSchema": schema(json!({"path": {"type": "string"},
             "bodies": {"type": "array", "items": {"type": "string"}},
             "title": {"type": "string"}, "note": {"type": "string"}}), &["path"])},
@@ -1473,14 +1473,14 @@ impl Session {
             .unwrap_or_else(|| "model".into());
         const NOTHING: &str = "nothing to write: no body could be built";
         let (bytes, done) = match ext.as_str() {
-            "step" | "stp" | "igs" | "iges" => {
+            "step" | "stp" | "igs" | "iges" | "sat" => {
                 let file = files::cad_file(
                     &bodies,
                     &self.bodies.assembly,
                     &self.cache,
                     &self.pmi,
                     &stem,
-                    ext.starts_with('i'),
+                    files::Cad::of(&ext).ok_or(NOTHING)?,
                 )
                 .ok_or(match files::too_fine(&bodies, &self.cache) {
                     0 => NOTHING,
@@ -1553,7 +1553,7 @@ impl Session {
             }
             _ => {
                 return Err(format!(
-                    "cannot write '.{ext}' (step, iges, stl, obj, 3mf, glb, nbx, html)"
+                    "cannot write '.{ext}' (step, iges, sat, stl, obj, 3mf, glb, nbx, html)"
                 ))
             }
         };

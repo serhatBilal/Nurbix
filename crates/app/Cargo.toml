@@ -17,6 +17,7 @@ nurbix-brep = { path = "../brep" }
 nurbix-step = { path = "../step" }
 nurbix-iges = { path = "../iges" }
 nurbix-xt = { path = "../xt" }
+nurbix-sat = { path = "../sat" }
 nurbix-jt = { path = "../jt" }
 nurbix-3dm = { path = "../threedm" }
 nurbix-dwg = { path = "../dwg" }

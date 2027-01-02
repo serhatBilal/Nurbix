@@ -5,14 +5,14 @@
 ## Running
 ```sh
 cargo run --release -p nurbix                 # empty scene
-cargo run --release -p nurbix -- model.step   # open STEP / IGES / STL / OBJ / 3MF / .nbx
+cargo run --release -p nurbix -- model.step   # open STEP / IGES / SAT / STL / OBJ / 3MF / .nbx
 ```
 Without a window (command line):
 ```sh
 cargo run --release -p nurbix -- convert model.step model.stl   # convert formats
 cargo run --release -p nurbix -- info model.step                # file summary
 ```
-`convert` reads STEP, IGES, Parasolid (`.x_t`), JT (`.jt`), STL, OBJ, 3MF, scans (`.e57`, `.ply`, `.pcd`, `.ptx`, `.xyz`) and `.nbx`, and writes those, glTF (`.glb`), a picture (`.png`, `.jpg`), a film (`.mp4`, `.avi`, `.gif`), a web page that shows the model (`.html`) and a technical drawing (`.pdf`, `.svg`, `.dxf`, `.dwg`; with the project's tolerance values), by extension; with `--3d` a `.pdf` output is a 3D PDF (with a front-right-top view of the whole model); a STEP written from an AP242 file keeps its PMI and saved views. `info` prints the format, unit, PMI counts, the number of bodies/parts/faces, the size, the volume and the bodies that are not closed. Bodies that could not be built are reported; on an error the exit code is 1.
+`convert` reads STEP, IGES, SAT (`.sat`), Parasolid (`.x_t`), JT (`.jt`), STL, OBJ, 3MF, scans (`.e57`, `.ply`, `.pcd`, `.ptx`, `.xyz`) and `.nbx`, and writes those, glTF (`.glb`), a picture (`.png`, `.jpg`), a film (`.mp4`, `.avi`, `.gif`), a web page that shows the model (`.html`) and a technical drawing (`.pdf`, `.svg`, `.dxf`, `.dwg`; with the project's tolerance values), by extension; with `--3d` a `.pdf` output is a 3D PDF (with a front-right-top view of the whole model); a STEP written from an AP242 file keeps its PMI and saved views. `info` prints the format, unit, PMI counts, the number of bodies/parts/faces, the size, the volume and the bodies that are not closed. Bodies that could not be built are reported; on an error the exit code is 1.
 
 Demo scenes (for screenshots): `--demo drawing|drawing-sheets|draft|interference|fillet|fillet_many|fillet_many_done|fillet_smooth|chain|corner|loft|pipe|sweep|sweep_edges|sweep-along|trim-both|helix|boolean|revolve|section|measure|pocket|cam|rest|fea|modal|buckling|thermal|bonded|contact|yielding|thin|frame`.
 
@@ -77,7 +77,7 @@ What was done once to a body can be done again: on other bodies, with other valu
 - Each macro is a text file (`.nbmacro`) in `nurbix/macros/` in the configuration folder, beside the plugins (`NURBIX_MACROS` names another folder). Give it to somebody by copying it; dropping one on the window takes it in. A macro only works on bodies: it runs no programs and writes no files.
 - For assistants the tool is `macro`: it lists and plays them, and records what the assistant does.
 
-**Many files at once (File ▸ Many files at once…):** every file of a list is opened, a macro is played in it if one is chosen, and it is written in the format chosen into a folder: STEP, IGES, STL, OBJ, 3MF, glTF, a project, a web page, a drawing (PDF, DWG, DXF) or a picture. A macro for one body is played on every body of the file. What is read is never written over, and two files of one name get numbers. A file that fails says why, and the others go on. Work can go on in the window meanwhile. On the command line:
+**Many files at once (File ▸ Many files at once…):** every file of a list is opened, a macro is played in it if one is chosen, and it is written in the format chosen into a folder: STEP, IGES, SAT, STL, OBJ, 3MF, glTF, a project, a web page, a drawing (PDF, DWG, DXF) or a picture. A macro for one body is played on every body of the file. What is read is never written over, and two files of one name get numbers. A file that fails says why, and the others go on. Work can go on in the window meanwhile. On the command line:
 
 ```
 nurbix batch *.step --as stl --into out
@@ -92,7 +92,7 @@ Running (**Run** in the window, or the plugin's name in the Plugins menu):
 
 - The visible bodies are written as `input.step` in a new temporary folder.
 - The script runs there with `NURBIX_PYTHON`, else `python3`, else `python`. The environment has `NURBIX_INPUT` (that file) and `NURBIX_OUTPUT` (an empty output folder).
-- If the script ends successfully, the STEP, IGES, STL, OBJ and 3MF files in the output folder are imported.
+- If the script ends successfully, the STEP, IGES, SAT, STL, OBJ and 3MF files in the output folder are imported.
 - What the script prints (captured to a file, however long) shows in the window. A script running longer than 120 seconds is stopped. The temporary folder holds a copy of the model, so it is deleted after the import. Plugins run with the user's rights: put only scripts you trust in the plugin folder.
 
 A plugin may use the `nurbix` Python module (`crates/py`, installed with maturin) or any Python code. Example: `examples/plugins/stairs` writes a six-step staircase as STL with only the standard library. Copying the folder into the plugin folder is enough.
@@ -489,7 +489,7 @@ A body whose position or rotation is bound stands where the parameters say: move
 
 **Part families (Edit ▸ Part family…):** the configurations as one table, a family of parts. Each row is a member; the columns are the parameters by which they differ, and features that some members do not have. **+ Member** adds a row like the last one, **+ Column** a parameter or a feature. An empty cell is as in the project; a cell may be an expression. The round button shows a member in the model.
 - **Open CSV…** and **Paste** take a table from a spreadsheet in place of the one there is. The first row names the columns: after the members' names, the parameters. A column that is no parameter yet becomes one, so a family can begin from a table: open it, then drive the dimensions by its columns. A feature's column is headed by the body and the feature's number in its history (`Hex bolt #3`), its cells `on` or `off`. Commas, semicolons and tabs are understood; with semicolons or tabs `2,5` is 2.5. **Save CSV…** and **Copy** give the table back.
-- **Write all members** writes each member to a file of its own, named after the file you choose (`bolt.step`: `bolt-M8x25.step`, …): STEP, IGES, STL, 3MF, OBJ, glTF, projects, or the drawing as PDF or DXF. A member that cannot be built is named and left out.
+- **Write all members** writes each member to a file of its own, named after the file you choose (`bolt.step`: `bolt-M8x25.step`, …): STEP, IGES, SAT, STL, 3MF, OBJ, glTF, projects, or the drawing as PDF or DXF. A member that cannot be built is named and left out.
 - **In an assembly:** Assembly ▸ Insert a part file… asks which member of the family goes in. **Member** in Properties ▸ Component makes a component another member where it is, with its mates. When the table in the file changes, the members in assemblies change with it; a member no longer in the table stays as it was.
 
 **Rules (Analysis ▸ Rules…):** what the part has to meet, kept with the project and watched while you work. A rule is a condition over the parameters and what the bodies measure, `wall("Case") >= 1.2` or `mass("Arm") <= 2 * least and overlaps() = 0`, with a name and advice for when it is broken. **+ Rule** offers ready ones (3D printing, moulding, machining, weight, room on the machine) for the picked body, **ƒ** puts a measure into the condition.
@@ -506,7 +506,7 @@ A body whose position or rotation is bound stands where the parameters say: move
 Parameters, bindings and expressions are saved in `.nbx`. Every change made in the window or to bindings is undone in one step together with the bodies it moved (`--demo parameters`: a plate of width `w`, depth `w * 2 / 3` and thickness `t` with a hole of radius `w / 8` in its middle and a peg whose position is bound to the hole's; `NURBIX_W=90` changes the width, the plate, the hole and the peg grow together and the peg stays in the hole; `--demo parameters-bound` shows the peg's Properties).
 
 ## Files
-`.nbx` (the native project format, with its history), STEP (AP214 writer; with colours, AP242 when there is PMI), IGES, STL, OBJ, 3MF; export only: glTF (`.glb`), a web page (`.html`).
+`.nbx` (the native project format, with its history), STEP (AP214 writer; with colours, AP242 when there is PMI), IGES, SAT (read from version 1.5 to 7.x, written as 7.0), STL, OBJ, 3MF; export only: glTF (`.glb`), a web page (`.html`).
 
 **Web page (File ▸ Export ▸ Web page…):** the visible bodies become one file of HTML that shows them in any current browser, on a phone too. It needs no server, no network and nothing installed: it asks nothing of any other place (its own content policy forbids it), so it can be sent by e-mail, kept on a stick or put on a site.
 
@@ -538,6 +538,8 @@ Limits:
 - Some files write their own unit wrongly: NIST's "inch" files are read as metres, so their sizes come out large.
 
 **glTF (File ▸ Export ▸ Export glTF (.glb)…):** every visible body becomes a separate node, mesh and material with its name and colour; positions are converted to metres and to glTF's Y-up axes (the model is mm and Z-up), and normals come from the surface itself. For web viewers, presentation tools and game engines.
+
+**SAT (`.sat`):** the text files of programs built on ACIS, whose format was published up to version 7.0. Read are versions 1.5 to 7.x: bodies with their lumps, voids, sheets and curves, placements, colours of bodies and faces, names, tolerant edges; planes, cylinders and cones (round and elliptic), spheres, tori and splines. Curves and surfaces that are the result of a procedure (an intersection, a blend, a sweep) are read as the splines the file keeps of them, and the status line says how far those may be off. Files of newer versions and the binary form (`.sab`) are not read: the program they come from can save the older text version. **Export SAT…** writes version 7.0 in millimetres: planes, cylinders, cones, spheres, tori and elliptic cylinders as such, other surfaces as splines with the curves of their edges in them. An edge that lies off its faces by more than 0.000001 mm is written as a tolerant edge that says by how much. Mesh bodies go out as flat faces.
 
 **IGES:** File ▸ Import (`.igs`/`.iges`) reads trimmed surfaces (144, 143), B-spline / ruled / revolved / tabulated / offset and analytic surfaces, curves (line, arc, conic, B-spline, parametric spline, composite, copious data), transformation matrices (124), subfigure instances (408) and solid B-Reps (186); the unit is converted to mm, and colours (314 and the standard colour numbers) are given to the body or face. Separate surfaces are stitched along their neighbouring edges (corners are set on one point), turned consistently and outwards in closed bodies, and every connected piece becomes a body. **Export IGES…** writes every face as a trimmed surface (144) on a B-spline surface (128), with its boundaries as model-space B-spline curves (126), with colours and every body as a group (402); analytic surfaces are converted to exact rational B-splines (the seam of revolved surfaces is put in the angle the face leaves empty), offset and helical surfaces are written approximately with B-splines fitted to a grid, and triangle (mesh) faces are not written. AS1 and Ventilator written to IGES and read back stay closed (volume difference ≤ 0.15 %).
 
@@ -919,7 +921,7 @@ On the command line `nurbix flat part.step out.dxf [--k 0.44 | --table bends.csv
 `nurbix mcp` is a Model Context Protocol server: it talks with one JSON-RPC 2.0 message per line on standard input/output, so an AI assistant (Claude Code, Claude Desktop and others that speak MCP) can model with Nurbix. Adding it to Claude Code: `claude mcp add nurbix -- nurbix mcp`.
 
 The tools work in a session of named bodies (lengths in mm):
-- **open** (STEP, IGES, Parasolid XT, JT, STL, OBJ, 3MF, `.nbx`), **list**, **delete**;
+- **open** (STEP, IGES, SAT, Parasolid XT, JT, STL, OBJ, 3MF, `.nbx`), **list**, **delete**;
 - **create** (box, cylinder, cone, sphere, torus; sizes and position), **boolean** (union, subtract, intersect; with the result's faces merged), **transform** (rotation about an axis, translation);
 - **edges** and **faces** (number, kind, ends/centre, length/area, normal, radius: the assistant picks from these), **fillet** (several edges as one fillet, spherical corners; `smooth` for curvature-continuous ones), **chamfer** (with `second` or `angle` not alike on both faces, `swap` to exchange them), **shell** (with open faces);
 - **steps** (the history of a body: every step with its values and the dimensions of its sketch; values set, to numbers or to expressions over the parameters; steps taken out). What the modelling tools below make are such steps: a project written with **export** to `.nbx` opens in the program with its sketches, dimensions and history. Every size may be given as an expression (`"w / 2"`) over the project's **parameters**, which it then goes by. Only `transform` with `scale`, `mirror` in place, `match_edge` and a shell open at a face that is not flat leave a fixed shape, and say so;
@@ -966,7 +968,7 @@ The Python module (PyO3; Python 3.9+) comes ready-made with every release from 0
 - **Fillet / chamfer / full round / shell:** `fillet(radius, edges, chain=True, smooth=False)` (`smooth` for curvature-continuous rounds), `chamfer(distance, edges, second=None, angle=None, swap=False)` (`second` or `angle`, in degrees, for a chamfer not alike on both faces), `full_round(face, other=False)` (a narrow face made one round), `wrap(profile, face, height, at, x=None)` (a profile wrapped round a curved face, raised, sunk where `height` is negative, only drawn on it with 0), `shell(thickness, open=[faces])`. Several edges are rounded as one fillet: corners where three picked edges meet convexly on three planes become spheres (a box rounded on all edges = the inner box grown by a sphere; `nurbix_brep::fillet_edges` in the kernel); the other edges are found again by their positions after every step. Chamfers made one after the other meet mitred at the corner.
 - **Measuring:** `volume`, `area`, `closed`, `center`, `bounds`; `mesh(deflection=None)` → `(points, triangles)`.
 - **Type hints:** `nurbix.pyi`, shipped with the module, gives editors (VS Code, PyCharm) and mypy every class, signature and docstring; a test checks that the file stays exactly in step with the module.
-- **Files:** `nurbix.read(path)` (STEP, IGES, STL, OBJ, 3MF; every placement in an assembly a separate part) and `nurbix.write(path, [parts])` (STEP and IGES exact geometry; STL, OBJ, 3MF, `.glb` triangles).
+- **Files:** `nurbix.read(path)` (STEP, IGES, SAT, STL, OBJ, 3MF; every placement in an assembly a separate part) and `nurbix.write(path, [parts])` (STEP, IGES and SAT exact geometry; STL, OBJ, 3MF, `.glb` triangles).
 - Errors: an invalid value is `ValueError`, an operation that cannot be built `RuntimeError`, a file problem `IOError`. Long operations release the GIL. Examples: `crates/py/examples/bracket.py`, `cup.py`.
 
 **Assembly-level PMI:** dimensions, tolerances and datums given on the assembly in an AP242 file that point to a particular instance (path) of a component are listed only on that instance's body and, when picked, highlight the faces on that body; they do not show on the other instances of the same part. A part's own PMI shows on every instance as before.

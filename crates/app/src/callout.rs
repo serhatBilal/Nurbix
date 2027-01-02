@@ -1565,7 +1565,7 @@ pub(crate) mod tests {
             &b.cache,
             &Pmi::default(),
             "plate",
-            false,
+            crate::files::Cad::Step,
         )
         .unwrap();
         let back = nurbix_step::read_step(&file.text).unwrap();

@@ -399,7 +399,7 @@ mod tests {
     fn every_error_has_its_turkish() {
         const KERNEL: &str = "brep: boolean cage continuity direct features fill fillet gear helix loft \
             mold pipe plastic profile sections sections/along sheet shell surfacing subd sweep thread \
-            structure plates beads weldment wire; nurbs: construct; step: lib; iges: lib; fea: assembly buckling \
+            structure plates beads weldment wire; nurbs: construct; step: lib; iges: lib; sat: build text; fea: assembly buckling \
             contact fatigue fill frame hold modal plastic shell skin solve stuff thermal; mesh: lib cam cam/adaptive cut2d drill finish \
             lattice minkowski nest points relief vcarve";
         // (what answers a program, not a person, and what a damaged project holds)

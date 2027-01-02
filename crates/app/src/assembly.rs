@@ -3407,7 +3407,14 @@ pub(crate) mod tests {
         let mut cache = crate::model::BuiltCache::default();
         crate::model::refresh_cache(&s.m, &mut cache);
         let pmi = Default::default();
-        let file = crate::files::cad_file(&s.m, &s.m.assembly, &cache, &pmi, "all", false);
+        let file = crate::files::cad_file(
+            &s.m,
+            &s.m.assembly,
+            &cache,
+            &pmi,
+            "all",
+            crate::files::Cad::Step,
+        );
         let path = std::env::temp_dir().join(format!("nurbix-card-{}.step", std::process::id()));
         std::fs::write(&path, file.unwrap().text).unwrap();
         let read = crate::files::import_file(&path);
@@ -3456,7 +3463,8 @@ pub(crate) mod tests {
         crate::model::refresh_cache(&s.m, &mut cache);
         let write = |m: &Model, cache: &crate::model::BuiltCache| {
             let pmi = Default::default();
-            crate::files::cad_file(m, &m.assembly, cache, &pmi, "all", false).unwrap()
+            crate::files::cad_file(m, &m.assembly, cache, &pmi, "all", crate::files::Cad::Step)
+                .unwrap()
         };
         let file = write(&s.m, &cache);
         let count = |t: &str| file.text.matches(t).count();
@@ -3796,7 +3804,15 @@ pub(crate) mod tests {
         let mut cache = crate::model::BuiltCache::default();
         crate::model::refresh_cache(&s.m, &mut cache);
         let pmi = Default::default();
-        let file = crate::files::cad_file(&s.m, &s.m.assembly, &cache, &pmi, "all", false).unwrap();
+        let file = crate::files::cad_file(
+            &s.m,
+            &s.m.assembly,
+            &cache,
+            &pmi,
+            "all",
+            crate::files::Cad::Step,
+        )
+        .unwrap();
         let count = |t: &str| file.text.matches(t).count();
         assert_eq!((file.bodies, count("MANIFOLD_SOLID_BREP(")), (10, 4));
         let path = std::env::temp_dir().join(format!("nurbix-ram-{}.step", std::process::id()));

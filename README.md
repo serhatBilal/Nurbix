@@ -29,7 +29,7 @@
 ## Why Nurbix
 - **Exact solids.** Booleans, fillets, chamfers and shells keep exact B-Rep faces (planes, cylinders, cones, spheres, tori and NURBS), so what you export to STEP is the real geometry, not triangles.
 - **Everything in one program.** Constrained sketches, parametric features with an editable history, assemblies with mates, technical drawings, CAM toolpaths with G-code, and FEA.
-- **Opens what others send you.** STEP with PMI, IGES, Parasolid XT, JT, Rhino `.3dm`, DXF/DWG, SVG, STL, OBJ and 3MF. 3D scans too (E57, PLY, PCD, XYZ), laid together, compared with the model, and made a solid of exact faces or a smooth freeform body.
+- **Opens what others send you.** STEP with PMI, IGES, Parasolid XT, SAT, JT, Rhino `.3dm`, DXF/DWG, SVG, STL, OBJ and 3MF. 3D scans too (E57, PLY, PCD, XYZ), laid together, compared with the model, and made a solid of exact faces or a smooth freeform body.
 - **Small and private.** One download of a few tens of MB, no account, no licence server, no telemetry. Works offline.
 - **Scriptable.** A command line, a Python module and an MCP server so AI assistants can model with it.
 
@@ -83,7 +83,7 @@ The **lessons** inside the program (Help ▸ Lessons) show step by step which bu
 - **Analysis:** strength studies of solids, thin walls and welded frames: stress, natural frequencies, buckling, heat, yielding and fatigue life, also of glued or touching parts; measuring, sections, zebra stripes, curvature combs, the continuity of joins and draft analysis; two versions of a part compared face by face.
 - **Repeating work:** record a macro and play it on other bodies with other values, or in a whole list of files that are written in another format (also `nurbix batch` on the command line).
 - **Working together:** projects in a shared folder tell who has them open, and nobody writes over what somebody else saved; comments with arrows and words drawn over the view, and an approval that the title blocks show. No server, no account.
-- **Files:** STEP (AP203/AP214/AP242, assemblies, colours, PMI and saved views), IGES, Parasolid XT (`.x_t`, `.x_b`), JT 9/10, Rhino `.3dm`, DXF and DWG R14–R2018 (2D), SVG drawings, STL, OBJ, 3MF in; STEP, IGES, STL, OBJ, 3MF, glTF (`.glb`), web pages and 3D PDF out; native `.nbx` projects. Meshes are turned back into solids with exact faces.
+- **Files:** STEP (AP203/AP214/AP242, assemblies, colours, PMI and saved views), IGES, Parasolid XT (`.x_t`, `.x_b`), SAT (up to version 7), JT 9/10, Rhino `.3dm`, DXF and DWG R14–R2018 (2D), SVG drawings, STL, OBJ, 3MF in; STEP, IGES, SAT, STL, OBJ, 3MF, glTF (`.glb`), web pages and 3D PDF out; native `.nbx` projects. Meshes are turned back into solids with exact faces.
 
 ## Build and run
 Nurbix needs the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs it by itself) and a GPU with Vulkan, Metal or DirectX 12.
@@ -128,7 +128,7 @@ keeps its history: the steps open in the program with their sketches, dimensions
 | `nurbix-solver` | 2D geometric constraint solver |
 | `nurbix-fea` | tetrahedral meshing and finite element analysis |
 | `nurbix-dynamics` | motion of rigid bodies held by joints, with their forces |
-| `nurbix-step`, `nurbix-iges`, `nurbix-xt`, `nurbix-jt`, `nurbix-dwg`, `nurbix-threedm` | file formats |
+| `nurbix-step`, `nurbix-iges`, `nurbix-sat`, `nurbix-xt`, `nurbix-jt`, `nurbix-dwg`, `nurbix-threedm` | file formats |
 | `nurbix` | the application (egui + wgpu) |
 | `nurbix-py` | the Python module |
 

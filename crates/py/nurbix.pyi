@@ -331,10 +331,10 @@ def cone(radius: float, height: float) -> Part: ...
 def sphere(radius: float) -> Part: ...
 def torus(major: float, minor: float) -> Part: ...
 def read(path: str) -> List[Part]:
-    """The parts of a STEP, IGES, STL, OBJ or 3MF file (each placement of an assembly its
+    """The parts of a STEP, IGES, SAT, STL, OBJ or 3MF file (each placement of an assembly its
     own part)."""
 def write(path: str, parts: Sequence[Part]) -> None:
-    """Write parts, the format by the extension: STEP and IGES exact; STL, OBJ, 3MF and .glb
+    """Write parts, the format by the extension: STEP, IGES and SAT exact; STL, OBJ, 3MF and .glb
     as triangles."""
 def pipe(path: Path, radius: float, wall: float = 0.0, plane: Plane = "xy",
          at: Point = (0.0, 0.0, 0.0)) -> Part:

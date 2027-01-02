@@ -94,11 +94,12 @@ impl NurbixApp {
                     );
                 }
             }
-            // NURBIX_EXPORT=file.step|file.igs writes the visible bodies (with their PMI)
+            // NURBIX_EXPORT=file.step|file.igs|file.sat writes the visible bodies (with their PMI)
             if let Ok(out) = std::env::var("NURBIX_EXPORT") {
-                let iges = out.to_ascii_lowercase().ends_with(".igs")
-                    || out.to_ascii_lowercase().ends_with(".iges");
-                self.export_cad_to(std::path::Path::new(&out), iges);
+                let ext = out.rsplit('.').next().unwrap_or_default();
+                let cad = crate::files::Cad::of(&ext.to_ascii_lowercase());
+                let cad = cad.unwrap_or(crate::files::Cad::Step);
+                self.export_cad_to(std::path::Path::new(&out), cad);
             }
             // NURBIX_EXPLODE=amount shows the exploded view (1 = twice as far from the middle)
             if let Some(a) = std::env::var("NURBIX_EXPLODE")

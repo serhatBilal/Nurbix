@@ -64,8 +64,36 @@ fn widen(lo: f64, hi: f64, k: f64) -> (f64, f64) {
     (lo - m, hi + m)
 }
 
+/// A B-spline surface that holds the whole face, with the face's normal; one that goes all the
+/// way round closes where the face has its seam or an edge begins, so that no edge runs across.
+pub fn face_spline(face: &Face, defl: f64) -> Option<NurbsSurface> {
+    spline_from(face, defl, true)
+}
+
 /// A B-spline surface that holds the whole face, with the face's normal.
 fn face_nurbs(face: &Face, defl: f64) -> Option<NurbsSurface> {
+    spline_from(face, defl, false)
+}
+
+/// Where a face that goes all the way round has its seam, or else an edge begins: as an angle.
+fn seam_angle(face: &Face) -> Option<f64> {
+    let all = || face.loops.iter().flat_map(|l| &l.coedges);
+    let twice = |e: &std::sync::Arc<nurbix_brep::Edge>| {
+        all().filter(|c| std::sync::Arc::ptr_eq(&c.edge, e)).count() > 1
+    };
+    // (the middle of the seam: its ends may be where the surface is drawn together)
+    let middle = |e: &nurbix_brep::Edge| {
+        let (a, b) = e.range();
+        e.curve.point(0.5 * (a + b))
+    };
+    let p = match all().find(|c| twice(&c.edge)) {
+        Some(c) => middle(&c.edge),
+        None => all().next()?.edge.start,
+    };
+    Some(face.surface.inverse(p, None).0)
+}
+
+fn spline_from(face: &Face, defl: f64, at_seam: bool) -> Option<NurbsSurface> {
     let mut uv: Vec<(f64, f64)> = face
         .loops
         .iter()
@@ -74,13 +102,15 @@ fn face_nurbs(face: &Face, defl: f64) -> Option<NurbsSurface> {
     if uv.is_empty() {
         return None;
     }
-    // the face may reach past its loops (to a pole or an apex): its triangles tell how far
+    // the face may reach past its loops (to a pole or an apex): its triangles tell how far. (A
+    // thread has neither, and a point of it alone does not tell on which turn it lies.)
+    let winds = matches!(face.surface, Surface::Screw { .. });
     let params = TessParams {
         deflection: defl,
         max_angle: 0.3,
         refine: false,
     };
-    if let Ok(mesh) = try_tessellate_face(face, &params) {
+    if let Some(Ok(mesh)) = (!winds).then(|| try_tessellate_face(face, &params)) {
         let mut hint = uv.first().copied();
         for p in &mesh.vertices {
             let q = face.surface.inverse(*p, hint);
@@ -105,7 +135,11 @@ fn face_nurbs(face: &Face, defl: f64) -> Option<NurbsSurface> {
                 best = (next - x, x + 0.5 * (next - x));
             }
         }
-        best.1
+        // (no gap wider than between two points of the face: it goes all the way round)
+        match at_seam && best.0 < 0.35 {
+            true => seam_angle(face).unwrap_or(best.1),
+            false => best.1,
+        }
     };
     let turned = |f: &nurbix_brep::Frame| {
         nurbix_brep::Frame::new(f.o, f.z, f.x * start.cos() + f.y * start.sin())
@@ -246,17 +280,39 @@ fn face_nurbs(face: &Face, defl: f64) -> Option<NurbsSurface> {
         Surface::Mesh(_) => return None,
         Surface::Screw { .. } => face.surface.screw_nurbs([b[0], b[1]], [b[2], b[3]])?,
         Surface::Offset { .. } => {
-            // no exact B-spline: interpolate a grid over the face
-            let n = 13;
-            let grid: Vec<Vec3> = (0..n)
-                .flat_map(|i| (0..n).map(move |j| (i, j)))
-                .map(|(i, j)| {
-                    let u = b[0] + (b[1] - b[0]) * i as f64 / (n - 1) as f64;
-                    let v = b[2] + (b[3] - b[2]) * j as f64 / (n - 1) as f64;
-                    face.surface.point(u, v)
-                })
-                .collect();
-            interpolate_surface(&grid, n, n, 3, 3).ok()?
+            // no exact B-spline: interpolate a grid over the face, finer until it is near enough
+            let at = |i: usize, j: usize, n: usize| {
+                let u = b[0] + (b[1] - b[0]) * i as f64 / (n - 1) as f64;
+                let v = b[2] + (b[3] - b[2]) * j as f64 / (n - 1) as f64;
+                face.surface.point(u, v)
+            };
+            let near = (1e-3 * defl).clamp(1e-6, 1e-4);
+            let mut made = None;
+            for n in [13, 25, 49] {
+                let grid: Vec<Vec3> = (0..n)
+                    .flat_map(|i| (0..n).map(move |j| (i, j)))
+                    .map(|(i, j)| at(i, j, n))
+                    .collect();
+                let s = interpolate_surface(&grid, n, n, 3, 3).ok()?;
+                let laid = Surface::nurbs(s.clone());
+                // (between the points of the grid)
+                let m = 2 * n - 1;
+                let step = (n / 6).max(1) * 2;
+                let off = (1..m).step_by(step).flat_map(|i| {
+                    let laid = &laid;
+                    (1..m).step_by(step).map(move |j| {
+                        let p = at(i, j, m);
+                        let (u, v) = laid.inverse(p, None);
+                        (laid.point(u, v) - p).length()
+                    })
+                });
+                let off = off.fold(0.0, f64::max);
+                made = Some(s);
+                if off <= near {
+                    break;
+                }
+            }
+            made?
         }
     };
     // the B-spline's normal must be the face's

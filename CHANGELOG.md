@@ -43,6 +43,9 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   values. Each step is listed and can be taken out, its values ticked to be asked for. Edges and faces are found by
   what made them; where a body is made another way and one is not where it was, the macro stops and says so rather than
   take another. The assistant's tool is `macro`.
+- **SAT files** (`.sat`), the text files of programs built on ACIS, are read (versions 1.5 to 7) and written (7.0):
+  solids, voids, sheets and curves with their exact faces, colors and names, in the window, on the command line, for
+  many files at once, for the assistant and in Python.
 - **Many files at once** (File menu, `nurbix batch`): a list of files opened one after the other, a macro played in each
   if you like, and all of them written in another format into a folder.
 - **Working together** (File menu): projects in a folder several people share. Who opens one that is open at somebody
@@ -303,6 +306,8 @@ a release is a `v*` tag, built for Linux, Windows and macOS by `.github/workflow
   no program could read.
 
 ### Fixed
+- Threads in IGES files: a face that winds round many times could come out many times too wide.
+- What a file held when it was opened is said in Turkish too where that is the language.
 - Dimensions, notes and tolerances on the faces of an imported solid hold through its first feature too.
 - The render shows an exploded view exploded.
 - **The interference check** skipped bodies made of several solids that touch: frames of members, plates and welds.

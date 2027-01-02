@@ -702,3 +702,30 @@ fn a_hole_with_one_closed_free_form_edge_is_written() {
     let back: f64 = read.parts.iter().map(area).sum();
     assert!((back - whole).abs() < 0.02 * whole, "{back} for {whole}");
 }
+
+/// A thread runs over itself turn after turn: each of its faces is written over its own turns.
+#[test]
+fn a_long_thread_keeps_its_faces() {
+    use nurbix_brep::{helix::helix_sweep_local, Loop2, Profile, Seg2};
+    let c = [[4.0, 0.0], [5.0, 0.0], [5.0, 0.4], [4.0, 0.4]];
+    let segs = (0..4).map(|i| Seg2::Line {
+        a: c[i],
+        b: c[(i + 1) % 4],
+    });
+    let profile = Profile {
+        outer: Loop2 {
+            segs: segs.collect(),
+        },
+        holes: Vec::new(),
+    };
+    let coil = helix_sweep_local(&profile, 1.5, 12.0).unwrap();
+    let area = |p: &Part| {
+        let (m, r) = tessellate_part(p, &TessParams::for_part(p));
+        assert_eq!(r.failed_faces, 0);
+        m.surface_area()
+    };
+    let (text, _) = write_iges(std::slice::from_ref(&coil), "coil");
+    let back: f64 = read_iges(&text).unwrap().parts.iter().map(area).sum();
+    let whole = area(&coil);
+    assert!((back - whole).abs() < 0.01 * whole, "{back} for {whole}");
+}

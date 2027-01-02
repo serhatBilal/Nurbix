@@ -20,6 +20,7 @@ nurbix-mesh = { path = "../mesh" }
 nurbix-brep = { path = "../brep" }
 nurbix-step = { path = "../step" }
 nurbix-iges = { path = "../iges" }
+nurbix-sat = { path = "../sat" }
 nurbix-solver = { path = "../solver" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"] }

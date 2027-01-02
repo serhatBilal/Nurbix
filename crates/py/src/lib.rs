@@ -1129,6 +1129,7 @@ fn read_parts(path: &str) -> Result<Vec<Part>, String> {
                 .map_err(|e| e.to_string())?
                 .parts)
         }
+        "sat" => Ok(nurbix_sat::read_sat(&bytes)?.parts),
         "stl" => {
             let m = nurbix_mesh::io::read_stl(&bytes).map_err(|e| e.to_string())?;
             Ok(vec![mesh_part(m, &stem(path))])
@@ -1144,12 +1145,12 @@ fn read_parts(path: &str) -> Result<Vec<Part>, String> {
             .map(|o| mesh_part(o.mesh, &o.name))
             .collect()),
         other => Err(format!(
-            "'.{other}' files are not read (step, stp, iges, igs, stl, obj, 3mf)"
+            "'.{other}' files are not read (step, stp, iges, igs, sat, stl, obj, 3mf)"
         )),
     }
 }
 
-/// The parts of a STEP, IGES, STL, OBJ or 3MF file, placed as the file places them (lengths
+/// The parts of a STEP, IGES, SAT, STL, OBJ or 3MF file, placed as the file places them (lengths
 /// in millimetres).
 #[pyfunction]
 fn read(py: Python<'_>, path: String) -> PyResult<Vec<PyPart>> {
@@ -1197,13 +1198,13 @@ fn mesh_bytes(path: &str, meshes: Vec<(String, TriMesh)>) -> Result<Vec<u8>, Str
         ),
         other => {
             return Err(format!(
-                "'.{other}' files are not written (step, stp, iges, igs, stl, obj, 3mf, glb)"
+                "'.{other}' files are not written (step, stp, iges, igs, sat, stl, obj, 3mf, glb)"
             ))
         }
     })
 }
 
-/// Write `parts` to `path`: STEP and IGES keep the exact geometry; STL, OBJ, 3MF and glTF
+/// Write `parts` to `path`: STEP, IGES and SAT keep the exact geometry; STL, OBJ, 3MF and glTF
 /// (`.glb`) get its triangles.
 #[pyfunction]
 fn write(py: Python<'_>, path: String, parts: Vec<PyRef<'_, PyPart>>) -> PyResult<()> {
@@ -1213,7 +1214,7 @@ fn write(py: Python<'_>, path: String, parts: Vec<PyRef<'_, PyPart>>) -> PyResul
     let name = stem(&path);
     let solids: Vec<Part> = parts.iter().map(|p| (*p.part).clone()).collect();
     let meshes: Vec<(String, TriMesh)> = match extension(&path).as_str() {
-        "step" | "stp" | "igs" | "iges" => Vec::new(),
+        "step" | "stp" | "igs" | "iges" | "sat" => Vec::new(),
         _ => parts
             .iter()
             .map(|p| (p.part.name.clone(), p.meshed().mesh.clone()))
@@ -1224,6 +1225,7 @@ fn write(py: Python<'_>, path: String, parts: Vec<PyRef<'_, PyPart>>) -> PyResul
         let bytes: Vec<u8> = match extension(&path).as_str() {
             "step" | "stp" => nurbix_step::write_step(&solids, &name).into_bytes(),
             "igs" | "iges" => nurbix_iges::write_iges(&solids, &name).0.into_bytes(),
+            "sat" => nurbix_sat::write_sat(&solids, &name).0.into_bytes(),
             _ => mesh_bytes(&path, meshes)?,
         };
         std::fs::write(&path, bytes).map_err(|e| format!("{path}: {e}"))

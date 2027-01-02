@@ -1,6 +1,7 @@
 //! Files of other programs in and out, and plugins, which work through them.
 
 use super::*;
+use crate::files::Cad;
 
 /// Whether the file is a flat drawing, whose curves go into a sketch.
 fn is_drawing(path: &std::path::Path) -> bool {
@@ -9,11 +10,11 @@ fn is_drawing(path: &std::path::Path) -> bool {
         .any(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e)))
 }
 
-/// What is said of a STEP or IGES file once it is written.
+/// What is said of a file of exact solids once it is written.
 fn written(file: &crate::files::CadFile, path: &std::path::Path) -> String {
     let to = path.display();
     if file.left > 0 {
-        tf!("Exported {} bodies to {}; {} left out: too many triangles for STEP and IGES, write them as STL or 3MF", file.bodies, to, file.left)
+        tf!("Exported {} bodies to {}; {} left out: too many triangles for STEP, IGES and SAT, write them as STL or 3MF", file.bodies, to, file.left)
     } else if file.skipped > 0 || file.faceted > 0 {
         tf!(
             "Exported {} bodies to {} ({} as flat triangles, {} faces left out)",
@@ -25,6 +26,47 @@ fn written(file: &crate::files::CadFile, path: &std::path::Path) -> String {
     } else {
         tf!("Exported {} bodies to {}", file.bodies, to)
     }
+}
+
+/// What is said of a file once it is read: how much there was in it, and what could not be taken.
+fn read_out(path: &std::path::Path, read: &crate::files::Imported) -> String {
+    let (mut faces, mut tris) = (0, 0);
+    for b in &read.bodies {
+        match &b.geom {
+            Geometry::Brep(p) => faces += p.faces.len(),
+            Geometry::Mesh(m) => tris += m.triangles.len(),
+            _ => {}
+        }
+    }
+    let n = read.bodies.len();
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let name = name.to_string_lossy();
+    let mut said = match (faces, tris) {
+        (_, 0) => tf!("Imported {}: {} bodies, {} faces", name, n, faces),
+        (0, _) => tf!("Imported {}: {} bodies, {} triangles", name, n, tris),
+        _ => tf!(
+            "Imported {}: {} bodies, {} faces and {} triangles",
+            name,
+            n,
+            faces,
+            tris
+        ),
+    };
+    let mut notes: Vec<String> = Vec::new();
+    for (k, v) in &read.facts {
+        match *k {
+            "noticed" | "not read" | "notes" | "repaired" => {
+                notes.extend(v.split("; ").map(crate::i18n::tr_said));
+            }
+            "PMI" => notes.push(format!("PMI: {}", crate::i18n::tr_said(v))),
+            "warnings" => notes.push(tf!("warnings: {}", v)),
+            _ => {}
+        }
+    }
+    if !notes.is_empty() {
+        said.push_str(&format!(" ({})", notes.join("; ")));
+    }
+    said
 }
 
 impl NurbixApp {
@@ -45,10 +87,16 @@ impl NurbixApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let name = plugin.name.clone();
         std::thread::spawn(move || {
-            let input =
-                crate::files::cad_file(&bodies, &bodies.assembly, &cache, &pmi, "model", false)
-                    .map(|f| f.text)
-                    .unwrap_or_default();
+            let input = crate::files::cad_file(
+                &bodies,
+                &bodies.assembly,
+                &cache,
+                &pmi,
+                "model",
+                crate::files::Cad::Step,
+            )
+            .map(|f| f.text)
+            .unwrap_or_default();
             let r = crate::plugins::run(&plugin, &work, &input, &python);
             let _ = tx.send((name, r));
         });
@@ -174,9 +222,9 @@ impl NurbixApp {
             .add_filter(
                 tr("CAD and mesh files"),
                 &[
-                    "step", "stp", "igs", "iges", "x_t", "xmt_txt", "x_b", "xmt_bin", "jt", "stl",
-                    "obj", "3mf", "dxf", "dwg", "svg", "FCStd", "fcstd", "brep", "brp", "3dm",
-                    "ply", "e57", "pcd", "ptx", "pts", "xyz", "asc",
+                    "step", "stp", "igs", "iges", "x_t", "xmt_txt", "x_b", "xmt_bin", "sat", "jt",
+                    "stl", "obj", "3mf", "dxf", "dwg", "svg", "FCStd", "fcstd", "brep", "brp",
+                    "3dm", "ply", "e57", "pcd", "ptx", "pts", "xyz", "asc",
                 ],
             )
             .set_title(tr("Import"))
@@ -286,6 +334,7 @@ impl NurbixApp {
             e == "stl" || e == "obj"
         });
         let result = read.map(|imported| {
+            let said = read_out(path, &imported);
             // (pushed as they are: named from the file, not numbered as made ones are)
             let member = self.bodies.assembly.open.map(crate::assembly::Member::new);
             self.bodies.reserve(imported.bodies.len());
@@ -335,7 +384,7 @@ impl NurbixApp {
             if !mesh {
                 self.selected = None;
             }
-            imported.summary
+            said
         });
         match result {
             Ok(msg) => {
@@ -348,26 +397,21 @@ impl NurbixApp {
         }
     }
 
-    /// STEP (AP214; AP242 with the bodies' graphical PMI) or, with `iges`, IGES 5.3 of the
-    /// visible bodies.
-    pub(super) fn export_cad(&mut self, iges: bool) {
-        let (name, exts, file) = if iges {
-            ("IGES", &["igs", "iges"][..], "model.igs")
-        } else {
-            ("STEP", &["step", "stp"][..], "model.step")
-        };
+    /// The visible bodies as exact solids in the format `cad`.
+    pub(super) fn export_cad(&mut self, cad: Cad) {
+        let (name, exts) = cad.named();
         let Some(path) = rfd::FileDialog::new()
             .add_filter(name, exts)
-            .set_file_name(file)
+            .set_file_name(format!("model.{}", exts[0]))
             .save_file()
         else {
             return;
         };
-        self.export_cad_to(&path, iges);
+        self.export_cad_to(&path, cad);
     }
 
     /// [`Self::export_cad`] to `path`.
-    pub(super) fn export_cad_to(&mut self, path: &std::path::Path, iges: bool) {
+    pub(super) fn export_cad_to(&mut self, path: &std::path::Path, cad: Cad) {
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -384,7 +428,7 @@ impl NurbixApp {
             let pmi = app.pmi.clone();
             app.export_task(path, move |path| {
                 let file =
-                    crate::files::cad_file(&bodies, &bodies.assembly, &cache, &pmi, &stem, iges)?;
+                    crate::files::cad_file(&bodies, &bodies.assembly, &cache, &pmi, &stem, cad)?;
                 let said = written(&file, path);
                 Some((file.text.into_bytes(), said))
             });
@@ -515,5 +559,129 @@ impl NurbixApp {
         refresh_cache(&self.bodies, &mut self.cache);
         let (view, settings) = self.pdf3d_view();
         crate::files::pdf3d_file(&self.bodies, &self.cache, Some(view), &settings, title)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::repeating::tests::demos;
+    use nurbix_brep::{tessellate_part, Part, TessParams};
+
+    /// Its volume, or the area of a sheet, and whether it closes.
+    fn measured(p: &Part) -> Option<(f64, bool)> {
+        let mut t = TessParams::for_part(p);
+        t.deflection *= 0.2;
+        t.max_angle *= 0.5;
+        let (mut mesh, report) = tessellate_part(p, &t);
+        let size = match p.is_sheet() {
+            true => mesh.surface_area(),
+            false => mesh.signed_volume(),
+        };
+        mesh.weld(1e-6);
+        (report.failed_faces == 0).then_some((size, mesh.is_watertight()))
+    }
+
+    /// What is wrong with the bodies of a demo once written as SAT and read again; the files go
+    /// into the folder `into`.
+    fn there_and_back(demo: &str, into: Option<&std::path::Path>) -> (usize, Vec<String>) {
+        let mut app = NurbixApp::empty(&egui::Context::default(), String::new(), 0);
+        app.work.inline = true;
+        app.set_scene(None, Some(demo));
+        app.evaluate_parameters();
+        refresh_cache(&app.bodies, &mut app.cache);
+        let (parts, _, _) = crate::files::export_parts(&app.bodies, &app.cache);
+        let mut wrong = Vec::new();
+        let few = parts.iter().filter(|p| p.faces.len() < 3000);
+        let few: Vec<&Part> = few.collect();
+        for (i, p) in few.iter().enumerate() {
+            let (text, report) = nurbix_sat::write_sat(std::slice::from_ref(*p), demo);
+            if let Some(d) = into {
+                std::fs::write(d.join(format!("{demo}-{i}.sat")), &text).unwrap();
+            }
+            let mut say = |what: String| wrong.push(format!("{i} '{}': {what}", p.name));
+            if report.skipped_faces > 0 {
+                say(format!("{} faces left out", report.skipped_faces));
+            }
+            let q = match nurbix_sat::read_sat(text.as_bytes()) {
+                Ok(m) if m.parts.len() == 1 => m.parts.into_iter().next().unwrap(),
+                Ok(m) => {
+                    say(format!("{} bodies", m.parts.len()));
+                    continue;
+                }
+                Err(e) => {
+                    say(e);
+                    continue;
+                }
+            };
+            if (q.faces.len(), q.wires.len()) != (p.faces.len(), p.wires.len()) {
+                let (a, b) = (p.faces.len(), q.faces.len());
+                say(format!(
+                    "{a} faces and {} curves became {b} and {}",
+                    p.wires.len(),
+                    q.wires.len()
+                ));
+            }
+            if p.faces.is_empty() {
+                continue;
+            }
+            match (measured(p), measured(&q)) {
+                (Some((v, shut)), Some((w, closed))) => {
+                    if (v - w).abs() > 2e-3 * v.abs() {
+                        say(format!("{v} became {w}"));
+                    }
+                    if shut && !closed {
+                        say("does not close any more".into());
+                    }
+                }
+                (Some(_), None) => say("faces without triangles".into()),
+                (None, _) => {}
+            }
+        }
+        (few.len(), wrong)
+    }
+
+    #[test]
+    fn some_demos_come_back_from_sat() {
+        for d in ["hydraulic-valve", "frame", "pipe"] {
+            let (n, wrong) = there_and_back(d, None);
+            assert!(n > 0 && wrong.is_empty(), "{d}: {wrong:?}");
+        }
+    }
+
+    /// `PART=1/4` takes every fourth from the first on.
+    #[test]
+    #[ignore = "some minutes: all demos"]
+    fn every_demo_comes_back_from_sat() {
+        let (k, of) = match std::env::var("PART") {
+            Ok(p) => {
+                let (k, of) = p.split_once('/').unwrap();
+                (
+                    k.parse::<usize>().unwrap() - 1,
+                    of.parse::<usize>().unwrap(),
+                )
+            }
+            Err(_) => (0, 1),
+        };
+        let only = std::env::var("DEMOS").ok();
+        let into = std::env::var("SAT_OUT").ok().map(PathBuf::from);
+        let (mut bad, mut bodies) = (0, 0);
+        for d in demos().into_iter().skip(k).step_by(of) {
+            if only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == d)) {
+                continue;
+            }
+            let t = std::time::Instant::now();
+            let r = std::panic::catch_unwind(|| there_and_back(d, into.as_deref()));
+            let (n, wrong) = r.unwrap_or((0, vec!["PANIC".into()]));
+            bodies += n;
+            bad += usize::from(!wrong.is_empty());
+            let wrong = wrong.join("; ");
+            eprintln!(
+                "DEMO {d}: {n} bodies ({:.1} s) {wrong}",
+                t.elapsed().as_secs_f32()
+            );
+        }
+        eprintln!("DEMOS {bodies} bodies, {bad} demos wrong");
+        assert_eq!(bad, 0);
     }
 }
